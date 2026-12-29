@@ -11,8 +11,7 @@ machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel 
 memory stall, swap paging or available RAM under its floor; swap in use alone never defers. A simulator is held for
 memory only by what the machine itself says is wrong now (machine_reason): kernel pressure critical, a nearly full
 disk, or a process of ours the kernel killed in the last minutes; a warn level, swap in use and the RAM floor are no
-reason. `run` watches its own step: while pressure stays critical, the newest leased step of the lowest priority is
-ended by its own run (critical_end), never anything without a lease.
+reason. On macOS load alone never holds a simulator either: measured idle decides.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -63,8 +62,6 @@ DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files
 KILL_REPORTS = Path("/Library/Logs/DiagnosticReports")  # the kernel writes a JetsamEvent report here when it kills
 KILL_WINDOW_S = 600  # a kernel kill of ours holds a simulator this long
 OWN_LIMIT_KILLS = ("per-process-limit", "highwater")  # one process over its own limit; the machine had not run out
-CRITICAL_HOLD_S = 30  # kernel pressure critical this long ends the next step in line
-CRITICAL_CHECK_S = 10
 MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib")
 LEASE_SLOT = "lease.json"
 SECOND_SLOT = "priority-lease.json"  # file name kept so leases already on disk stay valid
@@ -1125,7 +1122,16 @@ def kernel_kill_reason():
 def machine_reason(memory):
     """What the machine itself says is wrong now, or None: the one memory hold on a simulator. A warn level, swap in use
     and lines of our own are none: in the night of 29/30 Dec 2026 swap 91% at warn with 4.6-5.4 GiB available kept one
-    simulator off until morning, and macOS was back at level normal by itself at the same swap."""
+    simulator off until morning, and macOS was back at level normal by itself at the same swap. A Mac level that stays
+    unread after one more read holds it only while available memory is unread too or under the allocator's floor."""
+    if load_counts_io() and memory.get("memory_pressure_level") is None:  # a Mac; Linux has no such level
+        import machine_allocator
+        memory = memory_now()
+        available, floor = memory.get("mem_available_gib"), machine_allocator.memory_floor_gib(None, memory)
+        if memory.get("memory_pressure_level") is None and (available is None or available < floor):
+            return "the kernel's pressure level cannot be read and %s" % (
+                "available memory cannot either" if available is None else
+                "%.1f GiB is available, under %g" % (available, floor))
     if (memory.get("memory_pressure_level") or 0) >= 4:
         return "the kernel reports critical memory pressure (kern.memorystatus_vm_pressure_level 4)"
     if PRESSURE_FIXTURE is not None:
@@ -1217,10 +1223,11 @@ def update_prepares():
 
 def simulator_waits(load, cores, others):
     """Why a simulator does not start now, or None. Beside suites or a stack it held this kind of machine over 5 load units per
-    core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself."""
+    core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself. On macOS load
+    counts disk wait, so host_reading's measured idle decides there, not the load."""
     if others:
         return "other heavy work runs here (%s)" % "; ".join(others)
-    if load > LOAD_PER_CORE * cores:
+    if load > LOAD_PER_CORE * cores and not load_counts_io():
         return "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
     if update_prepares():
         return "macOS prepares an update in the background"
@@ -3367,41 +3374,6 @@ def stage_command(root, seconds, command):
             signal.signal(sig, handler)
 
 
-def critical_end(root, token, since):
-    """(critical since, line): the line says this run's step is to end for memory. Each run judges only its own step, so
-    none ever signals another's processes: it is next while it is the newest leased, supervised step of the lowest
-    priority, and it ends once the kernel has said critical for CRITICAL_HOLD_S. New starts are refused all along."""
-    if (memory_now().get("memory_pressure_level") or 0) < 4:
-        return None, None
-    try:
-        with locked(root):
-            priority = read_priority(root)
-            running = []
-            for lease in (read_state(root, slot=name) for name in SLOTS):
-                if not lease or not isinstance(lease["child"], dict) or "pid" not in lease["child"]:
-                    continue  # no run supervises it: nothing of ours may end it
-                pids, alive = liveness(root, lease)
-                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive:
-                    running.append(lease)
-    except GateError:
-        return since, None
-    first = priority["owner"] if priority else None
-    session = session_prefix(first) if first else None
-
-    def rank(lease):
-        named = lease["owner"] == first or bool(session) and lease["owner"].startswith(session + "-")
-        return named, -lease["created"]
-
-    if not running or min(running, key=rank)["token"] != token:
-        return None, None
-    since = since or time.monotonic()
-    if time.monotonic() - since < CRITICAL_HOLD_S:
-        return since, None
-    return since, ("ended for memory: kern.memorystatus_vm_pressure_level 4 (critical) for %d s, and this was the newest "
-                   "leased step of the lowest priority (owner %s); run it again once the level drops; token=%s"
-                   % (time.monotonic() - since, min(running, key=rank)["owner"], token))
-
-
 class CooperativeRun(OwnedGroup):
     """Only the supervisor may signal its unreaped child and recorded private process group."""
 
@@ -3541,7 +3513,6 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             os.close(write_fd)
         deadline = metrics["start"] + max_seconds
         next_priority_check = metrics["start"]
-        next_level_check, critical_since = metrics["start"], None
         while True:
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
@@ -3564,13 +3535,6 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
                 except GateError as exc:
                     cooperative.terminate() if cooperative else terminate_group(child)
                     print(str(exc), file=sys.stderr)
-                    return BUSY
-            if time.monotonic() >= next_level_check:
-                next_level_check = time.monotonic() + CRITICAL_CHECK_S
-                critical_since, ended = critical_end(root, token, critical_since)
-                if ended:
-                    cooperative.terminate() if cooperative else terminate_group(child)
-                    print(ended, file=sys.stderr)
                     return BUSY
             if cooperative:
                 try:

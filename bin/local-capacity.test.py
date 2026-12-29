@@ -384,9 +384,8 @@ class GateTests(unittest.TestCase):
             gate.acquire(self.root, "walk", os.getpid(), SIM)
         self.assertEqual(behind.exception.wait_kind, 'slot')
         gate.release(self.root, token)
-        with mock.patch.object(gate, "load_counts_io", return_value=True), \
-                self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))
+        with self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
+            gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))  # Linux load is runnable work
         with mock.patch.object(gate, "update_prepares", return_value=True), \
                 self.assertRaisesRegex(gate.Busy, "macOS prepares an update"):
             gate.acquire(self.root, "walk", os.getpid(), SIM)
@@ -3025,7 +3024,7 @@ class MacHeavyCapTests(unittest.TestCase):
 
 
 class MachineSaysNoTests(unittest.TestCase):
-    """A simulator is held only by what the machine says is wrong now; a running step ends only at critical."""
+    """A simulator is held only by what the machine says is wrong now."""
     under = MacLoadTests.under
     # The Mac's own refusal rows of 30 Dec 2026, about 03:09 and 03:49, then the 24 Dec 23:53 readings that made the
     # old line, and a warn level with little memory available. No kill, no full disk: each has to start.
@@ -3040,8 +3039,7 @@ class MachineSaysNoTests(unittest.TestCase):
         PriorityTests.setUp(self)
         self.reports = Path(self.tmp.name) / "reports"
         self.reports.mkdir()
-        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports),
-                            ("CRITICAL_CHECK_S", 0.1), ("CRITICAL_HOLD_S", 0.3)):
+        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports)):
             patch = mock.patch.object(gate, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -3096,62 +3094,22 @@ class MachineSaysNoTests(unittest.TestCase):
             (self.reports / "JetsamEvent-2026-12-30-000000.ips").write_text("not a report")
             self.walk()
 
-    # --- a running step at critical ---
+    def test_an_unread_level_holds_only_with_little_or_unread_memory(self):
+        for available in (0.4, None):
+            unread = {"memory_pressure_level": None, "mem_available_gib": available}
+            with self.subTest(available=available), self.under(1, 90, unread), \
+                    self.assertRaisesRegex(gate.Busy, "pressure level cannot be read"):
+                self.walk()
+        with self.under(1, 90, {"memory_pressure_level": None, "mem_available_gib": 9.0}):
+            self.walk()
+        with self.under(1, 90, self.FREE):  # one more read answers
+            self.assertIsNone(gate.machine_reason({"mem_available_gib": 0.4}))
 
-    def process(self):
-        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
-        self.addCleanup(child.wait)
-        self.addCleanup(child.kill)
-        return child
-
-    def other(self, age, child):
-        lease = {"owner": "other", "pid": os.getpid(), "pid_start": gate.pid_start(os.getpid()), "simulator": None,
-                 "token": os.urandom(32).hex(), "created": time.time() - age,
-                 "child": {"pid": child.pid, "pgid": child.pid, "pid_start": "child start"}, "stages": []}
-        gate.secure_root(self.root)
-        gate.write_state(self.root, lease, gate.SECOND_SLOT)
-        gate.write_hold(self.root, lease["token"], held=False)
-        return lease
-
-    def run_into_critical(self, owner, seconds):
-        """One real run whose command turns the machine critical; (exit, what it said, memory reader)."""
-        flag = Path(self.tmp.name) / "critical"
-        said = io.StringIO()
-        with self.under(1, 90, self.FREE), \
-                mock.patch.object(gate.host_platform, "memory_capacity",
-                                  side_effect=lambda: dict(self.CRITICAL if flag.exists() else self.FREE)), \
-                contextlib.redirect_stderr(said):
-            code = gate.run_command(self.root, owner, None, [sys.executable, "-c",
-                "import time,sys; open(sys.argv[1],'w').close(); time.sleep(float(sys.argv[2]))", str(flag),
-                str(seconds)], wait_seconds=0)
-        return code, said.getvalue()
-
-    def test_critical_ends_our_newest_step_and_nothing_else(self):
-        theirs, unleased = self.process(), self.process()
-        lease = self.other(120, theirs)
-        began = time.monotonic()
-        code, said = self.run_into_critical("walk", 20)
-        self.assertEqual(code, gate.BUSY, said)
-        self.assertLess(time.monotonic() - began, wait_s(15))
-        self.assertIn("kern.memorystatus_vm_pressure_level 4 (critical)", said)
-        self.assertEqual((theirs.poll(), unleased.poll()), (None, None))
-        self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT), lease)
-        self.assertIsNone(gate.read_state(self.root))
-
-    def test_critical_leaves_an_older_step_and_the_priority_step_while_another_is_next(self):
-        theirs = self.process()
-        self.other(-120, theirs)  # newer than the run under test: it is next, its own runner ends it
-        shows = mock.patch.object(gate, "STEP_SHOWS_S", -999)  # admits beside a step dated after this one
-        shows.start()
-        self.addCleanup(shows.stop)
-        code, said = self.run_into_critical("walk", 1.5)
-        self.assertEqual(code, 0, said)
-        gate.prioritize(self.root, "primary", 30, False)
-        self.other(120, theirs)  # older, but ordinary: it goes before the priority owner's step
-        (Path(self.tmp.name) / "critical").unlink()
-        code, said = self.run_into_critical("primary", 1.5)
-        self.assertEqual(code, 0, said)
-        self.assertIsNone(theirs.poll())
+    def test_on_a_mac_load_alone_never_keeps_a_simulator_off(self):
+        with self.under(97, 90, self.FREE):
+            self.walk()
+        with self.under(97, 10, self.FREE), self.assertRaisesRegex(gate.Busy, "CPU idle 10% is below"):
+            self.walk()
 
 
 class PriorityAllowanceTests(unittest.TestCase):

@@ -253,17 +253,18 @@ python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-
 
 DO expect one heavy step at a time on a machine with up to 4 cores and on the Mac. The Mac admits a second only while memory is free:
 pressure normal, the RAM floor plus 2.5 GiB available, and the last step at least 60 s old, so its memory shows. Memory is read again at
-every start, so a step that eats it holds the next one. Each refusal is one `start-refused` row in the orchestrator log.
-TEST: `local-capacity.test.py MacHeavyCapTests` (the fix for 126 heavy steps, 2 put off and two out-of-memory stops on the
-Mac, 2026-12-24).
+every start, so a step that eats it holds the next one; a running step is never stopped. Each refusal is one `start-refused`
+row in the orchestrator log. TEST: `local-capacity.test.py MacHeavyCapTests` (the fix for 126 heavy steps, 2 put off and two
+out-of-memory stops on the Mac, 2026-12-24).
 
 DO hold a simulator for memory only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
-on a warn level, swap in use or a RAM line of ours: Apple's yellow means "your Mac might eventually need more RAM"
+on a warn level, swap in use, a RAM line of ours or, on macOS, load alone (measured idle decides): Apple's yellow means
+"your Mac might eventually need more RAM"
 ([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
-`run` watches its own step: after 30 s at critical the newest leased step of the lowest priority is ended by its own run,
-one at a time, never an app, an unleased process or another owner's step from outside. TEST: `local-capacity.test.py
-MachineSaysNoTests` (the fix for one simulator kept off all night at swap 91% and level warn, 2026-12-29).
+A Mac level still unread after a second read holds it only while available memory is unread too or under the floor.
+TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator kept off all night at swap 91% and level warn,
+2026-12-29).
 
 DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
 profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
