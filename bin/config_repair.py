@@ -129,7 +129,7 @@ def runs(days):
     path, rows, cut = state() / "runs.jsonl", [], []
     try:
         text, written = path.read_text(encoding="utf-8", errors="replace"), path.stat().st_mtime
-    except OSError:
+    except FileNotFoundError:  # only no file is no run: rows nobody can read are no fresh share, so that raises
         return []
     for n, line in enumerate(text.split("\n")):  # not splitlines: a row's own words may hold other line ends
         if line.strip():
@@ -420,6 +420,10 @@ def work(dry=False, start=start_agent, again=False):
     until = read("again.json", {}).get("until", 0) if again else now() + LOOKS_S
     if not dry:
         next_look(until)  # it stands while the database is away or something raises; an answer below takes it back
+    try:
+        runs(WATCH_D)
+    except OSError as exc:
+        return f"not now: the run rows cannot be read ({type(exc).__name__})"
     waiting = []
     there = rows(status="open")
     if there is None:

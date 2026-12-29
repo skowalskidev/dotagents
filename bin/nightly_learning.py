@@ -1447,7 +1447,7 @@ def take_share(login: Login, key: str) -> tuple:
             why, ticket = config_repair.reserve(login.name, login.folder, "learning", key, week)
         return why, ticket and {**ticket, "before": week}
     except Exception as exc:  # noqa: BLE001 - a share nobody can hold is not room
-        return f"its share cannot be held ({type(exc).__name__})", None
+        return f"not now: its share cannot be held ({type(exc).__name__})", None
 
 
 def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, max_batches: int = MAX_BATCHES) -> int:

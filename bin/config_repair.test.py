@@ -232,6 +232,24 @@ class Queue(Case):
         self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
         self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"])
 
+    def test_run_rows_nobody_can_read_give_no_fresh_share(self):
+        import boundaries, nightly_learning  # noqa: E401
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.assertEqual(cr.runs(7), [], "no file is no run")
+        cr.log(what="learning", key="x", login="other", room=5.0)
+        rows = self.state / "runs.jsonl"
+        rows.chmod(0o200)  # written to, not read
+        self.addCleanup(rows.chmod, 0o600)
+        self.logins = [("mine", ""), ("other", "/other")]
+        cr.fault("a", "mac: b")
+        with self.assertRaises(PermissionError):
+            cr.used_room(login="other")
+        with mock.patch.object(boundaries, "names_other", return_value=False):
+            why, ticket = nightly_learning.take_share(nightly_learning.Login("other", "/other", True, True), "run")
+            self.assertEqual((ticket, why.startswith("not now")), (None, True), why)
+            self.assertIn("not now", cr.work(start=self.agent("repaired")))
+        self.assertEqual(self.started, [])
+
     def test_a_week_nobody_used_yet_reads_as_zero(self):
         import quota_resume
         said = lambda line: mock.Mock(stdout=json.dumps({"num_turns": 0, "total_cost_usd": 0, "result": line}))
