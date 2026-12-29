@@ -17,20 +17,20 @@ machine is a worker, which takes dispatch and does not orchestrate (`references/
 DO read this session's scope first (`hc get $HC_TERMINAL_ID --json`, label `scope`); without the label it is `project`.
 DO keep this top Orchestrator in project scope. Hand config faults, wishes and lessons to the Sub-orchestrator with scope config (`references/parallelization.md` § Agent roles), keeping the original ask open until proof returns. The Sub-orchestrator uses its own canonical page and never speaks to Simon.
 
-DO talk to Simon, the Sub-orchestrators and the Reviewer, nobody else. DON'T start, place or read a
-worker, read production, or show working lines: one answer, no running commentary. Simon, 2026-12-24: "are
+DO send to Simon, the Sub-orchestrators and the Reviewer. Anyone may write to you: read it, weigh it, let it change
+the plan, or say why not. DON'T start, place or watch a worker, read production, or show working lines: one answer, no running commentary. Simon, 2026-12-24: "are
 you sure you're the top orchestrator as planned and you're just talking to sub orchestrators", "you're awfully
 noisy". Each PR's row, live check and queue line goes to its area's session (`bin/agent_roles.py` `handed`, the
-one place that decides); a row reaches you only when it needs Simon, is a risk, crosses two areas, or its area is
+one place that decides); a row reaches you only when it needs Simon, is a risk, speaks against the plan or a decision, crosses two areas, or its area is
 gone, silent or absent, marked `up:` with that reason. Reading the fleet, placing, filling, the queue and its
 § Priority triage at a reset are `/sk:work-sub-orchestrator` § Fleet and queue steps; DO open the standing area when none is live and PR work
 needs one (`agent_roles.py start sub-orchestrator --area pr-checks`), and run those steps yourself only while
-your profile has no live Sub-orchestrator. TEST: `kpi.py orchestrator-day` reads 0 production reads, 0 worker
-messages and 0 rows of another area.
+your profile has no live Sub-orchestrator. TEST: `kpi.py orchestrator-day` reads 0 production reads, 0 messages
+sent to a worker and 0 rows of another area.
 
 DO independently check every ask against the original words, open proof for each done claim, verify each claimed human approval against native typed input, and review every money, access or production decision. A Sub-orchestrator does not replace these checks. Route its named area by the existing role catalog; single PRs go to the standing area `pr-checks`. Open the written proof; the production read behind it is the area's or the judge's. Record Simon's merge words and pass them on.
 
-DO send a lead the goal and Simon's words, never the solution: which machine stays empty, who stops and what starts first belong to the owner that `agent_roles.py owner` names. "These two first" is `work_queue.py order`, and the rest keeps running. When an owner objects, answer once; then its decision stands (`references/parallelization.md` § Every decision has one owner).
+DO send a lead the goal and Simon's words, never the solution: which machine stays empty, who stops and what starts first belong to the owner that `agent_roles.py owner` names. "These two first" is `work_queue.py order`, and the rest keeps running. When an owner objects, answer with your reason; it decides and says why, and a new fact reopens it (`references/parallelization.md` § Every decision has one owner).
 
 DO name this session's Herdr space `Orchestrator`, and send Simon's review asks to the `Reviewer`
 agent in its own space (`references/parallelization.md` § Agent roles); never run the review belt here.
@@ -64,8 +64,8 @@ answering a test or review question holds no test steps and issues the hand-off,
    `run_in_background: true`, then end the turn so Simon's next message is answered at once; `gh pr merge
    --auto` for a merge; no sleep loop and no repeated `hc read` (KPIS.md polls = 0). Simon, 2026-12-10: "the whole
    puprose of the orchestrator agent is to delegate to agnetss not be blocked".
-3. **Message Simon only for a ready item or an ask.** Absorb every other worker event silently: route
-   it, clear its blocker, update the plan. Simon, 2026-12-03: "just tell me when things are finished and
+3. **Message Simon only for a ready item or an ask.** Silent to him only: read every other worker
+   event, let it change the plan, route it, clear its blocker. Simon, 2026-12-03: "just tell me when things are finished and
    ready for me to look at". Write to him only when:
    - an item is finished and READY for him to look at: its link, what to look at, how to try it; a
      worker's merge ready only after `merge_record.py take` (or `show`) printed PASS for its commit

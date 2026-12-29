@@ -3457,7 +3457,7 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
         check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
     skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("§ Priority line first while a high-priority item is open",
-                     "DO talk to Simon, the Sub-orchestrators and the Reviewer, nobody else",
+                     "DO send to Simon, the Sub-orchestrators and the Reviewer. Anyone may write to you: read it, weigh it",
                      "`/sk:work-sub-orchestrator` § Fleet and queue steps"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
     area = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
