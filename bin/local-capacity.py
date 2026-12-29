@@ -3697,9 +3697,8 @@ def misplaced(args):
         from urllib.parse import urlsplit
         words = [str(w) for w in args.command if w != '--']
         if len(words) == 3 and Path(words[0]).name in ('bash', 'sh', 'zsh') and words[1] in ('-c', '-lc'):
-            lexer = shlex.shlex(words[2], posix=True, punctuation_chars=True)
-            lexer.whitespace_split = True
-            words = list(lexer)
+            # Only plain words: an operator, a variable, a substitution or a second line can start something else.
+            words = shlex.split(words[2]) if re.fullmatch(r'''[\w./:=@%+,\[\]'" -]*''', words[2]) else []
         if words and words[0] == 'env':
             words = words[1:]
         backends = {}  # the last value counts, and one remote backend beside a local one makes it a remote build
@@ -3711,8 +3710,8 @@ def misplaced(args):
             else:
                 backends.pop(key, None)
         build = ' '.join(words)
-        if (backends and all(backends.values()) and re.fullmatch(r'(?:npm|pnpm|yarn) (?:run )?build(?: --[^;&|]*)?|(?:npx )?(?:vite|next) build(?: --[^;&|]*)?', build)
-                and not any(w in (';', '&&', '||', '|', '&') for w in words)
+        if (backends and all(backends.values()) and re.fullmatch(
+                r'(?:(?:npm|pnpm|yarn) (?:run )?build|(?:npx )?(?:vite|next) build)(?: --[\w./:=@%+, -]*)?', build)
                 and not any(kind != 'build' and re.search(pattern, finish_time.said_by(args.command, os.getcwd()))
                             for kind, pattern in finish_time.KINDS)):
             return None

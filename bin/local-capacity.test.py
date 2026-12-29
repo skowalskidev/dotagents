@@ -4653,6 +4653,7 @@ class MisplacedTests(unittest.TestCase):
         with mock.patch.object(finish_time, 'on_github', return_value='ci.yml'), mock.patch.object(finish_time, 'only_shows', return_value=False):
             for command in (['env', 'VITE_API_URL=http://127.0.0.1:8080', 'npm', 'run', 'build'],
                             ['bash', '-lc', 'BACKEND_URL=http://localhost:8080 npm run build'],
+                            ['bash', '-lc', "BACKEND_URL='http://localhost:8080' npm run build -- --mode=preview"],
                             ['env', 'API_URL=http://[::1]:8080', 'npm', 'run', 'build']):
                 self.assertIsNone(placed(command), command)
             for command in (['env', 'API_URL=http://127.0.0.1:8080', 'npm', 'test'],
@@ -4661,6 +4662,12 @@ class MisplacedTests(unittest.TestCase):
                             ['env', 'SITE_URL=http://localhost:8080', 'npm', 'run', 'build'],
                             ['env', 'API_URL=http://localhost.example.invalid:8080', 'npm', 'run', 'build'],
                             ['bash', '-lc', 'echo API_URL=http://localhost:8080 && npm run build'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label="$(ssh node npm run build)"'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label="`ssh node npm run build`"'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --file=<(ssh node npm run build)'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label=$OTHER'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build\nnpm test'],
+                            ['env', 'API_URL=http://localhost:8080', 'npm', 'run', 'build', '--', '--label=$(ssh node npm run build)'],
                             ['env', 'API_URL=http://localhost:8080', 'API_URL=https://api.example.invalid', 'npm', 'run', 'build'],
                             ['env', 'API_URL=http://localhost:8080', 'API_URL=', 'npm', 'run', 'build'],
                             ['env', 'API_URL=http://localhost:8080', 'SERVER_URL=https://api.example.invalid', 'npm', 'run', 'build'],
