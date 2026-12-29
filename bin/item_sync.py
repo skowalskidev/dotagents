@@ -405,6 +405,8 @@ def _one(profile, login, here, store, seen, as_it_is=False):
             if not as_it_is and len(left) > 20 and len(left) * 2 > sum(not row["gone"] for _, row in known.values()):
                 raise Stop(f"{len(left)} items left the file at once: nothing was marked as gone. Look at the file; `off` and `on` again takes it as it is")
             wanted += [dict(id=i, home=here, project=row["project"], key=row["key"], rev=row["rev"], body=row["body"], gone=True) for i, row in left]
+        if fresh and not wanted:
+            keep()  # with nothing to send no place was kept, and each pass read the same 2,300 rows again: 440 MB an hour (29 Dec 2026)
         fresh = {}
         for some in parts(wanted):
             seen["sent"] = [item["id"] for item in some]

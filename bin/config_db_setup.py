@@ -14,6 +14,7 @@
   config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
   config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
+  config_db_setup.py close-area <profile> moved [--dry-run]   end the tasks of the area `moved`; counts before and after
 
 Levels for --login: worker, lead, orchestrator, human (the hook that writes the human's words), cleanup.
 The account's key (<profile>.key) and all passwords, the owner's too, stay in this machine's private folder (mode 600), so that
@@ -63,6 +64,8 @@ TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
 TIDY_ROWS = 500
+LATE_WAIT_S = 2 * 3600  # a write that waits longer than this was passed over by two hourly drains
+MOVED = "moved"  # the area of the tasks whose real rows went to the open work record on 26 Dec 2026
 CLOCK_OFF_S = 5
 
 
@@ -142,10 +145,7 @@ def ask_password(owner):
 # --- this machine's connection files ---------------------------------------------------------------------------------
 
 def services():
-    parser = configparser.ConfigParser(interpolation=None)
-    with contextlib.suppress(OSError):
-        parser.read_string((db.files() / "pg_service.conf").read_text(encoding="utf-8"))
-    return parser
+    return db.services()
 
 
 def pass_lines():
@@ -650,10 +650,11 @@ def part_public(profile):
 
 
 def part_waiting(profile):
+    """A reading only: the calls and the hourly drain send. A short wait is no fault."""
     room = db.waiting_room(profile)
-    db.send_waiting(profile)  # a short loss of the network leaves a few until the next call: only what cannot go now is a fault
-    left = {place: len(db.kept(room, place)) for place in ("waiting", "refused")}
-    expect(not any(left.values()), f"{left['waiting']} writes wait and {left['refused']} were refused: config_db.py waiting")
+    late = sum(db.age_s(path) > LATE_WAIT_S for place in db.LISTS for path in db.kept(room, place))
+    refused = len(db.kept(room, "refused"))
+    expect(not late and not refused, f"{late} writes have waited over {LATE_WAIT_S // 3600} h and {refused} were refused: config_db.py waiting")
 
 
 def part_size(profile):
@@ -705,7 +706,7 @@ def check(names=()):
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
                  ("nobody else is in its organization", part_alone),
-                 ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
+                 ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write waits long or was refused", part_waiting),
                  ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:
@@ -713,6 +714,36 @@ def check(names=()):
         orchestrator_log.signal("config-db-check", databases=bases, failed=failed)
     print(f"config-db: {'OK' if not failed else f'{failed} to fix'}")
     return 1 if failed else 0
+
+
+# --- old copies -----------------------------------------------------------------------------------------------------
+
+def close_area(profile, area, dry=False):
+    """Ends the tasks of the area `moved`, so no reading shows them as open work. A question one still asked goes to its text."""
+    if area != MOVED:
+        raise Stop(f"only the area {MOVED} is closed this way, not {area!r}")
+    who = owner_word(profile) if profile in services() else None
+    if not who:
+        raise Stop(f"no owner's password for {profile} here: run it on the home machine")
+
+    def count():
+        got = json.loads(as_owner(*who, f"select coalesce(json_object_agg(status, n), '{{}}') from (select status, count(*) as n "
+                                        f"from config.task where area = {db.literal(MOVED)} group by status) t;"))
+        return got, ", ".join(f"{got.get(s, 0)} {s}" for s in ("open", "claimed", "waiting", "done", "dropped"))
+
+    before, told = count()
+    print(f"config-db: {profile}, tasks of the area {MOVED}, before: {told}")
+    if dry:
+        print(f"config-db: dry run: {sum(before.get(s, 0) for s in ('open', 'claimed', 'waiting'))} would be closed; nothing was changed")
+        return
+    as_owner(*who, f"""update config.task set status = 'dropped', outcome = 'moved to the open work record', owner = coalesce(owner, created_by),
+        body = case when question is null then body else concat_ws(E'\\n\\n', nullif(body, ''), 'Asked: ' || question) end,
+        needs_level = null, question = null, lease_until = null, finished_at = clock_timestamp(), updated_at = clock_timestamp()
+        where area = {db.literal(MOVED)} and status in ('open', 'claimed', 'waiting');""")
+    after, told = count()
+    print(f"config-db: {profile}, tasks of the area {MOVED}, after: {told}")
+    import orchestrator_log
+    orchestrator_log.signal("config-db-old-copies", left=sum(after.get(s, 0) for s in ("open", "claimed", "waiting")))
 
 
 # --- the night --------------------------------------------------------------------------------------------------------
@@ -791,6 +822,10 @@ def main(argv=None):
     own.add_argument("machine")
     own.add_argument("--on", default="", metavar="ssh name")
     commands.add_parser("retire-shared").add_argument("profile")
+    old = commands.add_parser("close-area")
+    old.add_argument("profile")
+    old.add_argument("area")
+    old.add_argument("--dry-run", action="store_true")
     commands.add_parser("take-logins")
     call = commands.add_parser("api")
     for word in ("profile", "method", "path"):
@@ -813,6 +848,9 @@ def main(argv=None):
             return 0
         if args.command == "retire-shared":
             retire_shared(args.profile)
+            return 0
+        if args.command == "close-area":
+            close_area(args.profile, args.area, args.dry_run)
             return 0
         if args.command == "check":
             return check(args.profiles or mine)

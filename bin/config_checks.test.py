@@ -611,6 +611,28 @@ class Runs(Case):
         self.assertTrue(all(r["why"] for r in checks.values() if r["state"] == "skip"))
 
 
+    def test_a_server_reads_its_own_connections_without_a_turn(self):
+        """29 Dec 2026: 897 writes waited on a server whose own folder has no database, and its check was skipped."""
+        asked = []
+        for has in (False, True):
+            with mock.patch.object(cc, "is_home", return_value=False), mock.patch.object(cc, "connected", return_value=["acme"], create=True), \
+                    mock.patch.object(cc, "has_database", return_value=has), \
+                    mock.patch.object(cc, "ask_database", lambda verb, what, **v: asked.append(what) or (75, {})):
+                checks = self.answers(database=("red", [("acme:wait", "acme: waits")], ""))["checks"]
+            self.assertEqual(checks["database"]["state"], "red", has)
+        self.assertFalse([w for w in asked if w.startswith("turn_")])
+
+    def test_every_real_run_starts_the_drain_of_the_waiting_writes(self):
+        import config_db
+        with mock.patch.object(config_db, "poke") as drained, mock.patch("item_sync.poke"), mock.patch.object(cc, "hand_over"), \
+                mock.patch.object(cc, "bring_in"), mock.patch.object(cc.subprocess, "Popen"):
+            self.answers()
+            drained.assert_not_called()
+            os.environ.pop("AGENT_CHECKS_NOW")
+            self.answers()
+            drained.assert_called_once_with()
+
+
 class Counts(Case):
     """What goes to the database, with its answers played here."""
     def run_with(self, got, fence=7, code=0):

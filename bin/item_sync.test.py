@@ -234,6 +234,33 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(items.run("personal", ("promise",))["promise"], (1, 0, 0))
             self.assertEqual(len(judged), 4, "an item that is as it was sent is not judged again")
 
+    def test_a_row_is_read_once_also_when_nothing_is_sent(self):
+        """29 Dec 2026: a pass with nothing to send kept no place, so each one read the same 2,300 rows again, 440 MB an hour."""
+        def passes(count):
+            got, ask = [], records.ask
+            def counted(profile, login, call, **kw):
+                rows = ask(profile, login, call, **kw)
+                got.extend(rows if "item_after" in call else [])
+                return rows
+            with mock.patch.object(records, "ask", counted):
+                for _ in range(count):
+                    items.run("personal", ("queue",))
+            return len(got)
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, name) for name in "abc"]))
+            self.assertGreaterEqual(passes(2), 3)  # sends them, then reads its own rows back
+            self.assertEqual(passes(2), 0, "its own rows")
+        with self.on("two") as home:
+            (home / "parked.json").write_text("[]")
+            self.assertGreaterEqual(passes(1), 3)
+            self.assertEqual(passes(2), 0, "the rows of another machine")
+            row, = (r for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0) if r["key"] == "a" and r["home"].startswith("one-"))
+            items.change("personal", row["id"], {"priority": "high"})
+            self.assertEqual(passes(2), 1, "a change is read, once")
+        with self.on("one") as home:
+            items.run("personal", ("queue",))
+            self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", None, None])
+
     def test_a_file_that_is_in_use_waits_for_its_changes(self):
         import fcntl
         with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):  # these entries carry no folder of their own
@@ -351,7 +378,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             row = {"day": "2026-12-26", "orchestrator": True, "chat": "c", "requests": 4, "ten": {"2": {"value": 3, "miss": False}, "4": {"unread": True, "value": None}}}
             with mock.patch("kpi.day_rows", return_value=[row]):
                 self.assertEqual(feed.days(1), 1)
-            self.assertEqual(db.send_waiting("personal")[1], [])
+            self.assertEqual([db.send_waiting("personal", place)[1] for place in db.LISTS], [[], []])
             see = lambda sql: self.owner(sql, "-At").stdout.strip()  # noqa: E731
             self.assertEqual(see("select check_name || ' ' || result from config.evidence"), "post-merge-suite pass")
             self.assertEqual(see("select to_agent || ' ' || body from config.message"), "lead DONE: built")

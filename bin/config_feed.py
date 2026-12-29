@@ -7,7 +7,7 @@ messages between agents, whose text goes along when the profile is on in bin/ite
   config_feed.py days [n]     the ten KPIs of the last n recorded days (default 1) as kpi_reading rows `kpi<n>.<name>`
   config_feed.py week         yesterday's ten KPIs beside the seven days before, from the record on this machine
 
-Each write waits in a private folder and goes out with the next call of bin/config_db.py, so nobody waits for the database here. A row has an id
+Each write waits in a private folder and bin/config_db.py sends it later (a message with its hourly drain), so nobody waits for the database here. A row has an id
 made from what it says: the same row sent twice stands there once. Nothing in here raises: the caller's own work is done.
 """
 # mainstream: transactional outbox, a local write now and one sender later, https://microservices.io/patterns/data/transactional-outbox.html
