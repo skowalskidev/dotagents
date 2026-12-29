@@ -81,6 +81,10 @@ def test_helper() -> None:
     check(P('```json\n{"ok": false, "reason": "no"}\n```')["ok"] is False, "a fenced verdict was not parsed")
     check(P('{"ok": "yes"}') is None, "a non-boolean ok was accepted")
     check(P("I think so") is None and P(None) is None, "prose or None was read as a verdict")
+    full = 'Evidence line one\n' + 'details stay whole ' * 500
+    parsed = P(json.dumps({'ok': False, 'reason': full, 'data': {'evidence': full}}))
+    check(parsed == {'ok': False, 'reason': full, 'data': {'evidence': full}},
+          'an agent verdict keeps all reason text, line breaks and structured evidence')
 
     os.environ["CLAUDE_HAIKU_JUDGE"] = "off"
     v = hj.judge("learning-go", {"messages": ["go"]})

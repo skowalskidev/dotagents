@@ -107,7 +107,7 @@ def line(row: dict) -> str:
     out = f'{row["class"]}: "{row["text"]}" ({row["reason"] or row["cue"]})'
     if row.get("mechanism"):
         out += f'; durable version to classify next: "{row["mechanism"]}"'
-    return out
+    return ' '.join(out.split())
 
 
 def main(argv) -> int:

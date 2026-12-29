@@ -703,7 +703,7 @@ BATCH, TEXT_CAP = 40, 1500
 ASK_WHICH = """You get numbered replies an agent wrote to the owner of an app. For each reply decide two things.
 business: does it recommend, ask for or announce a choice about an A/B test arm (keep, turn off, lock in), a price, an offer, the paywall, onboarding, ads or ad budget, taking a change back because sales moved, or which product work goes first for revenue? No for bugs, repairs, security, legal or store rules, looks with no sales claim, agent tools and settings, sending a message, walking through a test, and merging something whose choice was made before.
 shown: "both" when the reply gives a value for lifetime value against acquisition cost (LTV:CAC) and one for revenue per user; "not yet" when it says why they cannot be measured yet, names the number it should move and the date or sample at which it is read; else "missing".
-Answer with one JSON object: {"replies": [{"n": 1, "business": true, "shown": "missing", "pick": "the choice in at most 12 words"}]}, one entry per reply."""
+Answer with one JSON object: {"replies": [{"n": 1, "business": true, "shown": "missing", "pick": "the choice"}]}, one entry per reply."""
 
 
 def replies(root: str, days: float = 1, now: float | None = None, ask=None) -> dict:
@@ -730,7 +730,7 @@ def replies(root: str, days: float = 1, now: float | None = None, ask=None) -> d
                 out['shown'] += by[n]['shown'] != 'missing'
                 if by[n]['shown'] == 'missing':
                     out['missing'].append({'at': dt.datetime.fromtimestamp(reply['t']).astimezone().isoformat(timespec='minutes'),
-                                           'chat': reply['sid'], 'pick': str(by[n].get('pick') or '')[:160]})
+                                           'chat': reply['sid'], 'pick': str(by[n].get('pick') or '')})
     out['share'] = round(out['shown'] / out['decisions'], 3) if out['decisions'] else None
     _append(out)
     return out

@@ -249,8 +249,8 @@ def parse_reply(text: str):
         return None
     if not isinstance(obj, dict) or not isinstance(obj.get("ok"), bool):
         return None
-    out = {"ok": obj["ok"], "reason": " ".join(str(obj.get("reason", "")).split())[:200]}
-    if isinstance(obj.get("data"), (dict, list)) and len(json.dumps(obj["data"])) <= 6000:
+    out = {"ok": obj["ok"], "reason": str(obj.get("reason", ""))}
+    if isinstance(obj.get("data"), (dict, list)):
         out["data"] = obj["data"]  # structured kinds (decision-*) answer with a data object besides ok/reason
     return out
 

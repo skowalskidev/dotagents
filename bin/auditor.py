@@ -175,10 +175,61 @@ def dashboards():
     return module
 
 
-def plan_text(state):
-    """Its steps in order with the state each one has, without the pictures and links around them."""
-    return "\n".join(f"{i}. [{s['status']}] {s['title']}: {' '.join(str(s.get('summary') or '').split())[:400]}"
-                     + (f" Next: {' '.join(str(s['next']).split())[:300]}" if s.get("next") else "") for i, s in enumerate(state["sections"], 1))
+def plan_text(state, room=CAP - 100, stats=None):
+    """Keep whole text or cap long fields at one common length, preserving main's 400/300 floors when they fit.
+
+    All markers count against room. Marker removal at a field's full length makes size discontinuous,
+    so search the monotone intervals between field lengths and floors instead of one global bisection.
+    """
+    fields = [(i, key, str(s.get(key) or ''), floor) for i, s in enumerate(state['sections'])
+              for key, floor in (('summary', 400), ('next', 300))]
+    def render(level=None, floors=True):
+        sections, shortened = [dict(s) for s in state['sections']], []
+        for i, key, value, floor in fields:
+            kept = len(value) if level is None else min(len(value), max(floor if floors else 0, level))
+            sections[i][key] = value[:kept] + (f' [{key} shortened; full text remains in the plan]' if kept < len(value) else '')
+            if key == 'summary' and kept < len(value):
+                shortened.append(kept)
+        text = '\n'.join(f"{i}. [{s['status']}] {s['title']}: {s['summary']}"
+                         + (f" Next: {s['next']}" if s['next'] else '') for i, s in enumerate(sections, 1))
+        return text, shortened
+    text, shortened = render()
+    floors_fit = True
+    if room is not None and len(text) > max(0, room):
+        room = max(0, room)
+        floors_fit = len(render(0)[0]) <= room
+        levels = sorted({0, *(len(value) for _, _, value, _ in fields),
+                         *(min(len(value), floor) for _, _, value, floor in fields if floors_fit)}, reverse=True)
+        cache = {}
+        def candidate(level):
+            if level not in cache:
+                cache[level] = render(level, floors_fit)
+            return cache[level]
+        chosen = 0
+        for index, high in enumerate(levels):
+            if len(candidate(high)[0]) <= room:
+                chosen = high
+                break
+            if index + 1 == len(levels):
+                continue
+            low, upper = levels[index + 1] + 1, high - 1
+            if low <= upper and len(candidate(low)[0]) <= room:
+                while low < upper:
+                    middle = (low + upper + 1) // 2
+                    if len(candidate(middle)[0]) <= room:
+                        low = middle
+                    else:
+                        upper = middle - 1
+                chosen = low
+                break
+        text, shortened = candidate(chosen)
+        if len(text) > room:
+            marker = '\n[Plan text shortened to fit the audit input budget; full text remains in the plan]'
+            text = text[:max(0, room - len(marker))] + marker[:room]
+            shortened = [0]  # even the floors and markers cannot fit; never claim a retained prefix
+    if stats is not None:
+        stats.update(summary_shortened=bool(shortened), min_shortened_summary_chars=min(shortened, default=0), floors_fit=floors_fit)
+    return text
 
 
 def his_words(root, since, until):
@@ -286,10 +337,20 @@ def look(path, root, kept, now, send):
             log({**where, "skipped": "the subscription is near its limit"})
         kept["skipped"] = moment
         return
-    words, steps = his_words(root, now - (3 if moment == "before" else 1) * DAY_S, now), plan_text(state)
-    notes = plan_log(content, min(LOG_CAP, CAP - 100 - len(steps)))
+    words = his_words(root, now - (3 if moment == "before" else 1) * DAY_S, now)
+    legacy = '\n'.join(f"{i}. [{s['status']}] {s['title']}: {' '.join(str(s.get('summary') or '').split())[:400]}"
+                       + (f" Next: {' '.join(str(s['next']).split())[:300]}" if s.get('next') else '')
+                       for i, s in enumerate(state['sections'], 1))
+    notes = plan_log(content, min(LOG_CAP, max(0, CAP - 100 - len(legacy))))
+    room = CAP - 100 - len(notes) - (len("\n\nTHE PLAN'S OWN LOG\n") if notes else 0)
+    plan_stats = {}
+    raw_steps, steps = plan_text(state, room=None), plan_text(state, room=room, stats=plan_stats)
     texts = {"words": words, "plan": steps + (f"\n\nTHE PLAN'S OWN LOG\n{notes}" if notes else ""), "evidence": evidence(root, now, words + "\n" + steps)}
     got, meta = call(brief(texts["words"], texts["plan"], texts["evidence"], moment))
+    import orchestrator_log
+    orchestrator_log.signal('auditor-plan-input', long_summary=any(len(str(s.get('summary') or '')) > 400 for s in state['sections']),
+                            fits=len(raw_steps) <= room, whole_summaries=all(str(s.get('summary') or '') in steps for s in state['sections']),
+                            audited=got is not None, plan_chars=len(texts['plan']), **plan_stats)
     run = uuid.uuid4().hex[:8]
     kept["tries"] = 0 if got else kept["tries"] + 1
     log({"run": run, **where, "texts": texts, **meta, **(got or {"failed": True})})

@@ -770,8 +770,8 @@ def report(days=WINDOW_DAYS, question="", now=None):
             for v in got["verdicts"]:
                 if v["question"] == question and v["verdict"] == "no":
                     e = shown[v["excerpt"]]
-                    quote = " ".join(v["quote"].split())[:200] if e.get("login") in mine else f"the words show in a chat of the {e.get('login') or 'other'} login only"
-                    print(f"{day} {v['excerpt']} | chat {e['chat']} {ask_audit.local(e['at'])} | {quote}")
+                    quote = v["quote"] if e.get("login") in mine else f"the words show in a chat of the {e.get('login') or 'other'} login only"
+                    print(f"{day} {v['excerpt']} | chat {e['chat']} {ask_audit.local(e['at'])} | {' '.join(quote.split())}")
         return 0
     have, last = by_day(), date_of(now - DAY)
     rates = [(yes / n, q["id"], yes, n) for q in questions() for yes, n in [rate(have, q["id"], last)] if n]

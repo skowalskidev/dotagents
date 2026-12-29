@@ -48,6 +48,9 @@ sit = {"ok": False, "reason": "tied to limits closing in", "source": "stub",
 r = ld.classify("new tasks use the other provider", judge=judge_of(sit))  # no cue: only the model catches it
 check(r["class"] == "SITUATIONAL" and not r["lands"] and "headroom" in r["mechanism"], f"model situational: {r}")
 check("durable version" in ld.line(r), f"hand-back line names the mechanism: {ld.line(r)}")
+multiline = dict(r, reason='First point.\nSecond point | with a bar.')
+check('\n' not in ld.line(multiline) and multiline['reason'].count('\n') == 1,
+      'the human line folds whitespace while stored reasons stay whole')
 perm = {"ok": True, "reason": "standing rule", "source": "stub", "data": {"class": "PERMANENT", "cue": "", "mechanism": "x"}}
 r = ld.classify(LINK, judge=judge_of(perm))
 check(r["lands"] and r["mechanism"] == "", f"model permanent: {r}")

@@ -328,14 +328,17 @@ class Reading(Case):
 
     def test_a_quote_is_shown_to_its_own_login_only(self):
         day = "2026-03-10"
+        full = 'the secret plan\n' + 'complete permitted evidence ' * 100
         (self.state / "nights").mkdir(parents=True)
         (self.state / "nights" / f"{day}.json").write_text(json.dumps(dict(excerpts=[dict(id="e1", chat="c", at=NIGHT - DAY, login="work")],
-                                                           verdicts=[dict(excerpt="e1", question="q", verdict="no", quote="the secret plan")])))
+                                                           verdicts=[dict(excerpt="e1", question="q", verdict="no", quote=full)])))
         with mock.patch.object(online_eval, "readings", return_value=[dict(at=NIGHT, day=day)]), mock.patch.object(online_eval, "line", return_value=""):
             for who, shown in (({"personal"}, False), ({"work"}, True), (set(), False)):
                 with mock.patch.object(online_eval, "asker", return_value=who), contextlib.redirect_stdout(io.StringIO()) as out:
                     online_eval.report(question="q", now=NIGHT)
-                self.assertEqual("the secret plan" in out.getvalue(), shown, who)
+                self.assertEqual(' '.join(full.split()) in out.getvalue(), shown, who)
+                self.assertEqual(sum(line.startswith(day + ' e1 |') for line in out.getvalue().splitlines()), 1)
+        self.assertEqual(json.loads((self.state / 'nights' / f'{day}.json').read_text())['verdicts'][0]['quote'], full)
 
     def test_only_a_finished_worker_of_that_day_is_read(self):
         self.worker("done")

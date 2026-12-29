@@ -93,7 +93,8 @@ class ByItself(unittest.TestCase):
         self.now, self.sections, self.sent, self.calls = self.plan.stat().st_mtime + 60, [], [], []
         self.live, self.full, self.answer = True, None, ({"findings": [EARLY], "advice": []}, {"seconds": 1, "tokens": 2})
         state = Path(tmp.name) / "state"
-        quiet = patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp.name) / "heavy-hold.json"))
+        quiet = patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp.name) / "heavy-hold.json"),
+                           AGENT_ORCHESTRATOR_LOG=str(state / 'observations.jsonl'))
         quiet.start()
         self.addCleanup(quiet.stop)
         import ask_audit
@@ -184,6 +185,50 @@ class ByItself(unittest.TestCase):
             self.assertNotIn(gone, text)
         self.assertIn("a dated log line that covers it ends that finding", aud.role()["instructions"])
 
+    def test_a_long_summary_that_fits_is_audited_whole_and_measured(self):
+        self.steps('todo', 'todo', 'todo')
+        summary = 'First line\n' + 'required evidence ' * 80
+        self.sections[0]['summary'] = summary
+        self.tick()
+        self.assertIn(summary, self.calls[0])
+        signals = [json.loads(line) for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+        row = next(row for row in signals if row['t'] == 'auditor-plan-input')
+        self.assertTrue(row['long_summary'] and row['fits'] and row['whole_summaries'] and row['audited'])
+
+    def test_twenty_large_steps_keep_the_audit_and_the_original_log_room(self):
+        self.steps(*(['todo'] * 20))
+        for i, section in enumerate(self.sections):
+            section['summary'] = str(i).zfill(2) + 'x' * 3123
+        full_log = '\n'.join(f'- 14:05 log {i} ' + 'y' * 220 for i in range(200))
+        for content in ('', full_log):
+            with self.subTest(full_log=bool(content)):
+                self.calls.clear()
+                board = SimpleNamespace(read_plan=lambda path: (content, '', {'sections': self.sections}))
+                kept = dict(steps=[], end=self.now, text='', tries=0, waiting=[], error='')
+                with patch.object(aud, 'dashboards', lambda: board):
+                    aud.look(self.plan, self.root, kept, self.now, lambda *_: None)
+                self.assertEqual(len(self.calls), 1)
+                text = aud.rows()[-1]['texts']['plan']
+                self.assertLessEqual(len(text), aud.CAP)
+                if content:
+                    self.assertIn(aud.plan_log(content), text)
+                    self.assertIn("THE PLAN'S OWN LOG", text)
+                self.assertIn('summary shortened; full text remains in the plan', text)
+                counts = []
+                for i, section in enumerate(self.sections):
+                    line = next(line for line in text.splitlines() if line.startswith(f'{i + 1}. [todo] step {i}: '))
+                    summary = line.partition(': ')[2].split(' [summary shortened;')[0]
+                    self.assertGreaterEqual(len(summary), min(400, len(section['summary'])), f'step {i} lost main\'s visible prefix')
+                    self.assertTrue(summary.startswith(section['summary'][:400]))
+                    counts.append(len(summary))
+                self.assertEqual(len(set(counts)), 1, 'long summaries share one common retained length')
+                signals = [json.loads(line) for line in Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()]
+                row = [row for row in signals if row['t'] == 'auditor-plan-input'][-1]
+                self.assertTrue(row['summary_shortened'] and row['floors_fit'] and row['audited'])
+                self.assertEqual(row['min_shortened_summary_chars'], min(counts))
+                self.assertGreaterEqual(row['min_shortened_summary_chars'], 400)
+        self.assertFalse(any('skipped' in row for row in aud.rows()))
+
     def test_a_changed_plan_gets_one_look_at_the_end_of_the_day(self):
         self.steps("doing", "doing")
         self.tick()
@@ -256,6 +301,26 @@ class ByItself(unittest.TestCase):
         with patch.object(aud, "dashboards", lambda: SimpleNamespace(read_plan=read)):
             self.assertEqual((self.tick(), self.tick(1800)), (1, 1))
         self.assertEqual([r["plan"] for r in aud.rows() if "skipped" in r], ["a-plan.md"])
+
+
+class CompletePlanText(unittest.TestCase):
+    def test_common_length_preserves_summary_and_next_floors_including_markers(self):
+        state = dict(sections=[dict(status='todo', title=f'Step {i}', summary='s' * 1000, next='n' * 1000) for i in range(20)])
+        text = aud.plan_text(state, room=20_000)
+        self.assertLessEqual(len(text), 20_000)
+        for line in text.splitlines():
+            summary, next_step = line.partition(': ')[2].split(' Next: ')
+            self.assertGreaterEqual(len(summary.split(' [summary shortened;')[0]), 400)
+            self.assertGreaterEqual(len(next_step.split(' [next shortened;')[0]), 300)
+        self.assertEqual(aud.plan_text(state, room=100_000), aud.plan_text(state, room=None))
+
+    def test_the_auditor_receives_whole_summaries_and_next_steps(self):
+        summary = 'first line\n' + 'all required summary details ' * 100
+        next_step = 'all required next steps ' * 100
+        text = aud.plan_text({'sections': [{'status': 'todo', 'title': 'Check', 'summary': summary, 'next': next_step}]})
+        self.assertIn(summary, text)
+        self.assertIn(next_step, text)
+        self.assertEqual(aud.plan_text({'sections': []}), '')
 
 
 if __name__ == "__main__":

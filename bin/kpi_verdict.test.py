@@ -602,6 +602,12 @@ class Replies(unittest.TestCase):
             self.assertEqual((k.due(), k.score()['scored']), ([], 0), 'the verdict ledger beside it is untouched')
         return out, asked
 
+    def test_an_agent_verdict_keeps_the_complete_business_pick(self):
+        full = 'the complete choice and evidence\n' + 'required context ' * 100
+        out, _ = self.run_it(['I recommend keeping the yearly price.'],
+                            {'replies': [{'n': 1, 'business': True, 'shown': 'missing', 'pick': full}]})
+        self.assertEqual(out['missing'][0]['pick'], full)
+
     def test_only_picks_reach_the_model_and_a_pick_without_the_numbers_is_named(self):
         out, asked = self.run_it(
             ['Reply `price A` (recommended) to keep the yearly price.', 'The build is green.',
