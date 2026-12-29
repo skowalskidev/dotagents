@@ -2080,7 +2080,7 @@ check("Parity" in rows(gate.check_body(PORT_BODY, HTML, 0, title=PORT_TITLE)),
       "a port PR with no ## Parity section passed the gate")
 check("Parity" not in rows(gate.check_body(PORT_BODY, HTML, 0, title="Fix the port lane registry")),
       "a non-port title was held to the Parity section")
-check("Parity" in rows(gate.check_body(PASSING, HTML, 0, title="POI-1 Billing", brief="Build the Android counterpart "
+check("Parity" in rows(gate.check_body(PASSING, HTML, 0, title="ABC-1 Billing", brief="Build the Android counterpart "
                                                                                       "of the iPhone app.")),
       "a port named only in the ticket or brief did not owe the Parity section")
 PARITY = ("## Parity\n\n| State | Source (iPhone) | Port (Android) | Test | Verdict |\n| --- | --- | --- | --- | --- |\n"
