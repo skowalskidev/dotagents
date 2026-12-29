@@ -5226,6 +5226,13 @@ CONTRACTS: dict[str, dict] = {
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
             "repository or number is refused with the words to write it out. The API merge of a branch into main is one too. A merge in a script, an alias, a program or a heredoc fed to a shell is not seen, and the file says so.",
             "A crash, an exit of a part included, lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",
+            "A lock that another program never lets go changes no answer: all writes of the guard together wait 2 s for it, the answer then says "
+            "what was not written, a result of another machine that cannot be written still counts, the row after the last moment has 1 s, a crash "
+            "behind a hold that already stands keeps the hold, and the last moment with what follows stays 2 s under the host's limit; every other writer waits as before.",
+            "A result of another machine that the locked record cannot take is set down in a file of its own beside it, read with the record from then on "
+            "and taken in by the next row written; one nobody can read holds its commit like a torn line.",
+            "Where the command names no repository and git does not say the folder's origin (too slow, an error), the merge is held with the words to write it out; "
+            "a folder that has no origin is followed by nobody, as before.",
             "Advises on wait-for-merge text in Agent/Task/native worker briefs, hc send hand-backs and next-input context; approved or queued dependency code is integrated immediately, while undecided design waits name the decision. The advice never denies.",
             "Replays the 2026-12-10 hand-backs (#2076 BLOCKED standard, #2036 PASS light, #2057 CI red) as merges in "
             "hooks/merge-record-guard.test.py.",

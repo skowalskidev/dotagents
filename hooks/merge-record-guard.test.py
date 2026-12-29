@@ -1806,5 +1806,227 @@ class MainStaysOutUntilHisWord(Case):
         self.assertIn("REFUSE: Too early", out.getvalue())
 
 
+def locked_for_good(test, file, seconds=60):
+    """A second program that holds the lock of this file, as one that compacts it does, and never lets go within any limit here."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                               f"print('held', flush=True)\ntime.sleep({seconds})", str(file)], stdout=subprocess.PIPE, text=True)
+    test.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+    test.assertEqual(holder.stdout.readline(), "held\n")
+    return holder
+
+
+HOST_S = next(h["timeout"] for h in json.loads((ROOT / "contracts/bash_guards.json").read_text())["handlers"] if "merge-record-guard" in h["command"])
+
+
+class ALockNobodyLetsGo(Ordered):
+    """29 Dec 2026: a hold wrote its row while another program held the record's lock. The write had no end, the host stopped the guard
+    at its limit, and a guard that is stopped gives no answer: the merge passed (https://code.claude.com/docs/en/hooks)."""
+
+    def program(self):
+        """(what the hook says, its seconds) when it runs as the program it is and is stopped where the host stops it."""
+        (self.dir / "bin/gh").write_text("#!/bin/sh\necho billing/charge.py\n")  # the changed files of the pull request
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.shop)})
+        began = time.monotonic()
+        try:
+            p = subprocess.run([sys.executable, str(GUARD)], input=call, capture_output=True, text=True, timeout=HOST_S)
+        except subprocess.TimeoutExpired:
+            self.fail(f"no answer within {HOST_S} s: the host stops the guard here and the merge passes")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return (json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}), time.monotonic() - began
+
+    def test_a_merge_that_must_be_held_is_held_and_says_what_was_not_written(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said["permissionDecision"], "deny")
+        for part in ("his order o7 stands", "money, access or data", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+        self.assertEqual(len(self.alerted()), 1, "the open row has a lock of its own and is still set down")
+
+    def test_a_merge_that_may_pass_passes_and_says_what_was_not_written(self):
+        self.gate("Screenshots: missing")
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertNotIn("permissionDecision", said)
+        for part in ("merges on his order o7", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["additionalContext"])
+        self.assertLess(took, 8)
+
+    def test_a_merge_with_nothing_to_write_passes_without_a_word(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said, {})
+        self.assertLess(took, 8)
+
+    def test_with_everything_hung_the_answer_comes_within_13_and_a_half_seconds(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        locked_for_good(self, mr.path())
+        for name in ("git", "gh", "hc"):
+            (self.dir / "bin" / name).write_text("#!/bin/sh\nexec sleep 30\n")
+            (self.dir / "bin" / name).chmod(0o755)
+        for command in (MERGE, f"gh pr merge 7 --match-head-commit {H}"):
+            began = time.monotonic()
+            p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.shop)}),
+                               capture_output=True, text=True, timeout=HOST_S)
+            self.assertLess(time.monotonic() - began, 13.5, command)
+            self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", (command, p.stdout, p.stderr))
+
+    def hook(self, **patched):
+        """(what the whole hook answers, its seconds) in this program, the given names of the guard replaced."""
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.shop), "tool_input": {"command": MERGE}}
+        with patch.multiple(guard, done=lambda late: 0, **patched), patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), \
+                contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            guard.hook()
+            took = time.monotonic() - began
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}, took
+
+    def test_a_failure_from_another_machine_that_cannot_be_written_here_still_holds(self):
+        self.gate(at="2026-12-25T01:00:00Z")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        there = json.dumps({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "missing": 1, "rows": ["Money: seen to fail"]})
+        self.files.return_value = ["billing/charge.py"]
+        locked_for_good(self, mr.path())
+        with patch.object(machine_allocator, "run_hc", return_value=types.SimpleNamespace(returncode=0, stdout=there + "\n", stderr="")):
+            said, took = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        self.assertIn("Money: seen to fail", said["permissionDecisionReason"])
+        self.assertIn("Not written", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_when_time_runs_out_the_row_about_it_waits_no_longer_either(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.hook(LAST=1, verdict=lambda *_: time.sleep(30))
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("could not be judged", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_what_breaks_while_a_hold_is_written_down_does_not_lose_the_hold(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        self.files.return_value = ["billing/charge.py"]
+        with patch.object(mr, "leave_held", side_effect=TypeError("x")):
+            said, _ = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny")
+        self.assertEqual([r["error"] for r in mr.events("merge-record-crash")], ["TypeError"])
+
+    def test_every_other_writer_waits_for_the_lock_as_before(self):
+        self.gate()
+        self.program()
+        self.hook()
+        import orchestrator_log
+        self.assertIsNone(orchestrator_log.LOCK_WAIT)
+        file = mr.path()
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                                   "print('held', flush=True)\ntime.sleep(3)", str(file)], stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline()
+        began = time.monotonic()
+        self.gate(at="2026-12-25T05:00:00Z")
+        self.assertGreater(time.monotonic() - began, guard.WAIT)
+        holder.communicate()
+        self.assertEqual(len(mr.rows()), 2)
+
+    def test_the_last_moment_and_what_follows_stay_under_the_hosts_limit(self):
+        settings = json.loads((ROOT / "settings.json").read_text())["hooks"]["PreToolUse"]
+        limits = [HOST_S, *(h["timeout"] for one in settings for h in one["hooks"] if "merge-record-guard" in h["command"])]
+        self.assertEqual(len(limits), 2)
+        self.assertLessEqual(guard.LAST + guard.AFTER, min(limits) - 2, "2 s stay for the start of the program")
+        self.assertLess(guard.WAIT, guard.LAST - guard.LIMIT + 1)
+
+
+class AResultTheRecordCouldNotTake(Case):
+    """29 Dec 2026: another machine's FAIL counted for the one merge that could not write it, and was gone for the next."""
+
+    def merge(self, answer):
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": MERGE}}
+        with patch.object(machine_allocator, "run_hc", return_value=answer), patch.object(guard, "done", lambda late: 0), \
+                patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
+            guard.hook()
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}
+
+    def test_a_failure_from_there_still_holds_after_the_lock_is_gone_and_that_machine_is_silent(self):
+        self.gate(at="2026-12-25T01:00:00Z")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        there = json.dumps({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "missing": 1, "rows": ["Money: seen to fail"]})
+        holder = locked_for_good(self, mr.path(), seconds=4)
+        said = self.merge(types.SimpleNamespace(returncode=0, stdout=there + "\n", stderr=""))
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        holder.wait()
+        silent = types.SimpleNamespace(returncode=1, stdout="", stderr="no route")
+        said = self.merge(silent)
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        self.assertIn("Money: seen to fail", said["permissionDecisionReason"])
+        self.gate(head=H2)  # the next row written takes it in
+        self.assertIn(("FAIL", "far"), [(r["result"], r.get("from")) for r in mr.parsed(mr.path().read_text())])
+        self.assertEqual(mr.waiting(), [])
+        self.assertIn("Money: seen to fail", self.merge(silent)["permissionDecisionReason"])
+
+    def test_an_end_between_writing_it_in_and_removing_its_file_leaves_it_twice_and_never_loses_it(self):
+        self.gate()
+        mr.set_down({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "rows": ["Money: seen to fail"], "from": "far"})
+        with patch.object(Path, "unlink", side_effect=OSError("ended here")):
+            self.gate(head=H2)
+        self.assertEqual([r["head"] for r in mr.rows()].count(H), 3)
+        self.assertIn("Money: seen to fail", self.held())
+        self.gate(head=H2, at="2026-12-25T03:00:00Z")
+        self.assertEqual(mr.waiting(), [])
+        self.assertIn("Money: seen to fail", self.held())
+
+    def test_one_that_gets_its_final_name_between_the_listing_and_the_reading_is_read(self):
+        self.gate()
+        mr.set_down({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "rows": ["Money: seen to fail"], "from": "far"})
+        (file, _, _), = mr.waiting()
+        with patch.object(Path, "glob", return_value=[file.with_name(file.stem + ".x1_y2.half")]):  # the name it had when the folder was listed
+            self.assertEqual([row["rows"] for _, row, _ in mr.waiting()], [["Money: seen to fail"]])
+
+    def test_one_that_is_half_written_unreadable_or_too_large_holds_its_commit_until_a_newer_check(self):
+        for name in (f"landing-gates.waiting-{H}-0.abc.half", f"landing-gates.waiting-{H}-0.json"):
+            file = self.dir / name
+            self.gate()
+            file.write_text('{"at": "2026-12-25T02:00:00Z", "head": "55')
+            self.assertIn(mr.UNREADABLE, self.held(), name)
+            self.gate(head=H2)
+            self.assertTrue(file.exists(), "what nobody could read is never removed")
+            self.gate(at="2999-01-01T00:00:00Z")
+            self.assertEqual(self.held(), "", name)
+            file.unlink()
+            (self.dir / "landing-gates.jsonl").unlink()
+        self.gate()
+        mr.set_down({"at": "2999-01-01T00:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "PASS", "rows": []})
+        self.assertEqual(self.held(), "")
+        with patch.object(mr, "MOST", 10):
+            self.assertIn(mr.UNREADABLE, self.held())
+
+
+class AnOriginNobodyCanRead(Case):
+    """29 Dec 2026: `gh pr merge 7` with no -R passed when git took over 2 s: no origin read as a repository nobody follows."""
+    BARE = f"gh pr merge 7 --match-head-commit {H} --squash"
+
+    def git_says(self, script):
+        (self.dir / "bin/git").write_text("#!/bin/sh\n" + script + "\n")
+        (self.dir / "bin/git").chmod(0o755)
+
+    def test_a_git_that_hangs_or_fails_holds_with_the_words_to_write_the_repository_out(self):
+        for script in ("exec sleep 30", "echo 'fatal: detected dubious ownership' >&2; exit 128"):
+            self.git_says(script)
+            call = json.dumps({"tool_name": "Bash", "tool_input": {"command": self.BARE}, "cwd": str(self.dir)})
+            p = subprocess.run([sys.executable, str(GUARD)], input=call, capture_output=True, text=True, timeout=HOST_S)
+            said = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}
+            self.assertEqual(said.get("permissionDecision"), "deny", (script, p.stdout, p.stderr))
+            for part in ("git did not say which repository", "-R <owner/name>"):
+                self.assertIn(part, said["permissionDecisionReason"])
+
+    def test_a_folder_that_truly_has_no_origin_is_followed_by_nobody_as_before(self):
+        self.assertEqual(self.held(self.BARE), "")  # no checkout at all
+        subprocess.run(["git", "init", "-q", str(self.dir)], check=True)
+        self.assertEqual(self.held(self.BARE), "")  # a checkout without a remote
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)
