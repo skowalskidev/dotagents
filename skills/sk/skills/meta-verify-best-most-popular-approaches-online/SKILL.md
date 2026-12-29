@@ -14,8 +14,6 @@ Compose, never restate:
 - `/sk:plan-research` owns the evidence method: fan-out, adversarial verify, ranking, self-improve.
 - `references/research.md` owns §§ Source order, Claims about third parties (one platform owner's
   page per target platform), Who benefits if you act on this?, Independent judges and Proportion.
-- `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools owns the adoption bar
-  and how to cite an adoption signal.
 - `references/tldr-report-formats.md` §§ Answer the prompt, Data table and Before/after unit own the
   hand-back shape; `rules/communication.md` owns the before/after screenshot.
 

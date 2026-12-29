@@ -1,7 +1,6 @@
 # Mainstream audit: our scripts against the packages and OS facilities that do the same job
 
-The standing inventory behind `references/code-best-practices.md` § Mainstream first. Read it before
-writing or extending a script in `bin/` or `hooks/`: if the job is listed, start from the verdict.
+An inventory of 11 Dec 2026, for looking up what was compared then; nothing requires it.
 Audited 2026-12-11 (Simon: "make my config do an audit and use libs and packages ... mainstream popular
 ones not niche virus ones"), after a 7.3 GB Linux box ran out of memory because `bin/local-capacity.py`
 checked memory only when a job started. Adoption numbers were read that day from each project's GitHub
@@ -10,8 +9,6 @@ API (stars, last push) and from pypistats.org / api.npmjs.org (downloads).
 Constraint that decides most rows: config Python runs stdlib-only under whatever `python3` the host has
 (`dotfiles/Brewfile` is the dependency list), and every hook must start in well under a second. A pip
 package is therefore cited, not imported, unless the row says otherwise.
-
-DO update a row when its script changes job or a follow-up lands. TEST: every row names a primary link.
 
 ## Table
 

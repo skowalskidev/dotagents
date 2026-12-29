@@ -31,8 +31,7 @@ workaround, a config, a technique. Prefer the community-proven answer (heavily u
 documented, or from a high-adoption project) over a clever fix from an obscure or low-star source.
 Read SEVERAL sources before settling, and prefer the vendor's own docs over a blog restating them.
 
-Date-stamp anything version-sensitive and cite the adoption signal, per the bar in
-`rules/engineering-standards.md`. `rules/process.md` owns the rule this pass leans on and does not
+Date-stamp anything version-sensitive. `rules/process.md` owns the rule this pass leans on and does not
 restate: research before the second retry.
 
 ## Claims about third parties
@@ -87,7 +86,7 @@ asked of Simon on a read made THIS turn at the claim's primary source,** or pref
 | state of code, a PR, a switch or a setting | the file, `gh`, the live config or data row, read now |
 | what users or payments did | production data through a resolved connector route (`rules/connectors.md`) |
 | how a vendor behaves, what it needs from a human | the vendor's own docs (§ Claims about third parties) |
-| which package or approach is best | the reuse-first gate and `/sk:meta-verify-best-most-popular-approaches-online` |
+| which package or approach is best | `/sk:meta-verify-best-most-popular-approaches-online` |
 
 **DO check a claim that drives Simon's call a second, independent way** (a second query, the code path
 that writes the number, the owner's docs) before it reaches him, and name both reads in one line.
@@ -98,8 +97,7 @@ its source and check what else depends on it (the thing being locked in may be a
 **DO prove no agent route exists before asking Simon for a step:** read the vendor's docs for whether
 the step is needed at all and for an API that does it, run `connector_registry.py resolve <capability>`,
 then ask only what no route can do, naming both reads.
-**DO run, for every build-vs-library or library pick, the reuse-first gate
-(`references/code-best-practices.md` § Mainstream first), the verify skill and a refutation pass**
+**DO run, for every build-vs-library or library pick, the verify skill and a refutation pass**
 (the candidate's known issues, limits and alternatives, its GitHub issues) BEFORE recommending; a
 recommendation that depends on a trial waits for the trial's result.
 **DON'T** flip a recommendation across replies without a new read: each flip is a correction.
