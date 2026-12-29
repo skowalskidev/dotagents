@@ -3241,6 +3241,10 @@ class FullCpuBudget(unittest.TestCase):
                            ('memory', dict(mem_available_gib=1)), ('swap unread', dict(swap_io_mib_s=None))):
             with self.subTest(name):
                 self.assertTrue(held(plan(load_per_core=3.26, **more), 0.0), 'low load says nothing about this one')
+        there, pushed = {}, {}
+        for more, stays in (({}, False), (dict(mem_available_gib=1), True), ({}, False)):  # a new cause brings its own line to a hold that stands
+            _, pushed = alloc.sync_holds([self.BOX], {'box': plan(load_per_core=3.26, **more)}, pushed, 1000, lambda m, p: there.update(p) or True)
+            self.assertEqual(held(there, 2.5), stays)
 
     def test_the_machines_own_answer_lowers_its_rank_and_sends_new_work_elsewhere(self):
         idle = dict(self.HEALTHY, cpu_idle_percent=100, cpu_busy_percent=0, active_workers=0)
