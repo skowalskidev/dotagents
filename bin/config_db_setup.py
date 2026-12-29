@@ -63,6 +63,7 @@ TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
 TIDY_ROWS = 500
+LATE_WAIT_S = 2 * 3600  # a write that waits longer than this was passed over by two hourly drains
 CLOCK_OFF_S = 5
 
 
@@ -142,10 +143,7 @@ def ask_password(owner):
 # --- this machine's connection files ---------------------------------------------------------------------------------
 
 def services():
-    parser = configparser.ConfigParser(interpolation=None)
-    with contextlib.suppress(OSError):
-        parser.read_string((db.files() / "pg_service.conf").read_text(encoding="utf-8"))
-    return parser
+    return db.services()
 
 
 def pass_lines():
@@ -650,10 +648,11 @@ def part_public(profile):
 
 
 def part_waiting(profile):
+    """A reading only: the calls and the hourly drain send. A short wait is no fault."""
     room = db.waiting_room(profile)
-    db.send_waiting(profile)  # a short loss of the network leaves a few until the next call: only what cannot go now is a fault
-    left = {place: len(db.kept(room, place)) for place in ("waiting", "refused")}
-    expect(not any(left.values()), f"{left['waiting']} writes wait and {left['refused']} were refused: config_db.py waiting")
+    late = sum(db.age_s(path) > LATE_WAIT_S for place in db.LISTS for path in db.kept(room, place))
+    refused = len(db.kept(room, "refused"))
+    expect(not late and not refused, f"{late} writes have waited over {LATE_WAIT_S // 3600} h and {refused} were refused: config_db.py waiting")
 
 
 def part_size(profile):
@@ -705,7 +704,7 @@ def check(names=()):
                  ("the database is what the SQL files make", part_same), ("agents cannot change rows directly", part_rights),
                  ("agents can change the database without a human", part_owner), ("a new machine finds the connection in the Vault", part_kept),
                  ("nobody else is in its organization", part_alone),
-                 ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write is waiting or refused", part_waiting),
+                 ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write waits long or was refused", part_waiting),
                  ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock)]
         failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
     if bases:

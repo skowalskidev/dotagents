@@ -8,7 +8,9 @@ Supabase is the one database of a profile, shared by all its machines. DON'T run
 Simon, 27 Dec 2026: "It's gonna be a nightmare to keep backups in sync for the local postgress", and it would "use up compute resources
 and memory storage"; "I'd be wary of anything that you do that is a duplicate of anything else"; "maybe we just depend on super base".
 So the records live in the database alone, with no copy on a machine. While it is away a reader says so and goes on; a new entry waits in
-this machine's list of unsent entries, its only place until it is sent. A Postgres in a test is thrown away with it.
+this machine's list of unsent entries, its only place until it is sent. Messages between agents wait in a list of their own, so they never
+stand before a task or a decision; the hourly check of each machine empties both lists of every profile set up there, outside minutes 20 to 35.
+A Postgres in a test is thrown away with it.
 A read buffer of the lines read so far lies beside that list, because the free plan moves 5 GB a month and one list is up to 0.9 MB. It is
 no record: when it does not fit it is thrown away and read again, and nothing repairs, saves or compares it.
 DON'T make a backup of the database here. Simon, 27 Dec 2026: "It's completely redundant to pull a backup of the database", and "don't leave
@@ -109,7 +111,7 @@ production keys stay in that project's own store. The one entry in this database
 | It grows | nothing: the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the unsent list. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
 | It is read too often | the check fails when this machine has read 1.3 GB in a month (the free plan gives 5 GB to all) |
 | Clocks | the check fails when this machine's clock is over 5 s off: the record files are put in order by it |
-| A write was kept back or refused | `config_db.py waiting` |
+| A write was kept back or refused | `config_db.py waiting`; `config_db.py drain` sends what waits, for every profile here. The check fails when one has waited over 2 hours |
 | The project is gone | `config_db_setup.py setup <profile>`: a new, empty project |
 | The key no longer works | delete `<profile>.key` in `~/.config/agents/config-db`, then set-up again: one sign-in |
 
@@ -192,7 +194,7 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
 |---|---|---|
 | `evidence` | the suite's result on each landed commit | after each landing |
 | `kpi_reading` | the ten KPIs of the last two recorded days; the count of each hourly check | each night; when a count changes |
-| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out | with each `hc send` |
+| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out. No program reads it back | kept with each `hc send`, sent by the hourly check |
 | `trial` | one running trial of the config | `bin/config_repair.py` |
 
 `config_feed.py week` sets yesterday's ten beside the seven days before.

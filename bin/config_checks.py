@@ -716,6 +716,15 @@ def has_database():
         return False
 
 
+def connected():
+    """The profiles that have a connection on this machine."""
+    import config_db as db
+    try:
+        return db.services().sections()
+    except Exception:  # noqa: BLE001 - no file or a broken one: the config works without one
+        return []
+
+
 def take_turn():
     """(fence, why not). Without a fence the `once` checks are somebody else's."""
     code, answer = ask_database("do", "turn_take", name=TURN, machine=machine(), lease="5 minutes")
@@ -865,16 +874,17 @@ def run():
             return None
         at, before = now(), read_last().get("checks", {})
         FAR.clear()
-        skip, fence, base = {}, None, has_database()
+        skip, fence, base, home = {}, None, has_database(), True
         with contextlib.suppress(subprocess.SubprocessError, OSError):
             home = is_home()
             skip.update({n: "the home machine keeps these records" for n, c in CHECKS.items() if c[0] == "home" and not home})
         once = [n for n, c in CHECKS.items() if c[0] == "once"]
-        if base:
+        # A server reads its own connections, turn or no turn: what waits there is seen nowhere else.
+        server = not home and bool(connected())
+        why = "no config database for this folder's profile"
+        if base and not server:
             fence, why = take_turn()
-        else:
-            why = "no config database for this folder's profile"
-        if fence is None:
+        if fence is None and not server:
             skip.update({n: why for n in once})
         after = {}
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
@@ -919,6 +929,9 @@ def run():
             with contextlib.suppress(Exception):
                 import item_sync
                 item_sync.poke(hourly=True)
+            with contextlib.suppress(Exception):
+                import config_db
+                config_db.poke()
         return result
 
 

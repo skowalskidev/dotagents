@@ -60,6 +60,16 @@ class Alone(unittest.TestCase):
         for profile in ("personal", "acme"):
             self.assertIn(f"SKIP  {profile}: no database set up here", said)
 
+    def test_a_write_that_waits_over_2_hours_is_red_and_a_fresh_one_is_not(self):
+        room = db.waiting_room("acme")
+        db.keep(room, {"verb": "do", "what": "message_send", "values": {}, "login": "worker"})
+        with mock.patch.object(db, "query", side_effect=AssertionError("the check only reads")):
+            st.part_waiting("acme")
+            path, = db.kept(room, "messages")
+            path.rename(path.with_name(f"{st.time.time_ns() - 3 * 3600 * 10**9:020d}-old.json"))
+            with self.assertRaisesRegex(st.Stop, "1 writes have waited over 2 h"):
+                st.part_waiting("acme")
+
     def test_the_night_looks_after_each_database_and_one_fault_costs_the_other_nothing(self):
         log = self.tmp / "orchestrator-log.jsonl"
         def tidy(profile):

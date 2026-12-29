@@ -7,7 +7,8 @@ picks the database; there is no switch to reach another one.
                                                             do task_finish id=<id> attempt=1 outcome="built in 1a2b3c4"
   config_db.py add  ask|evidence|decision|trial|kpi_reading column=value ...
   config_db.py waiting                                 writes kept back and writes refused, for this profile
-  config_db.py send                                    send what was kept back now (every other call does it first)
+  config_db.py send                                    send both lists now, 50 writes of each
+  config_db.py drain                                   empty the lists of every profile set up here (the hourly check does it)
 
 Tables, columns, functions and who may use them: supabase/SCHEMA.md. Function names there start with p_; leave it out here.
 Prints one line of JSON. Exit 0 done or kept back ("queued": true), 1 refused by the database, 2 wrong use,
@@ -15,6 +16,8 @@ Prints one line of JSON. Exit 0 done or kept back ("queued": true), 1 refused by
 
 While the database is away, writes that stand on their own wait in a private folder and go out in order, each once:
 the id is made here, so a repeat changes nothing. A write the database then refuses is kept under refused/, never lost.
+Messages between agents wait in a list of their own, so hundreds of them never stand before a task, a decision or a record:
+a call that is no message leaves them to `drain`, which pauses from minute 20 to 35 of each hour.
 Connection: Postgres' own files in ~/.config/agents/config-db (or CONFIG_DB_HOME): pg_service.conf with one [profile]
 section, pgpass with the password. This program never reads the password.
 CONFIG_DB_LOGIN picks another login of the same database; its default is `user` in the section.
@@ -42,6 +45,9 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,60}")
 AWAY, REFUSED, WRONG = 75, 1, 2
 CONNECT_S, ANSWER_S = 5, 15
 SEND_AT_ONCE = 50
+DRAIN_S = 10 * 60
+MESSAGES = {"message_send", "message_read"}
+LISTS = ("waiting", "messages")  # the folders of what has not gone out, in the order a drain takes them
 HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and the nightly clean-up; no variable picks them
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
 # What a bare read shows: open rows, only the columns a turn needs.
@@ -207,9 +213,9 @@ def private(room, place):
 
 
 @contextlib.contextmanager
-def one_sender(room):
-    """Yields True for the one session that may send this profile's waiting writes; the others go on."""
-    with open(room / "lock", "w") as lock:
+def one_sender(room, place="waiting"):
+    """Yields True for the one session that may send this list; the others go on."""
+    with open(room / ("lock" if place == "waiting" else f"{place}.lock"), "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
@@ -218,8 +224,17 @@ def one_sender(room):
         yield True
 
 
+def list_of(what):
+    return "messages" if what in MESSAGES else "waiting"
+
+
 def keep(room, row):
-    atomic_file.write_text(private(room, "waiting") / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json", json.dumps(row), mode=0o600)
+    atomic_file.write_text(private(room, list_of(row["what"])) / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json", json.dumps(row), mode=0o600)
+
+
+def age_s(path):
+    """How long a kept write has waited: its name starts with the time it was kept."""
+    return time.time() - int(path.name[:20]) / 1e9
 
 
 def traffic(profile):
@@ -235,13 +250,26 @@ def kept(room, place="waiting"):
     return sorted((room / place).glob("*.json"))
 
 
-def send_waiting(profile):
-    """Sends kept writes oldest first; stops at the first that finds the database away. Returns (sent, refused rows)."""
-    room, sent, refused = waiting_room(profile), 0, []
+def part_messages(room):
+    """Messages that wait among the other writes, where all of them stood until 29 Dec 2026, move to their own list. The name stays, so their order does."""
     if not kept(room):
-        return sent, refused
+        return
     with one_sender(room) as mine:
-        for path in kept(room)[:SEND_AT_ONCE] if mine else []:
+        for path in kept(room) if mine else []:
+            if list_of(json.loads(path.read_text(encoding="utf-8"))["what"]) == "messages":
+                os.replace(path, private(room, "messages") / path.name)
+
+
+def send_waiting(profile, place="waiting", until=None):
+    """Sends one list oldest first; stops at the first that finds the database away, or at the time `until`. Returns (sent, refused rows)."""
+    room, sent, refused = waiting_room(profile), 0, []
+    part_messages(room)
+    if not kept(room, place):
+        return sent, refused
+    with one_sender(room, place) as mine:
+        for path in kept(room, place)[:SEND_AT_ONCE] if mine else []:
+            if until is not None and time.time() >= until:
+                break
             row = json.loads(path.read_text(encoding="utf-8"))
             try:
                 # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
@@ -262,6 +290,61 @@ def tell_refused(rows):
               f"(kept: config_db.py waiting)", file=sys.stderr)
 
 
+def services():
+    """The connection files of this machine: one section for each profile that is set up here."""
+    parser = configparser.ConfigParser(interpolation=None)
+    with contextlib.suppress(OSError):
+        parser.read_string((files() / "pg_service.conf").read_text(encoding="utf-8"))
+    return parser
+
+
+def quiet_window(at):
+    """(seconds to wait before a send may start, seconds from then until the next pause). A send may take ANSWER_S, so it
+    stops that much before the production quiet window."""
+    from data_broker import QUIET
+    first, after = QUIET[0] * 60 - ANSWER_S, (QUIET[1] + 1) * 60
+    into = at % 3600
+    wait = after - into if first <= into < after else 0
+    return wait, (first - (into + wait)) % 3600
+
+
+def drain(limit_s=DRAIN_S):
+    """Empties every list of every profile set up on this machine, for limit_s at most. {profile: writes sent}."""
+    wait = quiet_window(time.time())[0]
+    if wait:
+        time.sleep(wait)
+    start = time.time()
+    until = start + min(limit_s, quiet_window(start)[1])
+    turns, sent = [(profile, place) for place in LISTS for profile in services().sections()], {}
+    while turns and time.time() < until:
+        profile, place = turns.pop(0)
+        try:
+            went, refused = send_waiting(profile, place, until)
+        except (Away, Wrong) as why:  # one list that cannot go costs the others nothing
+            print(f"config-db: {profile}: {place} stay: {why}", file=sys.stderr)
+            continue
+        tell_refused(refused)
+        sent[profile] = sent.get(profile, 0) + went
+        if went + len(refused) == SEND_AT_ONCE:  # more may wait: after the others had their turn
+            turns.append((profile, place))
+    import orchestrator_log
+    left = sum(len(kept(waiting_room(profile), place)) for profile in services().sections() for place in LISTS)
+    orchestrator_log.signal("config-db-drain", sent=sum(sent.values()), left=left)
+    return sent
+
+
+def poke():
+    """One drain in the background, for the hourly check. Never raises, never waits."""
+    try:
+        if of_a_test() or not services().sections():
+            return False
+        subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "drain"], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        return True
+    except (OSError, configparser.Error):
+        return False
+
+
 def run(verb, what, values, limit=50, cwd=None, profile=None):
     """(exit code, answer) of one call, for the profile of the folder unless one is named."""
     profile = profile or profile_here(cwd)
@@ -272,9 +355,9 @@ def run(verb, what, values, limit=50, cwd=None, profile=None):
     login = None
     try:
         login = login_for(profile)
-        tell_refused(send_waiting(profile)[1])
-        # Something of ours still waits: a later write goes behind it, never past it.
-        if may_wait(verb, what, values) and kept(waiting_room(profile)):
+        tell_refused(send_waiting(profile, list_of(what))[1])
+        # Something of the same list still waits: a later write goes behind it, never past it.
+        if may_wait(verb, what, values) and kept(waiting_room(profile), list_of(what)):
             raise Away("earlier writes are still waiting")
         rows = query(profile, login, sql)
     except Refused as why:
@@ -302,21 +385,26 @@ def pairs(words):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("verb", choices=["read", "do", "add", "waiting", "send"])
+    parser.add_argument("verb", choices=["read", "do", "add", "waiting", "send", "drain"])
     parser.add_argument("what", nargs="?")
     parser.add_argument("values", nargs="*", metavar="name=value")
     parser.add_argument("--limit", type=int, default=50, choices=range(1, 501), metavar="1-500")
     args = parser.parse_args(argv)
     try:
-        if args.verb in ("waiting", "send"):
+        if args.verb == "drain":
+            code, answer = 0, {"ok": True, "sent": drain()}
+        elif args.verb in ("waiting", "send"):
             profile = profile_here()
             code, answer = 0, {"ok": True}
             if args.verb == "send":
                 login_for(profile)
-                sent, refused = send_waiting(profile)
-                tell_refused(refused)
-                answer["sent"] = sent
-            for place in ("waiting", "refused"):
+                answer["sent"] = 0
+                for place in LISTS:
+                    sent, refused = send_waiting(profile, place)
+                    tell_refused(refused)
+                    answer["sent"] += sent
+            part_messages(waiting_room(profile))
+            for place in (*LISTS, "refused"):
                 answer[place] = [json.loads(p.read_text(encoding="utf-8")) for p in kept(waiting_room(profile), place)]
         elif not args.what:
             raise Wrong(f"{args.verb} needs a name from supabase/SCHEMA.md")

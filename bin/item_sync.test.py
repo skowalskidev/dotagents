@@ -351,7 +351,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             row = {"day": "2026-12-26", "orchestrator": True, "chat": "c", "requests": 4, "ten": {"2": {"value": 3, "miss": False}, "4": {"unread": True, "value": None}}}
             with mock.patch("kpi.day_rows", return_value=[row]):
                 self.assertEqual(feed.days(1), 1)
-            self.assertEqual(db.send_waiting("personal")[1], [])
+            self.assertEqual([db.send_waiting("personal", place)[1] for place in db.LISTS], [[], []])
             see = lambda sql: self.owner(sql, "-At").stdout.strip()  # noqa: E731
             self.assertEqual(see("select check_name || ' ' || result from config.evidence"), "post-merge-suite pass")
             self.assertEqual(see("select to_agent || ' ' || body from config.message"), "lead DONE: built")
