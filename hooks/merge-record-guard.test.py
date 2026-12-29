@@ -12,6 +12,7 @@ import io
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -475,37 +476,29 @@ HIS_WORDS = {
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
         "you can merge again", "feel free to merge it in the boat when it is ready", "don't stop", "don't wait", "stop all the animations",
-        "ok so do that ie automerge", "merge it to main", "yup lgtm merge it", "i said to merge it", ("yes", ASK), ("yup", ASK), ("of course", ASK),
-        ("yes merge", ASK), ("ok merge", ASK), ("merge", ASK), ("merge it", ASK), ("merge it after checks pass", ASK), ("go", ASK), ("yes", TWO),
-        ("yup", TWO), ("of course", TWO), ("yes merge", TWO), ("ok merge", TWO), ("merge", TWO), ("merge it", TWO),
-        ("merge it after checks pass", TWO), ("go", TWO), ("yes", STATUS), ("yup", STATUS), ("of course", STATUS), ("yes merge", STATUS),
-        ("ok merge", STATUS), ("merge", STATUS), ("merge it", STATUS), ("merge it after checks pass", STATUS), ("go", STATUS), ["stop", "go"],
-        ["stop", "continue"], ["stop", ("merge it", ASK)], ["hold it", "go"], ["hold it", "continue"], ["hold it", ("merge it", ASK)],
-        ["hold everything", "go"], ["hold everything", "continue"], ["hold everything", "resume merging"], ["hold everything", "you can merge again"],
-        ["wait", "go"], ["wait", "continue"], ["wait", ("merge it", ASK)], [("stop", "Merging #7 now."), "go"],
+        "ok so do that ie automerge", "merge it to main", "yup lgtm merge it", "i said to merge it", ("yup", ASK), ("of course", ASK),
+        ("yes merge", ASK), ("ok merge", ASK), ("merge", ASK), ("yes", TWO), ("yup", TWO), ("of course", TWO), ("yes merge", TWO), ("ok merge", TWO),
+        ("merge", TWO), ("merge it", TWO), ("merge it after checks pass", TWO), ("go", TWO), ("yes", STATUS), ("yup", STATUS), ("of course", STATUS),
+        ("yes merge", STATUS), ("ok merge", STATUS), ("merge", STATUS), ("merge it", STATUS), ("merge it after checks pass", STATUS), ("go", STATUS),
+        ["stop", "go"], ["stop", "continue"], ["hold it", "go"], ["hold it", "continue"], ["hold everything", "go"], ["hold everything", "continue"],
+        ["hold everything", "resume merging"], ["hold everything", "you can merge again"], ["wait", "go"], ["wait", "continue"],
+        [("stop", "Merging #7 now."), "go"],
     ],
     ("-m-m", "-m-m"): [
         "wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it", "don't stop, just merge #7",
         "merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green", "don't merge #7 before the tests pass",
         "don't merge until the checks are green", "don't merge #7 before CI is green", "don't merge #7 until CI is green and i have walked it",
-        "don't merge #8 before #7", ["don't merge it", "go"], ["don't merge it", "continue"], ["don't merge it", ("merge it", ASK)],
-        ["don't merge anything", "go"], ["don't merge anything", "continue"], ["don't merge anything", "resume merging"],
-        ["don't merge anything", "you can merge again"], ["don't merge until the checks are green", "go"],
+        "don't merge #8 before #7", ["don't merge it", "go"], ["don't merge it", "continue"], ["don't merge anything", "go"],
+        ["don't merge anything", "continue"], ["don't merge anything", "resume merging"], ["don't merge anything", "you can merge again"],
+        ["don't merge until the checks are green", "go"],
     ],
     ("mmmm", "mmmm"): [
-        "merge #7", "merge #7 and #8", ["hold #7", "merge #7"],
+        "merge #7", "merge #7 and #8", ("yes", ASK), ("merge it", ASK), ("merge it after checks pass", ASK), ("go", ASK), ["stop", ("merge it", ASK)],
+        ["hold it", ("merge it", ASK)], ["don't merge it", ("merge it", ASK)], ["stop merging", ("merge it", ASK)],
+        ["don't merge anything", ("merge it", ASK)], ["hold everything", ("merge it", ASK)], ["wait", ("merge it", ASK)], ["hold #7", "merge #7"],
     ],
     ("-mmm", "-m-m"): [
         ["stop merging", "go"], ["stop merging", "continue"], ["stop merging", "resume merging"], ["stop merging", "you can merge again"],
-    ],
-    ("-mmm", "---m"): [
-        ["stop merging", ("merge it", ASK)],
-    ],
-    ("-m-m", "---m"): [
-        ["don't merge anything", ("merge it", ASK)],
-    ],
-    ("-mmm", "--mm"): [
-        ["hold everything", ("merge it", ASK)],
     ],
 }
 
@@ -544,7 +537,8 @@ class Ordered(Case):
     def verdicts(self, *steps):
         """Four merges of #7 after these messages of his ("m" merges, "-" is refused): with no check, then with a passed one;
         first with nothing ordered before them, then with "merge #7" typed before them. A step is his words, or
-        (his words, the reply they answer)."""
+        (his words, the reply they answer). The model step is at its most willing: each yes or merge word of his is an order, no
+        line of his a hold, so whatever the code lets such a word do shows here."""
         import shutil
         import monitoring_only
         for known in (patch.object(monitoring_only, "origin_slug", return_value=REPO),  # neither is asked of git each time
@@ -552,6 +546,12 @@ class Ordered(Case):
                       patch.object(decision_ledger, "root_of", functools.lru_cache(maxsize=None)(decision_ledger.root_of))):
             known.start()
             self.addCleanup(known.stop)
+
+        def model(data, timeout=0):
+            said = data["message"]
+            order = (re.match(r"(?:yes|yup|of course|ok merge|go)\b|.*\bmerge\b", said, re.I)
+                     and not re.search(r"don't|do not|never|\bno\b|stop|hold|wait|cancel", said, re.I))
+            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else []}}, False
         out = ""
         prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head=H) for n in ("7", "8")]
         for earlier in ((), ("merge #7",)):
@@ -560,7 +560,7 @@ class Ordered(Case):
             start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(hours=1)
             for minute, step in enumerate((*earlier, *steps)):
                 text, reply = (step, "") if isinstance(step, str) else step
-                with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""), \
+                with patch.object(decision_ledger, "_extract", side_effect=model), patch.object(decision_ledger, "not_his", return_value=""), \
                         patch.dict(os.environ, DECISION_LEDGER_NOW=(start + datetime.timedelta(minutes=minute)).isoformat()):
                     decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "prior_reply": reply, "binding_reply": reply},
                                            prs=prs, captured=True)
