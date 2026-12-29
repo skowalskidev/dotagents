@@ -42,15 +42,17 @@ def snapshot(root, rev):
                 for entry in archive if entry.isfile() and protected(entry.name)}
 
 
-PRIVATE = '[private name]'  # stands in a published record for a word of the private list
+PRIVATE = '[private name]'  # stands in a published record for a word of the private list or a ticket number
 
 
 def private_patterns(root):
     import boundaries
     main = Path(git(root, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()).parent / 'identity.local.json'
-    names = boundaries.identity(os.environ.get('AGENT_IDENTITY_FILE') or main).get('privateNames') or []
-    return [re.compile(r'(?<![A-Za-z0-9])' + re.sub(r'(?:\\?[-_ ])+', '[-_ ]?', re.escape(str(name))) + r'(?![A-Za-z0-9])', re.I)
-            for name in names if str(name).strip()]
+    ident = boundaries.identity(os.environ.get('AGENT_IDENTITY_FILE') or main)
+    names, tickets = ident.get('privateNames') or [], ident.get('ticketUrls') or {}
+    alone = lambda words: re.compile(r'(?<![A-Za-z0-9])' + words + r'(?![A-Za-z0-9])', re.I)  # noqa: E731
+    return [alone(re.sub(r'(?:\\?[-_ ])+', '[-_ ]?', re.escape(str(name)))) for name in sorted(names, key=lambda n: -len(str(n))) if str(name).strip()] + [
+        alone(re.escape(prefix) + r'-\d+') for prefix in (str(t).strip().rstrip('-') for t in tickets) if prefix]  # longest first: no part of a name stays
 
 
 def named_in(before, text, private):
@@ -742,8 +744,11 @@ def quote_problems(root, start, head, old, new, reader=quote_reader):
         between += [(path, quote) for quote in dict.fromkeys(quotes(text, wide=True)) if quote not in known]
     patterns = private_patterns(root)
     for path, quote in between:
-        if any(pattern.search(quote) for pattern in patterns):  # never print the name: the refusal is logged
-            errors.append(path + ': a quote holds a known private name; put a generic word in square brackets: "' + quote[:20] + '..."')
+        said = quote
+        for pattern in patterns:  # never print the name: the refusal is logged
+            said = pattern.sub(PRIVATE, said)
+        if said != quote:
+            errors.append(path + ': a quote holds a known private name; put a generic word in square brackets: "' + said[:20] + '..."')
     if rows and not errors:
         problem = reader(list(dict.fromkeys(quote for _, quote in rows)))
         if problem:

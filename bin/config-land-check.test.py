@@ -2373,12 +2373,12 @@ def test_quotes_land_as_text_without_private_details():
         root = Path(tmp) / 'repo'
         (root / 'rules').mkdir(parents=True)
         overlay = Path(tmp) / 'identity.json'
-        overlay.write_text(json.dumps({'privateNames': ['Moon-Bakery']}))
+        overlay.write_text(json.dumps({'privateNames': ['Bakery', 'Moon-Bakery'], 'ticketUrls': {'MOON-': 'https://t.example/MOON-', '': ''}}))
         run = lambda *a: subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a],
                                         check=True, capture_output=True, text=True).stdout.strip()
         run('init', '-q')
         rule = root / 'rules/a.md'
-        old_words = 'Simon: "an old line about Moon Bakery that is already public"\n'
+        old_words = 'Simon: "an old line about Moon Bakery that is already public"\nLabel a tab as `MOON-1662 · Settings`.\n'
         rule.write_text(old_words)
         run('add', '.'); run('commit', '-qm', 'base')
         base = run('rev-parse', 'HEAD')
@@ -2402,9 +2402,9 @@ def test_quotes_land_as_text_without_private_details():
         check(errors == [] and asked == [('config-quote-private', {'quotes': ['keep looping till it is realy done']})],
               f'a clean new quote is read once, joined, without the old quotes: {errors} {asked}')
         check(land('\nA rule without any quote.\n') == ([], []), 'no new quote: no reader call')
-        for name in ('Moon-Bakery', 'moon bakery', 'MoonBakery'):
+        for name in ('Moon-Bakery', 'moon bakery', 'MoonBakery', 'MOON-1662', 'moon-7'):
             errors, asked = land(f'\nSimon: "the button of {name} sits in the wrong place"\n')
-            check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and not asked,
+            check(len(errors) == 1 and 'known private name' in errors[0] and name not in errors[0] and 'moon' not in errors[0].lower() and not asked,
                   f'a known private name is refused without printing it: {errors}')
         check(land('\nSimon: "the button of [product] sits in the wrong place"\n')[0] == [], 'the generic word passes')
         short = '\nClose it with "no ask". DO answer him in the same reply, "ok" never does. Simon: "make the button blue on every page"\n'
@@ -2414,12 +2414,13 @@ def test_quotes_land_as_text_without_private_details():
         check(len(errors) == 1 and 'known private name' in errors[0] and not asked, f'a known name between two quotes is still refused: {errors}')
         check('make it 5 inches wide on every page' in str(land('\nA 5" part. Simon: "make it 5 inches wide on every page"\n')[1]), 'a mark without a partner hides nothing')
         run('reset', '-q', '--hard', base)
-        rule.write_text(old_words.replace('Moon Bakery', 'a customer'))
-        masked = 'Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"'
-        for word, passes in (('[private name]', True), ('[some name]', False)):
+        rule.write_text(old_words.replace('Moon Bakery', 'a customer').replace('MOON-1662', 'ABC-12'))
+        masked = ('Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"\n'
+                  'Reworded: rules/a.md | wrong: a real ticket | "`%s · Settings`" -> "`ABC-12 · Settings`"')
+        for word, passes in ((('[private name]',) * 2, True), (('[some name]', '[private name]'), False), (('[private name]', '[some name]'), False)):
             run('add', '.'); run('commit', '-q', '--allow-empty', '-m', 'take the name out\n\n' + masked % word)
             with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)), patch('haiku_judge.judge', return_value=verdict):
-                check((not [e for e in ct.range_problems(root, base) if 'Reworded' in e]) is passes, 'a record without the name: ' + word)
+                check((not [e for e in ct.range_problems(root, base) if 'Reworded' in e]) is passes, 'a record without the name: ' + str(word))
             run('reset', '-q', '--soft', base)
         for name, data in (('shot.png', b'\x89PNG\r\n\x1a\n\0\0'), ('note.m4a', b'text'), ('rules/blob', b'\0\1\2')):
             errors, _ = land('', {name: data})
