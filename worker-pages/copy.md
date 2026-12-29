@@ -13,7 +13,7 @@ verdict on their report, then one fact per bullet; at most 5 lines, no preamble,
 
 ### Never write copy that reads as AI-generated
 
-Applies only when `bin/agent_door.py reader()` answers person or unknown: UI strings, landing/marketing copy, emails, error and
+Applies to a person or unknown reader (`bin/agent_door.py reader()`): UI strings, landing/marketing copy, emails, error and
 toast messages, user-facing docs, README, changelog, PR/commit bodies, anything you draft for me
 to send, and every message a bot, alert or scheduled job you build posts (Slack, chat, email).
 Exempt: agent/bot/job messages and files, code comments, and the
@@ -59,7 +59,7 @@ the length. Do not "improve" the copy while you're in there.
 
 ### Say enough, and no more — every written section earns its length
 
-Same human surfaces as above. Agent instructions, briefs, reports, summaries and files keep the depth their reader needs.
+Same human surfaces as above. What agents read keeps the depth it needs.
 
 **Lead with the answer.** Write the shortest version that still lets the reader act, then stop.
 A message to a person takes the shape in `rules/communication.md` § Answer first.

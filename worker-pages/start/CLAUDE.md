@@ -9,7 +9,7 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/build.md`: before the first edit (5.1 KB: index, proof, merge, plan, research, commits, worktree, machines, cleanup, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (5.7 KB: design, hardening)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (3.1 KB: ui)
-- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.4 KB: outside, copy)
+- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (5.3 KB: outside, copy)
 - `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (4.2 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (5.5 KB: index, checks, proof, dispatch, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (1.1 KB: merge, research)
@@ -40,7 +40,7 @@ DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a re
 
 ### Answer first: action line, issue bullets, one question block at the end
 
-Person or unknown reader only; `bin/agent_door.py reader()` decides. Agents, bots, jobs and files have no text limits. Human exceptions live beside it in `HUMAN_EXCEPTIONS`; requested content stays whole, length is advisory, doubt passes. Detail: `references/tldr-report-formats.md`.
+Person or unknown reader only (`bin/agent_door.py reader()`): agents, bots, jobs and files have no limits; what he asked for stays whole. Detail: `references/tldr-report-formats.md`.
 
 ### Close the session: finish it, learn from it, say it can be archived
 
