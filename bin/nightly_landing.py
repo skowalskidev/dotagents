@@ -28,7 +28,8 @@ A NIGHTLY landing is refused when any of these holds, and each refusal is append
   3. a guard would refuse less: a test that main holds for it does not pass on the new code, or a call it really
      refused in the last 60 days, replayed on both versions, gets a weaker answer now. A changed guard in hooks/ is
      unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here;
-  4. a new order in a rule, a reference or a skill that bin/learning_durability.py does not class as PERMANENT.
+  4. a new order in a rule, a reference, a skill, an output style or a worker page that bin/learning_durability.py does not
+     class as PERMANENT, or that no judge gave a verdict on.
 LIMITS: 3 covers what main's tests and the recorded refusals cover, and no more. A guard in bin/ with no recorded
 refusal rests on main's tests alone. Same-user files are no proof: a queue entry written by hand is not detected.
 """
@@ -61,8 +62,11 @@ MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s
 AGENT = re.compile(r"(^|/)(claude|codex)([.-][\w.-]*|/versions/[^/]+)?$")
 AGENT_MARKS = ("CLAUDECODE", "AGENT_DELEGATED_WORKER", "CODEX_THREAD_ID", "CODEX_SANDBOX")
 LOOSENS = re.compile(r"^Lets through: ", re.M)  # the line a commit carries when it makes a guard refuse less
-INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|(?:rules|references|skills)/.+\.md")
+INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|(?:rules|references|skills)/.+\.md|(?:output-styles|worker-pages)/.+")
 ORDER = re.compile(r"(?<![\w\"'`/])(?:DO|DON['’]T)\b(?![*_:]*\s+(?:lines?|and|or|half|rules?)\b)")  # an order, not a word about "a DO line" in quotes or code
+# The orders written without DO: a line, bullet, cell or sentence that opens on Never, Always, Don't or Do not, and a NUMBER or TEST line.
+OPENS = re.compile(r"(?:^\s*(?:(?:[-+>#|]|\*(?!\*)|\d+[.)])\s*)*|[.;!?]\s+|\|\s*)[*_]*(?:never|always|don['’]t|do not)\b"
+                   r"|(?<![\w\"'`/])[*_]*(?-i:NUMBER|TEST)[*_]*:", re.I)
 REPLAY_DAYS, REPLAY_MAX, RUN_S, TEST_S = 60, 40, 20, 300
 FAILURE_DAYS = 30
 
@@ -358,8 +362,9 @@ def refusals(root, base="origin/main", state: Path | None = None, projects: Path
 
 
 def passing_only(root, base, changed: dict, classify=None) -> list:
-    """The new orders in rules, references and skills that the durability gate would not keep (bin/learning_durability.py:
-    true only because of today, or meant for one task). Each block of added lines that holds a DO or DON'T is one candidate."""
+    """The new orders in instruction files that the durability gate would not keep (bin/learning_durability.py: true only because
+    of today, or meant for one task). Each block of added lines that holds an order is one candidate. A verdict read off the
+    words alone (`cues`: no judge answered) is none, so it waits."""
     paths = sorted(p for p, status in changed.items() if status != "D" and INSTRUCTION.fullmatch(p))
     if not paths:
         return []
@@ -372,12 +377,15 @@ def passing_only(root, base, changed: dict, classify=None) -> list:
     if classify is None:
         sys.path.insert(0, str(HERE))
         from learning_durability import classify
-    rows = [classify(text) for text in (" ".join(block) for block in blocks) if ORDER.search(text)]
+    rows = [classify(" ".join(block)) for block in blocks
+            if ORDER.search(" ".join(block)) or any(OPENS.search(line) for line in block)]
+    held = [row for row in rows if not row["lands"] or row.get("source") == "cues"]
     if rows:
         sys.path.insert(0, str(HERE))
         import orchestrator_log
-        orchestrator_log.signal("night-orders", judged=len(rows), held=sum(not row["lands"] for row in rows))
-    return [f"the durability gate holds a new order as {row['class']}: {row['text'][:160]}" for row in rows if not row["lands"]]
+        orchestrator_log.signal("night-orders", judged=len(rows), held=len(held))
+    return [("no judge gave a verdict on a new order: " if row.get("source") == "cues" else
+             f"the durability gate holds a new order as {row['class']}: ") + row["text"][:160] for row in held]
 
 
 def list_for_morning(root, reasons: list, proposals: Path) -> None:
