@@ -157,6 +157,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon signs in once per machine in visible trusted login tabs.",
         "purpose": "Open fleet login spaces and verify native accounts with private ownership receipts.",
         "criteria": [
+            "One address with two known organizations requires --organization, verified hosts name the organization and type, an unknown organization never matches a known one, and organization pickers receive no account-copy input (bin/claude_login.test.py).",
             "Moves Simon's view only with --show, which hooks/view-focus-guard.py passes for his own login ask; every other space, tab and retry opens with focus false.",
             "When subscriptions carry billing labels only, offer recorded work login addresses. Choose an already trusted config checkout or matching current or registered project that permits ordinary instruction loading. Missing evidence holds the host.",
             "Report one account verdict per host. Close a verified login space only with its native creation ID, unchanged contents, and an idle or finished login-only terminal receipt.",
@@ -488,6 +489,16 @@ CONTRACTS: dict[str, dict] = {
             "`close-area` ends the open tasks of the area `moved` alone and deletes none, leaves a row under a live claim, made after `--moved-at` or with no line in the open work, refuses a time in the future, and names on screen alone each row it would leave; a claim that names no area passes them over (bin/config_db_setup.test.py Real, bin/config_schema.test.py Built).",
             "`api` reaches the config's own project alone, never its keys and never its deletion, and `check` fails while the account's key opens another project (bin/config_db_setup.test.py Alone).",
             "`key` keeps a new account key only when it opens the config's project alone, and a project's folder opens its own profile's database only (bin/config_db_setup.test.py Alone).",
+        ],
+    },
+    "bin/config_db_instance.py": {
+        "mission": "An agent that runs elsewhere keeps its memory in a free database of its own, after one line and one sign-in by the human.",
+        "purpose": "Makes the free project, the schema and the one login, and hands its address to a GitHub environment.",
+        "criteria": [
+            "The login opens its own schema alone, and may neither drop nor make a table (bin/config_db_setup.test.py Cloud).",
+            "The sign-in's key and the login's password are in no file, on no screen and in no command line (bin/config_db_setup.test.py Cloud).",
+            "With two active free projects, a strange account or a wrong name it stops before it makes anything (bin/config_db_setup.test.py Cloud).",
+            "A second run asks for no sign-in, makes no second project and gives a new password (bin/config_db_setup.test.py Cloud).",
         ],
     },
     "bin/config_db_account.py": {
@@ -2496,6 +2507,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Workers always spend the subscription whose quota would expire unused first, and a sub at its floor keeps only its reserve role.",
         "purpose": "Decides and writes workerProviderOrder from subscriptions.local.json and the live readings.",
         "criteria": [
+            "Claude readings, signed-in state and reading ages match the canonical address-plus-organization key; one address with two plans never borrows the other plan's usage (bin/quota_resume.test.py test_one_address_two_organizations_never_share_a_meter).",
             "`\"switch_orders\": \"off\"` in the local list stops the order to move the running agents, written or shown, and leaves the worker order alone (bin/subscription_balance.test.py test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order, bin/quota_resume.test.py).",
             "Urgency is usable headroom (100 - used - floor) per hour to reset; the live reading beats Simon's stated figure; a reset since the stated time counts as 0% used.",
             "machine_stop judges a machine by the account it is signed in to (told apart by its weekly reset), so a fleet-wide order never puts a worker on a machine whose own account is at its floor; the reserve role passes until 95%; an unknown or ended reading refuses nothing (test_a_machine_is_judged_by_its_own_account).",
@@ -5291,6 +5303,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon can leave every session on every machine spending the plan to its limit and find all of it resumed after the reset, with no lost work and nothing billed.",
         "purpose": "Event-driven quota soft stop (status-line reading, Codex session log, hooks) plus a one-shot self-removing resume timer per machine (launchd on macOS, systemd-run on Linux) and a Herdr fan-out.",
         "criteria": [
+            "login_key owns address-plus-organization identity; tied readings and idle writes never lend another plan's quota, ambiguous legacy rows stop nothing until a sure read, and same-address organization changes move checkpoints and identify old chats (test_one_address_two_organizations_never_share_a_meter).",
             "A limit he typed (`stop-at`, 50 to 98 %, at most 168 h) replaces the usual one and ends by itself (bin/quota_resume.test.py).",
             "A fresh below-threshold post-tool cache starts no worker. Past the threshold (default 95), PostToolUse schedules a coalesced per-session notice for the next tool result or prompt to finish the step, commit, push and checkpoint; PreToolUse denies Agent, Task, worker_launch.py, claude -p, codex exec and hc run; a checkpoint call passes. Each launch is judged on the subscription it spends: codex exec on a live Codex reading, else on the session's own meter.",
             "checkpoint refuses a dirty tracked tree, records session, machine, terminal, branch, head, plan, return point and reset, and arms the timer at the earliest pending reset plus 120 s.",

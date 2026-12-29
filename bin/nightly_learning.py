@@ -1401,7 +1401,10 @@ def wrong_login(login: Login) -> str:
         return "its login folder is the one of the config's own profile"
     emails = boundaries.profiles().get(login.name, {}).get("emails") or []
     with _quota() as quota_resume:
-        address = quota_resume.login_address(login.folder)
+        identity = quota_resume.login_key(login.folder)
+        address = identity['account']
+        if not quota_resume.profile_login_matches(identity, login.name, boundaries.identity()):
+            return "its login folder is not signed in to the organization's login for this profile"
     if not address or address not in emails:
         return "its login folder is not signed in to an address of this profile (identity.local.json `emails`)"
     return ""

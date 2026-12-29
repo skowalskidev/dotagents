@@ -82,6 +82,34 @@ The browser sign-in gives a key that opens every project of the account ([Supaba
 A row then says which machine wrote it, and `config.agent_retire('worker_<name>')` and its siblings lock out one lost machine alone.
 No variable picks `hook` or `cleanup`: only the program that reads the human's words, the record programs and the nightly clean-up use them.
 
+## A database of its own for one agent
+
+For an agent that runs away from these machines (a scheduled job on GitHub, say) and reads text of strangers: its key opens one schema of a
+project of its own, never the config database. The human pastes one line and signs in once in the browser:
+
+```
+python3 ~/.agents/bin/config_db_instance.py make <profile> --agent <project>:<name>:<owner/repo>:<environment>:<SECRET_NAME>
+```
+
+- An empty project of that name in that organization is taken over; a paused one, a paid plan, or
+  tables, people, files, secrets, jobs or Edge Functions in it stop the run before any change.
+- Somebody else can own that organization, so its projects take none of the human's own two places: they make both projects first, and only then
+  invite the human as Administrator (Supabase counts the places of every Owner and Administrator when a project is made). The line takes them
+  over without a password being passed on. Afterwards the human goes down to Developer.
+- Several agents: `--agent` once for each, one sign-in for all. Without the part after `<name>` nobody gets the key yet.
+- It shows the account and what it holds, and makes the free project in the one organization of the agents (`<Label> agents`, made with the first),
+  apart from the config's own, whose 5 GB of traffic it so never touches. The agents share the 5 GB of theirs. In it: the schema `<name>`
+  and the login `<name>_agent`. The address goes straight into the GitHub environment. The key of the sign-in is gone when the run ends.
+- One person has [two active free projects](https://supabase.com/docs/guides/platform/billing-on-supabase) over all organizations where they are
+  Owner or Administrator. With both in use, or signed in with an address that is not in the
+  profile's `emails`, it stops before it makes anything; sign in with another address of the profile then.
+  With one place left it makes the first agent's and names the other.
+- The agent's tables: `config_db_instance.py apply <profile> <project> < tables.sql`. What is made in the schema is open to the login by itself.
+- A new password, or a lost secret: the first line again. No sign-in for an agent it finished: the owner's password lies in `<profile>-<project>.instance` beside the others.
+- The nightly job asks each one a small question, because Supabase pauses a free project after a week without use.
+- The address is the shared pooler in transaction mode: IPv4, no prepared statements. The client needs Supabase's
+  [public certificate](https://supabase.com/docs/guides/database/psql) for `sslmode=verify-full`.
+
 ## Agents change it without a human
 
 - The account's key and the owner's password stay on the machine (mode 600), by the human's order of 26 Dec 2026: "it shouldn't give

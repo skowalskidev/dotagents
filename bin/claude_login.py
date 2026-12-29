@@ -60,14 +60,19 @@ try:
     break
 except (ImportError,ValueError,OSError,TypeError,subprocess.TimeoutExpired): pass
 account=None
+login={}
 if sys.argv[1]=='verify':
  p=subprocess.run(['claude','auth','status'],capture_output=True,text=True,timeout=10)
  try:
   d=json.loads(p.stdout)
   if d.get('loggedIn') is False: account=''
-  elif p.returncode==0 and d.get('loggedIn') is True and d.get('authMethod')=='claude.ai' and re.fullmatch(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',d.get('email') or ''): account=d['email']
+  elif p.returncode==0 and d.get('loggedIn') is True and d.get('authMethod')=='claude.ai' and re.fullmatch(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}',d.get('email') or ''):
+   account=d['email']
+   sys.path.insert(0,str(home/'.agents'/'bin'))
+   import quota_resume
+   login=quota_resume.login_fields(d)
  except (ValueError,AttributeError): pass
-print(json.dumps({'folder':str(folder) if trusted and folder.is_dir() and folder!=home else None,'account':account}))
+print(json.dumps({'folder':str(folder) if trusted and folder.is_dir() and folder!=home else None,'account':account,'login':login}))
 """
 
 
@@ -305,8 +310,9 @@ def mismatch(text, target, ident):
 # Keep account status and git origin inside the process, returning only a boolean.
 WORKER_VERIFY = """import os, pathlib, sys, json, subprocess
 sys.path.insert(0,str(pathlib.Path.home()/'.agents'/'bin'))
-import boundaries
-cwd,profile,declared,launcher,source,target=sys.argv[1:]
+import boundaries,quota_resume
+cwd,profile,declared,launcher,source,target=sys.argv[1:7]
+organization=sys.argv[7] if len(sys.argv)>7 else ''
 os.chdir(cwd)
 origin=boundaries.origin(cwd)
 ident=boundaries.identity()
@@ -327,7 +333,8 @@ if home: env['CLAUDE_CONFIG_DIR']=home
 elif env.get('CLAUDE_CONFIG_DIR'): print('false');sys.exit()
 r=subprocess.run(['claude','auth','status'],capture_output=True,text=True,env=env,timeout=10)
 d=json.loads(r.stdout)
-print(json.dumps(r.returncode==0 and d.get('loggedIn') is True and d.get('authMethod')=='claude.ai' and str(d.get('email','')).casefold()==target))
+print(json.dumps(r.returncode==0 and d.get('loggedIn') is True and d.get('authMethod')=='claude.ai' and str(d.get('email','')).casefold()==target
+ and (not organization or quota_resume.login_matches(quota_resume.login_fields(d),dict(account=target,organization=organization)))))
 """
 
 
@@ -371,7 +378,7 @@ def exact_screen(addr):
     return ''
 
 
-def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None):
+def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None, organization=''):
     attempts = {} if attempts is None else attempts
     ended = [] if ended is None else ended
     for addr, previous in list(attempts.items()):
@@ -428,7 +435,7 @@ def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None)
                 continue
             for _ in range(4):
                 verify = ['hc','exec'] + (['--on',machine] if machine else [])
-                if call(verify + ['--','python3','-c',WORKER_VERIFY,*context,proof[0],target]) is not True:
+                if call(verify + ['--','python3','-c',WORKER_VERIFY,*context,proof[0],target] + ([organization] if organization else [])) is not True:
                     break
                 detail = native_identity(addr)
                 if not same_worker(detail) or stamp(detail)!=stamp(baseline) or detail.get('screen')!='exact' or detail.get('reported') is not True:
@@ -460,13 +467,28 @@ def sweep(target, verified, ident, attempts=None, save=lambda: None, ended=None)
     return moved,pending
 
 
-def sign_in(name, ident=None, run=subprocess.run, address=''):
+def sign_in(name, ident=None, run=subprocess.run, address='', organization=''):
     """Sign one profile in, in this terminal: in its own login folder, with no key or token that would stand in for the
     login. The work login and every other folder stay as they are. With `address`, only that login of the profile will do."""
     ident=boundaries.identity() if ident is None else ident
     profile=boundaries.profiles(ident).get(name)
     if profile is None:
         print('Name the profile to sign in: '+', '.join(boundaries.profiles(ident)))
+        return 2
+    address = (address or '').casefold()
+    if address and profile['emails'] and address not in profile['emails']:
+        print('The requested account is not one of this profile\'s logins.')
+        return 2
+    if organization and not address:
+        print('--organization needs --account.')
+        return 2
+    try:
+        wanted = quota_resume.wanted_login(address, organization, boundaries.login_home(name, 'claude', ident)) if address else None
+        if not address:
+            for candidate in profile['emails']:
+                quota_resume.wanted_login(candidate, folder=boundaries.login_home(name, 'claude', ident))
+    except ValueError as why:
+        print(str(why))
         return 2
     args=boundaries.start_env(name,'claude',ident)
     dropped={value for flag,value in zip(args,args[1:]) if flag=='-u'}
@@ -477,12 +499,14 @@ def sign_in(name, ident=None, run=subprocess.run, address=''):
         p=run(['claude','auth','status'],capture_output=True,text=True,timeout=20,env=env)
         try:
             d=json.loads(p.stdout)
-            return str(d.get('email') or '').casefold() if d.get('loggedIn') else ''
+            return quota_resume.login_fields(d) if d.get('loggedIn') else {}
         except (ValueError,AttributeError):
-            return ''
+            return {}
 
-    def right(email):
-        return email==address if address else bool(email) and (not profile['emails'] or email in profile['emails'])
+    def right(key):
+        email = key.get('account') or ''
+        allowed = bool(email) and (not profile['emails'] or email in profile['emails'])
+        return allowed and (not wanted or quota_resume.login_matches(key, wanted)) and quota_resume.profile_login_matches(key, name, ident)
 
     if not right(account()):
         if run(['claude','auth','login',*(['--email',address] if address else [])],env=env).returncode:
@@ -495,7 +519,7 @@ def sign_in(name, ident=None, run=subprocess.run, address=''):
     return 0
 
 
-def switch(name, address, ident=None, run=subprocess.run):
+def switch(name, address, ident=None, run=subprocess.run, organization=''):
     """Move one profile of this machine to another of its logins: he signs in once in the browser, then its agents, meter, soft stop
     and resume timers follow by themselves. No other profile or machine is touched."""
     ident=boundaries.identity() if ident is None else ident
@@ -513,10 +537,10 @@ def switch(name, address, ident=None, run=subprocess.run):
     if shared:
         print(name+' shares its login folder with '+', '.join(shared)+'. Give them their own folder first; nothing changed.')
         return 2
-    before={n:quota_resume.login_address(home) for n,home in others.items()}
-    if sign_in(name,ident,run,address):
+    before={n:quota_resume.login_key(home) for n,home in others.items()}
+    if sign_in(name,ident,run,address,organization):
         return 1
-    touched=[n for n,home in others.items() if quota_resume.login_address(home)!=before[n]]
+    touched=[n for n,home in others.items() if quota_resume.login_key(home)!=before[n]]
     if touched:
         quota_resume.log_login('login-switch',others_changed=len(touched))
         print('Stop: the login of '+', '.join(touched)+' changed too.')
@@ -549,11 +573,12 @@ def main(argv=None):
     ap.add_argument('--on',action='append',help='with `open` or `verify`: only this machine (`here` for this one); again for more')
     ap.add_argument('--show',action='store_true',help='show the first login space; only when Simon asked to log in')
     ap.add_argument('--account')
+    ap.add_argument('--organization', help='organization id, name, subscription type or plan tier')
     a=ap.parse_args(argv)
     if a.action=='profile':
-        return sign_in(a.name)
+        return sign_in(a.name, address=a.account or '', organization=a.organization or '') if a.account or a.organization else sign_in(a.name)
     if a.action=='switch':
-        return switch(a.name,a.account)
+        return switch(a.name,a.account,organization=a.organization or '')
     subscriptions=[r for r in subscription_balance.load_subs() if r.get('provider')=='anthropic']
     # A login that lives in a profile's own folder is that profile's alone (`switch`), never the fleet's.
     records={r['account'].casefold() for r in subscriptions if re.fullmatch(EMAIL,r.get('account') or '') and not subscription_balance.sub_folder(r)}
@@ -576,8 +601,15 @@ def main(argv=None):
         if target not in records:
             print('Choose the target Claude account: '+', '.join(records) if records else 'No recorded Claude account.')
             return 2
+        try:
+            wanted_login = quota_resume.wanted_login(target, a.organization or state.get('organization') or '')
+        except ValueError as why:
+            print(str(why))
+            return 2
         if state.get('target') and target!=state['target']:
             raise Held('An unfinished login flow already owns spaces for '+state['target'])
+        if state.get('organization') and state['organization'] != wanted_login.get('organization'):
+            raise Held('An unfinished login flow already owns spaces for another organization.')
         if a.action=='verify' and not state.get('target'):
             raise Held('Open the login flow first.')
         fleet=machine_allocator.herdr_machines()
@@ -594,8 +626,11 @@ def main(argv=None):
             if m in quiet:
                 print(m+' | left alone: '+quiet[m])
             del machines[m]
-        print('Use Claude account '+target+' on '+(', '.join(machines.values()) if wanted else 'every machine')+'.',flush=True)
+        target_label = target + (' (' + quota_resume.login_label(wanted_login) + ')' if wanted_login.get('organization') else '')
+        print('Use Claude account '+target_label+' on '+(', '.join(machines.values()) if wanted else 'every machine')+'.',flush=True)
         state.update(target=target)
+        if wanted_login.get('organization'):
+            state['organization'] = wanted_login['organization']
         state.setdefault('owned',{})
         def save():
             atomic_file.write_text(path,json.dumps(state),mode=0o600)
@@ -605,7 +640,7 @@ def main(argv=None):
         ready=set()
         save()
         if a.action=='verify':
-            print('Machine | Claude account | Verification')
+            print('Machine | Claude account' + (' | Organization | Type' if wanted_login.get('organization') else '') + ' | Verification')
         for machine,label in machines.items():
             reported = False
             try:
@@ -618,9 +653,12 @@ def main(argv=None):
                 if a.action=='verify':
                     valid = isinstance(account, str) and re.fullmatch(EMAIL, account)
                     shown = account if valid else 'signed out' if account == '' else 'unavailable'
-                    verdict = ('MATCH' if valid and account.casefold() == target else
+                    actual_login = result.get('login') or {'account': (account or '').casefold()}
+                    verdict = ('MATCH' if valid and quota_resume.login_matches(actual_login, wanted_login) else
                                'MISMATCH' if valid or account == '' else 'UNKNOWN')
-                    print(f"{label} | {shown} | {verdict}")
+                    plan = (' | ' + (actual_login.get('organization_name') or 'unknown organization') +
+                            ' | ' + quota_resume.login_label(actual_login)) if wanted_login.get('organization') else ''
+                    print(f"{label} | {shown}{plan} | {verdict}")
                     reported = True
                     if verdict == 'MATCH':
                         verified.add(machine)
@@ -666,7 +704,8 @@ def main(argv=None):
                     print(label+' | unavailable | UNKNOWN')
                 print(label+' | '+(str(exc) if isinstance(exc,Held) else 'native verification unavailable'))
         if a.action=='verify':
-            moved,pending=sweep(target,verified,boundaries.identity(),state.setdefault('copy_attempts',{}),save,state.setdefault('ended',[]))
+            moved,pending=sweep(target,verified,boundaries.identity(),state.setdefault('copy_attempts',{}),save,state.setdefault('ended',[]),
+                                wanted_login.get('organization') or '')
             print('Workers moved: '+(', '.join(moved) or 'none'))
             if pending:
                 print('Unconfirmed: '+', '.join(pending))

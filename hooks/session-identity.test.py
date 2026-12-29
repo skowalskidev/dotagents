@@ -106,6 +106,19 @@ def main() -> int:
         if "WRONG CLAUDE LOGIN" not in warn or "Profile here: ClientCo (client, work class)" not in warn:
             failures.append(f"a work-class profile repo did not warn and name its profile: {warn!r}")
 
+        # One address can spend two plans without changing the address boundary.
+        metadata = [dict(account='you@acme.example', organization=org, organization_type=kind)
+                    for org, kind in (('0000-a', 'team'), ('0000-b', 'max'))]
+        idf4 = Path(tmp) / 'identity4.json'
+        idf4.write_text(json.dumps({**json.loads(idf.read_text()), 'claudeLogins': metadata}))
+        account.write_text(json.dumps({'oauthAccount': {'emailAddress': 'you@acme.example', 'organizationUuid': '0000-a',
+                                                       'organizationType': 'team'}}))
+        shown = context(run(str(idf4), str(account), other_repo))
+        if 'Claude plan here: team.' not in shown:
+            failures.append('two plans under one address must name the active plan')
+        if 'WRONG CLAUDE LOGIN' in shown:
+            failures.append('an organization must never widen or move the address boundary')
+
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{len(failures)} failing assertions" if failures else "\nall checks pass")

@@ -39,6 +39,10 @@ base/head latency check and no added request. Code-link tester safeguards stay i
 
 ## Claude and Codex
 
+Claude quota readings identify an address and its organization. Two plans under one address keep separate
+readings, checkpoints and login rooms. The login flow accepts an organization selector and verifies the plan
+on each machine. Work/personal access still follows the address; an organization setting only narrows access.
+
 Both agents use the same rules, references and skills in this repository, and the same local connector registry through one loader.
 Codex receives linked instructions and reads the current connector definitions through its native
 launcher. There are no separately maintained copies to synchronize. All Codex roles use the existing

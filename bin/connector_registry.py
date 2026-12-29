@@ -701,11 +701,8 @@ def parse_time(value):
 
 def current_claude_account():
     """The email the Claude CLI is signed in as (account field only; no token is read)."""
-    try:
-        data = json.loads((Path.home() / '.claude.json').read_text())
-    except (OSError, ValueError):
-        return ''
-    return ((data.get('oauthAccount') or {}).get('emailAddress') or '').strip()
+    import quota_resume
+    return quota_resume.login_address('')
 
 
 def capability_matches(query, route, names=None):
