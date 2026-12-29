@@ -220,7 +220,8 @@ def logins():
     import boundaries
     import nightly_learning as night
     own, known = night.own_login(), boundaries.profiles()
-    also = [name for name in boundaries.identity().get("configRepairLogins") or [] if name in known and name != own[0]]
+    listed = boundaries.identity().get("configRepairLogins")
+    also = [name for name in listed if isinstance(name, str) and name in known and name != own[0]] if isinstance(listed, list) else []
     return [own, *((name, boundaries.login_home(name, "claude")) for name in also)]
 
 

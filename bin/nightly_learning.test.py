@@ -890,6 +890,39 @@ def test_a_further_logins_batch_fits_the_share_left_and_counts_whatever_happens(
 
 test_a_further_logins_batch_fits_the_share_left_and_counts_whatever_happens()
 
+
+def test_a_broken_identity_reads_nothing_and_a_stray_entry_stops_nothing():
+    with two_sides() as t:
+        m = t.m
+        t.chat("50000000-0000-0000-0000-000000000001", t.work, login=t.default_dir)
+        path = t.home / "identity.json"
+        path.write_text(json.dumps({**t.identity, "configRepairLogins": [{"name": "shopco"}, 7, "shopco"]}))
+        try:
+            names = [login.name for login in m.passes()]
+        except TypeError as exc:
+            names = str(exc)
+        check(names == ["me", "shopco"], f"a stray entry is passed over: {names}")
+        path.write_text(json.dumps({**t.identity, "configRepairLogins": 7}))
+        try:
+            check([login.name for login in m.passes()] == ["me"], "no list, no further login")
+        except TypeError as exc:
+            check(False, f"no list raised: {exc}")
+        for text in ("{broken", "[1]"):
+            path.write_text(text)
+            logins = m.passes()
+            check([m.source_files(login) for login in logins] == [{}], f"{text}: nothing is read: {m.source_files(logins[0])}")
+            said = []
+            with patch("builtins.print", side_effect=lambda *a, **k: said.append(" ".join(map(str, a)))), \
+                    patch.object(m, "open_repairs", return_value=([], [])), patch.object(m, "agent_command") as agent, \
+                    patch.dict(sys.modules, {"config_health": types.SimpleNamespace(scan=lambda **_: None),
+                                             "outcome_verification": types.SimpleNamespace(scan=lambda: None)}):
+                code = m.learn("manual")
+            check(code == 1 and not agent.called and "identity.local.json cannot be read" in "\n".join(said) and not m.BOOKMARK.exists(),
+                  f"{text}: the run says so and keeps no mark: {code} {said}")
+
+
+test_a_broken_identity_reads_nothing_and_a_stray_entry_stops_nothing()
+
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

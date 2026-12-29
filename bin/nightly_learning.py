@@ -181,8 +181,26 @@ def own_login() -> tuple:
     try:
         profile = boundaries.profile_of(boundaries.origin(str(AGENTS)), str(AGENTS)) or ""
         return profile, boundaries.login_home(profile, "claude") if profile else ""
-    except (OSError, ValueError, KeyError):
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
         return "", ""
+
+
+def identity_fault() -> str:
+    """Why nothing may be read, or '': the identity file is there and says nothing usable, so nobody can say whose ~/.claude is.
+    No file at all is a machine with one login."""
+    try:
+        import boundaries
+        path = Path(os.environ.get("AGENT_IDENTITY_FILE") or boundaries.IDENTITY)
+        if path.exists():
+            ident = json.loads(path.read_text())
+            boundaries.profiles(ident)
+            if len(boundaries.matching(boundaries.origin(str(AGENTS)), str(AGENTS), ident, fold=True)) > 1:
+                return "identity.local.json cannot be read (two profiles match this config)"
+    except ImportError:
+        return ""
+    except Exception as exc:  # noqa: BLE001 - any way it cannot be read
+        return f"identity.local.json cannot be read ({type(exc).__name__})"
+    return ""
 
 
 def agent_env(folder: str = None, profile: str = "") -> dict:
@@ -209,6 +227,8 @@ Login = collections.namedtuple("Login", "name folder further multi", defaults=(F
 
 def passes() -> list:
     """The logins one run goes through, one after the other: the config's own, then each profile of `configRepairLogins`."""
+    if identity_fault():
+        return [Login("", "")]  # the one pass, which reads nothing and says why
     own = own_login()
     try:
         import config_repair
@@ -297,7 +317,9 @@ def start_bookmark(login: Login, since: float = None, write: bool = True) -> dic
 
 def source_files(login: Login = None) -> dict:
     """{source: [Path]} for every evidence source this machine can read now. A config with a login of its own reads the chats of that
-    login and the lessons of its own folders, and so does the pass of a further login."""
+    login and the lessons of its own folders, and so does the pass of a further login. None while the identity file is broken."""
+    if identity_fault():
+        return {}
     profile, folder = (login.name, login.folder) if login else own_login()
     if login and login.further:
         folder = folder or str(HOME / ".claude")
@@ -361,7 +383,7 @@ def init_bookmark(force: bool = False) -> dict:
     """Start every source just before its oldest log. Sessions bin/session_learning.py already covers are
     skipped at collection, so starting at the oldest log loses nothing and redoes nothing."""
     bm = load_bookmark()
-    if bm.get("sources") and not force:
+    if bm.get("sources") and not force or identity_fault():
         return bm
     sources = {}
     for name, files in source_files().items():
@@ -1529,6 +1551,8 @@ def left_out(unread: dict) -> str:
 
 def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_batches: int, stamp: str, deadline: float) -> dict:
     """The pass of one login: its own chats, bookmark, gate, limit and batches."""
+    if fault := identity_fault():
+        return {"login": login, "status": "failed", "why": fault}
     if login.further:
         bm = start_bookmark(login, write=not dry_run)
     else:
