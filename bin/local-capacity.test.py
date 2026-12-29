@@ -2956,7 +2956,7 @@ class MacLoadTests(unittest.TestCase):
 
 
 class MacHeavyCapTests(unittest.TestCase):
-    """One heavy step on the Mac, a second only while memory is free and the first one's memory shows (24 Dec 2026)."""
+    """One heavy step on the Mac, a second once the first is seen at work and the level is not critical (30 Dec 2026)."""
     setUp = PriorityTests.setUp
     under = MacLoadTests.under
     FREE = {"memory_pressure_level": 1, "mem_available_gib": 9.0}
