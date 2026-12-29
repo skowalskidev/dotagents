@@ -284,6 +284,9 @@ def has_mac_step(brief):
 
 def platform_need(args):
     """An explicit platform wins; otherwise native tools and home config require macOS."""
+    if (getattr(args, 'placement_on', getattr(args, 'on', None)) and (getattr(args, 'reason', None) or '').strip()
+            and not (getattr(args, 'needs', None) or getattr(args, 'placement_needs', None))):
+        return 'any'  # Only the word-based guess yields; place_worker_once still checks the named target.
     if bare_macos_preference(args):
         return 'any'
     return (getattr(args, 'needs', None) or getattr(args, 'placement_needs', None)

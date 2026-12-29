@@ -36,6 +36,36 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
+def test_a_named_machine_with_a_reason_overrides_only_the_platform_guess():
+    def request(**changes):
+        return argparse.Namespace(**dict(dict(brief='Build with Xcode and read its logs.', needs=None, on='node', reason='capacity'), **changes))
+    check(worker_launch.platform_need(request()) == 'any', 'a named machine with a reason still waits for a guessed platform')
+    for changes in (dict(on=None), dict(reason=None), dict(reason='  ')):
+        check(worker_launch.platform_need(request(**changes)) == 'macos', 'the guess was waived without both a machine and a reason')
+    for needs in ('macos', 'linux'):
+        check(worker_launch.platform_need(request(needs=needs)) == needs, 'an explicit platform requirement became a guess')
+    check(worker_launch.platform_need(request(placement_needs='macos')) == 'macos', 'queue platform constraints were waived')
+    check(worker_launch.override_reason(request(reason='just because'), dict(audit=dict(os='linux'))) is None,
+          'an arbitrary reason bypassed the existing machine override check')
+    alloc = worker_launch.machine_allocator
+    with tempfile.TemporaryDirectory() as raw, mock.patch.object(alloc, 'read_registry', return_value={'machines': []}), \
+         mock.patch.object(alloc, 'reservations_path', return_value=Path(raw)/'slots'), \
+         mock.patch.object(alloc, 'live_loads', return_value=({}, [])), mock.patch.object(alloc, 'apply_reservations'), \
+         mock.patch.object(alloc, 'read_parked', return_value=[]), mock.patch.object(alloc, 'merge_order_prs', return_value=set()), \
+         mock.patch.object(worker_launch, 'provider_choice', return_value=['openai']), \
+         mock.patch.object(alloc, '_held', return_value=[]), mock.patch.object(alloc, 'reserve') as reserve:
+        for why in ('boundary mismatch', 'login unavailable', 'capacity full'):
+            refused = dict(placements=[], refused={'node': why}, busy={})
+            with mock.patch.object(alloc, 'place', return_value=refused) as place:
+                args = request(name='probe', priority='normal')
+                code, chosen, _ = worker_launch.place_worker_once(args, 'personal')
+            check(code != 0 and chosen is None and place.call_args[0][2]['boundary'] == 'personal', 'a named target bypassed '+why)
+        check(not reserve.called, 'a refused placement reserved capacity')
+
+
+test_a_named_machine_with_a_reason_overrides_only_the_platform_guess()
+
+
 def fake_hc(codex_starts, origin='git@example.test:me/side.git', email='me@home.test'):
     """A fake `hc`: run records the launcher; ls shows the terminal with codex or claude as its agent.
     ssh/bash answer the repo's origin and the machine's `claude auth status`."""
