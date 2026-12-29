@@ -3024,7 +3024,7 @@ class MacHeavyCapTests(unittest.TestCase):
 
 
 class MachineSaysNoTests(unittest.TestCase):
-    """A simulator is held only by what the machine says is wrong now."""
+    """A simulator is held only by what the machine says is wrong now; a running step ends only at critical."""
     under = MacLoadTests.under
     # The Mac's own refusal rows of 30 Dec 2026, about 03:09 and 03:49, then the 24 Dec 23:53 readings that made the
     # old line, and a warn level with little memory available. No kill, no full disk: each has to start.
@@ -3039,7 +3039,8 @@ class MachineSaysNoTests(unittest.TestCase):
         PriorityTests.setUp(self)
         self.reports = Path(self.tmp.name) / "reports"
         self.reports.mkdir()
-        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports)):
+        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports),
+                            ("CRITICAL_CHECK_S", 0.1), ("CRITICAL_HOLD_S", 0.3)):
             patch = mock.patch.object(gate, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -3114,6 +3115,176 @@ class MachineSaysNoTests(unittest.TestCase):
         self.addCleanup(gate.release, self.root, token)
         with self.under(97, 5, self.FREE), self.assertRaisesRegex(gate.Busy, "other heavy work runs here"):
             self.walk()
+
+    # --- a running step at critical ---
+
+    def process(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child
+
+    def other(self, age, child, owner="other", runner=None):
+        """A second run's lease; its runner (this process unless named) has said it is ordinary, as a watching run does."""
+        runner = runner or os.getpid()
+        lease = {"owner": owner, "pid": runner, "pid_start": gate.pid_start(runner) or "gone", "simulator": None,
+                 "token": os.urandom(32).hex(), "created": time.time() - age,
+                 "child": {"pid": child.pid, "pgid": child.pid, "pid_start": "child start"}, "stages": []}
+        gate.secure_root(self.root)
+        gate.write_state(self.root, lease, gate.SECOND_SLOT)
+        gate.write_hold(self.root, lease["token"], held=False)
+        gate.write_rank(self.root, lease["token"], False)
+        return lease
+
+    def run_into_critical(self, owner, seconds, command=None):
+        """One real run whose command turns the machine critical; (exit, what it said, memory reader)."""
+        flag = Path(self.tmp.name) / "critical"
+        said = io.StringIO()
+        with self.under(1, 90, self.FREE), \
+                mock.patch.object(gate.host_platform, "memory_capacity",
+                                  side_effect=lambda: dict(self.CRITICAL if flag.exists() else self.FREE)), \
+                contextlib.redirect_stderr(said):
+            code = gate.run_command(self.root, owner, None, command(flag) if command else [sys.executable, "-c",
+                "import time,sys; open(sys.argv[1],'w').close(); time.sleep(float(sys.argv[2]))", str(flag),
+                str(seconds)], wait_seconds=0)
+        return code, said.getvalue()
+
+    def test_critical_ends_our_newest_step_and_nothing_else(self):
+        theirs, unleased = self.process(), self.process()
+        lease = self.other(120, theirs)
+        began = time.monotonic()
+        code, said = self.run_into_critical("walk", 20)
+        self.assertEqual(code, self.ENDED, said)
+        self.assertLess(time.monotonic() - began, wait_s(15))
+        self.assertIn("kern.memorystatus_vm_pressure_level 4 (critical)", said)
+        self.assertEqual((theirs.poll(), unleased.poll()), (None, None))
+        self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT), lease)
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_critical_leaves_an_older_step_and_the_priority_step_while_another_is_next(self):
+        theirs = self.process()
+        self.other(-120, theirs)  # newer than the run under test: it is next, its own runner ends it
+        shows = mock.patch.object(gate, "STEP_SHOWS_S", -999)  # admits beside a step dated after this one
+        shows.start()
+        self.addCleanup(shows.stop)
+        code, said = self.run_into_critical("walk", 1.5)
+        self.assertEqual(code, 0, said)
+        gate.prioritize(self.root, "primary", 30, False)
+        self.other(120, theirs)  # older, but ordinary: it goes before the priority owner's step
+        (Path(self.tmp.name) / "critical").unlink()
+        code, said = self.run_into_critical("primary", 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+
+    ENDED = 76  # its own code: 75 says the step never started
+
+    def test_an_ended_step_has_its_own_code(self):
+        code, said = self.run_into_critical("walk", 20)
+        self.assertEqual(code, self.ENDED, said)
+
+    def test_the_priority_sessions_worker_goes_after_every_ordinary_step(self):
+        session, agent = "0a1b2c3d-1111-2222-3333-444455556666", "a1b2c3d4e5f60718"
+        projects = Path(self.tmp.name) / "projects"
+        workspace = gate.checkout_path(Path.cwd())
+        transcript = projects / re.sub(r"[^A-Za-z0-9]", "-", workspace) / session / "subagents"
+        transcript.mkdir(parents=True)
+        (transcript / ("agent-%s.jsonl" % agent)).write_text("{}\n")
+        patch = mock.patch.object(gate, "claude_projects_dir", return_value=projects)
+        patch.start()
+        self.addCleanup(patch.stop)
+        gate.prioritize(self.root, session + "-main", 30, False, workspace)
+        theirs = self.process()
+        self.other(300, theirs, owner="zeta")
+        code, said = self.run_into_critical(agent, 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+    def lose_once_after_the_verdict(self, name, error):
+        """`gate.<name>` fails once, at its first call after a run was told to end."""
+        lose = []
+        real_end, real = gate.critical_end, getattr(gate, name)
+
+        def verdict(*args):
+            since, line = real_end(*args)
+            if line:
+                lose.append(1)
+            return since, line
+
+        def lost(*args, **kwargs):
+            if lose:
+                lose.pop()
+                raise error
+            return real(*args, **kwargs)
+
+        for patch in (mock.patch.object(gate, "critical_end", verdict), mock.patch.object(gate, name, lost)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def no_survivor(self, code, said):
+        self.assertEqual(code, self.ENDED, said)
+        self.assertIsNone(gate.read_state(self.root), said)
+
+    def test_one_lost_process_reading_still_ends_the_step(self):
+        self.lose_once_after_the_verdict("capacity_probe", subprocess.TimeoutExpired("ps", 3))
+        self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_a_busy_state_lock_still_ends_a_pause_safe_step(self):
+        self.lose_once_after_the_verdict("locked", gate.StateLockBusy("state lock is busy"))
+        run = gate.run_command
+        with mock.patch.object(gate, "run_command", lambda *a, **k: run(*a, **dict(k, pause_safe=True))):
+            self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_one_lost_process_reading_still_ends_a_pause_safe_step(self):
+        self.lose_once_after_the_verdict("capacity_probe", subprocess.TimeoutExpired("ps", 3))
+        run = gate.run_command
+        with mock.patch.object(gate, "run_command", lambda *a, **k: run(*a, **dict(k, pause_safe=True))):
+            self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_a_stage_that_ignores_the_stop_is_ended_with_its_run_and_the_simulator_shut(self):
+        pid_file = Path(self.tmp.name) / "stage-pid"
+        stubborn = ("import os,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "open(sys.argv[2],'w').write(str(os.getpid())); open(sys.argv[1],'w').close(); time.sleep(30)")
+        code, said = self.run_into_critical("walk", 0, command=lambda flag: [
+            sys.executable, str(SCRIPT), "--root", str(self.root), "stage", "--timeout-seconds", str(wait_s(30)), "--",
+            sys.executable, "-c", stubborn, str(flag), str(pid_file)])
+        stage = int(pid_file.read_text())
+        self.addCleanup(lambda: gate.group_alive(stage) and os.killpg(stage, signal.SIGKILL))
+        self.assertFalse(gate.group_alive(stage), said)
+        self.no_survivor(code, said)
+
+    def test_an_ended_run_shuts_its_simulator_though_a_group_still_runs(self):
+        with mock.patch.object(gate, "require_groups_stopped", side_effect=gate.Busy("stage group 1 still runs")), \
+                mock.patch.object(gate, "shutdown_owned") as shut, \
+                mock.patch.object(gate, "CLEANUP_WAIT_SECONDS", 0):
+            with self.assertRaises(gate.Busy):
+                gate.cleanup_run(self.root, "0" * 64, SIM, ended=True)
+        shut.assert_called_once_with(SIM)
+
+    def test_nobody_is_ended_while_a_lost_runners_step_still_runs(self):
+        theirs = self.process()
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.other(120, theirs, runner=gone.pid)
+        code, said = self.run_into_critical("walk", 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+    def test_a_step_that_finished_during_the_reading_reports_its_own_result(self):
+        real = gate.critical_end
+
+        def slow(*args):
+            since, line = real(*args)
+            if line:
+                time.sleep(2)
+            return since, line
+
+        with mock.patch.object(gate, "critical_end", slow):
+            code, said = self.run_into_critical("walk", 1.0)
+        self.assertEqual(code, 0, said)
+
+    def test_the_probe_bridge_serves_the_process_tree_reading(self):
+        self.assertTrue(sys.modules["capacity_probes"].allowed(["/bin/ps", "-axo", "pid=,ppid="]))
 
 
 class PriorityAllowanceTests(unittest.TestCase):

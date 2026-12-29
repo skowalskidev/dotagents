@@ -16,6 +16,7 @@ IOSTAT = ['/usr/sbin/iostat', '-d', '-C', '-n', '0', '-c', '2', '-w', '1']
 def allowed(args):
     if args == IOSTAT or args in (
             ['/bin/ps', '-axo', 'pid=,ppid=,pcpu=,etime=,command='],
+            ['/bin/ps', '-axo', 'pid=,ppid='],
             ['/bin/ps', '-axo', 'pgid=,stat=']):
         return True
     if len(args) != 5 or args[0] != '/bin/ps':
