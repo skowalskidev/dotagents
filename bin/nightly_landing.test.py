@@ -20,6 +20,8 @@ sys.path.insert(0, str(HERE))
 from unittest import mock
 import nightly_landing as nl  # noqa: E402
 
+os.environ["CLAUDE_HAIKU_JUDGE"] = "off"  # a landing here reaches the durability gate: no test asks a real model
+
 FAILS, COUNT = [], [0]
 CLAUDE = ("ttys001", "/x/share/claude/versions/2.1.355", "claude --resume x")
 RUN = ("??", "/usr/bin/python3", "/usr/bin/python3 /h/.agents/bin/nightly_learning.py run --trigger launchd")
