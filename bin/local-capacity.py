@@ -6,12 +6,11 @@ there only while memory is free, never over HEAVY_SLOTS), one lease per owner, a
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
-heavy-slot and 1.5 load-per-core limits. CPU idle, swap PAGING and the allocator's memory guard decide admission:
-machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel pressure (warn only beside a measured line), Linux PSI
-memory stall, swap paging or available RAM under its floor; swap in use alone never defers. A simulator is held for
-memory only by what the machine itself says is wrong now (machine_reason): kernel pressure critical, a nearly full
-disk, or a process of ours the kernel killed in the last minutes; a warn level, swap in use and the RAM floor are no
-reason. On macOS load alone never holds a simulator either: measured idle decides. `run` watches its own step: while
+heavy-slot and 1.5 load-per-core limits (Linux). On a Mac memory holds a heavy step only on what the machine itself says
+is wrong now (machine_reason): kernel pressure critical, a nearly full disk, or a process of ours the kernel killed in
+the last minutes; a warn level, swap, a RAM line of ours, load and a busy processor are no reason. On Linux CPU idle and
+the allocator's memory guard (thrash_reason: PSI memory stall, swap paging, available RAM under its floor) decide;
+swap in use alone never defers. `run` watches its own step: while
 pressure stays critical, the newest leased step of the lowest priority is ended by its own run (critical_end, exit 76),
 never anything without a lease.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
@@ -1123,7 +1122,7 @@ def kernel_kill_reason():
 
 
 def machine_reason(memory):
-    """What the machine itself says is wrong now, or None: the one memory hold on a simulator. A warn level, swap in use
+    """What the machine itself says is wrong now, or None: it holds a simulator, and on a Mac every heavy step. A warn level, swap in use
     and lines of our own are none: in the night of 29/30 Dec 2026 swap 91% at warn with 4.6-5.4 GiB available kept one
     simulator off until morning, and macOS was back at level normal by itself at the same swap. A Mac level that stays
     unread after one more read holds it only while available memory is unread too or under the allocator's floor."""
@@ -1285,7 +1284,7 @@ def stack_memory_guard():
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         raise Busy("stack start deferred: machine quiet by verified sleep order")
     memory = memory_now()  # an unreadable probe leaves the stack cap in charge
-    reason = machine_allocator.thrash_reason(memory)
+    reason = machine_allocator.thrash_reason(memory) or (machine_reason(memory) if load_counts_io() else None)
     if reason:
         raise Busy("stack start deferred: %s; retry when memory recovers" % reason)
 
@@ -1293,7 +1292,7 @@ def stack_memory_guard():
 def admission_guard(what, simulator=False):
     """Refuse new heavy work while the host is choked. Applies to every owner, priority included."""
     _, reason = host_reading(simulator=simulator)
-    if simulator and not reason:
+    if not reason and (simulator or load_counts_io()):
         reason = machine_reason(memory_now())
     if reason:
         raise Busy("%s deferred: %s; run serially or retry at the next task boundary" % (what, reason))
@@ -2807,9 +2806,10 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
             raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine))).waiting('own')
-        why = machine_reason(memory) if simulator else None
+        why = machine_reason(memory) if simulator or load_counts_io() else None  # a Mac: every heavy step
         if why:
-            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once that has passed" % why).waiting('host')
+            raise cap_busy("simulator-memory" if simulator else "machine-memory", "%s deferred: %s; it starts once that "
+                           "has passed" % ("simulator" if simulator else "heavy step", why)).waiting('host')
         if not is_priority:
             why = simulator_waits(sample[1], sample[2], [holder_text(root, lease) for lease in held if not lease["simulator"]]) if simulator else None
             if why:

@@ -2445,12 +2445,12 @@ class HardFilters(unittest.TestCase):
         # 2026-12-15: the same Mac at load 240-350 with kernel pressure warn, 17.7/18 GiB swap.
         thrash = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=300 / 8, ram_gib=24, mem_available_gib=1.5,
                       memory_pressure_level=2, swap_io_mib_s=0.5, swap_total_gib=18.0, swap_free_gib=0.3)
-        reason = alloc.thrash_reason(thrash, MAC)
-        self.assertIn('memory pressure warn and available RAM 1.5', reason)  # warn defers on the RAM it measured
-        self.assertEqual(alloc.place([MAC], {'mac': thrash}, task(boundary='personal'))['placements'], [])
-        self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1), MAC))
-        self.assertIn('swap paging', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1,
-                                                              mem_available_gib=6.5, swap_io_mib_s=9.0), MAC))
+        self.assertIsNone(alloc.thrash_reason(thrash, MAC))  # it states its level: warn and little RAM refuse nothing
+        critical = dict(thrash, memory_pressure_level=4)
+        self.assertEqual(alloc.place([MAC], {'mac': critical}, task(boundary='personal'))['placements'], [])
+        unread = dict(thrash, memory_pressure_level=None, load_per_core=1)  # no level: the measured lines apply
+        self.assertIn('available RAM 1.5', alloc.thrash_reason(unread, MAC))
+        self.assertIn('swap paging', alloc.thrash_reason(dict(unread, mem_available_gib=6.5, swap_io_mib_s=9.0), MAC))
         linux = dict(IDLE_LINUX, ram_gib=16, mem_available_gib=6, psi_memory_some10=35.0,
                      swap_total_gib=8.0, swap_free_gib=0.5)
         self.assertIn('PSI', alloc.thrash_reason(linux, LINUX))
@@ -2460,11 +2460,9 @@ class HardFilters(unittest.TestCase):
         measured = {'mem_available_gib': 5.4, 'swap_io_mib_s': 0.6}
         self.assertIn('pressure critical', alloc.thrash_reason(dict(measured, memory_pressure_level=4), MAC))
         self.assertIn('pressure critical', alloc.thrash_reason({'memory_pressure_level': 4}, MAC))
-        self.assertIn('RAM unmeasured', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))
-        self.assertIn('warn and swap paging', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
-                                                                        swap_io_mib_s=4.0), MAC))
-        self.assertIn('warn and available RAM 3.9', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
-                                                                              mem_available_gib=3.9), MAC))
+        for reading in ({'memory_pressure_level': 2}, dict(measured, memory_pressure_level=2, swap_io_mib_s=4.0),
+                        dict(measured, memory_pressure_level=2, mem_available_gib=3.9)):
+            self.assertIsNone(alloc.thrash_reason(reading, MAC))
         self.assertIsNone(alloc.thrash_reason({'memory_pressure_level': 1}, MAC))
 
     def test_warn_with_ram_and_no_paging_is_go(self):
@@ -3035,6 +3033,24 @@ class MacRefusesNoStartOnLoad(unittest.TestCase):
         self.assertIn('not seen at work', two['busy']['mac'])
         critical = alloc.place([MAC], {'mac': dict(self.HOT, memory_pressure_level=4)}, task())
         self.assertEqual(critical['placements'], [])
+
+    def test_only_the_kernel_level_refuses_memory_on_the_mac(self):
+        for reading in (dict(self.HOT, memory_pressure_level=2, mem_available_gib=1.5),
+                        dict(self.HOT, mem_available_gib=1.5), dict(self.HOT, memory_pressure_level=2, swap_io_mib_s=9.0),
+                        dict(self.HOT, memory_pressure_level=2, mem_available_gib=None)):
+            with self.subTest(reading=reading):
+                self.assertIsNone(alloc.thrash_reason(reading, MAC))
+                self.assertEqual(self.names(alloc.place([MAC], {'mac': dict(reading)}, task())), ['mac'])
+        self.assertIn('critical', alloc.thrash_reason(dict(self.HOT, memory_pressure_level=4), MAC))
+        self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(IDLE_LINUX, mem_available_gib=1.5), LINUX))
+
+    def test_a_paging_mac_starts_one_at_a_time(self):
+        paging = dict(IDLE_MAC, memory_pressure_level=1, mem_available_gib=9, swap_io_mib_s=9.0)
+        two = alloc.place([MAC], {'mac': paging}, task(), count=2)
+        self.assertEqual(self.names(two), ['mac'], two['busy'])
+
+    def names(self, result):
+        return [p['name'] for p in result['placements']]
 
     def test_past_its_agent_count_the_mac_starts_one_at_a_time(self):
         six = dict(IDLE_MAC, active_workers=6, memory_pressure_level=1, mem_available_gib=9)

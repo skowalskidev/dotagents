@@ -290,8 +290,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   machine has headroom; place the rest in priority order after it. A busy reason is, on Linux, CPU saturation (idle now
   under `busy_idle_percent`; load over 1.5 per vCPU; steal). On a Mac no processor line or pacing band refuses a start: a
   loaded one takes what no free server can, one start at a time (`next_start_reason`: the last one seen at work, kernel
-  level not critical). Everywhere it is thrash (macOS critical kernel
-  pressure, or warn beside another memory line, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
+  level not critical). Everywhere it is memory: on a Mac critical kernel
+  pressure only; on Linux PSI memory, active swap paging or available RAM under the floor (swap in use alone never). Exit 75 means every eligible
   machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO let admission pacing smooth normal and low work; never launch a burst around it.** `bin/admission_pacing.py`
   runs on every live read of a Linux machine: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,

@@ -1968,14 +1968,12 @@ def busy_reason(machine, load):
 
 
 def thrash_reason(load, machine=None):
-    """Past the throughput peak: memory thrash, read from the kernel's own pressure signal first (macOS
-    kern.memorystatus_vm_pressure_level critical always; warn only beside paging at the line, available RAM under the
-    floor or RAM unmeasured; Linux PSI memory), then active swap paging or available RAM under
-    a slot (an extreme run queue is overload_reason's and local-capacity's CPU lines). Swap IN USE is never a reason on its own: both kernels leave old pages
-    in swap for hours after a squeeze ends (2026-12-16: a 24 GiB Mac at 9.6/11 GiB swap, pressure normal, 6.5 GiB
-    available and 54% free was deferred for over 2 hours by a swap-percent line).
-    CPU near 100% is saturated but productive; thrash is where completed work collapses (Denning, working-set
-    thrashing), so it is the one HARD no for new work. None when the machine is not thrashing."""
+    """Memory's no to new work, or None. A Mac that states its pressure level refuses at critical only: warn, little
+    available RAM and swap paging are lines of ours there and refuse nothing (Simon 30 Dec 2026; past the paging line
+    placement goes one start at a time). Without a level (Linux, or a Mac level unread) the measured lines apply: PSI
+    memory, swap paging, available RAM under the floor. Swap IN USE is never a reason on its own: both kernels leave
+    old pages in swap for hours after a squeeze ends (2026-12-16: a 24 GiB Mac at 9.6/11 GiB swap, pressure normal,
+    6.5 GiB available and 54% free was deferred for over 2 hours by a swap-percent line)."""
     t = thresholds()
     sampled = load.get('ram_sampled_at')
     if sampled is not None and (type(sampled) not in (float,int) or not math.isfinite(sampled)
@@ -1986,23 +1984,15 @@ def thrash_reason(load, machine=None):
         return 'native available RAM sample unavailable; refresh native load'
     if physical is not None and (type(physical) not in (float,int) or not math.isfinite(physical) or physical < 0):
         return 'invalid native available RAM sample; refresh native load'
-    level = load.get('memory_pressure_level') or 0
-    if level >= 4:
+    level = load.get('memory_pressure_level')
+    if (level or 0) >= 4:
         return 'macOS memory pressure critical; queue heavy work'
-    reason = _memory_line_reason(load, machine, physical, t)
-    if level >= 2:
-        # warn alone is the kernel compressing, not thrash: 2026-12-21/22 a 24 GiB Mac at warn with 5.2-5.4 GiB
-        # available, 39-44% free and 0.6 MiB/s paging refused simulator and walk boots for hours.
-        if reason:
-            return 'macOS memory pressure warn and %s; queue heavy work' % reason
-        if load.get('mem_available_gib') is None:
-            return 'macOS memory pressure warn with available RAM unmeasured; queue heavy work'
-    return reason
+    return None if level is not None else _memory_line_reason(load, machine, physical, t)
 
 
 def _memory_line_reason(load, machine, physical, t):
-    """The measured memory lines thrash_reason applies at every non-critical kernel level: Linux PSI memory, swap
-    paging at the thrash line, available RAM under the machine's floor. None when every measured line is clear."""
+    """The measured memory lines of a machine that states no pressure level: Linux PSI memory, swap paging at the
+    thrash line, available RAM under the machine's floor. None when every measured line is clear."""
     psi = load.get('psi_memory_some10')
     if psi is not None and psi >= t['busy_psi_memory']:
         return 'memory stall (PSI some) %.0f%% over %d%%' % (psi, t['busy_psi_memory'])
@@ -2400,7 +2390,8 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 busy[machine['name']] = 'its agents were not read; only work that can run nowhere else starts here'
                 continue
             loaded = lead and not native and not yields and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE
-            past_line = on_mac(machine) and (loaded or unread)
+            paging = (load.get('swap_io_mib_s') or 0) >= thresholds()['busy_swap_mib_s']
+            past_line = on_mac(machine) and (loaded or unread or paging)
             if past_line:
                 waits = next_start_reason(load.get('reserved_workers'), load)
                 if waits:

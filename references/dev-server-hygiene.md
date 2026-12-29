@@ -256,7 +256,7 @@ and the kernel level is read and not critical (`next_start_reason`), and never a
 is ended by its own run. Each refusal is one `start-refused` row in the orchestrator log. TEST: `local-capacity.test.py
 MacHeavyCapTests` (the fix for a second step held back at a normal level by a RAM line of ours, 2026-12-30).
 
-DO hold a simulator for memory only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
+DO hold a simulator, and on a Mac every heavy step, only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
 on a warn level, swap in use, a RAM line of ours or, on macOS, load or a busy processor: Apple's yellow means
 "your Mac might eventually need more RAM"
@@ -337,19 +337,20 @@ TEST: no leased step's exit 75 is followed by a step that reads its output. Ordi
 `claim-sim`) on Linux defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
 `iostat -d -C -n 0 -c 2 -w 1` sample) or the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`). On a Mac no
 processor line refuses a start (macOS shares a busy processor itself and its load counts disk wait); it only pauses a
-lower step beside the priority. On both it defers on swap paging (pages in + out over the
-same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
-(`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
+lower step beside the priority. On Linux it also defers while swap paging (pages in + out over the same iostat
+interval, `/proc/vmstat`) is at or over 4 MiB/s (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too);
+the exit-75 reason carries the reading. On a Mac paging only makes placement go one start at a time.
 CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
 window): a waiting run re-probes every 10 s, so sampling runs only while work is asking, and one high sample
 never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`. A memory deferral also runs
 `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DO use `host_platform.memory_capacity` and
-`machine_allocator.thrash_reason` for the shared memory guard of every heavy step but a simulator (above), kernel pressure first: macOS
-`kern.memorystatus_vm_pressure_level` critical, or warn beside paging at the line, RAM under the floor or RAM unmeasured
-(2026-12-15: warn at 1.5 GiB defers; 2026-12-21/22: warn at 5.4 GiB, 0.6 MiB/s paging admits), Linux PSI memory some avg10 at or over 20, swap paging at or over 4 MiB/s, or available RAM below the machine's
-floor defers new work even with CPU headroom. DON'T defer on swap IN USE: both kernels keep old pages in swap for
+`machine_allocator.thrash_reason` for the shared memory guard of every heavy step. A Mac that states
+`kern.memorystatus_vm_pressure_level` defers at critical, and on a nearly full disk or a kill of ours (`machine_reason`,
+above); warn, paging and little RAM refuse nothing there. Linux PSI memory some avg10 at or over 20, swap paging at or
+over 4 MiB/s, or available RAM below the machine's floor defers new work even with CPU headroom (so does a Mac whose
+level cannot be read). DON'T defer on swap IN USE: both kernels keep old pages in swap for
 hours (2026-12-16: 9.6/11 GiB swap, pressure normal, 6.5 GiB available, deferred for 2 hours by an 80% swap line).
 `status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM, swap and the
 GO or DEFER verdict. Use available RAM, not raw free RAM
@@ -365,9 +366,9 @@ his PR stack waited 25 minutes at 53% idle). DO start a Docker dev stack (`npm r
 under `stack-acquire`, never `run`: it is bounded by the stack cap (`max_stacks`) and the memory guard, not the
 CPU gate. WHY: load is
 a lagging one-minute average that reads low while the CPU is pegged and high long after, so idle is the
-saturation measure and load only adds a signal while idle confirms it. TEST: load 200 at 57% idle prints
-`GO`; load 200 at 10% idle prints `DEFER`; memory warning or critical with CPU headroom and no paging admits;
-10 MiB/s paging defers and the run proceeds once paging clears. Simulator admission additionally defers when any device is Booted, Booting or
+saturation measure and load only adds a signal while idle confirms it. TEST: on Linux load 200 at 10% idle prints
+`DEFER` and 10 MiB/s paging defers until it clears; on a Mac neither load, a busy processor, paging nor a warn level
+defers, and a critical level does. Simulator admission additionally defers when any device is Booted, Booting or
 Shutting Down outside the lease. A failed CPU, load or `simctl` probe is unknown, never permission
 to proceed, and exits 75 like every other deferral (the fix for an unreadable `simctl` that exited 1 with no retry). TEST:
 a rejected command has not started and the small work remains runnable.
@@ -723,9 +724,8 @@ counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its conta
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
 `docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services". TEST: a third `stack-acquire` exits 75 naming the two running
 stacks.
-DO admit a stack start through the shared CPU, load, swap-paging and memory guards for every owner.
-TEST: memory warning defers even with CPU headroom; a healthy memory reading admits, while CPU
-contention and a third stack over `max_stacks()` exit 75 for every owner.
+DO admit a stack start through the shared memory guard for every owner, never the CPU gate.
+TEST: a Mac at warn admits and at critical exits 75; a third stack over `max_stacks()` exits 75 for every owner.
 
 DO stop idle stacks on events only, never on a timer. `stack-acquire` first stops every idle Supabase
 stack: one whose workspace has no live Claude session (`bin/port-registry.sh sessions`) and no commit,

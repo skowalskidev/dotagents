@@ -478,10 +478,11 @@ class GateTests(unittest.TestCase):
         self.assertEqual(line, "memory: pressure normal, available 6.5 GiB, swap 9.6/11.0 GiB: GO")
         warn = gate.memory_status_line(dict(today, memory_pressure_level=2))
         self.assertEqual(warn, "memory: pressure warn, available 6.5 GiB, swap 9.6/11.0 GiB: GO")
-        thrash = gate.memory_status_line(dict(today, memory_pressure_level=2, mem_available_gib=1.5))
-        self.assertIn("DEFER heavy work (macOS memory pressure warn and available RAM 1.5 GiB under 4", thrash)
+        for level in (1, 2):  # a Mac that states its level: little memory is a line of ours and refuses nothing
+            line = gate.memory_status_line(dict(today, memory_pressure_level=level, mem_available_gib=1.5))
+            self.assertTrue(line.endswith(": GO"), line)
         self.assertIn("pressure critical", gate.memory_status_line(dict(today, memory_pressure_level=4)))
-        low = gate.memory_status_line(dict(today, mem_available_gib=1.5))
+        low = gate.memory_status_line(dict(today, memory_pressure_level=None, mem_available_gib=1.5))
         self.assertIn("DEFER heavy work (available RAM 1.5 GiB under 4)", low)
         linux = {"psi_memory_some10": 30.0, "mem_available_gib": 6, "swap_total_gib": 0, "swap_free_gib": 0}
         self.assertTrue(gate.memory_status_line(linux).startswith("memory: pressure PSI some 30%"))
@@ -3096,6 +3097,25 @@ class MachineSaysNoTests(unittest.TestCase):
             self.walk()
         with self.under(1, 90, self.FREE):  # one more read answers
             self.assertIsNone(gate.machine_reason({"mem_available_gib": 0.4}))
+
+    def test_warn_and_little_memory_refuse_no_heavy_step_and_no_stack(self):
+        for memory in self.NIGHT:
+            with self.subTest(memory=memory), self.under(1, 90, memory):
+                gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+                gate.stack_memory_guard()
+        with self.under(1, 90, self.CRITICAL):
+            with self.assertRaisesRegex(gate.Busy, "critical"):
+                gate.stack_memory_guard()
+
+    def test_a_full_disk_or_a_kernel_kill_holds_every_heavy_step_on_a_mac(self):
+        with self.under(1, 90, self.FREE):
+            with mock.patch.object(gate.shutil, "disk_usage", return_value=mock.Mock(free=6 * 1024 ** 3)):
+                for held in (lambda: gate.acquire(self.root, "suite", os.getpid(), None), gate.stack_memory_guard):
+                    with self.assertRaisesRegex(gate.Busy, "disk is nearly full"):
+                        held()
+            self.report()
+            with self.assertRaisesRegex(gate.Busy, "kernel killed node"):
+                gate.acquire(self.root, "suite", os.getpid(), None)
 
     def test_on_a_mac_a_busy_processor_never_keeps_the_one_simulator_off(self):
         with self.under(97, 5, self.FREE):
