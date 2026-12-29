@@ -38,6 +38,7 @@ TREE = procs((1, 0, 1, 0, "launchd"), (100, 1, 100, 0, "claude"), (200, 100, 200
 ASKS_PASS = sv.asks_pass
 WATCH_PASS = getattr(sv, "watch_pass", None)
 OVERDUE_PASS = getattr(sv,'overdue_pass',None)
+REPAIR_PASS = getattr(sv, "repair_pass", None)
 import boundaries as _boundaries  # noqa: E402
 REAL_PROFILES = _boundaries.pass_profiles
 
@@ -49,11 +50,14 @@ class Base(unittest.TestCase):
         asks = mock.patch.object(sv, "asks_pass", return_value="isolated fixture")
         watch = mock.patch.object(sv, "watch_pass", return_value="isolated fixture", create=True)
         watch.start(); self.addCleanup(watch.stop)
+        repair = mock.patch.object(sv, "repair_pass", return_value="isolated fixture", create=True)  # it starts a real repair look
+        repair.start(); self.addCleanup(repair.stop)
         asks.start()
         self.addCleanup(asks.stop)
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-")).resolve()
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
+            "CONFIG_REPAIR_STATE": str(self.tmp / "repair"),
             "AGENT_ORCHESTRATOR_LOG": str(self.tmp / "pass-events.jsonl"),
             "AGENT_QUIET_CONTEXT_STATE": str(self.tmp / "quiet"),
             "AGENT_DELEGATED_WORKER": "0",
@@ -485,6 +489,27 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(begin(2e6,start=broken),'OSError')
         with mock.patch.object(sv,'watch_pass',return_value='OSError'):
             self.assertEqual(self.passing(10100)['queue_check'],'isolated fixture')
+
+    def test_a_pass_of_a_test_starts_no_repair_of_its_own(self):
+        """29 Dec 2026: a pass in a test started two real repair looks from a copy whose state held a due one."""
+        self.assertEqual(self.passing(10100)['repair'], 'isolated fixture')
+
+    def test_a_repair_that_found_no_room_is_looked_at_again_by_the_pass_when_due(self):
+        calls, state = [], self.tmp/'repair'
+        state.mkdir()
+        look = lambda dry=False: REPAIR_PASS(dry, start=lambda argv,**kw:calls.append((argv,kw)))
+        with mock.patch.dict(os.environ,{'CONFIG_REPAIR_STATE':str(state),'CONFIG_REPAIR_NOW':'1000000','CLAUDE_CODE_SESSION_ID':'x'}):
+            self.assertEqual(look(),'not due')  # no pass without room left a time
+            (state/'again.json').write_text(json.dumps({'at':1000001,'until':1003000}))
+            self.assertEqual(look(),'not due')
+            (state/'again.json').write_text(json.dumps({'at':999999,'until':1003000}))
+            self.assertEqual([look(dry=True),look()],['not due','started'])
+            with mock.patch.object(sv,'repair_pass',return_value='started') as asked:
+                self.assertEqual(self.passing(10100)['repair'],'started')
+            asked.assert_called_once()
+        argv,given=calls[0]
+        self.assertEqual((argv[-3:],given['start_new_session'],given['stdout']),([str(sv.HERE/'config_repair.py'),'work','--again'],True,subprocess.DEVNULL))
+        self.assertNotIn('CLAUDE_CODE_SESSION_ID',given['env'])
 
     def test_an_unchanged_row_is_told_once_and_a_changed_one_again(self):
         self.seed()

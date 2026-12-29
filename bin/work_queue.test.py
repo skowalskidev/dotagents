@@ -325,7 +325,7 @@ class LostMachine(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
         self.sent, self.rows, self.priority, self.holder = [], [], 'high', None
-        self.prs = [{'number': 2684, 'headRefName': 'poi-1'}]
+        self.prs = [{'number': 2684, 'headRefName': 'abc-1'}]
 
     def look(self, ts, up=True, status='working', prs=True, name='finish-2684', delivered=True, out=None):
         terms = [{'address': 'box/t1', 'name': name, 'status': status, 'state': 'live', 'agent': 'claude-code'}] if up else []
@@ -346,7 +346,7 @@ class LostMachine(unittest.TestCase):
         self.assertEqual([(r['priority'], r['state'], r['cwd'], r['boundary']) for r in self.rows],
                          [('high', 'queued', '/repo', 'work')])
         self.assertIn('Finish PR 2684.', self.rows[0]['brief'])
-        self.assertIn('pushed head: fetch origin and check out branch poi-1', self.rows[0]['brief'])
+        self.assertIn('pushed head: fetch origin and check out branch abc-1', self.rows[0]['brief'])
 
     def test_work_leaves_a_login_that_ended_and_no_other(self):
         self.look(0)

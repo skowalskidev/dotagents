@@ -45,7 +45,8 @@ SPACE = uuid.UUID("0b0f1f1e-2c5e-4f0c-9a55-3f0a5d1c7e90")
 STORES = ("queue", "promise", "asklist", "note")
 BATCH, BATCH_BYTES, PAGE, NOTE_BYTES, TRIES = 200, 1_000_000, 500, 2_000_000, 4
 FOLDERS = ("cwd", "project_root", "root")
-DIGEST = re.compile(r'("(?:source_generation|project_key|event_project|source_id)": ")[^"]*(?=")')  # digests the queue makes itself, no keys
+# Digests the queue makes itself, no keys: left out of the key test only in their own field and only in their own form, the rest is tested.
+DIGEST = re.compile(r'("(?:source_generation|project_key|event_project|source_id)": ")[0-9a-f]{64}(?=["/])')
 
 
 class Stop(ValueError):
@@ -226,9 +227,19 @@ FILES = {"queue": Queue(), "promise": Promise(), "asklist": AskList(), "note": N
 
 
 # ------------------------------------------------------------------ whose item it is
+def placed(body):
+    """What a row of the queue was placed with: its git origin and its work|personal side."""
+    return str(body.get("project_origin") or ""), str(body.get("boundary") or "")
+
+
 @functools.lru_cache(maxsize=200_000)
-def _side(text, folder):
-    return boundaries.side(text, folder)
+def _side(text, folder, origin="", side_class=""):
+    return boundaries.side(text, folder, origin, side_class)
+
+
+def keyed(body):
+    """True for an item with a password or key in it."""
+    return records.private(DIGEST.sub(r"\1digest", json.dumps(body, ensure_ascii=False)))
 
 
 def why_not(store, key, body, profile):
@@ -238,11 +249,11 @@ def why_not(store, key, body, profile):
 
 @functools.lru_cache(maxsize=200_000)
 def _why(text, body, folder, profile):
-    side = _side(text, folder)
+    row = json.loads(body)
+    side = _side(text, folder, *placed(row))
     if side != profile:
         return "other" if side else "unclear"
-    plain = DIGEST.sub(r"\1digest", json.dumps(json.loads(body), ensure_ascii=False))
-    return "key" if records.private(plain) or "\\u0000" in body else ""
+    return "key" if keyed(row) or "\\u0000" in body else ""
 
 
 def sort():
@@ -251,7 +262,7 @@ def sort():
     for store, file in FILES.items():
         table = out.setdefault(store, {})
         for key, body in (file.read() or {}).items():
-            side = _side(json.dumps([key, body], ensure_ascii=False), file.folder(key, body))
+            side = _side(json.dumps([key, body], ensure_ascii=False), file.folder(key, body), *placed(body))
             what = "unclear" if not side else "key" if why_not(store, key, body, side) == "key" else side
             table[what] = table.get(what, 0) + 1
     return out
@@ -486,7 +497,7 @@ def change(profile, item, fields):
             raise Stop(f"no item {item}")
         row = found[0]
         body = {**row["body"], **fields}
-        if why := why_not(row["store"], row["key"], body, profile) if row["home"] == records.me() else boundaries.names_other(json.dumps(body, ensure_ascii=False), profile) or records.private(json.dumps(body)):
+        if why := why_not(row["store"], row["key"], body, profile) if row["home"] == records.me() else boundaries.names_other(json.dumps(body, ensure_ascii=False), profile) or keyed(body):
             raise Stop(f"this change does not belong in the database of {profile} ({why})")
         if put(profile, login, row["store"], [dict(row, body=body)])[0][1]["saved"]:
             return row["home"]

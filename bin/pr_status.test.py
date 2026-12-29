@@ -2805,8 +2805,8 @@ class TableContent(unittest.TestCase):
 
     def test_a_closed_pr_gets_its_link_and_a_ticket_stays_plain(self):
         urls = {'2789': self.LINK+'2789'}
-        self.assertEqual(ps.link_pr_mentions('[POI-12] after #2512, not #2999, step #300 or #41', urls),
-                         f'[POI-12] after [#2512]({self.LINK}2512), not #2999 (link unavailable), step #300 or #41 (link unavailable)')
+        self.assertEqual(ps.link_pr_mentions('[ABC-12] after #2512, not #2999, step #300 or #41', urls),
+                         f'[ABC-12] after [#2512]({self.LINK}2512), not #2999 (link unavailable), step #300 or #41 (link unavailable)')
 
     def test_the_short_answer_is_the_table_and_every_ask_and_the_rest_comes_on_request(self):
         import argparse, io

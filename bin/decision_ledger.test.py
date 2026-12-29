@@ -275,7 +275,7 @@ def order_survives_timeouts(env: dict, dl) -> None:
     holding the PR. Fails on the code before this change (no unextracted record, no session parameter)."""
     said = "ok so do that ie automerge"
     os.environ["CLAUDE_PROJECT_DIR"] = env["CLAUDE_PROJECT_DIR"] = str(PROJECT)  # an earlier case points it elsewhere
-    prs(("2043", "Backfill missed upgrades to Meta", "poi-2043-backfill"), ("2044", "Other fix", "poi-2044"))
+    prs(("2043", "Backfill missed upgrades to Meta", "abc-2043-backfill"), ("2044", "Other fix", "abc-2044"))
     stub({"decision-extract": "timeout", "decision-bind": "timeout"})
     replied(env, said, "The backfill in PR #2043 is ready. Merge it when its checks pass, or do you want to look first?")
     check(not any(d.get("pr") == "2043" for d in dl.replay(PROJECT).values()),
@@ -3371,7 +3371,7 @@ def main() -> int:
     grounded_binding_and_withdrawal_cases(dl)
 
     # 1. record while PR B does not exist yet; A is open
-    prs((A, "Older unrelated work", "poi-9-older"))
+    prs((A, "Older unrelated work", "abc-9-older"))
     stub({"decision-extract:" + M1: decision("merge", M1),
           "decision-extract:" + M2: decision("merge", M2, text="untrusted paraphrase", exclude=[A]),
           "decision-extract:" + M3: decision("merge", M3, text="untrusted paraphrase", exclude=[A]),
@@ -3384,7 +3384,7 @@ def main() -> int:
     check((PROJECT / ".context" / "decisions.jsonl").exists(), "decisions.jsonl was not written")
 
     # 2. Stop does no ledger work; the next prompt binds PR B and receives its context.
-    prs((A, "Older unrelated work", "poi-9-older"), (B, "Banner label controls", "feature/banner-label"))
+    prs((A, "Older unrelated work", "abc-9-older"), (B, "Banner label controls", "feature/banner-label"))
     out = hook(env, {"hook_event_name": "Stop", "session_id": "s1"})
     check(not out, f"Stop visibly acknowledged the bound merge: {out[:200]}")
     context=json.loads(prompt(env,"thanks"))["hookSpecificOutput"]

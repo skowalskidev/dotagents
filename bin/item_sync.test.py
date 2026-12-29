@@ -29,7 +29,7 @@ IDENTITY = {"profiles": {
 
 
 def forget():
-    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._as_config, boundaries._work_signs, items._side, items._why, items._chats, items.chat_folder):
+    for part in (boundaries.foreign_names, boundaries.folder_profile, boundaries._other_homes, boundaries._as_config, boundaries._work_signs, items._side, items._why, items._chats, items.chat_folder):
         part.cache_clear()
 
 
@@ -102,6 +102,26 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             # The same planted names in a line of the record files: the sorter is asked before a line is sent.
             self.assertEqual([records.private(json.dumps({"id": "x", "note": n}), "personal") for n in ("Acme-Inc shop", "ask Quintessa", "on acme-box", "plain")],
                              [True, True, False, False])
+
+    def test_a_row_that_runs_on_a_server_goes_out_and_only_our_own_digest_skips_the_key_test(self):
+        """28 Dec 2026: rows with a folder under /home of a server stayed in the file, so no other machine saw what ran."""
+        with self.on("one") as home:
+            (home / "machines.json").write_text(json.dumps({"machines": [{"name": "box", "audit": {"home": "/home/ann"}}]}))
+            far = dict(state="running", brief="build it")
+            (home / "parked.json").write_text(json.dumps([
+                dict(far, label="server", cwd="/home/ann/mine", boundary="personal", project_origin="git@example.com:me/mine.git"),
+                dict(far, label="server-bare", cwd="/home/ann/mine", boundary="personal"),  # no origin: the folder here does not speak for it
+                dict(far, label="server-work", cwd="/home/ann/worktrees/x", boundary="work", project_origin="git@example.com:Acme-Inc/shop.git"),
+                self.row(home, "planted", project_key="password: hunter2x"), self.row(home, "id", source_id="0" * 64 + "/password: hunter2x"),
+                self.row(home, "digests", project_key="a1" * 32, source_id="b2" * 32 + "/pr/501")]))
+            self.assertEqual(items.sort()["queue"], {"personal": 2, "acme": 1, "unclear": 1, "key": 2})
+            self.assertEqual(items.run("personal")["queue"], (2, 0, 0))
+            login = items.db.login_for("personal", "hook")
+            there = {r["key"]: r["id"] for r in items.after("personal", login, "queue", 0)}
+        with self.on("two"):  # the digest of a row of another machine is no key either
+            items.change("personal", there["digests"], {"priority": "high"})
+            with self.assertRaises(items.Stop):
+                items.change("personal", there["digests"], {"note": "password: hunter2x"})
 
     def test_an_ask_names_its_folder(self):
         folder = items.FILES["asklist"].folder
@@ -221,11 +241,11 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             (home / "outcomes.json").write_text(json.dumps(rows))
             real = items._side
 
-            def side(text, folder):
+            def side(text, folder, *placed):
                 with open(home / "outcomes.lock", "a") as lock:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)  # raises while the pass itself holds the file
                 judged.append(text)
-                return real(text, folder)
+                return real(text, folder, *placed)
             with mock.patch.object(items, "_side", side):
                 self.assertEqual(items.run("personal", ("promise",))["promise"], (3, 0, 0))
                 self.assertEqual(len(judged), 3)

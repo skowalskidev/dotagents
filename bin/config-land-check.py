@@ -698,8 +698,11 @@ def unpublishable(root, target):
     identity = private_list(root)
     if not identity:
         return "the private names cannot be checked here (no readable identity.local.json, or no jq)"
-    if not all(scanned(root, root, span, identity) for span in [f"{base}..{target}", *(f"{sha}^..{sha}" for sha in added)]):
-        return "the secret scan or the private-name check found something in these commits"
+    kept = clean_file(root, identity)
+    for span, sha in spans_to_scan(root, base, target, kept):
+        if not scanned(root, root, span, identity):
+            return "the secret scan or the private-name check found something in these commits"
+        keep_clean(kept, sha)
     return ""
 
 
@@ -1267,11 +1270,15 @@ def record_selection(root, selected, total, running_code):
     """How many criteria a change needs before it lands: `all_for_a_part` is true when every one runs although no running code changed."""
     row = {"t": "landing_selection", "at": now_iso(), "selected": selected, "of": total, "running_code_changed": bool(running_code),
            "all_for_a_part": selected == total and not running_code}
+    log_row(root, row)
+
+
+def log_row(root, row):
     try:
         import orchestrator_log
         orchestrator_log._append([row], os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
     except Exception as exc:  # noqa: BLE001 - a number that cannot be written never stops a landing
-        note(f"could not record the selection: {type(exc).__name__}")
+        note(f"could not record {row['t']}: {type(exc).__name__}")
 
 
 def record_host_gaps(root, here, host_passed, catalog=None):
@@ -1773,12 +1780,67 @@ def merged_and_reviewed(root, remote, reviewed, base):
     return head, digest
 
 
+def spans_to_scan(root, base, head, kept):
+    """(`from..to`, commit or "") for the scan of what `base..head` makes public: the whole range, then each commit of it that did not
+    pass before under this scan and this list of names. A merge is read from the parent that `base` holds already, so main's own
+    lines are not read again and a name put in while merging is."""
+    spans = [(f"{base}..{head}", "")]
+    clean = clean_commits(kept)
+    for line in git(root, "rev-list", "--parents", f"{base}..{head}").splitlines():
+        sha, *parents = line.split()
+        if sha in clean:
+            continue
+        public = [p for p in parents[1:] if subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", p, base],
+                                                           capture_output=True).returncode == 0]
+        spans.append((f"{public[0] if public else sha + '^'}..{sha}", sha))
+    return spans
+
+
+def clean_file(root, identity):
+    """Where the commits that passed are kept: another scan or another list of names starts a new file. Asked once, before the first
+    scan: a name listed while the scan runs was not looked for."""
+    seal = hashlib.sha256()
+    for path in (os.path.join(root, "dotfiles", "secret-scan.sh"), identity):
+        with open(path, "rb") as f:
+            seal.update(hashlib.sha256(f.read()).digest())
+    return os.path.join(common_dir(root), f"agent-config-scanned-{seal.hexdigest()[:16]}")
+
+
+def clean_commits(kept):
+    try:
+        with open(kept, encoding="utf-8") as f:
+            return set(f.read().split())
+    except (OSError, ValueError):
+        return set()
+
+
+def keep_clean(kept, sha):
+    if not sha or os.environ.get("SKIP_IDENTITY_GUARD"):
+        return  # passed on an exception, not on the list
+    try:
+        with open(kept, "a", encoding="utf-8") as f:
+            f.write(sha + "\n")
+    except OSError as exc:
+        note(f"could not keep a scanned commit: {exc.strerror}")
+
+
 def secret_scan(root, base, head):
-    scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
-                           "--range", f"{base}..{head}"], cwd=root, capture_output=True, text=True)
-    if scan.returncode:
-        sys.stderr.write(scan.stderr)
-        fail("the secret scan blocked the landing commits")
+    """The whole range and each commit of it: a name put in and taken out again stays readable in the public history. Without a
+    readable list of private names the scan itself passes silently, so a landing stops there (29 Dec 2026)."""
+    identity = private_list(root)
+    if not identity:
+        fail("the private names cannot be checked here (no readable identity.local.json, or no jq)")
+    kept = clean_file(root, identity)
+    spans = spans_to_scan(root, base, head, kept)
+    for span, sha in spans:
+        scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
+                               "--range", span], cwd=root, env={**os.environ, "AGENT_IDENTITY_FILE": identity}, capture_output=True, text=True)
+        if scan.returncode:
+            sys.stderr.write(scan.stderr)
+            fail("the secret scan blocked the landing commits" + (f": commit {sha[:12]} holds it, and a later commit does not take it "
+                                                                  "out of the history" if sha else ""))
+        keep_clean(kept, sha)
+    log_row(root, {"t": "landing_scan", "at": now_iso(), "commits": len(spans) - 1, "each_commit": True})
 
 
 def changed_files(root, a, b):

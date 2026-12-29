@@ -100,6 +100,16 @@ commit_text "fix: retry, see SHP-41"
 blocks "a match at the start of a large diff" "shopco-live
 $(head -c 400000 /dev/zero | tr '\0' a | fold -w 80)"
 
+# A file's name is published too, and a pure rename, an empty or a binary file shows it in no added line.
+named(){  # <what> <file name>
+  mkdir -p "$(dirname "$REPO/$2")"; : > "$REPO/$2"; git -C "$REPO" add -- "$2"
+  ( cd "$REPO" && env AGENT_IDENTITY_FILE="$TMP/profiles.json" bash "$SCAN" >/dev/null 2>&1 ); local rc=$?
+  git -C "$REPO" reset -q; rm -f "$REPO/$2"; return "$rc"
+}
+named "empty" "docs/shopco-live.md" && fail "did not block a name in the name of an empty file" || pass "blocks a name in a file's name"
+named "accents" "docs/Zoë shopco-live.md" && fail "did not block a name beside an accent in a file's name" || pass "blocks a name beside an accent in a file's name"
+named "plain" "docs/plain.md" && pass "passes an ordinary file name" || fail "blocked an ordinary file name"
+
 # A conflict resolution is in no commit's own diff. The token is made here, so no scanner finds one in this file.
 merged(){  # <what the resolution of the clash holds>
   git -C "$REPO" switch -q -C side && printf 'side\n' > "$REPO/m.md" && git -C "$REPO" add m.md && git -C "$REPO" commit -q -m "chore: side"

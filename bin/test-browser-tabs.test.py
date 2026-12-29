@@ -134,7 +134,7 @@ PAGES = [
     {"id": "unlabelled", "type": "page", "url": "http://100.64.0.1:10002/app", "title": "Flight Search"},
     {"id": "own", "type": "page", "url": "http://127.0.0.1:3010/app", "title": label("PR 1272", "SENDER 0107", "Invite", "auckland")},
     {"id": "own-old", "type": "page", "url": "http://127.0.0.1:3010/app", "title": label("PR 1270", "", "Checkout", "auckland")},
-    {"id": "live", "type": "page", "url": "http://127.0.0.1:3020/app", "title": label("POI-1662", "", "Settings", "tokyo")},
+    {"id": "live", "type": "page", "url": "http://127.0.0.1:3020/app", "title": label("ABC-1662", "", "Settings", "tokyo")},
     {"id": "idle", "type": "page", "url": "http://127.0.0.1:3030/app", "title": label("PR 1201", "", "Home", "daegu")},
     {"id": "ended", "type": "page", "url": "http://127.0.0.1:3040/app", "title": label("PR 1199", "", "Home", "lusaka")},
     {"id": "worker", "type": "service_worker", "url": "chrome-extension://x/bg.js", "title": "Service Worker"},

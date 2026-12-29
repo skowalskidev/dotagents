@@ -176,6 +176,9 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
 
 - Which profile: the folder of an item says it, and a name of another profile (repository, address, cloud project, ticket, pull request, a name in `privateNames`)
   takes that back. Such an item stays in its file and is counted. `record_sync.py` asks the same sorter before it sends a line.
+- A folder that lies on another machine is judged by the git origin its queue row was placed with, and by the same folder below this
+  machine's home where that is a checkout (not a link). No recorded origin, two answers that differ or a path with `..` leave the item
+  in its file. A launch records the origin and `machine_allocator.py park` reads it on the folder's machine (the homes each audit reads).
 - Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
   The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
 - Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.
@@ -212,8 +215,10 @@ config_db.py add decision context=... choice=... why=... can_undo=true certainty
 `read task_open`, `ask_open` and `decision_now` show the rows of those tables alone. The open work and the decisions of a project stand in
 its record files, which `obligations.py open --all` and `decision_ledger.py list` show.
 The tasks of the area `moved` are copies of 26 Dec 2026 whose real rows are in the open work. A claim that names no area passes them over.
-`config_db_setup.py close-area <profile> moved --dry-run` counts them, and the same without `--dry-run` ends them as `dropped`. Old rows of
-`decision` and `ask` beside them stay as they are: those tables only grow.
+`config_db_setup.py close-area <profile> moved --moved-at <when the copies were made, with zone> --dry-run` counts them and names, on screen
+alone, each row it would leave; the same without `--dry-run` ends the rest as `dropped`. A row under a live claim, made after that time or
+with no line in the open work stays, and a time in the future is refused. Old rows of `decision` and `ask` beside them
+stay as they are: those tables only grow.
 
 ## Machines take work themselves
 
