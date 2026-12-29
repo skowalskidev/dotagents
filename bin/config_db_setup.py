@@ -14,7 +14,8 @@
   config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
   config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
-  config_db_setup.py close-area <profile> moved [--dry-run]   end the tasks of the area `moved`; counts before and after
+  config_db_setup.py close-area <profile> moved --moved-at <time> [--dry-run]
+        end the copies of the area `moved`; rows under a live claim or made after that time stay; counts before and after
 
 Levels for --login: worker, lead, orchestrator, human (the hook that writes the human's words), cleanup.
 The account's key (<profile>.key) and all passwords, the owner's too, stay in this machine's private folder (mode 600), so that
@@ -718,32 +719,69 @@ def check(names=()):
 
 # --- old copies -----------------------------------------------------------------------------------------------------
 
-def close_area(profile, area, dry=False):
-    """Ends the tasks of the area `moved`, so no reading shows them as open work. A question one still asked goes to its text."""
+def close_area(profile, area, moved_at, dry=False):
+    """Ends the copies of the area `moved`, so no reading shows them as open work. A question one still asked goes to its text.
+    Left alone: a row under a live claim, one made after `moved_at`, the time the copies were made, and one whose id has no line in
+    the open work. The dry run names those, to the terminal alone: their titles go into no file."""
     if area != MOVED:
         raise Stop(f"only the area {MOVED} is closed this way, not {area!r}")
+    if not re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)", moved_at):
+        raise Stop(f"--moved-at is a time with its zone, such as 2026-01-31T09:30:00Z, not {moved_at!r}")
     who = owner_word(profile) if profile in services() else None
     if not who:
         raise Stop(f"no owner's password for {profile} here: run it on the home machine")
+    ours = f"area = {db.literal(MOVED)} and status in ('open', 'claimed', 'waiting')"
+    live, later = "(status = 'claimed' and lease_until > clock_timestamp())", f"created_at > {db.literal(moved_at)}::timestamptz"
+
+    # A copy carries the id of its row of the open work in its text. A text with no id, or an unknown one, was copied by nobody.
+    pattern = db.literal('"id": ?"([^"]+)"')
+    uncopied = (f"coalesce(substring(task.body from {pattern}), '') not in (select substring(line from {pattern}) "
+                f"from config.record where store = 'obligations' and line ~ {pattern})")
+
+    def ask(sql):
+        return json.loads(as_owner(*who, sql))
+
+    if ask(f"select to_json({db.literal(moved_at)}::timestamptz > clock_timestamp());"):
+        raise Stop(f"--moved-at is in the future: {moved_at}")
 
     def count():
-        got = json.loads(as_owner(*who, f"select coalesce(json_object_agg(status, n), '{{}}') from (select status, count(*) as n "
-                                        f"from config.task where area = {db.literal(MOVED)} group by status) t;"))
-        return got, ", ".join(f"{got.get(s, 0)} {s}" for s in ("open", "claimed", "waiting", "done", "dropped"))
+        got = ask(f"select coalesce(json_object_agg(status, n), '{{}}') from (select status, count(*) as n "
+                  f"from config.task where area = {db.literal(MOVED)} group by status) t;")
+        return ", ".join(f"{got.get(s, 0)} {s}" for s in ("open", "claimed", "waiting", "done", "dropped"))
 
-    before, told = count()
-    print(f"config-db: {profile}, tasks of the area {MOVED}, before: {told}")
+    def left():
+        return ask(f"select json_build_object('close', count(*) filter (where not {live} and not ({later}) and not ({uncopied})), "
+                   f"'live', count(*) filter (where {live}), 'later', count(*) filter (where {later} and not {live}), "
+                   f"'uncopied', count(*) filter (where {uncopied} and not {live} and not ({later}))) "
+                   f"from config.task where {ours};")
+
+    def skipped(got):
+        total = got["live"] + got["later"] + got["uncopied"]
+        return total, (f"{total} ({got['live']} under a live claim, {got['later']} made after the move, "
+                       f"{got['uncopied']} with no row in the open work)")
+
+    print(f"config-db: {profile}, tasks of the area {MOVED}, before: {count()}")
     if dry:
-        print(f"config-db: dry run: {sum(before.get(s, 0) for s in ('open', 'claimed', 'waiting'))} would be closed; nothing was changed")
+        rows = ask(f"select coalesce(json_agg(t order by t.created_at, t.id), '[]') from (select id, title, created_at, {live} as live, "
+                   f"{later} as later, {uncopied} as uncopied from config.task where {ours}) t where live or later or uncopied;")
+        for row in rows:
+            why = [text for key, text in (("live", "under a live claim"), ("later", "made after the move"),
+                                          ("uncopied", "no row in the open work")) if row[key]]
+            title = "".join(c if c.isprintable() else " " for c in row["title"])
+            print(f"  {row['id']}  {row['created_at']}  {title}  (skipped: {'; '.join(why)})")
+        got = left()
+        print(f"config-db: dry run: {got['close']} would be closed, skipped {skipped(got)[1]}; nothing was changed")
         return
     as_owner(*who, f"""update config.task set status = 'dropped', outcome = 'moved to the open work record', owner = coalesce(owner, created_by),
         body = case when question is null then body else concat_ws(E'\\n\\n', nullif(body, ''), 'Asked: ' || question) end,
         needs_level = null, question = null, lease_until = null, finished_at = clock_timestamp(), updated_at = clock_timestamp()
-        where area = {db.literal(MOVED)} and status in ('open', 'claimed', 'waiting');""")
-    after, told = count()
-    print(f"config-db: {profile}, tasks of the area {MOVED}, after: {told}")
+        where {ours} and not {live} and not ({later}) and not ({uncopied});""")
+    got = left()
+    total, said = skipped(got)
+    print(f"config-db: {profile}, tasks of the area {MOVED}, after: {count()}")
+    print(f"config-db: skipped {said}")
     import orchestrator_log
-    orchestrator_log.signal("config-db-old-copies", left=sum(after.get(s, 0) for s in ("open", "claimed", "waiting")))
+    orchestrator_log.signal("config-db-old-copies", left=got["close"], skipped=total)
 
 
 # --- the night --------------------------------------------------------------------------------------------------------
@@ -825,6 +863,7 @@ def main(argv=None):
     old = commands.add_parser("close-area")
     old.add_argument("profile")
     old.add_argument("area")
+    old.add_argument("--moved-at", required=True, metavar="time", help="when the copies were made, with its zone")
     old.add_argument("--dry-run", action="store_true")
     commands.add_parser("take-logins")
     call = commands.add_parser("api")
@@ -850,7 +889,7 @@ def main(argv=None):
             retire_shared(args.profile)
             return 0
         if args.command == "close-area":
-            close_area(args.profile, args.area, args.dry_run)
+            close_area(args.profile, args.area, args.moved_at, args.dry_run)
             return 0
         if args.command == "check":
             return check(args.profiles or mine)

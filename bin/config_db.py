@@ -15,7 +15,8 @@ Prints one line of JSON. Exit 0 done or kept back ("queued": true), 1 refused by
 75 not reachable: go on with other work; a claim, a merge or a read cannot wait in line.
 
 While the database is away, writes that stand on their own wait in a private folder and go out in order, each once:
-the id is made here, so a repeat changes nothing. A write the database then refuses is kept under refused/, never lost.
+the id is made here, so a repeat changes nothing. A write the database then refuses is kept under refused/, never lost;
+so is a file of a list that cannot be read.
 Messages between agents wait in a list of their own, so hundreds of them never stand before a task, a decision or a record:
 a call that is no message leaves them to `drain`, which pauses from minute 20 to 35 of each hour.
 Connection: Postgres' own files in ~/.config/agents/config-db (or CONFIG_DB_HOME): pg_service.conf with one [profile]
@@ -232,6 +233,32 @@ def keep(room, row):
     atomic_file.write_text(private(room, list_of(row["what"])) / f"{time.time_ns():020d}-{uuid.uuid4().hex[:8]}.json", json.dumps(row), mode=0o600)
 
 
+def read_row(room, path):
+    """The kept write in this file. None for a file that is gone, or whose content is broken (empty, cut off): a broken one goes to
+    refused/ and holds up nothing. A file that only cannot be read now raises Away and stays where it is."""
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+        if all(isinstance(row[k], str) for k in ("verb", "what", "login")) and all(v is None or isinstance(v, str) for v in row["values"].values()):
+            return row
+    except FileNotFoundError:
+        return None
+    except OSError as why:  # no file handle left, a disk fault: the write itself may be good
+        raise Away(f"a kept write cannot be read now: {why}") from why
+    except (ValueError, KeyError, TypeError, AttributeError):
+        pass
+    with contextlib.suppress(FileNotFoundError):
+        os.replace(path, private(room, "refused") / path.name)
+    return None
+
+
+def listed(path):
+    """A file of a list as `waiting` shows it: an unreadable one by its name."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {"unreadable": path.name}
+
+
 def age_s(path):
     """How long a kept write has waited: its name starts with the time it was kept."""
     return time.time() - int(path.name[:20]) / 1e9
@@ -256,7 +283,8 @@ def part_messages(room):
         return
     with one_sender(room) as mine:
         for path in kept(room) if mine else []:
-            if list_of(json.loads(path.read_text(encoding="utf-8"))["what"]) == "messages":
+            row = read_row(room, path)
+            if row and list_of(row["what"]) == "messages":
                 os.replace(path, private(room, "messages") / path.name)
 
 
@@ -270,7 +298,11 @@ def send_waiting(profile, place="waiting", until=None):
         for path in kept(room, place)[:SEND_AT_ONCE] if mine else []:
             if until is not None and time.time() >= until:
                 break
-            row = json.loads(path.read_text(encoding="utf-8"))
+            row = read_row(room, path)
+            if row is None:
+                if (room / "refused" / path.name).exists():
+                    refused.append({"verb": "read", "what": path.name, "refused": "the file cannot be read"})
+                continue
             try:
                 # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
                 query(profile, login_for(profile, row["login"].partition(".")[0]), sql_for(row["verb"], row["what"], row["values"]))
@@ -310,9 +342,8 @@ def quiet_window(at):
 
 def drain(limit_s=DRAIN_S):
     """Empties every list of every profile set up on this machine, for limit_s at most. {profile: writes sent}."""
-    wait = quiet_window(time.time())[0]
-    if wait:
-        time.sleep(wait)
+    while wait := quiet_window(time.time())[0]:  # asked again after each nap: a Mac that slept wakes at any minute
+        time.sleep(min(wait, 60))
     start = time.time()
     until = start + min(limit_s, quiet_window(start)[1])
     turns, sent = [(profile, place) for place in LISTS for profile in services().sections()], {}
@@ -320,7 +351,7 @@ def drain(limit_s=DRAIN_S):
         profile, place = turns.pop(0)
         try:
             went, refused = send_waiting(profile, place, until)
-        except (Away, Wrong) as why:  # one list that cannot go costs the others nothing
+        except (Away, Wrong, OSError) as why:  # one list that cannot go, a full disk included, costs the others nothing
             print(f"config-db: {profile}: {place} stay: {why}", file=sys.stderr)
             continue
         tell_refused(refused)
@@ -403,9 +434,11 @@ def main(argv=None):
                     sent, refused = send_waiting(profile, place)
                     tell_refused(refused)
                     answer["sent"] += sent
-            part_messages(waiting_room(profile))
-            for place in (*LISTS, "refused"):
-                answer[place] = [json.loads(p.read_text(encoding="utf-8")) for p in kept(waiting_room(profile), place)]
+            room = waiting_room(profile)
+            part_messages(room)
+            for place in LISTS:
+                answer[place] = [row for p in kept(room, place) if (row := read_row(room, p))]
+            answer["refused"] = [listed(p) for p in kept(room, "refused")]
         elif not args.what:
             raise Wrong(f"{args.verb} needs a name from supabase/SCHEMA.md")
         else:
