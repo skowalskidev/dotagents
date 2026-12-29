@@ -7,7 +7,11 @@
 #   1) SECRETS  — gitleaks (rules + entropy), or a credential-format grep when gitleaks is absent.
 #   2) IDENTIFIERS — your own personal/employer identifiers, read from the untracked identity overlay,
 #      so publishing this repo can never leak them by accident. No sensitive value is hardcoded here;
-#      the patterns come from identity.local.json, which is itself untracked.
+#      the patterns come from identity.local.json, which is itself untracked: the top-level keys, every
+#      profile's `match` (and a repo name at its end), emails, cloud projects and login folders, and the
+#      ticket numbers of `ticketUrls`.
+# A match is read from a here-string, never a pipe: `printf | grep -q` under pipefail answered "not found"
+# for a large diff whose match came early, because the writer died of the closed pipe.
 set -uo pipefail
 
 RANGE=""
@@ -29,7 +33,7 @@ if gitleaks git --help >/dev/null 2>&1; then  # an older one has no `git` comman
   fi
 else
   # Fallback: credential-format grep (patterns require real key structure so they don't self-match).
-  if changes | grep -qiE '(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|sk-ant-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})'; then
+  if grep -qiE '(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|sk-ant-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})' <<<"$(changes)"; then
     echo "secret-scan: BLOCKED — a credential-format value is staged. Remove it or fix .gitignore. (Install gitleaks via 'brew bundle --file ~/.agents/dotfiles/Brewfile' for stronger scanning.)" >&2
     exit 1
   fi
@@ -49,22 +53,32 @@ fi
 if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then
   # Only what is being published: a removed line stays public either way, and blocking it would block taking a name out.
   staged="$(changes | grep '^+'; texts)"
+  found() {  # <what matched, as it may be shown>
+    if [ "${SKIP_IDENTITY_GUARD:-}" = "1" ]; then
+      echo "secret-scan: identity guard matched $1 but SKIP_IDENTITY_GUARD=1 is set — allowing." >&2
+    else
+      echo "secret-scan: BLOCKED — staged changes contain $1." >&2
+      echo "  This repo is public. Genericise it (a placeholder / 'your work org') before committing, or set SKIP_IDENTITY_GUARD=1 for a reviewed exception." >&2
+      exit 1
+    fi
+  }
   while IFS= read -r val; do
     [ -n "$val" ] || continue
     # Escape regex specials, then make -_/space separators flexible (so "foo-bar" also matches "FooBar"/"foobar").
     pat="$(printf '%s' "$val" | sed -E 's/[][(){}.^$*+?|\\]/\\&/g; s/[-_ ]+/[-_ ]?/g')"
-    if printf '%s' "$staged" | grep -iqE "$pat"; then
-      if [ "${SKIP_IDENTITY_GUARD:-}" = "1" ]; then
-        echo "secret-scan: identity guard matched '$val' but SKIP_IDENTITY_GUARD=1 is set — allowing." >&2
-      else
-        echo "secret-scan: BLOCKED — staged changes contain one of your identifiers from identity.local.json ('$val')." >&2
-        echo "  This repo is public. Genericise it (a placeholder / 'your work org') before committing, or set SKIP_IDENTITY_GUARD=1 for a reviewed exception." >&2
-        exit 1
-      fi
-    fi
+    if grep -iqE "$pat" <<<"$staged"; then found "one of your identifiers from identity.local.json ('$val')"; fi
   # Only distinctive values (length > 4) so short/common tokens can't cause false positives.
   done <<EOF
 $(jq -r '([.workEmail, .personalEmail, .workOrgMatch, .personalCloudProject, .selfSlackDm] + (.workCloudProjects // []) + (.workClaudeLogins // []) + (.privateNames // [])) | .[] | select(. != null and (tostring | length > 4))' "$IDENTITY" 2>/dev/null)
+$(jq -r '[.profiles | objects | .[] | objects
+          | (.match, .emails, .cloudProjects | .. | strings),
+            (.match | .. | strings | split("/") | map(select(. != "")) | select(length > 1) | last | rtrimstr(".git")),
+            (.logins | .. | strings | split("/") | map(select(. != "")) | last | select(. != ".claude" and . != ".codex"))]
+         | unique | .[] | select(length > 4)' "$IDENTITY" 2>/dev/null)
 EOF
+  tickets="$(jq -r '.ticketUrls | objects | keys[] | rtrimstr("-") | select(. != "")' "$IDENTITY" 2>/dev/null | sed -E 's/[][(){}.^$*+?|\\]/\\&/g' | paste -sd '|' -)"
+  if [ -n "$tickets" ] && grep -iqE "(^|[^A-Za-z0-9])($tickets)-[0-9]+" <<<"$staged"; then
+    found "a ticket number of identity.local.json (\`ticketUrls\`)"
+  fi
 fi
 exit 0
