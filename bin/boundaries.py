@@ -206,18 +206,31 @@ def foreign_names(profile):
     return re.compile('|'.join(parts), re.I) if parts else None
 
 
-def _other_repos(profile, ident):
-    """The folder and repository names of the clones under ~/dev that belong to another profile. For a work profile that is also what stands
-    under the owner's own account, which no profile has to name; a stranger's public code is nobody's secret."""
-    names, own = set(), re.search(r'[:/]([^/:]+)/[^/]+$', origin(Path(__file__).resolve().parent.parent) or '')
+def _other_clones(profile, ident):
+    """(folder, origin) of each clone under ~/dev that belongs to another profile. For a work profile that is also what stands under the
+    owner's own account, which no profile has to name; a stranger's public code is nobody's secret."""
+    own = re.search(r'[:/]([^/:]+)/[^/]+$', origin(Path(__file__).resolve().parent.parent) or '')
     for place in [*Path.home().glob('dev/*'), *Path.home().glob('dev/*/*')]:
         if (place / '.git').exists():
             remote = origin(place)
             hits = matching(remote, str(place), ident, fold=True)
             his = not hits and own and profiles(ident)[profile]['class'] == 'work' and re.search(r'[:/]%s/' % re.escape(own[1]), remote, re.I)
             if profile not in hits and (hits or his):
-                names |= {place.name, re.sub(r'\.git$', '', remote.rsplit('/', 1)[-1])}
-    return names
+                yield place, remote
+
+
+def _other_repos(profile, ident):
+    """The folder and repository names of those clones."""
+    return {name for place, remote in _other_clones(profile, ident) for name in (place.name, re.sub(r'\.git$', '', remote.rsplit('/', 1)[-1]))}
+
+
+@functools.lru_cache(maxsize=None)
+def other_places(profile):
+    """Where another profile's work stands: those clones, and the folders its `match` names."""
+    ident = identity()
+    named = [str(Path(m).expanduser()) for name, p in profiles(ident).items() if name != profile
+             for m in p['match'] if m.startswith(('/', '~'))]
+    return tuple(named) + tuple(str(place) for place, _ in _other_clones(profile, ident))
 
 
 @functools.lru_cache(maxsize=None)

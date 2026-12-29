@@ -103,6 +103,16 @@ class Readers(Case):
                 with self.assertRaises(cc.Unknown, msg=f"{name} took {nothing!r} for an answer"):
                     read[name](nothing)
 
+    def test_each_further_login_has_its_own_late_night_and_its_retry(self):
+        good = GOOD["night-run"][0]
+        late = {**good, "profiles": {"shopco": {"startedAt": "2026-12-20T00:00:00Z", "lastSuccess": None, "lastSkip": {"why": "7d is at 95 %"}},
+                                     "other": {"lastSuccess": good["lastSuccess"]}}}
+        found = cc.night_run(json.dumps(late))
+        self.assertEqual([key for key, _ in found], ["late shopco"], found)
+        self.assertIn("7d is at 95 %", found[0][1])
+        pattern = next(p for name, p, *_ in cc.REPAIRS if name == "night-run")
+        self.assertRegex(found[0][1], pattern)
+
     def test_a_nightly_database_round_that_is_old_or_missing_is_no_good_one(self):
         """28 Dec 2026: a file of nine days ago, or none, read as a night without faults."""
         good = GOOD["night-run"][0]

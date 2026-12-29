@@ -137,6 +137,7 @@ What still stands goes into one queue for all machines, `bin/config_repair.py` (
 1. It only watches until a whole day has passed and it wrote down three different faults, 7 days at most. After that `work` starts one agent on the oldest fault, at home, for at most 5% of the week's limit.
    The config's own login pays first. With `"configRepairLogins": ["<profile>"]` in `identity.local.json` that profile's login pays while
    the own one is at its stop or its share: each has its own 5%, and a fault that names another profile's work never goes to it.
+   The nightly learning of that profile's chats counts in the same 5% (`references/session-performance.md` § Nightly learning).
 2. The agent finds the cause first, repairs it on a branch `config-update/repair-*` with its test, adds the fault to
    `contracts/past_faults.json` and stops. The nightly run or the next config session lands it under the usual checks.
 3. After 2 tries the fault stands as an open row with its reason. After two harmful changes in 7 days nothing starts until somebody looked.

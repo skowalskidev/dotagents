@@ -55,6 +55,7 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state, self.base, self.started, self.homes, self.logins = Path(tmp.name), Base(), [], [], [("mine", "")]
         import config_home, config_rooms, obligations  # noqa: E401
+        self.real_week = getattr(cr, "fresh_week", None)
 
         def take(agent, area=None, lease="", cwd=None, ident=None, home=None):
             self.homes.append(home)
@@ -63,6 +64,7 @@ class Case(unittest.TestCase):
         for patch in (mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp.name), mock.patch.object(cr, "ask", self.base), mock.patch.object(config_rooms, "take", take),
                       mock.patch.object(config_home, "is_home", return_value=(True, "")), mock.patch.object(cr, "meter", return_value=("", 20.0)),
                       mock.patch.object(cr, "logins", lambda: self.logins),
+                      mock.patch.object(cr, "fresh_week", return_value={"pct": 20.0, "resets_at": 1000}, create=True),
                       mock.patch.object(cr, "reverts", return_value=[]), mock.patch.object(obligations, "store_add", side_effect=lambda root, row: self.rows.append(row))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -144,7 +146,7 @@ class Queue(Case):
         cr.write("begun", T0 - 30 * cr.DAY)
         self.logins = [("mine", ""), ("other", "/other")]
         meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
-        with mock.patch.object(cr, "meter", side_effect=lambda folder=None: meters[folder or ""]), \
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
                 mock.patch.object(boundaries, "names_other", side_effect=lambda text, name: name == "other" and "of mine" in text):
             cr.fault("a", "mac: a thing of mine broke")
             self.assertIn("names another profile's work", cr.work(start=self.agent("repaired")))
@@ -158,10 +160,103 @@ class Queue(Case):
             cr.log(what="try", key="x", login="other", room=5.0)
             self.assertEqual((cr.used_room(login="mine"), cr.used_room(login="other")), (0, 5.0))
             cr.fault("c", "mac: the disk is full")
-            self.assertIn("other: the repairs of 7 days used 5.0 %", cr.work(start=self.agent("repaired")))
+            self.assertIn("other: repairs and learning of 7 days used 5.0 %", cr.work(start=self.agent("repaired")))
             meters[""] = ("", 10.0)
             self.assertIn("repaired", cr.work(start=self.agent("repaired")))
             self.assertEqual(self.homes[-1], "", "the config's own login comes first as soon as it may")
+
+    def test_a_further_logins_share_is_held_before_the_agent_starts_and_no_reading_counts_as_all_of_it(self):
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        week = lambda pct, reset=1000: {"pct": pct, "resets_at": reset}
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+        seen = []
+
+        def dies(prompt, folder, login=None):
+            seen.append(cr.used_room(login="other"))
+            raise RuntimeError("killed")
+        import boundaries
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False):
+            with mock.patch.object(cr, "fresh_week", return_value=None, create=True):
+                cr.fault("a", "mac: b")
+                self.assertIn("cannot be read now", cr.work(start=self.agent("repaired")))
+            self.assertEqual(self.started, [], "no old reading starts it")
+            with self.assertRaises(RuntimeError):
+                cr.work(start=dies)
+        self.assertEqual((seen, cr.used_room(login="other")), ([5.0], 5.0), "held before the start, so a killed run has counted")
+        self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"], "and its task is given back")
+        self.assertIn("5.0 %", cr.reserve("other", "/other", "learning", "run", week(20.0))[0], "the last share starts once")
+        self.assertEqual(cr.used_room(login="mine"), 0, "the own login is counted as before")
+        self.assertEqual(cr.taken(week(10), week(12), 4.0), (2.0, {}))
+        self.assertEqual(cr.taken(week(90), week(3, 999999), 4.0), (3, {"reset": True}))
+        self.assertEqual(cr.taken(week(10), None, 4.0), (4.0, {"unread": True}))
+
+    def test_a_cut_line_costs_no_other_row_and_a_cut_start_row_counts_as_held(self):
+        self.logins = [("mine", ""), ("other", "/other")]
+        path = self.state / "runs.jsonl"
+        cr.log(what="try", key="x", login="other", room=1.5)
+        with open(path, "a") as out:
+            out.write('{"at": %s, "what": "try", "key": "cu\n{"at": %s, "what": "hold", "of": "learning", "key": "run", "log' % (T0, T0))
+        self.assertEqual((cr.used_room(login="other"), cr.used_room(login="mine")), (6.5, 0))
+        cr.log(what="waits", why="later")
+        self.assertEqual(cr.used_room(login="other"), 6.5, "a row written after it stays one row, and the share stays held")
+        self.assertEqual(cr.runs(7)[-1]["why"], "later")
+
+    def test_a_take_that_raises_releases_the_hold(self):
+        import boundaries, config_rooms  # noqa: E401
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False), \
+                mock.patch.object(config_rooms, "take", side_effect=OSError("no rooms")):
+            cr.fault("a", "mac: b")
+            with self.assertRaises(OSError):
+                cr.work(start=self.agent("repaired"))
+        self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
+
+    def test_an_agent_that_cannot_start_gives_the_share_and_the_task_back(self):
+        import boundaries
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+
+        def missing(prompt, folder, login=None):
+            raise FileNotFoundError("no claude")
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False):
+            cr.fault("a", "mac: b")
+            with self.assertRaises(FileNotFoundError):
+                cr.work(start=missing)
+        self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
+        self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"])
+
+    def test_run_rows_nobody_can_read_give_no_fresh_share(self):
+        import boundaries, nightly_learning  # noqa: E401
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.assertEqual(cr.runs(7), [], "no file is no run")
+        cr.log(what="learning", key="x", login="other", room=5.0)
+        rows = self.state / "runs.jsonl"
+        rows.chmod(0o200)  # written to, not read
+        self.addCleanup(rows.chmod, 0o600)
+        self.logins = [("mine", ""), ("other", "/other")]
+        cr.fault("a", "mac: b")
+        with self.assertRaises(PermissionError):
+            cr.used_room(login="other")
+        with mock.patch.object(boundaries, "names_other", return_value=False):
+            why, ticket = nightly_learning.take_share(nightly_learning.Login("other", "/other", True, True), "run")
+            self.assertEqual((ticket, why.startswith("not now")), (None, True), why)
+            self.assertIn("not now", cr.work(start=self.agent("repaired")))
+        self.assertEqual(self.started, [])
+
+    def test_a_week_nobody_used_yet_reads_as_zero(self):
+        import quota_resume
+        said = lambda line: mock.Mock(stdout=json.dumps({"num_turns": 0, "total_cost_usd": 0, "result": line}))
+        real = self.real_week
+        for line, want in (("Current week (all models): 0% used", {"pct": 0.0, "resets_at": 0}), ("Current week (all models): 9% used", None)):
+            with mock.patch.object(quota_resume.subprocess, "run", return_value=said(line)), mock.patch.object(quota_resume, "state", lambda: self.state):
+                self.assertEqual(real(""), want, line)
 
     def test_why_nothing_started_is_written_once_per_reason(self):
         import config_rooms
@@ -216,6 +311,38 @@ class Queue(Case):
             self.assertEqual((asked.call_count, work.call_count), (1, 0))
             cr.main(["work"])
             self.assertEqual((asked.call_count, work.call_count), (1, 1), "the hourly check does not wait")
+
+    def test_a_database_that_is_away_or_a_claim_that_raises_costs_one_look_not_the_hour(self):
+        import config_rooms
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        due = lambda: cr.read("again.json", {}).get("at")  # noqa: E731
+        with mock.patch.object(cr, "rows", return_value=None):
+            self.assertEqual(cr.work(start=self.agent("repaired")), "the database gave no answer")
+        self.assertEqual(due(), T0 + 600)
+        cr.next_look(0)
+        with mock.patch.object(config_rooms, "take", return_value=(config_rooms.AWAY, {"why": "away"})):
+            cr.work(start=self.agent("repaired"))
+        self.assertEqual(due(), T0 + 600)
+        cr.next_look(0)
+        with mock.patch.object(config_rooms, "take", side_effect=OSError("gone")), self.assertRaises(OSError):
+            cr.work(start=self.agent("repaired"))
+        self.assertEqual(due(), T0 + 600)
+        with mock.patch.object(cr, "may_start", return_value="another machine is home"):
+            cr.work(start=self.agent("repaired"))
+        self.assertIsNone(due(), "an answer that is no in general asks for no look")
+        self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+        self.assertIsNone(due())
+
+    def test_an_agent_that_ends_just_as_its_time_runs_out_counts_as_run(self):
+        """On macOS the stop of a process that has just ended raises PermissionError; as an OSError it gave back a share that was used."""
+        import nightly_learning
+        folder = cr.state() / "one"
+        folder.mkdir(parents=True)
+        with mock.patch.object(nightly_learning, "agent_command", return_value=["true"]), mock.patch.object(nightly_learning, "agent_env", return_value={}), \
+             mock.patch.object(cr.subprocess, "Popen") as popen, mock.patch.object(cr.os, "killpg", side_effect=PermissionError):
+            popen.return_value.wait.side_effect = [cr.subprocess.TimeoutExpired("x", 1), 0]
+            self.assertEqual(cr.start_agent("p", folder), 0)
 
     def test_no_room_on_the_hour_is_looked_at_again_until_there_is_room_or_the_next_hour(self):
         """29 Dec 2026: 132 passes and not one try, because on the hour the machine was full."""

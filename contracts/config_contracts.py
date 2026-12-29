@@ -3102,6 +3102,7 @@ CONTRACTS: dict[str, dict] = {
             "At night a hook change lands only with a recorded failure and a changed test. Adding or removing a hook waits, and so does removing a line from the test of a guard or of a part it uses directly.",
             "At night a guard's change waits when a test on main fails on the new code, or when a call it refused in the last 60 days gets a weaker answer on replay, also when only a part the guard uses changed. A changed file in hooks/ waits when main's version repeats fewer than half of its recorded refusals. The replay runs the settings.json command of both versions in throwaway homes.",
             "Each refused nightly landing is appended once to state/nightly-learning/proposals.md with its branch, commit and reasons. An attended landing is never asked.",
+            "At night every block added to a file agents read (rules, references, skills, output styles, worker pages, CLAUDE.md, KPIS.md, both AGENTS.md) waits unless a judge classes them PERMANENT, all in one call (bin/nightly_landing.test.py test_a_night_lands_no_order_that_is_only_true_today, test_a_night_judges_every_added_block_in_one_call).",
         ],
     },
     "bin/nightly_learning.py": {
@@ -3147,6 +3148,12 @@ CONTRACTS: dict[str, dict] = {
             "no repair item without an owner; otherwise it names the unowned items, and a crashed scan counts as one.",
             "A queued remote record whose host left the machine registry moves to remote-writeback-retired.jsonl; an "
             "unreadable registry moves nothing.",
+            "With `configRepairLogins`, one run goes through the config's own login and then each of those: own chats, own "
+            "bookmark from the day it is switched on, own payment; the config's own learns up to its soft stop, a further login "
+            "also keeps repairs and learning under 5 % of its week; a chat of another or no clear profile, and for a further "
+            "login a chat pulled from another machine, is counted and not read; a limit, a wrong account or a crash of one pass leaves "
+            "the next running and the other's mark (bin/nightly_learning.test.py "
+            "test_two_logins_learn_one_after_the_other_each_on_its_own).",
             "The agent runs through bin/claude-launch.py with AGENT_DELEGATED_WORKER=1, auto permission mode "
             "and --permission-prompts none, under caffeinate -i, ended by SIGINT at the time cap.",
             "session-line prints the newest morning summary once, or a STALE line when the job is installed and "
@@ -4489,6 +4496,7 @@ CONTRACTS: dict[str, dict] = {
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, Stop and learning.",
         "criteria": [
             "A landing that takes out the last writer of a signal an open criterion reads is refused until it carries that criterion on a signal the code writes, or ends it with an `Ends:` line; a later session judges the old row by that landing (bin/outcome_verification.test.py).",
+            "A criterion keeps the first, the on-time and the newest of its checks and its newest failures; `older` counts the rest by result, failures that went stay 35 days in a file of the machine, and no verdict and no number of bin/kpi.py changes by it (bin/outcome_verification.test.py).",
             "A row whose reader gave no reading at all for seven days past its first date is closed by a session that did not build it, on evidence of real use; one reading, good or bad, keeps the reader's word (bin/outcome_verification.test.py).",
             "Every landing has a reader: one without its own criterion, an automatic revert, is read by the next full suite on main. A reader that is behind its log reads on at the next pass, and an event that happened in time counts when it is read late. judge closes only a row no program can read, on evidence that names a file or a commit, or one whose open criteria a later landing reads again (bin/outcome_verification.test.py test_a_landing_without_its_own_criterion_is_read_by_the_next_full_suite, test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss, test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence).",
             "A check counts the event it promises: a refused landing and never a preview, the time the machine itself refused and never the wait behind another run, a changed provider order and never a run of its script, a start the strong machine could have taken (bin/config_land_queue.test.py, bin/local-capacity.test.py test_waiting_behind_another_run_is_no_refusal_by_the_machine, bin/subscription_balance.test.py).",

@@ -13,7 +13,8 @@ The queue is `task` rows of area `config-repair` in the config database (title =
 has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
   1. the watching is over: a whole day, and three different faults written down that it would have started on; seven days at most
      (state/config-repair/begun). Waiting rests on cases seen, not on days alone (sources: the line `mainstream` below),
-  2. a login may pay: its meter is not at its stop, and the repairs of the last 7 days used under 5 % of its week. The config's own login comes
+  2. a login may pay: its meter is not at its stop, and its repairs of the last 7 days (for a further profile: repairs and
+     nightly learning) used under 5 % of its week. The config's own login comes
      first, then the profiles in `configRepairLogins` of identity.local.json; each is counted for itself, and one that is not the config's
      own never gets a fault that names another profile's work,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
@@ -91,8 +92,12 @@ def write(name, value):
 
 def log(**row):
     state().mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(os.open(state() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
-        out.write(json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")
+    path, cut = state() / "runs.jsonl", False
+    with contextlib.suppress(OSError), open(path, "rb") as had:  # no file yet, or an empty one
+        had.seek(-1, os.SEEK_END)
+        cut = had.read(1) != b"\n"
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
+        out.write("\n" * cut + json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")  # a cut row never takes the next one with it
 
 
 def waits(why):
@@ -103,16 +108,40 @@ def waits(why):
         log(what="waits", why=why[:300])
 
 
+def torn(line, at, place):
+    """The held share a cut line of runs.jsonl stands for, or None. It may have been the start row of a run (reserve), which
+    then used the share: what the line no longer says counts as the most it can be, for every further login."""
+    line = line.strip("\x00 ")
+    start, seen = '{"at": N, "what": "hold"', re.sub(r'^\{"at": [\d.e+]*', '{"at": N', line)
+    if not (seen.startswith(start) or start.startswith(seen)):
+        return None
+    said = [re.search(p, line) for p in (r'"at": ([\d.]+),', r'"login": "([^"]*)"', r'"hold": "([0-9a-f]{32})"')]
+    return {"at": float(said[0][1]) if said[0] else at, "what": "hold", "login": said[1][1] if said[1] else "*",
+            "hold": said[2][1] if said[2] else f"torn-{place}", "room": WEEK_ROOM}
+
+
 def again_due():
     """True when a pass that found no room is due to look again."""
     return read("again.json", {}).get("at", now() + 1) <= now()
 
 
 def runs(days):
+    path, rows, cut = state() / "runs.jsonl", [], []
     try:
-        rows = [json.loads(x) for x in (state() / "runs.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
-    except (OSError, ValueError):
+        text, written = path.read_text(encoding="utf-8", errors="replace"), path.stat().st_mtime
+    except FileNotFoundError:  # only no file is no run: rows nobody can read are no fresh share, so that raises
         return []
+    for n, line in enumerate(text.split("\n")):  # not splitlines: a row's own words may hold other line ends
+        if line.strip():
+            try:
+                row = json.loads(line)
+                row["at"] + 0
+                rows.append(row)
+            except (ValueError, KeyError, TypeError):
+                cut.append((len(rows), line, n))
+    for after, line, n in reversed(cut):
+        if held := torn(line, rows[after]["at"] if after < len(rows) else written, n):
+            rows.insert(after, held)
     return [r for r in rows if r["at"] >= now() - days * DAY]
 
 
@@ -232,37 +261,86 @@ def logins():
     import boundaries
     import nightly_learning as night
     own, known = night.own_login(), boundaries.profiles()
-    also = [name for name in boundaries.identity().get("configRepairLogins") or [] if name in known and name != own[0]]
+    listed = boundaries.identity().get("configRepairLogins")
+    also = [name for name in listed if isinstance(name, str) and name in known and name != own[0]] if isinstance(listed, list) else []
     return [own, *((name, boundaries.login_home(name, "claude")) for name in also)]
 
 
 def used_room(days=7, login=""):
-    """Percent of this login's week that the repairs of these days used, at most: another session's use in the same minutes counts too.
-    A try that names no login was paid by the config's own."""
-    own = logins()[0][0]
-    return sum(max(0.0, r.get("room", 0.0)) for r in runs(days) if r.get("what") == "try" and (r.get("login") or own) == (login or own))
+    """Percent of this login's week that the repairs and the learning of these days used, at most: another session's use in the same minutes counts too.
+    A try that names no login was paid by the config's own. A held row (reserve) counts until the row of its run replaces it; one
+    cut before it named a login ("*", torn) counts for each further login."""
+    own, rows = logins()[0][0], runs(days)
+    closed = {r["hold"] for r in rows if r.get("hold") and r.get("what") != "hold"}
+    return sum(max(0.0, r.get("room", 0.0)) for r in rows
+               if (r.get("what") in ("try", "learning") or r.get("what") == "hold" and r["hold"] not in closed)
+               and ((r.get("login") or own) == (login or own) or r.get("login") == "*" and (login or own) != own))
 
 
-def meter(folder=None):
-    """(why it is at its stop or cannot be read, percent of the week used)."""
+def fresh_week(folder):
+    """The week window /usage gives now for the login in `folder` ('' the default), or None: no answer is no number."""
     import quota_resume as quota
-    windows = quota.claude_windows(logins()[0][1] if folder is None else folder)  # the login the repair agent starts on
-    stop = quota.soft_stop("claude", windows)
+    try:
+        return quota.read_claude_meter(folder, unused=True).get("seven_day")  # `/usage`: no model turn
+    except Exception:  # noqa: BLE001 - whatever kept it from answering, there is no reading
+        return None
+
+
+def reserve(name, folder, what, key, fresh):
+    """(why not, ticket): before an agent starts on a further login, all that is left of its share is written as held, under one
+    lock: a run that is killed has counted, and a repair and the learning never both start on the last of it. The row the
+    caller writes afterwards with the ticket's `hold` replaces it."""
+    state().mkdir(parents=True, exist_ok=True, mode=0o700)
+    with open(state() / "share.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if why := why_not(name, folder, fresh):
+            return why, None
+        ticket = {"hold": uuid.uuid4().hex, "room": round(WEEK_ROOM - used_room(login=name), 2)}
+        log(what="hold", of=what, key=key, login=name, **ticket)
+    return "", ticket
+
+
+def taken(before, after, held):
+    """(percent of the week a run took, marks) from its two fresh readings: at most, since another session's use counts too. A
+    reading nobody got counts all that was held, never 0; a week that reset in between counts what the new one shows."""
+    if not before or not after:
+        return held, {"unread": True}
+    if abs(after["resets_at"] - before["resets_at"]) > 120:
+        return after["pct"], {"reset": True}
+    return round(max(0.0, after["pct"] - before["pct"]), 1), {}
+
+
+def meter(folder=None, fresh=None):
+    """(why it is at its stop or cannot be read, percent of the week used). `fresh`: a week window read just now, over the one on file."""
+    import quota_resume as quota
+    folder = logins()[0][1] if folder is None else folder  # the login the repair agent starts on
+    windows = {**quota.claude_windows(folder), **({"seven_day": fresh} if fresh else {})}
+    stop = quota.soft_stop("claude", windows, folder=folder)
     week = (windows.get("seven_day") or {}).get("pct")
     if stop:
         return f"{stop[0]} is at {stop[1]:.0f} %", week
     return ("" if week is not None else "the meter cannot be read"), week
 
 
+def why_not(name, folder, fresh=None):
+    """Why this login pays nothing more for the config now, or '': its meter is at its stop or cannot be read, or what is counted
+    for it (used_room) reached WEEK_ROOM percent of its week. The config's own learning is not counted."""
+    used = used_room(login=name)
+    return (meter(folder, fresh) if fresh else meter(folder))[0] or (f"repairs and learning of 7 days used {used:.1f} % of a week" if used >= WEEK_ROOM else "")
+
+
 def payer(text=""):
     """((profile, folder) of the login that pays for this fault, ""), or (None, why none does)."""
     import boundaries
+    import nightly_learning
+    if fault := nightly_learning.identity_fault():
+        return None, fault  # nobody can say whose login a folder is
     said = []
     for place, (name, folder) in enumerate(logins()):
         if place and text and boundaries.names_other(text, name):
             said.append(f"{name}: the fault names another profile's work")
             continue
-        why = meter(folder)[0] or (f"the repairs of 7 days used {used_room(login=name):.1f} % of a week" if used_room(login=name) >= WEEK_ROOM else "")
+        why = why_not(name, folder)
         if not why:
             return (name, folder), ""
         said.append(f"{name}: {why}" if name else why)
@@ -298,7 +376,8 @@ def start_agent(prompt, folder, login=None):
         try:
             return proc.wait(timeout=RUN_S)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGTERM)
+            with contextlib.suppress(OSError):  # it ended at that moment: its run counts, and an error here would give the share back
+                os.killpg(proc.pid, signal.SIGTERM)
             return proc.wait()
 
 
@@ -327,13 +406,25 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic):
     return True
 
 
+def next_look(until):
+    """The next look stands LOOK_S from now while the hour of `until` lasts; else none does."""
+    if now() + LOOK_S < until:
+        write("again.json", {"at": now() + LOOK_S, "until": until})
+    else:
+        (state() / "again.json").unlink(missing_ok=True)
+
+
 def work(dry=False, start=start_agent, again=False):
     """One line that says what this pass did. `again`: the look a pass without room asked for, which keeps that pass's end."""
     if again and not again_due():
         return "no look is due"
     until = read("again.json", {}).get("until", 0) if again else now() + LOOKS_S
     if not dry:
-        (state() / "again.json").unlink(missing_ok=True)
+        next_look(until)  # it stands while the database is away or something raises; an answer below takes it back
+    try:
+        runs(WATCH_D)
+    except OSError as exc:
+        return f"not now: the run rows cannot be read ({type(exc).__name__})"
     waiting = []
     there = rows(status="open")
     if there is None:
@@ -346,8 +437,10 @@ def work(dry=False, start=start_agent, again=False):
             import obligations
             obligations.store_add(BIN.parent, {"t": "open", "id": f"repair-{row['title'][:80]}", "source": "config-repair", "owner": "config", "pr": "",
                                                "item": f"{TRIES} tries did not repair: {row['body']}"[:600], "next": "find the cause; what was tried stands in state/config-repair/runs"})
+    if there is not None and not dry:
+        next_look(0)
     if not waiting:
-        return "no fault waits"
+        return "no fault waits" if there is not None else "the database gave no answer"
     why = may_start()
     pays = {r["id"]: payer(f"{r['title']} {r['body']}") for r in waiting} if not why else {}
     if pays and not any(who for who, _ in pays.values()):
@@ -362,24 +455,46 @@ def work(dry=False, start=start_agent, again=False):
         return f"{len(waiting)} faults wait, first {first['title']}: {why or 'may start'}"
     import config_rooms
     login, home = pays[first["id"]][0]
-    code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+    held, week = None, None
+    if login != logins()[0][0]:  # a further login: its share is held before anything starts
+        week = fresh_week(home)
+        no, held = reserve(login, home, "try", first["title"], week) if week else ("its limit cannot be read now", None)
+        if no:
+            waits(f"{login}: {no}")
+            return f"{len(waiting)} faults wait: {login}: {no}"
+    release = lambda: held and log(what="released", login=login, hold=held["hold"])  # noqa: E731 - nothing started
+    try:
+        next_look(until)
+        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+    except BaseException:
+        release()
+        raise
     if code:
+        release()
         waits(str(got.get("why") or got))
-        if code == config_rooms.NONE and now() + LOOK_S < until:
-            write("again.json", {"at": now() + LOOK_S, "until": until})
+        next_look(until)
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
+    next_look(0)
     task = got["task"]
-    folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
-    folder.mkdir(parents=True, mode=0o700)
-    prompt, result = folder / "prompt.md", folder / "result.json"
-    prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
-    before = meter(home)[1] or 0
-    start(prompt, folder, home)
+    try:
+        folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
+        folder.mkdir(parents=True, mode=0o700)
+        prompt, result = folder / "prompt.md", folder / "result.json"
+        prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
+        before = meter(home)[1] or 0
+        start(prompt, folder, home)
+    except Exception as exc:
+        if isinstance(exc, OSError):  # the agent never ran; after any other end it may have used the share, which stays held
+            release()
+        ask("do", "task_release", id=task["id"], attempt=str(task["attempt"]), not_before=stamp(now() + 2 * 3600))
+        raise
     said = {}
     with contextlib.suppress(OSError, ValueError):
         said = json.loads(result.read_text(encoding="utf-8"))
     done = said.get("status") == "repaired"
-    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), login=login, room=round((meter(home)[1] or before) - before, 1), cause=str(said.get("cause", ""))[:300])
+    room, marks = taken(week, fresh_week(home), held["room"]) if held else (round((meter(home)[1] or before) - before, 1), {})
+    log(what="try", key=task["title"], attempt=task["attempt"], result=said.get("status", "no result"), login=login, room=room,
+        cause=str(said.get("cause", ""))[:300], **marks, **({"hold": held["hold"]} if held else {}))
     import orchestrator_log
     orchestrator_log.signal("config-repair-try", unsaid=int(not said))
     if done:

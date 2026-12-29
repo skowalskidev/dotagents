@@ -20,6 +20,8 @@ sys.path.insert(0, str(HERE))
 from unittest import mock
 import nightly_landing as nl  # noqa: E402
 
+os.environ["CLAUDE_HAIKU_JUDGE"] = "off"  # a landing here reaches the durability gate: no test asks a real model
+
 FAILS, COUNT = [], [0]
 CLAUDE = ("ttys001", "/x/share/claude/versions/2.1.355", "claude --resume x")
 RUN = ("??", "/usr/bin/python3", "/usr/bin/python3 /h/.agents/bin/nightly_learning.py run --trigger launchd")
@@ -103,6 +105,40 @@ def origins():
     labelled = nl.origin([CLAUDE])
     os.environ.pop("AGENT_NIGHTLY_LEARNING")
     check("a label in the environment decides nothing", labelled == "attended" and nl.origin([CLAUDE, RUN]) == "nightly")
+
+
+def test_a_night_lands_no_order_that_is_only_true_today(tmp):
+    root = tmp / "orders"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"rules/a.md": "# A\n", "README.md": "x\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    write(root, {"rules/a.md": "# A\n\n**DO link every pull request.**\n\nA line about DO lines in `DO`.\n\n**DON'T start builds,\nfor now.**\n",
+                 "README.md": "DO not judged: no instruction file\n"})
+    git(root, "commit", "-qam", "two orders")
+    seen = []
+
+    def judge(text):
+        seen.append(text)
+        return {"text": text, "class": "SITUATIONAL" if "for now" in text else "PERMANENT", "lands": "for now" not in text}
+    log = tmp / "log.jsonl"
+    with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
+        said = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
+    row = json.loads(log.read_text().splitlines()[0])
+    check("the gate says what it judged and held", (row["t"], row["judged"], row["held"]) == ("night-orders", 3, 3), str(row))
+    check("one call reads each added block, wrapped lines as one", seen == [
+        "**DO link every pull request.**\n\nA line about DO lines in `DO`.\n\n**DON'T start builds, for now.**"], str(seen))
+    check("the order of today waits", len(said) == 1 and "SITUATIONAL" in said[0] and "for now" in said[0], str(said))
+    with mock.patch.dict(os.environ, {"CLAUDE_HAIKU_JUDGE": "off", "AGENT_ORCHESTRATOR_LOG": str(log)}):
+        waits = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"))
+        check("without a judge the lines wait", len(waits) == 1 and "no judge" in waits[0], str(waits))
+    stub = tmp / "stub.json"
+    stub.write_text(json.dumps({"learning-durability": {"ok": True, "data": {"class": "PERMANENT"}}}))
+    with mock.patch.dict(os.environ, {"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(stub),
+                                      "CLAUDE_HAIKU_JUDGE_HOME": str(tmp), "AGENT_ORCHESTRATOR_LOG": str(log)}):
+        waits = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"))
+        check("a stand-in's answer is no verdict", len(waits) == 1 and "no judge" in waits[0], str(waits))
+    check("the gate and its judge are sealed", {"bin/learning_durability.py", "bin/haiku_judge.py"} <= nl.sealed())
 
 
 def landings(tmp):
@@ -254,8 +290,58 @@ def test_a_night_lands_nothing_that_names_another_profiles_work(tmp):
     write(root, {"README.md": "x\nwait for the build again\n"})
     git(root, "commit", "-qam", "docs: what ShopCo-Inc taught")
     check("a name in a commit text waits", len(said()) == 1, str(said()))
+    for path, text, what in (("data/blob", "x\0 shopco-live\n", "a file with a NUL byte"), ("docs/shopco-live.md", "", "the name of an empty file")):
+        write(root, {path: text})
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "docs: a file")
+        check(f"a name in {what} waits", len(said()) == 1, str(said()))
     (live / "identity.local.json").write_text("{broken")
     check("names nobody can check wait", len(said()) == 1 and "cannot be checked" in said()[0], str(said()))
+
+
+def test_a_night_judges_every_added_block_in_one_call(tmp):
+    root = tmp / "forms"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"README.md": "x\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    forms = {"rules/a.md": "Link it each time.\n", "references/b.md": "A plain line that opens on no listed word.\n",
+             "skills/s/SKILL.md": "Keep the answer short.\n", "output-styles/c.md": "Answer first.\n", "worker-pages/start": "Read it all.\n",
+             "AGENTS.md": "Commit as you go.\n", "dotfiles/global-AGENTS.md": "Say what broke.\n"}
+    write(root, {**forms, "README.md": "x\nnot read by agents\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "lines in every file agents read")
+    seen = []
+
+    def judge(text):
+        seen.append(text)
+        return {"text": text, "class": "PERMANENT", "lands": True, "source": "haiku"}
+    with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(tmp / "forms.jsonl")}):
+        said = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
+    check("one call for the landing", len(seen) == 1 and said == [], f"{len(seen)} {said}")
+    check("every added block is in it", seen and sorted(seen[0].split("\n\n")) == sorted(v.strip() for v in forms.values()), str(seen))
+
+
+def test_a_night_judge_and_name_check_read_every_added_byte(tmp):
+    root = tmp / "bytes"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"README.md": "x\n", "contracts/words.json": "{\n-- a rule\n}\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    write(root, {"rules/plus.md": "++ b/plus keep this today\n", "rules/nul.md": "nul\0byte line\n", "rules/caf\u00e9.md": "accented name line\n",
+                 "rules/return.md": "first\rafter a return\n", "contracts/words.json": "{\n}\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "lines a header test, a binary file or a quoted name would hide")
+    seen = []
+
+    def judge(text):
+        seen.append(text)
+        return {"text": text, "class": "PERMANENT", "lands": True, "source": "haiku"}
+    with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(tmp / "bytes.jsonl")}):
+        nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
+    for words in ("++ b/plus keep this today", "byte line", "accented name line", "after a return"):
+        check(f"the judge reads {words!r}", words in "".join(seen), str(seen))
+    check("a removed line that begins with dashes counts", nl.removes_lines(root, "HEAD~1", "contracts/words.json"))
 
 
 def main():
@@ -264,6 +350,9 @@ def main():
     origins()
     with tempfile.TemporaryDirectory() as raw:
         landings(Path(raw).resolve())
+        test_a_night_lands_no_order_that_is_only_true_today(Path(raw).resolve())
+        test_a_night_judges_every_added_block_in_one_call(Path(raw).resolve())
+        test_a_night_judge_and_name_check_read_every_added_byte(Path(raw).resolve())
         imported_part(Path(raw).resolve())
     print("\n".join("FAIL " + f for f in FAILS) or f"nightly_landing: PASS ({COUNT[0]} checks)")
     return 1 if FAILS else 0

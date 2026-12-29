@@ -27,7 +27,9 @@ A NIGHTLY landing is refused when any of these holds, and each refusal is append
      brings no changed test; or it removes a line from the test of a guard or of a part a guard uses directly;
   3. a guard would refuse less: a test that main holds for it does not pass on the new code, or a call it really
      refused in the last 60 days, replayed on both versions, gets a weaker answer now. A changed guard in hooks/ is
-     unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here.
+     unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here;
+  4. lines added to what agents read (rules, references, skills, output styles, worker pages, CLAUDE.md, KPIS.md and both
+     AGENTS.md files) that bin/learning_durability.py does not class as PERMANENT, or that no judge gave a verdict on.
 LIMITS: 3 covers what main's tests and the recorded refusals cover, and no more. A guard in bin/ with no recorded
 refusal rests on main's tests alone. Same-user files are no proof: a queue entry written by hand is not detected.
 """
@@ -49,7 +51,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the account's own home: $HOME is a label a run can set
 CONFIG = HOME / ".agents"
-APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate")
+APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate", "learning_durability", "haiku_judge")
 LANDING = ("bin/nightly_landing.py", "bin/config_land_queue.py", "bin/config-land-check.py")
 RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.sh", "hooks/bash-guards.py", "hooks/config-contract.test.py",
          "contracts/bash_after.json", "hooks/bash-after.sh",
@@ -60,6 +62,9 @@ MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s
 AGENT = re.compile(r"(^|/)(claude|codex)([.-][\w.-]*|/versions/[^/]+)?$")
 AGENT_MARKS = ("CLAUDECODE", "AGENT_DELEGATED_WORKER", "CODEX_THREAD_ID", "CODEX_SANDBOX")
 LOOSENS = re.compile(r"^Lets through: ", re.M)  # the line a commit carries when it makes a guard refuse less
+# The files an agent reads as its instructions.
+INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|AGENTS\.md|dotfiles/global-AGENTS\.md|(?:rules|references|skills)/.+\.md|(?:output-styles|worker-pages)/.+")
+NO_VERDICT, JUDGE_S = ("cues", "stub"), 90  # read off the words alone, or a stand-in's answer, is no verdict; one long text takes a while
 REPLAY_DAYS, REPLAY_MAX, RUN_S, TEST_S = 60, 40, 20, 300
 FAILURE_DAYS = 30
 
@@ -119,8 +124,27 @@ def git(root, *args) -> str:
 
 def changes(root, base) -> dict:
     """{path: status letter} between the merge base with main and HEAD; a rename counts as a delete and an add."""
-    rows = git(root, "diff", "--no-renames", "--name-status", f"{base}...HEAD").splitlines()
-    return {path: status for status, path in (row.split("\t", 1) for row in rows)}
+    got = git(root, "diff", "--no-renames", "--name-status", "-z", f"{base}...HEAD").split("\0")  # -z: each name as it is
+    return dict(zip(got[1::2], got[::2]))
+
+
+def hunks(root, base, *paths) -> list:
+    """The body lines of each hunk of `base...HEAD`, signs kept. A header is told by its place, never by how a line begins, a
+    file git would call binary is read too, and only a newline ends a line."""
+    r = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), "diff", "--text", "--submodule=short", "--no-ext-diff", "--no-textconv", "--no-color",
+                        "-U0", "--no-renames", f"{base}...HEAD", "--", *paths], capture_output=True)
+    if r.returncode:
+        raise ValueError(f"git diff failed: {r.stderr.decode(errors='replace').strip()[:200]}")
+    out, inside = [], False
+    for line in r.stdout.decode("utf-8", "replace").split("\n"):
+        if line.startswith("@@"):
+            out.append([])
+            inside = True
+        elif line.startswith("diff --git "):
+            inside = False
+        elif inside and line.startswith(("+", "-")):
+            out[-1].append(line)
+    return out
 
 
 def is_test(path: str) -> bool:
@@ -308,8 +332,7 @@ def weaker_guards(root, base, changed: dict, state: Path, projects: Path, live: 
 
 
 def removes_lines(root, base, path: str) -> bool:
-    lines = git(root, "diff", f"{base}...HEAD", "--", path).splitlines()
-    return any(x[:1] == "-" and x[:3] != "---" and x[1:].strip() for x in lines)
+    return any(x[0] == "-" and x[1:].strip() for hunk in hunks(root, base, path) for x in hunk)
 
 
 def naming(root, base, live: Path) -> list:
@@ -318,8 +341,9 @@ def naming(root, base, live: Path) -> list:
     identity = live / "identity.local.json"
     sys.path.insert(0, str(HERE))
     import boundaries
-    added = [x[1:] for x in git(root, "diff", "-U0", "--no-renames", f"{base}...HEAD").splitlines() if x.startswith("+")]
-    text = "\n".join([*added, git(root, "log", "--format=%B", f"{base}..HEAD")])
+    added = [x[1:] for hunk in hunks(root, base) for x in hunk if x[0] == "+"]
+    named_files = [path for path, status in changes(root, base).items() if status != "D"]
+    text = "\n".join([*added, *named_files, git(root, "log", "--format=%B", f"{base}..HEAD")])
     saved = os.environ.get("AGENT_IDENTITY_FILE")
     os.environ["AGENT_IDENTITY_FILE"] = str(identity)
     boundaries.foreign_names.cache_clear()
@@ -351,7 +375,40 @@ def refusals(root, base="origin/main", state: Path | None = None, projects: Path
             out.append(f"{path}: no recorded failure in {FAILURE_DAYS} days")
     if hooks and not any(is_test(p) and s != "D" for p, s in changed.items()):
         out.append("a hook change without a changed test")
-    return out or weaker_guards(root, base, changed, state, projects, live)
+    return out + passing_only(root, base, changed) or weaker_guards(root, base, changed, state, projects, live)
+
+
+def passing_only(root, base, changed: dict, classify=None) -> list:
+    """Why the lines this branch adds to instruction files wait: the durability gate would not keep them (bin/learning_durability.py:
+    true only because of today, or meant for one task). Every added block is judged, all of them as one candidate, so a landing costs
+    one call."""
+    paths = sorted(p for p, status in changed.items() if status != "D" and INSTRUCTION.fullmatch(p))
+    if not paths:
+        return []
+    blocks = [[]]
+    for hunk in hunks(root, base, *paths):
+        for line in [*hunk, ""]:
+            if line.startswith("+") and line[1:].strip():
+                blocks[-1].append(line[1:].strip())
+            elif blocks[-1]:
+                blocks.append([])
+    blocks = [" ".join(block) for block in blocks if block]
+    if not blocks:
+        return []
+    sys.path.insert(0, str(HERE))
+    if classify is None:
+        import learning_durability as gate_
+        ask = gate_._judge()
+        classify = lambda text: gate_.classify(text, judge=lambda kind, data: ask(kind, data, timeout=JUDGE_S))  # noqa: E731
+    row = classify("\n\n".join(blocks))
+    none = row.get("source") in NO_VERDICT
+    held = none or not row["lands"]
+    import orchestrator_log
+    orchestrator_log.signal("night-orders", judged=len(blocks), held=len(blocks) if held else 0)
+    if not held:
+        return []
+    why = "no judge gave a verdict on the added lines" if none else f"the durability gate holds the added lines as {row['class']}"
+    return [f"{why} of {', '.join(paths)[:160]}: {row.get('cue') or row['text'][:160]}"]
 
 
 def list_for_morning(root, reasons: list, proposals: Path) -> None:
