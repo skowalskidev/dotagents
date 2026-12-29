@@ -226,7 +226,7 @@ def take(agent, area=None, lease="30 minutes", cwd=None, profile=None, ident=Non
             return code, got
     shut = [r["why"] for r in rooms if not r["free"]]
     if shut:
-        return NONE, {"ok": True, "task": None, "why": "; ".join(shut)}
+        return NONE, {"ok": True, "task": None, "why": "; ".join(shut), "machine_only": all(r["free"] for r in rooms[1:])}
     claim = {"lease": lease, "rooms": array([r["name"] for r in rooms])}
     code, got = db.run("do", "task_claim", {**claim, **({"area": area} if area else {}), **({"id": ident} if ident else {})}, cwd=cwd, profile=profile)
     if code:

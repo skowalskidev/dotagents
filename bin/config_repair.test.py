@@ -2,6 +2,7 @@
 """bin/config_repair.py: the same fault is one row, two tries and it goes up, nothing starts in the first week or at the stop, and a trial
 stays only when its measure got better and no KPI got worse. The database is a small stand-in with the same answers (the real functions have
 their own tests: bin/config_schema.test.py, bin/config_rooms.test.py)."""
+import functools
 import json
 import os
 from pathlib import Path
@@ -313,6 +314,38 @@ class Queue(Case):
             self.assertEqual((asked.call_count, work.call_count), (1, 0))
             cr.main(["work"])
             self.assertEqual((asked.call_count, work.call_count), (1, 1), "the hourly check does not wait")
+
+    def test_room_that_goes_before_the_claim_does_not_end_the_look(self):
+        """29 Dec 2026, 11:25: 6 GB free at the look, 5.0 at the claim seconds later; the next look was ten minutes away."""
+        import config_rooms
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        clock, full = [0], {"why": "available RAM 5.0 GiB", "machine_only": True}
+
+        def sleep(s):
+            clock[0] += s
+            self.at(T0 + clock[0])
+
+        def look(*answers, free=lambda: True):
+            clock[0] = 0
+            self.at(T0)
+            cr.write("again.json", {"at": T0 - 5, "until": T0 + 3000})
+            real, answers = config_rooms.take, list(answers)
+            claims = []
+
+            def take(*a, **k):
+                claims.append(clock[0])
+                return (config_rooms.NONE, answers.pop(0)) if answers else real(*a, **k)
+            with mock.patch.object(config_rooms, "machine_room", lambda gib=None: {"free": free()}), mock.patch.object(config_rooms, "take", take), \
+                    mock.patch.object(cr.time, "sleep", sleep), mock.patch.object(cr.time, "monotonic", lambda: clock[0]), \
+                    mock.patch.object(cr, "quiet_look", functools.partial(cr.quiet_look, sleep, lambda: clock[0])), \
+                    mock.patch.object(cr, "work", functools.partial(cr.work, start=self.agent("repaired"))):
+                cr.main(["work", "--again"])
+            return claims
+        self.assertEqual((look(*[full] * 99)[-1], len(self.started)), (460, 0), "it ends after eight minutes")
+        self.assertEqual(cr.read("again.json", {})["at"], T0 + 480 + 600)
+        self.assertEqual((look({"why": "the login is at 95 %", "machine_only": False}), cr.read("again.json", {})["at"]), ([0], T0 + 600), "no other no is asked again at once")
+        self.assertEqual((look(full, full), len(self.started), cr.again_due()), ([0, 20, 40], 1, False))
 
     def test_a_database_that_is_away_or_a_claim_that_raises_costs_one_look_not_the_hour(self):
         import config_rooms

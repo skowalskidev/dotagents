@@ -387,7 +387,7 @@ def start_agent(prompt, folder, login=None):
 AGENT_GIB = 2
 
 
-def quiet_look(sleep=time.sleep, clock=time.monotonic):
+def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None):
     """True at the first reading of this machine that has room, when a look is due. It holds no lock and has read nothing yet, so the pass
     after it judges everything afresh and the hourly pass is never shut out. The next look is written first: one look waits at a time, and
     one that dies loses no other. An hourly pass meanwhile has taken over."""
@@ -398,8 +398,10 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic):
     until = asked.get("until", 0)
     mine = {"at": now() + (LOOK_S if now() + LOOK_S < until else DAY), "until": until}
     write("again.json", mine)
-    ends = clock() + QUIET_S
+    ends = clock() + QUIET_S if ends is None else ends
     while True:
+        if clock() >= ends:  # one look, however often its claim is refused
+            return False
         with contextlib.suppress(Exception):  # a reading that fails is no room
             if config_rooms.machine_room(AGENT_GIB)["free"]:
                 break
@@ -412,10 +414,10 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic):
     return True
 
 
-def next_look(until):
-    """The next look stands LOOK_S from now while the hour of `until` lasts; else none does."""
-    if now() + LOOK_S < until:
-        write("again.json", {"at": now() + LOOK_S, "until": until})
+def next_look(until, after=LOOK_S):
+    """The next look stands `after` seconds from now while the hour of `until` lasts; else none does."""
+    if now() + after < until:
+        write("again.json", {"at": now() + after, "until": until})
     else:
         (state() / "again.json").unlink(missing_ok=True)
 
@@ -478,7 +480,7 @@ def work(dry=False, start=start_agent, again=False):
     if code:
         release()
         waits(str(got.get("why") or got))
-        next_look(until)
+        next_look(until, 0 if again and got.get("machine_only") else LOOK_S)  # the room went between two readings: the same look goes on
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     next_look(0)
     task = got["task"]
@@ -691,17 +693,24 @@ def main(argv=None):
             print(got or "no database answered: nothing kept")
             return 0 if got else 75
         if a.word == "work":
-            if a.again and not a.dry_run and not quiet_look():
+            looks, ends = a.again and not a.dry_run, time.monotonic() + QUIET_S
+            if looks and not quiet_look(ends=ends):
                 print("no look is due, or the machine stayed full")
                 return 0
             state().mkdir(parents=True, exist_ok=True, mode=0o700)
-            with (state() / "lock").open("a") as lock:
-                try:
-                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                except OSError:
-                    print("a repair is already running")
+            while True:
+                with (state() / "lock").open("a") as lock:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except OSError:
+                        print("a repair is already running")
+                        return 0
+                    print(work(a.dry_run, again=a.again))
+                if not (looks and again_due()):
                     return 0
-                print(work(a.dry_run, again=a.again))
+                time.sleep(READ_S)
+                if not quiet_look(ends=ends):
+                    return 0
         elif a.word == "trial":
             if a.what == "start" and not a.file:
                 p.error("trial start needs its file")
