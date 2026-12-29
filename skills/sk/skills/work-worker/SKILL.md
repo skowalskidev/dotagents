@@ -52,6 +52,6 @@ DO preserve the result on its authorized remote, or deliver a durable patch and 
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
 
-## Quiet reports
+## What goes up
 
-DO give the parent the complete report. `bin/agent_door.py reader()` exempts agent readers from length, shape and wording rules. Report kinds are optional metadata inferred by the counter; a missing label or unclear urgency goes now. Only known routine reports from an area lead to its Orchestrator keep the existing summary times: `references/parallelization.md` § Quiet reports.
+DO give the parent the complete report, at once and in any form: `references/parallelization.md` § What goes up.

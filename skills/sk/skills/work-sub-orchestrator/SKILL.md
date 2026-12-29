@@ -21,7 +21,7 @@ DO decide inside your area alone, as `agent_roles.py decides sub-orchestrator` l
 
 DO object once to an order that isn't its sender's to give, the Orchestrator's included, with the owner's decision (`agent_roles.py owner`) and the better way. DO send others the goal and Simon's words, not the solution. A conflict goes up once, then the owner's decision stands (`references/parallelization.md` § Every decision has one owner).
 
-DO give the Orchestrator the complete message. `bin/agent_door.py reader()` exempts agent readers from length, shape and wording limits. Kinds are inferred or optional metadata: READY, BLOCKED, QUESTION FOR SIMON, RISK, CONFLICT and ANSWER go now; a missing label or unclear urgency also goes now. Known routine reports retain one SUMMARY at 12:00, 16:00 and 20:00. Kept texts go out whole by themselves then (`references/parallelization.md` § Quiet reports).
+DO give the Orchestrator the complete message, at once and in any form; several small results may share one (`references/parallelization.md` § What goes up).
 
 DO preserve the existing task's checks, merge words, approval policy, judges, credentials and subscription billing. Run no implementation here. End the area only after proving its rows and workers are settled, report the proof to the Orchestrator, and follow the existing learning and cleanup flow.
 

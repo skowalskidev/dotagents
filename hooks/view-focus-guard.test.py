@@ -21,6 +21,8 @@ import herdr_fake  # noqa: E402
 spec = importlib.util.spec_from_file_location("vfg", GUARD)
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
+_KEPT = tempfile.TemporaryDirectory()
+os.environ["WORKER_LIVENESS_STATE"] = _KEPT.name  # no test keeps a text where the real hand-over looks
 FAILS, NUM = [], count()
 
 
@@ -260,6 +262,12 @@ def test_nothing_is_typed_where_a_question_is_open():
               "his view: a Monitor command too")
         fake_calls = [c for c in fake.calls if c[:1] in (["keys"], ["send"], ["interrupt"], ["attach"])]
         check(not fake_calls, "the guard itself only reads")
+        for old in Path(_KEPT.name).rglob("*.json"):
+            old.unlink()
+        told = said("hc send --force t1 'the brief is wrong'")
+        kept = [r["text"] for f in Path(_KEPT.name).rglob("*.json") for r in json.loads(f.read_text())]
+        check(g.OPEN_THERE in told and "is kept" in told and kept == ["the brief is wrong"], f"a refused message is kept: {told} {kept}")
+        check("is kept" not in said("hc keys t1 2"), "a key press is not kept")
         check(g.closed_to_keys("t4") is False, "open terminal reads as open")
         rows = [json.loads(line) for line in Path(d, "events.jsonl").read_text().splitlines()]
         check({(r["t"], r["refused"]) for r in rows} == {("typed-call", True), ("typed-call", False)}, "each judged call is counted")

@@ -359,6 +359,14 @@ with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar
     check(code==3 and '"shop / Reviewer"' in notice and 'hc attach' not in notice,
           'a blocked role is named by its tab and its permission choice is left to Simon')
     check(not ran.called, 'a blocked role leaves the view unchanged: no command is run')
+    with _tf.TemporaryDirectory() as kept_dir, patch.dict(os.environ, WORKER_LIVENESS_STATE=kept_dir, HC_TERMINAL_ID='t9'):
+        import worker_liveness
+        ar.send(roles,'reviewer','/repo','a list a program sends again')
+        check(not worker_liveness.lost_dir().exists(), "a program's own message is not kept twice")
+        code, notice = ar.send(roles,'reviewer','/repo','the brief contradicts the plan',typed=True)
+        kept = json.loads((worker_liveness.lost_dir() / 't9.json').read_text())
+        check(code==3 and 'goes out when the dialog closes' in notice and [(k['to'],k['text']) for k in kept]==[('box/t7','the brief contradicts the plan')],
+              f'an agent that writes into an open dialog loses its text: {notice} {kept}')
 
 # 22 Dec 2026: every hand-off ended in space.select, so Simon's view jumped while he typed. The whole hand-off runs
 # against stand-ins for Herdr that keep the selected space and tab, live role and new role alike.

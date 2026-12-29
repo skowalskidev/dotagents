@@ -256,7 +256,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')
     # A worker's refused report is kept and marked on its own terminal (asus/t9c, #1757, 22 Dec 2026).
     refused = 'Exit code 3\n{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal \\"t1\\""}}'
-    parents, ran = {'box/t9': 't1', 't5': 'box/t9'}, []
+    parents, ran, handed = {'box/t9': 't1', 't5': 'box/t9'}, [], []
     def label(argv, **_):
         ran.append(argv)
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -264,17 +264,21 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.dict(os.environ, HC_TERMINAL_ID=me), \
                 patch.object(wl.subprocess, 'run', side_effect=label), \
                 patch.object(wl, 'hc_json', side_effect=lambda c, *a, **k: {'parent': parents.get(c[-1])}):
-            return wl.lost_report({'hook_event_name': event, 'tool_input': {'command': command}, 'error': error}, run=label)
+            return wl.lost_report({'hook_event_name': event, 'tool_input': {'command': command}, 'error': error}, run=label, start=lambda *a, **_: handed.append(a[0][-1]))
     said = failed("hc send t1 '#1757 done, PASS'")
     kept = Path(tmp) / 'lost-reports' / 'box_t9.json'
     check('REPORT NOT DELIVERED to t1' in said and 'final message' in said, f'a refused report stayed silent: {said}')
-    check(kept.exists() and json.loads(kept.read_text())['text'] == '#1757 done, PASS', 'the refused report was not kept')
+    texts = lambda path: [r['text'] for r in json.loads(path.read_text())]  # noqa: E731
+    check(kept.exists() and texts(kept) == ['#1757 done, PASS'], 'the refused report was not kept')
+    check(handed == ['relay-lost'], f'the hand-over did not start at once: {handed}')
     check(ran == [['hc', 'label', 'box/t9', 'report.lost=1', f'report.file={kept}']], f'the terminal was not marked: {ran}')
-    for why, got in (('its own worker', failed("hc send t5 'go on'")), ('a leader has no parent', failed("hc send t9 'go'", me='t1')),
-                     ('another failure', failed("hc send t1 'x'; false", error='Exit code 1')), ('no send', failed('false')),
-                     ('two sends', failed("hc send t1 'a' ; hc send t2 'b'"))):
+    for why, got in (('its own worker', failed("hc send t5 'go on'")), ('another failure', failed("hc send t1 'x'; false", error='Exit code 1')), ('no send', failed('false'))):
         check(got == '', f'marked as a lost report: {why}')
     check(len(ran) == 1, 'a message that is no lost report marked a terminal')
+    failed("hc send t1 'a' ; hc send t2 'b'")
+    check(texts(kept) == ['#1757 done, PASS', 'a', 'b'], f'of two sends each is kept, and the first report stays: {texts(kept)}')
+    failed("hc send t8 'the walk is wrong'", me='t1')
+    check(texts(kept.with_name('t1.json')) == ['the walk is wrong'], 'a sender with no parent lost its message')
 class Response(BytesIO):
     status = 200
 with patch('urllib.request.urlopen', return_value=Response(b'head-new plane=E')) as request:

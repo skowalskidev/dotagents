@@ -16,6 +16,9 @@ sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("reaper_workers", HERE / "session-reaper.py")
 r = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(r)
+_KEPT = tempfile.TemporaryDirectory()  # no hand-over of a test reads the texts this machine really keeps
+os.environ.update(WORKER_LIVENESS_STATE=_KEPT.name + "/live", AGENT_DOOR_STATE=_KEPT.name + "/door", AGENT_ORCHESTRATOR_LOG=_KEPT.name + "/log.jsonl")
+r.STATE = Path(_KEPT.name) / "reaper"
 
 
 # 25 Dec 2026: a wake pass in a test found a real terminal, sent its Orchestrator a message and changed its label. No call of a
@@ -757,22 +760,23 @@ class Fleet(unittest.TestCase):
             if not code["label"]:
                 labels.update(x.split("=", 1) for x in a[2:])
             return code["label"], {}
+        passed = lambda now: {k: v for k, v in r.relay_lost(now).items() if k != "late"}  # noqa: E731
         import machine_allocator
         out_of_bounds = {"box"}
         with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"), \
                 patch.object(machine_allocator, "ruled_out", side_effect=lambda *_: out_of_bounds):
-            self.assertEqual(r.relay_lost(8900), {"sent": [], "failed": []})
+            self.assertEqual(passed(8900), {"sent": [], "failed": []})
             self.assertEqual([c[0] for c in calls], ["ls"], "a machine Simon ruled out got a call")
             self.assertEqual(labels["report.lost"], "1", "its worker lost the mark")
             out_of_bounds.clear()
-            self.assertEqual(r.relay_lost(9000), {"sent": [], "failed": ["box/t9"]})
+            self.assertEqual(passed(9000), {"sent": [], "failed": ["box/t9"]})
             code.update(send=0, label=1)
             self.assertEqual(r.relay_lost(9100)["failed"], ["box/t9"], "a failed hand-over is tried again")
             self.assertEqual(r.relay_lost(9150)["failed"], ["box/t9"])
             self.assertEqual(len(sent), 2, "the label could not change, and the report went out again")
             code.update(label=0)
             self.assertEqual(r.relay_lost(9200)["sent"], ["box/t9 -> sent before"], "the label is still put right")
-            self.assertEqual(r.relay_lost(9250), {"sent": [], "failed": []}, "it is handed over once")
+            self.assertEqual(passed(9250), {"sent": [], "failed": []}, "it is handed over once")
             self.assertEqual(len(sent), 2)
             for path, why in ((kept[:-7] + "gone.json", "an unreadable one stays marked"), ("/h/.ssh/id_x", "a file elsewhere is read"),
                               ("/h/.agents/state/worker-liveness/lost-reports/../../x.json", "a way out of the folder is followed")):
@@ -791,6 +795,76 @@ class Fleet(unittest.TestCase):
             self.assertEqual(r.lead("/r"), "t17y", "the real role table names no such role")
         self.assertTrue(sent[1][1].startswith("[from lost-report] box/t9 (pr-1757) could not deliver this to t17y at "), sent)
         self.assertIn("#1757 done, PASS", sent[1][1])
+
+    def fleet_of(self, folder, rows, codes=None):
+        """relay_lost on stand-in terminals {address: record} and folders of this test alone. Returns what was sent."""
+        sent = []
+        def hc(*a, **kw):
+            if a[0] == "ls":
+                return 0, {"terminals": []}
+            if a[0] == "get":
+                return (0, rows[a[1]]) if a[1] in rows else (3, {"error": {}})
+            if a[0] == "send":
+                sent.append(a[1:])
+                return (codes or {}).get("send", 0), {}
+            return 0, {}
+        for wrap in (patch.dict(os.environ, WORKER_LIVENESS_STATE=folder + "/live", AGENT_DOOR_STATE=folder + "/door"),
+                     patch.object(r, "STATE", Path(folder) / "reaper"), patch.object(r, "hc", side_effect=hc), patch.object(r, "labelled", return_value=[]),
+                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="": "t17y" if profile == "p" else "")):
+            wrap.start()
+            self.addCleanup(wrap.stop)
+        return sent
+
+    def test_every_text_the_summary_windows_held_goes_out_at_the_first_look(self):
+        with tempfile.TemporaryDirectory() as folder:
+            live = lambda address, **more: dict(address=address, state="live", **more)  # noqa: E731
+            sent = self.fleet_of(folder, {"t1": live("t1"), "t2": live("t2", name="lead-a", parent="t1"), "t3": dict(address="t3", state="finished", name="lead-b")})
+            boxes = Path(folder) / "door" / "kept"
+            boxes.mkdir(parents=True)
+            held = lambda sender, to, *texts: json.dumps(dict(sender=sender, profile="p", told=[], kept=[  # noqa: E731 - as the old program wrote it
+                dict(id=str(n), sender=sender, at=1000 + n, to=to, text=text) for n, text in enumerate(texts)]))
+            (boxes / "t2.json").write_text(held("t2", "t1", "CORRECTION: the number was wrong", "DONE: the table"))
+            (boxes / "t3.json").write_text(held("t3", "t0", "DONE: by a lead that ended, to a chat that ended"))
+            (boxes / "t4.json").write_text("{broken")
+            (boxes / "looked").touch()
+            got = r.relay_lost(2000)
+            self.assertEqual([(to, text.rsplit("\n\n", 1)[1]) for to, text in sent], [("t1", "CORRECTION: the number was wrong"), ("t1", "DONE: the table"),
+                                                                                       ("t17y", "DONE: by a lead that ended, to a chat that ended")])
+            self.assertEqual(sorted(p.name for p in boxes.glob("*.json")), ["t4.json"], "a file nobody can read stays")
+            self.assertEqual([("t4.json" in line) for line in got["late"]], [True], "and is named")
+            r.relay_lost(2300)
+            self.assertEqual(len(sent), 3, "each goes once")
+
+    def test_a_kept_text_waits_for_the_dialog_and_never_gets_lost(self):
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            rows, codes = {"t1": dict(address="t1", state="live", status=dict(state="blocked")), "t2": dict(address="t2", state="live", name="lead-a")}, {"send": 0}
+            sent = self.fleet_of(folder, rows, codes)
+            wl.keep_texts("t2", [dict(to="t1", text="RISK: the plan is wrong", at=1000), dict(to="t1", text="and a second one", at=1000.001)])
+            with patch.object(wl.time, "time", return_value=1100):
+                self.assertEqual((r.relay_lost(1100)["failed"], sent), (["t2"], []), "nothing is typed into an open dialog")
+            rows["t1"]["status"] = dict(state="idle")
+            codes["send"] = 1
+            log = Path(folder) / "log.jsonl"
+            os.environ["AGENT_ORCHESTRATOR_LOG"] = str(log)
+            self.addCleanup(os.environ.update, AGENT_ORCHESTRATOR_LOG=_KEPT.name + "/log.jsonl")
+            late = r.relay_lost(1000 + r.LOST_LATE_S + 60)["late"]
+            self.assertTrue(len(late) == 1 and "messages of t2" in late[0], late)
+            sent.clear()
+            codes["send"] = 0
+            r.relay_lost(6000)
+            self.assertEqual([text.rsplit("\n\n", 1)[1] for _, text in sent], ["RISK: the plan is wrong", "and a second one"])
+            self.assertEqual([(row["late"], row["sent"]) for row in map(json.loads, log.read_text().splitlines())], [(1, 0), (0, 1)])
+
+    def test_a_count_that_cannot_be_written_costs_no_hand_over(self):
+        import orchestrator_log
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            sent = self.fleet_of(folder, {"t1": dict(address="t1", state="live"), "t2": dict(address="t2", state="live")})
+            wl.keep_texts("t2", [dict(to="t1", text="the plan is wrong", at=1000)])
+            with patch.object(orchestrator_log, "_append", side_effect=OSError("disk full")):
+                self.assertEqual(r.relay_lost(1100)["sent"], ["t2 -> t1"])
+            self.assertEqual(len(sent), 1)
 
     def test_the_hourly_wake_leaves_a_quiet_machine_alone(self):
         import machine_allocator

@@ -18,7 +18,6 @@ import agent_door
 import config_branches
 import obligations
 import prompt_hook
-import quiet_reports
 import worker_liveness
 
 
@@ -71,16 +70,12 @@ class Callbacks(unittest.TestCase):
             self.assertEqual((result.returncode,result.stdout,result.stderr),(0,'',''))
             self.assertTrue(list((Path(folder)/'events').glob('events-*.jsonl')))
 
-    def test_native_sendmessage_counts_and_settles_only_with_receipt(self):
+    def test_native_sendmessage_is_counted_and_says_nothing(self):
         fleet=dict(tops={'top'},terms={'top':dict(name='lead-name')})
-        payload=dict(hook_event_name='PostToolUse',tool_name='SendMessage',tool_input=dict(to='lead-name',message='complete unlabelled report'),tool_response=dict(success=True,message='Resuming agent fixture-agent',resumedAgentId='fixture-agent',pin=dict(summary='fixture receipt')))
-        with patch.dict(os.environ,{'HC_TERMINAL_ID':'fixture-worker'}), patch.object(agent_roles,'role_of',return_value=agent_roles.SUB), patch.object(agent_roles,'seats',return_value=fleet), patch.object(agent_door,'check') as counted, patch.object(quiet_reports,'settle',return_value='must never be printed') as settled, patch.object(quiet_reports,'refusal',side_effect=AssertionError('removed label gate called')), contextlib.redirect_stdout(io.StringIO()) as output:
+        payload=dict(hook_event_name='PostToolUse',tool_name='SendMessage',tool_input=dict(to='lead-name',message='complete unlabelled report'),tool_response='unknown response')
+        with patch.dict(os.environ,{'HC_TERMINAL_ID':'fixture-worker'}), patch.object(agent_roles,'role_of',return_value=agent_roles.SUB), patch.object(agent_roles,'seats',return_value=fleet), patch.object(agent_door,'check') as counted, contextlib.redirect_stdout(io.StringIO()) as output:
             self.assertEqual(worker_liveness.send_hook(payload),'')
             counted.assert_called_once_with('top','complete unlabelled report')
-            self.assertTrue(settled.call_args.kwargs['proved'])
-            payload['tool_response']='unknown response'
-            self.assertEqual(worker_liveness.send_hook(payload),'')
-            self.assertFalse(settled.call_args.kwargs['proved'])
             self.assertEqual(output.getvalue(),'')
 
     def test_automatic_claim_and_refused_landing_reach_the_builder(self):

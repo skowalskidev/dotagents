@@ -745,7 +745,7 @@ def to_repair_queue(message, profile):
 
 def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True, typed=False):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
-    wake=False starts nobody. typed=True: an agent wrote the message, so bin/quiet_reports.py may keep it (exit code 4)."""
+    wake=False starts nobody. typed=True: an agent wrote the message; exit code 4 when it was refused."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
     if target_profile is not None:
@@ -777,15 +777,18 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         pass
     elif _state(t) == "blocked":
         where = t.get("where") or f"{space_for(roles, role, profile, cwd=cwd)} / {tab_for(roles, role)}"
+        kept = ""
+        if typed:  # a program sends its own again; an agent's text goes out by itself (bin/session-reaper.py relay_lost)
+            import worker_liveness
+            worker_liveness.keep_texts(os.environ.get("HC_TERMINAL_ID") or "program", [dict(to=t["address"], text=message, at=time.time())])
+            kept = " Your message is kept and goes out when the dialog closes; don't send it again."
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
-                   f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.")
+                   f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.{kept}")
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
         if result.get('refused'):
             return 4, result['next']
-        if result.get('kept_texts'):
-            print(result['kept_texts'], file=sys.stderr)
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
