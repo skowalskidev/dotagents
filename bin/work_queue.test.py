@@ -3769,6 +3769,53 @@ class NamedLaunchBehindAPause(unittest.TestCase):
 APP = '/x/dev/app'
 
 
+class OrderedRefresh(unittest.TestCase):
+    def test_missing_ordered_prs_are_read_once_per_refresh_and_never_by_first_items(self):
+        import guarded_rollback
+        from unittest.mock import Mock
+        order = dict(prs=['41', '42', '43', '44'], root='/near/app', repo='o/app', until=wq.now_ts()+3600, reason='the written priority', by='lead')
+        calls = []
+        class Route:
+            login = 'fixture'
+            def authored_prs(self, repo):
+                return []
+            def __call__(self, args):
+                calls.append(args)
+                n = args[1].rsplit('/', 1)[1]
+                if n == '44':
+                    raise RuntimeError('unreadable')
+                return dict(state='open' if n == '41' else 'closed', merged=n == '43', number=int(n),
+                            head=dict(ref='feature/one', sha='a'*40))
+        with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ, {k: v for k, v in os.environ.items() if k != 'WORK_QUEUE_PRS'}, clear=True), \
+             patch.object(wq, '_pr_cache', return_value=Path(raw)/'queue-prs-app.json'), \
+             patch.object(wq, 'workers_path', return_value=Path(raw)/'workers.json'), \
+             patch.object(wq, 'lead_order', return_value=order), patch.object(wq.alloc, 'read_parked', return_value=[]), \
+             patch.object(wq.alloc, 'merge_order_prs', return_value=set()), patch.object(wq, 'written_values', return_value={}), \
+             patch('monitoring_only.origin_slug', return_value='o/app'), patch.object(guarded_rollback, 'github', return_value=Route()) as connect, \
+             patch.object(wq.pr_status, 'observe_base_failures'), patch.object(wq, 'observe_merge_waits'), \
+             patch('sys.stderr', io.StringIO()) as err, patch('sys.stdout', io.StringIO()) as out:
+            wq.open_prs('/near/app', fresh=True)
+            self.assertEqual([a[1] for a in calls], ['repos/o/app/pulls/'+n for n in order['prs']], 'the inventory did not read missing ordered numbers')
+            saved = json.loads((Path(raw)/'queue-prs-app.json').read_text())
+            self.assertEqual(saved['order_states'], {'41': 'open', '42': 'closed', '43': 'merged', '44': 'unread'})
+            connect.reset_mock()
+            for _ in range(3):
+                got = wq.first_items()
+                self.assertEqual([r['pr'] for r in got], ['41', '44'], 'open or unread work lost its place, or ended work held it')
+                self.assertEqual(got[0]['head'], 'a'*40)
+            self.assertEqual(len(calls), 4, 'repeated first_items performed network reads')
+            connect.assert_not_called()
+            self.assertEqual(err.getvalue(), '', 'priority reads printed the same reasons repeatedly')
+            wq.main(['order'])
+            self.assertIn('#42 (omitted: closed)', out.getvalue())
+            self.assertIn('#43 (omitted: merged)', out.getvalue())
+            self.assertIn('#44 (retained: unread)', out.getvalue())
+            wq.open_prs('/near/app')
+            self.assertEqual(len(calls), 4, 'the cached inventory read retried ordered numbers')
+            wq.open_prs('/near/app', fresh=True)
+            self.assertEqual(len(calls), 8, 'the next refresh did not read each missing number once')
+
+
 class ValueAndCap(unittest.TestCase):
     """24 Dec 2026: 70 of 91 rows were `normal`, so age decided; nothing counted the pull requests in work, and 31 of 60 starts
     since 23 Dec went past the queue by name."""
@@ -3900,6 +3947,8 @@ class ValueAndCap(unittest.TestCase):
         with patch('monitoring_only.origin_slug', return_value='O/App'), patch('sys.stdout', io.StringIO()), patch.object(wq, 'tell_machines') as told:
             wq.main(['order', '503', '999', '502', '--reason', 'his words', '--root', APP])
         told.assert_called_once()
+        cache = next(self.state.glob('queue-prs-*.json'))
+        cache.write_text(json.dumps(dict(json.loads(cache.read_text()), order_states={'999': 'merged'})))
         self.assertEqual(numbers(), ['503', '502', '501'], 'a merged one stayed in line')
         self.assertEqual(wq.first_items(self.ts)[0], dict(pr='503', branch='page-test', head='a', why='the written order'))
         with patch.object(wq.alloc, 'merge_order_prs', side_effect=lambda root: {'503'} if root == wq.lead_order(self.ts)['root'] else set()):

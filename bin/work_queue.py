@@ -278,7 +278,8 @@ def known_prs():
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             continue
         if repo and at >= out.get(repo, {'at': 0})['at']:
-            out[repo] = dict(at=at, prs=prs, folder=kept.get('folder'))
+            out[repo] = dict(at=at, prs=prs, folder=kept.get('folder'), order_states=kept.get('order_states') or {},
+                             order_prs=kept.get('order_prs') or {})
     return out
 
 
@@ -408,8 +409,13 @@ def cmd_value(args):
 
 
 def order_line(order):
+    got = (known_prs().get(order.get('repo')) or {}) if order else {}
+    def named(number):
+        state = (got.get('order_states') or {}).get(number, 'unread')
+        note = (f' (omitted: {state})' if state in ('merged', 'closed') else ' (retained: unread)' if state == 'unread' else '')
+        return '#' + number + (note if number not in (got.get('prs') or {}) else '')
     return "the lead's order until %s: %s (%s, by %s)" % (
-        time.strftime('%d %b %H:%M %z', time.localtime(order['until'])), ' '.join('#' + n for n in order['prs']),
+        time.strftime('%d %b %H:%M %z', time.localtime(order['until'])), ' '.join(named(n) for n in order['prs']),
         order['reason'], order['by']) if order else ''
 
 
@@ -438,8 +444,12 @@ def first_items(ts=None, known=None):
                 add(number, pr, str(row['past_queue']), row.get('project_root'))
     got = known.get('') or known.get(order.get('repo')) or {'at': 0, 'prs': {}}
     for number in order.get('prs', ()):
-        if number in got['prs'] or not fresh(got, ts):  # a fresh list without it: merged or closed, so the next one is first
-            add(number, got['prs'].get(number) or {}, 'the written order', order.get('root'))
+        pr = got['prs'].get(number)
+        if pr is None and fresh(got, ts):
+            if (got.get('order_states') or {}).get(number) in ('merged', 'closed'):
+                continue
+            pr = (got.get('order_prs') or {}).get(number)
+        add(number, pr or {}, 'the written order', order.get('root'))
     values, ranked = written_values(), []
     for repo, r in known.items():
         for number, p in r['prs'].items():
@@ -1700,8 +1710,23 @@ def open_prs(root, timeout=20, fresh=False):
             observe_merge_waits(route, prs, repo, deadline)
         except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
             log_line('merge queue wait read unavailable: %s; retry on the next inventory read' % type(error).__name__)
+        order, states, ordered = lead_order(), {}, {}
+        for number in order.get('prs', ()) if order.get('repo') == repo.lower() else ():
+            if any(str(p.get('number')) == number for p in prs):
+                continue
+            states[number] = 'unread'
+            if time.monotonic() >= deadline-1:
+                continue
+            try:
+                pull = route(['api', f'repos/{repo}/pulls/{number}'])
+                state = str(pull.get('state') or '').lower()
+                states[number] = 'merged' if state == 'closed' and pull.get('merged') else state if state in ('open', 'closed') else 'unread'
+                if state == 'open':
+                    ordered[number] = dict(headRefName=(pull.get('head') or {}).get('ref'), headRefOid=(pull.get('head') or {}).get('sha'))
+            except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                pass  # One unread answer per refresh; priority reads keep its place without retrying.
         held = {'at': time.time(), 'read_at': time.time(), 'ok': True, 'folder': repo_name(Path(root).resolve()).lower(),
-                'prs': prs, 'repo':repo,'viewer':route.login}
+                'prs': prs, 'repo':repo,'viewer':route.login, 'order_states': states, 'order_prs': ordered}
     except subprocess.TimeoutExpired:
         why, budget = 'timed out after %.1f s' % timeout, {'budget': timeout}
     except (OSError, ValueError, RuntimeError) as e:
