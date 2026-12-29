@@ -1121,12 +1121,13 @@ def kernel_kill_reason():
     return None
 
 
-def machine_reason(memory):
+def machine_reason(memory, unread_holds=True):
     """What the machine itself says is wrong now, or None: it holds a simulator, and on a Mac every heavy step. A warn level, swap in use
     and lines of our own are none: in the night of 29/30 Dec 2026 swap 91% at warn with 4.6-5.4 GiB available kept one
     simulator off until morning, and macOS was back at level normal by itself at the same swap. A Mac level that stays
-    unread after one more read holds it only while available memory is unread too or under the allocator's floor."""
-    if load_counts_io() and memory.get("memory_pressure_level") is None:  # a Mac; Linux has no such level
+    unread after one more read holds it only while available memory is unread too or under the allocator's floor.
+    That hold is a simulator's: any other step leaves an unread probe to thrash_reason and the slot count."""
+    if unread_holds and load_counts_io() and memory.get("memory_pressure_level") is None:  # a Mac, not Linux
         import machine_allocator
         memory = memory_now()
         available, floor = memory.get("mem_available_gib"), machine_allocator.memory_floor_gib(None, memory)
@@ -1284,7 +1285,8 @@ def stack_memory_guard():
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         raise Busy("stack start deferred: machine quiet by verified sleep order")
     memory = memory_now()  # an unreadable probe leaves the stack cap in charge
-    reason = machine_allocator.thrash_reason(memory) or (machine_reason(memory) if load_counts_io() else None)
+    reason = machine_allocator.thrash_reason(memory) or (
+        machine_reason(memory, unread_holds=False) if load_counts_io() else None)
     if reason:
         raise Busy("stack start deferred: %s; retry when memory recovers" % reason)
 
@@ -1293,7 +1295,7 @@ def admission_guard(what, simulator=False):
     """Refuse new heavy work while the host is choked. Applies to every owner, priority included."""
     _, reason = host_reading(simulator=simulator)
     if not reason and (simulator or load_counts_io()):
-        reason = machine_reason(memory_now())
+        reason = machine_reason(memory_now(), unread_holds=simulator)
     if reason:
         raise Busy("%s deferred: %s; run serially or retry at the next task boundary" % (what, reason))
 
@@ -2806,7 +2808,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
             raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine))).waiting('own')
-        why = machine_reason(memory) if simulator or load_counts_io() else None  # a Mac: every heavy step
+        why = (machine_reason(memory, unread_holds=bool(simulator)) if simulator or load_counts_io()
+               else None)  # a Mac: every heavy step
         if why:
             raise cap_busy("simulator-memory" if simulator else "machine-memory", "%s deferred: %s; it starts once that "
                            "has passed" % ("simulator" if simulator else "heavy step", why)).waiting('host')

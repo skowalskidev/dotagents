@@ -461,7 +461,7 @@ def destination_task(row, receipt, payload, target, data):
     here = alloc.machine_alias(data, recorded_machine)
     # The worker moves over from this terminal, so on its own machine it keeps the place it already holds.
     placement = alloc.queued_placement(dict(constraints, succeeds_on=here and here['name']),[target],loads)
-    if not placement['placements'] or alloc.busy_reason(target,loads.get(target['name']) or {}):
+    if not placement['placements'] or alloc.start_refusal(target,loads.get(target['name']) or {}):
         raise ValueError('destination lacks original task capacity, login or capabilities')
     return profile,boundary,platform,constraints
 

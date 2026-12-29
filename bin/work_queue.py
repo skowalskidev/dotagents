@@ -1470,7 +1470,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             excluded = dict(task.get('_unavailable_checkouts') or {})
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
-                    busy = alloc.busy_reason(machine, loads[name])
+                    busy = alloc.start_refusal(machine, loads[name])
                     if busy:
                         excluded[name] = busy
             task['_unavailable_checkouts'] = excluded

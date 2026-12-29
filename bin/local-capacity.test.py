@@ -3107,6 +3107,14 @@ class MachineSaysNoTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.Busy, "critical"):
                 gate.stack_memory_guard()
 
+    def test_an_unreadable_memory_probe_holds_no_heavy_step_and_no_stack(self):
+        unread = {"memory_pressure_level": None, "mem_available_gib": None}
+        with self.under(1, 90, unread):
+            gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+            gate.stack_memory_guard()
+            with self.assertRaisesRegex(gate.Busy, "cannot be read"):
+                self.walk()
+
     def test_a_full_disk_or_a_kernel_kill_holds_every_heavy_step_on_a_mac(self):
         with self.under(1, 90, self.FREE):
             with mock.patch.object(gate.shutil, "disk_usage", return_value=mock.Mock(free=6 * 1024 ** 3)):

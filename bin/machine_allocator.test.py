@@ -3034,6 +3034,14 @@ class MacRefusesNoStartOnLoad(unittest.TestCase):
         critical = alloc.place([MAC], {'mac': dict(self.HOT, memory_pressure_level=4)}, task())
         self.assertEqual(critical['placements'], [])
 
+    def test_an_idle_processor_line_refuses_no_low_start_and_names_no_refusal_on_the_mac(self):
+        fleet, down = [MAC, LINUX], {'box': None}
+        short = {'box': dict(IDLE_LINUX, mem_available_gib=0.5)}  # a server that is there but has no memory for it
+        low = alloc.place(fleet, dict(short, mac=dict(self.HOT, load_per_core=0.5)), dict(task(), priority='low'))
+        self.assertEqual(self.names(low), ['mac'], low['busy'])
+        critical = alloc.place(fleet, dict(down, mac=dict(self.HOT, memory_pressure_level=4)), task())
+        self.assertIn('critical', critical['busy']['mac'])
+
     def test_only_the_kernel_level_refuses_memory_on_the_mac(self):
         for reading in (dict(self.HOT, memory_pressure_level=2, mem_available_gib=1.5),
                         dict(self.HOT, mem_available_gib=1.5), dict(self.HOT, memory_pressure_level=2, swap_io_mib_s=9.0),

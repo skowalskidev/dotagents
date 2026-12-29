@@ -1970,6 +1970,13 @@ def busy_reason(machine, load):
     return thrash_reason(load, machine)
 
 
+def start_refusal(machine, load):
+    """busy_reason where its answer would refuse a start: a Mac's processor and load readings only rank it, never refuse."""
+    if on_mac(machine):
+        return turns_away(load) or budget_reason(machine, load) or thrash_reason(load, machine)
+    return busy_reason(machine, load)
+
+
 def thrash_reason(load, machine=None):
     """Memory's no to new work, or None. A Mac that states its pressure level refuses at critical only: warn, little
     available RAM and swap paging are lines of ours there and refuse nothing (Simon 30 Dec 2026; past the paging line
@@ -2373,7 +2380,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
             if turns_away(load) or thrash_reason(load, machine) or budget_reason(machine, load) or cpu_contention_reason(machine, load) or cpu_backlog_reason(machine, load):
-                busy[machine['name']] = busy_reason(machine, load) or thrash_reason(load, machine)
+                busy[machine['name']] = start_refusal(machine, load) or thrash_reason(load, machine)
                 continue
             spent = account_reason(load, task, machine)
             if spent:  # free CPU without a free account starts a worker that must stop again
@@ -2407,7 +2414,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             if low and lead and any_worker:
                 gate = ('it holds high work' if any(r['name'] == machine['name'] for r in high_rows) else
                         'high work on %s waits past its busy line' % ', '.join(high_waiting) if high_waiting else
-                        busy_reason(machine, load))
+                        start_refusal(machine, load))
                 if gate:
                     busy[machine['name']] = 'low priority stays off the orchestrator: ' + gate
                     continue
@@ -2748,7 +2755,7 @@ def fill_decision(machines, loads, parked, held, window, now_ts):
                 excluded[name] = silent[name]
             elif row.get('priority') == 'low' and name in high_on:
                 excluded[name] = 'higher priority work is held'
-            elif urgent(row.get('priority')) and priority_busy_reason(machine, loads[name]):
+            elif urgent(row.get('priority')) and not on_mac(machine) and priority_busy_reason(machine, loads[name]):
                 excluded[name] = 'priority requires CPU headroom'
         task['_unavailable_checkouts'] = excluded
         for agent in [task['agent'], *work_queue.other_agents(pinned, task['agent'])]:
