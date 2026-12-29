@@ -550,5 +550,8 @@
     }
   },
   "skipWorkflowUsageWarning": true,
+  "skillOverrides": {
+    "auto-mode-setup": "off"
+  },
   "agentPushNotifEnabled": true
 }

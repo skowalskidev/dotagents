@@ -449,6 +449,9 @@ CRITERIA: list[tuple[str, str]] = [
     ("hooks-settings-json-is-valid",
      "settings.json parses as JSON. It is hand-edited, and a trailing comma disables every hook in "
      "it at once with no error anyone sees."),
+    ("no-panel-stops-an-unwatched-chat",
+     "settings.json turns off Claude Code's offer to scan the machine for auto mode, which waits for a human at the end of a turn, "
+     "and carries no rule of auto mode itself (code.claude.com/docs/en/auto-mode-config)."),
 
     # --- Reproducibility: the README is the manifest ----------------------------------
     ("repro-no-eol-runtime-pinned",
@@ -2055,6 +2058,14 @@ def check_hooks_settings_json_is_valid() -> None:
         settings()
     except Exception as e:  # noqa: BLE001
         check(False, f"settings.json is not valid JSON: {e}. Every hook in it is disabled right now.")
+
+
+def check_no_panel_stops_an_unwatched_chat() -> None:
+    # 29 Dec 2026: a worker on a server stood still behind "Teach auto mode about your environment?", which no agent may answer.
+    kept = settings()
+    check(kept.get("skillOverrides", {}).get("auto-mode-setup") == "off", "settings.json no longer turns off the offer /auto-mode-setup makes")
+    check(not {"autoMode", "disableAutoMode"} & (set(kept) | set(kept.get("permissions", {}))),
+          "settings.json carries a rule of auto mode: what it allows is the human's own, in his machine's file")
 
 
 def check_repro_no_eol_runtime_pinned() -> None:
