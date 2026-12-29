@@ -236,6 +236,13 @@ class Built(unittest.TestCase):
         self.assertEqual((self.ok("ann", finish), self.ok("ann", finish)), ("t", "f"))
         self.refused("ann", f"select config.task_finish('{task}', 1, 'something else')", "CF001")
 
+    def test_a_claim_that_names_no_area_passes_over_the_moved_copies(self):
+        self.ok("ann", f"select config.task_add('{ID % 105}', 'old copy', p_area => 'moved', p_priority => 1)")
+        claim = "select string_agg(title, ',') from config.task_claim('1 minute'%s)"
+        for extra in ("", f", p_id => '{ID % 105}'"):
+            self.assertNotIn("old copy", self.ok("ann", claim % extra), extra)
+        self.assertEqual(self.ok("ann", claim % ", 'moved'"), "old copy")
+
     def test_a_late_result_from_a_lease_that_ran_out_is_refused(self):
         task = ID % 110
         self.ok("ann", f"select config.task_add('{task}', 'slow', p_area => 'a110')")
