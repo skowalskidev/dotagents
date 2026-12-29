@@ -60,6 +60,16 @@ class Alone(unittest.TestCase):
         for profile in ("personal", "acme"):
             self.assertIn(f"SKIP  {profile}: no database set up here", said)
 
+    def test_a_write_that_waits_over_2_hours_is_red_and_a_fresh_one_is_not(self):
+        room = db.waiting_room("acme")
+        db.keep(room, {"verb": "do", "what": "message_send", "values": {}, "login": "worker"})
+        with mock.patch.object(db, "query", side_effect=AssertionError("the check only reads")):
+            st.part_waiting("acme")
+            path, = db.kept(room, "messages")
+            path.rename(path.with_name(f"{st.time.time_ns() - 3 * 3600 * 10**9:020d}-old.json"))
+            with self.assertRaisesRegex(st.Stop, "1 writes have waited over 2 h"):
+                st.part_waiting("acme")
+
     def test_the_night_looks_after_each_database_and_one_fault_costs_the_other_nothing(self):
         log = self.tmp / "orchestrator-log.jsonl"
         def tidy(profile):
@@ -311,6 +321,32 @@ done
         kept = [json.loads(line) for f in files for line in f.read_text().splitlines()]
         self.assertEqual(sorted(r.get("body") if "to_agent" in r else r["title"] for r in kept), ["old", "old read", "old unread"])
         self.assertEqual({stat.S_IMODE(f.stat().st_mode) for f in files}, {0o600})
+
+    def test_the_old_copies_are_closed_and_nothing_else_is(self):
+        call(*SETUP)
+        made = self.owner("""
+            insert into config.task (id, title, area, body, status, owner, needs_level, question, created_by) values
+              (gen_random_uuid(), 'copy', 'moved', '', 'open', null, null, null, 'worker'),
+              (gen_random_uuid(), 'copy that asks', 'moved', 'notes', 'waiting', 'lead', 'human', 'may I?', 'worker'),
+              (gen_random_uuid(), 'real', 'reviews', '', 'open', null, null, null, 'worker')""")
+        self.assertEqual(made.returncode, 0, made.stderr)
+        rows = lambda: self.owner("select string_agg(concat_ws('|', title, status, owner, outcome, body), ';' order by title) from config.task", "-At").stdout.strip()  # noqa: E731
+        before = rows()
+        code, said = call("close-area", "personal", "moved", "--dry-run")
+        self.assertEqual((code, rows()), (0, before), said)
+        self.assertIn("before: 1 open, 0 claimed, 1 waiting, 0 done, 0 dropped", said)
+        self.assertIn("2 would be closed; nothing was changed", said)
+        code, said = call("close-area", "personal", "reviews")
+        self.assertEqual((code, rows()), (1, before))
+        self.assertIn("only the area moved", said)
+        log = self.tmp / "log.jsonl"
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
+            code, said = call("close-area", "personal", "moved")
+        self.assertEqual(code, 0, said)
+        row = json.loads(log.read_text())
+        self.assertEqual((row["t"], row["left"]), ("config-db-old-copies", 0))
+        self.assertIn("after: 0 open, 0 claimed, 0 waiting, 0 done, 2 dropped", said)
+        self.assertEqual(rows(), "copy|dropped|worker|moved to the open work record|;copy that asks|dropped|lead|moved to the open work record|notes\n\nAsked: may I?;real|open|")
 
     def test_a_second_machine_never_locks_the_first_one_out(self):
         call(*SETUP)

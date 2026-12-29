@@ -93,6 +93,31 @@ class Words(unittest.TestCase):
                                    ("add", "trial", {}), ("read", "ask", {}), ("do", "task_answer", {})):
             self.assertFalse(db.may_wait(verb, what, values), what)
 
+    def test_a_drain_never_sends_from_minute_20_to_35(self):
+        hour = 1_798_200_000  # a full hour of UTC
+        for minute, waits, left in ((0, 0, 19 * 60 + 45), (19.75, 16 * 60 + 15, 43 * 60 + 45), (25, 11 * 60, 43 * 60 + 45),
+                                    (35.9, 6, 43 * 60 + 45), (36, 0, 43 * 60 + 45), (50, 0, 29 * 60 + 45)):
+            wait, then = db.quiet_window(hour + minute * 60)
+            self.assertEqual((round(wait), round(then)), (waits, left), minute)
+        clock = [hour + 19 * 60]  # 45 s before the pause, every send takes 20 s
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
+                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
+                mock.patch.object(db, "time", mock.Mock(wraps=db.time)) as fake, mock.patch.object(db, "login_for", return_value="ann"):
+            fake.time.side_effect = lambda: clock[0]
+            fake.sleep.side_effect = lambda s: clock.__setitem__(0, clock[0] + s)
+            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n")
+            for n in range(5):
+                db.keep(db.waiting_room("personal"), {"verb": "add", "what": "evidence", "values": {"id": str(n)}, "login": "ann"})
+            sent_at = []
+            with mock.patch.object(db, "query", side_effect=lambda *a: (sent_at.append(clock[0] - hour), clock.__setitem__(0, clock[0] + 20))):
+                self.assertEqual(db.drain(), {"personal": 3})
+                self.assertEqual(sent_at, [1140, 1160, 1180])
+                clock[0] = hour + 25 * 60
+                self.assertEqual(db.drain(), {"personal": 2})
+                self.assertEqual(sent_at[3], 36 * 60)
+            said = [json.loads(x) for x in (Path(tmp) / "log.jsonl").read_text().splitlines()]
+            self.assertEqual([(r["t"], r["sent"], r["left"]) for r in said], [("config-db-drain", 3, 2), ("config-db-drain", 2, 0)])
+
     def test_wrong_use_says_so(self):
         self.assertEqual(call("do")[0], 2)
         self.assertEqual(call("do", "task_add", "title")[0], 2)
@@ -227,8 +252,59 @@ class Real(unittest.TestCase):
         self.assertEqual([r["id"] for r in self.good("read", "task_open", "area=away")["rows"]], [task["id"]])
         self.assertEqual(len(self.good("read", "decision_now", f"id={choice['id']}")["rows"]), 1)
         (room / "waiting" / rows[0].name).write_text(copy)  # the answer was lost, so it goes out again
-        self.assertEqual(self.good("send"), {"ok": True, "sent": 1, "waiting": [], "refused": []})
+        self.assertEqual(self.good("send"), {"ok": True, "sent": 1, "waiting": [], "messages": [], "refused": []})
         self.assertEqual(self.sql(f"select count(*) from config.evidence where id = '{proof['id']}'"), "1")
+
+    def offline_messages(self, count, tag):
+        self.connect(port=1)
+        for n in range(count):
+            self.assertTrue(self.good("do", "message_send", "to=ann", f"body={tag} {n:03d}")["queued"])
+        self.connect()
+
+    def arrived(self, tag, database="postgres"):
+        return self.sql(f"select coalesce(string_agg(body, ',' order by created_at), '') from config.message where body like '{tag} %'", database).split(",")
+
+    def test_messages_never_stand_before_a_task_and_keep_their_order(self):
+        """29 Dec 2026: 897 messages waited on a server, and a new task went behind them."""
+        self.offline_messages(60, "first")
+        task = self.good("do", "task_add", "title=not behind them", "area=behind")
+        self.assertNotIn("queued", task)
+        self.assertEqual(self.sql(f"select count(*) from config.task where id = '{task['id']}'"), "1")
+        self.assertEqual(len(self.good("waiting")["messages"]), 60)
+        late = self.good("do", "message_send", "to=ann", "body=first 060")  # sends 50 of its own list and goes behind the rest
+        self.assertTrue(late["queued"])
+        self.assertEqual(self.good("send")["sent"], 11)
+        self.assertEqual(self.arrived("first"), [f"first {n:03d}" for n in range(61)])
+
+    def test_messages_in_the_old_list_move_to_their_own_and_arrive_once(self):
+        room = self.state / "personal"
+        db.keep(room, {"verb": "add", "what": "evidence", "values": {"id": "00000000-0000-4000-8000-0000000000aa", "commit_sha": SHA, "check_name": "old",
+                                                                     "result": "pass"}, "login": "ann"})
+        self.offline_messages(2, "old")
+        for path in list((room / "messages").iterdir()) if (room / "messages").exists() else []:
+            path.rename(room / "waiting" / path.name)  # as every write was kept until 29 Dec 2026
+        listed = self.good("waiting")
+        self.assertEqual((len(listed["waiting"]), [r["values"]["body"] for r in listed["messages"]]), (1, ["old 000", "old 001"]))
+        copy = {p.name: p.read_text() for p in (room / "messages").iterdir()}
+        self.assertEqual(self.good("send")["sent"], 3)
+        for name, text in copy.items():  # it ended before the lists were emptied, so they go out again
+            (room / "messages" / name).write_text(text)
+        self.assertEqual(self.good("send")["sent"], 2)
+        self.assertEqual((self.arrived("old"), self.good("waiting")["refused"]), (["old 000", "old 001"], []))
+
+    def test_a_drain_empties_every_list_of_every_profile(self):
+        self.offline_messages(120, "mine")
+        os.chdir(self.tmp / "theirs")
+        self.offline_messages(3, "theirs")
+        self.connect(port=1)
+        self.good("do", "task_add", "title=theirs waits", "area=drain")
+        self.connect()
+        with mock.patch.object(db, "quiet_window", return_value=(0, 3600)), \
+                mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.state / "log.jsonl")):  # whatever the minute is now
+            self.assertEqual(self.good("drain")["sent"], {"personal": 120, "acme": 4})
+        self.assertEqual((len(self.arrived("mine")), len(self.arrived("theirs", "other"))), (120, 3))
+        self.assertEqual(self.sql("select count(*) from config.task where area = 'drain'", "other"), "1")
+        self.assertFalse([p for p in self.state.glob("*/*/*.json")])
 
     def test_a_kept_write_goes_out_with_the_login_the_machine_has_now(self):
         """27 Dec 2026: the shared logins left the Mac while two writes waited under one of them; they would have waited for ever."""
