@@ -302,9 +302,20 @@ def remembered(profile, store):
 
 
 # ------------------------------------------------------------------ one pass
-def after(profile, login, store, n):
+def after(profile, login, store, n, have=None):
+    """The rows changed behind n, in pages. The body of a row in `have` at the same revision is not sent again but taken from there: what
+    this machine wrote or read before costs no second download (29 Dec 2026: one machine read 436 MB a day of its own promised results)."""
+    known = {f"{i}:{row['rev']}": row["body"] for i, row in (have or {}).items()}
+    held_here = db.literal(json.dumps(dict.fromkeys(known, 1)))
     while True:
-        rows = records.ask(profile, login, f"config.item_after({db.literal(store)}, {int(n)}, {PAGE})")
+        call = f"config.item_after({db.literal(store)}, {int(n)}, {PAGE})"
+        if known:
+            call = (f"(select r.n, r.id, r.home, r.project, r.key, r.rev, r.gone, r.updated_at, "
+                    f"case when {held_here}::jsonb ? (r.id || ':' || r.rev) then null else r.body end as body from {call} r order by r.n)")
+        rows = records.ask(profile, login, call)
+        for row in rows:
+            if row["body"] is None:  # never in the table: the body is an object
+                row["body"] = known[f"{row['id']}:{row['rev']}"]
         yield from rows
         if len(rows) < PAGE:
             return
@@ -326,15 +337,21 @@ def ident(store, home, key):
     return str(uuid.uuid5(SPACE, "\0".join((store, home, key))))
 
 
+def last_numbers(profile, login):
+    """{store: the number of its newest change}: one question for all stores, so a pass with nothing new costs one call, not eight."""
+    return {row["store"]: row["n"] for row in records.ask(profile, login, "(select store, max(n) as n from config.item group by store)")}
+
+
 def run(profile, stores=STORES, as_it_is=False):
     """{store: (sent, taken from others, conflicts)}. One pass at a time; a second caller waits, so its own change goes too."""
     login, here, out, faults = db.login_for(profile, "hook"), records.me(), {}, []
+    newest = last_numbers(profile, login)
     for store in stores:
         with open(notes(profile, store).with_suffix(".lock"), "a") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
             seen = remembered(profile, store)
             try:
-                out[store] = _one(profile, login, here, store, seen, as_it_is)
+                out[store] = _one(profile, login, here, store, seen, newest.get(store, 0), as_it_is)
             except (Stop, db.Refused, OSError, ValueError, KeyError) as why:
                 faults.append(f"{store}: {type(why).__name__}: {str(why)[:200]}")
     if faults:
@@ -342,7 +359,7 @@ def run(profile, stores=STORES, as_it_is=False):
     return out
 
 
-def _one(profile, login, here, store, seen, as_it_is=False):
+def _one(profile, login, here, store, seen, newest, as_it_is=False):
     """`seen["sent"]` holds the ids that were on their way: one that is not in the file any more after a lost answer was taken out here."""
     rows, sent, taken, clashes = seen["rows"], 0, 0, 0
 
@@ -350,13 +367,13 @@ def _one(profile, login, here, store, seen, as_it_is=False):
 
     def keep():  # a row that waits for its file is read again at the next pass
         atomic_file.write_text(notes(profile, store), json.dumps(dict(seen, n=start) if held else seen, ensure_ascii=False), mode=0o600)
-    if seen["n"]:  # a database that went back to a backup has no row at that place, or another one: all of it is read again
-        top = records.ask(profile, login, f"(select coalesce(max(n), 0) as n from config.item where store = {db.literal(store)})")[0]["n"]
-        if top < seen["n"]:
+    if newest < seen["n"]:  # a database that went back to a backup has no row at that place, or another one: all of it is read again
+        newest = records.ask(profile, login, f"(select coalesce(max(n), 0) as n from config.item where store = {db.literal(store)})")[0]["n"]  # asked anew: another pass may have gone on
+        if newest < seen["n"]:
             seen.update(n=0, rows={})
             rows, start = seen["rows"], 0
     fresh = {}
-    for row in after(profile, login, store, seen["n"]):
+    for row in after(profile, login, store, seen["n"], rows) if newest != seen["n"] else ():
         fresh[row["id"]], seen["n"] = row, row["n"]
     def as_sent(row, body):
         return row is not None and not row["gone"] and row["body"] == body
@@ -374,7 +391,8 @@ def _one(profile, login, here, store, seen, as_it_is=False):
                 return sent, taken, clashes
             waits = getattr(FILES[store], "held", ())
             for i, row in fresh.items():
-                if waits and row["home"] == here and not row["key"].startswith("clause/"):
+                if waits and row["home"] == here and not row["key"].startswith("clause/") and (rows.get(i) or {}).get("rev") != row["rev"]:
+                    start = start if held else row["n"] - 1  # read again from the first that waits, not from where this pass began
                     held.add(row["key"])
                     continue
                 old, rows[i] = rows.get(i), row
@@ -459,7 +477,7 @@ def check(profile):
 
 def _sides(profile, login, here, store):
     """(what this machine's file holds for the profile, what the database holds of this machine, how many stay in the file)."""
-    there = {row["key"]: row["body"] for row in after(profile, login, store, 0) if row["home"] == here and not row["gone"]}
+    there = {row["key"]: row["body"] for row in after(profile, login, store, 0, remembered(profile, store)["rows"]) if row["home"] == here and not row["gone"]}
     mine, stay = {}, 0
     for key, body in (FILES[store].read() or {}).items():
         if why_not(store, key, body, profile):

@@ -261,6 +261,60 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             items.run("personal", ("queue",))
             self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", None, None])
 
+    def read_since(self, mark):
+        """The sizes of the answers this machine got since `mark` lines of its traffic."""
+        return [size for size, _, _ in items.db.reads("personal", 0)][mark:]
+
+    def mark(self):
+        return len(self.read_since(0))
+
+    def test_what_this_machine_holds_is_not_sent_to_it_again(self):
+        """29 Dec 2026: each change of a promised result came back with the next pass, 436 MB a day for one machine."""
+        with self.on("one") as home:
+            rows = [self.row(home, name, note="x" * 100_000) for name in "ab"]
+            (home / "parked.json").write_text(json.dumps(rows))
+            items.run("personal", ("queue",))
+            before = self.mark()
+            items.run("personal", ("queue",))  # reads its own two rows back
+            self.assertLess(sum(self.read_since(before)), 5_000)
+            before = self.mark()
+            self.assertEqual(items.check("personal")["queue"], (2, 0, 0, 0, 0))
+            self.assertLess(sum(self.read_since(before)), 5_000, "the check compares with what it holds at the same revision")
+            self.assertEqual(json.loads((home / "parked.json").read_text()), rows)
+            login = items.db.login_for("personal", "hook")
+            row, = (r for r in items.after("personal", login, "queue", 0) if r["key"] == "a")
+        with self.on("two"):
+            items.change("personal", row["id"], {"priority": "high"})  # a revision this machine does not hold comes whole
+        with self.on("one") as home:
+            before = self.mark()
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (0, 1, 0))
+            self.assertGreater(sum(self.read_since(before)), 100_000)
+            self.assertEqual([(r.get("priority"), len(r["note"])) for r in json.loads((home / "parked.json").read_text())], [("high", 100_000), (None, 100_000)])
+
+    def test_a_pass_with_nothing_new_asks_one_question(self):
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
+            (home / "outcomes.json").write_text(json.dumps({"p1": {"root": str(home / "mine"), "state": "pending"}}))
+            items.run("personal")
+            items.run("personal")
+            before = self.mark()
+            items.run("personal")
+            self.assertEqual(len(self.read_since(before)), 1, "one for all four stores, not two for each")
+
+    def test_a_reader_at_work_does_not_make_each_pass_read_the_list_again(self):
+        """29 Dec 2026: while the reader of asks was at work, a pass kept its old place and read every row behind it, for hours."""
+        import fcntl
+        with self.on("one") as home:
+            (home / "asks").mkdir()
+            (home / "asks/asks.json").write_text(json.dumps({"seen": {f"k{n}": {"said": "y" * 2_000} for n in range(30)}}))
+            items.run("personal", ("asklist",))  # its own 30 rows are not read back yet
+            with open(items.FILES["asklist"].paths()[2].with_suffix(".lock"), "a") as busy:
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                items.run("personal", ("asklist",))
+                before = self.mark()
+                items.run("personal", ("asklist",))
+                self.assertEqual(len(self.read_since(before)), 1, "the place moved past its own rows")
+
     def test_a_file_that_is_in_use_waits_for_its_changes(self):
         import fcntl
         with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):  # these entries carry no folder of their own
