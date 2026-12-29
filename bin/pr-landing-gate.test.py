@@ -39,6 +39,31 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
+def test_an_older_review_names_the_delta_to_the_current_head():
+    old, head = 'a'*40, 'b'*40
+    lines = [f'{who} reader: {who.lower()} head {old}: SHIP; output: {who.lower()}.md' for who in ('Claude', 'Codex')]
+    both = '\n'.join(lines)
+    check(bool(gate.check_review(both, head, lambda named: True, True)), 'silent carry of two old review lines passed')
+    named = '\n'.join(line+f'; delta: {old}..{head}' for line in lines)
+    check(not gate.check_review(named, head, lambda seen: seen == old, True), 'named native-approved review delta was refused')
+    check(bool(gate.check_review(named, head, lambda seen: False, True)), 'a named delta bypassed the native carry rule')
+    for bad in (named.replace('..'+head, '..'+'c'*40), named.replace('; delta: '+old, '; delta: '+'c'*40),
+                lines[0]+'\n'+lines[1]+f'; delta: {old}..{head}'):
+        check(bool(gate.check_review(bad, head, lambda seen: True, True)), 'wrong or missing reader delta passed')
+    check(not gate.check_review(both.replace(old, head), head, lambda seen: False, True), 'a current-head review now needs a delta')
+    current = both.replace(old, head)
+    earlier = f'Claude reader: first-round head {old}: SHIP; output: first.md'
+    for text in (earlier+'\n'+current, current+'\n'+earlier):
+        check(not gate.check_review(text, head, lambda seen: True, True), 'a finished earlier round blocked two current reviews')
+    said = ' '.join(map(str, gate.check_review(both, head, lambda seen: True, True)))
+    check(f'delta: {old}..{head}' in said, 'the refusal does not say what to write')
+    check(bool(gate.check_review(lines[0].replace('SHIP', 'FIX')+'\n'+named.replace('reader: claude', 'reader: other'),
+                                 head, lambda seen: True, True)), 'another reader delta cleared an open finding')
+
+
+test_an_older_review_names_the_delta_to_the_current_head()
+
+
 # Renderer controls use the actual gate: blank-line style alone is never a PR failure.
 TABLE_BODY = 'Intro\n| A | B |\n|---|---|\n| 1 | 2 |\nCounts: fine'
 check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY, '<p>not rendered</p>', 0)},
@@ -2115,7 +2140,8 @@ for bad in (None, "", "Claude head abc1234: SHIP", "Claude head abc1234: SHIP\nO
     check(gate.check_review(bad, HEAD, dual=True), "missing/stale/failed reviewer passed: " + str(bad))
 good = "Claude reader: c head abc1234: SHIP; output: /tmp/c.txt\nOpenAI reader: o head abc1234: SHIP; output: /tmp/o.txt"
 check(not gate.check_review(good, HEAD, dual=True), "two current-head SHIPs failed")
-check(not gate.check_review(good.replace('abc1234','deadbee'), HEAD, lambda h: h == 'deadbee', True), "carry ignored")
+check(not gate.check_review('\n'.join(l+'; delta: deadbee..abc1234' for l in good.replace('abc1234','deadbee').splitlines()), HEAD,
+                            lambda h: h == 'deadbee', True), "carry ignored")
 fallback = "one-provider: Claude unavailable (subscription outage)\nOpenAI reader: a head abc1234: SHIP; output: /tmp/a.txt\nOpenAI reader: b head abc1234: SHIP; output: /tmp/b.txt"
 check(not gate.check_review(fallback, HEAD, dual=True), "explicit independent outage reader failed")
 check(gate.check_review(fallback.replace('reader: b','reader: a'), HEAD, dual=True), "same outage reader counted twice")
@@ -2577,7 +2603,8 @@ def third_read_contract():
             carry=gate.review_carry_for(head,repo)
             check(carry(old),'third: one-line review follow-up did not use receipt carry')
             check(not carry(base_head),'fixed: base commit was accepted as this PR review')
-            check(not gate.check_review(c.replace('abc1234',old)+'\n'+o.replace('abc1234',old),head,carry,True),'third: carried review lines requested a new round')
+            delta=f'; delta: {old}..{head}'
+            check(not gate.check_review(c.replace('abc1234',old)+delta+'\n'+o.replace('abc1234',old)+delta,head,carry,True),'third: carried review lines requested a new round')
             ledger=repo/'.context/worker-ship-evidence.md'
             if not ledger.is_file():
                 check(False,'fixed: carry fixture has no ledger: '+opened.stdout+opened.stderr);return

@@ -1703,9 +1703,10 @@ ROUNDS_OVER = 'Review: exceeded one full round plus two follow-up rounds; retain
 def check_review(text, head=None, carry=None, dual=False):
     """A blocking finding survives until its same reader completes a valid current recheck."""
     canonical = re.compile(r"^(Claude|OpenAI|Codex) reader: ([A-Za-z0-9_.-]+) head ([0-9a-f]{7,40}): "
-                           r"(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)(?:; output: (.*))?$", re.I)
+                           r"(SHIP|FIX|FAIL|BLOCKED|SKIPPED|TIMEOUT|EMPTY)(?:; output: (.*?))?"
+                           r"(?:; delta: ([0-9a-f]{7,40})\.\.([0-9a-f]{7,40}))?$", re.I)
     visible = prose_mask(text or '', strip_inline=False)
-    readers, blocked, malformed = {}, {}, {}
+    readers, blocked, malformed, older = {}, {}, {}, {}
     def provider(name):
         return 'Claude' if name.lower() == 'claude' else 'OpenAI'
     def output_ok(value):
@@ -1730,9 +1731,11 @@ def check_review(text, head=None, carry=None, dual=False):
             malformed[key]="Review: malformed reader line; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>': "+line
             if re.search(r"\b(FIX|FAIL|BLOCKED)\b",line,re.I):blocked[key]=True
             continue
-        who, reader, named, verdict, output = match.groups()
+        who, reader, named, verdict, output, delta_from, delta_to = match.groups()
         key = (provider(who),reader)
-        current = not head or head.lower().startswith(named.lower()) or bool(carry and carry(named.lower()))
+        current = not head or head.lower().startswith(named.lower()) or bool(
+            delta_from and delta_from.lower() == named.lower() and head.lower().startswith(delta_to.lower())
+            and carry and carry(named.lower()))
         verdict = verdict.upper()
         good = bool(verdict == 'SHIP' and current and output_ok(output))
         readers[key] = good
@@ -1744,6 +1747,9 @@ def check_review(text, head=None, carry=None, dual=False):
             malformed.pop(key,None)
         elif not output_ok(output):
             malformed[key]='Review: missing nonempty output path for '+key[0]+' reader: '+reader
+        elif not current:
+            older[key]=(f'Review: {key[0]} reader: {reader} read the older head {named}; end its line with '
+                        f'"; delta: {named}..{head}" once what changed since was read')
     open_readers = [p+' reader: '+reader for (p,reader),bad in blocked.items() if bad]
     if open_readers:
         return [Seen('Review: open blocking result from '+', '.join(open_readers))] + list(malformed.values())
@@ -1763,7 +1769,8 @@ def check_review(text, head=None, carry=None, dual=False):
         other = 'OpenAI' if missing[0]=='Claude' else 'Claude'
         if sum(ok for (p,_),ok in readers.items() if p==other)>=2:
             missing=[]
-    return over if not missing else over + ["Review: missing completed line for "+', '.join(missing)+
+    # An older line counts only where it is all its provider has: a finished earlier round beside a current one asks for nothing.
+    return over if not missing else over + [said for (p,_),said in older.items() if p in missing or not dual] + ["Review: missing completed line for "+', '.join(missing)+
         "; write '<provider> reader: <id> head <sha>: SHIP; output: <report path>'; timed-out, empty, skipped and stale reviews remain missing"]
 
 

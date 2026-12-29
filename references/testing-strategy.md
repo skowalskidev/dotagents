@@ -2117,3 +2117,4 @@ DO use exactly one matrix summary: `Matrix: covered=5 gap=0 needs-driving=1 skip
 DO use `| Case | Verdict | Owner | Fails without the change | Evidence |`; Verdict is COVERED, GAP, NEEDS-DRIVING or SKIPPED, counts match the summary, gap is zero, NEEDS-DRIVING has a named Owner and SKIPPED its reason in Evidence.
 A tier that skips the matrix writes its skip line instead; the `### Price match` table is read by its own rule.
 DO write each completed reviewer as `Claude reader: <id> head <sha>: SHIP; output: <saved report path>` (or OpenAI); use FIX for an open blocker.
+DO end the line of a review of an older head with `; delta: <old sha>..<head sha>` once what changed since was read; the gate refuses it without.
