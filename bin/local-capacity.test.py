@@ -1720,18 +1720,52 @@ class AutoReleaseTests(unittest.TestCase):
                             simulator=SIM2)
         self.assertEqual(gate.orphan_release_hint(self.root, gate.SECOND_SLOT, running), "")
 
-    def test_unrecorded_or_pending_group_and_unknown_owner_are_kept(self):
+    def test_unrecorded_group_and_unknown_owner_are_kept(self):
         dead = self.exited_group()
-        pending = self.hold(gate.LEASE_SLOT, "pending", dead, "old start", dead)
-        pending["child"] = {"state": "pending"}
-        gate.write_state(self.root, pending, gate.LEASE_SLOT)
         bare = self.hold(gate.SECOND_SLOT, "acquire-only", dead, "old start", dead)
         bare["child"] = None
         gate.write_state(self.root, bare, gate.SECOND_SLOT)
         unknown = self.hold(gate.THIRD_SLOT, "unknown", os.getpid(), "old start", dead)
         with mock.patch.object(gate, "pid_start", return_value=None):
             self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS], [pending, bare, unknown])
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS[1:]], [bare, unknown])
+
+    def pending(self, slot, owner, pid, start, simulator=None):
+        lease = self.hold(slot, owner, pid, start, self.exited_group(), simulator=simulator)
+        lease["child"] = {"state": "pending"}
+        gate.write_state(self.root, lease, slot)
+        return lease
+
+    def test_a_pending_lease_is_freed_once_its_runner_is_dead(self):
+        """The command waits on its runner's pipe for the grant, so a dead runner's pending command never ran."""
+        live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
+        booted = self.pending(gate.THIRD_SLOT, "lost-sim-start", self.exited_group(), "old start", simulator=SIM)
+        stderr = io.StringIO()
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]), contextlib.redirect_stderr(stderr):
+            self.assertEqual(len(gate.reap_dead_leases(self.root)), 1)
+        self.assertIn("holder=lost-start", stderr.getvalue())
+        self.assertIn("its command never started", stderr.getvalue())
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS], [live, None, booted])
+
+    def test_a_dead_runners_pending_lease_does_not_hold_the_next_start(self):
+        live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        dead = self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
+        level = {"memory_pressure_level": 1}
+        with mock.patch.object(gate, "load_counts_io", return_value=True):
+            self.assertEqual(gate.heavy_cap(8, level, [live], self.root)[0], 1)
+            self.assertEqual(gate.heavy_cap(8, level, [dead], self.root)[0], gate.MAC_HEAVY_SLOTS)
+
+    def test_a_start_is_recorded_when_the_state_lock_is_busy_for_a_moment(self):
+        lease = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        fd = os.open(str(self.root / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        other = threading.Timer(0.3, lambda: (fcntl.flock(fd, fcntl.LOCK_UN), os.close(fd)))
+        other.start()
+        self.addCleanup(other.join)
+        gate.record_child(self.root, lease["token"], os.getpid(), "its start")
+        self.assertEqual(gate.read_state(self.root)["child"],
+                         {"pid": os.getpid(), "pgid": os.getpid(), "pid_start": "its start"})
 
     def test_live_priority_sessions_dead_lease_is_released_with_its_allowance(self):
         # A live priority session keeps its live leases; a dead one only blocked its own owner.
@@ -2117,6 +2151,31 @@ class PriorityTests(unittest.TestCase):
                    LOCAL_CAPACITY_HOST_JSON=str(self.root / "host.json"))
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
                               env=env, capture_output=True, text=True, timeout=wait_s(20))
+
+    def test_ten_runs_at_once_leave_the_next_step_free_to_start(self):
+        """Ten real runs contend for the state lock, round after round: none loses a start it was granted and none
+        leaves a lease behind that holds the step after them (2026-12-30: 4 of 8 rounds stuck for an hour)."""
+        self.cli("cpu")  # writes the fixtures; then the Mac's rule with a normal level
+        (self.root / "pressure.json").write_text(json.dumps(
+            {"load": 1, "cores": 8, "os": "macos", "memory_pressure_level": 1}))
+        env = dict(os.environ, LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"),
+                   LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
+                   LOCAL_CAPACITY_HOST_JSON=str(self.root / "host.json"))
+        def run(owner):
+            return subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.root), "run", "--owner", owner,
+                                     "--wait-min", "0", "--", "true"], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, text=True)
+        for round_number in range(4):
+            with self.subTest(round=round_number):
+                crowd = [run("crowd%d-%d" % (round_number, number)) for number in range(10)]
+                said = [child.communicate(timeout=wait_s(30))[1] for child in crowd]
+                codes = [child.returncode for child in crowd]
+                self.assertTrue(set(codes) <= {0, gate.BUSY}, "\n".join(said))
+                self.assertIn(0, codes, "\n".join(said))
+                self.assertNotIn("command receipt failed", "".join(said))
+                after = run("after%d" % round_number)
+                text = after.communicate(timeout=wait_s(30))[1]
+                self.assertEqual(after.returncode, 0, text)
 
     def test_unreadable_simctl_defers_run_with_75_and_never_launches(self):
         """A failed simulator probe is unknown host state: exit 75 like the CPU probe, never 1 or a launch."""

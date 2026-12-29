@@ -607,12 +607,14 @@ DO let `acquire`, `run`, `status` and `watchdog` auto-release a provably dead le
 reused, its recorded command and stage groups empty, and no simulator, or one `simctl` reading showing
 its simulator and every simulator its owner claimed not booted (the proof an inspected release needs);
 a live priority session's dead lease included.
+A launch still pending when its runner died never ran, so it is released the same way, and only a pending
+launch whose runner lives holds the next start on the Mac.
 A sandboxed worker has its own PID namespace, so from any other namespace only the lease's hold lock
 (`hold-*`, kept by the run and its command) says whether it ended: keep it while nothing proves that, and
 keep a lease with no readable `hold-*` 6 hours where the reader cannot know its namespace.
 Each release prints `auto-released heavy slot <n> of 3: holder=<owner>` and writes a `telemetry.jsonl`
-event. TEST: a lease with a running group member, a booted or unread simulator, a pending launch, no
-recorded group or a failed probe stays held, and a killed runner whose simulator is Shutdown frees its
+event. TEST: a lease with a running group member, a booted or unread simulator, a launch still pending
+with its runner alive, no recorded group or a failed probe stays held, and a killed runner whose simulator is Shutdown frees its
 slot on its owner's next `run`. Keep shut-down simulators, derived data and caches for the next scoped run.
 If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.

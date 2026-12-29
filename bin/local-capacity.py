@@ -1067,12 +1067,14 @@ def memory_now():
         return {}
 
 
-def heavy_cap(cores, memory, held):
+def heavy_cap(cores, memory, held, root=None):
     """(heavy leases this machine may hold now, why). On the Mac a second starts once the first is seen at work (its
-    command runs) and the kernel level is not critical (next_start_reason). `held` are the leases held now."""
+    command runs) and the kernel level is not critical (next_start_reason). `held` are the leases held now; a start
+    counts as not yet seen only while its runner lives, read from `root`."""
     if load_counts_io():
         import machine_allocator
-        pending = any(isinstance(lease["child"], dict) and lease["child"].get("state") == "pending" for lease in held)
+        pending = any(lease["child"] == {"state": "pending"} and (root is None or owner_gone(root, lease) is None)
+                      for lease in held)
         why = ("memory is unread" if memory.get("memory_pressure_level") is None else
                machine_allocator.next_start_reason(pending, memory))
         if why:
@@ -2831,7 +2833,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         reserve_native = compute_only and legacy_lanes == 1
         free = [name for name, lease in zip(SLOTS, states)
                 if not lease and not ((second_slot_only or reserve_native) and name == LEASE_SLOT)]
-        cap, cap_why = heavy_cap(sample[2], memory, held)
+        cap, cap_why = heavy_cap(sample[2], memory, held, root)
         running = "; ".join(waiting_holder_text(root, name, lease) for name, lease in zip(SLOTS, states) if lease)
         if len(held) >= cap < HEAVY_SLOTS:
             raise cap_busy("heavy-cap", "%d of %d heavy steps run on this machine (%s): %s; keep editing or wait for one "
@@ -3018,16 +3020,18 @@ def provably_dead(lease, booted, root):
     """The auto-release reason for a lease nothing can still use, else None.
 
     Every condition must be proven: owner not running or PID reused, a recorded command group plus
-    every stage group with no process left (from another PID namespace one free lock proves all three, liveness), and no simulator still in use. A simulator lease is dead
+    every stage group with no process left (from another PID namespace one free lock proves all three, liveness), and no simulator still in use. A pending launch needs no group: its command waits on
+    the runner's pipe for the grant, so with the runner gone it never ran. A simulator lease is dead
     only when `booted` (one simctl reading) proves its device and every device its owner claimed are
     not booted: the same proof `release --orphan-inspected` demands, so a runner killed mid-queue no
     longer blocks its owner's next run. A live priority session's dead lease is released too: nothing
-    can still use it and keeping it only blocks that session. A pending launch, an acquire-only lease
-    (no recorded group), a booted or unread simulator or any failed probe keeps the lease for the
-    manual `release --orphan-inspected` or `reclaim-sim` path, which the waiting line names.
+    can still use it and keeping it only blocks that session. An acquire-only lease (no recorded
+    group), a booted or unread simulator or any failed probe keeps the lease for the manual
+    `release --orphan-inspected` or `reclaim-sim` path, which the waiting line names.
     """
     child = lease["child"]
-    if not isinstance(child, dict) or "pgid" not in child:
+    pending = child == {"state": "pending"}
+    if not pending and (not isinstance(child, dict) or "pgid" not in child):
         return None
     if lease["simulator"] and (booted is None or lease["simulator"] in booted["devices"]
                                or lease["owner"] in booted["claimed_by"]):
@@ -3040,9 +3044,10 @@ def provably_dead(lease, booted, root):
     reason = owner_gone(root, lease)
     if reason is None:
         return None
+    ran = "its command never started" if pending else "command group %s exited" % child["pgid"]
     if lease["simulator"]:
-        return "%s; command group %s exited; simulator %s shut down" % (reason, child["pgid"], lease["simulator"])
-    return "%s; command group %s exited; no simulator" % (reason, child["pgid"])
+        return "%s; %s; simulator %s shut down" % (reason, ran, lease["simulator"])
+    return "%s; %s; no simulator" % (reason, ran)
 
 
 def booted_reading(root, snapshot):
@@ -3087,7 +3092,7 @@ def reap_dead_leases(root):
         lines.append(line)
         try:
             telemetry(root, event="auto-release", owner=lease["owner"], slot=number, pid=lease["pid"],
-                      pgid=lease["child"]["pgid"], reason=reason)
+                      pgid=lease["child"].get("pgid"), reason=reason)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
     return lines
@@ -3096,12 +3101,16 @@ def reap_dead_leases(root):
 def record_child(root, token, pid, start):
     if not start:
         raise GateError("launched command identity could not be recorded")
-    with locked(root):
-        slot, lease = find_lease(root, lambda item: secrets.compare_digest(item["token"], token))
-        if not lease or lease["child"] != {"state": "pending"}:
-            raise GateError("command lease changed before its child could be recorded")
-        lease["child"] = {"pid": pid, "pgid": pid, "pid_start": start}
-        write_state(root, lease, slot)
+
+    def recorded():
+        with locked(root):
+            slot, lease = find_lease(root, lambda item: secrets.compare_digest(item["token"], token))
+            if not lease or lease["child"] != {"state": "pending"}:
+                raise GateError("command lease changed before its child could be recorded")
+            lease["child"] = {"pid": pid, "pgid": pid, "pid_start": start}
+            write_state(root, lease, slot)
+
+    retry_state_lock(recorded, time.monotonic() + CLEANUP_WAIT_SECONDS)  # a busy lock never loses a granted start
 
 
 def asked_again(read):
@@ -4079,7 +4088,7 @@ def main(argv=None):
                 hint = orphan_release_hint(root, SLOTS[number - 1], lease) if lease else ""
                 print("heavy slot %d of %d: %s%s" % (number, HEAVY_SLOTS, holder_text(root, lease) if lease else free_text,
                                                     "; " + hint if hint else ""))
-            print("heavy steps at once now: %d (%s)" % heavy_cap(os.cpu_count() or 1, memory_now(), [s for s in states if s]))
+            print("heavy steps at once now: %d (%s)" % heavy_cap(os.cpu_count() or 1, memory_now(), [s for s in states if s], root))
             if priority:
                 print("priority: " + priority_text(priority))
             with locked(root):
