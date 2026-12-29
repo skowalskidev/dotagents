@@ -25,7 +25,8 @@ A NIGHTLY landing is refused when any of these holds, and each refusal is append
      brings no changed test; or it removes a line from the test of a guard or of a part a guard uses directly;
   3. a guard would refuse less: a test that main holds for it does not pass on the new code, or a call it really
      refused in the last 60 days, replayed on both versions, gets a weaker answer now. A changed guard in hooks/ is
-     unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here.
+     unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here;
+  4. a new order in a rule, a reference or a skill that bin/learning_durability.py does not class as PERMANENT.
 LIMITS: 3 covers what main's tests and the recorded refusals cover, and no more. A guard in bin/ with no recorded
 refusal rests on main's tests alone. Same-user files are no proof: a queue entry written by hand is not detected.
 """
@@ -47,7 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)  # the account's own home: $HOME is a label a run can set
 CONFIG = HOME / ".agents"
-APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate")
+APPROVALS = ("nightly_learning", "decision_ledger", "guarded_rollback", "data_broker", "pr-landing-gate", "learning_durability", "haiku_judge")
 LANDING = ("bin/nightly_landing.py", "bin/config_land_queue.py", "bin/config-land-check.py")
 RULES = {"settings.json", "contracts/bash_guards.json", "hooks/bash-guards.sh", "hooks/bash-guards.py", "hooks/config-contract.test.py",
          "contracts/bash_after.json", "hooks/bash-after.sh",
@@ -58,6 +59,8 @@ MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s
 AGENT = re.compile(r"(^|/)(claude|codex)([.-][\w.-]*|/versions/[^/]+)?$")
 AGENT_MARKS = ("CLAUDECODE", "AGENT_DELEGATED_WORKER", "CODEX_THREAD_ID", "CODEX_SANDBOX")
 LOOSENS = re.compile(r"^Lets through: ", re.M)  # the line a commit carries when it makes a guard refuse less
+INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|(?:rules|references|skills)/.+\.md")
+ORDER = re.compile(r"(?<![\w\"'`/])(?:DO|DON['’]T)\b(?![*_:]*\s+(?:lines?|and|or|half|rules?)\b)")  # an order, not a word about "a DO line" in quotes or code
 REPLAY_DAYS, REPLAY_MAX, RUN_S, TEST_S = 60, 40, 20, 300
 FAILURE_DAYS = 30
 
@@ -325,7 +328,30 @@ def refusals(root, base="origin/main", state: Path | None = None, projects: Path
             out.append(f"{path}: no recorded failure in {FAILURE_DAYS} days")
     if hooks and not any(is_test(p) and s != "D" for p, s in changed.items()):
         out.append("a hook change without a changed test")
-    return out or weaker_guards(root, base, changed, state, projects, live)
+    return out + passing_only(root, base, changed) or weaker_guards(root, base, changed, state, projects, live)
+
+
+def passing_only(root, base, changed: dict, classify=None) -> list:
+    """The new orders in rules, references and skills that the durability gate would not keep (bin/learning_durability.py:
+    true only because of today, or meant for one task). Each block of added lines that holds a DO or DON'T is one candidate."""
+    paths = sorted(p for p, status in changed.items() if status != "D" and INSTRUCTION.fullmatch(p))
+    if not paths:
+        return []
+    blocks = [[]]
+    for line in git(root, "diff", "-U0", "--no-renames", f"{base}...HEAD", "--", *paths).splitlines():
+        if line.startswith("+") and not line.startswith("+++") and line[1:].strip():
+            blocks[-1].append(line[1:].strip())
+        elif blocks[-1]:
+            blocks.append([])
+    if classify is None:
+        sys.path.insert(0, str(HERE))
+        from learning_durability import classify
+    rows = [classify(text) for text in (" ".join(block) for block in blocks) if ORDER.search(text)]
+    if rows:
+        sys.path.insert(0, str(HERE))
+        import orchestrator_log
+        orchestrator_log.signal("night-orders", judged=len(rows), held=sum(not row["lands"] for row in rows))
+    return [f"the durability gate holds a new order as {row['class']}: {row['text'][:160]}" for row in rows if not row["lands"]]
 
 
 def list_for_morning(root, reasons: list, proposals: Path) -> None:

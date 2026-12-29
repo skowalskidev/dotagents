@@ -3091,6 +3091,7 @@ CONTRACTS: dict[str, dict] = {
             "At night a hook change lands only with a recorded failure and a changed test. Adding or removing a hook waits, and so does removing a line from the test of a guard or of a part it uses directly.",
             "At night a guard's change waits when a test on main fails on the new code, or when a call it refused in the last 60 days gets a weaker answer on replay, also when only a part the guard uses changed. A changed file in hooks/ waits when main's version repeats fewer than half of its recorded refusals. The replay runs the settings.json command of both versions in throwaway homes.",
             "Each refused nightly landing is appended once to state/nightly-learning/proposals.md with its branch, commit and reasons. An attended landing is never asked.",
+            "At night a new DO or DON'T in a rule, reference or skill waits unless bin/learning_durability.py classes it PERMANENT (bin/nightly_landing.test.py test_a_night_lands_no_order_that_is_only_true_today).",
         ],
     },
     "bin/nightly_learning.py": {

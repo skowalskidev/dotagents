@@ -105,6 +105,32 @@ def origins():
     check("a label in the environment decides nothing", labelled == "attended" and nl.origin([CLAUDE, RUN]) == "nightly")
 
 
+def test_a_night_lands_no_order_that_is_only_true_today(tmp):
+    root = tmp / "orders"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"rules/a.md": "# A\n", "README.md": "x\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    write(root, {"rules/a.md": "# A\n\n**DO link every pull request.**\n\nA line about DO lines in `DO`.\n\n**DON'T start builds,\nfor now.**\n",
+                 "README.md": "DO not judged: no instruction file\n"})
+    git(root, "commit", "-qam", "two orders")
+    seen = []
+
+    def judge(text):
+        seen.append(text)
+        return {"text": text, "class": "SITUATIONAL" if "for now" in text else "PERMANENT", "lands": "for now" not in text}
+    log = tmp / "log.jsonl"
+    with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
+        said = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
+    row = json.loads(log.read_text().splitlines()[0])
+    check("the gate says what it judged and held", (row["t"], row["judged"], row["held"]) == ("night-orders", 2, 1), str(row))
+    check("each new order is judged, wrapped lines as one", seen == ["**DO link every pull request.**", "**DON'T start builds, for now.**"], str(seen))
+    check("the order of today waits", len(said) == 1 and "SITUATIONAL" in said[0] and "for now" in said[0], str(said))
+    with mock.patch.dict(os.environ, {"CLAUDE_HAIKU_JUDGE": "off", "AGENT_ORCHESTRATOR_LOG": str(log)}):
+        check("without a judge the words decide", len(nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"))) == 1)
+    check("the gate and its judge are sealed", {"bin/learning_durability.py", "bin/haiku_judge.py"} <= nl.sealed())
+
+
 def landings(tmp):
     origin, root, state, projects = tmp / "origin.git", tmp / "config", tmp / "state", tmp / "projects"
     subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
@@ -239,6 +265,7 @@ def main():
     origins()
     with tempfile.TemporaryDirectory() as raw:
         landings(Path(raw).resolve())
+        test_a_night_lands_no_order_that_is_only_true_today(Path(raw).resolve())
         imported_part(Path(raw).resolve())
     print("\n".join("FAIL " + f for f in FAILS) or f"nightly_landing: PASS ({COUNT[0]} checks)")
     return 1 if FAILS else 0
