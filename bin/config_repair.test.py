@@ -35,14 +35,14 @@ class Base:
             rows = [dict(r) for r in table if all(str(r[k]) == x for k, x in v.items() if k in r)]
         elif what == "task_add":
             self.tasks.setdefault(v["id"], dict(id=v["id"], title=v["title"], body=v["body"], area=v["area"], priority=int(v["priority"]), status="open",
-                                                attempt=0, created_at=cr.stamp(cr.now()), finished_at=None, outcome=None))
+                                                attempt=0, created_at=cr.stamp(cr.now()), not_before=cr.stamp(cr.now()), finished_at=None, outcome=None))
         elif what == "task_claim":
-            rows = [t for t in self.tasks.values() if t["status"] == "open" and v.get("id") in (None, t["id"])][:1]
+            rows = [t for t in self.tasks.values() if t["status"] == "open" and v.get("id") in (None, t["id"]) and cr.at_epoch(t["not_before"]) <= cr.now()][:1]
             for t in rows:
                 t.update(status="claimed", attempt=t["attempt"] + 1)
         elif what in ("task_finish", "task_release"):
             t = self.tasks[v["id"]]
-            t.update(status="open") if what == "task_release" else t.update(status=v.get("status", "done"), outcome=v["outcome"], finished_at=cr.stamp(cr.now()))
+            t.update(status="open", not_before=v["not_before"]) if what == "task_release" else t.update(status=v.get("status", "done"), outcome=v["outcome"], finished_at=cr.stamp(cr.now()))
         elif what == "trial":
             self.trials.append(dict(v, outcome=None, created_at=cr.stamp(cr.now())))
         elif what == "trial_end":
@@ -132,6 +132,55 @@ class Queue(Case):
         self.assertIn("repaired", cr.work(start=self.agent("repaired")))
         self.assertEqual((len(self.started), self.base.tasks[ident]["status"]), (1, "done"))
         self.assertIn("DON'T land", self.started[0])
+
+    def test_a_tried_fault_that_rests_gives_its_turn_to_the_next(self):
+        """29 Dec 2026: the first fault was tried at 12:30 and rested for two hours; five passes asked for it alone and 62 others waited."""
+        cr.write("begun", T0 - 30 * cr.DAY)
+        first = cr.fault("landing-a", "mac: waits")
+        self.at(T0 + 60)
+        cr.fault("landing-b", "mac: is late")
+        self.assertIn("landing-a: no result", cr.work(start=self.agent(None)))
+        self.at(T0 + 1800)
+        self.assertIn("landing-b: repaired", cr.work(start=self.agent("repaired")))
+        self.assertIn("1 faults wait: no fault is due: the first rests until", cr.work(start=self.agent("repaired")))
+        self.assertEqual((len(self.started), self.base.tasks[first]["attempt"]), (2, 1))
+        self.assertIn("no fault is due", [r for r in cr.runs(7) if r["what"] == "waits"][-1]["why"], "the hourly run throws its answer away")
+        self.assertFalse((self.state / "again.json").exists(), "the rest ends after this hour, so the next hourly pass takes it")
+        self.at(T0 + 60 + 2 * 3600 - 300)
+        cr.work(start=self.agent("repaired"))
+        self.assertEqual(cr.read("again.json", {})["at"], T0 + 60 + 2 * 3600, "it ends within the hour: the next look stands at that moment")
+        cr.work(dry=True)
+        self.assertEqual(len(self.started), 2)
+        self.at(T0 + 3 * 3600)
+        self.assertIn("landing-a: repaired", cr.work(start=self.agent("repaired")), "its rest is over, so it has its turn again")
+
+    def test_a_repaired_fault_that_rests_is_ended_by_a_later_good_reading(self):
+        """Its row cannot be taken while it rests. The check forgot it after one good reading, so a second agent would have started on it."""
+        import config_checks as cc
+        cr.write("begun", T0 - 30 * cr.DAY)
+        red = {"disk": {"state": "red", "found": {"space": {"text": "full", "since": T0 - 7200}}}}
+        good = {"disk": {"state": "ok", "found": {}}}
+        cc.hand_over(red, T0)
+        ident = next(iter(self.base.tasks))
+        cr.work(start=self.agent(None))
+        self.at(T0 + 3600)
+        cc.hand_over(good, T0 + 3600)
+        self.assertEqual(self.base.tasks[ident]["status"], "open")
+        self.at(T0 + 3 * 3600)
+        cc.hand_over(good, T0 + 3 * 3600)
+        self.assertEqual((self.base.tasks[ident]["status"], len(self.started)), ("done", 1))
+        self.assertEqual(cr.read("handed", {}), {"disk": []})
+
+    def test_a_fault_read_good_while_an_agent_holds_it_is_ended_once_it_is_free(self):
+        """A held row was forgotten at the good reading. And an agent that starts before the next one reads the check first."""
+        import config_checks as cc
+        cc.hand_over({"disk": {"state": "red", "found": {"space": {"text": "full", "since": T0 - 7200}}}}, T0)
+        row = next(iter(self.base.tasks.values()))
+        for held, ends in (("claimed", "claimed"), ("open", "done")):
+            row.update(status=held)
+            cc.hand_over({"disk": {"state": "ok", "found": {}}}, T0)
+            self.assertEqual(row["status"], ends)
+        self.assertLess(cr.PROMPT.index("on the machine the text starts with. Good there: change nothing"), cr.PROMPT.index("Find the cause"))
 
     def test_two_tries_and_it_goes_to_an_owner_and_is_left_alone_for_a_week(self):
         cr.write("begun", T0 - 30 * cr.DAY)

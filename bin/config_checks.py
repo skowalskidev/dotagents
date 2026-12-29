@@ -848,10 +848,10 @@ def hand_over(after, at, where=""):
         if name in NO_FAULT or row["state"] not in ("ok", "red"):
             continue
         stands = {k: x["text"] for k, x in row["found"].items() if x["since"] <= at - STANDS_S}
-        for key in was.get(name, set()) - set(row["found"]):
-            config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)
+        left = {key for key in was.get(name, set()) - set(row["found"])
+                if config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)}
         put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text)}
-        was[name] = put | (was.get(name, set()) & set(row["found"]))
+        was[name] = put | left | (was.get(name, set()) & set(row["found"]))
     config_repair.write(kept, {k: sorted(v) for k, v in was.items()})
 
 

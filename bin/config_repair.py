@@ -191,10 +191,18 @@ def end(row, outcome, status="done"):
 
 
 def gone(key, shown, seen_by=""):
-    """The reading is good again: the fault's row ends, whoever repaired it. A row of another machine ends by that machine's reading."""
-    for row in rows(title=slug(key), status="open") or []:
-        if row["body"].startswith(seen_by) and end(row, shown):
+    """The reading is good again: the fault's row ends, whoever repaired it. A row of another machine ends by that machine's reading.
+    True when it could not end now (it rests after a try, an agent holds it, the database is away): the caller asks again."""
+    had = rows(title=slug(key))
+    left = had is None
+    for row in had or []:
+        if row["status"] not in ("open", "claimed") or not row["body"].startswith(seen_by):
+            continue
+        if end(row, shown):
             log(what="repaired", key=row["title"], hours=round(age_h(row["created_at"]), 1))
+        else:
+            left = True
+    return left
 
 
 def at_epoch(text):
@@ -245,6 +253,8 @@ PROMPT = """You repair ONE fault of the agent config. No person is at the keyboa
 Fault `{key}`, open for {hours:.0f} h, try {attempt} of {tries}:
 {text}
 
+0. Read that check again first, fresh, on the machine the text starts with. Good there: change nothing, status "repaired", and `shown` is that
+   reading with its time. You cannot read it there: go on with 1.
 1. Find the cause: the check that names it is `bin/config_checks.py` (or the event it quotes). Read what it reads. Write the cause down first.
 2. No cause after 20 minutes, or the repair is one of these: approvals, money, access, production, a guard, permissions, settings, the landing
    path, this program's own limits, another session's running work. Then change nothing and say so in the result.
@@ -465,6 +475,16 @@ def work(dry=False, start=start_agent, again=False):
         next_look(0)
     if not waiting:
         return "no fault waits" if there is not None else "the database gave no answer"
+    # A fault that was tried rests for some hours and the database gives it to nobody then. It must not hold the turn of the others.
+    due = [r for r in waiting if at_epoch(r["not_before"]) <= now()]
+    if not due:
+        ends = min(at_epoch(r["not_before"]) for r in waiting)
+        why = f"no fault is due: the first rests until {time.strftime('%d %b %H:%M', time.localtime(ends))}"
+        if not dry:
+            waits(why)
+            next_look(until, max(1, ends - now()))  # a rest that ends within the hour does not wait for the next hour
+        return f"{len(waiting)} faults wait: {why}"
+    waiting = due
     why = may_start()
     pays = {r["id"]: payer(f"{r['title']} {r['body']}") for r in waiting} if not why else {}
     if pays and not any(who for who, _ in pays.values()):
