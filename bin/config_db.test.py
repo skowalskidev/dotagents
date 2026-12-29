@@ -118,6 +118,23 @@ class Words(unittest.TestCase):
             said = [json.loads(x) for x in (Path(tmp) / "log.jsonl").read_text().splitlines()]
             self.assertEqual([(r["t"], r["sent"], r["left"]) for r in said], [("config-db-drain", 3, 2), ("config-db-drain", 2, 0)])
 
+    def test_old_lines_count_and_the_month_of_the_plan_is_forecast(self):
+        at = lambda day, month=1: db.calendar.timegm((2027 if month == 1 else 2026, month, day, 12, 0, 0))  # noqa: E731
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_STATE=tmp):
+            folder = db.private(db.waiting_room("personal"), "traffic")
+            self.assertEqual(db.traffic("personal"), 0)
+            (folder / "2026-12").write_text(f"1000\n500000 {at(20, 12)} before:the-month\n2000 {at(28, 12)} item_sync._one:note\n")
+            (folder / "2027-01").write_text(f"3000 {at(2)} record_sync._next\n4000 {at(2)} record_sync._next\n9000 {at(2)} item_sync._one:note\nhalf")
+            (folder / "first-day").write_text("25")
+            self.assertEqual(db.month_of(at(2), 25), (db.calendar.timegm((2026, 12, 25, 0, 0, 0)), db.calendar.timegm((2027, 1, 25, 0, 0, 0))))
+            self.assertEqual(db.month_of(db.calendar.timegm((2027, 3, 1, 0, 0, 0)), 31)[0], db.calendar.timegm((2027, 2, 28, 0, 0, 0)))
+            got = db.forecast("personal", at(2) + 6 * 3600)
+            one = db.CONNECT_BYTES
+            self.assertEqual(got["used"], 1000 + 2000 + 3000 + 4000 + 9000 + 5 * one, "a line from before the names counts, one of last month does not")
+            a_day = (16000 + 3 * one) * 4  # three answers in the last six hours
+            self.assertAlmostEqual(got["month"], got["used"] + a_day * (got["end"] - at(2) - 6 * 3600) / 86400, delta=1)
+            self.assertEqual(got["top"], [("record_sync._next", 7000 + 2 * one), ("item_sync._one:note", 9000 + one)])
+
     def test_wrong_use_says_so(self):
         self.assertEqual(call("do")[0], 2)
         self.assertEqual(call("do", "task_add", "title")[0], 2)
@@ -336,6 +353,26 @@ class Real(unittest.TestCase):
         self.assertNotIn("wrong-one", json.dumps(answer))
         self.connect()
         self.assertEqual(self.good("send")["sent"], 1)
+
+    def test_each_read_is_named_and_timed(self):
+        def ask_as_a_pass_does():
+            return db.query("personal", "ann", "select to_json(1) from config.item_after('queue', 0, 1);")
+        start = int(db.time.time())
+        ask_as_a_pass_does()
+        self.good("read", "task_open")
+        rows = db.reads("personal", start)
+        self.assertEqual([who for _, _, who in rows], ["config_db.test.ask_as_a_pass_does:queue", "config_db.run"])
+        self.assertTrue(rows[1][0] > 0 and all(start <= at <= db.time.time() for _, at, _ in rows), rows)
+
+    def test_each_machine_keeps_its_reading_for_the_others_once_a_day(self):
+        self.good("read", "task_open")
+        with mock.patch.object(db, "of_a_test", return_value=False), mock.patch.dict(os.environ, CONFIG_DB_MACHINE="box"):
+            db.report_traffic()
+            db.report_traffic()
+        kept = [json.loads(p.read_text()) for p in db.kept(db.waiting_room("personal"))]
+        self.assertEqual([(r["what"], r["values"]["kpi"]) for r in kept], [("kpi_reading", "traffic.box")])
+        self.assertEqual(self.good("send")["sent"], 1)
+        self.assertEqual(self.sql("select count(*) from config.kpi_reading where kpi = 'traffic.box' and value > 0"), "1")
 
     def test_a_missing_client_says_how_to_get_it(self):
         with mock.patch.object(db.shutil, "which", return_value=None), mock.patch.object(db, "KEGS", ()):

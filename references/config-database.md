@@ -18,6 +18,15 @@ legacy code". What he was told that day: the free plan keeps [no backups](https:
 deleted by mistake stays gone.
 TEST: no machine of the fleet has a running Postgres that a config program started outside a test.
 
+## What the free plan counts
+
+Supabase counts [5 GB of traffic a month](https://supabase.com/docs/guides/platform/manage-your-usage/egress) for the organization, the
+pooler's too. Its month starts on the day the organization was made; the dashboard names the end under "Upcoming Invoice".
+- Every answer is one line, `bytes time asker`, in `state/config-db/<profile>/traffic/<month>`; 4.5 kB more counts for each connection.
+  Each machine reports what its month reaches once a day, as `kpi_reading` `traffic.<machine>`.
+- A read brings what is new: a row of an item that this machine holds at the same revision comes without its body, and a pass with
+  nothing new asks one question for all four lists.
+
 ## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
 
 Repeat for each profile (`bin/boundaries.py list`).
@@ -109,7 +118,7 @@ production keys stay in that project's own store. The one entry in this database
 | A login is missing | set-up again; it changes only what is missing |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
 | It grows | nothing: the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the unsent list. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
-| It is read too often | the check fails when this machine has read 1.3 GB in a month (the free plan gives 5 GB to all) |
+| It is read too often | the check says what the month reaches and the three askers that read the most in the last day, and fails over 1.3 GB for this machine alone or 4 GB for all machines that reported (the free plan gives 5 GB to all) |
 | Clocks | the check fails when this machine's clock is over 5 s off: the record files are put in order by it |
 | A write was kept back or refused | `config_db.py waiting`; `config_db.py drain` sends what waits, for every profile here. The check fails when one has waited over 2 hours |
 | The project is gone | `config_db_setup.py setup <profile>`: a new, empty project |

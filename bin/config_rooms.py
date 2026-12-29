@@ -189,7 +189,7 @@ def rest():
     disk = shutil.disk_usage(Path.home())
     out.append(("disk", f"{disk.free / 2**30:.0f} of {disk.total / 2**30:.0f} GiB free", time.time()))
     for profile in db_profiles():
-        out.append((f"database {profile}", f"{db.traffic(profile) / 2**20:.0f} MiB read by this machine this month", time.time()))
+        out.append((f"database {profile}", f"{db.traffic(profile) / 2**20:.0f} MiB read by this machine in the plan's month", time.time()))
     for name, words in (("heavy steps and simulator", [sys.executable, str(Path(__file__).resolve().parent / "local-capacity.py"), "status"]),
                         ("GitHub requests", ["gh", "api", "rate_limit", "--jq", '"\\(.resources.core.remaining) of \\(.resources.core.limit) left this hour"'])):
         try:

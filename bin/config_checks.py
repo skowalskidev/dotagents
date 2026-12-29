@@ -931,6 +931,7 @@ def run():
                 item_sync.poke(hourly=True)
             with contextlib.suppress(Exception):
                 import config_db
+                config_db.report_traffic()
                 config_db.poke()
         return result
 

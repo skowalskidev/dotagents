@@ -63,6 +63,7 @@ LOCAL = {"localhost", "127.0.0.1"}
 TOKENS = "https://supabase.com/dashboard/account/tokens"
 SIZE_ALARM = 300_000_000  # bytes, of the 500 MB of the free plan
 TRAFFIC_ALARM = 1_300_000_000  # bytes a machine reads in a month: three of them stay under the 5 GB of the free plan
+TRAFFIC_ALL_ALARM = 4_000_000_000  # bytes all machines read in a month, when the others' readings are known
 TIDY_ROWS = 500
 LATE_WAIT_S = 2 * 3600  # a write that waits longer than this was passed over by two hourly drains
 MOVED = "moved"  # the area of the tasks whose real rows went to the open work record on 26 Dec 2026
@@ -432,7 +433,7 @@ def poke(root=None):
     """Starts `update` of the checkout at `root` (this one) in the background after a config update brought SQL files. What it said stands in update.log."""
     root = Path(root or cs.ROOT).resolve()  # a lander runs from a worktree that is removed a moment later
     with open(db.private(db.files(), "log") / "update.log", "w") as log:
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update"], cwd=cs.ROOT,  # for every profile, whichever folder started it
+        subprocess.Popen([sys.executable, str(root / "bin" / Path(__file__).name), "update"], cwd=root,  # for every profile, whichever folder started it
                          env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
 
 
@@ -668,9 +669,37 @@ def part_size(profile):
     expect(got["bytes"] < SIZE_ALARM, f"it holds {got['bytes'] / 1e6:.0f} MB, most of it in {largest}: shorten the time old rows stay (tidy), or take a larger plan")
 
 
+def learn_first_day(profile):
+    """The plan's month starts on the day the project was made (its organization was made with it). Asked once; the 1st while unknown."""
+    place = db.private(db.waiting_room(profile), "traffic") / "first-day"
+    if not place.exists():
+        with contextlib.suppress(db.Away, db.Refused, ValueError, KeyError, TypeError):
+            day = db.query(profile, everyone(profile)[0]["user"], "select to_json(extract(day from min(created_at) at time zone 'utc')::int) from config.agent;")
+            atomic_file.write_text(place, str(int(day)))
+
+
+def others_reach(profile, since):
+    """{machine: bytes its month reaches} as the other machines last reported it (db.report_traffic)."""
+    import record_sync
+    got = db.query(profile, everyone(profile)[0]["user"], "select coalesce(json_object_agg(kpi, value), '{}') from (select distinct on (kpi) kpi, value "
+                   f"from config.kpi_reading where kpi like 'traffic.%' and measured_at >= to_timestamp({since:.0f}) order by kpi, measured_at desc) t;")
+    return {kpi.partition(".")[2]: float(value) for kpi, value in got.items() if kpi != f"traffic.{record_sync.me()}"}
+
+
 def part_traffic(profile):
-    got = db.traffic(profile)
-    expect(got < TRAFFIC_ALARM, f"this machine has read {got / 1e6:.0f} MB this month: find what asks so often (state/config-db/{profile}/traffic)")
+    """What this month reaches, for all machines that reported or else this one alone, and the three that ask the most."""
+    learn_first_day(profile)
+    got, others = db.forecast(profile), {}
+    with contextlib.suppress(db.Away, db.Refused, ValueError, KeyError, TypeError, AttributeError):
+        others = others_reach(profile, got["start"])
+    day = lambda at: time.strftime("%d %b", time.gmtime(at))
+    whole = got["month"] + sum(others.values())
+    who = f"all {len(others) + 1} machines that reported" if others else "this machine only (no other reported)"
+    top = ", ".join(f"{name} {size / 1e6:.0f}" for name, size in got["top"]) or "nothing"
+    said = (f"{whole / 1e6:.0f} MB by {day(got['end'])}, {who}; {got['used'] / 1e6:.0f} read here since {day(got['start'])}; "
+            f"MB in the last day: {top}")
+    expect(whole < (TRAFFIC_ALL_ALARM if others else TRAFFIC_ALARM), said)
+    return said
 
 
 def part_clock(profile):
@@ -684,14 +713,14 @@ def part_clock(profile):
 def check(names=()):
     def line(part, test, *args):
         try:
-            test(*args)
+            said = test(*args)
         except Skip as why:
             print(f"SKIP  {part}: {why}")
         except (Stop, db.Away, db.Refused, ValueError, KeyError) as why:
             print(f"FAIL  {part}: {why}")
             return 1
         else:
-            print(f"PASS  {part}")
+            print(f"PASS  {part}" + (f": {said}" if test is part_traffic else ""))
         return 0
     known = boundaries.profiles()
     unknown = [n for n in names if n not in known]

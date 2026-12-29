@@ -24,8 +24,11 @@ CONFIG_DB_LOGIN picks another login of the same database; its default is `user` 
 """
 # mainstream: psql, libpq service file and password file, https://www.postgresql.org/docs/current/libpq-pgservice.html
 import argparse
+import calendar
+import collections
 import configparser
 import contextlib
+import datetime as dt
 import fcntl
 import json
 import os
@@ -49,6 +52,11 @@ DRAIN_S = 10 * 60
 MESSAGES = {"message_send", "message_read"}
 LISTS = ("waiting", "messages")  # the folders of what has not gone out, in the order a drain takes them
 HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and the nightly clean-up; no variable picks them
+# What one connection costs on top of its answer: the pooler's TLS handshake is 3.5 kB (measured 29 Dec 2026), the login about 1 kB more.
+CONNECT_BYTES = 4500
+RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour after a quiet night does not speak for a month
+STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
+PASSES_ON = {"query", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
 # What a bare read shows: open rows, only the columns a turn needs.
 READS = {
@@ -136,6 +144,91 @@ def login_for(profile, wanted=None):
     return wanted + (f"_{ending}" if ending and "_" not in wanted else "") + dot + ref
 
 
+# ------------------------------------------------------------------ what this machine reads: the free plan moves 5 GB a month
+def asker(sql):
+    """Who wants the answer, for the traffic file: `program.function`, and `:store` when the question names one."""
+    frame = sys._getframe(2)
+    while frame.f_back and (frame.f_code.co_name in PASSES_ON or frame.f_code.co_name.startswith("<")):
+        frame = frame.f_back
+    named = set(STORE_NAMED.findall(sql))
+    return f"{Path(frame.f_code.co_filename).stem}.{frame.f_code.co_name}" + (f":{named.pop()}" if len(named) == 1 else "")
+
+
+def month_of(at, day):
+    """(start, end) of the month of the plan around `at`, which begins on that day of each month, 00:00 UTC."""
+    def start(year, month):
+        return dt.datetime(year, month, min(day, calendar.monthrange(year, month)[1]), tzinfo=dt.timezone.utc).timestamp()
+    now = dt.datetime.fromtimestamp(at, dt.timezone.utc)
+    year, month = now.year, now.month
+    if at < start(year, month):
+        year, month = (year - 1, 12) if month == 1 else (year, month - 1)
+    return start(year, month), start(*((year + 1, 1) if month == 12 else (year, month + 1)))
+
+
+def first_day(profile):
+    """The day of the month on which the plan's month starts, as the check read it from the database; 1 until then."""
+    try:
+        day = int((waiting_room(profile) / "traffic" / "first-day").read_text())
+    except (OSError, ValueError):
+        return 1
+    return day if 1 <= day <= 31 else 1
+
+
+def reads(profile, since):
+    """[(bytes, when, who)] of this machine since `since`. A line from before 29 Dec 2026 is a number alone: its file's month places it."""
+    out = []
+    for path in sorted((waiting_room(profile) / "traffic").glob("????-??")):
+        if path.name < time.strftime("%Y-%m", time.gmtime(since)):
+            continue
+        with contextlib.suppress(OSError):
+            for line in path.read_text(errors="replace").splitlines():
+                words = line.split()
+                try:
+                    size, at, who = int(words[0]), int(words[1]) if words[1:] else 0, words[2] if words[2:] else ""
+                except (ValueError, IndexError):
+                    continue  # a line that was cut off
+                if not at or at >= since:
+                    out.append((size, at, who))
+    return out
+
+
+def forecast(profile, now=None):
+    """What this machine has read since the plan's month started, what it reaches by its end at the rate of the last day, and the three
+    askers that read the most in that day. Bytes, each call with what its connection cost."""
+    now = now or time.time()
+    start, end = month_of(now, first_day(profile))
+    rows = reads(profile, start)
+    used = sum(size + CONNECT_BYTES for size, _, _ in rows)
+    day = [row for row in rows if row[1] >= now - 86400]
+    if day:
+        rate = sum(size + CONNECT_BYTES for size, _, _ in day) / max(now - min(at for _, at, _ in day), RATE_OVER_S)
+    else:
+        rate = used / max(now - start, 86400)
+    by = collections.Counter()
+    for size, _, who in day or rows:
+        by[who or "unnamed"] += size + CONNECT_BYTES
+    return {"start": start, "end": end, "used": used, "month": used + rate * (end - now), "top": by.most_common(3)}
+
+
+def report_traffic():
+    """Keeps this machine's forecast for the sender, once a day, so that the check on one machine can add up all of them. Never raises."""
+    with contextlib.suppress(Exception):
+        if of_a_test():
+            return
+        import record_sync
+        day = time.strftime("%Y-%m-%d", time.gmtime())
+        for profile in services().sections():
+            room = waiting_room(profile)
+            mark = private(room, "traffic") / "reported"
+            if mark.exists() and mark.read_text() == day:
+                continue
+            machine = record_sync.me()
+            keep(room, {"verb": "add", "what": "kpi_reading", "login": login_for(profile), "values": {
+                "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"traffic {machine} {day}")), "kpi": f"traffic.{machine}",
+                "value": str(int(forecast(profile)["month"])), "cases": "1", "measured_at": dt.datetime.now(dt.timezone.utc).isoformat()}})
+            atomic_file.write_text(mark, day)
+
+
 def psql_path():
     found = shutil.which("psql") or next((k for k in KEGS if os.access(k, os.X_OK)), None)
     if not found:
@@ -156,7 +249,7 @@ def query(profile, login, sql, limit_s=ANSWER_S):
         raise Away(f"no answer in {limit_s} s")
     if not done.returncode:
         with contextlib.suppress(OSError), open(private(waiting_room(profile), "traffic") / time.strftime("%Y-%m", time.gmtime()), "a") as count:
-            count.write(f"{len(done.stdout)}\n")
+            count.write(f"{len(done.stdout.encode())} {int(time.time())} {asker(sql)}\n")
         return json.loads(done.stdout or "[]")
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
     # Class 57, 08 and 53: the server is stopping, the line broke, it is full. Not an answer to this statement.
@@ -238,12 +331,8 @@ def age_s(path):
 
 
 def traffic(profile):
-    """The bytes this machine has read from the database this month."""
-    try:
-        path = waiting_room(profile) / "traffic" / time.strftime("%Y-%m", time.gmtime())
-        return sum(int(x) for x in path.read_text().split())
-    except (OSError, ValueError):
-        return 0
+    """The bytes this machine has read from the database since the plan's month started."""
+    return forecast(profile)["used"]
 
 
 def kept(room, place="waiting"):

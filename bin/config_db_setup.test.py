@@ -299,6 +299,31 @@ done
         self.assertIn("FAIL  personal: the database is what the SQL files make", said)
         self.assertIn("FAIL  personal: public roles reach nothing: anon", said)
 
+    def test_the_check_names_who_asks_most_and_what_the_month_reaches_for_all(self):
+        call(*SETUP)
+        code, said = call("check")
+        self.assertRegex(said, r"PASS  personal: its traffic is small: \d+ MB by \d\d \w{3}, this machine only \(no other reported\); \d+ read here since .*; "
+                               r"MB in the last day: config_db_setup\.")
+        folder = db.waiting_room("personal") / "traffic"
+        self.assertRegex((folder / "first-day").read_text(), r"^\d{1,2}$", "the day the plan's month starts comes from the database")
+        self.assertEqual(self.owner("insert into config.kpi_reading (kpi, value, cases, measured_at, author) values "
+                                    "('traffic.box', 3000000000, 1, now(), 'worker')").returncode, 0)
+        said = call("check")[1]
+        self.assertRegex(said, r"PASS  personal: its traffic is small: 30\d\d MB by \d\d \w{3}, all 2 machines that reported")
+        with mock.patch.dict(os.environ, CONFIG_DB_MACHINE="another"):
+            with (folder / st.time.strftime("%Y-%m", st.time.gmtime())).open("a") as file:
+                file.write(f"50000000 {int(st.time.time())} item_sync._one:note\n")
+            code, said = call("check")
+        self.assertEqual(code, 1)
+        self.assertRegex(said, r"FAIL  personal: its traffic is small: \d+ MB by .*item_sync\._one:note 50")
+        # Over the free plan: one line names the cause, not one alarm for each part that asks.
+        with mock.patch.object(db, "query", side_effect=db.Restricted("Supabase refuses this project, over the free plan")):
+            code, said = call("check")
+        failed = [line for line in said.splitlines() if line.startswith("FAIL")]
+        self.assertEqual([line for line in failed if "its traffic" not in line and "Vault" not in line],
+                         ["FAIL  personal: Supabase refuses this project, over the free plan. Work goes on from this machine's files"], said)
+        self.assertIn("refused, as said above", said)
+
     def test_old_rows_go_to_a_file_and_nothing_else_goes(self):
         call(*SETUP)
         made = self.owner("""
