@@ -11,7 +11,9 @@ machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel 
 memory stall, swap paging or available RAM under its floor; swap in use alone never defers. A simulator is held for
 memory only by what the machine itself says is wrong now (machine_reason): kernel pressure critical, a nearly full
 disk, or a process of ours the kernel killed in the last minutes; a warn level, swap in use and the RAM floor are no
-reason. On macOS load alone never holds a simulator either: measured idle decides.
+reason. On macOS load alone never holds a simulator either: measured idle decides. `run` watches its own step: while
+pressure stays critical, the newest leased step of the lowest priority is ended by its own run (critical_end, exit 76),
+never anything without a lease.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -52,6 +54,7 @@ from pathlib import Path
 
 
 BUSY = 75
+ENDED = 76  # a started step ended for memory; 75 says it never started
 TIMEOUT = 124
 HEAVY_SLOTS = 3  # the one ceiling: how many owners may hold a heavy lease at once
 SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
@@ -62,6 +65,10 @@ DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files
 KILL_REPORTS = Path("/Library/Logs/DiagnosticReports")  # the kernel writes a JetsamEvent report here when it kills
 KILL_WINDOW_S = 600  # a kernel kill of ours holds a simulator this long
 OWN_LIMIT_KILLS = ("per-process-limit", "highwater")  # one process over its own limit; the machine had not run out
+CRITICAL_HOLD_S = 30  # kernel pressure critical this long ends the next step in line
+CRITICAL_CHECK_S = 10
+STAGE_END_SECONDS = 15  # an ended run's stages end their own groups first: two readings and two 2 s waits
+PROBE_TRIES = 3  # a teardown asks the process table this often before it gives up
 MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib")
 LEASE_SLOT = "lease.json"
 SECOND_SLOT = "priority-lease.json"  # file name kept so leases already on disk stay valid
@@ -448,6 +455,7 @@ HOST_PID_NAMESPACE = 0xEFFFFFFC  # Linux's first PID namespace (PROC_PID_INIT_IN
 PF_KTHREAD = 0x00200000  # the flag of a kernel thread in /proc/<pid>/stat (include/linux/sched.h)
 PROC = Path("/proc")
 HOLD_PREFIX = "hold-"
+RANK_PREFIX = "rank-"
 HELD = {}  # token -> descriptor: the locks this program itself holds
 
 
@@ -2879,16 +2887,17 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
 
 
 def drop_hold(root, token):
-    try:
-        hold_path(root, token).unlink()
-    except FileNotFoundError:
-        pass
+    for path in (hold_path(root, token), rank_path(root, token)):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
 
 
 def sweep_holds(root, states):
-    """Remove the hold files no lease names (an older engine released them). Call under `locked`."""
-    named = {hold_path(root, lease["token"]).name for lease in states if lease}
-    for path in Path(root).glob(HOLD_PREFIX + "*"):
+    """Remove the hold and rank files no lease names (an older engine released them). Call under `locked`."""
+    named = {path(root, lease["token"]).name for lease in states if lease for path in (hold_path, rank_path)}
+    for path in (*Path(root).glob(HOLD_PREFIX + "*"), *Path(root).glob(RANK_PREFIX + "*")):
         if path.name not in named:
             path.unlink()
 
@@ -3101,6 +3110,17 @@ def record_child(root, token, pid, start):
         write_state(root, lease, slot)
 
 
+def asked_again(read):
+    """`read`, up to PROBE_TRIES times: one lost or slow `ps` must not leave a step running with nobody over it."""
+    for left in range(PROBE_TRIES - 1, -1, -1):
+        try:
+            return read()
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            if not left:
+                raise
+            time.sleep(0.2)
+
+
 class OwnedGroup:
     """An unreaped child anchors signals to its original private process group."""
 
@@ -3109,25 +3129,31 @@ class OwnedGroup:
 
     def group_running(self):
         """An unreaped leader pins its PGID, but a zombie alone cannot receive a signal on Darwin."""
-        try:
+        def read():
             result = capacity_probe(["/bin/ps", "-axo", "pgid=,stat="], capture_output=True,
                                     text=True, timeout=3, check=False)
             if result.returncode:
                 raise ValueError("process group probe failed")
             rows = [line.split() for line in result.stdout.splitlines() if line.strip()]
             return any(int(group) == self.child.pid and not state.startswith("Z") for group, state in rows)
+
+        try:
+            return asked_again(read)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise GateError("owned process group state is unknown; retain its lease") from exc
 
     def child_identity(self):
         """ps retains parent/group/start metadata for an unreaped zombie on macOS Python 3.9 too."""
-        try:
+        def read():
             result = capacity_probe(["/bin/ps", "-p", str(self.child.pid), "-o", "pid=,ppid=,pgid=,lstart=,stat="],
                                     capture_output=True, text=True, timeout=3, check=False)
             fields = result.stdout.split()
             if result.returncode or len(fields) != 9:
                 raise ValueError("child identity unavailable")
             return (int(fields[0]), int(fields[1]), int(fields[2]), fields[3:8], fields[8])
+
+        try:
+            return asked_again(read)
         except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
             raise GateError("cooperative child identity is unknown; retain its lease") from exc
 
@@ -3148,7 +3174,7 @@ class OwnedGroup:
             raise GateError("owned process group signal refused; retain its lease") from exc
         return True
 
-    def terminate(self):
+    def terminate(self, grace=2):
         if self.child.returncode is not None:
             return  # A reaped PID no longer anchors its old process group.
         if getattr(self.child, "_capacity_teardown_started", False) is True:
@@ -3157,8 +3183,8 @@ class OwnedGroup:
         if self.signal(signal.SIGTERM) and self.paused:
             self.signal(signal.SIGCONT)
             self.paused = False
-        for sig in (signal.SIGKILL, None):
-            deadline = time.monotonic() + 2
+        for sig, wait in ((signal.SIGKILL, grace), (None, 2)):
+            deadline = time.monotonic() + wait
             while self.group_running() and time.monotonic() < deadline:
                 time.sleep(0.05)
             if not self.group_running():
@@ -3176,8 +3202,11 @@ class OwnedGroup:
 def terminate_group(child):
     if child.returncode is not None:
         return
-    start = pid_start(child.pid)
-    if not start:
+    for _ in range(PROBE_TRIES):
+        start = pid_start(child.pid)
+        if start:
+            break
+    else:
         raise GateError("owned child identity is unknown; retain its lease")
     OwnedGroup(child, start).terminate()
 
@@ -3374,6 +3403,65 @@ def stage_command(root, seconds, command):
             signal.signal(sig, handler)
 
 
+def rank_path(root, token):
+    return Path(root) / (RANK_PREFIX + hashlib.sha256(token.encode()).hexdigest()[:32])
+
+
+def write_rank(root, token, named):
+    """What a watching run says of itself: whether it holds the named priority. Only its own checkout can tell."""
+    fd = secure_open(rank_path(root, token))
+    try:
+        os.pwrite(fd, b"1" if named else b"0", 0)
+    finally:
+        os.close(fd)
+
+
+def read_rank(root, token):
+    """True or False as the lease's run said it, None when it never did (an older engine, or no check yet)."""
+    try:
+        return {b"1": True, b"0": False}.get(rank_path(root, token).read_bytes())
+    except OSError:
+        return None
+
+
+def critical_end(root, token, since, owner):
+    """(critical since, line): the line says this run's step is to end for memory. Each run judges only its own step, so
+    none ever signals another's processes: it is next while it is the newest watching step of the lowest priority, and
+    it ends once the kernel has said critical for CRITICAL_HOLD_S. New starts are refused all along. A step of the named
+    priority goes only when every running step is one, and nobody goes while a lost runner's step still holds memory."""
+    if (memory_now().get("memory_pressure_level") or 0) < 4:
+        return None, None
+    try:
+        with locked(root):
+            priority = read_priority(root)
+        # unknown ownership counts as the priority: it then goes last
+        named = bool(priority) and (owner == priority["owner"] or priority_scope(priority, owner) is not False)
+        with locked(root):
+            write_rank(root, token, named)
+            running = []
+            for lease in (read_state(root, slot=name) for name in SLOTS):
+                if not lease or not isinstance(lease["child"], dict) or "pid" not in lease["child"]:
+                    continue  # no run supervises it: nothing of ours may end it
+                pids, alive = liveness(root, lease)
+                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive:
+                    running.append((lease, read_rank(root, lease["token"])))
+                elif any(group_running(root, lease, pgid) for pgid in recorded_groups(lease)):
+                    return None, None  # its memory is not back yet: ending a healthy step too would not help
+    except (GateError, OSError):
+        return since, None
+    if named and not all(rank for _, rank in running):
+        return None, None
+    mine = [lease for lease, rank in running if rank is named]
+    if not mine or max(mine, key=lambda lease: lease["created"])["token"] != token:
+        return None, None
+    since = since or time.monotonic()
+    if time.monotonic() - since < CRITICAL_HOLD_S:
+        return since, None
+    return since, ("ended for memory: kern.memorystatus_vm_pressure_level 4 (critical) for %d s, and this was the newest "
+                   "leased step of the lowest priority (owner %s). It had started: exit %d, not %d. Run it again once "
+                   "the level drops; token=%s" % (time.monotonic() - since, owner, ENDED, BUSY, token))
+
+
 class CooperativeRun(OwnedGroup):
     """Only the supervisor may signal its unreaped child and recorded private process group."""
 
@@ -3388,13 +3476,18 @@ class CooperativeRun(OwnedGroup):
     def signal(self, sig):
         if self.child.returncode is not None:
             return False
-        with locked(self.root):
-            _, lease = find_lease(self.root, lambda item: secrets.compare_digest(item["token"], self.token))
-            receipt = {"pid": self.child.pid, "pgid": self.child.pid, "pid_start": self.start}
-            if (not lease or lease["pid"] != os.getpid() or lease["pid_start"] != pid_start(os.getpid())
-                    or lease["child"] != receipt or lease["stages"] or lease["simulator"]):
-                raise GateError("cooperative command identity changed; retain its lease for inspection")
-            return super().signal(sig)
+
+        def checked():
+            with locked(self.root):
+                _, lease = find_lease(self.root, lambda item: secrets.compare_digest(item["token"], self.token))
+                receipt = {"pid": self.child.pid, "pgid": self.child.pid, "pid_start": self.start}
+                own = next(filter(None, (pid_start(os.getpid()) for _ in range(PROBE_TRIES))), None)
+                if (not lease or lease["pid"] != os.getpid() or lease["pid_start"] != own
+                        or lease["child"] != receipt or lease["stages"] or lease["simulator"]):
+                    raise GateError("cooperative command identity changed; retain its lease for inspection")
+                return OwnedGroup.signal(self, sig)
+
+        return retry_state_lock(checked, time.monotonic() + CLEANUP_WAIT_SECONDS)
 
     def tick(self):
         now = time.monotonic()
@@ -3513,6 +3606,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             os.close(write_fd)
         deadline = metrics["start"] + max_seconds
         next_priority_check = metrics["start"]
+        next_level_check, critical_since = metrics["start"], None
         while True:
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
@@ -3536,6 +3630,18 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
                     cooperative.terminate() if cooperative else terminate_group(child)
                     print(str(exc), file=sys.stderr)
                     return BUSY
+            if time.monotonic() >= next_level_check:
+                next_level_check = time.monotonic() + CRITICAL_CHECK_S
+                critical_since, ended = critical_end(root, token, critical_since, owner)
+                if ended:
+                    code = child.poll()
+                    if code is not None:
+                        break  # it finished while the machine was read
+                    metrics["ended"] = True
+                    print(ended, file=sys.stderr)
+                    # the recorded start, not a new reading that could be lost
+                    (cooperative or OwnedGroup(child, start)).terminate(STAGE_END_SECONDS)
+                    return ENDED
             if cooperative:
                 try:
                     cooperative.tick()
@@ -3582,9 +3688,13 @@ def check_priority_allowance(root, owner, binding):
                                                      "stands, renew it with the same prioritize command before it expires"))
 
 
-def cleanup_run(root, token, simulator):
-    """Retry only lock acquisition; each attempt revalidates the exact token and resources."""
+def cleanup_run(root, token, simulator, ended=False):
+    """Retry only lock acquisition; each attempt revalidates the exact token and resources. A run ended for memory
+    shuts its own simulator whatever else still runs."""
     deadline = time.monotonic() + CLEANUP_WAIT_SECONDS
+
+    if simulator and ended:
+        shutdown_owned(simulator.upper())
 
     if simulator:
         retry_state_lock(lambda: require_groups_stopped(root, token), deadline)
@@ -3648,13 +3758,15 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                                         bridge_skipped, pause_safe, resource, sample)
                     if "token" in metrics:
                         try:
-                            cleanup_run(root, metrics["token"], simulator)
+                            cleanup_run(root, metrics["token"], simulator, metrics.get("ended", False))
                         except GateError as exc:
                             # a run that finds its own lease gone was judged ended while it lived
                             metrics["lost"] = "does not match" in str(exc) or "lease changed" in str(exc)
                             keep_leftovers(root, metrics["token"])
                             print("lease retained: %s; token=%s" % (exc, metrics["token"]), file=sys.stderr)
                             code = BUSY
+                if metrics.get("ended"):
+                    code = ENDED  # also when its teardown is retained: it had started
                 break
             except Busy as exc:
                 if "deferred: " in str(exc) and not metrics.get("reclaimed"):
