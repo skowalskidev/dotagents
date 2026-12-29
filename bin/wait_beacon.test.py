@@ -64,7 +64,8 @@ class BeaconTests(unittest.TestCase):
 
     def test_run_publishes_while_the_command_runs_and_passes_its_exit_code(self):
         seen = Path(self.tmp.name) / "seen"
-        probe = ("import os,sys,pathlib;d=pathlib.Path(os.environ['HERDR_WAITS_DIR']);"
+        probe = ("import os,sys,time,pathlib;d=pathlib.Path(os.environ['HERDR_WAITS_DIR']);"
+                 "[time.sleep(.05) for _ in range(200) if not list(d.glob('*.json'))];"  # the command starts before the first beat
                  "pathlib.Path(sys.argv[1]).write_text(''.join(p.read_text() for p in d.glob('*.json')));sys.exit(3)")
         env = dict(os.environ, HERDR_WAITS_DIR=str(self.dir))
         r = subprocess.run([sys.executable, str(HERE / "wait_beacon.py"), "run", "--what", "CI on #12", "--",
