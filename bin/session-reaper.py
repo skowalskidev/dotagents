@@ -898,25 +898,79 @@ def folder_sessions(folder_slug: str) -> set:
 STACK_IMAGE_RE = re.compile(r"^(?:public\.ecr\.aws/)?supabase/")
 
 
-def image_sweep(dry: bool) -> tuple:
+IMAGE_KEEP_S = 7 * 86400  # as long as the build cache
+
+
+def image_name(name: str, start: bool = False) -> str:
+    """A repository as `docker image ls` lists it, without Docker Hub's prefixes. `start`: the image as a container's start wrote
+    it. No tag means `:latest`, a digest beside a tag says nothing more, and a digest alone names each tag here (`repo@`)."""
+    name, digest, _ = name.partition("@")
+    for prefix in ("docker.io/", "index.docker.io/", "library/"):
+        name = name.removeprefix(prefix)
+    if not start or name.startswith("sha256:") or ":" in name.rsplit("/", 1)[-1]:
+        return name
+    return name + ("@" if digest else ":latest")
+
+
+def images_read(now: float) -> tuple | None:
+    """(image rows, ids a container uses now, {id: last seen in use}), or None when one of Docker's answers fails. Docker keeps no
+    last use of an image, so every sweep notes it in STATE/docker-images.json: a container that exists now, or one Docker's short
+    event memory still names (a test's `--rm` container is gone within minutes). An image met for the first time, and every one when
+    the note cannot be read, counts as used now. A container that starts and ends between two sweeps, longer ago than that memory,
+    leaves no trace."""
+    answers = []
+    for ask in (("ps", "-a", "-q"),
+                ("image", "ls", "--no-trunc", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}"),
+                ("events", "--since", str(int(now - 2 * 3600)), "--until", str(int(now)), "--filter", "type=container",
+                 "--filter", "event=create", "--format", "{{.Actor.Attributes.image}}")):
+        rc, out = docker(*ask, timeout=20)
+        if rc:
+            return None  # cannot prove which images are in use: remove none, and ask a hanging Docker no more
+        answers.append(out)
+    ids, listing, events = answers
+    rc, out = docker("inspect", "--format", "{{.Image}}", *ids.split(), timeout=20) if ids else (0, "")
+    if rc:
+        return None
+    used = set(out.split())
+    rows = [line.split("\t") for line in listing.splitlines() if line.count("\t") == 3]
+    named = {image_name(name, True) for name in events.split()}
+    try:
+        seen = {k: float(v) for k, v in json.loads((STATE / "docker-images.json").read_text()).items()}
+    except (OSError, ValueError, TypeError, AttributeError):
+        seen = {}
+    fresh = used | {iid for repo, tag, iid, _ in rows if named & {f"{image_name(repo)}:{tag}", iid, f"{image_name(repo)}@"}}
+    return rows, used, {iid: now if iid in fresh else min(now, seen.get(iid, now)) for _, _, iid, _ in rows}
+
+
+def images_note(seen: dict) -> bool:
+    try:
+        STATE.mkdir(parents=True, exist_ok=True)
+        part = STATE / f"docker-images.{os.getpid()}.part"
+        part.write_text(json.dumps(seen))
+        os.replace(part, STATE / "docker-images.json")
+        return True
+    except OSError:
+        return False
+
+
+def images_noted(now: float):
+    """images_read with its note saved: every sweep, also the ones between two Docker cleanups. None when it cannot be saved: a
+    use nobody could note is no proof of disuse."""
+    read = images_read(now)
+    return read if read and images_note(read[2]) else None
+
+
+def image_sweep(dry: bool, now: float, read) -> tuple:
     """(images removed, stack images kept). Plain `docker image rm` (no -f), so Docker itself still refuses an
     image a container uses; the used set is also excluded up front."""
-    rc, ids = docker("ps", "-a", "-q")
-    used = set()
-    if rc == 0 and ids:
-        rc2, out = docker("inspect", "--format", "{{.Image}}", *ids.split())
-        if rc2:
-            return [], []  # cannot prove which images are in use: remove none
-        used = set(out.split())
-    rc, listing = docker("image", "ls", "--no-trunc", "--format", "{{.Repository}}\t{{.Tag}}\t{{.ID}}\t{{.CreatedAt}}")
-    if rc:
+    if not read:
         return [], []
-    rows = [line.split("\t") for line in listing.splitlines() if line.count("\t") == 3]
+    rows, used, seen = read
     newest = {}
     for repo, tag, iid, created in rows:
         if STACK_IMAGE_RE.match(repo) and tag != "<none>" and created > newest.get(repo, ("", ""))[0]:
             newest[repo] = (created, iid)
-    keep_ids = {iid for _, iid in newest.values()} | used
+    keep_ids = {iid for _, iid in newest.values()} | used | {iid for iid, at in seen.items() if now - at < IMAGE_KEEP_S}
     removed, kept = [], sorted(f"{r}:{t}" for r, t, i, _ in rows if i in keep_ids and STACK_IMAGE_RE.match(r))
     for repo, tag, iid, _ in rows:
         if iid in keep_ids:
@@ -924,7 +978,29 @@ def image_sweep(dry: bool) -> tuple:
         ref = iid if tag == "<none>" or repo == "<none>" else f"{repo}:{tag}"
         if dry or docker("image", "rm", ref, timeout=120)[0] == 0:
             removed.append(ref)
+            seen.pop(iid, None)
+    if removed and not dry:
+        images_note(seen)  # downloaded again before the next sweep, it is a new image, not the unused one
     return removed, kept
+
+
+def images_told(removed: list, rows: list, now: float) -> None:
+    """One row a cleanup in the config's log: how many images went, and how many tags that went in the last 7 days are here again:
+    downloaded or built a second time."""
+    note = STATE / "docker-images-gone.json"
+    try:
+        gone = json.loads(note.read_text())
+    except (OSError, ValueError):
+        gone = {}
+    try:
+        here = {f"{repo}:{tag}" for repo, tag, _, _ in rows}
+        gone = {ref: at for ref, at in gone.items() if now - at < IMAGE_KEEP_S}
+        back = sorted(here & set(gone))
+        note.write_text(json.dumps({**{r: at for r, at in gone.items() if r not in back}, **{r: now for r in removed}}))
+        import orchestrator_log
+        orchestrator_log.signal("docker-images", removed=len(removed), back=len(back), names=back[:5])
+    except Exception as why:  # noqa: BLE001 - a reading never costs the sweep
+        print(f"docker image reading not written: {why}", file=sys.stderr)
 
 
 def docker_sweep(swept: str, dry: bool, now: float) -> dict:
@@ -933,27 +1009,32 @@ def docker_sweep(swept: str, dry: bool, now: float) -> dict:
       - only when the daemon already runs (a hook never starts Docker Desktop), at most every 6 h;
       - unused ANONYMOUS volumes, always (`docker volume prune -f`; never `-a`);
       - build cache unused for 7 days (`docker builder prune -f --filter until=168h`);
-      - unused images, except the current stack image set (the newest tag per `supabase/*` or
-        `public.ecr.aws/supabase/*` repository) so the next local stack start downloads nothing; older
-        tags of that set go; an image any container (running or stopped) uses is never removed;
+      - images no sweep saw in use for 7 days (images_read), except the current stack image set (the newest
+        tag per `supabase/*` or `public.ecr.aws/supabase/*` repository) so the next local stack start
+        downloads nothing; an image any container (running or stopped) uses is never removed;
       - a named per-worktree Supabase volume only when its folder is gone, no container references it and
         its folder's sessions are learned from.
     Never `system prune -a --volumes`, never a named volume of a live folder."""
+    if docker("info", "--format", "{{.ServerVersion}}", timeout=5)[0]:
+        return {"skipped": "Docker daemon not running"}
+    read = images_read(now) if dry else images_noted(time.time())
     stamp = STATE / "docker.stamp"
     try:
         if not dry and now - stamp.stat().st_mtime < DOCKER_EVERY_S:
             return {"skipped": "ran in the last 6 h"}
     except OSError:
         pass
-    if docker("info", "--format", "{{.ServerVersion}}", timeout=5)[0]:
-        return {"skipped": "Docker daemon not running"}
     out = {"orphan_stack_volumes": [], "retained": {}}
     if not dry:
         STATE.mkdir(parents=True, exist_ok=True)
         stamp.touch()
         out["volume_prune"] = docker("volume", "prune", "-f", timeout=180)[1].splitlines()[-1:]  # anonymous only
         out["builder_prune"] = docker("builder", "prune", "-f", "--filter", "until=168h", timeout=180)[1].splitlines()[-1:]
-    out["images_removed"], out["images_kept_stack"] = image_sweep(dry)
+        now = time.time()
+        read = read and images_noted(now)  # the two above can take minutes: a use in them counts
+    out["images_removed"], out["images_kept_stack"] = image_sweep(dry, now, read)
+    if not dry and read:
+        images_told(out["images_removed"], read[0], now)
     rc, listing = docker("volume", "ls", "--filter", "label=com.supabase.cli.project",
                          "--format", '{{.Name}}\t{{.Label "com.supabase.cli.project"}}')
     if rc:

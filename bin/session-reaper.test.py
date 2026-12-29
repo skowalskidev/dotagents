@@ -144,6 +144,7 @@ case "$1 $2" in
   "volume ls") printf 'supabase_db_proj-gone-folder-7\\tproj-gone-folder-7\\nsupabase_db_proj-live-7\\tproj-live-7\\nsupabase_db_proj-used-7\\tproj-used-7\\nsupabase_db_fixed\\tfixed\\n' ;;
   "ps -a") case "$*" in *volume=*proj-used*) echo abc123 ;; *volume=*) ;; *) echo c1 ;; esac ;;
   "inspect --format") echo sha256:used ;;
+  "events --since") echo "$DOCKER_CREATED" ;;
   "image ls") printf 'supabase/postgres\t17.1\tsha256:old\t2026-01-01 00:00:00 +0000 UTC\nsupabase/postgres\t17.2\tsha256:new\t2026-02-01 00:00:00 +0000 UTC\npublic.ecr.aws/supabase/kong\t2.8\tsha256:kong\t2026-01-01 00:00:00 +0000 UTC\nnode\t20\tsha256:used\t2025-01-01 00:00:00 +0000 UTC\nredis\t7\tsha256:redis\t2025-01-01 00:00:00 +0000 UTC\n<none>\t<none>\tsha256:dangling\t2025-01-01 00:00:00 +0000 UTC\n' ;;
   *) echo "Total reclaimed space: 0B" ;;
 esac
@@ -709,6 +710,34 @@ exit 0
     docker_log.write_text("")
     (scratch / "live").mkdir()
     env_up = {**ENV, "DOCKER_UP": "1"}
+    noted, rstate = home / ".agents" / "state" / "session-reaper" / "docker-images.json", home / ".agents" / "state" / "session-reaper"
+    rstate.mkdir(parents=True, exist_ok=True)
+
+    def image_run(created="", stamp=False):
+        docker_log.write_text("")
+        if not stamp:
+            (rstate / "docker.stamp").unlink(missing_ok=True)
+        sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env={**env_up, "DOCKER_CREATED": created})
+        return sorted(l.split()[-1] for l in docker_log.read_text().splitlines() if l.startswith("image rm"))
+    week, old_ids = 7 * 86400, ("old", "new", "kong", "used", "redis", "dangling")
+    noted.unlink(missing_ok=True)
+    check("an image met for the first time stays", image_run() == [] and set(json.loads(noted.read_text())) == {f"sha256:{i}" for i in old_ids})
+    noted.write_text(json.dumps({f"sha256:{i}": time.time() - week + 3600 for i in old_ids}))
+    check("an image used within 7 days stays though no container uses it now", image_run() == [])
+    noted.write_text("not json")
+    check("an unreadable note removes nothing", image_run() == [])
+    noted.write_text(json.dumps({f"sha256:{i}": time.time() - week - 3600 for i in old_ids}))
+    check("a sweep between two cleanups removes nothing but notes the container that came and went",
+          image_run("redis:7", stamp=True) == [] and time.time() - json.loads(noted.read_text())["sha256:redis"] < 600
+          and time.time() - json.loads(noted.read_text())["sha256:dangling"] > week)
+    check("so the next cleanup keeps it and takes the ones nobody used", image_run() == ["sha256:dangling", "supabase/postgres:17.1"])
+    image_run()  # the shim still lists what went: Docker has it again
+    told = [json.loads(l) for l in (tmp / "orchestrator-log.jsonl").read_text().splitlines() if '"docker-images"' in l]
+    check("each cleanup says how many images went and which came back within 7 days",
+          [(r["removed"], r["back"]) for r in told[-2:]] == [(2, 0), (0, 1)] and told[-1]["names"] == ["supabase/postgres:17.1"], told)
+    noted.write_text(json.dumps({f"sha256:{i}": time.time() - week - 3600 for i in old_ids}))
+    (rstate / "docker.stamp").unlink(missing_ok=True)
+    docker_log.write_text("")
     (home / ".claude" / "projects" / "-x-proj-gone-folder").mkdir(parents=True)
     (home / ".claude" / "projects" / "-x-proj-gone-folder" / "66666666-2222-4333-8444-555555555555.jsonl"
      ).write_text(json.dumps({"type": "user", "message": {"content": "start the stack"}}) + "\n")
@@ -720,7 +749,7 @@ exit 0
     check("never prunes named volumes, all images or the whole system", "prune -a" not in calls
           and "--all" not in calls and "image prune" not in calls and "system prune" not in calls, calls)
     rm = [l.split()[-1] for l in calls.splitlines() if l.startswith("image rm")]
-    check("unused images and superseded stack tags are removed", sorted(rm) == sorted(
+    check("images unused for 7 days and superseded stack tags are removed", sorted(rm) == sorted(
         ["supabase/postgres:17.1", "redis:7", "sha256:dangling"]), rm)
     check("the newest tag of each stack repository and every in-use image are kept",
           not {"supabase/postgres:17.2", "public.ecr.aws/supabase/kong:2.8", "node:20"} & set(rm)
@@ -953,6 +982,53 @@ finally:
     sleeper.wait(timeout=5)
     assert tmp.name.startswith('reaper-test-') and tmp.is_dir(), 'refuse an unowned cleanup target'
     subprocess.run(["rm", "-rf", str(tmp)], check=True)
+
+def test_an_image_leaves_by_last_use():
+    """The case of 29 Dec 2026: no container between two uses of a test's browser image."""
+    import importlib.util
+    import tempfile
+    from unittest import mock
+    spec = importlib.util.spec_from_file_location("reaper_images", REAPER)
+    rp = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rp)
+    day, now, used, gone, events = 86400, 1_800_000_000, ["sha256:browser"], [], [0, ""]
+
+    def docker(*args, **_):
+        if args[0] == "ps":
+            return 0, " ".join(f"c{n}" for n in range(len(used)))
+        if args[0] == "inspect":
+            return 0, "\n".join(used)
+        if args[:2] == ("image", "ls"):
+            return 0, "\n".join(f"{n}\t1\tsha256:{n}\t2026-01-01" for n in ("browser", "old") if f"{n}:1" not in gone)
+        if args[:2] == ("image", "rm"):
+            gone.append(args[2])
+        return tuple(events) if args[0] == "events" else (0, "")
+
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(rp, "STATE", Path(folder)), \
+            mock.patch.object(rp, "docker", docker):
+        rp.images_noted(now)
+        used.clear()
+        first = rp.image_sweep(False, now + 6 * 3600, rp.images_noted(now + 6 * 3600))[0]
+        used.append("sha256:browser")
+        rp.images_noted(now + 5 * day)
+        used.clear()
+        week = rp.image_sweep(False, now + 8 * day, rp.images_noted(now + 8 * day))[0]
+        check("an image stays between two uses and leaves 7 days after its last one", (first, week) == ([], ["old:1"]), (first, week))
+        gone.clear()
+        again = rp.image_sweep(False, now + 8 * day + 60, rp.images_noted(now + 8 * day + 60))[0]
+        check("an image downloaded again after its removal counts as new", again == [], again)
+        late, note = now + 30 * day, Path(folder) / "docker-images.json"
+        for rc, name, stays in ((1, "", True), (0, "old:1", True), (0, "docker.io/library/old:1", True), (0, "old:1@sha256:x", True),
+                                (0, "old@sha256:x", True), (0, "old", False), (0, "other/old:1", False)):
+            events[:] = [rc, name]
+            note.write_text(json.dumps({"sha256:old": now, "sha256:browser": late}))
+            gone.clear()
+            left = rp.image_sweep(False, late, rp.images_noted(late))[0]
+            check(f"Docker's events {'failing' if rc else name}: the image {'stays' if stays else 'goes'}", (left == []) is stays, left)
+
+
+test_an_image_leaves_by_last_use()
+
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)
