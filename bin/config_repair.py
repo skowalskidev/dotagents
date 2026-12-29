@@ -251,6 +251,7 @@ Fault `{key}`, open for {hours:.0f} h, try {attempt} of {tries}:
 3. Otherwise the smallest repair at its source: through `/sk:agent-config-update` in its own worktree `config-update/repair-{slug}`, the test of
    the part you touched once, a row for this fault in `contracts/past_faults.json`, then commit with its receipts and stop there. DON'T land, queue or push it: the nightly run or the next session does.
    A repair that only needs a command (a stopped job, a full folder of ours) needs no branch.
+   You were given 2 GiB: a build, a suite or a browser runs only through `python3 ~/.agents/bin/local-capacity.py run --owner repair-{slug} -- <command>`.
 4. Read the check again. A check you did not see turn good is not repaired; a finished branch is "branch ready".
 Write {result} as JSON and stop: {{"status": "repaired" | "branch ready" | "not repaired", "cause": "<one line>", "shown": "<what shows it: commit and the reading>"}}
 """
@@ -381,6 +382,11 @@ def start_agent(prompt, folder, login=None):
             return proc.wait()
 
 
+# What one repair agent may grow to: the largest Claude process here held 0.8 GiB after four days (29 Dec 2026). A slot counts 4 GiB, for a
+# task with its build; PROMPT sends each build, suite or browser of a repair through bin/local-capacity.py, which looks at the memory then.
+AGENT_GIB = 2
+
+
 def quiet_look(sleep=time.sleep, clock=time.monotonic):
     """True at the first reading of this machine that has room, when a look is due. It holds no lock and has read nothing yet, so the pass
     after it judges everything afresh and the hourly pass is never shut out. The next look is written first: one look waits at a time, and
@@ -395,7 +401,7 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic):
     ends = clock() + QUIET_S
     while True:
         with contextlib.suppress(Exception):  # a reading that fails is no room
-            if config_rooms.machine_room()["free"]:
+            if config_rooms.machine_room(AGENT_GIB)["free"]:
                 break
         if clock() + READ_S >= ends:
             return False
@@ -465,7 +471,7 @@ def work(dry=False, start=start_agent, again=False):
     release = lambda: held and log(what="released", login=login, hold=held["hold"])  # noqa: E731 - nothing started
     try:
         next_look(until)
-        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home, ram_gib=AGENT_GIB)
     except BaseException:
         release()
         raise

@@ -1058,7 +1058,9 @@ def keep_failures(gone, now):
             out.write('\n'+''.join(json.dumps(g)+'\n' for g in gone))  # a line cut by a crash takes no other with it
         if path.stat().st_size > FAILURES_BYTES:
             rows = [g for g in _failures() if g['at'] >= now-FAILURES_DAYS*86400]
-            atomic_file.write_text(path, ''.join(json.dumps(g)+'\n' for g in rows), mode=0o600)
+            size = path.stat().st_size
+            if len(text := ''.join(json.dumps(g)+'\n' for g in rows)) < size*3//4:  # else each new failure would write the whole file again
+                atomic_file.write_text(path, text, mode=0o600)
 
 
 def _failures():
@@ -1068,16 +1070,21 @@ def _failures():
                 yield json.loads(line)
 
 
+def _same(check):
+    """What names one check: the daily cut of the log rewrites `evidence`, never `evidence_id`, and gives an old place to a later event."""
+    return check.get('evidence_id') or check.get('evidence'), check.get('event_at')
+
+
 def with_failures(data):
     """The rows with the failures that left them, for the numbers. For reading only: never write this back."""
     left = {}
     for g in _failures():
-        left.setdefault((g['row'], g['criterion']), {})[g['evidence']] = dict(g['check'])
+        left.setdefault((g['row'], g['criterion']), {})[_same(g['check'])] = dict(g['check'])
     for row in data.values():
         for criterion in row.get('criteria') or []:
             more = left.get((row.get('id'), criterion.get('id'))) or {}
             checks = criterion.get('checks') or []
-            here = {h.get('evidence') for h in checks}
+            here = {_same(h) for h in checks}
             if more:
                 criterion['checks'] = sorted([*checks, *(h for e, h in more.items() if e not in here)], key=lambda h: h['at'])
     return data

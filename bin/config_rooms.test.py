@@ -49,6 +49,8 @@ class Machine(Case):
                 mock.patch.object(alloc, "_write_pacing", side_effect=AssertionError("wrote the pacing state")):
             room = rooms.machine_room()
         self.assertEqual((room["name"], room["free"]), ("machine/box-one", True))
+        with mock.patch.object(alloc, "fill_reason", side_effect=lambda *a, **k: str(k)):
+            self.assertEqual((rooms.machine_room()["why"], rooms.machine_room(2)["why"]), ("{}", "{'ram_gib': 2}"))
         self.assertEqual(room["offers"], sorted({"docker", "macos" if sys.platform == "darwin" else "linux"}))
         self.assertEqual(self.registry.read_bytes(), before)
 

@@ -335,16 +335,16 @@ def refusal_reading(memory, load_1m, cores, swap_io_mib_s):
                 working_agents=load.get('active_workers'), idle_agents=load.get('idle_workers'))
 
 
-def charge(load, hw, *, reserve_ram=True):
+def charge(load, hw, *, reserve_ram=True, ram_gib=SLOT_RAM_GIB):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
-    and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
+    and `ram_gib` of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
     load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 12)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
     if reserve_ram and type(load.get('mem_available_gib')) in (int,float):
         load.setdefault('measured_mem_available_gib',load['mem_available_gib'])
-        load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
+        load['mem_available_gib'] = round(load['mem_available_gib'] - ram_gib, 1)
 
 
 # ---------- admission pacing: a bounded ramp toward the target CPU band (bin/admission_pacing.py) ----------
@@ -2586,10 +2586,11 @@ def fill_window_path():
     return registry_path().with_name('fill-window.json')
 
 
-def fill_reason(machine, load, machines):
+def fill_reason(machine, load, machines, ram_gib=SLOT_RAM_GIB):
     """Why a machine cannot take one more parked task now, or None: it must stay under every busy line (budget,
     steal, idle, thrash, overload) after charging the resumed task and preserving fill_reserve_slots of CPU capacity, so priority work
-    already running there keeps its room; the orchestrator also stays under its core cap."""
+    already running there keeps its room; the orchestrator also stays under its core cap. `ram_gib`: what the task itself grows
+    to, for one that is measured smaller than a slot; the floor that stays free is the same."""
     if quiet_active(machine.get('_quiet_order')):
         return 'machine quiet by verified sleep order'
     if not load or not machine.get('audit'):
@@ -2601,7 +2602,7 @@ def fill_reason(machine, load, machines):
     if crowd:
         return crowd
     after = dict(load)
-    charge(after, hw)
+    charge(after, hw, ram_gib=ram_gib)
     for _ in range(int(thresholds()['fill_reserve_slots'])):
         # Spare scheduling capacity protects running work. Only actual candidates
         # and pending launches consume the RAM budget; the kernel floor stays free.
