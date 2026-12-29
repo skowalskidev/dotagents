@@ -12,7 +12,8 @@ The queue is `task` rows of area `config-repair` in the config database (title =
 has a known safe repair, and only what still stands reaches this queue. A model starts for one fault at a time, on the home machine, when
   1. the watching is over: a whole day, and three different faults written down that it would have started on; seven days at most
      (state/config-repair/begun). Waiting rests on cases seen, not on days alone (sources: the line `mainstream` below),
-  2. a login may pay: its meter is not at its stop, and the repairs and the nightly learning of the last 7 days used under 5 % of its week. The config's own login comes
+  2. a login may pay: its meter is not at its stop, and its repairs of the last 7 days (for a further profile: repairs and
+     nightly learning) used under 5 % of its week. The config's own login comes
      first, then the profiles in `configRepairLogins` of identity.local.json; each is counted for itself, and one that is not the config's
      own never gets a fault that names another profile's work,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
@@ -243,8 +244,8 @@ def meter(folder=None):
 
 
 def why_not(name, folder):
-    """Why this login pays nothing more for the config now, or '': its meter is at its stop or cannot be read, or the repairs
-    and the nightly learning took WEEK_ROOM percent of its week."""
+    """Why this login pays nothing more for the config now, or '': its meter is at its stop or cannot be read, or what is counted
+    for it (used_room) reached WEEK_ROOM percent of its week. The config's own learning is not counted."""
     used = used_room(login=name)
     return meter(folder)[0] or (f"repairs and learning of 7 days used {used:.1f} % of a week" if used >= WEEK_ROOM else "")
 

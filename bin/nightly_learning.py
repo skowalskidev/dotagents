@@ -34,9 +34,11 @@ same-day gate, and repeats batches until the backlog is empty, MAX_BATCHES ran o
 
 LOGINS: one job, the logins one after the other (bin/config_repair.py logins(): the config's own, then each profile of
 `configRepairLogins`). Each reads its own login folder's chats, keeps its own bookmark (learning-bookmark-<profile>.json,
-from the day it is switched on) and pays itself, repairs and learning together under 5 % of its week. With more than one, a
-chat whose folders are another profile's, or belong to none for certain, is not read and is counted. A pass that is at its
-limit, is signed in to another account or crashes leaves the others and its own bookmark as they were.
+from the day it is switched on) and pays itself. The config's own learns up to its soft stop; a further login also keeps its
+repairs and learning together under 5 % of its week. With more than one, a chat whose folders are another profile's, or
+belong to none for certain, is not read and is counted, and so is a further login's look at a chat pulled from another
+machine (no git origin comes with it). A pass that is at its limit, is signed in to another account or crashes leaves the
+others and its own bookmark as they were.
 
 DEDUPE: lessons.jsonl lists every lesson a run landed; `lesson-check` refuses a near-duplicate before the
 agent lands it and `lesson-add` records it after (idempotent consumer: at-least-once input, one lesson).
@@ -252,6 +254,8 @@ def keeper(login: Login):
         return None
 
     def why(source, path):
+        if source.startswith("remote:"):  # the pull brings a chat and its folder there, no git origin: whose it is cannot be said
+            return "covered" if learned_after(path.stem, _mtime(path), source) else "remote"
         got = chat_side(source, path)
         return "" if got == login.name else "unclear" if got is None else "other"
     return why
@@ -284,8 +288,12 @@ def source_files(login: Login = None) -> dict:
     if folder:
         import boundaries
         lessons = [p for g in LESSON_GLOBS for p in _files(str(HOME / g))]
+        # A further login reads no other machine (keeper()): their pulled chats are listed only so they are counted.
+        pulled = {f"remote:{host}": _files(str(STATE / "remote-evidence" / host / "claude/projects/*/*.jsonl"))
+                  for host in (remote_hosts() if login and login.further else [])}
         return {"claude-local": _files(f"{folder}/projects/*/*.jsonl"),
-                "config-lessons": [p for p in lessons if boundaries.profile_of(boundaries.origin(str(p.parent.parent)), str(p.parent.parent)) == profile]}
+                "config-lessons": [p for p in lessons if boundaries.profile_of(boundaries.origin(str(p.parent.parent)), str(p.parent.parent)) == profile],
+                **pulled}
     out = {
         "claude-local": _files(str(HOME / ".claude/projects/*/*.jsonl")),
         "codex-local": _files(str(HOME / ".codex/sessions/**/*.jsonl")),
@@ -530,7 +538,7 @@ def _queue(bm: dict, files: dict, keep=None, skipped: dict = None) -> dict:
         if keep:
             judged = [(row, keep(name, row[1])) for row in rows]
             for _, why in judged:
-                if why and skipped is not None:
+                if why and why != "covered" and skipped is not None:
                     skipped[why] = skipped.get(why, 0) + 1
             rows = [row for row, why in judged if not why]
         if rows:
@@ -1288,12 +1296,12 @@ def wrong_login(login: Login) -> str:
 
 
 def pays(login: Login) -> str:
-    """Why this login learns nothing now, or ''. One login alone stops at its soft stop. With more than one each also keeps
-    the config's repairs and learning together under 5 % of its week (bin/config_repair.py why_not)."""
-    if not login.multi:
+    """Why this login learns nothing now, or ''. The config's own stops at its soft stop. A further login also keeps the
+    config's repairs and learning together under 5 % of its week (bin/config_repair.py why_not)."""
+    if not login.further:
         return quota_soft_stop()
     try:
-        if login.further and (wrong := wrong_login(login)):
+        if wrong := wrong_login(login):
             return wrong
         import config_repair
         with _quota() as quota_resume:
@@ -1453,8 +1461,8 @@ def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False
 
 def left_out(unread: dict) -> str:
     """The chats a pass did not read, for the morning line."""
-    return "".join(f", {n} chats {'of another profile' if why == 'other' else 'of no clear profile'} not read"
-                   for why, n in sorted((unread or {}).items()))
+    of = {"other": "of another profile", "unclear": "of no clear profile", "remote": "of other machines"}
+    return "".join(f", {n} chats {of[why]} not read" for why, n in sorted((unread or {}).items()))
 
 
 def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_batches: int, stamp: str, deadline: float) -> dict:
@@ -1491,11 +1499,11 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
     ok, run_dir = True, RUNS / "runs" / name
     while got["batches"] < max(1, min(max_batches, MAX_BATCHES)):
         run_dir = RUNS / "runs" / (name if not got["batches"] else f"{name}-b{got['batches'] + 1}")
-        week = week_used(login) if login.multi else None
+        week = week_used(login) if login.further else None
         try:
             bm, result, manifest, processed = run_batch(run_dir, mode, bm, login)
         finally:
-            if login.multi:
+            if login.further:
                 count_room(login, week, run_dir)
         got["batches"] += 1
         agent_n = sum(1 for i in manifest["items"] if i["status"] == "agent")
@@ -1506,7 +1514,7 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
         got["proposals"] += int(result.get("proposals") or 0)
         got["summaries"].append(result.get("summary", ""))
         ok = result.get("status") == "ok"
-        if stop_batches(ok, agent_n, manifest["backlogAfter"], deadline, (lambda: pays(login)) if login.multi else None):
+        if stop_batches(ok, agent_n, manifest["backlogAfter"], deadline, (lambda: pays(login)) if login.further else None):
             break
     wb2 = {} if login.further else writeback()
     if login.further:  # its words go into a file of the config's own: another profile's names stay out
@@ -1529,7 +1537,7 @@ def learn_login(login: Login, trigger: str, catch_up: bool, dry_run: bool, max_b
 
 
 def count_room(login: Login, before, run_dir: Path) -> None:
-    """What a batch took of the login's week, into the counter the repairs use (bin/config_repair.py used_room). At most:
+    """What a batch took of a further login's week, into the counter the repairs use (bin/config_repair.py used_room). At most:
     another session's use in the same minutes counts too."""
     manifest = _read_json(run_dir / "manifest.json", {})
     if not any(i.get("status") == "agent" for i in manifest.get("items", [])):
@@ -1659,7 +1667,7 @@ def uninstall() -> str:
 
 def has_room(login: Login) -> bool:
     """Half of the login's 5-hour limit is free and its week is not near its stop."""
-    if login.multi and pays(login):
+    if login.further and pays(login):
         return False
     with _quota() as quota_resume:
         windows = quota_resume.claude_windows(login.folder) or {}

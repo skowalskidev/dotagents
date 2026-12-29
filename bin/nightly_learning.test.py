@@ -558,7 +558,8 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
     (home / "identity.json").write_text(json.dumps({"configRepairLogins": ["shopco"], "profiles": {
         "me": {"class": "personal", "owner": True, "emails": ["me@example.invalid"], "logins": {"claude": str(own_dir)}},
         "shopco": {"class": "work", "match": ["ShopCo-Inc"], "emails": ["w@example.invalid"]}}}))
-    (home / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "ssh": None}]}))
+    (home / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "ssh": None},
+                                                               {"name": "box", "local": False, "ssh": "box"}]}))
     own_dir.mkdir()
     (own_dir / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
     (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
@@ -598,6 +599,10 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
             why, week = meters[folder or ""]
             return why, week + used
 
+        def stop_of_own(runtime, windows=None, folder=None, model=None):
+            why, week = meters[folder or ""]
+            return ("seven_day", week, 0) if why else None
+
         def night():
             (home / "calls.jsonl").unlink(missing_ok=True)
             said = []
@@ -608,6 +613,8 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
         bm = lambda name="": json.loads((home / ".agents/state" / f"learning-bookmark{name}.json").read_text())  # noqa: E731
         import types
         with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter") as read, \
+                patch.object(quota_resume, "soft_stop", side_effect=stop_of_own), patch.object(m, "pull_remotes", return_value={}), \
+                patch.object(m, "writeback", return_value={}), \
                 patch.object(m, "agent_command", side_effect=lambda prompt: [sys.executable, str(home / "stand_in.py"), str(prompt)]), \
                 patch.object(m, "open_repairs", return_value=([], [])), patch.object(config_repair, "now", lambda: NOW), \
                 patch.dict(sys.modules, {"config_home": types.SimpleNamespace(is_home=lambda: (True, "")),
@@ -620,6 +627,8 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
             chat(default_dir, "20000000-work", work)
             chat(default_dir, "20000000-personal", mine)
             chat(default_dir, "20000000-mixed", work, mine)
+            # A chat of the second profile pulled from a server: its folder there, no git origin.
+            chat(home / ".agents/state/remote-evidence/box/claude", "30000000-server", work)
 
             # The first at its limit: the second still runs, on its own login and only on its own chats.
             meters[str(own_dir)] = ["seven_day is at 96 %", 96.0]
@@ -627,10 +636,11 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
             check(code == 0 and [(c["profile"], c["login"], c["chats"], c["key"]) for c in ran] == [("shopco", "", ["20000000-work"], "")],
                   f"only the second ran, on its login, on its chat of today: {ran} {said}")
             check(ran and not ran[0]["ledgers"], "its agent is sent to no record of another login")
-            check("me: skipped (seven_day is at 96 %)" in said and "shopco: " in said, f"each is named: {said}")
+            check("me: skipped (quota soft stop: seven_day at 96%)" in said and "shopco: " in said, f"each is named: {said}")
+            check("1 chats of other machines not read" in said, f"a server's chat is counted: {said}")
             check("1 chats of another profile not read" in said and "1 chats of no clear profile not read" in said, f"left out and counted: {said}")
             check("read the chats of [other work]" in said and "shopco-api" not in said, f"its words reach the config's line without its names: {said}")
-            check(bm().get("lastSuccess") is None and bm()["lastSkip"]["why"] == "seven_day is at 96 %", f"the first keeps its mark: {bm()}")
+            check(bm().get("lastSuccess") is None and "96%" in bm()["lastSkip"]["why"], f"the first keeps its mark: {bm()}")
             check(bm("-shopco")["lastSuccess"] and bm("-shopco")["from"] == NOW - 27.5 * 3600 and old.exists(),
                   f"the second starts on the day it is switched on: {bm('-shopco')}")
             check(read.called, "a login nobody uses is read with /usage")
@@ -639,20 +649,35 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
             status = m.login_status(m.passes()[1])
             check(status["lastSuccess"] and status["startedAt"], f"status says the second's own state: {status}")
 
-            # The next run: the first has room again, reads only its own, and a batch counts against its 5 %.
-            meters[str(own_dir)], step[str(own_dir)] = ["", 10.0], 6.0
+            # The next run: the first has room again and 6 % of its week went to repairs. It still learns: only a further
+            # login's learning stops at the share and is counted.
+            meters[str(own_dir)], step[str(own_dir)], step[""] = ["", 10.0], 6.0, 5.0
+            config_repair.log(what="try", key="x", login="me", room=6.0)
+            chat(default_dir, "20000000-work-b", work, age_h=4.5)
             code, said, ran = night()
-            check([(c["profile"], c["login"], c["chats"]) for c in ran] == [("", str(own_dir), ["10000000-own"])], f"its own chats only: {ran} {said}")
-            used = [r for r in config_repair.runs(7) if r.get("what") == "learning" and r.get("login") == "me"]
-            check([r["room"] for r in used] == [6.0], f"counted by the repairs' counter: {used}")
+            check([(c["profile"], c["login"], c["chats"]) for c in ran] == [("", str(own_dir), ["10000000-own"]), ("shopco", "", ["20000000-work-b"])],
+                  f"its own chats only, at 6 % used too: {ran} {said}")
+            used = [(r["what"], r["login"], r["room"]) for r in config_repair.runs(7)]
+            check([r for r in used if r[1] == "me"] == [("try", "me", 6.0)] and sum(r[2] for r in used if r[1] == "shopco") == 5.0,
+                  f"only the second's learning is counted: {used}")
+            check("1 chats of other machines not read" in said, f"the server's chat is counted: {said}")
+            import machine_allocator
+            second = m.passes()[1]
+            pulled = lambda: [k for k in m.source_files(second) if k.startswith("remote:")]
+            with patch.object(machine_allocator, "quiet_active", return_value=True):
+                quiet = pulled()
+            check(pulled() == ["remote:box"] and quiet == [], f"a quiet machine is not read: {pulled()} {quiet}")
             chat(own_dir, "10000000-own-2", mine, age_h=4)
+            chat(default_dir, "20000000-work-c", work, age_h=4)
             code, said, ran = night()
-            check(not any(c["login"] == str(own_dir) for c in ran) and "repairs and learning of 7 days used 6.0 %" in said, f"5 % reached: {ran} {said}")
+            check([c["chats"] for c in ran] == [["10000000-own-2"]] and "shopco: skipped (repairs and learning of 7 days used 5.0 %" in said,
+                  f"the second stops at 5 %, the first goes on: {ran} {said}")
+            check("30000000-server" not in str(ran) + str(bm()) + str(bm("-shopco")), "the server's chat is in no batch and no bookmark")
 
             # A fault in one pass leaves the other's mark right, and its own where it was.
             (home / "repair/runs.jsonl").unlink()
-            step[str(own_dir)] = 0.0
-            chat(default_dir, "20000000-work-2", work, age_h=4)
+            step[str(own_dir)] = step[""] = 0.0
+            chat(default_dir, "20000000-work-2", work, age_h=3.8)
             before, real = bm(), m.collect
 
             def broken(*a, **k):
@@ -661,13 +686,15 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
                 return real(*a, **k)
             with patch.object(m, "collect", side_effect=broken):
                 code, said, ran = night()
-            check(code == 1 and [c["chats"] for c in ran] == [["20000000-work-2"]], f"the second ran after the first crashed: {code} {ran} {said}")
+            check(code == 1 and [c["chats"] for c in ran] == [["20000000-work-2", "20000000-work-c"]] or
+                  code == 1 and [c["chats"] for c in ran] == [["20000000-work-c", "20000000-work-2"]], f"the second ran after the first crashed: {code} {ran} {said}")
             check(bm()["sources"] == before["sources"] and "boom" in bm()["lastSkip"]["why"], f"the crashed one's mark stayed: {bm()}")
-            check("20000000-work-2" not in str(bm()) and bm("-shopco")["sources"]["claude-local"]["through"] == NOW - 4 * 3600, "the other's mark moved")
+            check("20000000-work-2" not in str(bm()) and bm("-shopco")["sources"]["claude-local"]["through"] == NOW - 3.8 * 3600, "the other's mark moved")
 
             # A login signed in to another account reads nothing and pays nothing.
             (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
             chat(default_dir, "20000000-work-3", work, age_h=3)
+            chat(own_dir, "10000000-own-3", mine, age_h=3)
             code, said, ran = night()
             check([c["profile"] for c in ran] == [""] and "not signed in to an address of this profile" in said, f"wrong account: {ran} {said}")
             (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
