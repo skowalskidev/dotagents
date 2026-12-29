@@ -8,8 +8,11 @@ by `prioritize` reserves one slot while absent; other owners use spare slots. Pr
 its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
 heavy-slot and 1.5 load-per-core limits. CPU idle, swap PAGING and the allocator's memory guard decide admission:
 machine_allocator.thrash_reason refuses new heavy work at macOS critical kernel pressure (warn only beside a measured line), Linux PSI
-memory stall, swap paging or available RAM under its floor; swap in use alone never defers, and a simulator also
-waits while swap is over SIMULATOR_SWAP_SHARE used beside memory pressure (simulator_memory_reason).
+memory stall, swap paging or available RAM under its floor; swap in use alone never defers. A simulator is held for
+memory only by what the machine itself says is wrong now (machine_reason): kernel pressure critical, a nearly full
+disk, or a process of ours the kernel killed in the last minutes; a warn level, swap in use and the RAM floor are no
+reason. `run` watches its own step: while pressure stays critical, the newest leased step of the lowest priority is
+ended by its own run (critical_end), never anything without a lease.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
 Local Docker dev stacks take a
 separate stack lease capped by max_stacks(), derived from measured Docker VM memory. `status` and `watchdog` flag hot processes, unleased
@@ -55,7 +58,13 @@ HEAVY_SLOTS = 3  # the one ceiling: how many owners may hold a heavy lease at on
 SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
 MAC_HEAVY_SLOTS = 2  # the Mac's most, and only while memory is free; else 1
 STEP_SHOWS_S = 60  # a heavy step's memory shows in the reading about this long after its start
-SIMULATOR_SWAP_SHARE = 0.6  # swap in use over this, beside memory pressure, keeps a simulator off
+SWAP_VOLUME = "/System/Volumes/VM"  # where macOS keeps its swap files
+DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files (16 of them on 29 Dec 2026)
+KILL_REPORTS = Path("/Library/Logs/DiagnosticReports")  # the kernel writes a JetsamEvent report here when it kills
+KILL_WINDOW_S = 600  # a kernel kill of ours holds a simulator this long
+OWN_LIMIT_KILLS = ("per-process-limit", "highwater")  # one process over its own limit; the machine had not run out
+CRITICAL_HOLD_S = 30  # kernel pressure critical this long ends the next step in line
+CRITICAL_CHECK_S = 10
 MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib")
 LEASE_SLOT = "lease.json"
 SECOND_SLOT = "priority-lease.json"  # file name kept so leases already on disk stay valid
@@ -1075,18 +1084,59 @@ def heavy_cap(cores, memory, held):
     return dedicated_heavy_cap() or (HEAVY_SLOTS, "the ceiling")
 
 
-def simulator_memory_reason(memory):
-    """Why memory keeps a simulator off, or None: swap mostly used AND memory short now. Swap in use alone is no reason
-    (thrash_reason). 24 Dec 2026, 23:53: 8.7 of 9.0 GiB swap used at pressure warn, minutes after the Mac ran out of
-    memory; 16 Dec 2026: 9.6 of 11 GiB used, pressure normal, 6.5 GiB available, which has to start."""
-    import machine_allocator
-    total, left = memory.get("swap_total_gib"), memory.get("swap_free_gib")
-    if not total or left is None or (total - left) / total <= SIMULATOR_SWAP_SHARE:
+def our_tree():
+    """This program and everything above it short of pid 1: the agent tree, whose coalition its builds and tools share."""
+    try:
+        result = capacity_probe(["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, text=True, timeout=5, check=False)
+        parents = dict(map(int, line.split()) for line in result.stdout.splitlines() if line.strip())
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        parents = {}
+    pid, mine = os.getpid(), set()
+    while pid > 1 and pid not in mine:
+        mine.add(pid)
+        pid = parents.get(pid, 0)
+    return mine
+
+
+def kernel_kill_reason():
+    """The kernel's own report of a kill of ours in the last KILL_WINDOW_S, or None. Ours: the killed process shares a
+    coalition with this program's tree or with a simulator. A process over its own limit is no shortage (the three
+    reports of 24 and 25 Dec 2026 killed only two system helpers that way). An unreadable report says nothing."""
+    try:
+        recent = [(path, time.time() - path.stat().st_mtime) for path in KILL_REPORTS.glob("JetsamEvent-*.ips")]
+    except OSError:
         return None
-    available, floor = memory.get("mem_available_gib"), machine_allocator.memory_floor_gib(None, memory)
-    short = ("memory pressure is raised" if (memory.get("memory_pressure_level") or 0) >= 2 else
-             "%.1f GiB is available, under %g" % (available, floor) if available is not None and available < floor else None)
-    return short and "swap is %.0f%% used and %s" % (100 * (total - left) / total, short)
+    recent = [(path, age) for path, age in recent if age <= KILL_WINDOW_S]
+    mine = our_tree() if recent else set()
+    for path, age in recent:
+        try:
+            rows = json.loads(path.read_text(errors="replace").split("\n", 1)[1])["processes"]
+            ours = {row.get("coalition") for row in rows
+                    if row.get("pid") in mine or row.get("name") == "launchd_sim"} - {None}
+            for row in rows:
+                why = row.get("reason")
+                if why and why not in OWN_LIMIT_KILLS and row.get("coalition") in ours:
+                    return "the kernel killed %s %d min ago (jetsam reason %s)" % (row.get("name"), age // 60, why)
+        except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def machine_reason(memory):
+    """What the machine itself says is wrong now, or None: the one memory hold on a simulator. A warn level, swap in use
+    and lines of our own are none: in the night of 29/30 Dec 2026 swap 91% at warn with 4.6-5.4 GiB available kept one
+    simulator off until morning, and macOS was back at level normal by itself at the same swap."""
+    if (memory.get("memory_pressure_level") or 0) >= 4:
+        return "the kernel reports critical memory pressure (kern.memorystatus_vm_pressure_level 4)"
+    if PRESSURE_FIXTURE is not None:
+        return None  # an offline pressure fixture never reads the live host
+    try:
+        free = shutil.disk_usage(SWAP_VOLUME).free / 1024 ** 3
+    except OSError:
+        free = None
+    if free is not None and free < DISK_FLOOR_GIB:
+        return "the disk is nearly full: %.1f GiB free, under %d, and swap grows there" % (free, DISK_FLOOR_GIB)
+    return kernel_kill_reason()
 
 
 def log_refusal(exc, wait_s):
@@ -1177,8 +1227,9 @@ def simulator_waits(load, cores, others):
     return None
 
 
-def host_reading(priority_allowance=False, sample=None, profile=None):
-    """Apply the CPU and memory guards before local heavy work starts. Linux: 1-minute load over 1.5 per logical core
+def host_reading(priority_allowance=False, sample=None, profile=None, simulator=False):
+    """Apply the CPU and memory guards before local heavy work starts; for a simulator the CPU lines alone, its memory
+    being machine_reason's. Linux: 1-minute load over 1.5 per logical core
     refuses, a priority allowance included. macOS: load counts disk wait, so measured CPU idle decides, and a
     priority allowance (Simon's named PR or route) passes CPU contention and every memory line short of critical."""
     import machine_allocator
@@ -1207,7 +1258,9 @@ def host_reading(priority_allowance=False, sample=None, profile=None):
         memory = host_platform.memory_capacity()
     import machine_allocator
     reading = dict(memory or {}, swap_io_mib_s=swap)
-    if priority_allowance and macos:
+    if simulator:
+        reason = None
+    elif priority_allowance and macos:
         reason = critical_memory_reason(reading)
     else:
         reason = machine_allocator.thrash_reason(reading, {"dedicated": dedicated})
@@ -1240,9 +1293,11 @@ def stack_memory_guard():
         raise Busy("stack start deferred: %s; retry when memory recovers" % reason)
 
 
-def admission_guard(what):
+def admission_guard(what, simulator=False):
     """Refuse new heavy work while the host is choked. Applies to every owner, priority included."""
-    _, reason = host_reading()
+    _, reason = host_reading(simulator=simulator)
+    if simulator and not reason:
+        reason = machine_reason(memory_now())
     if reason:
         raise Busy("%s deferred: %s; run serially or retry at the next task boundary" % (what, reason))
 
@@ -1465,7 +1520,7 @@ def claim_sim(root, udid, owner, keep_previous=False):
     warning = copied_owner_warning(root, owner)
     if warning:
         print("capacity warning: " + warning, file=sys.stderr)
-    admission_guard("simulator claim")
+    admission_guard("simulator claim", simulator=True)
     with locked(root):
         legacy = legacy_claims()
         if udid in legacy:
@@ -2718,7 +2773,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
     # Sample once before locking: iostat waits one interval. Unknown probes fail closed. A runner samples
     # before taking any legacy lock, so a refused waiter never holds that lock through the probe.
     sample = sample_host() if sample is None else sample
-    _, reason = host_reading(sample=sample)
+    _, reason = host_reading(sample=sample, simulator=bool(simulator))
     memory = memory_now() if simulator or load_counts_io() else {}
     reap_dead_leases(root)
     with locked(root):
@@ -2731,7 +2786,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         states = [read_state(root, slot=name) for name in SLOTS]
         held = [lease for lease in states if lease]
         allowance_held = allowance_token(root) if reason else None
-        priority_reason = (host_reading(priority_allowance=True, sample=sample)[1]
+        priority_reason = (host_reading(priority_allowance=True, sample=sample, simulator=bool(simulator))[1]
                            if reason and is_priority and child_pending and not allowance_held else None)
         priority_allowance = bool(reason and is_priority and child_pending and not allowance_held
                                   and priority_reason is None)
@@ -2749,9 +2804,9 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
             raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine))).waiting('own')
-        why = simulator_memory_reason(memory) if simulator else None
+        why = machine_reason(memory) if simulator else None
         if why:
-            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once memory recovers" % why).waiting('host')
+            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once that has passed" % why).waiting('host')
         if not is_priority:
             why = simulator_waits(sample[1], sample[2], [holder_text(root, lease) for lease in held if not lease["simulator"]]) if simulator else None
             if why:
@@ -3312,6 +3367,41 @@ def stage_command(root, seconds, command):
             signal.signal(sig, handler)
 
 
+def critical_end(root, token, since):
+    """(critical since, line): the line says this run's step is to end for memory. Each run judges only its own step, so
+    none ever signals another's processes: it is next while it is the newest leased, supervised step of the lowest
+    priority, and it ends once the kernel has said critical for CRITICAL_HOLD_S. New starts are refused all along."""
+    if (memory_now().get("memory_pressure_level") or 0) < 4:
+        return None, None
+    try:
+        with locked(root):
+            priority = read_priority(root)
+            running = []
+            for lease in (read_state(root, slot=name) for name in SLOTS):
+                if not lease or not isinstance(lease["child"], dict) or "pid" not in lease["child"]:
+                    continue  # no run supervises it: nothing of ours may end it
+                pids, alive = liveness(root, lease)
+                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive:
+                    running.append(lease)
+    except GateError:
+        return since, None
+    first = priority["owner"] if priority else None
+    session = session_prefix(first) if first else None
+
+    def rank(lease):
+        named = lease["owner"] == first or bool(session) and lease["owner"].startswith(session + "-")
+        return named, -lease["created"]
+
+    if not running or min(running, key=rank)["token"] != token:
+        return None, None
+    since = since or time.monotonic()
+    if time.monotonic() - since < CRITICAL_HOLD_S:
+        return since, None
+    return since, ("ended for memory: kern.memorystatus_vm_pressure_level 4 (critical) for %d s, and this was the newest "
+                   "leased step of the lowest priority (owner %s); run it again once the level drops; token=%s"
+                   % (time.monotonic() - since, min(running, key=rank)["owner"], token))
+
+
 class CooperativeRun(OwnedGroup):
     """Only the supervisor may signal its unreaped child and recorded private process group."""
 
@@ -3451,6 +3541,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             os.close(write_fd)
         deadline = metrics["start"] + max_seconds
         next_priority_check = metrics["start"]
+        next_level_check, critical_since = metrics["start"], None
         while True:
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
@@ -3473,6 +3564,13 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
                 except GateError as exc:
                     cooperative.terminate() if cooperative else terminate_group(child)
                     print(str(exc), file=sys.stderr)
+                    return BUSY
+            if time.monotonic() >= next_level_check:
+                next_level_check = time.monotonic() + CRITICAL_CHECK_S
+                critical_since, ended = critical_end(root, token, critical_since)
+                if ended:
+                    cooperative.terminate() if cooperative else terminate_group(child)
+                    print(ended, file=sys.stderr)
                     return BUSY
             if cooperative:
                 try:
