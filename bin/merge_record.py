@@ -115,15 +115,17 @@ def set_down(row):
 def waiting():
     """[(file, row, whether it was read)] set down beside the record. One that cannot be read, a half-written one included, is a FAIL of the
     commit in its name from the time it was written, as a torn line of the record is."""
-    out = []
-    for file in sorted(path().parent.glob(path().stem + ".waiting-*")):
+    out, files = [], sorted(path().parent.glob(path().stem + ".waiting-*"))
+    for file in files:  # grows below
         head = file.name.split(".waiting-", 1)[1].split("-", 1)[0]
         try:
             with open(file, "rb") as stream:
                 data = stream.read(MOST + 1)
             row = json.loads(data) if len(data) <= MOST else None
-        except FileNotFoundError:
-            continue  # taken in meanwhile
+        except FileNotFoundError:  # taken in meanwhile, or a half one that got its final name since the listing
+            if file.suffix == ".half":
+                files.append(file.with_name(file.name.rsplit(".", 2)[0] + ".json"))
+            continue
         except (OSError, ValueError):
             row = None
         if isinstance(row, dict) and isinstance(row.get("head"), str) and row["head"].startswith(head) and sound(row):

@@ -1749,6 +1749,13 @@ class AResultTheRecordCouldNotTake(Case):
         self.assertEqual(mr.waiting(), [])
         self.assertIn("Money: seen to fail", self.held())
 
+    def test_one_that_gets_its_final_name_between_the_listing_and_the_reading_is_read(self):
+        self.gate()
+        mr.set_down({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "rows": ["Money: seen to fail"], "from": "far"})
+        (file, _, _), = mr.waiting()
+        with patch.object(Path, "glob", return_value=[file.with_name(file.stem + ".x1_y2.half")]):  # the name it had when the folder was listed
+            self.assertEqual([row["rows"] for _, row, _ in mr.waiting()], [["Money: seen to fail"]])
+
     def test_one_that_is_half_written_unreadable_or_too_large_holds_its_commit_until_a_newer_check(self):
         for name in (f"landing-gates.waiting-{H}-0.abc.half", f"landing-gates.waiting-{H}-0.json"):
             file = self.dir / name
