@@ -578,7 +578,8 @@ CONTRACTS: dict[str, dict] = {
             "map shows every rule by topic, owner, enforcer, reader and step, with the bytes a role loads and never needs; map --check fails on a rule without a row; map --refresh repairs changed words, moved lines, renamed sections and merge conflicts in one command and keeps each rule's class (bin/config-land-check.test.py).",
             "map --refresh also writes worker-pages/ from the rules and the map, and map --check names each page that is missing, older or left over (bin/config-land-check.test.py).",
             "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
-            "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line or a commit text (dotfiles/secret-scan.test.sh).",
+            "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line, a file's name or a commit text (dotfiles/secret-scan.test.sh).",
+            "A landing scans its whole range and each commit of it, and stops when the list of private names cannot be read (bin/config-land-check.test.py).",
         ],
     },
     "bin/herdr.py": {

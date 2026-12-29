@@ -1267,11 +1267,15 @@ def record_selection(root, selected, total, running_code):
     """How many criteria a change needs before it lands: `all_for_a_part` is true when every one runs although no running code changed."""
     row = {"t": "landing_selection", "at": now_iso(), "selected": selected, "of": total, "running_code_changed": bool(running_code),
            "all_for_a_part": selected == total and not running_code}
+    log_row(root, row)
+
+
+def log_row(root, row):
     try:
         import orchestrator_log
         orchestrator_log._append([row], os.path.join(os.path.dirname(common_dir(root)), "state", "orchestrator-log.jsonl"))
     except Exception as exc:  # noqa: BLE001 - a number that cannot be written never stops a landing
-        note(f"could not record the selection: {type(exc).__name__}")
+        note(f"could not record {row['t']}: {type(exc).__name__}")
 
 
 def record_host_gaps(root, here, host_passed, catalog=None):
@@ -1774,11 +1778,18 @@ def merged_and_reviewed(root, remote, reviewed, base):
 
 
 def secret_scan(root, base, head):
-    scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
-                           "--range", f"{base}..{head}"], cwd=root, capture_output=True, text=True)
-    if scan.returncode:
-        sys.stderr.write(scan.stderr)
-        fail("the secret scan blocked the landing commits")
+    """The whole range and each commit of it: a name put in and taken out again stays readable in the public history. Without a
+    readable list of private names the scan itself passes silently, so a landing stops there (29 Dec 2026)."""
+    if not private_list(root):
+        fail("the private names cannot be checked here (no readable identity.local.json, or no jq)")
+    added = git(root, "rev-list", f"{base}..{head}").split()
+    for span in [f"{base}..{head}", *(f"{sha}^..{sha}" for sha in added)]:
+        scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
+                               "--range", span], cwd=root, capture_output=True, text=True)
+        if scan.returncode:
+            sys.stderr.write(scan.stderr)
+            fail("the secret scan blocked the landing commits")
+    log_row(root, {"t": "landing_scan", "at": now_iso(), "commits": len(added), "each_commit": True})
 
 
 def changed_files(root, a, b):

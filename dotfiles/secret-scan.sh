@@ -20,6 +20,7 @@ if [ "${1:-}" = "--range" ]; then
   case "$RANGE" in *..*) ;; *) echo "secret-scan: --range needs <base>..<head>" >&2; exit 2 ;; esac
 fi
 changes() { if [ -n "$RANGE" ]; then git diff "${RANGE%%..*}" "${RANGE##*..}"; else git diff --cached; fi; }
+names() { if [ -n "$RANGE" ]; then git diff --name-only --no-renames --diff-filter=d "${RANGE%%..*}" "${RANGE##*..}"; else git diff --cached --name-only --no-renames --diff-filter=d; fi; }
 # A commit text is published like a file (23 Dec 2026: five on main named a server that carries the employer's name).
 texts() { if [ -n "$RANGE" ]; then git log --format=%B "$RANGE"; fi; }
 
@@ -52,7 +53,8 @@ if [ -z "${AGENT_IDENTITY_FILE:-}" ] && [ ! -f "$IDENTITY" ]; then
 fi
 if [ -f "$IDENTITY" ] && command -v jq >/dev/null 2>&1; then
   # Only what is being published: a removed line stays public either way, and blocking it would block taking a name out.
-  staged="$(changes | grep '^+'; texts)"
+  # A file's name is published too, and a renamed, empty or binary file shows its name in no added line.
+  staged="$(changes | grep '^+'; names; texts)"
   found() {  # <what matched, as it may be shown>
     if [ "${SKIP_IDENTITY_GUARD:-}" = "1" ]; then
       echo "secret-scan: identity guard matched $1 but SKIP_IDENTITY_GUARD=1 is set — allowing." >&2
