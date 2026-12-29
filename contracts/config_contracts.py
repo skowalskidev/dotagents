@@ -31,11 +31,6 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
-    "bin/capability_receipts.py": {
-        "mission": "Landing receipts retain their existing validation after runtime workflow guards are removed.",
-        "purpose": "Read capability records, dependency inventories and reuse tables for the landing checks and KPI readers.",
-        "criteria": ["Keep the moved validation functions unchanged; bin/capability_receipts.test.py retains their positive and negative receipt cases."],
-    },
     "bin/reference_links.py": {
         "mission": "Existing display and reporting callers keep their shared link formatting and quoted-text reading.",
         "purpose": "Provide reference formatting, quoted-text stripping and transcript-tail reading without an advisory hook.",
@@ -623,7 +618,6 @@ CONTRACTS: dict[str, dict] = {
             "A landing whose full check passed starts session_rotate.py after-landing detached, only from the real config repository; no error in it changes the landing's result (bin/config-land-check.test.py test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them).",
             "Remote suites probe the pinned target object and reuse it without bundle/fetch even when the remote checkout is already ahead. Missing objects use a checked Git bundle and a detached worktree at that exact sha, without moving the remote checkout; source packaging failures fail without substituting a local full suite. Log reuse, transfer and genuine remote-failure fallback paths (same-head 17-byte bundle repro, config-land-check.test.py). A remote suite writes to its own folder under /var/tmp, never the quota-bound memory /tmp, and removes it at the end.",
             "Refuses a landing whose commits carry no `Evidence:` block (a date and a prior-fix SHA, or `none found: <queries>`) or no `Practice:` line (a URL or `n/a: <why>`), beside the KPI: line (bin/config-land-check.test.py test_a_landing_without_evidence_or_practice_is_refused).",
-            "Refuses a landing that changes bin/ or hooks/ code (test files excluded) without a commit-body `Reuse:` table whose candidates carry an adoption signal, a source link and a verdict, with at least one searched candidate per component; prints each `decide` row as a Simon decision (bin/config-land-check.test.py test_a_code_landing_without_a_reuse_table_is_refused).",
             "--preview judges the commits HEAD adds to --on <branch> alone, then runs the quick checks here; a red one, a missing receipt or a quick run that did not happen exits 1 (bin/config-land-check.test.py test_a_stacked_unit_is_judged_on_its_own_commits).",
             "--check runs the receipts, the secret scan and the affected criteria on the branch before it is queued and records the pass; a landing reuses it only when the merged tree is that exact tree (bin/config-land-check.test.py test_a_branch_checked_before_queuing_is_not_checked_again).",
             "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
@@ -1390,8 +1384,7 @@ CONTRACTS: dict[str, dict] = {
             "With Simon's merge order the count of review rounds prints WAIVED once every last read is SHIP on the current head; an open, missing or outdated read still holds the PR.",
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). It prints N/A with the reason when no plan was ever made for the PR or its branch; an existing plan, accepted criteria on the branch, or an unreadable store or branch keeps it failing (product_unplanned_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
-            "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
-            "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is bin/capability_receipts.py reuse_errors (bin/pr-landing-gate.test.py).",
+            "Require upfront criterion plans, current-head test and isolation proof and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
             "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
@@ -1603,8 +1596,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A change lands on current, mainstream, single-sourced foundations, so the next change is cheap rather than archaeological.",
         "purpose": "Versioning, mainstream tool choice, SSOT, background side work, payment paths, legacy policy, soft-archive.",
         "criteria": [
-            "Before a new utility, dependency or heavy run the agent names the mainstream option and its adoption signal, pointing to code-best-practices.md Mainstream first.",
-            "Owns the adoption bar that gates any new tool or pack.",
+            "Points to the plain existing-tool advice in code-best-practices.md Mainstream first.",
             "Harden-fully: never trade protection for a working app; narrow the guard instead.",
             "Non-essential side work runs in the background with zero awaited user-path dependencies; every failure degrades quietly. Base/head load and step timing stays unchanged and an injected failure preserves progression. Required payment, access and data checks retain their guarantees.",
             "Variant indecision never ships: locking in an A/B removes the loser and its toggle in the same change.",
@@ -1757,8 +1749,6 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A second copy of any behaviour never gets written, so a fix in one place is a fix everywhere.",
         "purpose": "DRY/SRP, reuse before building, observability, UX standards, scope discipline.",
         "criteria": [
-            "Owns the mainstream-first check: OS or runtime facility, then official CLI, then the most-adopted package (built on for the part it covers), then own code; a proven package that blocks is kept by resolving the blocker or extending for the gap, and a research verdict naming a package binds the build; one line names option, adoption signal, link and verdict, as a mainstream: comment in a new config-repo script or in the PR body elsewhere; stdlib-only config Python cites a pip package instead of importing it.",
-            "Owns the Reuse table: the plan names, per component, a model-native feature first when the product drives a model (function calling, structured outputs, turn detection, interruption), then the official SDK over a raw protocol, then a facility or library, then own code; verdict reuse, extend, replace or custom, custom only on a 'nothing upstream does <X>' row; existing handling an upstream covers is replaced.",
             "Owns the single-source-of-truth guidance the other catalogs point at.",
             "Owns the shared-boundary method: governed rules apply in a view, policy, scope, middleware, trigger or base class, new members are captured at the source event, and a drift-guard test fails any consumer reading around the owner.",
             "Stop every watcher, poll, monitor or scheduled wake when its target finishes or its owner hands back; none wakes a finished agent.",
@@ -3592,7 +3582,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "Schedule review-fix tests, typechecks and pathway coverage under the shared batch policy; native runtime and screenshots follow the shared simulator default.",
             "Use the selected subscription setup for every review pass and preserve project service boundaries. Run a model-API review only through pal, when Simon asks for it by name, with a key from the repo's own boundary, and never for Codex.",
-            "Every review runs a reuse lens: per component, the model-native feature, SDK or library from its owner's current docs against the PR's Reuse table; hand-rolled logic where one exists is a HIGH blocker recorded with kpi.py reuse-finding.",
+            "Keep recording independent custom-over-upstream review findings with kpi.py reuse-finding; no table is required.",
             "Carries the journey pass as a step, reading references/user-journey-review.md rather "
             "than restating it. The reviewers judge the diff; only that pass judges whether a person "
             "can get through what the diff produced.",
@@ -4405,7 +4395,6 @@ CONTRACTS: dict[str, dict] = {
             "day records one line of the ten KPI numbers per long chat for one day, the Orchestrator first, reading each chat from that day's first byte; a number no log holds is unread with its reason, never 0; the line and `works in real use` reach the Orchestrator's chat once a day; a number missed two days running with no landed repair naming it is one health item (bin/kpi.test.py, bin/config_health.test.py).",
             "A heredoc counts as text only when nothing can run it: a shell, ssh or another reader, a pipe, a substitution in an unquoted body, or a written file the same command starts keep it as code (bin/kpi.test.py).",
             "Join independent native landings to actual criterion observations. Registrations alone never count. Distinguish not-due, missing, unknown and late checks; measure active-part cadence and failure-detection delay.",
-            "Count declared capabilities against valid maintained mainstream receipts through the existing guard. Missing inventories remain unknown rather than successful zero-feature denominators.",
             "units reads every unit's own record (finish-line verdicts and follow-ups, orchestrator snapshots, waits and "
             "moves, local-capacity deferrals and hand-offs) into one view for KPIS.md § Units, and adds the whole-system "
             "PR opened-to-merged median only with --with-gh (bin/kpi.test.py units).",
@@ -4417,7 +4406,7 @@ CONTRACTS: dict[str, dict] = {
             "trend leaves out the opening brief of a chat a launcher started, by its receipt or by typed_messages.launched_opener, also when a grown chat is read on, and counts them as excludedSessions.agentBriefs (bin/kpi.test.py).",
             "Streams each transcript line by line, so a multi-day orchestrator transcript over 64 MB is measured, not skipped; re-asks include 'I already told you' and 'i told you' (bin/kpi.test.py).",
             "Prints and stores counts only, never command, prompt or tool-input text.",
-            "reuse counts the viewer's non-draft Standard and Deep PRs of the window with no valid Reuse table and the custom-over-upstream findings recorded by reuse-finding, per PR, against KPIS.md targets; an unread repo leaves the SLO unknown; --record appends counts only as t=reuse-kpi (bin/kpi.test.py).",
+            "reuse counts independent custom-over-upstream findings per non-draft Standard and Deep PR against KPIS.md; an unread repo leaves the SLO unknown; --record appends counts as t=reuse-findings (bin/kpi.test.py).",
             "models joins each Claude launch receipt to its transcript by the brief's hash, reads the model and effort the run used, and keeps counts in state/model-runs.jsonl without brief text; a run counts in a verdict once it is 48 h old.",
             "models returns revert when a role's setting has more rework or incomplete runs than the one it replaced inside one stratum (10 runs a side and one-sided Fisher p at most 0.05, or 20 a side and 10 points worse); a cheaper step needs 20 runs with both rates at most 5% and stops at the role's floor; --apply keeps before, after and evidence in history (bin/kpi.test.py).",
             "Reports wall minutes; SLO verdicts use counts only.",
@@ -5751,24 +5740,7 @@ KPI_HOMES = {
             {'home': 'KPIS.md', 'reason': 'number'},
         ),
     },
-    'Build on giants': {
-        'DO search first for a popular, maintained package, before building and before patching our own again.': (
-            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'before writing a new utility'},
-            {'home': '`rules/engineering-standards.md` § Choose mainstream, widely-adopted tools', 'phrase': 'DO use the maintained mainstream package, model or service'},
-        ),
-        "DO still take it when it lacks something small we don't need, and check again whether it really lacks it.": (
-            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'Keep the mainstream option for minor or unrequested gaps.'},
-        ),
-        'DO let it replace the whole part where it can, and leave to the model what the model can do.': (
-            {'home': '`references/code-best-practices.md` § Reuse table: one row per component, model-native first', 'phrase': 'DO let it replace the whole part where it can'},
-        ),
-        'TEST: 100% of new capabilities have a recorded check for a maintained, popular package.': (
-            {'home': '`references/code-best-practices.md` § Mainstream first: check before you build, add or run', 'phrase': 'each declared new capability has a valid maintained mainstream receipt'},
-        ),
-        'EXAMPLE: the ready-made real-time voice model worked far better than our own handling.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-    },
+    'Build on giants': {},
     'Accuracy': {
         'DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.': (
             {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},

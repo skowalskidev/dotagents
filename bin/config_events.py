@@ -54,7 +54,6 @@ more than 6 h newer than the last complete extract, or an update has held its lo
 bin/config_health.py reports that line as a broken part.
 Environment: CONFIG_EVENTS_HOME (state dir, default ~/.agents/state/config-events), CLAUDE_PROJECTS_DIR (transcripts).
 """
-# mainstream: the wide-event / canonical-log-line pattern (Stripe https://stripe.com/blog/canonical-log-lines,
 # Honeycomb https://www.honeycomb.io/blog/structured-events-basis-observability) with an allowlist of fields
 # (OpenTelemetry https://opentelemetry.io/docs/security/handling-sensitive-data/), stored as local JSONL with a
 # Filebeat-style offset registry (https://www.elastic.co/docs/reference/beats/filebeat/how-filebeat-works). No

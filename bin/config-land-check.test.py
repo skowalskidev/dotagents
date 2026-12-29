@@ -42,13 +42,7 @@ FAILS = []
 # Every landing commit carries a KPI line, an Evidence block and a Practice line (config-land-check.py validate).
 FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: none found: fixture\n"
                 "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit\n\nOutcome: fixture is usable.\nObserve: next real use within 24 hours.")
-# The changed landing guarantee requires the capability inventory, not just a URL marker.
-from datetime import date
-FIXTURE_MAINSTREAM = dict(capability='fixture',option='Git',selected='Git',
-                         adoption=dict(kind='official',value='Git project',source='https://git-scm.com/docs'),
-                         maintenance=dict(event='maintainer release event',at=date.today().isoformat(),source='https://git-scm.com/downloads'))
-FIXTURE_BODY += '\nCapabilities: ["fixture"]\nmainstream: '+json.dumps(FIXTURE_MAINSTREAM)
-FIXTURE_ACCEPTANCE = [dict(id='fixture',capability='fixture',catalog='stub-criterion',test='hooks/fixture-acceptance.test.py#test_fixture',
+FIXTURE_ACCEPTANCE = [dict(id='fixture',catalog='stub-criterion',test='hooks/fixture-acceptance.test.py#test_fixture',
                           isolation_test='hooks/fixture-acceptance.test.py#test_isolation',signal='fixture real use',
                           source='orchestrator-log.jsonl',check=dict(where={'t':'acceptance'},field='ok',op='eq',value=True),
                           cadence_seconds=300,deadline_seconds=86400)]
@@ -1479,31 +1473,6 @@ def test_a_landing_without_evidence_or_practice_is_refused():
     check("Evidence:" in mod.evidence_missing(dated_no_sha), "evidence: a block with no prior-fix SHA or none found passed")
 
 
-def test_a_code_landing_without_a_reuse_table_is_refused():
-    """A landing that changes bin/ or hooks/ code needs a Reuse: candidate table; docs-only and test-only landings
-    do not (skills/sk/skills/agent-config-update § Search for reuse first)."""
-    check(mod.reuse_missing("KPI: q", {"rules/x.md", "bin/x.test.py"}) == "", "reuse: a docs/test-only landing was asked for a table")
-    check("Reuse:" in mod.reuse_missing("KPI: q", {"bin/obligations.py"}), "reuse: a bin/ code landing with no table passed")
-    good = ("Reuse: deferred follow-up\n| Component | Upstream | Adoption | Source | Verdict |\n|---|---|---|---|---|\n"
-            "| Trigger | Beads | 29.7k stars | https://github.com/gastownhall/beads | decide replaces the tracker |\n"
-            "| Trigger | nothing upstream does a session-local PR wait | n/a | https://docs.temporal.io/ | custom |\n")
-    check(mod.reuse_missing(good, {"hooks/x.py"}) == "", f"reuse: a valid table was refused: {mod.reuse_missing(good, {'hooks/x.py'})}")
-    check(mod.reuse_decisions(good) and "Beads" in mod.reuse_decisions(good)[0], "reuse: a decide row was not surfaced")
-    bad_second = good + "\nfix(b): c\n\nReuse: other\n| Component | Upstream | Adoption | Source | Verdict |\n|---|---|---|---|---|\n| X | nothing upstream does X | n/a | https://a.b | custom |\n"
-    check("no candidate searched" in mod.reuse_missing(bad_second, {"hooks/x.py"}), "reuse: only the first block in the range was checked")
-    problems = mod.receipt_problems("KPI: q", HERE.parent, {"bin/obligations.py"})
-    check(any("Reuse:" in p for p in problems), "reuse: --diff preflight did not name the missing table")
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        wt = repo.worktree("rho", "bin/rho.py")
-        body = git(wt, "log", "-1", "--format=%b")
-        git(wt, "commit", "-q", "--amend", "-m", "fix(rho): add bin/rho.py", "-m", body)
-        before = repo.origin_main()
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode != 0 and "Reuse:" in result.stderr,
-              f"reuse: a bin/ code landing without a Reuse table was not refused: {result.stderr[-600:]!r}")
-        check(repo.origin_main() == before, "reuse: a refused landing still pushed")
-
 
 def glossary(*rows):
     return json.dumps({"terms": [dict(dict(means="m", source="https://example.invalid/term", names=[]), **row) for row in rows]})
@@ -2229,31 +2198,6 @@ def test_landing_requires_bounded_outcome_and_observe_fields():
         check(Path(tmp,'outcomes.json').stat().st_mode & 0o777 == 0o600,'private outcome record permissions')
 
 
-def test_mainstream_receipt_and_upfront_inventory_are_required():
-    names, records, errors = mod.mainstream_errors(FIXTURE_BODY)
-    check(names == ['fixture'] and 'fixture' in records and not errors,'valid mainstream receipt failed')
-    for body in ('mainstream: https://example.test/',
-                 FIXTURE_BODY.replace('Capabilities: ["fixture"]','Capabilities: ["fixture","missing"]'),
-                 FIXTURE_BODY.replace('"kind": "official"','"kind": "stars"').replace('"value": "Git project"','"value": 23')):
-        check(bool(mod.mainstream_errors(body)[2]),'weak mainstream record passed')
-
-
-def test_mainstream_landing_logging_failure_is_isolated():
-    from unittest.mock import patch
-    import orchestrator_log
-    with patch.object(mod,'common_dir',return_value=str((Path.home()/'.agents/.git').resolve())), \
-         patch.object(orchestrator_log,'_append',side_effect=RuntimeError('unavailable')) as write:
-        mod.record_mainstream_landing('.', 'a'*40, FIXTURE_BODY)
-        event = write.call_args.args[0][0]
-        check(event['phase']=='config-landed' and event['validated_count']==event['capability_count']==1,
-              'successful capability validation not counted')
-        write.reset_mock()
-        mod.record_mainstream_landing('.', 'b'*40, 'Capabilities: ["missing"]')
-        check(not write.called,'missing receipt produced mainstream telemetry')
-        with patch.object(mod,'common_dir',return_value='/tmp/other/.git'):
-            mod.record_mainstream_landing('.', 'c'*40, FIXTURE_BODY)
-            check(not write.called,'fixture checkout wrote native production telemetry')
-
 
 def test_confirmed_landing_survives_unavailable_telemetry():
     from unittest.mock import patch
@@ -2292,12 +2236,18 @@ def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
 
 
 def test_diff_preflight_names_missing_receipts():
+    with tempfile.TemporaryDirectory() as td:
+        fixture = Repo(td)
+        good = FIXTURE_BODY
+        check(not mod.receipt_problems(good, fixture.config), "a landing without table receipts failed")
+        for field in ("KPI", "Evidence", "Practice", "Outcome", "Observe", "Acceptance"):
+            missing = re.sub(r"(?m)^" + field + r":.*(?:\n-.*)*", "", good)
+            check(bool(mod.receipt_problems(missing, fixture.config)), field + " stopped being required")
     root = HERE.parent
     bare = "fix(x): y\n\nKPI: speed =\n"
     problems = mod.receipt_problems(bare, root)
     joined = "; ".join(problems)
     check(any("Outcome" in p for p in problems), "preflight misses Outcome/Observe: " + joined)
-    check(any("upfront capability inventory" in p for p in problems), "preflight misses Capabilities: " + joined)
     check(any("missing Acceptance: JSON" in p for p in problems), "preflight misses Acceptance: " + joined)
     check(not any("KPI" in p for p in problems), "a present KPI line was reported missing: " + joined)
 
@@ -2337,21 +2287,6 @@ def test_a_stacked_unit_is_judged_on_its_own_commits():
         given = judged.call_args[0]
         check(given[0].strip() == "fix: the unit above" and set(given[2]) == {"high.md"}, f"judged with the unit below: {given[:3]}")
 
-
-def test_the_preview_runs_the_added_package_gate_too():
-    """The actual --diff entry must name a package the landing gate refuses."""
-    with tempfile.TemporaryDirectory() as td:
-        repo = Repo(td)
-        wt = repo.worktree("preview-package", "package.json")
-        (wt / "package.json").write_text('{"dependencies":{"left-pad":"1.3.0"}}')
-        git(wt, "add", "package.json")
-        git(wt, "commit", "-q", "-m", "fix: add package", "-m", FIXTURE_BODY)
-        shown = repo.run(wt, "--diff")
-        check(shown.returncode == 0, "preview failed to show the diff: " + shown.stderr)
-        check("left-pad" in shown.stdout and "receipts MISSING" in shown.stdout,
-              "preview omitted the added-package refusal: " + shown.stdout[-2000:])
-        problems = mod.receipt_problems(FIXTURE_BODY, str(wt), (), "HEAD", "HEAD")
-        check(not any("left-pad" in p for p in problems), "unchanged manifest blamed for an added package")
 
 
 def test_receipt_logging_failure_is_isolated():
@@ -3540,8 +3475,8 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_the_preview_runs_the_added_package_gate_too, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_mainstream_landing_logging_failure_is_isolated, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_mainstream_receipt_and_upfront_inventory_are_required, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_a_code_landing_without_a_reuse_table_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
+             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

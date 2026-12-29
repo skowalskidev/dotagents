@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"ship-off-default-lint","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/re.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """Find text that ships a new feature switched off without Simon asking for it.
 
 references/git-pr-deploy.md § Ship live by default: a new feature or offer goes live on merge. A switch

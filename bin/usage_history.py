@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"usage-history-summary","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/statistics.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """Per-machine, per-day usage histograms and percentiles from the history the fleet already records, and the nightly
 tune of the admission band (bin/admission_pacing.py) from them.
 

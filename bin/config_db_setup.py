@@ -22,7 +22,6 @@ The account's key (<profile>.key) and all passwords, the owner's too, stay in th
 agents change the database without a human. They reach a program through its environment, and are never shown or put on a
 command line. The database gets only a SCRAM verifier of the logins made here.
 """
-# mainstream: Supabase CLI `db push` + psql, https://supabase.com/docs/guides/deployment/database-migrations
 import argparse
 import base64
 import configparser

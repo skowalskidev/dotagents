@@ -35,16 +35,7 @@ each bump: `references/code-best-practices.md` § Pin versions in the repo.
 
 ### Choose mainstream, widely-adopted tools
 
-**DO use the maintained mainstream package, model or service that covers Simon’s outcome. Verify a
-claimed gap in current owner docs before rejecting it. Keep the option for minor or unrequested gaps.
-When our implementation misses acceptance, reopen the original rejection before another patch.**
-Adoption signals, exceptions, examples and the tested decision receipt: `references/code-best-practices.md`
-§ Mainstream first.
-- **DO give the model the judgement and the vendor SDK the protocol: the plan's `## Reuse` table names,
-  per component, the model feature, SDK or library covering it; own code only on a `nothing upstream
-  does <X>` row:** `references/code-best-practices.md` § Reuse table.
-- **The same bar applies to a SOLUTION adopted from research**, not just to a tool:
-  `references/research.md` § Source order.
+For existing-tool advice, see `references/code-best-practices.md` § Mainstream first.
 - **DO research the name of every new concept before it exists** (glossary first), naming from the
   majority vendor term: `references/code-best-practices.md` § Use the industry's name.
 

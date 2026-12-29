@@ -32,7 +32,6 @@ On for the folders named in `shared` beside pg_service.conf, one a line; without
 order of the human counts only on the machine that heard him. The record is closed by a new line, never by a deletion.
 Guide: references/config-database.md. It prints counts, never a line.
 """
-# mainstream: transactional outbox with a gapless position per stream, https://event-driven.io/en/ordering_in_postgres_outbox/
 import argparse
 import contextlib
 import datetime as dt

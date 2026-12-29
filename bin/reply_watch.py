@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"slack-reply-watch","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 # Slack side reused, not rebuilt: the Slack MCP read tools wrap conversations.replies/history
 # (https://api.slack.com/methods/conversations.replies); Socket Mode push (https://api.slack.com/apis/socket-mode)
 # needs an app token and a persistent listener, which the registry lacks and rules/process.md forbids.

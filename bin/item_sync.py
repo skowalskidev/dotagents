@@ -20,7 +20,6 @@ and a file that lost over half of more than 20 items at once stops the pass: bot
 On for the profiles named in `items` beside pg_service.conf, one a line; without it nothing here runs.
 Guide: references/config-database.md.
 """
-# mainstream: optimistic concurrency, a row version checked in the UPDATE, https://www.postgresql.org/docs/current/transaction-iso.html
 import argparse
 import contextlib
 import fcntl

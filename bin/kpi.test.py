@@ -261,9 +261,6 @@ def test_observation_denominator_and_failed_native_reads():
     measured=kpi.observation_coverage([delayed],4000)
     check(measured['onTimeRatio']==0 and measured['late']==1 and measured['completedByFinalDeadline']==1,
           'three delayed reads completing before final deadline missed all three individual cadence windows')
-    check(kpi.adoption_coverage([{'mainstream_checked':True},{'mainstream_checked':False}])['recordedRatio']==0.5
-          and kpi.adoption_coverage([{'mainstream_checked':None}])['recordedRatio'] is None,
-          'feature inventory preserves missing checks and unknown legacy coverage')
 
 
 def test_observation_frequency_and_native_failure_latency():
@@ -310,21 +307,21 @@ def test_partial_product_merge_inventory_and_owned_repair():
                 sampled=scheduled_tasks.deployed_reading()
             check(sampled['result']=='unknown' and sampled['values']['waiting']==1,
                   'scheduled inventory recovery failed to expose externally merged PR missing a plan')
-            products,features,cov=kpi.product_inputs(state,90,205,[])
-            check(len(products)==1 and cov['status']=='partial' and features[0]['mainstream_checked'] is None,
+            products,cov=kpi.product_inputs(state,90,205,[])
+            check(len(products)==1 and cov['status']=='partial',
                   'a verified merged window retains actual missing registrations and uncovered time')
-            products,_,fresh=kpi.product_inputs(state,100,200.5,[])
+            products,fresh=kpi.product_inputs(state,100,200.5,[])
             check(fresh['status']=='complete' and fresh['observedThrough']==200 and fresh['unobservedTailSeconds']==0.5
                   and len(products)==1,'a completed native second provides a denominator with the fractional tail explicit')
-            check(kpi.product_inputs(state,100,499,[])[2]['status']=='complete','normal between-tick lag removed the denominator')
-            check(kpi.product_inputs(state,100,599,[])[2]['status']=='partial','a stale or disabled reader claimed current coverage')
+            check(kpi.product_inputs(state,100,499,[])[1]['status']=='complete','normal between-tick lag removed the denominator')
+            check(kpi.product_inputs(state,100,599,[])[1]['status']=='partial','a stale or disabled reader claimed current coverage')
             cached=list(obligations.product_inventories(state))
             other=dict(cached[0],viewer='another',windows=[dict(cached[0]['windows'][0],through=150,prs=[])])
             with mock.patch.object(obligations,'product_inventories',return_value=[*cached,other]):
-                common,_,coverage=kpi.product_inputs(state,100,210,[])
+                common,coverage=kpi.product_inputs(state,100,210,[])
             check(coverage['status']=='complete' and coverage['observedThrough']==150 and not common,
                   'a merge outside the shared verified cutoff leaked into a multi-scope ratio')
-            _,_,missing=kpi.product_inputs(state,100,200.5,[root/'absent/.context/intent-ledger.md'])
+            _,missing=kpi.product_inputs(state,100,200.5,[root/'absent/.context/intent-ledger.md'])
             check(missing['status']!='complete' and missing['observedThrough'] is None,'missing product root counted as covered')
             check(len(obligations.product_known_merges(root))==1,'native merged fact survives independently of a prior arm')
             obligations.product_inventory_gap(root,None,200)
@@ -352,13 +349,11 @@ def test_readers_side_by_side_never_see_a_part_half_loaded():
     check(said == ["one", "two", "three", "four"], f"four readers at once: {said}")
 
 
-def test_reuse_table_coverage_and_findings_per_pr():
+def test_independent_review_findings_per_pr():
     import os
-    table = ("## Reuse\n\n| Component | Upstream | Source | Verdict |\n|---|---|---|---|\n"
-             "| Session loop | Agents SDK | https://openai.github.io/openai-agents-js/ | reuse |\n")
-    prs = {"o/a": [dict(url="https://github.com/o/a/pull/1", body="## TLDR\n" + table, isDraft=False),
+    prs = {"o/a": [dict(url="https://github.com/o/a/pull/1", body="## TLDR\nTier: deep", isDraft=False),
                    dict(url="https://github.com/o/a/pull/2", body="## TLDR\nno table", isDraft=False),
-                   dict(url="https://github.com/o/a/pull/3", body=table.replace("| reuse |", "| custom |"), isDraft=False),
+                   dict(url="https://github.com/o/a/pull/3", body="Tier: standard", isDraft=False),
                    dict(url="https://github.com/o/a/pull/4", body="## Test matrix\nTier: light (a CSS fix)", isDraft=False),
                    dict(url="https://github.com/o/a/pull/5", body="draft", isDraft=True)],
            "o/b": None}
@@ -376,22 +371,19 @@ def test_reuse_table_coverage_and_findings_per_pr():
             check(True, "a finding with no PR URL is refused")
         got = kpi.reuse(7, state, now, ["o/a", "o/b"], lambda repo, since: prs[repo])
         check(got["prs"] == 3, f"light, hotfix and draft PRs are outside the denominator: {got['prs']}")
-        check(got["withoutTierUrls"] == ["https://github.com/o/a/pull/2"] and got["missingTable"] == 1,
-              f"a PR that names no tier is counted as missing and named apart: {got}")
-        check((got["validTable"], got["missingTable"], got["invalidTable"]) == (1, 1, 1),
-              f"valid, missing and unjustified-custom tables counted: {got}")
         check(got["findings"] == 1 and got["findingsPerPr"] == round(1 / 3, 3), "only findings in the window count")
         check(got["unreadRepos"] == ["o/b"] and got["slo"]["met"] is None, "an unread repo leaves the SLO unknown")
         clean = kpi.reuse(7, state, now, ["o/a"], lambda repo, since: prs[repo][:1])
-        check(clean["slo"]["met"] is False, "findings over 0.1 per PR miss the SLO even with every table present")
+        check(clean["slo"]["met"] is False, "findings over 0.1 per PR miss the SLO without a table denominator")
         log = state / "orch.jsonl"
         os.environ["AGENT_ORCHESTRATOR_LOG"] = str(log)
         try:
             row = kpi.record_reuse(got, now)
         finally:
             os.environ.pop("AGENT_ORCHESTRATOR_LOG", None)
-        check(row["t"] == "reuse-kpi" and row["gap"] == 3 and json.loads(log.read_text())["gap"] == 3,
-              "the recorded observation counts missing, invalid and unread repos as the gap")
+        check(row["t"] == "reuse-findings" and row["findings"] == 1 and row["unread_repos"] == 1
+              and "gap" not in json.loads(log.read_text()),
+              "the recorded observation keeps review findings and unknown reads without counting tables")
 
 
 def model_row(role="implementer", tier="mid", effort="high", bad=False, stratum="short brief", age_h=72, now=0, **extra):
@@ -674,7 +666,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
             landed.append(git("rev-parse", "HEAD"))
         history = [dict(sha=sha, result="landed", landed_at=start - 100 if i == 0 else start + 1000 + i) for i, sha in enumerate(landed)]
         (root / ".git" / "agent-config-land-history.jsonl").write_text("".join(json.dumps(r) + "\n" for r in history))
-        (state / "orchestrator-log.jsonl").write_text(json.dumps(dict(t="reuse-kpi", at=at(3600), prs=4, gap=1)) + "\n")
+        (state / "orchestrator-log.jsonl").write_text(json.dumps(dict(t="reuse-findings", at=at(3600), prs=4, findings=1, unread_repos=0)) + "\n")
         old = kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG
         kpi.PROJECTS, kpi.HISTORY, kpi.CONFIG = projects, state / "kpi-history.jsonl", root
         env = {"AGENT_DOOR_STATE": str(door), "AGENT_AUDITOR_STATE": str(state / "auditor"), "AGENT_OUTCOME_STATE": str(state / "outcomes.json"),
@@ -790,7 +782,7 @@ test_units_survives_a_row_with_an_epoch_at()
 test_observation_denominator_and_failed_native_reads()
 test_observation_frequency_and_native_failure_latency()
 test_readers_side_by_side_never_see_a_part_half_loaded()
-test_reuse_table_coverage_and_findings_per_pr()
+test_independent_review_findings_per_pr()
 test_partial_product_merge_inventory_and_owned_repair()
 
 

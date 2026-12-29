@@ -24,7 +24,6 @@ while the database is away the checks run on and the writes wait (bin/config_db.
 Exit 0 it ran, whatever it found; 75 another run is on, or nothing was ever run.
 Seams for tests: AGENT_CHECKS_STATE, AGENT_CHECKS_NOW.
 """
-# mainstream: the Nagios plugin contract (OK, not OK and UNKNOWN are three answers), https://nagios-plugins.org/doc/guidelines.html
 import argparse
 import concurrent.futures
 import contextlib

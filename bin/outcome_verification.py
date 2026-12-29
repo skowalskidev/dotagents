@@ -783,7 +783,7 @@ def acceptance_rows(bodies):
             if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'].strip():
                 raise ValueError('each criterion requires an id')
             if row['id'] in by_id and by_id[row['id']] != row:
-                if row['id'] not in replace or by_id[row['id']].get('capability')!=row.get('capability'):
+                if row['id'] not in replace:
                     raise ValueError('conflicting acceptance criterion '+row['id'])
                 continue  # Explicit correction; native git log gives the newest committed declaration first.
             by_id[row['id']] = row
@@ -847,13 +847,13 @@ def test_is_executed(tree,symbol,commands,testfile):
                 any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='main' for n in ast.walk(tree)))
 
 
-def acceptance_errors(bodies, root, capabilities):
+def acceptance_errors(bodies, root):
     try:
         rows = acceptance_rows(bodies)
     except (TypeError, ValueError) as exc:
         return [str(exc)]
     root = Path(root).resolve()
-    errors, covered = [], set()
+    errors = []
     test_files = {row[k].partition('#')[0] for row in rows for k in ('test','isolation_test')
                   if isinstance(row.get(k),str)}
     tracked = test_files
@@ -877,9 +877,8 @@ def acceptance_errors(bodies, root, capabilities):
     for row in rows:
         try:
             if any(not isinstance(row.get(k), str) or not row[k].strip()
-                   for k in ('capability', 'signal', 'source', 'test', 'isolation_test', 'catalog')):
-                raise ValueError('requires capability, signal, source, test, isolation_test and catalog')
-            covered.add(row['capability'])
+                   for k in ('signal', 'source', 'test', 'isolation_test', 'catalog')):
+                raise ValueError('requires signal, source, test, isolation_test and catalog')
             if row['test']==row['isolation_test']:
                 raise ValueError('criterion and telemetry isolation require distinct executed tests')
             for test in ('test', 'isolation_test'):
@@ -926,8 +925,6 @@ def acceptance_errors(bodies, root, capabilities):
                 raise ValueError('select a native event type and compare an independent measured field')
         except (ValueError, OSError, TypeError) as exc:
             errors.append(row['id']+': '+str(exc))
-    if covered != set(capabilities):
-        errors.append('acceptance criteria must cover every declared capability exactly by name')
     return errors
 
 
@@ -1627,7 +1624,7 @@ def recover_config_landings(now=None):
     """Native successful push history activates durable prearms after a lost background attempt."""
     import kpi
     pending = [r for r in read().values() if r.get('session')=='config' and r.get('root') and r.get('armed_at')
-               and (r.get('staged') or r.get('range_base') and not r.get('mainstream_published'))]
+               and r.get('staged')]
     for root in {r['root'] for r in pending}:
         # Worktree deletion is normal after landing. Use its registered common repository when alive,
         # otherwise the canonical config checkout; only native matching SHAs can activate anything.
@@ -1645,17 +1642,6 @@ def recover_config_landings(now=None):
                     for c in row.get('criteria',[]):
                         c.update(cycle_at=at,due_at=at+c['deadline_seconds'],next_read_at=at)
                     activate_behaviour(row, at)
-        for row in pending:
-            if row['root']!=root or row['sha'] not in witnessed or not row.get('range_base') or row.get('mainstream_published'):
-                continue
-            try:
-                import importlib.util
-                spec=importlib.util.spec_from_file_location('config_land_observation_owner',Path(__file__).with_name('config-land-check.py'))
-                owner=importlib.util.module_from_spec(spec);spec.loader.exec_module(owner)
-                body=subprocess.check_output(['git','-C',str(repo),'log','--no-merges','--format=%B',row['range_base']+'..'+row['sha']],text=True,timeout=2)
-                owner.record_mainstream_landing(str(repo),row['sha'],body)
-            except Exception:
-                pass  # Independent native landing history retains missing evidence for the next bounded attempt.
 
 
 def config_observations(landings, records, since, now):

@@ -76,7 +76,6 @@ Standard library only. SESSION_ROTATE_HC overrides the hc binary, SESSION_ROTATE
 landings are read, SESSION_ROTATE_PS the process table,
 SESSION_ROTATE_TRANSCRIPTS the Claude projects folder, SESSION_ROTATE_PROBE the restart-all machine probe, for tests.
 """
-# mainstream: {"capability":"session-rotation","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
 # Closest checked: Claude Code's own `--resume` and `/compact` do the restart and the context work (used here); its
 # `/restart` is documented as applying an installed update (code.claude.com/docs/en/commands), not as a plain restart;
 # tmux-resurrect (tmux-plugins/tmux-resurrect, 12k stars) restores panes after a reboot, not an agent's checkpoint

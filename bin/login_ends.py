@@ -6,7 +6,6 @@
 A login that renews itself while it is used (Codex) and one without an end (`gh`, a service's API key) are not here.
 No key and no address is read or shown. Exit 0 it was read; 1 one of them could not be read.
 """
-# mainstream: `claude auth status` and `tailscale status` name their own end dates, https://code.claude.com/docs/en/authentication, https://tailscale.com/kb/1028/key-expiry
 import argparse
 import json
 import os

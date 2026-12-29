@@ -12,7 +12,6 @@ image's `postgres` login, which on Supabase is no superuser, so a file that need
 The folder and file names are the ones `supabase db push` reads.
 Env: CONFIG_DB_IMAGE (default: the Supabase Postgres image pinned below).
 """
-# mainstream: Supabase CLI migration files + the official psql, https://supabase.com/docs/guides/deployment/database-migrations
 import argparse
 import contextlib
 import fcntl

@@ -7,7 +7,6 @@
 NEEDS is the one list, by kind of work; versions and packages come from the file that already owns them. A step that only a Mac can do stands
 in MAC_ONLY and is never called missing. A machine that Simon ruled out or put to sleep is not contacted.
 """
-# mainstream: npm, apt, docker pull and `playwright install`, each vendor's own installer, over OpenSSH.
 import json
 import os
 from pathlib import Path

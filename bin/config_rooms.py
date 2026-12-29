@@ -20,7 +20,6 @@ The queue picks by value and by its own list of machines, as before; the machine
 Without a database, or with `off`, a start goes on as it did: a missing database stops no work. No task text goes to the database, only an id.
 A login is named by a hash of its address and known organization. bin/local-capacity.py keeps the last word on this machine's heavy steps.
 """
-# mainstream: workers that ask for a task only with a free slot, https://docs.temporal.io/develop/worker-performance
 import argparse
 import hashlib
 import json

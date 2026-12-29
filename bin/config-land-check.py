@@ -1890,40 +1890,6 @@ def evidence_missing(bodies):
     return " and ".join(wants)
 
 
-CONFIG_CODE = re.compile(r"^(?:bin|hooks)/[^/]+\.(?:py|sh|js|mjs|ts)$")
-
-
-def _guard():
-    import importlib.util
-    from pathlib import Path
-    spec = importlib.util.spec_from_file_location('mainstream_first_guard', Path(__file__).resolve().parents[1]/'bin'/'capability_receipts.py')
-    owner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(owner)
-    return owner
-
-
-def reuse_missing(bodies, files):
-    """'' unless the landing changes bin/ or hooks/ code (tests excluded) and no commit body carries a valid
-    `Reuse:` candidate table (bin/capability_receipts.py reuse_errors, candidates=True, the one parser)."""
-    code = sorted(f for f in files if CONFIG_CODE.match(f) and ".test." not in f)
-    if not code:
-        return ""
-    guard = _guard()
-    starts = [m.start() for m in guard.REUSE_HEAD.finditer(bodies)]
-    # Every block in the range is checked (one per commit that carries one), not only the first.
-    errors = [e for a, b in zip(starts, starts[1:] + [len(bodies)])
-              for e in guard.reuse_errors(bodies[a:b], candidates=True)] if starts else guard.reuse_errors(bodies, candidates=True)
-    if not errors:
-        return ""
-    return (f"a `Reuse:` table for the bin/hooks code it changes ({', '.join(code[:3])}): one row per candidate searched "
-            f"for the failure class, Component | Upstream | Adoption | Source | Verdict (reuse, extend, replace, "
-            f"reject <reason>, decide <trade-off>, or custom with `nothing upstream does <X>`); " + "; ".join(errors[:4]))
-
-
-def reuse_decisions(bodies):
-    """Simon decisions the hand-back must name: an upstream that would replace a whole part."""
-    return _guard().reuse_decisions(bodies)
-
 
 GLOSSARY = "contracts/glossary.json"
 ROLES = "contracts/agent_roles.json"
@@ -1963,14 +1929,6 @@ def glossary_missing(root, base, head):
             f"under its term, or add a row (term, means, source, names) after looking the term up "
             f"(references/code-best-practices.md § Use the industry's name)")
 
-
-def mainstream_errors(bodies, root=None, base=None, head=None):
-    """Reuse the existing mainstream guard rather than reimplementing adoption policy."""
-    owner = _guard()
-    names,records,errors=owner.capability_inventory(bodies)
-    if root is not None:
-        errors+=owner.dependency_errors(root,base,head,list(records.values()))
-    return names,records,errors
 
 
 def holds_check(root, sha, name):
@@ -2162,17 +2120,12 @@ def receipt_problems(bodies, root, files=(), base=None, head=None):
     missing = evidence_missing(bodies)
     if missing:
         problems.append("no " + missing)
-    reuse = reuse_missing(bodies, files)
-    if reuse:
-        problems.append("no " + reuse)
     if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
         problems.append("no `Outcome:` and bounded `Observe:` lines")
     unproven = saved_cases_problem(root, files)
     if unproven:
         problems.append("saved cases: " + unproven)
-    capabilities, _, errors = mainstream_errors(bodies, root if base else None, base, head)
-    problems += ["mainstream: " + e for e in errors]
-    problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root, capabilities)]
+    problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root)]
     if base is not None:
         import config_text
         problems += config_text.range_problems(root, base, head or "HEAD")
@@ -2206,30 +2159,6 @@ def record_receipts(problems):
         return None
 
 
-def record_mainstream_landing(root, head, bodies):
-    """Publish a count only after a confirmed native landing. The gate owns the required receipts."""
-    import outcome_verification
-    import orchestrator_log
-    from pathlib import Path
-    try:
-        if common_dir(root) != str((Path.home()/'.agents/.git').resolve()):
-            return
-        names, records, errors = mainstream_errors(bodies)
-        if names and not errors:
-            event = dict(t='mainstream-check', phase='config-landed', head=head, epoch=time.time(),
-                         capability_count=len(names), validated_count=sum(n in records for n in names),
-                         inventory_digest=hashlib.sha256(json.dumps(sorted(names),separators=(',',':')).encode()).hexdigest())
-            orchestrator_log._append([event], str(outcome_verification.source_path('orchestrator-log.jsonl')))
-            ident=outcome_verification.record_id('config',head)
-            if ident in outcome_verification.read():
-                with outcome_verification.transaction(skip_busy=True) as data:
-                    if data is not None and ident in data:
-                        data[ident]['mainstream_published']=True
-            return True
-    except Exception:
-        # Observability can fail independently of the landing and its required private outcome state.
-        return
-
 
 def arm_observation(root, head, bodies, before):
     """Required declaration gate is bounded; telemetry availability is observation debt."""
@@ -2253,7 +2182,6 @@ def post_observation(root, head, before, at):
                     'event','landed','--text',head],capture_output=True,timeout=2)
     bodies = git(root,'log','--no-merges','--format=%B',f'{before}..{head}')
     outcome_verification.config_landed(root,head,bodies,now=at)
-    record_mainstream_landing(root,head,bodies)
     outcome_verification.scan_acceptance()
 
 
@@ -2295,11 +2223,6 @@ def validate(root, remote, reviewed, base):
         fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
              f"<phrase>` and the online check, then put its block in a commit body "
              f"(references/session-performance.md § Local evidence for a config change)")
-    reuse = reuse_missing(bodies, changed_files(root, base, head))
-    if reuse:
-        fail(f"no landing commit carries {reuse} (skills/sk/skills/agent-config-update § Search for reuse first)")
-    for decision in reuse_decisions(bodies):
-        note(f"Simon decision for the hand-back: {decision}")
     unnamed = glossary_missing(root, base, head)
     if unnamed:
         fail(unnamed)
@@ -2312,10 +2235,7 @@ def validate(root, remote, reviewed, base):
     import outcome_verification
     if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
         fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
-    capabilities, _, errors = mainstream_errors(bodies,root,base,head)
-    if errors:
-        fail('mainstream evidence: '+ '; '.join(errors))
-    acceptance = outcome_verification.acceptance_errors(bodies, root, capabilities)
+    acceptance = outcome_verification.acceptance_errors(bodies, root)
     if acceptance:
         fail('acceptance evidence: '+ '; '.join(acceptance))
     affected, required = scope_of(root, base, head, bodies)
@@ -2885,8 +2805,6 @@ def main():
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
         bodies, problems = own_receipts(root, git(root, "merge-base", base, "HEAD"))
-        for decision in reuse_decisions(bodies):
-            print(f"Simon decision for the hand-back: {decision}")
         print(day_kpi_line())
         # The land check refuses these after a queue wait; say so now, before the branch is queued.
         print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems))

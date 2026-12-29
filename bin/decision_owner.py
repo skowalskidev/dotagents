@@ -25,7 +25,6 @@ written order; for "start nothing new" the sender's own pause), his own typed wo
 a named emergency. A terminal or a sender that cannot be read lets the message through and leaves a row that says so. A clear stop whose
 quote of him could not be looked up in time is held.
 """
-# mainstream: Kubernetes admission control, a check between the request and its effect, https://kubernetes.io/docs/reference/access-authn-authz/admission-controllers/
 import html
 import json
 import os

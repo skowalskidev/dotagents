@@ -35,7 +35,6 @@ It ends before its last day when the answer is clear: with `cases` readings, eac
 A trial starts only when its measure has `cases` readings from the days before: without them no end could judge it.
 Seams for tests: CONFIG_REPAIR_STATE, CONFIG_REPAIR_NOW.
 """
-# mainstream: the error budget policy, https://sre.google/workbook/error-budget-policy/ ; wait for a number of data points and a least time, https://aws.amazon.com/builders-library/automating-safe-hands-off-deployments/ ; one controller loop per job, https://kubernetes.io/docs/concepts/architecture/controller/
 import argparse
 import contextlib
 import datetime as dt

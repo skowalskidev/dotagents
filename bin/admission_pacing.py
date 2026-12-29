@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"admission-pacing","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/statistics.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """Admission pacing: admit queued work toward a target CPU band at a bounded rate, never all-or-nothing.
 
 machine_allocator.py's hard lines (thrash, steal, 1-minute load over 1.5 per vCPU) say WHETHER a machine may take

@@ -105,9 +105,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
 
    Full rules: `references/planning-and-tracking.md` § Runtime asks; `references/git-pr-deploy.md` § Prod check after every production deploy; `references/contracts-and-outcomes.md` § Evidence from plan through real use; `references/machine-monitoring.md`; `references/machine-monitoring.md` § Cadence and findings; `rules/engineering-standards.md` § Acceptance criteria and live verification; `rules/process.md` § "Run to completion"; `references/git-pr-deploy.md` § Shipping is not done; `references/contracts-and-outcomes.md` § Works in real use.
 
-5. **Build on giants.** Build each new capability on maintained mainstream packages or existing official
-   facilities. Record primary adoption evidence and a named reason for any departure; refuse niche or
-   unmaintained selections.
+5. **Build on giants.** Custom-over-upstream review findings measure this goal; existing-tool advice is linked below.
 
    Simon's words:
    - "I think it always makes sense to build on the shoulders of giants instead of reinventing the wheel" (12 Dec)
@@ -118,14 +116,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - "instead of blindly fixing the config to od the research and see if we can stand on the shoulders of giants ie existing packages and repos to fix issues permanently instead of always patching" (18 Dec)
    - "don't only pick one part, try to see if it can just completely replace the parts of the comfig which are eligible for it to replace" (18 Dec)
 
-   Added 23 Dec 2026:
-   - DO search first for a popular, maintained package, before building and before patching our own again.
-   - DO still take it when it lacks something small we don't need, and check again whether it really lacks it.
-   - DO let it replace the whole part where it can, and leave to the model what the model can do.
-   - EXAMPLE: the ready-made real-time voice model worked far better than our own handling.
-   - TEST: 100% of new capabilities have a recorded check for a maintained, popular package.
-
-   Full rules: `references/code-best-practices.md` §§ Mainstream first, Reuse table; `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools.
+   Full rules: `references/code-best-practices.md` §§ Mainstream first; `rules/engineering-standards.md` § Choose mainstream, widely-adopted tools.
 
 6. **Accuracy.** (new, 23 Dec 2026)
 
@@ -279,9 +270,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Observability | Landed changes with all required distinct real-use observation windows read by their deadline / landed changes whose check is due | = 100% | `kpi.py units` joins independent native config landing history and covered product merge inventory to source-offset observation results; missing registrations and uncovered intervals remain explicit |
 | Observability | Scheduled slots read by the target plus 60-second probe grace / expected slots per active system part | = 100% | same → scheduled samples and maximum gaps; five-minute targets cover balancer, queue, hooks, workers and deploys, with successful empty reads counted, unavailable sources explicit, and unconfirmed owner ends capped by the sampler lease |
 | Observability | Known real failure to first detection, per part | ≤ check target + 60 s | same → timestamped first-bad and detected events; unknown onset is reported separately |
-| Build on giants | New acceptance capabilities with a maintained mainstream check / declared new capabilities | = 100% | `bin/capability_receipts.py` validates primary adoption and maintenance receipts for the landing checks; `kpi.py units` joins the independent landing/plan inventory, reporting legacy unknowns |
-| Build on giants | Standard and deep PRs of the last 7 days with no valid `## Reuse` table (one row per component: model feature, SDK or library, owner doc, verdict) | = 0 | `bin/kpi.py reuse` → `missingTable` + `invalidTable`, one parser (`bin/capability_receipts.py reuse_errors`) shared with `bin/pr-landing-gate.py`; recorded nightly as `t=reuse-kpi`; an unread repo leaves it unknown |
-| Build on giants | Custom-over-upstream review findings (hand-rolled logic a model feature, SDK or library covers) per PR, last 7 days | ≤ 0.1 | `/sk:ship-review` records each with `kpi.py reuse-finding`; `bin/kpi.py reuse` → `findingsPerPr` |
+| Build on giants | Custom-over-upstream review findings (hand-rolled logic a model feature, SDK or library covers) per PR, last 7 days | ≤ 0.1 | `/sk:ship-review` records each with `kpi.py reuse-finding`; `bin/kpi.py reuse` → `findingsPerPr`, recorded as `t=reuse-findings` |
 | Ask coverage | Asks whose intended outcome was observed in real use before close / asks declared done | = 100% | `bin/kpi.py units` → `outcomes.observedBeforeCloseRatio`, intent-ledger per-ask verdicts joined to private `outcome`/`observe` records; the observed-outcome hand-back check in `bin/obligations.py` |
 | Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |

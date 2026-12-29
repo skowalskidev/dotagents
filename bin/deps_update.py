@@ -20,7 +20,6 @@ ends that line's support within SOON days (project-line, run at session start in
 Usage: deps_update.py check | nightly | repairs | upgrade <name> | keep <name> | project-line [folder]
 (upgrade does it now, after a repair; keep is Simon's word to stay at this version until the release after the new one.)
 """
-# mainstream: {"capability":"config-deps-current","option":"Homebrew/brew","selected":"Homebrew/brew","adoption":{"kind":"stars","value":50612,"source":"https://github.com/Homebrew/brew"},"maintenance":{"at":"2026-12-11","source":"https://github.com/Homebrew/brew/releases","event":"Homebrew 7.0.21 released 2026-12-11"},"decision":{"kind":"extend"}}
 from __future__ import annotations
 
 import json

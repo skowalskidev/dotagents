@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"finish-time-placement","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/statistics.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """When a machine would finish a piece of work: its usual wait for a heavy step plus the run time there, times the steps.
 
 place() ranked the machines in a fixed order, servers first. In the 24 h before 24 Dec 2026 a heavy step waited 58 s

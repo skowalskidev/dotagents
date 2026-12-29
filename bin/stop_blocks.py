@@ -23,8 +23,6 @@ Only an unanswered native human input can hold Stop. Retired writing/advice rule
 The background pass also counts every native Stop hold by reason for the daily acceptance signal.
 Reply text stays in state/stop-blocks/ (untracked, credentials masked). A failure here never holds a prompt or a reply.
 """
-# mainstream: the alert-quality practice of the Google SRE Workbook (precision of an alert,
-# https://sre.google/workbook/alerting-on-slos/); no package scores Claude Code Stop hooks.
 from __future__ import annotations
 
 import argparse

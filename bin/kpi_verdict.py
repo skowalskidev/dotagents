@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"kpi-verdict-statistics","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/statistics.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """Corroborated KPI verdicts for a business question ("revert X?", "which tests to keep?", "turn on Y?").
 
 The deterministic half of /sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user. The agent gathers

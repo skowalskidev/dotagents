@@ -125,8 +125,7 @@ current, reconcile against it.
    makes sense, follows the most popular approach or regresses anything.** TEST: every Standard or Deep
    build, adopt or rebuild hand-back and PR body holds the Part verdicts table, re-derived on the final head (the fix for
    a rebuilt PR whose verdicts, mainstream check and second-provider judge ran only after Simon asked).
-4. **Write the plan's `## Reuse` table before any code** (`references/code-best-practices.md` § Reuse table). Brief every builder
-   with it. Plan tree-structured coverage and write needed tests; defer execution to step 9.
+4. Plan tree-structured coverage and write needed tests; defer execution to step 9.
 5. Implement the whole authorized task batch, including every feature, on the selected engine; delegate independent edits using the saved setup and inspect the returned diffs on disk.
    Build each new feature or offer to go live on merge, never behind a switch at 0%
    (`references/git-pr-deploy.md` § Ship live by default).
@@ -136,7 +135,7 @@ current, reconcile against it.
    Before the first push of this work's commits, an adopted PR's branch included, run
    `references/planning-and-tracking.md` § Gap sweep before the first push.
 6. Apply `references/contracts-and-outcomes.md` § Evidence from plan through real use to every
-   criterion: upfront criteria, current-head tests, isolated background signals, mainstream receipts
+   criterion: upfront criteria, current-head tests, isolated background signals
    and armed real-use checks. Missing evidence fails the work and ship gate; post-deploy proof follows deployment.
 7. Review before the heavy gate: `/sk:ship-review` over the whole diff, with step 8's criterion judges in
    the same fan-out, and fix its confirmed findings.

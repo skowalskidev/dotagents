@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability": "native-reach-from-the-diff", "option": "Git", "selected": "Git", "adoption": {"kind": "official", "value": "Git project", "source": "https://git-scm.com/docs/git-diff"}, "maintenance": {"at": "2026-12-24", "source": "https://git-scm.com/docs/git-diff", "event": "Maintainer documentation of git diff opened"}, "decision": {"kind": "extend"}}
 """Does this change need the iPhone simulator? Read from the changed files alone, no model's opinion.
 
   native_reach.py [--base REV] [--root DIR]

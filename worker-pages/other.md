@@ -237,8 +237,6 @@ Always-on guardrails for provenance-gated actions and credential safety. Auto-lo
 DO land verified units per `references/git-pr-deploy.md`; hold setup learnings per
 `references/remote-machine-setup.md`.
 
-DO search for a maintained package, repo or tool feature before any bin/ or hooks/ code: agent-config-update § Search for reuse first.
-
 ### Standing authorization
 
 DO treat Simon's standing instruction as authorization to repair his own config when this session's

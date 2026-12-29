@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"verify-before-answer","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
 """Verify before answering: a reply's NEW recommendation, verdict or step for Simon rests on a read.
 
 references/research.md § Verify before answering owns the rule. Replay retains all three checks; Stop saves only A and B as silent notes for the next independently started person-facing turn, never feedback or a wake. It checks only lines

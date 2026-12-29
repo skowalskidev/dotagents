@@ -16,7 +16,6 @@ The ask closes only when obligations.py closes it on delivered evidence; a queue
 the ask is still open is re-opened here (2026-12-21: Simon's merge order for #2561 was claimed by the merge lane at
 11:15, never launched, then skipped as `running` for two hours; its OVERDUE line was 426th of 428).
 """
-# mainstream: {"capability":"ask-progress-watch","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/subprocess.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 # Closest checked: Temporal activity heartbeat timeouts (temporalio/temporal, 25.2k stars) and Celery's visibility
 # timeout redelivery (celery/celery, 29.4k stars) both re-dispatch a silent task, but each replaces the whole
 # Herdr-backed queue; this extends work_queue.py with the same heartbeat-timeout rule keyed on the ask.

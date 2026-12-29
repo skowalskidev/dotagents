@@ -10,7 +10,6 @@ records nothing.
 
   invoked(tool_name, tool_input) -> ["sk:<name>", ...]   the skills that tool event ran, in order, no repeats
 """
-# mainstream: Python stdlib shlex (CPython standard library, ships with every Python), https://docs.python.org/3/library/shlex.html
 from pathlib import Path
 import os
 import re

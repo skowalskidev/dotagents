@@ -252,35 +252,9 @@ refuses a landing without them. TEST: the hand-back shows one evidence table per
 **DO open the source of a tool or bot before writing a rule about it, and name in `Evidence:` what it reads.** TEST: that file is named.
 Source: 2026-12-24, a rule told agents to open their own watch while the bot already read the project's list.
 
-### Search for reuse first (any change to bin/ or hooks/ code)
-
-**DO search for an existing package, repo or official tool feature that solves the failure CLASS before
-drafting any code in `bin/` or `hooks/`,** never just the instance: maintained packages (PyPI, npm,
-Homebrew), GitHub repos (stars, last push via `gh api repos/<owner>/<repo>`) and the host tool's own
-features (Claude Code, Codex, git, the OS). NUMBER: at least one checked candidate per component; a
-`custom` row stands only beside the candidates it beat.
-Record it in a commit body as a `Reuse: <failure class>` block, the `## Reuse` table of
-`references/code-best-practices.md` § Reuse table plus an Adoption column:
-
-```
-Reuse: deferred follow-up after a PR event
-| Component | Upstream | Adoption | Source | Verdict |
-|---|---|---|---|---|
-| Trigger | Beads | 29.7k stars | https://github.com/gastownhall/beads | decide replaces obligations.py; migration cost |
-| Trigger | GitHub Actions pull_request closed | official | https://docs.github.com/actions | reject fires in CI, not the session |
-| Trigger | nothing upstream does a session-local PR wait | n/a | https://docs.temporal.io/ | custom |
-```
-
-Verdicts: `reuse`, `extend`, `replace`, `reject <reason>`, `decide <trade-off>`, `custom`.
 **DO record every package, repo or tool a change adopts in its existing manifest** (`dotfiles/Brewfile`, the
 PACKS list in `bin/install-third-party-skills.sh`, or a `# deps: github <owner>/<repo>` pin comment) so
 `bin/deps_update.py` keeps it current nightly (`references/session-performance.md` § Nightly learning).
-**DO mark `decide` when a candidate would replace the whole part, not just the patch, and name it in the
-hand-back as one Simon decision with its trade-off;** DON'T patch silently past it. `bin/config-land-check.py`
-refuses a landing that changes `bin/` or `hooks/` code (tests excluded) without a valid block and prints
-each `decide` row as `Simon decision for the hand-back`. TEST: every config landing touching that code
-carries the block (the fix for a dropped-ask repair hand-written into `bin/obligations.py` before anyone
-looked for an existing tracker).
 
 ## Step 4 · Generalize — the core craft
 
@@ -481,16 +455,14 @@ around with an exception.
   language =, together + (<the SLI it moves>)`, all ten, `=` for no effect; the check prints one to copy),
   beside the `Evidence:` block and `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
   without any of the three. Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
-- **DO write the two receipts the land check also requires in the first commit body:**
-  `Capabilities: ["<id>"]` with one `mainstream: {...}` JSON receipt per capability
-  (`references/code-best-practices.md` § Reuse table), and `Acceptance: [...]` JSON naming a catalog
+- **DO write `Acceptance: [...]` JSON in the first commit body,** naming a catalog
   test, a distinct telemetry isolation test and a native signal (`references/contracts-and-outcomes.md`).
   Read the `receipts:` line `config-land-check.py --diff` prints before queuing; queue only on
   `receipts: OK`.
   **DO preview every unit of a stack before the first one is queued:** `config-land-check.py --preview --on <the unit below>`
   (own receipts and the quick checks, about a minute each).
   TEST: no land attempt fails on a missing receipt (the fix for two land cycles lost
-  on `missing upfront capability inventory` then `missing Acceptance: JSON`, 2026-12-17).
+  on missing receipts, 2026-12-17).
 - **DO hand back a NEW capability (a connector, skill, hook or engine feature) with a before/after
   journey table, unprompted:** one row per step Simon or the agent takes, Before and After columns,
   then the proof run. **DO put a design adopted from outside practice before `references/research.md`

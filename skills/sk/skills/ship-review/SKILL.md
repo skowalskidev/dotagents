@@ -40,13 +40,8 @@ at the boundary, never per consumer). A missing wrapper, frame, provider or prop
 bypasses an existing owner, or an unproven outside path, is a finding. TEST: the report names, per
 newly mounted shared part, the caller compared against, and per new reader, the owner it goes through.
 
-**DO run a reuse lens in every review, at every tier that reviews, and hand it to every judge:** for each
-component the diff implements (protocol loop, turn-taking, interruption, retry, parser, routing, guard),
-name the model-native feature, official SDK or maintained library that covers it, from its owner's current
-docs, and compare with the PR's `## Reuse` table (`references/code-best-practices.md` § Reuse table).
-Hand-rolled logic where one exists is a HIGH blocker, never a nit: the fix replaces it with the upstream.
-Record each with `python3 ~/.agents/bin/kpi.py reuse-finding --pr <url> --component <c> --upstream <u>
---source <owner doc>`. TEST: the report names, per component, the upstream checked and its link.
+Record each custom-over-upstream finding with `python3 ~/.agents/bin/kpi.py reuse-finding --pr <url> --component <c> --upstream <u>
+--source <owner doc>`. The finding names the component and the upstream's owner documentation.
 
 **DO run a naming lens in every review of product code, at every tier that reviews:** check each new module,
 type, interface, table, column, route, event and screen word against the repository's glossary and

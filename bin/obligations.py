@@ -1207,11 +1207,6 @@ def product_gate(root, repo, pr, head, body, fetch_checks):
             or item.get('branch')!=branch or baseline['feature']!=item.get('feature') or item.get('pr') not in ('',str(pr))
             or item.get('state')!='open' or {c['id']:c['text'] for c in baseline['criteria']}!={c['id']:c['criterion'] for c in item['criteria']}):
         return ['Acceptance: frozen plan and accepted native feature baseline must match the shipping branch']
-    guard=_sibling('capability_guard','capability_receipts.py')
-    receipts,errors=guard.capability_records(body)
-    required={k for c in item['criteria'] for k in c['capabilities']}
-    if errors or len(receipts)!=len(required) or {r['capability'] for r in receipts}!=required:
-        return ['Acceptance: mainstream receipts must cover the planned capabilities']+errors
     facts=fetch_checks(item['criteria'])
     if facts.get('headRefOid')!=head or fc.git(root,'rev-parse','HEAD')!=head or item['base']==head:
         return ['Acceptance: native test head and checkout must match the changed PR head']
@@ -1223,9 +1218,6 @@ def product_gate(root, repo, pr, head, body, fetch_checks):
     if (not re.fullmatch('[0-9a-f]{40}',parent) or not ancestor(item['base'],parent)
             or not ancestor(parent,fc.git(root,'rev-parse',product_main(root))) or not ancestor(parent,head)):
         return ['Acceptance: first PR parent must be the frozen base or an authenticated default branch advance']
-    dependencies=guard.dependency_errors(root,parent,head,receipts)
-    if dependencies:
-        return ['Acceptance: '+e for e in dependencies]
     proofs={}
     for c in item['criteria']:
         if fc.git(root,'rev-parse',head+':'+c['workflow'])!=c.get('workflow_blob'):
@@ -1240,7 +1232,7 @@ def product_gate(root, repo, pr, head, body, fetch_checks):
         if current.get('pr') not in ('',str(pr)) or current['state']!='open':
             return ['Acceptance: plan already bound or completed']
         if current.get('head')!=head or current.get('pr')!=str(pr):
-            append_locked(common,dict(t='product-arm',id=item['id'],pr=str(pr),head=head,receipts=receipts,proofs=proofs))
+            append_locked(common,dict(t='product-arm',id=item['id'],pr=str(pr),head=head,proofs=proofs))
     return []
 
 
@@ -2694,12 +2686,10 @@ def deploy_rows(root, reading, now):
 
 def product_units_inputs(root, merged_prs, since, now):
     """Join the independent merged inventory to the criterion plan and its actual source-offset observations."""
-    import datetime as dt
     if merged_prs is None:
-        return None,None
+        return None
     items = store_state(product_root(root))[0].values()
-    guard = _sibling('capability_guard','capability_receipts.py')
-    landings,features = [],[]
+    landings = []
     for pr in merged_prs:
         at = _local(pr.get('mergedAt'))
         if not at or not since<=at<=now:
@@ -2719,12 +2709,7 @@ def product_units_inputs(root, merged_prs, since, now):
                 smoke_checks=[e for e in item.get('checks',[]) if e.get('query_sha256') and e['criterion']==c['id'] and e['kind']=='smoke'],
                 checks=[e for e in item.get('checks',[]) if e.get('query_sha256') and e['criterion']==c['id'] and
                         e['kind']=='real-use' and (e['result']=='fail' or e['sha256']==confirmed)]))
-        if not trusted or not item.get('armed_at'):
-            features.append(dict(key=key+'#unknown',mainstream_checked=None))
-        for name in sorted({k for c in criteria for k in c['capabilities']}):
-            features.append(dict(key=key+'#'+name,mainstream_checked=trusted and any(r['capability']==name and
-                            not guard.validate_capability(r,dt.date.fromtimestamp(at)) for r in item.get('receipts',[]))))
-    return landings,features
+    return landings
 
 
 def store_state(root):
@@ -2831,7 +2816,7 @@ def state_of(rows, kept=()):
                 item.update(criteria=r['criteria'],recovered_at=r['ts'])
                 take_owner(item, r)
             elif t=='product-arm':
-                item.update(pr=r['pr'],head=r['head'],receipts=r['receipts'],proofs=r['proofs'],armed_at=r['ts'],checks=[],verified={},state='open')
+                item.update(pr=r['pr'],head=r['head'],proofs=r['proofs'],armed_at=r['ts'],checks=[],verified={},state='open')
             else:
                 item.setdefault('checks',[]).append(r)
                 item.setdefault('verified',{}).pop(r['criterion'],None)

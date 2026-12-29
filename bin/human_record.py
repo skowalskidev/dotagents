@@ -31,7 +31,6 @@ every transcript changed in the window. It cannot add words that are not typed t
 CLI: receive (signed lines on stdin) | sync (push verified lines to every registered machine) | list | backfill
 Env: DECISION_LEDGER_HOME (state dir, tests), HUMAN_RECORD_NOW (ISO clock, tests).
 """
-# mainstream: Python stdlib fcntl.flock + hmac, the store decision_ledger.py already uses, https://docs.python.org/3/library/fcntl.html
 
 from __future__ import annotations
 

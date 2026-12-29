@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"bash-guards-share-one-start","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/os.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """bash-guards.py: started by hooks/bash-guards.sh, the one PreToolUse hook for Bash. It runs every guard of contracts/bash_guards.json and answers for all.
 
 Before, the host started 18 programs for each command. On a busy machine the starts alone passed the time limits, and a

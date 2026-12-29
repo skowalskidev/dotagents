@@ -15,7 +15,6 @@ open ask is called done, no case the last passing version got right is lost, and
 run out (three runs in a row had passed with the same 7 of 31 wrong, 25 Dec 2026). bin/config-land-check.py refuses a changed
 bin/ask_audit.py without that pass (problem()). Everything stays in state/auditor: his words are private.
 """
-# mainstream: {"capability":"ask-score","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 import argparse
 import fcntl
 import hashlib

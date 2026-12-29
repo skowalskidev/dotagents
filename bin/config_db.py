@@ -23,7 +23,6 @@ Connection: Postgres' own files in ~/.config/agents/config-db (or CONFIG_DB_HOME
 section, pgpass with the password. This program never reads the password.
 CONFIG_DB_LOGIN picks another login of the same database; its default is `user` in the section.
 """
-# mainstream: psql, libpq service file and password file, https://www.postgresql.org/docs/current/libpq-pgservice.html
 import argparse
 import calendar
 import collections

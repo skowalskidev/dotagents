@@ -281,21 +281,25 @@ class Outcomes(unittest.TestCase):
         suite.write_text("CRITERIA=[('count','observed count')]\ndef check_count(): return run(['python', 'example.test.py'])\n")
         source = self.root/'orchestrator-log.jsonl'
         source.write_text(json.dumps(dict(t='observation-sample',epoch=90,count=8))+'\n')
-        criterion = dict(id='count',capability='counts',catalog='count',test='example.test.py#test_count',
+        criterion = dict(id='count',catalog='count',test='example.test.py#test_count',
                          isolation_test='example.test.py#test_logging_failure',signal='measured count',
                          source=source.name,check=dict(where={'t':'observation-sample'},field='count',op='ge',value=3),
                          cadence_seconds=300,deadline_seconds=1800)
         def body(c):return 'Outcome: reads live counts\nObserve: within 30 minutes\nAcceptance: '+json.dumps([c])
-        self.assertEqual(outcome.acceptance_errors(body(criterion),self.root,['counts']),[])
+        self.assertEqual(outcome.acceptance_errors(body(criterion),self.root),[])
+        self.assertEqual(outcome.acceptance_errors(body(dict(criterion,capability='counts')),self.root),[])
+        old = dict(criterion,capability='counts')
+        replaced = body(criterion)+'\n'+body(old)+'\nAcceptance replaces: ["count"]'
+        self.assertEqual(outcome.acceptance_rows(replaced),[criterion])
         suite.write_text(suite.read_text()+"\ndef check_isolated(): return run(['python', 'example.test.py'])\n")
         alternate=dict(criterion,isolation_catalog='isolated')
         # The registry uses a literal catalog; extend its literal declaration as the real owner does.
         suite.write_text(suite.read_text().replace("CRITERIA=[('count','observed count')]","CRITERIA=[('count','observed count'),('isolated','isolation')]"))
-        self.assertEqual(outcome.acceptance_errors(body(alternate),self.root,['counts']),[])
-        self.assertTrue(outcome.acceptance_errors(body(dict(alternate,isolation_catalog='missing')),self.root,['counts']))
+        self.assertEqual(outcome.acceptance_errors(body(alternate),self.root),[])
+        self.assertTrue(outcome.acceptance_errors(body(dict(alternate,isolation_catalog='missing')),self.root))
         for invalid in (dict(source='../outcomes.json'),dict(test='example.test.py#unseen'),
                         dict(catalog='other'),dict(cadence_seconds=0)):
-            self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root,['counts']))
+            self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root))
         prepared=outcome.arm_config_observation(self.root,'abc',body(criterion),now=95)
         self.assertTrue(prepared['staged'])
         with source.open('a') as fh:

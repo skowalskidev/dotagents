@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"questions-to-him-stay-listed","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/re.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """asked_questions.py: a question put to Simon stays listed until he answers it, or somebody withdraws it with a reason.
 
   asked_questions.py show --root DIR [--days N]   read-only: the questions without an answer, last asked first

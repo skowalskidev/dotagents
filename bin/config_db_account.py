@@ -5,7 +5,6 @@ the first one out. One browser sign-in gives the key; from then on no human type
 
 The key and the connection travel in the request's body or header over TLS, never on a command line or a screen.
 """
-# mainstream: Supabase Management API + Vault, https://supabase.com/docs/reference/api/introduction, https://supabase.com/docs/guides/database/vault
 import getpass
 import json
 import os

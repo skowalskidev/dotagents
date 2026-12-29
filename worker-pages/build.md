@@ -88,5 +88,4 @@ DO route around a config defect blocking Simon's ask (another route); queue its 
 `.context/config-lessons.md` for session end, unless the ask is config, no route exists or he says fix now.
 DO send it, and each config wish or lesson, to the config Sub-orchestrator: it repairs and lands
 (`references/parallelization.md` § Agent roles).
-
 TEST: no repair runs while his ask waits.

@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"merge-reads-its-check","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 """merge_record.py: the one record of what was checked, and what was left open on purpose, per pull request and exact commit.
 
   merge_record.py show  --repo o/n --pr N --head SHA                       PASS, or what is still open (exit 1)

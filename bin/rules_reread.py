@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"reread-changed-instructions","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":160287,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-24","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.358 released 2026-12-24"},"decision":{"kind":"extend"}}
 """A running agent reads a landed change of its always-loaded text once, as the changed lines. No restart.
 
 WHY (Simon, 24 Dec: "so do we need a restart or just reading the confgi on all agents and sub agents to update

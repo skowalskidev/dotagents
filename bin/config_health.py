@@ -57,7 +57,6 @@ running session. A part under ~/.agents is `config` (repair under rules/self-hea
 else is `outside` (a tool's own install, a project hook) and gets its fix named for Simon.
 Never prints a command's arguments or environment: only a part's name and the path that failed.
 """
-# mainstream: Healthchecks.io (10.6k stars, BSD-3, https://healthchecks.io/docs/) and Prometheus absent_over_time
 # (https://prometheus.io/docs/prometheus/latest/querying/functions/) are the standard dead man's switch; both need
 # an external account or an always-on server, which this single-user config avoids (rules/process.md: no
 # persistent process). `claude mcp list` (Claude Code's own health check) spawns every server, ~60 s, too slow for

@@ -10,7 +10,6 @@ messages between agents, whose text goes along when the profile is on in bin/ite
 Each write waits in a private folder and bin/config_db.py sends it later (a message with its hourly drain), so nobody waits for the database here. A row has an id
 made from what it says: the same row sent twice stands there once. Nothing in here raises: the caller's own work is done.
 """
-# mainstream: transactional outbox, a local write now and one sender later, https://microservices.io/patterns/data/transactional-outbox.html
 import json
 import os
 from pathlib import Path

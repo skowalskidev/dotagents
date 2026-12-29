@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# mainstream: {"capability":"short-replies","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
 """Every reply Simon reads: his part first, then only what he needs to act or decide.
 
 rules/communication.md § Answer first owns the rule. Two layers carry it, in this order:

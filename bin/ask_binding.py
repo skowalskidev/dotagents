@@ -33,7 +33,6 @@ CLI
 T defaults to this Claude session's transcript (CLAUDE_CODE_SESSION_ID). Env: ASK_BINDING_STATE (state file),
 ASK_BINDING_NOW (epoch, tests).
 """
-# mainstream: {"capability":"relayed-ask-binding","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/re.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 # Closest checked: dialogue state tracking in Rasa (https://github.com/RasaHQ/rasa) resolves a reference to an earlier
 # turn's slot, but needs a trained NLU pipeline and its own message store; this extends the transcript readers the
 # config already owns (obligations.py ask ids, human_record.py typed texts) with the same "newest open slot" rule.

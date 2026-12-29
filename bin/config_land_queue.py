@@ -284,8 +284,6 @@ def landing_lines_missing(root):
     missing = "" if any(line.strip().startswith("KPI:") for line in bodies.splitlines()) else "a `KPI:` line"
     if not missing and hasattr(lc, "evidence_missing"):
         missing = lc.evidence_missing(bodies)
-    if not missing and base and hasattr(lc, "reuse_missing"):
-        missing = lc.reuse_missing(bodies, lc.changed_files(str(root), base, "HEAD"))
     if missing and hasattr(lc, "record_receipts"):
         lc.record_receipts([missing])  # refused here, so unchecked() below never counts it
     return missing

@@ -12,7 +12,6 @@
 It takes over an empty project of that name, and stops before it makes anything when one is in use, when the address signed in is none of the profile's, or when its two free projects are in use.
 Guide: references/config-database.md, "A database of its own for one agent".
 """
-# mainstream: Supabase Management API, https://supabase.com/docs/reference/api/introduction; GitHub CLI, https://cli.github.com/manual/gh_secret_set
 import argparse
 import json
 from pathlib import Path

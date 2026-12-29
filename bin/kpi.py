@@ -337,7 +337,7 @@ SLOS = {
 # one was written on 22 Dec 2026. So the nightly run records every long chat's day itself.
 TEN = ("coverage", "quality", "speed", "observation", "giants", "accuracy", "business", "words", "language", "together", "lean")
 # number -> (the worst value that meets it, True when higher is better, shown as a share)
-DAY_TARGETS = {1: (2, False, True), 2: (5, False, True), 3: (5, False, False), 4: (100, True, True), 5: (100, True, True),
+DAY_TARGETS = {1: (2, False, True), 2: (5, False, True), 3: (5, False, False), 4: (100, True, True), 5: (90, True, True),
                6: (100, True, True), 7: (100, True, True), 8: (0, False, False), 9: (0, False, False), 10: (100, True, True), 11: (1, False, True)}
 LONG_REPLIES, FRESH_ROW_S = 10, 48 * 3600
 RECORDED_BY_H = 9  # from this hour a day with no record is shown as unread, so a night that did not run is seen
@@ -515,9 +515,11 @@ def shared_readings(start, end, root=CONFIG, state=None):
         return max(rows, key=lambda r: _parse_ts(r["at"]), default=None)
 
     log = Path(os.environ.get("AGENT_ORCHESTRATOR_LOG") or state / "orchestrator-log.jsonl")
-    got = newest(log, lambda r: r.get("t") == "reuse-kpi")
-    out[5] = _reading(5, unread="no reuse-kpi row in 2 days") if not got else _reading(
-        5, round(100 * (got["prs"] - got["gap"]) / got["prs"]) if got["prs"] else None, none="no PR to judge")
+    got = newest(log, lambda r: r.get("t") == "reuse-findings")
+    if not got or "findings" not in got or got.get("unread_repos"):
+        out[5] = _reading(5, unread="review finding counts unavailable")
+    else:
+        out[5] = _reading(5, round(100 * max(0, got["prs"] - got["findings"]) / got["prs"]) if got["prs"] else None, none="no PR to judge")
     try:  # a point counts once somebody who didn't build it saw it work; one nobody marked is no match (ask_audit.mark refuses the builder)
         got = ask_audit.score_now(end)
         out[6] = _reading(6, round(100 * got["works"] / got["total"]) if got["total"] else None, unread="" if got["total"] else "no point is on record")
@@ -1359,13 +1361,6 @@ def part_observations(events, since, now, landings=()):
                 detection=dict(detection(failures.values()),byPart={p:detection(rs) for p,rs in groups.items()}))
 
 
-def adoption_coverage(features):
-    reviewed = sum(f.get('mainstream_checked') is True for f in features)
-    missing = sum(f.get('mainstream_checked') is False for f in features)
-    unknown = len(features)-reviewed-missing
-    return dict(recorded=reviewed, missing=missing, unknown=unknown,
-                recordedRatio=reviewed/(reviewed+missing) if reviewed+missing and not unknown else None)
-
 
 def product_inputs(state, since, now, ledger_paths):
     """Only reconciled repo/viewer inventory covers a time interval. A missing day stays unknown."""
@@ -1420,9 +1415,9 @@ def product_inputs(state, since, now, ledger_paths):
     fresh=lag<=scheduled_tasks.FLEET_PERIOD+scheduled_tasks.FLEET_GRACE
     complete=bool(groups) and not uncovered and fresh
     end=through if complete else now
-    landings, features = {}, {}
+    landings = {}
     for group in groups.values():
-        units, items = obligations.product_units_inputs(Path(group['root']),list(group['prs'].values()),since,end)
+        units = obligations.product_units_inputs(Path(group['root']),list(group['prs'].values()),since,end)
         for unit in units or []:
             url = unit['key'].rsplit('#',1)[0]
             change = landings.setdefault(url,dict(key=url,landed_at=unit['landed_at'],criteria=[]))
@@ -1432,9 +1427,7 @@ def product_inputs(state, since, now, ledger_paths):
             checks = timed(unit.get('checks',[]))
             change['criteria'].append(dict(unit,checks=checks,smoke_checks=timed(unit.get('smoke_checks',[])),
                                            unknown_checks=len(checks)!=len(unit.get('checks',[]))))
-        for item in items or []:
-            features[item['key']] = item
-    return list(landings.values()),list(features.values()),dict(scopes=len(groups),uncovered=uncovered,
+    return list(landings.values()),dict(scopes=len(groups),uncovered=uncovered,
             status='complete' if complete else 'partial' if landings else 'unknown',
             fromEpoch=since,observedThrough=through if cutoffs and through>since and not uncovered else None,
             requestedThrough=now,unobservedTailSeconds=lag if cutoffs and not uncovered else None,
@@ -1450,19 +1443,10 @@ def _gh_pr(repo, pr):
         return {}
 
 
-# KPIS.md Build on giants, reuse rows: every standard or deep PR names, per component, the model-native feature,
-# official SDK or library that covers it (references/code-best-practices.md § Reuse table), and review findings of
-# hand-rolled logic over a listed upstream stay rare. The one parser is bin/capability_receipts.py.
-REUSE_SLO = {"missingTable": 0, "findingsPerPr": 0.1}
-ANY_TIER = re.compile(r"(?im)\btier\b\W{0,3}(?:hotfix|light|standard|deep)\b|\b(?:hotfix|light|standard|deep)\W{0,3}tier\b")
+# KPIS.md Build on giants: independent custom-over-upstream review findings per PR.
+REUSE_SLO = {"findingsPerPr": 0.1}
 EXEMPT_TIER = re.compile(r"(?im)^\W*tier\W*:?\W*(?:light|hotfix)\b")
 
-
-def _reuse_guard():
-    spec = importlib.util.spec_from_file_location("mainstream_first_guard", CODE / "bin/capability_receipts.py")
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
-    return guard
 
 
 def _gh_authored_prs(repo, since_date):
@@ -1501,10 +1485,9 @@ def record_reuse_finding(pr, component, upstream, source, state=STATE, now=None)
 
 
 def reuse(days=7, state=STATE, now=None, repos=None, list_prs=_gh_authored_prs):
-    """Reuse-table coverage of the viewer's standard and deep PRs and custom-over-upstream findings per PR."""
+    """Independent custom-over-upstream review findings per standard/deep PR."""
     now = now or time.time()
     since = now - days * DAY
-    guard = _reuse_guard()
     repos = reuse_repos(state) if repos is None else repos
     prs, unread = [], []
     for repo in repos:
@@ -1513,29 +1496,21 @@ def reuse(days=7, state=STATE, now=None, repos=None, list_prs=_gh_authored_prs):
             unread.append(repo)
             continue
         prs += [r for r in rows if not r.get("isDraft") and not EXEMPT_TIER.search(r.get("body") or "")]
-    missing = [r["url"] for r in prs if guard.reuse_rows(r.get("body") or "") is None]
-    invalid = [r["url"] for r in prs if r["url"] not in missing and guard.reuse_errors(r.get("body") or "")]
-    untiered = [url for url in missing if not ANY_TIER.search(next(r.get("body") or "" for r in prs if r["url"] == url))]
     findings = [f for f in _jsonl(reuse_findings_path(state)) if isinstance(f.get("at"), (int, float)) and f["at"] >= since]
-    out = dict(windowDays=days, repos=len(repos), unreadRepos=unread, prs=len(prs), validTable=len(prs) - len(missing) - len(invalid),
-               missingTable=len(missing), invalidTable=len(invalid), missingUrls=missing, invalidUrls=invalid,
-               missingWithoutTier=len(untiered), withoutTierUrls=untiered,  # merged past the gate, which asks for a tier
+    out = dict(windowDays=days, repos=len(repos), unreadRepos=unread, prs=len(prs),
                findings=len(findings), findingsByPr={u: sum(f["pr"] == u for f in findings) for u in sorted({f["pr"] for f in findings})},
                findingsPerPr=round(len(findings) / len(prs), 3) if prs else None)
-    out["validTableRatio"] = round(out["validTable"] / len(prs), 3) if prs else None
-    out["slo"] = dict(REUSE_SLO, met=None if unread or not prs else
-                      (out["missingTable"] + out["invalidTable"] == 0 and out["findingsPerPr"] <= REUSE_SLO["findingsPerPr"]))
+    out["slo"] = dict(REUSE_SLO, met=None if unread or not prs else out["findingsPerPr"] <= REUSE_SLO["findingsPerPr"])
     return out
 
 
 def record_reuse(result, now=None):
-    """Counts only, for the acceptance observation (orchestrator-log.jsonl, t=reuse-kpi)."""
+    """Independent review finding counts, for orchestrator-log.jsonl, t=reuse-findings."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import orchestrator_log
-    row = dict(t="reuse-kpi", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
-               prs=result["prs"], missing_table=result["missingTable"], invalid_table=result["invalidTable"],
-               without_tier=result["missingWithoutTier"], unread_repos=len(result["unreadRepos"]), findings=result["findings"],
-               gap=result["missingTable"] + result["invalidTable"] + len(result["unreadRepos"]))
+    row = dict(t="reuse-findings", at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
+               prs=result["prs"], unread_repos=len(result["unreadRepos"]), findings=result["findings"],
+               findings_per_pr=result["findingsPerPr"])
     orchestrator_log._append([row], orchestrator_log.log_path())
     return row
 
@@ -1995,26 +1970,16 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     root = state.parent
     history = config_landing_history(root,window_start)
     config = outcome_verification.config_observations(history, records, window_start, now)
-    products, features, inventory = product_inputs(state, window_start, now, ledgers)
-    guard_spec = importlib.util.spec_from_file_location('mainstream_first_guard', CODE/'bin/capability_receipts.py')
-    guard = importlib.util.module_from_spec(guard_spec)
-    guard_spec.loader.exec_module(guard)
-    config_features = guard.config_feature_units(root,config,now) if config else []
+    products, inventory = product_inputs(state, window_start, now, ledgers)
     # A window may begin before the reporting period. Keep its start for quiet/missed slots.
     cadence = part_observations(observation_events, window_start, now, [*config,*products])
     product_checks = observation_coverage(products,inventory['observedThrough'] if inventory['status']=='complete' else now)
-    product_features = adoption_coverage(features)
     if inventory['status']!='complete':
         product_checks['knownLandingsOnTimeRatio'] = product_checks['onTimeRatio']
         product_checks['onTimeRatio'] = None
-        product_features['knownFeaturesRecordedRatio'] = product_features['recordedRatio']
-        product_features['recordedRatio'] = None
     out['observability'] = dict(config=observation_coverage(config,now),products=product_checks,
                                 productInventory=inventory,**cadence)
-    out['buildOnGiants'] = dict(config=adoption_coverage(config_features),products=product_features,
-                                productInventory=inventory)
-    if with_gh:
-        out['buildOnGiants']['reuse'] = reuse(days, state, now)
+    out['buildOnGiants'] = dict(reuse=reuse(days, state, now) if with_gh else None)
     return out
 
 
