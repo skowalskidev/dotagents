@@ -124,8 +124,27 @@ def git(root, *args) -> str:
 
 def changes(root, base) -> dict:
     """{path: status letter} between the merge base with main and HEAD; a rename counts as a delete and an add."""
-    rows = git(root, "diff", "--no-renames", "--name-status", f"{base}...HEAD").splitlines()
-    return {path: status for status, path in (row.split("\t", 1) for row in rows)}
+    got = git(root, "diff", "--no-renames", "--name-status", "-z", f"{base}...HEAD").split("\0")  # -z: each name as it is
+    return dict(zip(got[1::2], got[::2]))
+
+
+def hunks(root, base, *paths) -> list:
+    """The body lines of each hunk of `base...HEAD`, signs kept. A header is told by its place, never by how a line begins, a
+    file git would call binary is read too, and only a newline ends a line."""
+    r = subprocess.run(["git", "--literal-pathspecs", "-C", str(root), "diff", "--text", "--no-ext-diff", "--no-textconv", "--no-color",
+                        "-U0", "--no-renames", f"{base}...HEAD", "--", *paths], capture_output=True)
+    if r.returncode:
+        raise ValueError(f"git diff failed: {r.stderr.decode(errors='replace').strip()[:200]}")
+    out, inside = [], False
+    for line in r.stdout.decode("utf-8", "replace").split("\n"):
+        if line.startswith("@@"):
+            out.append([])
+            inside = True
+        elif line.startswith("diff --git "):
+            inside = False
+        elif inside and line.startswith(("+", "-")):
+            out[-1].append(line)
+    return out
 
 
 def is_test(path: str) -> bool:
@@ -313,8 +332,7 @@ def weaker_guards(root, base, changed: dict, state: Path, projects: Path, live: 
 
 
 def removes_lines(root, base, path: str) -> bool:
-    lines = git(root, "diff", f"{base}...HEAD", "--", path).splitlines()
-    return any(x[:1] == "-" and x[:3] != "---" and x[1:].strip() for x in lines)
+    return any(x[0] == "-" and x[1:].strip() for hunk in hunks(root, base, path) for x in hunk)
 
 
 def naming(root, base, live: Path) -> list:
@@ -323,8 +341,9 @@ def naming(root, base, live: Path) -> list:
     identity = live / "identity.local.json"
     sys.path.insert(0, str(HERE))
     import boundaries
-    added = [x[1:] for x in git(root, "diff", "-U0", "--no-renames", f"{base}...HEAD").splitlines() if x.startswith("+")]
-    text = "\n".join([*added, git(root, "log", "--format=%B", f"{base}..HEAD")])
+    added = [x[1:] for hunk in hunks(root, base) for x in hunk if x[0] == "+"]
+    named_files = [path for path, status in changes(root, base).items() if status != "D"]
+    text = "\n".join([*added, *named_files, git(root, "log", "--format=%B", f"{base}..HEAD")])
     saved = os.environ.get("AGENT_IDENTITY_FILE")
     os.environ["AGENT_IDENTITY_FILE"] = str(identity)
     boundaries.foreign_names.cache_clear()
@@ -367,11 +386,12 @@ def passing_only(root, base, changed: dict, classify=None) -> list:
     if not paths:
         return []
     blocks = [[]]
-    for line in git(root, "diff", "-U0", "--no-renames", f"{base}...HEAD", "--", *paths).splitlines():
-        if line.startswith("+") and not line.startswith("+++") and line[1:].strip():
-            blocks[-1].append(line[1:].strip())
-        elif blocks[-1]:
-            blocks.append([])
+    for hunk in hunks(root, base, *paths):
+        for line in [*hunk, ""]:
+            if line.startswith("+") and line[1:].strip():
+                blocks[-1].append(line[1:].strip())
+            elif blocks[-1]:
+                blocks.append([])
     blocks = [" ".join(block) for block in blocks if block]
     if not blocks:
         return []

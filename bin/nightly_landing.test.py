@@ -290,6 +290,11 @@ def test_a_night_lands_nothing_that_names_another_profiles_work(tmp):
     write(root, {"README.md": "x\nwait for the build again\n"})
     git(root, "commit", "-qam", "docs: what ShopCo-Inc taught")
     check("a name in a commit text waits", len(said()) == 1, str(said()))
+    for path, text, what in (("data/blob", "x\0 shopco-live\n", "a file with a NUL byte"), ("docs/shopco-live.md", "", "the name of an empty file")):
+        write(root, {path: text})
+        git(root, "add", "-A")
+        git(root, "commit", "-qm", "docs: a file")
+        check(f"a name in {what} waits", len(said()) == 1, str(said()))
     (live / "identity.local.json").write_text("{broken")
     check("names nobody can check wait", len(said()) == 1 and "cannot be checked" in said()[0], str(said()))
 
@@ -317,6 +322,28 @@ def test_a_night_judges_every_added_block_in_one_call(tmp):
     check("every added block is in it", seen and sorted(seen[0].split("\n\n")) == sorted(v.strip() for v in forms.values()), str(seen))
 
 
+def test_a_night_judge_and_name_check_read_every_added_byte(tmp):
+    root = tmp / "bytes"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"README.md": "x\n", "contracts/words.json": "{\n-- a rule\n}\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    write(root, {"rules/plus.md": "++ b/plus keep this today\n", "rules/nul.md": "nul\0byte line\n", "rules/caf\u00e9.md": "accented name line\n",
+                 "rules/return.md": "first\rafter a return\n", "contracts/words.json": "{\n}\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "lines a header test, a binary file or a quoted name would hide")
+    seen = []
+
+    def judge(text):
+        seen.append(text)
+        return {"text": text, "class": "PERMANENT", "lands": True, "source": "haiku"}
+    with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(tmp / "bytes.jsonl")}):
+        nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
+    for words in ("++ b/plus keep this today", "byte line", "accented name line", "after a return"):
+        check(f"the judge reads {words!r}", words in "".join(seen), str(seen))
+    check("a removed line that begins with dashes counts", nl.removes_lines(root, "HEAD~1", "contracts/words.json"))
+
+
 def main():
     with tempfile.TemporaryDirectory() as raw:
         test_a_night_lands_nothing_that_names_another_profiles_work(Path(raw).resolve())
@@ -325,6 +352,7 @@ def main():
         landings(Path(raw).resolve())
         test_a_night_lands_no_order_that_is_only_true_today(Path(raw).resolve())
         test_a_night_judges_every_added_block_in_one_call(Path(raw).resolve())
+        test_a_night_judge_and_name_check_read_every_added_byte(Path(raw).resolve())
         imported_part(Path(raw).resolve())
     print("\n".join("FAIL " + f for f in FAILS) or f"nightly_landing: PASS ({COUNT[0]} checks)")
     return 1 if FAILS else 0
