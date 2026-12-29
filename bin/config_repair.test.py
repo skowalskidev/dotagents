@@ -57,7 +57,8 @@ class Case(unittest.TestCase):
         import config_home, config_rooms, obligations  # noqa: E401
         self.real_week = getattr(cr, "fresh_week", None)
 
-        def take(agent, area=None, lease="", cwd=None, ident=None, home=None):
+        def take(agent, area=None, lease="", cwd=None, ident=None, home=None, ram_gib=None):
+            self.assertEqual(ram_gib, cr.AGENT_GIB)
             self.homes.append(home)
             got = self.base("do", "task_claim", area=area, id=ident)[1]["rows"]
             return (0, {"task": dict(got[0])}) if got else (3, {"why": "nothing fits"})
@@ -77,6 +78,7 @@ class Case(unittest.TestCase):
     def agent(self, status):
         def start(prompt, folder, login=None):
             self.assertEqual(login, self.homes[-1], "the agent starts on the login whose place it took")
+            self.assertIn("local-capacity.py run --owner repair-", (folder / "prompt.md").read_text(), "2 GiB hold no build")
             self.started.append(prompt.read_text())
             if status:
                 (folder / "result.json").write_text(json.dumps({"status": status, "cause": "a wrong path", "shown": "read good"}))
@@ -291,7 +293,7 @@ class Queue(Case):
             waited.clear()
             self.at(T0)
             cr.write("again.json", {"at": T0 - 5, "until": until})
-            with mock.patch.object(config_rooms, "machine_room", lambda: {"free": free(clock[0])}):
+            with mock.patch.object(config_rooms, "machine_room", lambda gib: {"free": gib == cr.AGENT_GIB and free(clock[0])}):
                 return cr.quiet_look(sleep, lambda: clock[0])
         self.assertTrue(look(lambda t: t >= 60))
         self.assertEqual((clock[0], waited, cr.again_due()), (60, [False] * 3, True), "one look at a time, and the pass after it is due")

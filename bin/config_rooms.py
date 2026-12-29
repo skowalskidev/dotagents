@@ -38,8 +38,8 @@ import config_db as db  # noqa: E402
 NONE, AWAY, START, HOLD_S = 3, 75, "start", 600
 
 
-def machine_room():
-    """{name, free, why, offers, read_at} of this machine."""
+def machine_room(ram_gib=None):
+    """{name, free, why, offers, read_at} of this machine; `ram_gib` as in machine_allocator.fill_reason, else a whole slot."""
     import machine_allocator as alloc
     data = alloc.read_registry()
     here = next((m for m in data.get("machines", []) if m.get("local")), None)
@@ -58,7 +58,7 @@ def machine_room():
         pace = alloc.read_pacing().get(here["name"]) if alloc.pacing_on() else None
         if pace:
             load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
-    why = alloc.fill_reason(here, load, data["machines"])
+    why = alloc.fill_reason(here, load, data["machines"], **({"ram_gib": ram_gib} if ram_gib else {}))
     can = (here.get("audit") or {}).get("capabilities") or {}
     return dict(name="machine/" + slug(here["name"]), free=why is None, why=why or "", read_at=at,
                 offers=sorted({slug(k) for k, yes in can.items() if yes} | {"macos" if sys.platform == "darwin" else "linux"}))
@@ -208,9 +208,9 @@ def db_profiles():
     return parser.sections()
 
 
-def take(agent, area=None, lease="30 minutes", cwd=None, profile=None, ident=None, home=None):
+def take(agent, area=None, lease="30 minutes", cwd=None, profile=None, ident=None, home=None, ram_gib=None):
     """(exit code, answer)."""
-    rooms = [machine_room(), read_login(agent, home)]
+    rooms = [machine_room(ram_gib) if ram_gib else machine_room(), read_login(agent, home)]
     if ident and not all(r["name"] for r in rooms):
         return AWAY, {"away": "this machine or login has no reading of its own"}
     known = [r for r in rooms if r["name"]]

@@ -437,6 +437,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A fault in the config is repaired by the config itself, with a limit on what that may cost.",
         "purpose": "Keeps the faults of the checks in one queue, starts one agent on the oldest, and runs one trial of an idea at a time.",
         "criteria": [
+            "One repair is charged 2 GiB, what an agent grows to; the memory that stays free is the allocator's, and a look waits for room at most 8 minutes and holds no lock meanwhile (bin/config_repair.test.py).",
             "One row per fault, however often the check finds it; a fault that is gone closes its row (bin/config_repair.test.py).",
             "A repair stops after 2 tries and stands as an open row with its reason; the queue stops at 5% of the week's limit, and it only watches until a day has passed and three different faults were written down, seven days at most.",
             "A login pays only when the overlay names it, up to its own 5%, and one that is not the config's own gets no fault that names another profile's work (test_the_second_login_pays_for_itself_and_gets_no_fault_of_another_profile).",

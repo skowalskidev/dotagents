@@ -1244,6 +1244,11 @@ class PastTheirDate(unittest.TestCase):
         whole = outcome.with_failures({'r': dict(id='r', criteria=[criterion])})['r']['criteria'][0]['checks']
         self.assertEqual({h['window_id'] for h in whole if h['result'] == 'fail'}, fails)
         self.assertEqual(len({h['window_id'] for h in whole}), len(whole))
+        reused = outcome.with_failures({'r': dict(id='r', criteria=[dict(criterion, checks=[dict(gone[0], event_at=9999.0, at=9999.0)])])})
+        self.assertEqual(len(reused['r']['criteria'][0]['checks']), len(gone)+1, 'an old place in the cut log is another failure')
+        moved = [dict(h, evidence='log-archived@'+str(n)) for n, h in enumerate(gone)]
+        again = outcome.with_failures({'r': dict(id='r', criteria=[dict(criterion, checks=moved)])})['r']['criteria'][0]['checks']
+        self.assertEqual(len(again), len(gone), 'the cut log rewrote where a check stands: still one check')
         with mock.patch.object(outcome, 'FAILURES_BYTES', 10):
             outcome.keep_failures([dict(row='r', criterion='c', at=9e6, evidence='new', check={})], 9e6)
         self.assertEqual([g['evidence'] for g in outcome._failures()], ['new'], 'failures over 35 days old leave the file')

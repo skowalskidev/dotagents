@@ -3548,6 +3548,14 @@ class FillFreeCapacity(unittest.TestCase):
         self.assertEqual(picks, [])
         self.assertIn('provider missing', notes['box'])
 
+    def test_a_task_measured_smaller_than_a_slot_is_charged_what_it_grows_to_and_the_floor_stays(self):
+        """29 Dec 2026: a repair agent of under 1 GiB waited all morning for 8 GiB on a Mac that had 6.4 free."""
+        mac = dict(MAC, _quiet_order=None)
+        why = lambda ram, **k: alloc.fill_reason(mac, dict(IDLE_MAC, mem_available_gib=ram), [mac], **k)  # noqa: E731
+        self.assertIn('4.0 GiB committed plus 4 GiB floor', why(6.4))
+        self.assertIsNone(why(6.4, ram_gib=2))
+        self.assertIn('plus 4 GiB floor', why(5.5, ram_gib=2))
+
     def test_small_server_fill_charges_the_candidate_and_existing_reservations_once(self):
         import copy
         machine=copy.deepcopy(LINUX)
