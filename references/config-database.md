@@ -119,7 +119,8 @@ production keys stay in that project's own store. The one entry in this database
 
 | When | Command |
 |---|---|
-| New SQL files landed | nothing: each fast-forward of the home machine's checkout runs them, a landing's too; by hand `config_db_setup.py update`. Only a checkout whose commit is in `origin/main`, with no loose file under `supabase/migrations`, runs them |
+| New SQL files landed | nothing: each fast-forward of the home machine's checkout runs them, a landing's too; by hand `config_db_setup.py update` |
+| SQL files on a branch, or not committed | nothing: only a checkout whose commit is in `origin/main`, with no loose file under `supabase/migrations`, runs them |
 | A login is missing | set-up again; it changes only what is missing |
 | Something looks wrong | `config_db_setup.py check`; each FAIL names its fix |
 | It grows | nothing: the nightly job moves messages 30 days after they were sent, and tasks finished 90 days ago that answer no ask, to `archive/` beside the unsent list. Words, decisions, proofs and the lines of the record files stay for good: about 800 lines in the first month, far under 1 MB. The check fails from 300 MB on (the [free plan](https://supabase.com/pricing) holds 500 MB) and names the two largest tables |
