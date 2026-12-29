@@ -179,6 +179,30 @@ class Queue(Case):
         self.assertIn("7d is at 95 %", said()[-1])
         self.assertEqual(self.started, [])
 
+    def test_no_room_on_the_hour_is_looked_at_again_until_there_is_room_or_the_next_hour(self):
+        """29 Dec 2026: 132 passes and not one try, because on the hour the machine was full."""
+        import config_rooms
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        full = mock.patch.object(config_rooms, "take", return_value=(config_rooms.NONE, {"why": "CPU idle 14% under 15%"}))
+        with full:
+            cr.work(start=self.agent("repaired"))
+        self.assertFalse(cr.again_due())
+        self.assertEqual(cr.work(start=self.agent("repaired"), again=True), "no look is due")
+        for look in range(1, 6):  # still full: the next look, while the hour lasts
+            self.at(T0 + look * 600)
+            self.assertTrue(cr.again_due(), look)
+            with full:
+                cr.work(start=self.agent("repaired"), again=True)
+        self.at(T0 + 3600)
+        self.assertFalse(cr.again_due(), "the next hourly pass takes over")
+        with full:
+            cr.work(start=self.agent("repaired"))  # which finds no room either
+        self.at(T0 + 4200)
+        self.assertEqual(cr.work(start=self.agent("repaired"), again=True).split(": ")[-1], "repaired")
+        self.assertFalse(cr.again_due())
+        self.assertEqual(len(self.started), 1)
+
     def test_nothing_starts_at_the_stop_over_its_share_or_away_from_home(self):
         import config_home
         cr.write("begun", T0 - 30 * cr.DAY)

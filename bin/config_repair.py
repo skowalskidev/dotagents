@@ -3,6 +3,7 @@
 
   config_repair.py fault <key> <what is wrong> [--known]   put a fault into the queue; the same key is one row until it is closed
   config_repair.py work [--dry-run]                        one pass (the hourly check calls it): start the repair of one fault, if it may
+  config_repair.py work --again                            the look a pass that found no room asked for: does nothing before it is due
   config_repair.py trial start <trials/name.json>          begin a trial: its question, its measure, its end and the way back
   config_repair.py trial verdict                           end the trial that is due: kept, or taken back by a revert that lands
   config_repair.py brake                                   exit 1 and the reason when only repairs may land
@@ -18,6 +19,10 @@ has a known safe repair, and only what still stands reaches this queue. A model 
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
 It lands nothing: a repair in files is a finished branch, which the nightly run or the next session lands through its own checks
 (bin/nightly_landing.py). It never touches approvals, money, access, production, its own limits or running work, and posts nowhere.
+
+No room: on the hour a machine is often full. That pass leaves the time of its next look in state/config-repair/again.json, 10 minutes on;
+the supervisor's pass (bin/supervisor.py, on the hook events) starts it when due, until one finds room or the next hourly check comes.
+The threshold for room is the same at every look.
 
 Brake: two changes taken back within 7 days (a revert on main, or a trial that harmed a KPI), or the settling week after a rebuild
 (state/config-repair/settling holds its end), leave repairs only: no trial starts, and the nightly run is told. A human's order is not held.
@@ -53,6 +58,7 @@ AREA = "config-repair"
 SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
 WATCH_LEAST_D, WATCH_FAULTS = 1, 3
 DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
+LOOK_S, LOOKS_S = 600, 3600  # no room: look again this much later, for this long after the hourly pass
 HARMS, HARM_D = 2, 7
 FIELDS = {"question", "measure", "better", "days", "cases", "commit", "back"}
 
@@ -93,6 +99,11 @@ def waits(why):
     last = next(reversed(runs(WATCH_D)), {})
     if last.get("what") != "waits" or re.sub(r"[\d.]+", "#", last["why"]) != re.sub(r"[\d.]+", "#", why[:300]):
         log(what="waits", why=why[:300])
+
+
+def again_due():
+    """True when a pass that found no room is due to look again."""
+    return read("again.json", {}).get("at", now() + 1) <= now()
 
 
 def runs(days):
@@ -289,8 +300,13 @@ def start_agent(prompt, folder, login=None):
             return proc.wait()
 
 
-def work(dry=False, start=start_agent):
-    """One line that says what this pass did."""
+def work(dry=False, start=start_agent, again=False):
+    """One line that says what this pass did. `again`: the look a pass without room asked for, which keeps that pass's end."""
+    if again and not again_due():
+        return "no look is due"
+    until = read("again.json", {}).get("until", 0) if again else now() + LOOKS_S
+    if not dry:
+        (state() / "again.json").unlink(missing_ok=True)
     waiting = []
     there = rows(status="open")
     if there is None:
@@ -322,6 +338,8 @@ def work(dry=False, start=start_agent):
     code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
     if code:
         waits(str(got.get("why") or got))
+        if code == config_rooms.NONE and now() + LOOK_S < until:
+            write("again.json", {"at": now() + LOOK_S, "until": until})
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     task = got["task"]
     folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
@@ -510,7 +528,9 @@ def main(argv=None):
     one.add_argument("key")
     one.add_argument("text")
     one.add_argument("--known", action="store_true")
-    sub.add_parser("work").add_argument("--dry-run", action="store_true")
+    one = sub.add_parser("work")
+    one.add_argument("--dry-run", action="store_true")
+    one.add_argument("--again", action="store_true")
     one = sub.add_parser("trial")
     one.add_argument("what", choices=("start", "verdict"))
     one.add_argument("file", nargs="?")
@@ -530,7 +550,7 @@ def main(argv=None):
                 except OSError:
                     print("a repair is already running")
                     return 0
-                print(work(a.dry_run))
+                print(work(a.dry_run, again=a.again))
         elif a.word == "trial":
             if a.what == "start" and not a.file:
                 p.error("trial start needs its file")

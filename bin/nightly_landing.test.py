@@ -235,7 +235,32 @@ def imported_part(tmp):
     check("a shell hook's named script counts, a comment does not", nl.closure(tree, "hooks/s.sh") == {"hooks/s.sh", "bin/deep.py"})
 
 
+def test_a_night_lands_nothing_that_names_another_profiles_work(tmp):
+    root, live = tmp / "names", tmp / "names-live"
+    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
+    write(root, {"README.md": "x\n"})
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "seed")
+    live.mkdir()
+    (live / "identity.local.json").write_text(json.dumps({"profiles": {
+        "me": {"class": "personal", "owner": True}, "shopco": {"class": "work", "match": ["ShopCo-Inc"], "cloudProjects": ["shopco-live"]}}}))
+    said = lambda: getattr(nl, "naming", lambda *a: [])(root, "HEAD~1", live)  # noqa: E731
+    write(root, {"README.md": "x\nwait for the build\n"})
+    git(root, "commit", "-qam", "docs: a plain line")
+    check("a plain lesson passes", said() == [], str(said()))
+    write(root, {"README.md": "x\nwait for the shopco-live build\n"})
+    git(root, "commit", "-qam", "docs: a line")
+    check("a name in an added line waits", len(said()) == 1 and "shopco" not in said()[0], str(said()))
+    write(root, {"README.md": "x\nwait for the build again\n"})
+    git(root, "commit", "-qam", "docs: what ShopCo-Inc taught")
+    check("a name in a commit text waits", len(said()) == 1, str(said()))
+    (live / "identity.local.json").write_text("{broken")
+    check("names nobody can check wait", len(said()) == 1 and "cannot be checked" in said()[0], str(said()))
+
+
 def main():
+    with tempfile.TemporaryDirectory() as raw:
+        test_a_night_lands_nothing_that_names_another_profiles_work(Path(raw).resolve())
     origins()
     with tempfile.TemporaryDirectory() as raw:
         landings(Path(raw).resolve())

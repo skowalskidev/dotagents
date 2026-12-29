@@ -69,6 +69,11 @@ class Alone(unittest.TestCase):
             path.rename(path.with_name(f"{st.time.time_ns() - 3 * 3600 * 10**9:020d}-old.json"))
             with self.assertRaisesRegex(st.Stop, "1 writes have waited over 2 h"):
                 st.part_waiting("acme")
+            db.kept(room, "messages")[0].unlink()
+            (room / "messages" / f"{st.time.time_ns():020d}-empty.json").write_text("")
+            db.send_waiting("acme", "messages")
+            with self.assertRaisesRegex(st.Stop, "0 writes have waited over 2 h and 1 were refused"):
+                st.part_waiting("acme")
 
     def test_the_night_looks_after_each_database_and_one_fault_costs_the_other_nothing(self):
         log = self.tmp / "orchestrator-log.jsonl"
@@ -350,28 +355,50 @@ done
     def test_the_old_copies_are_closed_and_nothing_else_is(self):
         call(*SETUP)
         made = self.owner("""
-            insert into config.task (id, title, area, body, status, owner, needs_level, question, created_by) values
-              (gen_random_uuid(), 'copy', 'moved', '', 'open', null, null, null, 'worker'),
-              (gen_random_uuid(), 'copy that asks', 'moved', 'notes', 'waiting', 'lead', 'human', 'may I?', 'worker'),
-              (gen_random_uuid(), 'real', 'reviews', '', 'open', null, null, null, 'worker')""")
+            insert into config.task (id, title, area, body, status, owner, lease_until, needs_level, question, created_by, created_at) values
+              (gen_random_uuid(), 'copy', 'moved', '{"id": "aa1"}', 'open', null, null, null, null, 'worker', '2026-01-01Z'),
+              (gen_random_uuid(), 'copy that asks', 'moved', '{"id":"bb2"}', 'waiting', 'lead', null, 'human', 'may I?', 'worker', '2026-01-01Z'),
+              (gen_random_uuid(), 'nobody copied', 'moved', '{"id": "cc3"}', 'open', null, null, null, null, 'worker', '2026-01-01Z'),
+              (gen_random_uuid(), 'claim ran out', 'moved', '{"id": "aa1"}', 'claimed', 'lead', now() - interval '1 hour', null, null, 'worker', '2026-01-01Z'),
+              (gen_random_uuid(), 'held now', 'moved', '{"id": "aa1"}', 'claimed', 'lead', now() + interval '1 hour', null, null, 'worker', '2026-01-01Z'),
+              (gen_random_uuid(), 'made later', 'moved', '{"id": "aa1"}', 'open', null, null, null, null, 'worker', '2026-01-03Z'),
+              (gen_random_uuid(), 'real', 'reviews', '', 'open', null, null, null, null, 'worker', '2026-01-01Z');
+            insert into config.record (project, store, n, id, machine, line, author) values
+              ('me/thing', 'obligations', 1, gen_random_uuid(), 'mac', '{"t": "open", "id": "aa1"}', 'worker'),
+              ('me/thing', 'obligations', 2, gen_random_uuid(), 'mac', '{"t":"close","id":"bb2"}', 'worker'),
+              ('me/thing', 'obligations', 3, gen_random_uuid(), 'mac', 'a line that is no JSON', 'worker')""")
         self.assertEqual(made.returncode, 0, made.stderr)
-        rows = lambda: self.owner("select string_agg(concat_ws('|', title, status, owner, outcome, body), ';' order by title) from config.task", "-At").stdout.strip()  # noqa: E731
+        rows = lambda: self.owner("select string_agg(concat_ws('|', title, status), ';' order by title) from config.task", "-At").stdout.strip()  # noqa: E731
         before = rows()
-        code, said = call("close-area", "personal", "moved", "--dry-run")
+        close = lambda *more, at="2026-01-02T00:00:00Z": call("close-area", "personal", "moved", "--moved-at", at, *more)  # noqa: E731
+        code, said = close("--dry-run")
         self.assertEqual((code, rows()), (0, before), said)
-        self.assertIn("before: 1 open, 0 claimed, 1 waiting, 0 done, 0 dropped", said)
-        self.assertIn("2 would be closed; nothing was changed", said)
-        code, said = call("close-area", "personal", "reviews")
-        self.assertEqual((code, rows()), (1, before))
-        self.assertIn("only the area moved", said)
+        self.assertIn("before: 3 open, 2 claimed, 1 waiting, 0 done, 0 dropped", said)
+        self.assertIn("3 would be closed, skipped 3 (1 under a live claim, 1 made after the move, 1 with no row in the open work); nothing was changed", said)
+        named = {line.split("  ")[3]: line.rpartition("  ")[2] for line in said.splitlines() if line.startswith("  ")}
+        self.assertEqual(named, {"nobody copied": "(skipped: no row in the open work)", "held now": "(skipped: under a live claim)",
+                                 "made later": "(skipped: made after the move)"})
+        self.assertRegex(said, r"  [0-9a-f-]{36}  2026-01-01T\S+  nobody copied")
+        for words, why in ((("close-area", "personal", "reviews", "--moved-at", "2026-01-02T00:00:00Z"), "only the area moved"),
+                           (("close-area", "personal", "moved", "--moved-at", "2026-01-02"), "with its zone"),
+                           (("close-area", "personal", "moved", "--moved-at", "2999-01-01T00:00:00Z"), "in the future")):
+            code, said = call(*words)
+            self.assertEqual((code, rows()), (1, before))
+            self.assertIn(why, said)
+        with self.assertRaises(SystemExit):
+            call("close-area", "personal", "moved")
         log = self.tmp / "log.jsonl"
         with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(log)):
-            code, said = call("close-area", "personal", "moved")
+            code, said = close()
         self.assertEqual(code, 0, said)
         row = json.loads(log.read_text())
-        self.assertEqual((row["t"], row["left"]), ("config-db-old-copies", 0))
-        self.assertIn("after: 0 open, 0 claimed, 0 waiting, 0 done, 2 dropped", said)
-        self.assertEqual(rows(), "copy|dropped|worker|moved to the open work record|;copy that asks|dropped|lead|moved to the open work record|notes\n\nAsked: may I?;real|open|")
+        self.assertEqual((row["t"], row["left"], row["skipped"]), ("config-db-old-copies", 0, 3))
+        self.assertIn("after: 2 open, 1 claimed, 0 waiting, 0 done, 3 dropped", said)
+        self.assertIn("skipped 3 (1 under a live claim, 1 made after the move, 1 with no row in the open work)", said)
+        self.assertNotIn("nobody copied", said)
+        self.assertEqual(rows(), "claim ran out|dropped;copy|dropped;copy that asks|dropped;held now|claimed;made later|open;nobody copied|open;real|open")
+        asked = self.owner("select concat_ws('|', owner, outcome, body) from config.task where title = 'copy that asks'", "-At").stdout.strip()
+        self.assertEqual(asked, 'lead|moved to the open work record|{"id":"bb2"}\n\nAsked: may I?')
 
     def test_a_second_machine_never_locks_the_first_one_out(self):
         call(*SETUP)

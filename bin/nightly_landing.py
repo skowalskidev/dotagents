@@ -17,6 +17,8 @@ ORIGIN is read from the process tree, never from an environment variable or a fi
 A branch that makes a guard refuse less (its name says by-hand, or a commit says what it `Lets through:`) is refused from any agent:
 the human says yes in dotfiles/set-up-once.py, and the queue then lands it.
 
+A NIGHTLY landing also waits when its added lines or commit texts name another profile's work (bin/boundaries.py names_other).
+
 A NIGHTLY landing is refused when any of these holds, and each refusal is appended to proposals.md for the morning:
   1. it changes a sealed file: the landing path (this check, the land queue, the land check and every config file they
      use directly), the nightly run, the approval engines, all their tests, the contract suite, settings, git hooks,
@@ -310,11 +312,35 @@ def removes_lines(root, base, path: str) -> bool:
     return any(x[:1] == "-" and x[:3] != "---" and x[1:].strip() for x in lines)
 
 
+def naming(root, base, live: Path) -> list:
+    """The config is public and the night's author read chats of work that is not its own: a lesson that names it waits. The
+    identity is the live one, never a file the run points at; a broken one can check nothing, so it holds too."""
+    identity = live / "identity.local.json"
+    sys.path.insert(0, str(HERE))
+    import boundaries
+    added = [x[1:] for x in git(root, "diff", "-U0", "--no-renames", f"{base}...HEAD").splitlines() if x.startswith("+")]
+    text = "\n".join([*added, git(root, "log", "--format=%B", f"{base}..HEAD")])
+    saved = os.environ.get("AGENT_IDENTITY_FILE")
+    os.environ["AGENT_IDENTITY_FILE"] = str(identity)
+    boundaries.foreign_names.cache_clear()
+    try:
+        if identity.exists():
+            json.loads(identity.read_text())
+        own = boundaries.profile_of(boundaries.origin(str(HERE.parent)), str(HERE.parent))
+        named = boundaries.names_other(text, own)
+    except Exception as exc:  # noqa: BLE001 - names nobody can check are not known to be clean
+        return [f"its names cannot be checked against identity.local.json ({type(exc).__name__})"]
+    finally:
+        os.environ.pop("AGENT_IDENTITY_FILE", None) if saved is None else os.environ.__setitem__("AGENT_IDENTITY_FILE", saved)
+        boundaries.foreign_names.cache_clear()
+    return ["its added lines or commit texts name another profile's work (bin/boundaries.py names_other)"] if named else []
+
+
 def refusals(root, base="origin/main", state: Path | None = None, projects: Path | None = None, live: Path = CONFIG) -> list:
     """Why a nightly landing of this branch must wait for the morning; [] when it may land."""
     state, projects = state or CONFIG / "state", projects or HOME / ".claude" / "projects"
     changed, closed = changes(root, base), sealed()
-    out = [f"{p}: sealed, only an attended session changes it" for p in sorted(changed) if p in closed or p.startswith(".githooks/")]
+    out = naming(root, base, live) + [f"{p}: sealed, only an attended session changes it" for p in sorted(changed) if p in closed or p.startswith(".githooks/")]
     out += [f"{p}: removes a line of the contracts" for p in sorted(changed) if p.startswith("contracts/") and removes_lines(root, base, p)]
     hooks = {p: s for p, s in changed.items() if p.startswith("hooks/") and not is_test(p)}
     failed = failed_parts(state) if hooks else ""

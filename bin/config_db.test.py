@@ -3,6 +3,7 @@
 the image's own psql: two profiles with a database each, passwords checked, and a server that is away.
 Without Docker or the image Real is skipped with the reason, or fails when CONFIG_DB_REQUIRED=1."""
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -134,6 +135,87 @@ class Words(unittest.TestCase):
             a_day = (16000 + 3 * one) * 4  # three answers in the last six hours
             self.assertAlmostEqual(got["month"], got["used"] + a_day * (got["end"] - at(2) - 6 * 3600) / 86400, delta=1)
             self.assertEqual(got["top"], [("record_sync._next", 7000 + 2 * one), ("item_sync._one:note", 9000 + one)])
+
+    def test_a_mac_that_slept_through_its_wait_still_sends_nothing_in_the_pause(self):
+        hour = 1_798_200_000
+        clock, naps = [hour + 25 * 60], []
+
+        def nap(seconds):  # the first one ends an hour later than asked for, inside the next pause
+            clock[0] = hour + 3600 + 25 * 60 if not naps else clock[0] + seconds
+            naps.append(seconds)
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
+                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
+                mock.patch.object(db, "time", mock.Mock(wraps=db.time)) as fake, mock.patch.object(db, "login_for", return_value="ann"):
+            fake.time.side_effect, fake.sleep.side_effect = lambda: clock[0], nap
+            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n")
+            db.keep(db.waiting_room("personal"), {"verb": "add", "what": "evidence", "values": {"id": "1"}, "login": "ann"})
+            sent_at = []
+            with mock.patch.object(db, "query", side_effect=lambda *a: sent_at.append(clock[0] - hour)):
+                self.assertEqual(db.drain(), {"personal": 1})
+            self.assertEqual(sent_at, [3600 + 36 * 60])
+
+    def test_a_file_that_cannot_be_read_holds_up_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
+                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
+                mock.patch.object(db, "login_for", return_value="ann"), mock.patch.object(db, "profile_here", return_value="personal"), \
+                mock.patch.object(db, "quiet_window", return_value=(0, 3600)), mock.patch.object(db, "query", return_value=[]):
+            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n[acme]\nuser=ann\n")
+            for profile in ("personal", "acme"):
+                for what in ("evidence", "message_send"):
+                    db.keep(db.waiting_room(profile), {"verb": "add", "what": what, "values": {"id": what}, "login": "ann"})
+
+            def break_two(tag):
+                room = db.waiting_room("personal")
+                (room / "waiting" / f"{0:020d}-{tag}empty.json").write_text("")
+                (room / "messages" / f"{0:020d}-{tag}cut.json").write_text('{"verb": "do", "what": "mess')
+            break_two("a-")
+            self.assertEqual(db.drain(), {"personal": 2, "acme": 2})
+            room = db.waiting_room("personal")
+            self.assertEqual(sorted(p.name[21:] for p in db.kept(room, "refused")), ["a-cut.json", "a-empty.json"])
+            break_two("b-")
+            code, answer, _ = call("waiting")
+            self.assertEqual((code, answer["waiting"], answer["messages"], len(answer["refused"])), (0, [], [], 4))
+            break_two("c-")
+            self.assertEqual(db.run("add", "evidence", {"check_name": "x"}, profile="personal")[0], 0)
+            self.assertEqual(db.run("do", "message_send", {"to": "ann", "body": "x"}, profile="personal")[0], 0)
+            self.assertEqual(len(db.kept(room, "refused")), 6)
+
+    @contextlib.contextmanager
+    def two_profiles(self):
+        """Two profiles with one kept write each."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
+                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
+                mock.patch.object(db, "login_for", return_value="ann"), mock.patch.object(db, "quiet_window", return_value=(0, 3600)):
+            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n[acme]\nuser=ann\n")
+            keep = lambda profile: db.keep(db.waiting_room(profile), {"verb": "add", "what": "evidence", "values": {"id": "1"}, "login": "ann"})  # noqa: E731
+            keep("personal")
+            keep("acme")
+            yield
+
+    def test_a_read_error_moves_no_write(self):
+        with self.two_profiles():
+            room, real = db.waiting_room("personal"), Path.read_text
+
+            def short_of_files(path, *a, **k):
+                if path.parent == room / "waiting":
+                    raise OSError(errno.EMFILE, "too many open files")
+                return real(path, *a, **k)
+            with mock.patch.object(db, "query", return_value=[]), mock.patch.object(Path, "read_text", short_of_files):
+                self.assertEqual(db.drain(), {"acme": 1})
+            self.assertEqual((len(db.kept(room)), db.kept(room, "refused")), (1, []))
+            self.assertIsNone(db.read_row(room, room / "waiting" / "gone.json"))
+            self.assertEqual(db.kept(room, "refused"), [])
+
+    def test_a_full_disk_at_a_refusal_stops_one_list_only(self):
+        def refuse_one(profile, *a):
+            if profile == "personal":
+                raise db.Refused("no")
+            return []
+        with self.two_profiles(), mock.patch.object(db, "query", side_effect=refuse_one), \
+                mock.patch.object(db.atomic_file, "write_text", side_effect=OSError(errno.ENOSPC, "no space")):
+            self.assertEqual(db.drain(), {"acme": 1, "personal": 0})  # its empty list of messages still had its turn
+            room = db.waiting_room("personal")
+            self.assertEqual((len(db.kept(room)), db.kept(room, "refused")), (1, []))
 
     def test_wrong_use_says_so(self):
         self.assertEqual(call("do")[0], 2)

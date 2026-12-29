@@ -818,6 +818,20 @@ def watch_pass(t: float, dry: bool, start=subprocess.Popen) -> str:
     return "started"
 
 
+def repair_pass(dry: bool, start=subprocess.Popen) -> str:
+    """A config repair that found no room looks again 10 minutes on (bin/config_repair.py again.json), on these same events and not only on
+    the hour. Here only that time is read; the look, with its reading of room, runs in a child of its own."""
+    try:
+        import config_repair
+        if dry or not config_repair.again_due():
+            return "not due"
+        start(['nice', '-n', '15', sys.executable, str(HERE / 'config_repair.py'), 'work', '--again'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+              stderr=subprocess.DEVNULL, start_new_session=True, env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY}, cwd=str(HERE.parent))
+    except Exception as error:  # noqa: BLE001 - a repair that can't start never stops the pass
+        return type(error).__name__
+    return "started"
+
+
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
     """Offer an existing detached project check after the machine-wide pass lock is released; home only.
     kind 'config' is the ask and plan check of the config repo itself, which needs no project folder and writes a row per missed ask."""
@@ -1093,6 +1107,7 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
     except OSError:
         pass  # Missing telemetry never blocks the existing pass or makes an unknown period look verified.
     result["watch"] = watch_pass(t, dry)
+    result["repair"] = repair_pass(dry)
     if not dry:
         import host_platform
         result["room"] = host_platform.room().get("text")  # a server paces itself also while no other machine reads it
