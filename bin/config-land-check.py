@@ -698,10 +698,11 @@ def unpublishable(root, target):
     identity = private_list(root)
     if not identity:
         return "the private names cannot be checked here (no readable identity.local.json, or no jq)"
-    for span, sha in spans_to_scan(root, base, target, identity):
+    kept = clean_file(root, identity)
+    for span, sha in spans_to_scan(root, base, target, kept):
         if not scanned(root, root, span, identity):
             return "the secret scan or the private-name check found something in these commits"
-        keep_clean(root, identity, sha)
+        keep_clean(kept, sha)
     return ""
 
 
@@ -1779,12 +1780,12 @@ def merged_and_reviewed(root, remote, reviewed, base):
     return head, digest
 
 
-def spans_to_scan(root, base, head, identity):
+def spans_to_scan(root, base, head, kept):
     """(`from..to`, commit or "") for the scan of what `base..head` makes public: the whole range, then each commit of it that did not
     pass before under this scan and this list of names. A merge is read from the parent that `base` holds already, so main's own
     lines are not read again and a name put in while merging is."""
     spans = [(f"{base}..{head}", "")]
-    clean = clean_commits(root, identity)
+    clean = clean_commits(kept)
     for line in git(root, "rev-list", "--parents", f"{base}..{head}").splitlines():
         sha, *parents = line.split()
         if sha in clean:
@@ -1796,7 +1797,8 @@ def spans_to_scan(root, base, head, identity):
 
 
 def clean_file(root, identity):
-    """Where the commits that passed are kept: another scan or another list of names starts a new file."""
+    """Where the commits that passed are kept: another scan or another list of names starts a new file. Asked once, before the first
+    scan: a name listed while the scan runs was not looked for."""
     seal = hashlib.sha256()
     for path in (os.path.join(root, "dotfiles", "secret-scan.sh"), identity):
         with open(path, "rb") as f:
@@ -1804,19 +1806,19 @@ def clean_file(root, identity):
     return os.path.join(common_dir(root), f"agent-config-scanned-{seal.hexdigest()[:16]}")
 
 
-def clean_commits(root, identity):
+def clean_commits(kept):
     try:
-        with open(clean_file(root, identity), encoding="utf-8") as f:
+        with open(kept, encoding="utf-8") as f:
             return set(f.read().split())
-    except OSError:
+    except (OSError, ValueError):
         return set()
 
 
-def keep_clean(root, identity, sha):
+def keep_clean(kept, sha):
     if not sha or os.environ.get("SKIP_IDENTITY_GUARD"):
         return  # passed on an exception, not on the list
     try:
-        with open(clean_file(root, identity), "a", encoding="utf-8") as f:
+        with open(kept, "a", encoding="utf-8") as f:
             f.write(sha + "\n")
     except OSError as exc:
         note(f"could not keep a scanned commit: {exc.strerror}")
@@ -1828,15 +1830,16 @@ def secret_scan(root, base, head):
     identity = private_list(root)
     if not identity:
         fail("the private names cannot be checked here (no readable identity.local.json, or no jq)")
-    spans = spans_to_scan(root, base, head, identity)
+    kept = clean_file(root, identity)
+    spans = spans_to_scan(root, base, head, kept)
     for span, sha in spans:
         scan = subprocess.run(["bash", os.path.join(root, "dotfiles", "secret-scan.sh"),
-                               "--range", span], cwd=root, capture_output=True, text=True)
+                               "--range", span], cwd=root, env={**os.environ, "AGENT_IDENTITY_FILE": identity}, capture_output=True, text=True)
         if scan.returncode:
             sys.stderr.write(scan.stderr)
             fail("the secret scan blocked the landing commits" + (f": commit {sha[:12]} holds it, and a later commit does not take it "
                                                                   "out of the history" if sha else ""))
-        keep_clean(root, identity, sha)
+        keep_clean(kept, sha)
     log_row(root, {"t": "landing_scan", "at": now_iso(), "commits": len(spans) - 1, "each_commit": True})
 
 

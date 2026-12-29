@@ -3381,17 +3381,19 @@ def test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once():
         git(fx.root, "push", "-q", "origin", "main")
         git(fx.root, "switch", "-q", "config-update/unit")
         git(fx.root, "merge", "-q", "--no-edit", "main")
-        ran = []
+        ran, during = [], []
         real = subprocess.run
 
         def run(argv, *a, **k):
             if isinstance(argv, list) and "--range" in argv:
                 ran.append(argv[-1])
+                while during:
+                    during.pop()()
             return real(argv, *a, **k)
 
         def scan(**more):
             ran.clear()
-            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(fx.identity), **more), patch.object(mod.subprocess, "run", run), \
+            with patch.dict(os.environ, {"AGENT_IDENTITY_FILE": str(fx.identity), **more}), patch.object(mod.subprocess, "run", run), \
                     contextlib.redirect_stderr(io.StringIO()):
                 try:
                     mod.secret_scan(str(fx.root), git(fx.root, "rev-parse", "origin/main"), git(fx.root, "rev-parse", "HEAD"))
@@ -3403,6 +3405,19 @@ def test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once():
         assert scan() == 1, "commits that passed were read again"
         fx.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets", "Another Shop"]}))
         assert scan() == 3, "a new list of names did not read them again"
+        fx.identity.write_text(json.dumps({"privateNames": ["A Third Shop"]}))
+        during.append(lambda: fx.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets", "A Fourth Shop"]})))
+        assert scan() == 3 and scan() == 3, "a name listed while the scan ran counted as looked for"
+        Path(mod.clean_file(str(fx.root), str(fx.identity))).write_bytes(b"\xff\xfe")
+        assert scan() == 3, "a memory that is no text stopped the landing"
+        here = os.getcwd()
+        try:
+            os.chdir(fx.tmp)
+            git(fx.root, "commit", "-q", "--allow-empty", "-m", "fix: for Zanzibar Widgets")
+            assert scan(AGENT_IDENTITY_FILE=fx.identity.name) == "stopped", "a list named by a relative path was not read"
+        finally:
+            os.chdir(here)
+        git(fx.root, "reset", "-q", "--hard", "HEAD~1")
         (fx.root / "unit").write_text("for Zanzibar Widgets\n")
         git(fx.root, "commit", "-q", "--amend", "-a", "--no-edit")
         assert scan() == "stopped", "a name put in while merging passed"
