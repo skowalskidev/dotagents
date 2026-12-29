@@ -121,6 +121,8 @@ MAX_ATTEMPTS = 3             # runs that passed an item over before it is parked
 LESSON_SIMILAR = 0.6         # word-set Jaccard at or above which two lessons are the same lesson
 MSG_CHARS = 4000             # one typed message in a digest
 REMOTE_MAX_DAYS = 120
+JUDGED = ("claude-local", "codex-local", "config-lessons")  # the sources whose items name a folder, so one may turn clear later
+UNCLEAR_MAX = 500              # per source, the newest; a row leaves when it is read or its file is gone (transcripts live 90 days)
 
 sys.path.insert(0, str(CODE / "bin"))
 import atomic_file  # noqa: E402
@@ -268,7 +270,10 @@ def keeper(login: Login):
         if source.startswith("remote:"):  # the pull brings a chat and its folder there, no git origin: whose it is cannot be said
             return "covered" if learned_after(path.stem, _mtime(path), source) else "remote"
         got = chat_side(source, path)
-        return "" if got == login.name else "unclear" if got is None else "other"
+        if got:
+            return "" if got == login.name else "other"
+        # A chat that saved its own lessons when it closed needs no later look.
+        return "covered" if source == "claude-local" and learned_after(path.stem, _mtime(path), source) else "unclear"
     return why
 
 
@@ -538,20 +543,28 @@ def _done(bm: dict, name: str) -> dict:
     return ((bm.get("sources") or {}).get(name) or {}).get("done") or {}
 
 
-def _queue(bm: dict, files: dict, keep=None, skipped: dict = None) -> dict:
-    """{source: [(mtime, path)]} oldest first: items above the mark not already finished at this mtime. `keep` (keeper())
-    leaves out what is not this login's and counts it in `skipped`."""
+def _unclear(bm: dict, name: str) -> dict:
+    """{path: mtime} of the items that were of no clear profile when a run met them. The mark passes them; this list keeps them."""
+    return ((bm.get("sources") or {}).get(name) or {}).get("unclear") or {}
+
+
+def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict = None) -> dict:
+    """{source: [(mtime, path)]} oldest first: items above the mark, or listed as unclear below it, not already finished at this
+    mtime. `keep` (keeper()) leaves out what is not this login's, counts it in `skipped` and puts the unclear in `unclear`."""
     out = {}
     for name, paths in files.items():
         mark, done = source_mark(bm, name, paths), _done(bm, name)
+        again = _unclear(bm, name) if keep else {}  # with one login again, nothing is revisited
         rows = sorted((m, p) for p in paths for m in (_mtime(p),)
-                      if m > mark and done.get(str(p)) != m)
+                      if (m > mark or str(p) in again) and done.get(str(p)) != m)
         if keep:
             judged = [(row, keep(name, row[1])) for row in rows]
             for _, why in judged:
                 if why and why != "covered" and skipped is not None:
                     skipped[why] = skipped.get(why, 0) + 1
             rows = [row for row, why in judged if not why]
+            if unclear is not None and name in JUDGED:
+                unclear[name] = {str(p): m for (m, p), why in judged if why == "unclear"}
         if rows:
             out[name] = rows
     return out
@@ -567,7 +580,9 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
     files = files if files is not None else source_files(login)
     t = now()
     caps = caps_for(mode, t)
-    per_source = _queue(bm, files, keeper(login))
+    unclear = {}
+    per_source = _queue(bm, files, keeper(login), unclear=unclear)
+    marks = {name: source_mark(bm, name, files[name]) for name in per_source}  # below its mark an item is on the unclear list
     queue = sorted(((rank, m, name, p) for name, rows in per_source.items() for rank, (m, p) in enumerate(rows)),
                    key=lambda x: (x[0], x[1], x[2], str(x[3])))
     capped_sources, held, items, tokens = set(), {}, [], 0
@@ -578,7 +593,8 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
         if name in capped_sources:
             continue
         if t - m < IDLE_SECONDS:
-            held[name] = min(held.get(name, m), m)
+            if m > marks[name]:
+                held[name] = min(held.get(name, m), m)
             continue
         item = {"id": f"{name}|{p}", "source": name, "path": str(p), "mtime": m}
         sid = p.stem
@@ -595,7 +611,8 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
         if items and (tokens + cost > caps["tokens"] or sum(1 for i in items if i.get("status") == "agent") >= caps["items"]):
             capped = True
             capped_sources.add(name)
-            held[name] = min(held.get(name, m), m)
+            if m > marks[name]:
+                held[name] = min(held.get(name, m), m)
             continue
         item.update(status="agent", tokens=cost, typed=typed)
         items.append(item)
@@ -615,7 +632,7 @@ def collect(run_dir: Path, mode: str = "normal", bm: dict = None, files: dict = 
     backlog = len(queue) - len(items)
     manifest = {"runDir": str(run_dir), "mode": mode, "caps": caps, "createdAt": iso(t), "tokens": tokens,
                 "chunks": len(chunks), "items": items, "backlogAfter": backlog, "capped": capped,
-                "heldFrom": held, "liveSourcesHeld": sorted(held)}
+                "heldFrom": held, "liveSourcesHeld": sorted(held), "unclear": unclear}
     _write_json(run_dir / "manifest.json", manifest)
     return manifest
 
@@ -627,7 +644,8 @@ def advance(bm: dict, manifest: dict, processed: set, parked_file: Path = None) 
     held (live or capped) item; record finished items above that in the source's `done` set. An item counts
     finished when it was covered or empty at collection, the agent listed it, or it was parked. An agent
     item the agent passed over (a later chunk finished, its own not) gains an attempt; MAX_ATTEMPTS parks it
-    in parked.jsonl so it never blocks its source."""
+    in parked.jsonl so it never blocks its source. An item of no clear profile never blocks it either: it goes on
+    the source's `unclear` list, and an item read from that list leaves the mark as it is."""
     parked = _park(bm, manifest, processed, parked_file or PARKED)
     by_source = {}
     for item in manifest.get("items", []):
@@ -640,8 +658,10 @@ def advance(bm: dict, manifest: dict, processed: set, parked_file: Path = None) 
         done = dict(entry.get("done") or {})
         mark = float(entry.get("through", float("-inf")))
         limit = held.get(name, float("inf"))
-        gap = False
+        gap, before = False, mark
         for item in items:
+            if item["mtime"] <= before:  # from the unclear list: the list tracks it, not the mark
+                continue
             ok = item.get("status") in ("covered", "empty") or item["id"] in processed or item["id"] in parked
             if not ok:
                 gap = True
@@ -661,6 +681,16 @@ def advance(bm: dict, manifest: dict, processed: set, parked_file: Path = None) 
         else:
             entry.pop("done", None)
         sources[name] = entry
+    over = {i["path"] for i in manifest.get("items", [])
+            if i.get("status") in ("covered", "empty") or i["id"] in processed or i["id"] in parked}
+    found = manifest.get("unclear") or {}
+    for name in set(found) | {n for n, e in sources.items() if e.get("unclear")}:
+        listed = {**_unclear(bm, name), **found.get(name, {})}
+        listed = sorted(((m, p) for p, m in listed.items() if p not in over and os.path.exists(p)))[-UNCLEAR_MAX:]
+        if listed:
+            sources.setdefault(name, {})["unclear"] = {p: m for m, p in listed}
+        elif name in sources:
+            sources[name].pop("unclear", None)
     return bm
 
 

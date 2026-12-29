@@ -759,11 +759,11 @@ def two_sides():
         (own_dir / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
         (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
 
-        def chat(sid, *folders, age_h=5.0, login=own_dir, text=None):
+        def chat(sid, *folders, age_h=5.0, login=own_dir):
             path = login / "projects" / "-p" / f"{sid}.jsonl"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text("".join(json.dumps({"type": "user", "cwd": str(f), "origin": {"kind": "human"},
-                                                "message": {"role": "user", "content": text or f"keep {sid}"}}) + "\\n" for f in folders))
+                                                "message": {"role": "user", "content": "always link the pull request"}}) + "\n" for f in folders))
             os.utime(path, (NOW - age_h * 3600,) * 2)
             return path
         env = {"HOME": str(home), "NIGHTLY_LEARNING_HOME": str(home), "AGENT_IDENTITY_FILE": str(home / "identity.json"),
@@ -800,6 +800,47 @@ def test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys():
 
 
 test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys()
+
+
+def test_an_unclear_chat_is_read_once_its_folder_is_known():
+    with two_sides() as t:
+        m, login = t.m, t.m.passes()[0]
+        late = t.home / "late"
+        chat = t.chat("unclear", late, age_h=30)
+        t.chat("newer", t.mine, age_h=5)
+        start = {"version": 1, "sources": {"claude-local": {"through": NOW - 100 * 3600}}}
+
+        def run(bm, name):
+            manifest = m.collect(t.home / name, bm=bm, login=login)
+            got = sorted(Path(i["path"]).stem for i in manifest["items"] if i["status"] == "agent")
+            return got, m.advance(bm, manifest, {i["id"] for i in manifest["items"]}, t.home / "parked.jsonl")
+
+        got, bm = run(start, "one")
+        entry = bm["sources"]["claude-local"]
+        check(got == ["newer"] and entry["through"] == NOW - 5 * 3600, f"the mark moves on past it: {got} {entry}")
+        check(list(entry.get("unclear") or {}) == [str(chat)], f"and it is kept on a list: {entry}")
+        check(m.lag(bm, m.source_files(login), login)["skipped"] == {"unclear": 1}, "and counted")
+        sp = __import__("subprocess")
+        sp.run(["git", "init", "-q", str(late)], check=True)
+        sp.run(["git", "-C", str(late), "remote", "add", "origin", "git@example.invalid:me/late.git"], check=True)
+        t.boundaries.folder_profile.cache_clear()
+        got, bm = run(bm, "two")
+        entry = bm["sources"]["claude-local"]
+        check(got == ["unclear"] and entry["through"] == NOW - 5 * 3600 and "unclear" not in entry,
+              f"read once its folder is known, the mark where it was: {got} {entry}")
+        with patch.object(m, "UNCLEAR_MAX", 2):
+            for n in range(4):
+                t.chat(f"lost-{n}", t.home / "nowhere", age_h=4 - n / 10)
+            _, bm = run(bm, "three")
+        kept = sorted(Path(p).stem for p in bm["sources"]["claude-local"]["unclear"])
+        check(kept == ["lost-2", "lost-3"], f"the list is bounded, the newest stay: {kept}")
+        for path in (t.own_dir / "projects" / "-p").glob("lost-*"):
+            path.unlink()
+        _, bm = run(bm, "four")
+        check("unclear" not in bm["sources"]["claude-local"], f"a file that is gone leaves the list: {bm}")
+
+
+test_an_unclear_chat_is_read_once_its_folder_is_known()
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
