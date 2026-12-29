@@ -1921,6 +1921,12 @@ def watch_next(item,check,failed):
             f'Then record: {record}')
 
 
+# What no user ever gets, by place or by the name of a test. A list of what IS quiet: a folder of pages may be called docs or test, and a
+# text file may be a page, so whatever is not named here is product and waits for its smoke.
+NO_PRODUCT=re.compile(r'^(?:docs?|dev-docs|adr|tests?|\.github|\.circleci)/|^[^/]+\.md$|(?:^|/)(?:README|CLAUDE|AGENTS|ABOUT|CHANGELOG)\.md$'
+                      r'|(?:^|/)(?:__tests__|e2e)/|(?:^|/)test_[^/]+\.py$|[._](?:test|spec)\.[a-z]+$')
+
+
 def observe_delivery(root,item,route,now,read):
     """(state, incident) of one merged PR without a frozen plan, from its deploy, its recorded smoke and its watch.
     States: observed, waiting, open. Only a successful deploy plus a passing smoke and an ended watch is observed."""
@@ -1942,12 +1948,9 @@ def observe_delivery(root,item,route,now,read):
         if not fresh['smokes'] and not item.get('beside'):
             files=route(['api',f"repos/{repo}/pulls/{item['pr']}/files?per_page=100"])
             files=files if isinstance(files,list) and all(isinstance(f,dict) for f in files) else []
-            quiet=_sibling('pr_landing_gate','pr-landing-gate.py').CATCH_UP_PATH
-            # A text the product itself serves or reads is product: only notes about the code pass by their ending alone.
-            served=re.compile(r'^(?!(?:.*/)?(?:tests?|__tests__|e2e|docs?|dev-docs|adr|\.github)/).+/(?!(?:readme|claude|agents|about|changelog)[^/]*\.md$)[^/]*\.md$',re.I)
             names=[n for f in files for n in (f.get('filename'),f.get('previous_filename')) if n]
             fresh['no_smoke']=('no Smoke line; docs, tests or CI only' if files and len(files)==pull.get('changed_files')
-                               and all(f.get('filename') for f in files) and all(quiet.search(n) and not served.search(n) for n in names) else '')
+                               and all(f.get('filename') for f in files) and all(NO_PRODUCT.search(n) for n in names) else '')
         if item.get('watch'):
             fresh['watch']=plan_watch(item,pull,found,route,now)
         if fresh!={k:delivery.get(k) for k in fresh}:
