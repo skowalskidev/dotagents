@@ -441,7 +441,9 @@ DO hold at once, with no question and no model step, on a stop word that names n
 "wait", "cancel it", "don't merge it"): the newest order of that chat and every order its last reply
 names; with "merging", "merges", "anything" or "all" it holds every merge of the project. A line that
 names another thing ("stop using that word") holds nothing by this rule. The same words with a reason
-behind them hold the same way ("stop merging, I want to check something first"): a clause aimed at
+behind them hold the same way ("stop merging, I want to check something first", "hold it, the price looks
+wrong"; a condition like "until" or "if" is no reason). "pause #N", "stop #N" and "wait with #N" hold #N;
+"hold both" holds every order of the chat. A clause aimed at
 merging with no object, or "prs", holds every merge ("don't merge before I tell you"). It also holds each
 PR a sentence of the last reply says it is merging, order or none.
 A hold that waits only for passed checks ("until CI is green"), and a number's hold with its merge
@@ -450,9 +452,11 @@ passed check over it.
 DO refuse, in the merge guard and over a passed check, each hold of his that names the PR (a link names its
 own repository, and the hold is read from whichever project he typed it in), and each stop on
 every merge written since that mark exists (older ones are told, not enforced). His newest word per PR
-decides: a later "merge #N", his "go" or "merge it" after a bare word, or the day his words name
+decides: a later "merge #N", his "merge it" after a bare word, his "go" or "continue" under a reply that
+names the held number, a hold or the merging of pull requests, or the day his words name
 ("today") ends it. "go" gives back only an order the word alone set aside: one a typed hold dropped for
-good is given again with "merge #N". "go" or "continue" lifts nothing when the last reply asks him about something else;
+good is given again with "merge #N". "go" or "continue" lifts nothing when the last reply asks him about something else,
+and no word an agent sent lifts anything;
 "resume merging" or "you can merge again" ends every stop on all merges. A stop on all merges also puts his pull requests with auto-merge
 armed, or in a merge queue, into draft until it ends. A machine that holds only his signed hold refuses on it. The refusal says which words, how old and how it is lifted. Words not proven his
 never stop every merge, and a headless chat's words hold none.

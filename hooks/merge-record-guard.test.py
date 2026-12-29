@@ -450,24 +450,27 @@ HIS_WORDS = {
     ("-mmm", "-m--"): [
         "stop", "hold it", "wait", "cancel it", "no don't", "Wait, please.", "no, don't merge it for now",
         "don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
-        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "resume merging"], ["stop", "you can merge again"],
-        ["hold it", "resume merging"], ["hold it", "you can merge again"], ["wait", "resume merging"], ["wait", "you can merge again"],
+        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
+        ["stop", "you can merge again"], ["hold it", "go"], ["hold it", "continue"], ["hold it", "resume merging"],
+        ["hold it", "you can merge again"], ["wait", "go"], ["wait", "continue"], ["wait", "resume merging"], ["wait", "you can merge again"],
     ],
     ("-m-m", "-m--"): [
-        "don't merge it", "The banner is fine now. Don't merge it before i tell you.", ["don't merge it", "resume merging"],
-        ["don't merge it", "you can merge again"],
+        "don't merge it", "The banner is fine now. Don't merge it before i tell you.", ["don't merge it", "go"], ["don't merge it", "continue"],
+        ["don't merge it", "resume merging"], ["don't merge it", "you can merge again"],
     ],
     ("-mmm", "----"): [
         "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
         "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
-        "don't merge any PRs yet", "hold merging until I say", ("stop", "Merging #7 now."),
+        "don't merge any PRs yet", "hold merging until I say", ["stop merging", "go"], ["stop merging", "continue"], ["hold everything", "go"],
+        ["hold everything", "continue"], ("stop", "Merging #7 now."), [("stop", "Merging #7 now."), "go"],
     ],
     ("-m-m", "----"): [
         "don't merge anything", "don't merge before I tell you", "hold #7, merge #8", "merge #7, no wait don't merge #7",
         "don't merge #7, merge it later", "don't merge #7", "merge #7 and #8. don't merge #7 yet",
         "merge #7. If the other build is red, don't merge it", "don't merge until i tested it", "don't merge #7 before i test it",
         "don't merge until you have my ok", "do not merge #7 unless it's green", "don't merge before #7", "don't merge #7 before #8",
-        "don't merge https://github.com/o/shop/pull/7", ["don't merge #7", ("go", "")],
+        "don't merge https://github.com/o/shop/pull/7", ["don't merge anything", "go"], ["don't merge anything", "continue"],
+        ["don't merge #7", ("go", "")],
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
@@ -480,16 +483,13 @@ HIS_WORDS = {
         ("yes merge", ASK), ("ok merge", ASK), ("merge", ASK), ("yes", TWO), ("yup", TWO), ("of course", TWO), ("yes merge", TWO), ("ok merge", TWO),
         ("merge", TWO), ("merge it", TWO), ("merge it after checks pass", TWO), ("go", TWO), ("yes", STATUS), ("yup", STATUS), ("of course", STATUS),
         ("yes merge", STATUS), ("ok merge", STATUS), ("merge", STATUS), ("merge it", STATUS), ("merge it after checks pass", STATUS), ("go", STATUS),
-        ["stop", "go"], ["stop", "continue"], ["hold it", "go"], ["hold it", "continue"], ["hold everything", "go"], ["hold everything", "continue"],
-        ["hold everything", "resume merging"], ["hold everything", "you can merge again"], ["wait", "go"], ["wait", "continue"],
-        [("stop", "Merging #7 now."), "go"],
+        ["hold everything", "resume merging"], ["hold everything", "you can merge again"],
     ],
     ("-m-m", "-m-m"): [
         "wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it", "don't stop, just merge #7",
         "merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green", "don't merge #7 before the tests pass",
         "don't merge until the checks are green", "don't merge #7 before CI is green", "don't merge #7 until CI is green and i have walked it",
-        "don't merge #8 before #7", ["don't merge it", "go"], ["don't merge it", "continue"], ["don't merge anything", "go"],
-        ["don't merge anything", "continue"], ["don't merge anything", "resume merging"], ["don't merge anything", "you can merge again"],
+        "don't merge #8 before #7", ["don't merge anything", "resume merging"], ["don't merge anything", "you can merge again"],
         ["don't merge until the checks are green", "go"],
     ],
     ("mmmm", "mmmm"): [
@@ -498,7 +498,7 @@ HIS_WORDS = {
         ["don't merge anything", ("merge it", ASK)], ["hold everything", ("merge it", ASK)], ["wait", ("merge it", ASK)], ["hold #7", "merge #7"],
     ],
     ("-mmm", "-m-m"): [
-        ["stop merging", "go"], ["stop merging", "continue"], ["stop merging", "resume merging"], ["stop merging", "you can merge again"],
+        ["stop merging", "resume merging"], ["stop merging", "you can merge again"],
     ],
 }
 
@@ -591,7 +591,7 @@ class Ordered(Case):
 
         def say(text):
             with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
-                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[], captured=True)
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "binding_reply": "Held #7."}, prs=[], captured=True)
         say("hold it")
         why = self.merge()[0]
         self.assertIn('he said "hold it"', why)
@@ -627,7 +627,7 @@ class Ordered(Case):
 
         def say(text):
             with patch.object(decision_ledger, "_extract", return_value=({}, False)), patch.object(decision_ledger, "not_his", return_value=""):
-                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[], captured=True)
+                decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "binding_reply": "Holding #7."}, prs=[], captured=True)
         say("stop merging")
         why = self.merge()[0]
         self.assertIn('he said "stop merging"', why)
