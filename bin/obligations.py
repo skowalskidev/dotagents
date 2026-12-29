@@ -288,7 +288,7 @@ TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 REPORT_MAX = 4000  # retired truncation marker, used only to recover/protect historical cut rows; new reports stay whole
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
-ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
+ALERT_NAMED = 20  # of his asks and of the rest, in one summary; it says how many more there are and where
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
 SIMON = {"simon", "you"}
@@ -3543,20 +3543,21 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    shown = his[:ALERT_NAMED[0]] + rest[:ALERT_NAMED[1]]
+    shown = his[:ALERT_NAMED] + rest[:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
     lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
              + f"; {len(his)} of the {due} are asks he typed; {unknown} with unknown fields."]
     for row,_,known in shown:
-        ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
+        ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=300).split())
         missing = row['note'] if row.get('note') else 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
-    lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
+    more = due - len(shown)
+    lines.append((f'{more} more are not named here. ' if more else '')+'List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
-    named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
+    named = {row['id']:version for row,version,_ in his[:ALERT_NAMED] + rest}  # the rest of his asks wait for the next one
     last = last_sent(store_rows(root), 'overdue-alert').get(target, {})
     if last.get('unconfirmed'): _log_alert(now,False,len(last['waiting']),0)  # typed a whole gap ago, and never taken
     reached = False; out['attempts'] += 1
@@ -4869,6 +4870,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
     if reports is None:
         reports = handoffs(prompt)
     if not reports:return []
+    import agent_roles
     orders = None
     made, existing = [], None
     for sender, text in reports:
@@ -4898,7 +4900,8 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                     row.update(changes)
             event("ready", f"{sender} {text[:400]}")
             continue
-        if not request and not REPORT_ACTION.search(text) and not RELAY_RE.search(text):
+        against = bool(agent_roles.AGAINST.search(text))
+        if not request and not against and not REPORT_ACTION.search(text) and not RELAY_RE.search(text):
             event('ready',f'{sender} status recorded')
             continue
         import hashlib
@@ -4911,6 +4914,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
                                "report_key": report_key, "report":text,
                                "item": f"{sender}: {' '.join(text.split())[:140]}",
                                "next": next_for(text, sender, orders or set(), request_mode=request, pr=pr),
+                               **({"next_check_at": _now()} if against else {}),  # whoever leads hears it at the next look
                                "session": session}, blocking=False)
         if row is None:
             continue
@@ -4919,6 +4923,92 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
         if existing is not None:
             existing.append(row)
     return made
+
+
+FINDINGS = Path(".context") / "findings.jsonl"
+FINDING_KEEP_S = 14 * 86400
+FINDINGS_NAMED = 20
+
+
+def agent_messages(prompt):
+    """[(sender, text)] of every message another agent wrote into this prompt. The daily lists and a subagent's own hand-back are none."""
+    out = []
+    for m in BLOCK_RE.finditer(report_prompt(prompt)) if '<' in (prompt or '') else ():
+        body, sender = m.group(3).strip(), FROM_RE.search(m.group(2) or "")
+        if m.group(1).lower() != 'task-notification' and body and not NET_LIST.match(body) and not body.startswith('[Subagent hand-back]'):
+            out.append((sender.group(1) if sender else m.group(1).lower(), body))
+    return out
+
+
+def findings_store(root, change):
+    """Run `change` over the kept messages of this root under their lock and write what it returns. They are no rows of the store: nobody is
+    reminded of each, and a day with hundreds of them never slows the reading of open work."""
+    import fcntl
+    path = Path(root) / FINDINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = []
+        for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else ():
+            with contextlib.suppress(ValueError):
+                rows.append(json.loads(line))
+        kept = change(rows)
+        if kept is not None:
+            import atomic_file
+            atomic_file.write_text(path, ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in kept), mode=0o600, encoding='utf-8')
+        return rows
+
+
+def note_findings(root, session, messages):
+    """Keep each message whole until its reader says what came of it: after a compaction it was gone, whatever it said."""
+    if not messages:
+        return
+    import fcntl
+    path = Path(root) / FINDINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [dict(id='f' + uuid.uuid4().hex[:6], ts=_now(), session=session, owner=os.environ.get('HC_TERMINAL_ID') or 'orchestrator',
+                 **{'from': sender}, text=text) for sender, text in messages]
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), 'a', encoding='utf-8') as out:
+            out.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+
+
+def settle_findings(root, ids, why):
+    """The ids of kept messages among `ids`, settled with the reader's words ("acted: ...", "not, because ...")."""
+    ids = {i for i in ids if re.fullmatch(r'f[0-9a-f]{6}', i)}
+    if not ids or not (Path(root) / FINDINGS).exists():
+        return set()
+    done = set()
+
+    def change(rows):
+        for r in rows:
+            if r['id'] in ids:
+                r['settled'] = why
+                done.add(r['id'])
+        return rows if done else None
+    findings_store(root, change)
+    return done
+
+
+def findings_note(root, session, terminal=''):
+    """What other agents wrote to this chat in the last WINDOW_H hours and nobody settled, for a chat that starts again with less memory."""
+    if not (Path(root) / FINDINGS).exists():
+        return ''
+    now = _now()
+    rows = findings_store(root, lambda rows: [r for r in rows if now - r['ts'] < FINDING_KEEP_S])
+    mine = [r for r in rows if not r.get('settled') and now - r['ts'] < WINDOW_H * 3600
+            and (r['session'] == session or terminal and r['owner'] == terminal)]
+    if not mine:
+        return ''
+    import shlex
+    tool = 'python3 ~/.agents/bin/obligations.py'
+    where = ' --root ' + shlex.quote(str(root))
+    return '\n'.join([f"MESSAGES FROM OTHER AGENTS you have not settled: {len(mine)}" + (f", the newest {FINDINGS_NAMED} here" if len(mine) > FINDINGS_NAMED else '')
+                      + f". Any may change the plan. Whole texts: `{tool} findings [id]{where}`. Act on it or say why not: "
+                      f"`{tool} close <ids>{where} --evidence \"acted: ...\"` or `\"not, because ...\"`."]
+                     + [f"- [{r['id']}] {r['from']}, {time.strftime('%d %b %H:%M %Z', time.localtime(r['ts']))}: {' '.join(r['text'].split())[:160]}"
+                        for r in mine[-FINDINGS_NAMED:]])
 
 
 def scan_worker_requests(snapshot):
@@ -5645,14 +5735,20 @@ def capture_prompt(payload):
     program = typed_messages.headless()  # a program's words are no ask, symptom or cancellation of his
     if not program:
         list_in_background(payload)
-    reports = handoffs(prompt)
+    reports, heard = handoffs(prompt), [] if program else agent_messages(prompt)
+    if heard:
+        import agent_roles
+        reports += [m for m in heard if m not in reports and agent_roles.AGAINST.search(m[1])]
     cancel = sid and not program and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel and not program else ""
-    if not (reports or symptom or cancel):
+    if not (reports or heard or symptom or cancel):
         return
     root = _root(payload.get("cwd"))
-    if reports:
-        record_handoffs(root, prompt, sid, reports)
+    rows = record_handoffs(root, prompt, sid, reports) if reports else []
+    try:
+        note_findings(root, sid, [m for m in heard if m[1] not in {r.get("report") for r in rows}])
+    except OSError:
+        pass  # the message itself is in the chat; only its copy is missing
     if symptom:
         capture_symptom(root, sid, os.environ.get("HC_TERMINAL_ID"), symptom)
     elif cancel:
@@ -6026,7 +6122,11 @@ def prompt_context(payload):
         shown = '\n'.join(filter(None,(landing_result,footer)))
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': shown}}) if shown else ''
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid), footer, landing_result)))
+    heard = ''
+    if ev == "SessionStart":
+        with contextlib.suppress(OSError):
+            heard = findings_note(root, sid, os.environ.get("HC_TERMINAL_ID", ""))
+    context = "\n".join(filter(None, (context, heard, inbox_note, pending_context(root, sid), footer, landing_result)))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
@@ -7944,6 +8044,9 @@ def main(argv):
     o.add_argument("--all", action="store_true")
     o.add_argument("--json", action="store_true")
     o.add_argument("--session", default="")
+    heard = sub.add_parser("findings", help="what other agents wrote to a chat here, whole, until its reader settles it with close")
+    heard.add_argument("ids", nargs="*")
+    heard.add_argument("--root")
     ad = sub.add_parser("add")
     ad.add_argument("item")
     ad.add_argument("--next", required=True)
@@ -8311,6 +8414,12 @@ def main(argv):
         transcript = a.transcript or session_transcript(a.session, root)
         print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
         return 0
+    if a.cmd == "findings":
+        rows = findings_store(_root(a.root, explicit=True), lambda rows: None)
+        for r in rows:
+            if r['id'] in a.ids or not a.ids and not r.get('settled'):
+                print(f"[{r['id']}] {r['from']} to {r['owner']}, {time.strftime('%d %b %H:%M %Z', time.localtime(r['ts']))}" + (f", settled: {r['settled']}" if r.get('settled') else '') + f"\n{r['text']}\n")
+        return 0
     if a.cmd in ("open", "add", "close", "block"):
         root = _root(a.root, explicit=True)
         if a.cmd == "open":
@@ -8368,6 +8477,11 @@ def main(argv):
         if not why:
             raise SystemExit(f"{a.cmd} needs " + ("--evidence <sha|#PR|link|what proves it>" if a.cmd == "close"
                                                    else "a reason after the ids"))
+        if a.cmd == 'close' and (settled := settle_findings(root, a.ids, why)):
+            print(json.dumps(sorted(settled)))
+            ids = a.ids = [i for i in a.ids if i not in settled]
+            if not ids:
+                return 0
         (items, notes), put_off = store_state(root), {}
         weak = next((w for i in ids if a.cmd == 'close' and why.strip().lower() != NO_ASK and (w := unproven(why, items.get(i)))), '')
         if weak:

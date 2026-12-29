@@ -4623,10 +4623,65 @@ def quiet_lists_contract():
         check(ob.waits_for_his_answer(dict(owner='orchestrator', next=text)) == waits, f'{text!r}: waits is not {waits}')
 
 
+def findings_contract():
+    """30 Dec 2026: a message with no READY, no BLOCKED and no request made no row, and its text was gone after a compaction."""
+    import contextlib
+    import io
+    import agent_roles
+    from unittest.mock import patch
+    root = Path(tempfile.mkdtemp(dir=_T))
+    (root / '.context').mkdir()
+    def ran(*argv):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ob.main(list(argv))
+        return code or 0, out.getvalue()
+    def heard(text, sender='box/t5 export-page', sid='s1', prompt='<hc from="{}">{}</hc>'):
+        with patch.object(ob, '_root', return_value=root), patch.object(ob, 'list_in_background'), patch.dict(os.environ, HC_TERMINAL_ID='t1'):
+            ob.capture_prompt(dict(hook_event_name='UserPromptSubmit', cwd=str(root), session_id=sid, prompt=prompt.format(sender, text)))
+    long = 'The walk shows the button only on the second page.\n' + 'and more of it\n' * 400
+    heard(long.strip())
+    rows = [json.loads(line) for line in (root / ob.FINDINGS).read_text().splitlines()]
+    check([(r['from'], r['text'], r['owner']) for r in rows] == [('box/t5 export-page', long.strip(), 't1')], 'a message with no label is kept whole')
+    check(not ob.store_state(root)[0], 'and is no row anybody is reminded of')
+    heard('#1940 READY at 0fddb7db0, ready to queue')
+    heard('19 rows new or changed', prompt='<hc from="{}">[from obligation safety net] {}</hc>')
+    heard('the export ended', prompt='<task-notification from="{}">{}</task-notification>')
+    check(len((root / ob.FINDINGS).read_text().splitlines()) == 1, 'a hand-back has its row, and a list or a note of an own command is no message')
+    heard('screenshots 3 of 9', sid='other', sender='t7')
+    with patch.dict(os.environ, HC_TERMINAL_ID=''):
+        note = ob.findings_note(root, 's1')
+    check('have not settled: 1' in note and f"[{rows[0]['id']}] box/t5 export-page" in note and 'say why not' in note, f'a chat that starts again hears of it: {note}')
+    check('have not settled: 2' in ob.findings_note(root, 'fresh', 't1'), 'so does the next chat in the same terminal')
+    check(long.strip() in ran('findings', rows[0]['id'], '--root', str(root))[1], 'the whole text is one command away')
+    ended = ran('close', rows[0]['id'], '--root', str(root), '--evidence', 'not, because the second page is the plan')
+    check(ended[0] == 0 and rows[0]['id'] in ended[1] and ob.findings_note(root, 's1') == '', f'its reader settles it in own words: {ended}')
+    check(ran('findings', '--root', str(root))[1].count('screenshots') == 1 and long.strip() not in ran('findings', '--root', str(root))[1], 'the open ones are listed')
+    with patch.object(ob, '_now', return_value=time.time() + ob.WINDOW_H * 3600 + 60):
+        check(ob.findings_note(root, 'other') == '', 'a message of days ago is no news')
+    with patch.object(ob, 'note_findings', side_effect=OSError('disk full')):
+        heard('nothing breaks when it cannot be kept')
+
+    heard('What I read on the live page contradicts the brief: the price is per month.', sender='t9')
+    [row] = [r for r in ob.store_state(root)[0].values() if r.get('from') == 't9']
+    check(row['next_check_at'] <= time.time() and agent_roles._came_up(row, row['report']) == 'it speaks against the plan or a decision',
+          f'a message that speaks against the plan is a row at once and comes up with no label: {row}')
+    for text, up in (('the decision on the queue is wrong, the lock is free', True), ("the count doesn't match the goal", True), ('this conflicts with your order from 14:00', True),
+                     ('checked against the plan, all 9 rows match', False), ('nothing contradicts the brief', False), ('the page does not contradict the plan', False), ('3 of 9 pictures done', False)):
+        check(bool(agent_roles.AGAINST.search(text)) == up, f'{text!r}: speaks against the plan is not {up}')
+
+    sent = []
+    items = [(dict(id=f'r{n}', item='word ' * 40 + f'end{n}', owner='t1', source='handoff', ts=time.time()), 'v', True) for n in range(26)]
+    ob._alert(root, lambda _root, text, *to: sent.append(text) or True, time.time(), '', items, dict(due=0, unknown=0, attempts=0, sent=0, messages=0, waiting=0))
+    check(sent[0].count('\n- r') == 20 and '6 more are not named here. List every open row:' in sent[0] and 'end19' in sent[0],
+          f'a summary names its rows whole and says how many are left: {sent[0][-300:]}')
+
+
 real = ob.dropped_parts
 forward_list_contract()
 put_off_contract()
 quiet_lists_contract()
+findings_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

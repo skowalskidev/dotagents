@@ -610,6 +610,7 @@ def test_one_resolver_says_who_is_handed_a_row():
             row('his', 't21', 'ask', status='simon'), row('config', scope='config'), row('asked', source='ask'),
             row('loose', 't60', 'handoff'), row('far', 'box/t4', 'handoff', pr=900), row('mine', 't11', 'handoff'),
             row('risk', 't11', 'handoff', report='RISK: the backfill lost rows'),
+            row('against', 't11', 'handoff', report='the live page contradicts the brief'),
             row('two', 't11', 'handoff', **{'from': 't21'}), row('timer', source='scheduled')]
     def given(me, rows=rows, fleet=fleet):
         with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
@@ -617,10 +618,11 @@ def test_one_resolver_says_who_is_handed_a_row():
         return {r['id']: r.get('up', '') for r in ar.handed(rows, live)}
     pay, standing, top = given('t20'), given('t10'), given('t1')
     check(set(pay) == {'merged-pay', 'his'}, f"a merged PR's live check goes to its area's session: {pay}")
-    check(set(standing) == {'merged-none', 'far', 'mine', 'risk'}, f"a PR no area holds goes to the standing area: {standing}")
+    check(set(standing) == {'merged-none', 'far', 'mine', 'risk', 'against'}, f"a PR no area holds goes to the standing area: {standing}")
     check(set(given('t30')) == {'config'}, f"the config row goes to config: {given('t30')}")
     check(top.get('gone') == 'its owner t99 is gone', f"an owner that is gone comes up with the reason: {top}")
     check(top.get('his') == 'needs Simon' and top.get('risk') == 'a risk', f"his rows and risks come up: {top}")
+    check(top.get('against') == 'it speaks against the plan or a decision', f"what contradicts the plan comes up with no label: {top}")
     check(top.get('loose') == 'its worker t60 is in no area' and top.get('two') == 'it crosses pay and pr-checks',
           f"a row no area holds, or two hold, comes up: {top}")
     check(top.get('asked') == '' and top.get('timer') == '', f"his own asks and the session's timers stay: {top}")

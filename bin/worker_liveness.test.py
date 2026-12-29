@@ -218,9 +218,34 @@ with patch.dict(os.environ):
     check(not wl.untagged_sender('done', get=lambda c, **_: {} if c[-1] == 't4' else {'reported': True}, to='t4'),
           'a receiver nobody could look up was called unknown')
     with patch.object(wl, 'hc_json', side_effect=lambda c, *a, **k: known(c)):
-        check(wl.send_hook({'hook_event_name': 'PreToolUse', 'tool_input': {'command': "hc send box/t2 'REPORT: done'"}}).startswith(wl.UNTAGGED),
-              'the check before a send did not look at the receiver')
-        check(wl.dispatch('box/t2', 'REPORT: done')['next'].startswith(wl.UNTAGGED), "our own sender did not look at the receiver")
+        import contextlib as _cl
+        import io as _io
+        import agent_sends as _sends
+        import time
+        def hooked(command):
+            out, payload = _io.StringIO(), {'hook_event_name': 'PreToolUse', 'session_id': 'abcdef1234', 'tool_input': {'command': command}}
+            with _cl.redirect_stdout(out), patch('sys.stdin', _io.StringIO(json.dumps(payload))), patch.object(wl, 'count_sends'), \
+                    patch('machine_allocator.restart_holds', return_value=''):
+                wl.main(['delivery-hook'])
+            return json.loads(out.getvalue() or '{}').get('hookSpecificOutput', {})
+        for bare, want in (("hc send box/t2 'REPORT: done'", "hc send box/t2 '[from t1] REPORT: done'"),
+                           ('hc send box/t2 "the plan is wrong" && hc send --force box/t2 "[from w-1] x"',
+                            'hc send box/t2 "[from t1] the plan is wrong" && hc send --force box/t2 "[from w-1] x"'),
+                           ("hc send box/t2 \"$(cat <<'E'\nthe plan is wrong\nE\n)\"", "hc send box/t2 \"[from t1] $(cat <<'E'\nthe plan is wrong\nE\n)\"")):
+            got = hooked(bare)
+            check(got.get('updatedInput', {}).get('command') == want and 'permissionDecision' not in got
+                  and want in got.get('additionalContext', ''), f'an unnamed send does not get its name: {got}')
+        check(_sends.seen(_sends.digests('REPORT: done'), time.time()) and _sends.seen(_sends.digests('[from t1] REPORT: done'), time.time()),
+              'a labelled send is not known as an agent\'s, with and without its label')
+        for unsure in ("hc send box/t2 $WORDS", "echo \"hc send box/t2 'x'\"; hc send box/t2 $(cat f)", "hc send box/t2 '/sk:ship-pr merge #12'"):
+            check(hooked(unsure).get('permissionDecision') == 'deny', f'a send nobody can label went out bare: {unsure}')
+        with patch.object(wl, 'pending_path', return_value=wl.Path('/nonexistent/x')), patch('machine_allocator.restart_holds', side_effect=RuntimeError('past the label')):
+            try:
+                refused = wl.dispatch('box/t2', 'REPORT: done')
+            except RuntimeError:
+                refused = {}
+            check(not refused, f"our own sender still refuses instead of adding the name: {refused}")
+            check(wl.dispatch('box/t2', '/sk:x merge #12')['next'].startswith(wl.UNTAGGED), 'a command got a label that breaks it')
 check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
 check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
 check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')

@@ -511,6 +511,12 @@ def pr_areas(rows, live):
     return out
 
 
+OF_THE_PLAN = r"(?:plans?|briefs?|decisions?|orders?|goals?|checks?|criteri(?:on|a))"
+AGAINST = re.compile(r"(?<!not )(?<!n't )(?<!nothing )(?<!never )\b(?:contradict(?:s|ed|ing)?|conflicts? with|(?:speaks?|goes|runs) against|"
+                     r"(?:does|do|did)(?:n't| not) (?:match|fit|agree with))\b[^.!?\n]{0,80}\b" + OF_THE_PLAN + r"\b|"
+                     r"\b" + OF_THE_PLAN + r"\b[^.!?\n]{0,40}\b(?:(?:is|was|are|were|looks?) (?:wrong|outdated)|(?:does|do)(?:n't| not) hold)\b", re.I)
+
+
 def _came_up(row, words):
     """Why a row is the Orchestrator's whoever works it, or ""."""
     kinds = json.loads(ROLES_FILE.read_text())["messages"]["kinds"]
@@ -524,6 +530,8 @@ def _came_up(row, words):
         return "a risk"
     if said("conflict"):
         return "a conflict between areas"
+    if AGAINST.search(words):
+        return "it speaks against the plan or a decision"
     return ""
 
 

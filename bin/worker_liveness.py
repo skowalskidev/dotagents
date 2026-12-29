@@ -538,11 +538,15 @@ def dispatch(address, text, typed=False, **kwargs):
         pending = json.loads(path.read_text())
     except (OSError, ValueError):
         pending = {}
+    label = pending.get('label') or ''  # a retry looks for the words as they went out
+    text = label + text
     if pending:
         kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
-    unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text, to=address)
-    if unnamed:
-        return {'delivered': False, 'address': address, 'next': unnamed[0]}
+    if not (pending or kwargs.get('already_sent')) and untagged_sender(text, to=address):
+        if text.lstrip().startswith('/'):  # a label would turn the command into plain text
+            return {'delivered': False, 'address': address, 'next': untagged_sender(text, to=address)[0]}
+        label = sender_label()
+        text = label + text
     if typed and not pending:
         import decision_owner
         beside = decision_owner.refusal(address, text, seconds=decision_owner.SEARCH_S)  # a command may wait for the search of his words; a hook may not
@@ -577,7 +581,7 @@ def dispatch(address, text, typed=False, **kwargs):
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_file.write_text(path, json.dumps(dict(at=at, before=result.get('before'),
-                                                   created_ms=result.get('created_ms'), receipt=result.get('receipt'))), mode=0o600)
+                                                   created_ms=result.get('created_ms'), receipt=result.get('receipt'), label=label)), mode=0o600)
         return result
     path.unlink(missing_ok=True)
     if not result['delivered']:
@@ -630,6 +634,27 @@ def untagged_sender(text, get=None, to=''):
         f'hc does not recognise the session in {to}' if to and (get or hc_json)(['get', to]).get('reported') is False else ''
     return why and [UNTAGGED + ': ' + why + ', so the receiver would read this as typed by Simon. Start the text '
                     'with "[from <your session name>] " and send it again.'] or []
+
+
+def sender_label(session='', get=None):
+    """'[from <name>] ' of this session: its terminal's name, else its address, else its session."""
+    terminal = os.environ.get('HC_TERMINAL_ID') or ''
+    name = (get or hc_json)(['get', terminal]).get('name') if terminal else ''
+    name = re.sub(r'[^\w.:/ -]+', ' ', str(name or terminal or 'session ' + (session[:8] or 'unknown'))).strip()
+    return f'[from {name or "session"}] '
+
+
+SEND_TEXT = re.compile(r'''\bhc\s+send\s+(?:--(?:if|timeout)\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(?:"[^"\s]+"|'[^'\s]+'|[^\s"'-]\S*)\s+(?:--(?:if|timeout)\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*["'](?!\s*(?:\[from |/))''')
+
+
+def with_label(command, sent, label, cwd=''):
+    """The command with the label at the head of each `hc send` text that has none, or '' when it can't be proven that exactly those
+    texts changed and nothing else."""
+    import agent_sends
+    new, count = SEND_TEXT.subn(lambda m: m.group() + label, command)
+    wanted = [(to, text if NAMED.match(text) else label + text) for to, text in sent]
+    changed = sum(not NAMED.match(text) for _, text in sent)
+    return new if count == changed and agent_sends.sends_in(new, cwd)[0] == wanted else ''
 
 
 def report_flags(text, timezone=None):
@@ -850,7 +875,12 @@ def send_hook(payload):
         sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
-            return unnamed
+            new = with_label(command, sent, sender_label(str(payload.get('session_id') or '')), payload.get('cwd') or '')
+            if not new:
+                return unnamed
+            agent_sends.note(sent)  # should another hook's rewrite win, the bare text is still known as an agent's
+            payload['relabelled'] = command = new
+            sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
         import machine_allocator
         held = next((why for to, _ in sent for why in [machine_allocator.restart_holds([to])] if why), '')
         if held:
@@ -1017,7 +1047,14 @@ def main(argv: list) -> int:
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             out = send_hook(payload)
-            if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
+            new = payload.get('relabelled')
+            if new and not out.startswith('NOT SENT: '):
+                # No permissionDecision: the normal permission flow still decides the rewritten call.
+                out = '\n'.join(filter(None, ['Your name was put in front of the message, because the receiver could not see who sends it. '
+                                                  'If auto mode denies the call for that change, send it again with the name in front: ' + new[:2000], out]))
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': out,
+                                                         'updatedInput': {**payload['tool_input'], 'command': new}}}))
+            elif out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
                 body = {'additionalContext': out}
                 if out.startswith((UNTAGGED, 'NOT SENT: ')):
                     body = {'permissionDecision': 'deny', 'permissionDecisionReason': out}
