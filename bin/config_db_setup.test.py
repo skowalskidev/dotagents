@@ -69,6 +69,11 @@ class Alone(unittest.TestCase):
             path.rename(path.with_name(f"{st.time.time_ns() - 3 * 3600 * 10**9:020d}-old.json"))
             with self.assertRaisesRegex(st.Stop, "1 writes have waited over 2 h"):
                 st.part_waiting("acme")
+            db.kept(room, "messages")[0].unlink()
+            (room / "messages" / f"{st.time.time_ns():020d}-empty.json").write_text("")
+            db.send_waiting("acme", "messages")
+            with self.assertRaisesRegex(st.Stop, "0 writes have waited over 2 h and 1 were refused"):
+                st.part_waiting("acme")
 
     def test_the_night_looks_after_each_database_and_one_fault_costs_the_other_nothing(self):
         log = self.tmp / "orchestrator-log.jsonl"
