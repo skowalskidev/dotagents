@@ -403,7 +403,8 @@ def _one(profile, login, here, store, seen, newest, as_it_is=False):
             waits = getattr(FILES[store], "held", ())
             for i, row in fresh.items():
                 if waits and row["home"] == here and not row["key"].startswith("clause/") and (rows.get(i) or {}).get("rev") != row["rev"]:
-                    start = start if held else row["n"] - 1  # read again from the first that waits, not from where this pass began
+                    # From the first that waits: a row that changed between two pages stands early in `fresh` with a late number.
+                    start = min(start, row["n"] - 1) if held else row["n"] - 1
                     held.add(row["key"])
                     continue
                 old, rows[i] = rows.get(i), row

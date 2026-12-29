@@ -335,6 +335,36 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 items.run("personal", ("asklist",))
                 self.assertLess(sum(self.read_since(before)), 5_000, "the place moved past its own rows: 60 kB of them are not read again")
 
+    def test_a_row_that_changes_between_two_pages_does_not_lose_the_others(self):
+        """A waiting row that changed again stood early in the list with a late number, and the next pass began behind the rows between."""
+        import fcntl
+        with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"), mock.patch.object(items, "PAGE", 2):
+            (home / "asks").mkdir()
+            asks, keys = home / "asks/asks.json", ("k0", "k1", "k2")
+            asks.write_text(json.dumps({"seen": {key: {"said": "old"} for key in keys}}))
+            items.run("personal", ("asklist",))
+            items.run("personal", ("asklist",))
+            login, real, again = items.db.login_for("personal", "hook"), items.records.ask, []
+
+            def say(word, *which):  # as another writer of these rows does
+                rows = [r for r in items.after("personal", login, "asklist", 0) if r["home"] == records.me() and r["key"].rpartition("/")[2] in which]
+                self.assertEqual(len(rows), len(which))
+                items.put("personal", login, "asklist", [dict(r, body={"value": {**r["body"]["value"], "said": word}}) for r in rows])
+
+            def between(profile, who, call):
+                got = real(profile, who, call)
+                if "item_after(" in call and not again:
+                    again.append(say)
+                    say("newer", "k0")
+                return got
+            say("new", *keys)
+            with open(items.FILES["asklist"].paths()[2].with_suffix(".lock"), "a") as busy:
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                with mock.patch.object(items.records, "ask", between):
+                    items.run("personal", ("asklist",))
+            items.run("personal", ("asklist",))
+            self.assertEqual({k: v["said"] for k, v in json.loads(asks.read_text())["seen"].items()}, {"k0": "newer", "k1": "new", "k2": "new"})
+
     def test_a_file_that_is_in_use_waits_for_its_changes(self):
         import fcntl
         with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):  # these entries carry no folder of their own
