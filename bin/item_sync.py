@@ -333,6 +333,17 @@ def after(profile, login, store, n, have=None):
         n = rows[-1]["n"]
 
 
+def same_there(profile, login, rows):
+    """Those of `rows` whose body the database holds exactly as given, at the same revision. Postgres compares the values, so a body damaged
+    at an unchanged revision is not one of them. The bodies go up in parts and only ids come down: what goes up is no traffic of the plan."""
+    out = {}
+    for some in parts([dict(id=i, rev=row["rev"], body=row["body"]) for i, row in rows.items()]):
+        call = (f"(select i.id from config.item i join jsonb_to_recordset({db.literal(json.dumps(some, ensure_ascii=False))}::jsonb) "
+                "as s(id uuid, rev bigint, body jsonb) on i.id = s.id and i.rev = s.rev and i.body = s.body)")
+        out.update({row["id"]: rows[row["id"]] for row in records.ask(profile, login, call)})
+    return out
+
+
 def merge(base, mine, theirs):
     """The row with the changes of both sides since `base`; where both changed one field, mine."""
     out = {}
@@ -491,7 +502,8 @@ def check(profile):
 
 def _sides(profile, login, here, store):
     """(what this machine's file holds for the profile, what the database holds of this machine, how many stay in the file)."""
-    there = {row["key"]: row["body"] for row in after(profile, login, store, 0, remembered(profile, store)["rows"]) if row["home"] == here and not row["gone"]}
+    have = same_there(profile, login, remembered(profile, store)["rows"])  # asked of the database: a nightly proof never compares a copy with a copy
+    there = {row["key"]: row["body"] for row in after(profile, login, store, 0, have) if row["home"] == here and not row["gone"]}
     mine, stay = {}, 0
     for key, body in (FILES[store].read() or {}).items():
         if why_not(store, key, body, profile):

@@ -529,6 +529,7 @@ CONTRACTS: dict[str, dict] = {
             "A worker report, brief or return point goes to the database of the one work profile it names, never to a personal one, and the hourly check of each machine starts the pass (bin/item_sync.test.py, bin/config_checks.test.py).",
             "Behind a pass that runs, one waits and no more, and git is asked once for all worktrees of one repository (bin/item_sync.test.py, bin/boundaries.test.py).",
             "A row a machine holds at the same revision comes without its body, a pass with nothing new asks one question for all stores, and a list in use never makes a pass read its own rows again (bin/item_sync.test.py).",
+            "The comparison of files and database is made by the database, so a body damaged at an unchanged revision reads as different; a row put back or changed between two pages is not lost (bin/item_sync.test.py).",
             "Two changes of one item are merged field by field; a late write changes nothing by itself, and each version stays 30 days (bin/item_sync.test.py).",
             "An item goes out only when its folder belongs to the profile and it names no other profile's work, person, ticket or pull request; every other one stays in its file and is counted.",
             "A missing, unreadable or suddenly emptied file marks nothing as gone.",

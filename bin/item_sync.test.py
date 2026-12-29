@@ -322,6 +322,17 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertGreater(sum(self.read_since(before)), 100_000)
             self.assertEqual([(r.get("priority"), len(r["note"])) for r in json.loads((home / "parked.json").read_text())], [("high", 100_000), (None, 100_000)])
 
+    def test_the_check_sees_a_body_damaged_in_the_database(self):
+        """A body that changed at the same revision was compared with this machine's own copy of it and read "the same"."""
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a"), self.row(home, "b")]))
+            items.run("personal", ("queue",))
+            items.run("personal", ("queue",))
+            self.assertEqual(items.check("personal")["queue"], (2, 0, 0, 0, 0))
+            done = self.owner("""update config.item set body = jsonb_set(body, '{brief}', '"damaged"') where key = 'a'""", "-At")
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertEqual(items.check("personal")["queue"], (1, 1, 0, 0, 0))
+
     def test_a_pass_with_nothing_new_asks_one_question(self):
         with self.on("one") as home:
             (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
