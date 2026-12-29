@@ -411,6 +411,8 @@ def _one(profile, login, here, store, seen, newest, as_it_is=False):
                 if row["home"] != here:
                     continue
                 local = mine.get(row["key"])
+                if old is not None and old["rev"] == row["rev"]:
+                    continue  # what this machine wrote or read before, now read back: the file is newer (a row put back after it went as gone)
                 if old is None and local is None:
                     if not row["gone"] and i not in seen.get("sent", ()):  # lost with the disk, or its notes were
                         mine[row["key"]], taken = row["body"], taken + 1

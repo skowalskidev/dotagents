@@ -233,6 +233,17 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual({r["key"]: r["gone"] for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0)
                               if r["home"] == records.me()}, {"a": False, "b": True})
 
+    def test_a_row_put_back_before_the_next_pass_stays(self):
+        """Taken out, sent as gone and put back unchanged: the next pass read its own "gone" back and took it out of the file again."""
+        with self.on("one") as home:
+            path, both = home / "parked.json", [self.row(home, "a"), self.row(home, "b")]
+            for rows in (both, both[1:], both):
+                path.write_text(json.dumps(rows))
+                items.run("personal", ("queue",))
+            self.assertEqual(sorted(r["label"] for r in json.loads(path.read_text())), ["a", "b"])
+            there = items.after("personal", items.db.login_for("personal", "hook"), "queue", 0)
+            self.assertEqual({r["key"]: r["gone"] for r in there if r["home"] == records.me()}, {"a": False, "b": False})
+
     def test_the_file_is_free_while_its_items_are_judged(self):
         import fcntl
         judged = []
