@@ -225,7 +225,17 @@ class Alone(unittest.TestCase):
                 except st.Stop as why:
                     return str(why).rpartition(": ")[2], ran.call_count
         self.assertEqual(runs(), (True, 1))
+
+        def set_up(host):
+            args = mock.Mock(owner="owner", profile="personal")
+            with mock.patch.object(st.cs, "ROOT", repo), mock.patch.object(st, "as_owner", return_value=""), \
+                    mock.patch.object(st, "run_files", side_effect=st.Stop("ran")) as ran:
+                with self.assertRaises(st.Stop):
+                    st.build(args, {}, {"host": host}, "word")
+                return ran.call_count
+        self.assertEqual((set_up("db.example.invalid"), set_up("localhost")), (1, 1))
         loose.write_text("select 2;\n")
+        self.assertEqual((set_up("db.example.invalid"), set_up("localhost")), (0, 1), "the first setup runs no loose file either")
         self.assertEqual(runs(), (f"{cs.FILES} holds a change that is not committed", 0))
         loose.unlink()
         first.write_text("select 3;\n")

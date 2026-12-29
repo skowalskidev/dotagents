@@ -327,6 +327,8 @@ def setup(args):
 
 def build(args, wanted, section, password):
     """The SQL files, the logins and this machine's files. Both ways to an owner end here."""
+    if section["host"] not in LOCAL and (why := not_landed()):  # a branch tries its files in a database of its own machine
+        raise Stop(f"the SQL files of {cs.ROOT} do not run for {args.profile}: {why}")
     as_owner(section, args.owner, password, "select 1")
     run_files(section, args.owner, password)
     there = set(as_owner(section, args.owner, password, "select login from config.agent where retired_at is null").splitlines())
@@ -524,7 +526,7 @@ def part_same(profile):
     if body != page:
         theirs, ours = set(body.splitlines()), set(page.splitlines())
         odd = sorted(theirs - ours) + sorted(ours - theirs)
-        raise Stop(f"the database is not what the SQL files make: run setup again for new files; else see {odd[0][:120]!r}")
+        raise Stop(f"the database is not what the SQL files make: run update for new files; else see {odd[0][:120]!r}")
 
 
 def part_rights(profile):
