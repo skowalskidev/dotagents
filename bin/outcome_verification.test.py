@@ -433,6 +433,43 @@ class Outcomes(unittest.TestCase):
         rows=outcome.read()
         self.assertEqual((rows[replaced]['state'],rows[holds]['state']),('observed','reopened'),'only a new failure opens the one that holds')
 
+    def test_a_criterion_a_landing_ended_holds_no_row_open_while_its_signal_stays_unwritten(self):
+        """30 Dec 2026: three rows stayed red on a signal that Simon's order had taken out the day before, and no reset could close them."""
+        home=self.root/'config';home.mkdir();on_main(home);(home/'bin').mkdir()
+        def commit(text,at,body):
+            (home/'bin'/'links.py').write_text(body);env=dict(os.environ,GIT_COMMITTER_DATE=f'@{at} +0000',GIT_AUTHOR_DATE=f'@{at} +0000')
+            for args in (('add','-A'),('commit','-q','-m',text)):
+                subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*args],check=True,env=env)
+        def row(sha,at,*extra):
+            ident=self.armed(self.REVERT,sha*40,at)
+            with outcome.transaction() as data:
+                suite=data[ident]['criteria'][0]
+                data[ident]['criteria']+=[dict(suite,id=name,check=dict(where=dict(t='links-seen'),field='unlinked',op='eq',value=0)) for name in extra]
+            return ident
+        state=lambda ident:outcome.read()[ident]['state']
+        commit('one',500,'signal("links-seen", unlinked=0)\n')
+        with mock.patch.dict(os.environ,AGENT_HOME=str(home)),mock.patch.object(outcome,'own_misses'):
+            red=row('a',1000,'links')
+            self.native(dict(t='post-merge-suite',epoch=1500,result='pass'),dict(t='links-seen',epoch=1600,unlinked=4))
+            outcome.scan_acceptance(now=4700)
+            self.assertEqual(state(red),'reopened','a real failure of a signal that is still written')
+            commit('two\n\nEnds: links: the writer went, on his order of 29 Dec\n',5000,'signal("other")\n')
+            both,kept,only,later=row('b',4800,'links'),row('c',4800,'links','not-ended'),row('d',4800,'links'),row('e',6000,'links')
+            with outcome.transaction() as data:
+                data[only]['criteria'].pop(0)
+            outcome.reset(red,now=6000)
+            self.native(dict(t='post-merge-suite',epoch=6500,result='pass'))
+            outcome.scan_acceptance(now=9700)
+            self.assertEqual([state(i) for i in (red,both,kept,only,later)],['observed','observed','pending','pending','pending'],
+                             'what is read decides; a row with nothing left to read is never called good')
+            self.assertEqual(outcome.read()[red]['history'][-1]['ended'],['links'])
+            outcome.scan_acceptance(now=4800+90000)
+            self.assertEqual([state(i) for i in (kept,only)],['reopened','pending'],'the date counts only for what can still be read')
+            commit('three',95000,'signal("links-seen", unlinked=0)\n')
+            self.assertEqual(outcome.ended_criteria(outcome.read().values()),set(),'taken back: the signal is written again')
+            with mock.patch.object(outcome,'repo_of',lambda row:self.root/'nowhere'):
+                self.assertEqual(outcome.ended_criteria(outcome.read().values()),set(),'git does not answer: nothing has ended')
+
     def test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss(self):
         self.native(dict(t='x',epoch=1))
         ident=self.armed(self.REVERT)
