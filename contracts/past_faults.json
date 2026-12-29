@@ -13,6 +13,7 @@
     {"fault": "Two runs of the same check overlapped", "seen": "2026-12-26", "test": "bin/config_checks.test.py#test_two_runs_never_overlap"},
     {"fault": "A machine that woke up late wrote with a turn that was over", "seen": "2026-12-26", "test": "bin/config_checks.test.py#test_who_wakes_up_late_is_refused_everywhere"},
     {"fault": "A place was given to two starts", "seen": "2026-12-27", "test": "bin/config_rooms.test.py#test_a_start_takes_its_own_place_once_and_no_other_pull_gets_it"},
-    {"fault": "A repair was tried again and again", "seen": "2026-12-26", "test": "bin/config_repair.test.py#test_two_tries_and_it_goes_to_an_owner_and_is_left_alone_for_a_week"}
+    {"fault": "A repair was tried again and again", "seen": "2026-12-26", "test": "bin/config_repair.test.py#test_two_tries_and_it_goes_to_an_owner_and_is_left_alone_for_a_week"},
+    {"fault": "Readings of the limit stood as chats that wait for the night run", "seen": "2026-12-30", "test": "bin/quota_resume.test.py#test_a_meter_reading_leaves_no_chat_behind"}
   ]
 }
