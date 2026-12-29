@@ -364,6 +364,29 @@ class Real(unittest.TestCase):
         self.assertEqual([who for _, _, who in rows], ["config_db.test.ask_as_a_pass_does:queue", "config_db.run"])
         self.assertTrue(rows[1][0] > 0 and all(start <= at <= db.time.time() for _, at, _ in rows), rows)
 
+    def test_a_project_over_its_free_plan_loses_nothing(self):
+        """Supabase's answer to an egress or size overrun: read-only mode, or the pooler refuses the connection, for days."""
+        self.sql("alter database postgres set default_transaction_read_only = on")
+        undo = "set default_transaction_read_only = off; alter database postgres reset default_transaction_read_only"
+        self.addCleanup(self.sql, undo)
+        kept = self.good("do", "task_add", "title=while refused", "area=plan")
+        self.assertTrue(kept["queued"])
+        self.assertIn("Supabase refuses this project, over the free plan", kept["away"])
+        self.assertEqual(call("send")[0], 75, "the send stops and says why")
+        room = db.waiting_room("personal")
+        self.assertEqual((len(db.kept(room)), db.kept(room, "refused")), (1, []), "nothing is refused for good")
+        self.sql(undo)
+        self.assertEqual((self.good("send")["sent"], self.sql("select count(*) from config.task where area = 'plan'")), (1, "1"))
+        client = self.tmp / "restricted"
+        client.write_text("#!/bin/sh\necho 'psql: error: connection to server failed: FATAL:  project is restricted: exceed_egress_quota' >&2\nexit 2\n")
+        client.chmod(0o755)
+        with mock.patch.object(db, "psql_path", return_value=str(client)):
+            with self.assertRaises(db.Restricted):
+                db.query("personal", "ann", "select 1;")
+        client.write_text("#!/bin/sh\necho 'ERROR:  XX000: unable to check out a connection' >&2\nexit 3\n")
+        with mock.patch.object(db, "psql_path", return_value=str(client)):
+            self.assertTrue(self.good("do", "task_add", "title=the pooler failed", "area=plan")["queued"])
+
     def test_each_machine_keeps_its_reading_for_the_others_once_a_day(self):
         self.good("read", "task_open")
         with mock.patch.object(db, "of_a_test", return_value=False), mock.patch.dict(os.environ, CONFIG_DB_MACHINE="box"):

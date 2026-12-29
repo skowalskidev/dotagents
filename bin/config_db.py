@@ -57,6 +57,9 @@ CONNECT_BYTES = 4500
 RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour after a quiet night does not speak for a month
 STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
 PASSES_ON = {"query", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
+# What a project over the free plan answers: a 402 name from the API's list, or Postgres refusing a write in read-only mode (25006).
+REFUSES_US = "Supabase refuses this project"  # how the reason of a Restricted starts
+RESTRICTED = re.compile(r"exceed_\w*quota|payment required|project (?:is |has been )?restricted|fair use polic", re.I)
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
 # What a bare read shows: open rows, only the columns a turn needs.
 READS = {
@@ -73,6 +76,10 @@ OWN_ID = {"task_add", "message_send"}
 
 class Away(Exception):
     pass
+
+
+class Restricted(Away):
+    """Supabase refuses the project because it is over the free plan, for days: handled as away, so nothing is refused for good."""
 
 
 class Refused(Exception):
@@ -252,10 +259,13 @@ def query(profile, login, sql, limit_s=ANSWER_S):
             count.write(f"{len(done.stdout.encode())} {int(time.time())} {asker(sql)}\n")
         return json.loads(done.stdout or "[]")
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
-    # Class 57, 08 and 53: the server is stopping, the line broke, it is full. Not an answer to this statement.
-    if error and error.group(1)[:2] not in ("57", "08", "53"):
+    said = " ".join(done.stderr.split())[-300:]
+    if RESTRICTED.search(done.stderr) or error and error.group(1) == "25006":
+        raise Restricted(f"{REFUSES_US}, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
+    # Class 57, 08, 53 and XX: the server is stopping, the line broke, it is full, the pooler failed. Not an answer to this statement.
+    if error and error.group(1)[:2] not in ("57", "08", "53", "XX"):
         raise Refused(f"{error.group(1)}: {error.group(2)}")
-    raise Away(" ".join(done.stderr.split())[-300:] or f"psql ended with {done.returncode}")
+    raise Away(said or f"psql ended with {done.returncode}")
 
 
 def name(text):

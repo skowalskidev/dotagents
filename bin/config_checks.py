@@ -884,7 +884,8 @@ def run():
         why = "no config database for this folder's profile"
         if base and not server:
             fence, why = take_turn()
-        if fence is None and not server:
+        import config_db
+        if fence is None and not server and not (home and str(why).startswith(config_db.REFUSES_US)):  # for days: home checks on without a turn
             skip.update({n: why for n in once})
         after = {}
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)

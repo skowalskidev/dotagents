@@ -18,7 +18,7 @@ legacy code". What he was told that day: the free plan keeps [no backups](https:
 deleted by mistake stays gone.
 TEST: no machine of the fleet has a running Postgres that a config program started outside a test.
 
-## What the free plan counts
+## What the free plan counts, and when Supabase refuses
 
 Supabase counts [5 GB of traffic a month](https://supabase.com/docs/guides/platform/manage-your-usage/egress) for the organization, the
 pooler's too. Its month starts on the day the organization was made; the dashboard names the end under "Upcoming Invoice".
@@ -26,6 +26,9 @@ pooler's too. Its month starts on the day the organization was made; the dashboa
   Each machine reports what its month reaches once a day, as `kpi_reading` `traffic.<machine>`.
 - A read brings what is new: a row of an item that this machine holds at the same revision comes without its body, and a pass with
   nothing new asks one question for all four lists.
+- Over the month's limit Supabase may [answer 402, make the database read-only or pause the project](https://supabase.com/docs/guides/platform/billing-faq)
+  until the next month starts. The config then works as with a database that is away: work goes on from the local files, writes wait and
+  none is marked refused, a merge goes by the files, and the check names the cause in one line. A paid plan needs the human's yes.
 
 ## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
 

@@ -651,10 +651,12 @@ def part_public(profile):
     expect(not rows, f"{', '.join(rows)} can reach the config schema")
 
 
-def part_waiting(profile):
+def part_waiting(profile, refused_by_plan=False):
     """A reading only: the calls and the hourly drain send. A short wait is no fault."""
     room = db.waiting_room(profile)
-    late = sum(db.age_s(path) > LATE_WAIT_S for place in db.LISTS for path in db.kept(room, place))
+    if refused_by_plan and not db.kept(room, "refused"):
+        raise Skip("what waits goes out when the database answers again")
+    late = 0 if refused_by_plan else sum(db.age_s(path) > LATE_WAIT_S for place in db.LISTS for path in db.kept(room, place))
     refused = len(db.kept(room, "refused"))
     expect(not late and not refused, f"{late} writes have waited over {LATE_WAIT_S // 3600} h and {refused} were refused: config_db.py waiting")
 
@@ -711,11 +713,20 @@ def part_clock(profile):
 
 
 def check(names=()):
+    refused_by_plan = set()  # one cause gets one line, however many parts meet it
+
     def line(part, test, *args):
         try:
             said = test(*args)
         except Skip as why:
             print(f"SKIP  {part}: {why}")
+        except db.Restricted as why:
+            if args[0] in refused_by_plan:
+                print(f"SKIP  {part}: refused, as said above")
+                return 0
+            refused_by_plan.add(args[0])
+            print(f"FAIL  {args[0]}: {why}. Work goes on from this machine's files")
+            return 1
         except (Stop, db.Away, db.Refused, ValueError, KeyError) as why:
             print(f"FAIL  {part}: {why}")
             return 1
@@ -738,7 +749,7 @@ def check(names=()):
                  ("nobody else is in its organization", part_alone),
                  ("the key opens this project alone", part_key), ("public roles reach nothing", part_public), ("no write waits long or was refused", part_waiting),
                  ("it has room", part_size), ("its traffic is small", part_traffic), ("the clocks agree", part_clock)]
-        failed += sum(line(f"{profile}: {part}", test, profile) for part, test in parts)
+        failed += sum(line(f"{profile}: {part}", test, profile, *([profile in refused_by_plan] if test is part_waiting else [])) for part, test in parts)
     if bases:
         import orchestrator_log
         orchestrator_log.signal("config-db-check", databases=bases, failed=failed)

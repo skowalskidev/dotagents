@@ -649,6 +649,14 @@ class Counts(Case):
         self.run_with({}, code=75)
         self.assertTrue([1 for w, _ in self.run_with({})[1] if w == "kpi_reading"])
 
+    def test_while_supabase_refuses_the_home_machine_checks_without_a_turn(self):
+        refused = (75, {"ok": False, "away": "Supabase refuses this project, over the free plan: read-only"})
+        for home, state in ((True, "red"), (False, "skip")):
+            with mock.patch.object(cc, "is_home", return_value=home), mock.patch.object(cc, "connected", return_value=[]), \
+                    mock.patch.object(cc, "has_database", return_value=True), mock.patch.object(cc, "ask_database", return_value=refused):
+                checks = self.answers(database=("red", [("acme:refused", "acme: refused")], ""))["checks"]
+            self.assertEqual(checks["database"]["state"], state, home)
+
     def test_only_the_machine_with_the_turn_checks_the_database(self):
         result, said = self.run_with({}, fence=None)
         self.assertEqual(result["checks"]["database"]["state"], "skip")
