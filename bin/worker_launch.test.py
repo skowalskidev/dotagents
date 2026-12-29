@@ -796,15 +796,16 @@ def test_legacy_platform_conflict_retains_linux_owner():
 
 test_legacy_platform_conflict_retains_linux_owner()
 
-# The same platform requirements queue while the only capable host exceeds its backlog ceiling.
+# The same platform requirements queue while the only capable host says no itself: a Mac's load alone refuses nothing.
+critical_mac = dict(loads, mac=dict(loads['mac'], memory_pressure_level=4))
 state, run = fake_hc(True)
 request = args(None)
 request.needs, request.brief = 'macos', 'Run Xcode checks.'
-with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
+with mock.patch.object(alloc, 'live_loads', return_value=(critical_mac, [])), \
         mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
         mock.patch.object(alloc, 'reserve') as reserved:
     rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
-check(rc == alloc.BUSY and 'overloaded' in result.get('error', '') and not state['runs'] and not reserved.called,
+check(rc == alloc.BUSY and 'critical' in result.get('error', '') and not state['runs'] and not reserved.called,
       f'overloaded native host must queue without dispatch or reservation: {result}')
 
 # Registry/SSH/Herdr aliases accept either the caller's home path or a remote path.
@@ -831,11 +832,11 @@ for remote in ('server', 'second-server'):
                   f'alias/path {alias}/{path}: {result}')
 registry.write_text(json.dumps({'machines':fleet}))
 
-# A setup remote must not erase the overloaded orchestrator's budget in the real launch path.
+# A setup remote must not erase the orchestrator's own critical level in the real launch path.
 for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
     registry.write_text(json.dumps({'machines': [fleet[0], remote]}))
     state, run = fake_hc(True)
-    with mock.patch.object(alloc, 'live_loads', return_value=({'mac': loads['mac'], 'server': remote_load}, [])), \
+    with mock.patch.object(alloc, 'live_loads', return_value=({'mac': dict(critical_mac['mac']), 'server': remote_load}, [])), \
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
             mock.patch.object(alloc, 'reserve') as reserved:
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
@@ -1389,7 +1390,9 @@ class SmallJobStackLease(_capacity.StackTests):
         now = worker_launch.time.time()
         self.host['activity'] = {'/w/a': now, '/w/b': now}
         self.running('/w/a', '/w/b')
-        with self.assertRaisesRegex(_capacity.gate.Busy, 'local dev stacks in use'):
+        # the Linux count, whatever host runs this: a Mac goes past an unmeasured count one stack at a time
+        with _capacity.mock.patch.object(_capacity.gate, 'load_counts_io', return_value=False), \
+                self.assertRaisesRegex(_capacity.gate.Busy, 'local dev stacks in use'):
             _capacity.gate.stack_acquire(self.root, 'declared-small-job', '/w/new')
         self.assertNotIn('/w/new', _capacity.gate.read_stack_leases(self.root))
 

@@ -1486,7 +1486,8 @@ def yield_to_priority(probe=False):
     returns at once; the suite runs at low QoS anyway.
     A config suite is background work: before it starts on this machine it waits, through
     `local-capacity.py background-wait`, while Simon's priority is held, or for at most 15 min while another
-    session holds a heavy lease or the host pages swap, re-checking every few minutes, printing one status line
+    session holds a heavy lease, a Mac's memory is critical or a Linux pages swap, re-checking every few minutes,
+    printing one status line
     and publishing a wait beacon (bin/wait_beacon.py) that Herdr shows as "queued"; CPU load alone never holds it,
     since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never

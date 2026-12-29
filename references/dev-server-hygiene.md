@@ -251,19 +251,20 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
-DO expect one heavy step at a time on a machine with up to 4 cores and on the Mac. The Mac admits a second only while memory is free:
-pressure normal, the RAM floor plus 2.5 GiB available, and the last step at least 60 s old, so its memory shows. Memory is read again at
-every start, so a step that eats it holds the next one; a running step is never stopped. Each refusal is one `start-refused`
-row in the orchestrator log. TEST: `local-capacity.test.py MacHeavyCapTests` (the fix for 126 heavy steps, 2 put off and two
-out-of-memory stops on the Mac, 2026-12-24).
+DO expect one heavy step at a time on a machine with up to 4 cores. The Mac starts a second once the first is seen at work
+and the kernel level is read and not critical (`next_start_reason`), and never a third. A step that turns the level critical
+is ended by its own run. Each refusal is one `start-refused` row in the orchestrator log. TEST: `local-capacity.test.py
+MacHeavyCapTests` (the fix for a second step held back at a normal level by a RAM line of ours, 2026-12-30).
 
-DO hold a simulator for memory only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
+DO hold a simulator, and on a Mac every heavy step, only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
-on a warn level, swap in use, a RAM line of ours or, on macOS, load alone (measured idle decides): Apple's yellow means
+on a warn level, swap in use, a RAM line of ours or, on macOS, load or a busy processor: Apple's yellow means
 "your Mac might eventually need more RAM"
 ([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
 A Mac level still unread after a second read holds it only while available memory is unread too or under the floor.
-TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator kept off all night at swap 91% and level warn,
+`run` watches its own step: after 30 s at critical the newest leased step of the lowest priority is ended by its own run,
+one at a time, never an app, an unleased process or another owner's step from outside. It exits 76: it had started, so
+run it again once the level drops. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator kept off all night at swap 91% and level warn,
 2026-12-29).
 
 DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
@@ -315,8 +316,8 @@ DO put EVERY heavy step under a lease, a priority session's included: wrap the c
 needs to run bare. For one step that spans several tool calls, `acquire --owner <session-id> --pid <pid of
 a process that lives the whole step> [--simulator <udid>]` prints a token; `release --token <token>` drops it
 when the step ends. A claim without a lease does not count as admission. WHY: a booted simulator driven
-outside any lease reads "unavailable (booted simulator without a lease)" on every heavy slot, deferring
-every other session and the session's own sub-agents for hours (the fix for a prioritised session that ran
+outside any lease holds back every other simulator start, and `status` says so on every free slot, so other
+sessions and the session's own sub-agents wait for hours (the fix for a prioritised session that ran
 `xcodebuild test-without-building` bare). TEST: while a heavy command or booted simulator is running,
 `status` shows its owner on a heavy slot; a `watchdog:` line "booted simulator without a lease" never
 names this session's owner.
@@ -325,29 +326,31 @@ DO let foreground `run` retry admission automatically every 10 seconds for up to
 before admission). For a longer wait, rerun the same command at the next task boundary. It launches the command once after admission;
 it never retries a started command. On exit 75, record the holder and next task-boundary retry in the
 living plan, keep independent work moving, and resume without asking Simon to say continue.
-DO, in a script or chain that runs leased steps, stop at a step's exit 75 and print it as deferred,
-never as pass; `&&` and `set -euo pipefail` in a script file both stop there
+DO, in a script or chain that runs leased steps, stop at a step's exit 75 (deferred) or 76 (ended for memory) and
+print it as that, never as pass; `&&` and `set -euo pipefail` in a script file both stop there
 (`references/code-best-practices.md` § Agent-written shell). Pass `--wait-min` sized to the wait you
 accept when the step must run now. Call the lease through a shell function or an array, never a
 command stored in a string variable, which zsh does not word-split, so nothing runs.
 DON'T run a later step that reads a deferred step's output (the fix for two chained verification runs
 whose 75 under host contention let later steps read missing output for about 20 minutes).
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
-`claim-sim`) defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
-`iostat -d -C -n 0 -c 2 -w 1` sample), on Linux the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`;
-on macOS load counts disk wait, so measured idle decides: load 33-53 at 53% idle admits), or swap paging (pages in + out over the
-same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
-(`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
+`claim-sim`) on Linux defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
+`iostat -d -C -n 0 -c 2 -w 1` sample) or the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`). On a Mac no
+processor line refuses a start (macOS shares a busy processor itself and its load counts disk wait); it only pauses a
+lower step beside the priority. On Linux it also defers while swap paging (pages in + out over the same iostat
+interval, `/proc/vmstat`) is at or over 4 MiB/s (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too);
+the exit-75 reason carries the reading. On a Mac paging only makes placement go one start at a time.
 CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
 window): a waiting run re-probes every 10 s, so sampling runs only while work is asking, and one high sample
 never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`. A memory deferral also runs
 `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
 A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
 that memory back without a human. DO use `host_platform.memory_capacity` and
-`machine_allocator.thrash_reason` for the shared memory guard of every heavy step but a simulator (above), kernel pressure first: macOS
-`kern.memorystatus_vm_pressure_level` critical, or warn beside paging at the line, RAM under the floor or RAM unmeasured
-(2026-12-15: warn at 1.5 GiB defers; 2026-12-21/22: warn at 5.4 GiB, 0.6 MiB/s paging admits), Linux PSI memory some avg10 at or over 20, swap paging at or over 4 MiB/s, or available RAM below the machine's
-floor defers new work even with CPU headroom. DON'T defer on swap IN USE: both kernels keep old pages in swap for
+`machine_allocator.thrash_reason` for the shared memory guard of every heavy step. A Mac that states
+`kern.memorystatus_vm_pressure_level` defers at critical, and on a nearly full disk or a kill of ours (`machine_reason`,
+above); warn, paging and little RAM refuse nothing there. Linux PSI memory some avg10 at or over 20, swap paging at or
+over 4 MiB/s, or available RAM below the machine's floor defers new work even with CPU headroom (so does a Mac whose
+level cannot be read). DON'T defer on swap IN USE: both kernels keep old pages in swap for
 hours (2026-12-16: 9.6/11 GiB swap, pressure normal, 6.5 GiB available, deferred for 2 hours by an 80% swap line).
 `status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM, swap and the
 GO or DEFER verdict. Use available RAM, not raw free RAM
@@ -363,9 +366,9 @@ his PR stack waited 25 minutes at 53% idle). DO start a Docker dev stack (`npm r
 under `stack-acquire`, never `run`: it is bounded by the stack cap (`max_stacks`) and the memory guard, not the
 CPU gate. WHY: load is
 a lagging one-minute average that reads low while the CPU is pegged and high long after, so idle is the
-saturation measure and load only adds a signal while idle confirms it. TEST: load 200 at 57% idle prints
-`GO`; load 200 at 10% idle prints `DEFER`; memory warning or critical with CPU headroom and no paging admits;
-10 MiB/s paging defers and the run proceeds once paging clears. Simulator admission additionally defers when any device is Booted, Booting or
+saturation measure and load only adds a signal while idle confirms it. TEST: on Linux load 200 at 10% idle prints
+`DEFER` and 10 MiB/s paging defers until it clears; on a Mac neither load, a busy processor, paging nor a warn level
+defers, and a critical level does. Simulator admission additionally defers when any device is Booted, Booting or
 Shutting Down outside the lease. A failed CPU, load or `simctl` probe is unknown, never permission
 to proceed, and exits 75 like every other deferral (the fix for an unreadable `simctl` that exited 1 with no retry). TEST:
 a rejected command has not started and the small work remains runnable.
@@ -401,7 +404,7 @@ fix for four queues that stalled behind their own retained leases, and for two P
 one owner with a heavy slot free).
 
 DO run `python3 ~/.agents/bin/local-capacity.py cpu` before starting a heavy command outside `run` and
-before dispatching parallel agents or a workflow. It prints one line, `GO` or `DEFER` with idle % and load, and exits 75 on `DEFER`. On `DEFER`, use the
+before dispatching parallel agents or a workflow. It prints one line with idle % and load. On Linux it says `GO` or `DEFER` and exits 75 on `DEFER`; on a Mac it shows the numbers with no verdict. On `DEFER`, use the
 prioritized foreground allowance below when authorized; otherwise wait for the
 next task boundary. TEST: no bare heavy command or parallel dispatch starts while the line reads `DEFER`.
 
@@ -604,12 +607,14 @@ DO let `acquire`, `run`, `status` and `watchdog` auto-release a provably dead le
 reused, its recorded command and stage groups empty, and no simulator, or one `simctl` reading showing
 its simulator and every simulator its owner claimed not booted (the proof an inspected release needs);
 a live priority session's dead lease included.
+A launch still pending when its runner died never ran, so it is released the same way, and only a pending
+launch whose runner lives holds the next start on the Mac.
 A sandboxed worker has its own PID namespace, so from any other namespace only the lease's hold lock
 (`hold-*`, kept by the run and its command) says whether it ended: keep it while nothing proves that, and
 keep a lease with no readable `hold-*` 6 hours where the reader cannot know its namespace.
 Each release prints `auto-released heavy slot <n> of 3: holder=<owner>` and writes a `telemetry.jsonl`
-event. TEST: a lease with a running group member, a booted or unread simulator, a pending launch, no
-recorded group or a failed probe stays held, and a killed runner whose simulator is Shutdown frees its
+event. TEST: a lease with a running group member, a booted or unread simulator, a launch still pending
+with its runner alive, no recorded group or a failed probe stays held, and a killed runner whose simulator is Shutdown frees its
 slot on its owner's next `run`. Keep shut-down simulators, derived data and caches for the next scoped run.
 If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.
@@ -710,7 +715,8 @@ measured (`docker stats`, summed per stack's containers), it admits the running 
 as many more as fit in the VM memory every container leaves free, each sized as the largest running stack
 (at least 1 GiB, `STACK_MIN_GIB`), keeping one stack's worth free (`STACK_RESERVE`). NUMBER: 2.9 GiB used
 by two stacks in a 7.8 GiB VM admits 4. With nothing measurable it falls back to floor(Docker VM GiB / 3)
-(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. On Linux Docker shares the host's memory, so the cap is
+(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. That unmeasured count is ours, so the Mac
+goes past it one start at a time (`next_start_reason`). On Linux Docker shares the host's memory, so the cap is
 also (RAM minus its reserve) / 4.5 GiB (`HOST_STACK_GIB`, a stack in use): 1 at 7.1 GiB, 3 at 15.6. `status` prints the
 measured or budgeted per-stack figure. TEST: `bin/local-capacity.test.py` StackTests admits a third stack
 at 2.9 of 7.75 GiB and refuses a fourth at 6.4 GiB (the fix for a buyer walk held at "2 of 2" while two
@@ -720,9 +726,8 @@ counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its conta
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
 `docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services". TEST: a third `stack-acquire` exits 75 naming the two running
 stacks.
-DO admit a stack start through the shared CPU, load, swap-paging and memory guards for every owner.
-TEST: memory warning defers even with CPU headroom; a healthy memory reading admits, while CPU
-contention and a third stack over `max_stacks()` exit 75 for every owner.
+DO admit a stack start through the shared memory guard for every owner, never the CPU gate.
+TEST: a Mac at warn admits and at critical exits 75; a third stack over `max_stacks()` exits 75 for every owner.
 
 DO stop idle stacks on events only, never on a timer. `stack-acquire` first stops every idle Supabase
 stack: one whose workspace has no live Claude session (`bin/port-registry.sh sessions`) and no commit,

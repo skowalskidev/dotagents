@@ -234,7 +234,8 @@ still grow to, holds one more heavy job (2.5 GiB); unread memory or an unread ag
 Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
 Beside one at work, a server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6
 GiB: 4), keeps room for two of them to grow too, because an idle one may start again on its own: the small one never holds three
-at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator machine keeps its fixed slots.
+at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator
+Mac goes past its fixed slots, or starts with its agents unread, one start at a time and only when no free server can take the job.
 The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak
 machine while a strong one is registered. DO declare execution size with `worker_launch.py --job small|big`
@@ -286,12 +287,14 @@ regressions replay a worker at five times its core count beside a cool capable w
   each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
-  machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load over 1.5 per vCPU on Linux, or on macOS only while idle is also under `busy_idle_percent`, since macOS load counts disk wait; steal) or thrash (macOS critical kernel
-  pressure, or warn beside another memory line, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
+  machine has headroom; place the rest in priority order after it. A busy reason is, on Linux, CPU saturation (idle now
+  under `busy_idle_percent`; load over 1.5 per vCPU; steal). On a Mac no processor line or pacing band refuses a start: a
+  loaded one takes what no free server can, one start at a time (`next_start_reason`: the last one seen at work, kernel
+  level not critical). Everywhere it is memory: on a Mac critical kernel
+  pressure only; on Linux PSI memory, active swap paging or available RAM under the floor (swap in use alone never). Exit 75 means every eligible
   machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO let admission pacing smooth normal and low work; never launch a burst around it.** `bin/admission_pacing.py`
-  runs on every live read: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
+  runs on every live read of a Linux machine: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
   default 0.60-0.75), an AIMD step per `pace_window_s` below the band, one admission per window inside it,
   one per three windows above it, and after an overload the machine stays closed until its one-minute load is at
   or under `backlog_release_load_per_core` for a full window. A `paced:` busy reason means wait for the next
@@ -602,7 +605,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). All machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Linux machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
   capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
   that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
@@ -676,7 +679,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   A machine answers itself whether it takes new work (`room` in its reading, `host_platform.py room` on it, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
   after a no, or with no answer from a machine that has its own rules, the work goes to the next one. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
+  or one-minute load over 1.5 per logical CPU (Linux). Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
@@ -936,9 +939,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
-  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap holds queue
-  starts and `worker_launch.py` starts by name; a start by name also waits while a row of more value can start now. It is queued with one
-  line that says what is in work and what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap paces the queue's own
+  starts. A start by name logs `start-over-cap` and starts (a count of ours refuses nothing somebody ordered); it waits only while
+  a row of more value can start now, queued with one line that says what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
   restart, config work and a job without PR or project branch always start.
   DO go past the queue only with `--past-queue production-break|money-fault|his-word|deadline`; `his-word` needs
   `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
@@ -2025,7 +2028,7 @@ TEST: a new agent file names the count of cases a rule could not decide; without
 - Orchestrate agents so they don't clash on shared state — e.g. not all mutating the same account/CLI/shared file at once.
 - **Gate every fan-out on the machine's free capacity.** Before dispatching parallel agents or a
   workflow, run `python3 ~/.agents/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
-  serially or wait for the next task boundary. On `GO`, start at most as many workers that build, test,
+  serially or wait for the next task boundary. On `GO`, and on a Mac, whose line has no verdict, start at most as many workers that build, test,
   boot or run a stack as `status` shows free heavy slots; read-only and model-only workers count only
   against the 10 below. Thresholds live in `references/dev-server-hygiene.md` § Machine-wide capacity.
   TEST: a parallel dispatch that started while the check read `DEFER` broke the rule.
@@ -2049,7 +2052,8 @@ TEST: a new agent file names the count of cases a rule could not decide; without
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
   runs it on the registered remote host when one answers, and before any run on the Mac it calls
   `local-capacity.py background-wait`, which waits while any priority grant is live (exit 75 after
-  240 min), and for at most 15 min while another owner holds a heavy lease or the host pages swap, then
+  240 min), and for at most 15 min while another owner holds a heavy lease, the Mac's memory is critical or a
+  Linux server pages swap, then
   runs at low QoS; CPU load alone never holds it (the fix for nine config branches queued 2+ h at load
   20-260 with no lease or priority held, 2026-12-10). It re-checks every 3 min, prints one status line
   and publishes a `bin/wait_beacon.py` beacon so Herdr shows it queued, not stale. DON'T start a config

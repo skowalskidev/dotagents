@@ -2087,7 +2087,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
         for level in alloc.PRIORITIES:
             result = alloc.queued_placement(dict(task(), label='fix', priority=level, to='slow-laptop'), fleet, loads)
             self.assertEqual([p['name'] for p in result['placements']], ['box'])
-            self.assertEqual(set(result['busy']), {'mac', 'slow-laptop'})
+            self.assertEqual(set(result['busy']), {'slow-laptop'})
         self.assertGreater(alloc.dedicated_slots(4, 15.6), alloc.dedicated_slots(4, 7.1))
         loads['slow-laptop']['load_per_core'] = .4
         loads['box']['load_per_core'] = 1.51
@@ -2445,12 +2445,12 @@ class HardFilters(unittest.TestCase):
         # 2026-12-15: the same Mac at load 240-350 with kernel pressure warn, 17.7/18 GiB swap.
         thrash = dict(IDLE_MAC, cpu_idle_percent=60, load_per_core=300 / 8, ram_gib=24, mem_available_gib=1.5,
                       memory_pressure_level=2, swap_io_mib_s=0.5, swap_total_gib=18.0, swap_free_gib=0.3)
-        reason = alloc.thrash_reason(thrash, MAC)
-        self.assertIn('memory pressure warn and available RAM 1.5', reason)  # warn defers on the RAM it measured
-        self.assertEqual(alloc.place([MAC], {'mac': thrash}, task(boundary='personal'))['placements'], [])
-        self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1), MAC))
-        self.assertIn('swap paging', alloc.thrash_reason(dict(thrash, memory_pressure_level=1, load_per_core=1,
-                                                              mem_available_gib=6.5, swap_io_mib_s=9.0), MAC))
+        self.assertIsNone(alloc.thrash_reason(thrash, MAC))  # it states its level: warn and little RAM refuse nothing
+        critical = dict(thrash, memory_pressure_level=4)
+        self.assertEqual(alloc.place([MAC], {'mac': critical}, task(boundary='personal'))['placements'], [])
+        unread = dict(thrash, memory_pressure_level=None, load_per_core=1)  # no level: the measured lines apply
+        self.assertIn('available RAM 1.5', alloc.thrash_reason(unread, MAC))
+        self.assertIn('swap paging', alloc.thrash_reason(dict(unread, mem_available_gib=6.5, swap_io_mib_s=9.0), MAC))
         linux = dict(IDLE_LINUX, ram_gib=16, mem_available_gib=6, psi_memory_some10=35.0,
                      swap_total_gib=8.0, swap_free_gib=0.5)
         self.assertIn('PSI', alloc.thrash_reason(linux, LINUX))
@@ -2460,11 +2460,9 @@ class HardFilters(unittest.TestCase):
         measured = {'mem_available_gib': 5.4, 'swap_io_mib_s': 0.6}
         self.assertIn('pressure critical', alloc.thrash_reason(dict(measured, memory_pressure_level=4), MAC))
         self.assertIn('pressure critical', alloc.thrash_reason({'memory_pressure_level': 4}, MAC))
-        self.assertIn('RAM unmeasured', alloc.thrash_reason({'memory_pressure_level': 2}, MAC))
-        self.assertIn('warn and swap paging', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
-                                                                        swap_io_mib_s=4.0), MAC))
-        self.assertIn('warn and available RAM 3.9', alloc.thrash_reason(dict(measured, memory_pressure_level=2,
-                                                                              mem_available_gib=3.9), MAC))
+        for reading in ({'memory_pressure_level': 2}, dict(measured, memory_pressure_level=2, swap_io_mib_s=4.0),
+                        dict(measured, memory_pressure_level=2, mem_available_gib=3.9)):
+            self.assertIsNone(alloc.thrash_reason(reading, MAC))
         self.assertIsNone(alloc.thrash_reason({'memory_pressure_level': 1}, MAC))
 
     def test_warn_with_ram_and_no_paging_is_go(self):
@@ -2694,10 +2692,11 @@ class LoadAndCapacity(unittest.TestCase):
     def test_overloaded_machine_takes_no_task(self):
         result = alloc.place([MAC, LINUX], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('overloaded', result['busy']['mac'])  # past its cores: worker-capable work never spills there
+        self.assertIn('per core over 1.5', result['busy']['mac'])  # past its cores: ranked behind the free server
 
     def test_a_machine_over_its_limit_is_never_offered_as_free(self):
-        rows = alloc.capacity_rows([dict(MAC, audit=MAC.get('audit') or {'os': 'darwin'}), dict(LINUX, audit=LINUX.get('audit') or {'os': 'linux'})], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, [])
+        rows = alloc.capacity_rows([dict(MAC, audit=MAC.get('audit') or {'os': 'darwin'}), dict(LINUX, audit=LINUX.get('audit') or {'os': 'linux'})],
+                                   {'mac': dict(BUSY_MAC, swap_io_mib_s=10.0), 'box': IDLE_LINUX}, [])
         self.assertEqual({r['machine']: (r['over'], r['free']) for r in rows}['mac'], (True, False))
         self.assertFalse([r for r in rows if r['over'] and r['free']])
 
@@ -2878,7 +2877,7 @@ class LoadAndCapacity(unittest.TestCase):
         # 2026-12-18: load 33-53 on 8 cores at 53% idle refused Simon's priority stack for 25 minutes
         for load in (33, 53):
             self.assertIsNone(alloc.cpu_backlog_reason(MAC, dict(IDLE_MAC, load_per_core=load / 8, cpu_idle_percent=53)))
-        self.assertIn('overloaded', alloc.cpu_backlog_reason(MAC, dict(IDLE_MAC, load_per_core=4.1, cpu_idle_percent=5)))
+        self.assertIsNone(alloc.cpu_backlog_reason(MAC, dict(IDLE_MAC, load_per_core=4.1, cpu_idle_percent=5)))
         self.assertIn('overloaded', alloc.cpu_backlog_reason(LINUX, dict(IDLE_LINUX, load_per_core=4.1, cpu_idle_percent=53)))
 
     def test_an_ios_code_stage_places_off_the_mac_and_the_native_stage_stays(self):
@@ -2886,7 +2885,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertEqual(alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='code'))['placements'][0]['name'], 'box')
         native = alloc.place([MAC, LINUX], loads, dict(task(kind='ios'), stage='native'))
         self.assertIn('box', native['refused'])  # the simulator step never goes to Linux
-        self.assertEqual(native['placements'], [])  # wait for capable Mac headroom
+        self.assertEqual([p['name'] for p in native['placements']], ['mac'])  # load alone keeps nothing off the Mac
         thrash = alloc.place([MAC, LINUX], {'mac': dict(BUSY_MAC, swap_io_mib_s=10.0), 'box': IDLE_LINUX},
                              dict(task(kind='ios'), stage='native'))
         self.assertEqual(thrash['placements'], [])  # a thrashing Mac: the native step queues
@@ -3012,33 +3011,97 @@ class LoadAndCapacity(unittest.TestCase):
                                  (5.3, None, None))
 
 
+class MacRefusesNoStartOnLoad(unittest.TestCase):
+    """A processor line of ours refuses nothing on the Mac; Linux servers keep theirs (Simon, 30 Dec 2026)."""
+    # the builder refused that night: 2.7 load per core, busy, level normal, no server able to take it
+    HOT = dict(IDLE_MAC, load_per_core=2.7, cpu_idle_percent=5, memory_pressure_level=1, mem_available_gib=9)
+
+    def test_the_refused_builder_starts_when_no_server_can_take_it(self):
+        alone = alloc.place([MAC, LINUX], {'mac': dict(self.HOT), 'box': None}, task())
+        self.assertEqual([p['name'] for p in alone['placements']], ['mac'], alone['busy'])
+        self.assertIsNone(alloc.fill_reason(MAC, dict(self.HOT), [MAC]))
+
+    def test_a_free_server_still_goes_first(self):
+        calm_cpu = dict(self.HOT, cpu_idle_percent=60)  # over its cores, the processor measured idle: ranked as open
+        for mac in (dict(self.HOT), calm_cpu):
+            free = alloc.place([MAC, LINUX], {'mac': mac, 'box': dict(IDLE_LINUX)}, task())
+            self.assertEqual(free['placements'][0]['name'], 'box', free['busy'])
+
+    def test_a_loaded_mac_starts_one_at_a_time_and_none_at_critical(self):
+        two = alloc.place([MAC], {'mac': dict(self.HOT)}, task(), count=2)
+        self.assertEqual(len(two['placements']), 1)
+        self.assertIn('not seen at work', two['busy']['mac'])
+        critical = alloc.place([MAC], {'mac': dict(self.HOT, memory_pressure_level=4)}, task())
+        self.assertEqual(critical['placements'], [])
+
+    def test_an_idle_processor_line_refuses_no_low_start_and_names_no_refusal_on_the_mac(self):
+        fleet, down = [MAC, LINUX], {'box': None}
+        short = {'box': dict(IDLE_LINUX, mem_available_gib=0.5)}  # a server that is there but has no memory for it
+        low = alloc.place(fleet, dict(short, mac=dict(self.HOT, load_per_core=0.5)), dict(task(), priority='low'))
+        self.assertEqual(self.names(low), ['mac'], low['busy'])
+        critical = alloc.place(fleet, dict(down, mac=dict(self.HOT, memory_pressure_level=4)), task())
+        self.assertIn('critical', critical['busy']['mac'])
+
+    def test_only_the_kernel_level_refuses_memory_on_the_mac(self):
+        for reading in (dict(self.HOT, memory_pressure_level=2, mem_available_gib=1.5),
+                        dict(self.HOT, mem_available_gib=1.5), dict(self.HOT, memory_pressure_level=2, swap_io_mib_s=9.0),
+                        dict(self.HOT, memory_pressure_level=2, mem_available_gib=None)):
+            with self.subTest(reading=reading):
+                self.assertIsNone(alloc.thrash_reason(reading, MAC))
+                self.assertEqual(self.names(alloc.place([MAC], {'mac': dict(reading)}, task())), ['mac'])
+        self.assertIn('critical', alloc.thrash_reason(dict(self.HOT, memory_pressure_level=4), MAC))
+        self.assertIn('available RAM 1.5', alloc.thrash_reason(dict(IDLE_LINUX, mem_available_gib=1.5), LINUX))
+
+    def test_a_paging_mac_starts_one_at_a_time(self):
+        paging = dict(IDLE_MAC, memory_pressure_level=1, mem_available_gib=9, swap_io_mib_s=9.0)
+        two = alloc.place([MAC], {'mac': paging}, task(), count=2)
+        self.assertEqual(self.names(two), ['mac'], two['busy'])
+
+    def names(self, result):
+        return [p['name'] for p in result['placements']]
+
+    def test_past_its_agent_count_the_mac_starts_one_at_a_time(self):
+        six = dict(IDLE_MAC, active_workers=6, memory_pressure_level=1, mem_available_gib=9)
+        two = alloc.place([MAC], {'mac': dict(six)}, task(), count=2)
+        self.assertEqual(len(two['placements']), 1, two['busy'])
+        self.assertIn('agent cap: 7 of 6 agents here; the last start is not seen at work', two['busy']['mac'])
+        self.assertEqual(alloc.place([MAC], {'mac': dict(six, memory_pressure_level=4)}, task())['placements'], [])
+
+    def test_unread_agents_hold_the_mac_to_one_start_at_a_time(self):
+        unread = alloc.place([MAC, LINUX], {'mac': dict(IDLE_MAC, agents_unread=True), 'box': None}, task(), count=2)
+        self.assertEqual([p['name'] for p in unread['placements']], ['mac'], unread['busy'])
+
+    def test_a_linux_orchestrator_keeps_its_load_line(self):
+        lead = dict(LINUX, role='orchestrator')
+        result = alloc.place([lead], {'box': dict(IDLE_LINUX, load_per_core=1.2, cpu_idle_percent=50)}, task())
+        self.assertEqual(result['placements'], [])
+        self.assertIn('orchestrator load 1.20', result['busy']['box'])
+
+
 class RemoteFirstRefusals(unittest.TestCase):
     def test_setup_or_unreachable_workers_do_not_remove_the_mac_budget(self):
         hot = dict(IDLE_MAC, load_per_core=2.4, cpu_idle_percent=50)
         for remote, load in ((dict(LINUX, state='setup'), IDLE_LINUX), (LINUX, None),
                              (dict(LINUX, subscriptions=[]), IDLE_LINUX)):
             with self.subTest(remote=remote, load=load):
-                result = alloc.place([MAC, remote], {'mac': hot, 'box': load}, task())
-                self.assertEqual(result['placements'], [])
-                self.assertIn('orchestrator load 2.40', result['busy']['mac'])
-                native = alloc.place([MAC, remote], {'mac': hot, 'box': load},
-                                     dict(task(kind='ios'), stage='native'))
-                # macOS load counts disk wait; at 50% idle the Mac runs its own native work (Simon 2026-12-18)
-                self.assertEqual([p['name'] for p in native['placements']], ['mac'])
-                saturated = alloc.place([MAC, remote], {'mac': dict(hot, cpu_idle_percent=5), 'box': load},
-                                        dict(task(kind='ios'), stage='native'))
-                self.assertEqual(saturated['placements'], [])
+                result = alloc.place([MAC, remote], {'mac': dict(hot), 'box': load}, task(), count=2)
+                self.assertEqual([p['name'] for p in result['placements']], ['mac'])  # one start, then read
+                self.assertIn('not seen at work', result['busy']['mac'])
+                for idle in (50, 5):  # a busy processor keeps no native work off the Mac either
+                    native = alloc.place([MAC, remote], {'mac': dict(hot, cpu_idle_percent=idle), 'box': load},
+                                         dict(task(kind='ios'), stage='native'))
+                    self.assertEqual([p['name'] for p in native['placements']], ['mac'])
 
-    def test_setup_and_budget_refusals_queue_until_a_remote_is_ready(self):
+    def test_setup_and_budget_refusals_take_the_mac_until_a_remote_is_ready(self):
         laptop = dict(LINUX, name='laptop', state='setup')
         vps = dict(LINUX, name='vps', cpu_budget=0.5)
-        loads = {'mac': dict(IDLE_MAC, load_per_core=2.4, cpu_idle_percent=50),
-                 'laptop': IDLE_LINUX, 'vps': dict(IDLE_LINUX, load15_per_core=0.6)}
-        blocked = alloc.place([MAC, laptop, vps], loads, task())
-        self.assertEqual(blocked['placements'], [])
-        self.assertIn('machine in setup', blocked['refused']['laptop'])
-        self.assertIn('provider CPU budget', blocked['busy']['vps'])
-        ready = alloc.place([MAC, dict(laptop, state='ready'), vps], loads, task())
+        loads = lambda: {'mac': dict(IDLE_MAC, load_per_core=2.4, cpu_idle_percent=50),  # noqa: E731
+                         'laptop': dict(IDLE_LINUX), 'vps': dict(IDLE_LINUX, load15_per_core=0.6)}
+        alone = alloc.place([MAC, laptop, vps], loads(), task())
+        self.assertEqual([p['name'] for p in alone['placements']], ['mac'])
+        self.assertIn('machine in setup', alone['refused']['laptop'])
+        self.assertIn('provider CPU budget', alone['busy']['vps'])
+        ready = alloc.place([MAC, dict(laptop, state='ready'), vps], loads(), task())
         self.assertEqual(ready['placements'][0]['name'], 'laptop')
 
     def test_a_calm_mac_takes_the_job_at_once_when_every_server_is_full(self):
@@ -3134,13 +3197,12 @@ class ProviderCpuBudget(unittest.TestCase):
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertIsNone(alloc.budget_reason(LINUX, box))
 
-    def test_a_mac_past_its_core_count_makes_server_work_wait_not_spill(self):
+    def test_a_mac_past_its_core_count_takes_server_work_no_server_can(self):
         # 2026-12-08: the Mac at load 524 on 8 cores while web stacks ran on it
         box = dict(IDLE_LINUX, cpu_idle_percent=40, psi_memory_some10=0.0, load15_per_core=0.6)
         hot_mac = dict(self.MAC_ROOM, load_per_core=1.2)
         result = alloc.place([MAC, self.BOX], {'mac': hot_mac, 'box': box}, task())
-        self.assertEqual(result['placements'], [])
-        self.assertIn('core count', result['busy']['mac'])
+        self.assertEqual([p['name'] for p in result['placements']], ['mac'])  # no server can: its load refuses nothing
         cool_mac = dict(self.MAC_ROOM, load_per_core=0.8)
         self.assertEqual(alloc.place([MAC, self.BOX], {'mac': cool_mac, 'box': box}, task())['placements'][0]['name'],
                          'mac')
@@ -3427,8 +3489,8 @@ class PriorityPlacement(unittest.TestCase):
     def test_high_work_does_not_wait_behind_low_work_on_the_mac(self):
         mac = dict(self.MAC_FREE, load_per_core=1.1, cpu_idle_percent=40)  # past the orchestrator core cap
         loads = lambda: {'mac': dict(mac), 'box': dict(self.BOX_OVERLOADED)}  # noqa: E731
-        blocked = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'))
-        self.assertEqual(blocked['placements'], [])  # the cap holds when the Mac's load is not low work
+        alone = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'), count=2)
+        self.assertEqual([p['name'] for p in alone['placements']], ['mac'])  # no server can: the Mac, one at a time
         held = [self.held('mac', 'low', 'SRE recheck')]
         high = alloc.place([MAC, LINUX], loads(), dict(task(), priority='high'), held=held)
         self.assertEqual(high['placements'][0]['name'], 'mac')
@@ -3653,7 +3715,8 @@ class FillFreeCapacity(unittest.TestCase):
                   self.row('pip', 'low', state='queued', machine=None)]
         _, _, window = self.decide(self.FREE_BOX, parked, {}, 1000)
         picks, _, _ = self.decide(self.FREE_BOX, parked, window, 1200)
-        self.assertEqual([p['label'] for p in picks], ['pip'])  # the queue's other states belong to work_queue.py
+        # the queue's other states belong to work_queue.py; the Mac's idle reading no longer keeps its own walk off it
+        self.assertEqual([p['label'] for p in picks], ['#1923 walk', 'pip'])
 
     def test_fill_leaves_fresh_work_for_authoritative_queue_dispatch(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4306,19 +4369,19 @@ class Cli(unittest.TestCase):
             registry = Path(tmp) / 'machines.json'
             registry.write_text(json.dumps({'machines': [MAC]}))
             fixture = Path(tmp) / 'probe.json'
-            hot = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=10.0, cores=8, ram_gib=24)
+            hot = dict(IDLE_MAC, cpu_idle_percent=5, memory_pressure_level=4, cores=8, ram_gib=24)
             fixture.write_text(json.dumps({'mac': {'load': hot}}))
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(registry), AGENT_ALLOCATOR_PROBE_FIXTURE=str(fixture))
             cmd = [sys.executable, str(SOURCE), 'place', '--boundary', 'personal', '--dry-run']
             now = subprocess.run(cmd, capture_output=True, text=True, env=env)
             self.assertEqual(now.returncode, 75, now.stdout + now.stderr)  # queues: never starts on the hot Mac
-            self.assertIn('busy mac: CPU idle 5%', now.stdout)
+            self.assertIn('busy mac: macOS memory pressure critical', now.stdout)
             waiter = subprocess.Popen(cmd + ['--wait-min', '1'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                       text=True, env=dict(env, AGENT_ALLOCATOR_PLACE_RETRY_S='0.2'))
             readable, _, _ = select.select([waiter.stderr], [], [], 30)
             self.assertTrue(readable, 'placement did not enter its headroom wait')
             waiting = waiter.stderr.readline()
-            fixture.write_text(json.dumps({'mac': {'load': dict(hot, cpu_idle_percent=70, swap_io_mib_s=0.0)}}))
+            fixture.write_text(json.dumps({'mac': {'load': dict(hot, memory_pressure_level=1)}}))
             out, err = waiter.communicate(timeout=30)
             self.assertEqual(waiter.returncode, 0, out + err)
             self.assertIn('waiting for headroom', waiting + err)
@@ -4377,8 +4440,8 @@ class AgentCap(unittest.TestCase):
         self.assertIn('agents were not read', self.one_more(agents_unread=True), 'no list of agents is no empty server')
         self.assertIsNone(self.one_more(mem_available_gib=5.2), 'control: the same memory with nobody there')
         self.assertIsNotNone(self.one_more(idle_workers=6, mem_available_gib=3.4), 'idle ones cost the memory they hold')
-        self.assertEqual(self.names(alloc.place([self.mac], {'mac': dict(IDLE_MAC, active_workers=6)}, task())), [],
-                         'the orchestrator machine keeps its fixed number')
+        self.assertEqual(self.names(alloc.place([self.mac], {'mac': dict(IDLE_MAC, active_workers=6)}, task(), count=2)), ['mac'],
+                         'past its fixed number the orchestrator machine goes one start at a time')
 
     def test_starts_come_one_at_a_time_and_stay_booked_until_they_are_measured(self):
         self.assertIn('one start at a time', self.one_more(self.strong, reserved_workers=1, mem_available_gib=14))
@@ -4441,9 +4504,9 @@ class AgentCap(unittest.TestCase):
         loads = self.loads()
         for name in loads:
             loads[name] = dict(loads[name], agents_unread=True)
-        held = alloc.place(self.fleet, loads, task())
-        self.assertEqual(self.names(held), [])
-        self.assertIn('agents were not read', held['busy']['mac'])
+        held = alloc.place(self.fleet, loads, task(), count=2)
+        self.assertEqual(self.names(held), ['mac'], 'no server is read, so the Mac takes one start and waits to see it')
+        self.assertIn('not seen at work', held['busy']['mac'])
         for only_there in (dict(stage='native'), dict(platform='macos'), dict(succeeds_on='mac')):
             self.assertEqual(self.names(alloc.place([self.mac], loads, dict(task(), **only_there))), ['mac'])
         self.assertEqual(self.names(alloc.place([self.mac], self.loads(), task())), ['mac'], 'control: a list that was read')
@@ -4487,10 +4550,10 @@ class AgentCap(unittest.TestCase):
         big = alloc.place(self.fleet, self.loads(strong=4), task(size='big'))
         self.assertEqual(self.names(big), ['mac'], 'a big job skips the weak box for the next strong machine with room')
         self.assertIn('small jobs only', big['busy']['asus'])
-        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))), [],
-                         'and waits when that one is full too')
+        self.assertEqual(self.names(alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'), count=2)), ['mac'],
+                         'no server can, so the full Mac takes one and waits to see it')
         self.assertEqual(self.names(alloc.place(self.fleet, self.loads(weak=2, strong=4, mac=6),
-                                                dict(task(), priority='high'))), [])
+                                                dict(task(), priority='high'), count=2)), ['mac'])
 
     def test_the_queue_reads_the_size_from_the_brief(self):
         row = {'boundary': 'work', 'agent': 'claude', 'priority': 'normal', 'brief': 'Walk the flow on a local stack.'}
@@ -4528,7 +4591,8 @@ class AgentCap(unittest.TestCase):
         row = dict(boundary='work', agent='claude', priority='normal', brief=brief, size='small')
         self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['asus'])
         row['size'] = 'big'
-        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), [])
+        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['mac'],
+                         'never the weak box: no server can, so the Mac')
         with tempfile.TemporaryDirectory() as temp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json'))
             proc = subprocess.run([sys.executable, str(SOURCE), 'park', '--state', 'queued', '--label', 'declared',
@@ -4955,6 +5019,12 @@ class AdmissionPacing(unittest.TestCase):
         done = loads(1.0)
         alloc.apply_pacing([LINUX], done, 240.0)  # at or under release for a full window
         self.assertIsNone(done['box']['pace_reason'])
+
+    def test_the_mac_has_no_band_and_no_closed_state(self):
+        alloc.record_admits(['mac'], 1000.0)
+        loads = {'mac': dict(IDLE_MAC, load_per_core=1.8, cpu_idle_percent=10.0)}
+        alloc.apply_pacing([MAC], loads, 1002.0)
+        self.assertIsNone(loads['mac']['pace_reason'])
 
     def test_pacing_thresholds_are_tunable(self):
         for key in ('target_util_low', 'target_util_high', 'pace_window_s', 'pace_step_max',

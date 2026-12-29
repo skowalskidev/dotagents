@@ -378,7 +378,7 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(gate.Busy):
                 gate.acquire(self.root, "gamma", os.getpid(), None)
 
-    def test_a_simulator_waits_for_other_work_the_load_and_a_macos_update(self):
+    def test_a_simulator_waits_for_other_work_and_a_linux_load(self):
         token = gate.acquire(self.root, "suite", os.getpid(), None)
         with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py") as behind:
             gate.acquire(self.root, "walk", os.getpid(), SIM)
@@ -386,9 +386,6 @@ class GateTests(unittest.TestCase):
         gate.release(self.root, token)
         with self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
             gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))  # Linux load is runnable work
-        with mock.patch.object(gate, "update_prepares", return_value=True), \
-                self.assertRaisesRegex(gate.Busy, "macOS prepares an update"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
         gate.acquire(self.root, "walk", os.getpid(), SIM)  # the control: a calm machine takes it
 
     def test_his_named_priority_starts_beside_other_work(self):
@@ -398,13 +395,6 @@ class GateTests(unittest.TestCase):
                 mock.patch.object(gate, "read_priority", return_value={"owner": "walk", "workspaces": []}), \
                 mock.patch.object(gate, "priority_binding", return_value=None):
             gate.acquire(self.root, "walk", os.getpid(), SIM)
-
-    def test_only_a_working_update_helper_counts(self):
-        rows = {" 97.2 /System/x/UpdateBrainService": True, "  0.0 /System/x/UpdateBrainService": False, " 99.0 /usr/bin/other": False}
-        for row, busy in rows.items():
-            with mock.patch.object(gate.sys, "platform", "darwin"), \
-                    mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout=row + "\n")):
-                self.assertEqual(gate.update_prepares(), busy, row)
 
     def test_simulator_cap_is_one_named_constant(self):
         self.assertEqual(gate.MAX_BOOTED_SIMULATORS, 1)
@@ -420,6 +410,13 @@ class GateTests(unittest.TestCase):
         self.assertIn("1 of 1 machine-wide simulator", str(refused.exception))
         self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
         self.assertEqual(gate.read_claims(self.root), {})
+
+    def test_an_unleased_booted_simulator_is_named_and_stops_no_other_step(self):
+        said = io.StringIO()
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]), contextlib.redirect_stderr(said):
+            gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
+        self.assertIn(SIM, said.getvalue())
+        self.assertEqual(said.getvalue().count("\n"), 1, said.getvalue())
 
     def test_unleased_booted_simulator_blocks_a_new_simulator(self):
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
@@ -481,10 +478,11 @@ class GateTests(unittest.TestCase):
         self.assertEqual(line, "memory: pressure normal, available 6.5 GiB, swap 9.6/11.0 GiB: GO")
         warn = gate.memory_status_line(dict(today, memory_pressure_level=2))
         self.assertEqual(warn, "memory: pressure warn, available 6.5 GiB, swap 9.6/11.0 GiB: GO")
-        thrash = gate.memory_status_line(dict(today, memory_pressure_level=2, mem_available_gib=1.5))
-        self.assertIn("DEFER heavy work (macOS memory pressure warn and available RAM 1.5 GiB under 4", thrash)
+        for level in (1, 2):  # a Mac that states its level: little memory is a line of ours and refuses nothing
+            line = gate.memory_status_line(dict(today, memory_pressure_level=level, mem_available_gib=1.5))
+            self.assertTrue(line.endswith(": GO"), line)
         self.assertIn("pressure critical", gate.memory_status_line(dict(today, memory_pressure_level=4)))
-        low = gate.memory_status_line(dict(today, mem_available_gib=1.5))
+        low = gate.memory_status_line(dict(today, memory_pressure_level=None, mem_available_gib=1.5))
         self.assertIn("DEFER heavy work (available RAM 1.5 GiB under 4)", low)
         linux = {"psi_memory_some10": 30.0, "mem_available_gib": 6, "swap_total_gib": 0, "swap_free_gib": 0}
         self.assertTrue(gate.memory_status_line(linux).startswith("memory: pressure PSI some 30%"))
@@ -1353,6 +1351,7 @@ sys.exit(result.returncode)
         child = mock.Mock(pid=43210, returncode=None)
         with mock.patch.object(gate, "pid_start", return_value="child-start"), \
              mock.patch.object(gate.OwnedGroup, "child_identity", return_value=(43210, os.getpid(), 43210, ["child-start"], "S")), \
+             mock.patch.object(gate.OwnedGroup, "group_running", return_value=True), \
              mock.patch.object(gate.os, "killpg", side_effect=PermissionError("denied")) as signal_group:
             for _ in range(2):
                 with self.assertRaises(gate.GateError):
@@ -1722,18 +1721,52 @@ class AutoReleaseTests(unittest.TestCase):
                             simulator=SIM2)
         self.assertEqual(gate.orphan_release_hint(self.root, gate.SECOND_SLOT, running), "")
 
-    def test_unrecorded_or_pending_group_and_unknown_owner_are_kept(self):
+    def test_unrecorded_group_and_unknown_owner_are_kept(self):
         dead = self.exited_group()
-        pending = self.hold(gate.LEASE_SLOT, "pending", dead, "old start", dead)
-        pending["child"] = {"state": "pending"}
-        gate.write_state(self.root, pending, gate.LEASE_SLOT)
         bare = self.hold(gate.SECOND_SLOT, "acquire-only", dead, "old start", dead)
         bare["child"] = None
         gate.write_state(self.root, bare, gate.SECOND_SLOT)
         unknown = self.hold(gate.THIRD_SLOT, "unknown", os.getpid(), "old start", dead)
         with mock.patch.object(gate, "pid_start", return_value=None):
             self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS], [pending, bare, unknown])
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS[1:]], [bare, unknown])
+
+    def pending(self, slot, owner, pid, start, simulator=None):
+        lease = self.hold(slot, owner, pid, start, self.exited_group(), simulator=simulator)
+        lease["child"] = {"state": "pending"}
+        gate.write_state(self.root, lease, slot)
+        return lease
+
+    def test_a_pending_lease_is_freed_once_its_runner_is_dead(self):
+        """The command waits on its runner's pipe for the grant, so a dead runner's pending command never ran."""
+        live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
+        booted = self.pending(gate.THIRD_SLOT, "lost-sim-start", self.exited_group(), "old start", simulator=SIM)
+        stderr = io.StringIO()
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]), contextlib.redirect_stderr(stderr):
+            self.assertEqual(len(gate.reap_dead_leases(self.root)), 1)
+        self.assertIn("holder=lost-start", stderr.getvalue())
+        self.assertIn("its command never started", stderr.getvalue())
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS], [live, None, booted])
+
+    def test_a_dead_runners_pending_lease_does_not_hold_the_next_start(self):
+        live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        dead = self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
+        level = {"memory_pressure_level": 1}
+        with mock.patch.object(gate, "load_counts_io", return_value=True):
+            self.assertEqual(gate.heavy_cap(8, level, [live], self.root)[0], 1)
+            self.assertEqual(gate.heavy_cap(8, level, [dead], self.root)[0], gate.MAC_HEAVY_SLOTS)
+
+    def test_a_start_is_recorded_when_the_state_lock_is_busy_for_a_moment(self):
+        lease = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
+        fd = os.open(str(self.root / "lock"), os.O_RDWR | os.O_CREAT, 0o600)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        other = threading.Timer(0.3, lambda: (fcntl.flock(fd, fcntl.LOCK_UN), os.close(fd)))
+        other.start()
+        self.addCleanup(other.join)
+        gate.record_child(self.root, lease["token"], os.getpid(), "its start")
+        self.assertEqual(gate.read_state(self.root)["child"],
+                         {"pid": os.getpid(), "pgid": os.getpid(), "pid_start": "its start"})
 
     def test_live_priority_sessions_dead_lease_is_released_with_its_allowance(self):
         # A live priority session keeps its live leases; a dead one only blocked its own owner.
@@ -2120,6 +2153,31 @@ class PriorityTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
                               env=env, capture_output=True, text=True, timeout=wait_s(20))
 
+    def test_ten_runs_at_once_leave_the_next_step_free_to_start(self):
+        """Ten real runs contend for the state lock, round after round: none loses a start it was granted and none
+        leaves a lease behind that holds the step after them (2026-12-30: 4 of 8 rounds stuck for an hour)."""
+        self.cli("cpu")  # writes the fixtures; then the Mac's rule with a normal level
+        (self.root / "pressure.json").write_text(json.dumps(
+            {"load": 1, "cores": 8, "os": "macos", "memory_pressure_level": 1}))
+        env = dict(os.environ, LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"),
+                   LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
+                   LOCAL_CAPACITY_HOST_JSON=str(self.root / "host.json"))
+        def run(owner):
+            return subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.root), "run", "--owner", owner,
+                                     "--wait-min", "0", "--", "true"], env=env, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, text=True)
+        for round_number in range(4):
+            with self.subTest(round=round_number):
+                crowd = [run("crowd%d-%d" % (round_number, number)) for number in range(10)]
+                said = [child.communicate(timeout=wait_s(30))[1] for child in crowd]
+                codes = [child.returncode for child in crowd]
+                self.assertTrue(set(codes) <= {0, gate.BUSY}, "\n".join(said))
+                self.assertIn(0, codes, "\n".join(said))
+                self.assertNotIn("command receipt failed", "".join(said))
+                after = run("after%d" % round_number)
+                text = after.communicate(timeout=wait_s(30))[1]
+                self.assertEqual(after.returncode, 0, text)
+
     def test_unreadable_simctl_defers_run_with_75_and_never_launches(self):
         """A failed simulator probe is unknown host state: exit 75 like the CPU probe, never 1 or a launch."""
         marker = Path(self.tmp.name).resolve() / "started"
@@ -2264,6 +2322,16 @@ class PriorityTests(unittest.TestCase):
         self.assertIn("heavy slot 1 held by walker", beacons[0]["reason"])
         self.assertEqual(beacons[0]["pid"], os.getpid())
         self.assertEqual(list(waits.glob("*.json")), [], "the beacon is removed when the wait ends")
+
+    def test_on_a_mac_swap_paging_does_not_hold_background_work_and_critical_does(self):
+        """30 Dec 2026: paging still held a config suite 15 min on the Mac, where macOS pages by itself and only
+        the kernel's critical level says the machine has no room."""
+        with mock.patch.object(gate, "load_counts_io", return_value=True):
+            with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 2}):
+                self.assertIsNone(gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))
+            with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 4}):
+                self.assertIn("critical", gate.background_defer_reason(self.root, sample=(90, 0, 8, None)))
+        self.assertIn("memory thrash", gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))  # Linux
 
     def test_a_priority_hold_still_gives_up_with_exit_75(self):
         with self.assertRaisesRegex(gate.Busy, "config suite deferred: Simon's priority .*gave up after 0 min"):
@@ -2475,7 +2543,12 @@ class PriorityTests(unittest.TestCase):
         mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
                              env=env, capture_output=True, text=True, timeout=wait_s(20))
         self.assertEqual(mac.returncode, 0, mac.stdout)
-        self.assertTrue(mac.stdout.startswith("GO idle=57%"), mac.stdout)
+        self.assertTrue(mac.stdout.startswith("idle=57% load=200.0 on 8 cores"), mac.stdout)
+        (self.root / "pressure.json").write_text(json.dumps({"load": 200, "cores": 8, "idle": 8.5, "os": "macos"}))
+        busy_mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
+                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
+        self.assertEqual((busy_mac.returncode, len(busy_mac.stdout.splitlines())), (0, 1), busy_mac.stdout)
+        self.assertNotRegex(busy_mac.stdout, r"\b(GO|DEFER)\b")   # a parallel dispatch reads DEFER as wait
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
@@ -2697,6 +2770,27 @@ class CooperativeTests(unittest.TestCase):
         with self.assertRaises(gate.Busy):
             gate.acquire(self.root, "three", os.getpid(), None)
 
+    def test_a_step_that_ends_while_its_stop_waits_reports_its_own_end(self):
+        """The identity is read before the lock, so the step can finish while the stop waits for it. macOS then
+        refuses the signal to what is only a zombie: that is the end of the step, not a lease to inspect."""
+        done = subprocess.Popen([sys.executable, "-c", "raise SystemExit(3)"], start_new_session=True)
+        self.addCleanup(done.wait)
+        owned = gate.OwnedGroup(done, gate.pid_start(done.pid))
+        deadline = time.monotonic() + wait_s(10)
+        while not owned.child_identity()[4].startswith("Z") and time.monotonic() < deadline:
+            time.sleep(0.02)
+        read_while_running = owned.child_identity()[:4] + ("S",)
+        with mock.patch.object(gate.os, "killpg", side_effect=PermissionError):
+            self.assertFalse(owned.signal(signal.SIGSTOP, read_while_running))
+        self.assertEqual(done.wait(), 3)
+        live = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(live.wait)
+        self.addCleanup(live.kill)
+        still = gate.OwnedGroup(live, gate.pid_start(live.pid))
+        with mock.patch.object(gate.os, "killpg", side_effect=PermissionError), \
+                self.assertRaisesRegex(gate.GateError, "signal refused; retain its lease"):
+            still.signal(signal.SIGSTOP)
+
     def test_pause_and_stable_resume_retain_lease_and_its_memory(self):
         c = self.controller()
         before = gate.read_state(self.root)
@@ -2884,10 +2978,12 @@ class CooperativeTests(unittest.TestCase):
 
     def test_compute_keeps_pressure_and_simulator_guards(self):
         PriorityTests.hold_bridge(self)
-        for probe, value in (("cpu_idle_percent", 1), ("observe_booted", [SIM])):
-            with mock.patch.object(gate, probe, return_value=value):
-                with self.assertRaises(gate.Busy):
-                    gate.run_command(self.root, "compute", None, ["unused"], resource="compute", wait_seconds=0)
+        with mock.patch.object(gate, "cpu_idle_percent", return_value=1):
+            with self.assertRaises(gate.Busy):
+                gate.run_command(self.root, "compute", None, ["unused"], resource="compute", wait_seconds=0)
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]):  # it holds back only another simulator
+            self.assertEqual(gate.run_command(self.root, "compute", None, [sys.executable, "-c", "pass"],
+                                              resource="compute", wait_seconds=0), 0)
         with self.assertRaises(gate.GateError):
             gate.run_command(self.root, "compute", SIM, ["unused"], resource="compute")
 
@@ -2931,11 +3027,10 @@ class MacLoadTests(unittest.TestCase):
                 self.assertIn("idle decides", line)
                 gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
-    def test_low_idle_still_defers_ordinary_work_on_macos(self):
+    def test_low_idle_refuses_no_ordinary_work_on_macos(self):
         with self.under(200, 10):
-            self.assertIn("CPU idle 10% is below 20%", gate.host_reading()[1])
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "ordinary", os.getpid(), None)
+            self.assertIsNone(gate.host_reading()[1])
+            gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
     def test_linux_keeps_the_load_ceiling(self):
         with mock.patch.object(gate, "simulator_pressure", return_value=(33, 8)), \
@@ -2957,7 +3052,7 @@ class MacLoadTests(unittest.TestCase):
 
 
 class MacHeavyCapTests(unittest.TestCase):
-    """One heavy step on the Mac, a second only while memory is free and the first one's memory shows (24 Dec 2026)."""
+    """One heavy step on the Mac, a second once the first is seen at work and the level is not critical (30 Dec 2026)."""
     setUp = PriorityTests.setUp
     under = MacLoadTests.under
     FREE = {"memory_pressure_level": 1, "mem_available_gib": 9.0}
@@ -2967,53 +3062,46 @@ class MacHeavyCapTests(unittest.TestCase):
         gate.write_state(self.root, dict(lease, created=time.time() - age))
         return token
 
-    def second(self, memory, age=120, owner="beta"):
+    def second(self, memory, pending=False):
         with self.under(1, 90, self.FREE):
-            token = self.first(age)
+            token = gate.acquire(self.root, "alpha", os.getpid(), None, child_pending=pending)
         try:
             with self.under(1, 90, memory):
-                gate.release(self.root, gate.acquire(self.root, owner, os.getpid(), None))
+                gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
         finally:
-            gate.release(self.root, token)
+            gate.release(self.root, token, orphan_inspected=pending) if not pending else self.drop()
 
-    def test_a_second_step_starts_only_while_memory_is_free(self):
-        self.second(self.FREE)
-        for memory, why in ((dict(self.FREE, memory_pressure_level=2), "pressure"),
-                            (dict(self.FREE, mem_available_gib=6.4), "6.4 GiB"),
-                            ({"mem_available_gib": 9.0}, "unread"), ({"memory_pressure_level": 1}, "unread")):
-            with self.subTest(memory=memory), self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*" + why):
+    def drop(self):
+        gate.write_state(self.root, None)
+
+    def test_a_second_step_starts_once_the_first_is_seen_at_work_and_never_at_critical(self):
+        for memory in (self.FREE, dict(self.FREE, memory_pressure_level=2), dict(self.FREE, mem_available_gib=5.0),
+                       {"memory_pressure_level": 1}):
+            with self.subTest(memory=memory):
                 self.second(memory)
+        for memory, pending, why in ((self.FREE, True, "1 of 1 heavy steps .*not seen at work"),
+                                     ({"mem_available_gib": 9.0}, False, "1 of 1 heavy steps .*unread"),
+                                     (dict(self.FREE, memory_pressure_level=4), False, "critical")):
+            with self.subTest(memory=memory, pending=pending), self.assertRaisesRegex(gate.Busy, why):
+                self.second(memory, pending)
 
     def test_a_third_step_never_starts(self):
         with self.under(1, 90, self.FREE):
-            self.first(300)
+            gate.acquire(self.root, "alpha", os.getpid(), None)
             gate.acquire(self.root, "beta", os.getpid(), None)
-            lease = gate.read_state(self.root, slot=gate.SECOND_SLOT)
-            gate.write_state(self.root, dict(lease, created=time.time() - 300), slot=gate.SECOND_SLOT)
             with self.assertRaisesRegex(gate.Busy, "2 of 2 heavy steps"):
                 gate.acquire(self.root, "gamma", os.getpid(), None)
-
-    def test_the_memory_is_read_again_after_a_step_started(self):
-        with self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*started 5 s ago"):
-            self.second(self.FREE, age=5)
-        with self.under(1, 90, self.FREE):
-            token = self.first(120)
-        with self.under(1, 90, dict(self.FREE, mem_available_gib=5.0)), mock.patch.object(gate.os, "killpg") as kill:
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "beta", os.getpid(), None)
-            kill.assert_not_called()   # the running step goes on
-        self.assertEqual(gate.read_state(self.root)["token"], token)
 
     def test_a_refused_step_is_one_log_row(self):
         log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
         log.unlink(missing_ok=True)
         with self.under(1, 90, self.FREE):
-            self.first(5)
+            gate.acquire(self.root, "alpha", os.getpid(), None, child_pending=True)
             with mock.patch.object(gate, "RETRY_SECONDS", 0.01), self.assertRaises(gate.Busy):
                 gate.run_command(self.root, "beta", None, [sys.executable, "-c", "pass"], wait_seconds=0.2)
         rows = [r for r in map(json.loads, log.read_text().splitlines()) if r["t"] == "start-refused"]
         self.assertEqual([(r["kind"], r["path"]) for r in rows], [("heavy-cap", "local-capacity")], rows)
-        self.assertIn("started", rows[0]["reason"])
+        self.assertIn("not seen at work", rows[0]["reason"])
         self.assertIn("alpha", rows[0]["first"])
 
     def test_status_names_the_heavy_steps_allowed_now(self):
@@ -3024,7 +3112,7 @@ class MacHeavyCapTests(unittest.TestCase):
 
 
 class MachineSaysNoTests(unittest.TestCase):
-    """A simulator is held only by what the machine says is wrong now."""
+    """A simulator is held only by what the machine says is wrong now; a running step ends only at critical."""
     under = MacLoadTests.under
     # The Mac's own refusal rows of 30 Dec 2026, about 03:09 and 03:49, then the 24 Dec 23:53 readings that made the
     # old line, and a warn level with little memory available. No kill, no full disk: each has to start.
@@ -3039,7 +3127,8 @@ class MachineSaysNoTests(unittest.TestCase):
         PriorityTests.setUp(self)
         self.reports = Path(self.tmp.name) / "reports"
         self.reports.mkdir()
-        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports)):
+        for name, value in (("KILL_REPORTS", self.reports),
+                            ("CRITICAL_CHECK_S", 0.1), ("CRITICAL_HOLD_S", 0.3)):
             patch = mock.patch.object(gate, name, value)
             patch.start()
             self.addCleanup(patch.stop)
@@ -3105,11 +3194,250 @@ class MachineSaysNoTests(unittest.TestCase):
         with self.under(1, 90, self.FREE):  # one more read answers
             self.assertIsNone(gate.machine_reason({"mem_available_gib": 0.4}))
 
-    def test_on_a_mac_load_alone_never_keeps_a_simulator_off(self):
-        with self.under(97, 90, self.FREE):
+    def test_warn_and_little_memory_refuse_no_heavy_step_and_no_stack(self):
+        for memory in self.NIGHT:
+            with self.subTest(memory=memory), self.under(1, 90, memory):
+                gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+                gate.stack_memory_guard()
+        with self.under(1, 90, self.CRITICAL):
+            with self.assertRaisesRegex(gate.Busy, "critical"):
+                gate.stack_memory_guard()
+
+    def test_an_unreadable_memory_probe_holds_no_heavy_step_and_no_stack(self):
+        unread = {"memory_pressure_level": None, "mem_available_gib": None}
+        with self.under(1, 90, unread):
+            gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+            gate.stack_memory_guard()
+            with self.assertRaisesRegex(gate.Busy, "cannot be read"):
+                self.walk()
+
+    def test_a_full_disk_or_a_kernel_kill_holds_every_heavy_step_on_a_mac(self):
+        with self.under(1, 90, self.FREE):
+            with mock.patch.object(gate.shutil, "disk_usage", return_value=mock.Mock(free=6 * 1024 ** 3)):
+                for held in (lambda: gate.acquire(self.root, "suite", os.getpid(), None), gate.stack_memory_guard):
+                    with self.assertRaisesRegex(gate.Busy, "disk is nearly full"):
+                        held()
+            self.report()
+            with self.assertRaisesRegex(gate.Busy, "kernel killed node"):
+                gate.acquire(self.root, "suite", os.getpid(), None)
+
+    def test_on_a_mac_a_busy_processor_never_keeps_the_one_simulator_off(self):
+        with self.under(97, 5, self.FREE):
             self.walk()
-        with self.under(97, 10, self.FREE), self.assertRaisesRegex(gate.Busy, "CPU idle 10% is below"):
+
+    def test_on_a_mac_a_busy_processor_refuses_no_heavy_step(self):
+        with self.under(97, 5, self.FREE):
+            gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+            # still read where a lower step beside the priority is paused: that is his order, not a refusal
+            self.assertIn("CPU idle 5% is below", gate.host_reading(processor=True)[1])
+        token = gate.acquire(self.root, "suite", os.getpid(), None)
+        self.addCleanup(gate.release, self.root, token)
+        with self.under(97, 5, self.FREE), self.assertRaisesRegex(gate.Busy, "other heavy work runs here"):
             self.walk()
+
+    # --- a running step at critical ---
+
+    def process(self):
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        return child
+
+    def other(self, age, child, owner="other", runner=None):
+        """A second run's lease; its runner (this process unless named) has said it is ordinary, as a watching run does."""
+        runner = runner or os.getpid()
+        lease = {"owner": owner, "pid": runner, "pid_start": gate.pid_start(runner) or "gone", "simulator": None,
+                 "token": os.urandom(32).hex(), "created": time.time() - age,
+                 "child": {"pid": child.pid, "pgid": child.pid, "pid_start": "child start"}, "stages": []}
+        gate.secure_root(self.root)
+        gate.write_state(self.root, lease, gate.SECOND_SLOT)
+        gate.write_hold(self.root, lease["token"], held=False)
+        gate.write_rank(self.root, lease["token"], False)
+        return lease
+
+    def run_into_critical(self, owner, seconds, command=None):
+        """One real run whose command turns the machine critical; (exit, what it said, memory reader)."""
+        flag = Path(self.tmp.name) / "critical"
+        said = io.StringIO()
+        with self.under(1, 90, self.FREE), \
+                mock.patch.object(gate.host_platform, "memory_capacity",
+                                  side_effect=lambda: dict(self.CRITICAL if flag.exists() else self.FREE)), \
+                contextlib.redirect_stderr(said):
+            code = gate.run_command(self.root, owner, None, command(flag) if command else [sys.executable, "-c",
+                "import time,sys; open(sys.argv[1],'w').close(); time.sleep(float(sys.argv[2]))", str(flag),
+                str(seconds)], wait_seconds=0)
+        return code, said.getvalue()
+
+    def test_critical_ends_our_newest_step_and_nothing_else(self):
+        theirs, unleased = self.process(), self.process()
+        lease = self.other(120, theirs)
+        began = time.monotonic()
+        code, said = self.run_into_critical("walk", 20)
+        self.assertEqual(code, self.ENDED, said)
+        self.assertLess(time.monotonic() - began, wait_s(15))
+        self.assertIn("kern.memorystatus_vm_pressure_level 4 (critical)", said)
+        self.assertEqual((theirs.poll(), unleased.poll()), (None, None))
+        self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT), lease)
+        self.assertIsNone(gate.read_state(self.root))
+
+    def test_critical_leaves_an_older_step_and_the_priority_step_while_another_is_next(self):
+        theirs = self.process()
+        self.other(-120, theirs)  # newer than the run under test: it is next, its own runner ends it
+        code, said = self.run_into_critical("walk", 1.5)
+        self.assertEqual(code, 0, said)
+        gate.prioritize(self.root, "primary", 30, False)
+        self.other(120, theirs)  # older, but ordinary: it goes before the priority owner's step
+        (Path(self.tmp.name) / "critical").unlink()
+        code, said = self.run_into_critical("primary", 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+
+    ENDED = 76  # its own code: 75 says the step never started
+
+    def test_an_ended_step_has_its_own_code(self):
+        code, said = self.run_into_critical("walk", 20)
+        self.assertEqual(code, self.ENDED, said)
+
+    def test_the_priority_sessions_worker_goes_after_every_ordinary_step(self):
+        session, agent = "0a1b2c3d-1111-2222-3333-444455556666", "a1b2c3d4e5f60718"
+        projects = Path(self.tmp.name) / "projects"
+        workspace = gate.checkout_path(Path.cwd())
+        transcript = projects / re.sub(r"[^A-Za-z0-9]", "-", workspace) / session / "subagents"
+        transcript.mkdir(parents=True)
+        (transcript / ("agent-%s.jsonl" % agent)).write_text("{}\n")
+        patch = mock.patch.object(gate, "claude_projects_dir", return_value=projects)
+        patch.start()
+        self.addCleanup(patch.stop)
+        gate.prioritize(self.root, session + "-main", 30, False, workspace)
+        theirs = self.process()
+        self.other(300, theirs, owner="zeta")
+        code, said = self.run_into_critical(agent, 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+    def lose_once_after_the_verdict(self, name, error):
+        """`gate.<name>` fails once, at its first call after a run was told to end."""
+        lose = []
+        real_end, real = gate.critical_end, getattr(gate, name)
+
+        def verdict(*args):
+            since, line = real_end(*args)
+            if line:
+                lose.append(1)
+            return since, line
+
+        def lost(*args, **kwargs):
+            if lose:
+                lose.pop()
+                raise error
+            return real(*args, **kwargs)
+
+        for patch in (mock.patch.object(gate, "critical_end", verdict), mock.patch.object(gate, name, lost)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def no_survivor(self, code, said):
+        self.assertEqual(code, self.ENDED, said)
+        self.assertIsNone(gate.read_state(self.root), said)
+
+    def test_one_lost_process_reading_still_ends_the_step(self):
+        self.lose_once_after_the_verdict("capacity_probe", subprocess.TimeoutExpired("ps", 3))
+        self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_a_busy_state_lock_still_ends_a_pause_safe_step(self):
+        self.lose_once_after_the_verdict("locked", gate.StateLockBusy("state lock is busy"))
+        run = gate.run_command
+        with mock.patch.object(gate, "run_command", lambda *a, **k: run(*a, **dict(k, pause_safe=True))):
+            self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_one_lost_process_reading_still_ends_a_pause_safe_step(self):
+        self.lose_once_after_the_verdict("capacity_probe", subprocess.TimeoutExpired("ps", 3))
+        run = gate.run_command
+        with mock.patch.object(gate, "run_command", lambda *a, **k: run(*a, **dict(k, pause_safe=True))):
+            self.no_survivor(*self.run_into_critical("walk", 20))
+
+    def test_a_stage_that_ignores_the_stop_is_ended_with_its_run_and_the_simulator_shut(self):
+        pid_file = Path(self.tmp.name) / "stage-pid"
+        stubborn = ("import os,signal,sys,time; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                    "open(sys.argv[2],'w').write(str(os.getpid())); open(sys.argv[1],'w').close(); time.sleep(30)")
+        code, said = self.run_into_critical("walk", 0, command=lambda flag: [
+            sys.executable, str(SCRIPT), "--root", str(self.root), "stage", "--timeout-seconds", str(wait_s(30)), "--",
+            sys.executable, "-c", stubborn, str(flag), str(pid_file)])
+        stage = int(pid_file.read_text())
+        self.addCleanup(lambda: gate.group_alive(stage) and os.killpg(stage, signal.SIGKILL))
+        self.assertFalse(gate.group_alive(stage), said)
+        self.no_survivor(code, said)
+
+    def test_an_ended_run_shuts_its_simulator_though_a_group_still_runs(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), SIM)
+        with mock.patch.object(gate, "require_groups_stopped", side_effect=gate.Busy("stage group 1 still runs")), \
+                mock.patch.object(gate, "shutdown_owned") as shut, \
+                mock.patch.object(gate, "CLEANUP_WAIT_SECONDS", 0):
+            with self.assertRaises(gate.Busy):
+                gate.cleanup_run(self.root, token, SIM, ended=True)
+        shut.assert_called_once_with(SIM)
+
+    def test_an_ended_run_leaves_a_simulator_its_lease_no_longer_names(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), SIM)
+        gate.release(self.root, token)
+        gate.acquire(self.root, "next", os.getpid(), SIM)  # another run has the same device now
+        with mock.patch.object(gate, "shutdown_owned") as shut, self.assertRaises(gate.GateError):
+            gate.cleanup_run(self.root, token, SIM, ended=True)
+        shut.assert_not_called()
+
+    def test_no_process_reading_runs_while_a_signal_holds_the_state_lock(self):
+        token = gate.acquire(self.root, "walk", os.getpid(), None, child_pending=True)
+        child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        start = gate.pid_start(child.pid)
+        gate.record_child(self.root, token, child.pid, start)
+        held, under_lock = [], []
+        real_locked, real_probe = gate.locked, gate.capacity_probe
+
+        @contextlib.contextmanager
+        def locked(root):
+            with real_locked(root):
+                held.append(1)
+                try:
+                    yield
+                finally:
+                    held.pop()
+
+        def probe(args, **kwargs):
+            if held:
+                under_lock.append(args[-1])
+            return real_probe(args, **kwargs)
+
+        with mock.patch.object(gate, "locked", locked), mock.patch.object(gate, "capacity_probe", probe):
+            self.assertTrue(gate.CooperativeRun(self.root, "walk", token, child, start).signal(signal.SIGTERM))
+        self.assertEqual(under_lock, [])
+
+    def test_nobody_is_ended_while_a_lost_runners_step_still_runs(self):
+        theirs = self.process()
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        self.other(120, theirs, runner=gone.pid)
+        code, said = self.run_into_critical("walk", 1.5)
+        self.assertEqual(code, 0, said)
+        self.assertIsNone(theirs.poll())
+
+    def test_a_step_that_finished_during_the_reading_reports_its_own_result(self):
+        real = gate.critical_end
+
+        def slow(*args):
+            since, line = real(*args)
+            if line:
+                time.sleep(2)
+            return since, line
+
+        with mock.patch.object(gate, "critical_end", slow):
+            code, said = self.run_into_critical("walk", 1.0)
+        self.assertEqual(code, 0, said)
+
+    def test_the_probe_bridge_serves_the_process_tree_reading(self):
+        self.assertTrue(sys.modules["capacity_probes"].allowed(["/bin/ps", "-axo", "pid=,ppid="]))
 
 
 class PriorityAllowanceTests(unittest.TestCase):
@@ -3627,8 +3955,8 @@ class ReclaimTests(unittest.TestCase):
         ps = ps_text((900, 1, "1.0", "10:00", LAUNCHD % SIM))
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
             with self.assertRaises(gate.Busy) as ended:
-                gate.acquire(self.root, "beta", os.getpid(), None)
-            self.assertIn("booted simulators %s" % SIM, str(ended.exception))
+                gate.acquire(self.root, "beta", os.getpid(), SIM2)
+            self.assertIn(SIM, str(ended.exception))
             self.assertIn("claim owner harbor has no live session; reclaim it: python3 ~/.agents/bin/local-capacity.py " + command,
                           str(ended.exception))
             with self.assertRaises(gate.Busy) as capped:
@@ -3641,7 +3969,7 @@ class ReclaimTests(unittest.TestCase):
         self.sessions = ["/w/harbor"]
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
             with self.assertRaises(gate.Busy) as live:
-                gate.acquire(self.root, "beta", os.getpid(), None)
+                gate.acquire(self.root, "beta", os.getpid(), SIM2)
             with mock.patch.object(gate, "host_fixture", side_effect=lambda key, default: ps if key == "ps" else default):
                 lines = gate.watchdog_lines(self.root)
         self.assertNotIn("reclaim-sim", str(live.exception))
@@ -3709,6 +4037,22 @@ class StackTests(unittest.TestCase):
 
     def running(self, *workspaces, supabase=True):
         self.host["stacks"] = [{"project": Path(ws).name, "workdir": ws, "supabase": supabase} for ws in workspaces]
+
+    def test_past_the_unmeasured_count_a_mac_starts_one_stack_at_a_time(self):
+        self.running("/w/a", "/w/b")
+        self.host["sessions"] = ["/w/a", "/w/b", "/w/c", "/w/d"]
+        gate.stack_acquire(self.root, "alpha", "/w/a")
+        gate.stack_acquire(self.root, "beta", "/w/b")
+        with self.assertRaisesRegex(gate.Busy, "2 of 2 local dev stacks"):  # Linux keeps the count
+            gate.stack_acquire(self.root, "gamma", "/w/c")
+        normal = {"memory_pressure_level": 1, "mem_available_gib": 9.0}
+        with mock.patch.object(gate, "load_counts_io", return_value=True), \
+                mock.patch.object(gate.host_platform, "memory_capacity", return_value=normal):
+            gate.stack_acquire(self.root, "gamma", "/w/c")
+            with self.assertRaisesRegex(gate.Busy, "not seen at work"):  # /w/c is not up yet
+                gate.stack_acquire(self.root, "delta", "/w/d")
+            self.running("/w/a", "/w/b", "/w/c")
+            gate.stack_acquire(self.root, "delta", "/w/d")
 
     def test_an_owner_starting_its_next_stack_stops_the_previous_one(self):
         """stack-acquire for a new workspace stops the same owner's other leased stack (volumes kept), unless it

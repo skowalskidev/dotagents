@@ -406,9 +406,8 @@ it with the device in Shutdown: admission refuses a target device already booted
 `release-sim`.
 DON'T hold a preview, or brief a worker to hold any simulator work, with `claim-sim` plus a bare
 `xcrun simctl boot` or a claim alone, and DON'T boot it from a `run`
-whose command ends before Simon looks: a claim is no lease, so every heavy slot reads "unavailable
-(booted simulator without a lease)" and no other session starts even a browser-only job (the fix for a
-preview booted outside any lease after a leased build had shut its device down).
+whose command ends before Simon looks: a claim is no lease, so it holds the one-simulator cap and no other session
+starts a simulator (the fix for a preview booted outside any lease after a leased build had shut its device down).
 DO size `--max-min` to the human session, not to the command: the stated viewing window plus 5 minutes
 for cleanup, no upper cap; default 60 (viewing ends at readiness plus 55 minutes) when Simon named no
 window, and the hours until his named return time when he will look later ("tomorrow morning" from

@@ -953,7 +953,19 @@ def cap_free(job, work, known):
 
 
 def cap_hold(job, work, known, ts):
-    """Why the cap holds this job now, or '' when it may start."""
+    """Why the cap holds this job now, or '' when it may start. It paces what the queue starts that nobody asked for by
+    name: a start by name is never held by a count of ours (Simon 30 Dec 2026), it logs the line and goes."""
+    return '' if job.get('by_name') or asked_by_name(job) else cap_reached(job, work, known, ts)
+
+
+def log_over_cap(job, work, known, ts, path):
+    line = cap_reached(job, work, known, ts)
+    if line:
+        alloc.log_rows([dict(t='start-over-cap', at=alloc.now(), path=path, label=job.get('label'), reason=line[:400])])
+
+
+def cap_reached(job, work, known, ts):
+    """The cap's own line when this job is past it, else ''."""
     if cap_free(job, work, known):
         return ''
     if work['prs'] is None:
@@ -1021,14 +1033,13 @@ def by_name_gate(job, terms, reason=None, words='', claim=None):
         return '', evidence, accepted
     waiting = by_value([r for r in rows if r.get('state', 'queued') == 'queued' and not r.get('discovery_hold')] + [job], ts, known)
     first = '"%s" (%s)' % (waiting[0][0].get('label'), waiting[0][2])
-    kind, refused = 'cap', cap_hold(job, work, known, ts)
-    if refused:
-        refused += '; first in line: ' + first
-    elif not quota_hold():
+    log_over_cap(job, work, known, ts, 'worker_launch')
+    kind, refused = 'order', ''
+    if not quota_hold():
         ahead = better_ready(job, rows, machines_by_name(), ts, known, work)
         if ahead:
             first = '"%s" (%s)' % (ahead[0]['label'], ahead[1])
-            kind, refused = 'order', '%s goes first; this one: %s' % (first, why)
+            refused = '%s goes first; this one: %s' % (first, why)
     if refused:
         refused += '; ' + (problem or 'only a production break, a money fault, his own word or a deadline goes past it (--past-queue)')
         log_refused(kind, job, refused, first, 'worker_launch', work)
@@ -1459,7 +1470,7 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             excluded = dict(task.get('_unavailable_checkouts') or {})
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
-                    busy = alloc.busy_reason(machine, loads[name])
+                    busy = alloc.start_refusal(machine, loads[name])
                     if busy:
                         excluded[name] = busy
             task['_unavailable_checkouts'] = excluded
@@ -2132,9 +2143,12 @@ def hold_waiting(rows, root, prs, waits=None):
     return waits
 
 
-def no_room(reading):
-    """Why a machine takes no automatic start now, or None: its load, the higher of the last minute and the last five,
+def no_room(reading, machine=None):
+    """Why a machine takes no automatic start now, or None. On a Mac: one start at a time, each seen at work, and none
+    at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
     must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
+    if machine and alloc.on_mac(machine) and reading:
+        return alloc.next_start_reason(reading.get('young_unseen'), reading)
     loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
     if not loads:
         return 'its load cannot be read'
@@ -3476,7 +3490,9 @@ def prepare_launch(args):
     known, via = refresh_prs(row, root, ts, 4), getattr(args, 'path', None) or 'launch'
     others = [r for r in rows if r is not row]
     work = work_now(getattr(args, 'terms', None), others, ts, root, known, row)
-    capped = cap_hold(dict(row, state='queued'), work, known, ts)
+    if not by_itself:   # somebody typed the claim: that is a start by name
+        log_over_cap(dict(row, state='queued'), work, known, ts, via)
+    capped = by_itself and cap_hold(dict(row, state='queued'), work, known, ts)
     if capped:
         log_refused('cap', row, capped, None, via, work)
         return release_claim(rows, row, capped)
@@ -3487,7 +3503,7 @@ def prepare_launch(args):
         clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
         if by_itself:   # measured in this call, so a start by itself never trusts an older or a one-minute reading
-            crowded = {name: why for name in machines if (why := no_room(loads.get(name)))}
+            crowded = {name: why for name, m in machines.items() if (why := no_room(loads.get(name), m))}
             machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
