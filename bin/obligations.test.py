@@ -3497,8 +3497,14 @@ def promise_records_contract():
         check((kept['owner'], kept['due'], kept['proof']) == ('t3', at + 9, 'the sha'), f'what the writer gave stays: {kept}')
         check(ob.shaped(dict(t='open', id='c', item='x', scope='config', ts=at))['owner'] == ob.CONFIG_CONTACT, 'config work is its lead\'s')
         check('next_check_at' not in ob.shaped(dict(t='open', id='s', source='symptom', item='x', ts=at)), 'a symptom keeps its own watch')
-        added = json.loads(cli(root, 'add', 'read the export', '--next', 'read it', '--due', '2026-12-26T10:00:00Z', '--proof', 'the count'))
+        with patch.object(ob, '_now', lambda: at):
+            added = json.loads(cli(root, 'add', 'read the export', '--next', 'read it', '--due', '2026-12-26T10:00:00Z', '--proof', 'the count'))
+            over = json.loads(cli(root, 'add', 'read the old export', '--next', 'read it', '--due', '2026-12-23T10:00:00Z'))
+            soon = json.loads(cli(root, 'add', 'read the other export', '--next', 'read it'))
+            far = json.loads(cli(root, 'add', 'read the last export', '--next', 'read it', '--due', '2028-01-28T10:00:00Z'))
     check((added['owner'], added['due'], added['proof']) == ('t7', at + 48 * H, 'the count'), f'add takes the parts: {added}')
+    check([r['next_check_at'] - at for r in (added, over, soon, far)] == [48 * H, 1800, 1800, 14 * 24 * H],
+          f'a day that was named is the first check, 14 days off at most; one that is over, or none, keeps the half hour: {added} {over} {soon} {far}')
     check('--due is an ISO time' in cli(root, 'add', 'x', '--next', 'y', '--due', 'soon'), 'a deadline that is no time is refused')
     check(ob.shaped(dict(t='open', id='n', item='x', ts=at))['owner'] == 'orchestrator', 'with no terminal the Orchestrator has it')
 

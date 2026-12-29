@@ -8506,6 +8506,10 @@ def main(argv):
                    "owner": a.owner, "item": a.item, "next": a.next, "pr": (
                        "" if after else PR_RE.search(a.item).group(1) if PR_RE.search(a.item) else "")}
             row.update({k: v for k, v in (("due", _iso(a.due)), ("proof", a.proof)) if v})
+            if row.get("due", 0) > _now():
+                import outcome_verification
+                # A day was named, so nobody is asked for proof before it; a day far off is looked at like any other wait.
+                row["next_check_at"] = min(row["due"], _now() + outcome_verification.PARK_DAYS * 86400)
             if after:
                 row["after"] = after  # its PR merging fires it; a pr field would drop it on that merge
             import raw_words
@@ -8517,7 +8521,12 @@ def main(argv):
                     print(f"add: his messages can't be read here ({type(err).__name__}), so none is looked up", file=sys.stderr)
                 words = raw_words.needed(row, items, said, refuse=owner_kind(a.owner) != "simon", by_hand=True)
             row.update({k: v for k, v in (("words", words), ("no_words", said[1] if raw_words.NOT_HIS in said else "")) if v})
-            print(json.dumps(store_add(root, row)))
+            written = store_add(root, row)
+            if row.get("next_check_at"):
+                with contextlib.suppress(Exception):  # the count is side work
+                    import orchestrator_log
+                    orchestrator_log.signal("dated-row", held=((written or {}).get("next_check_at") or 0) >= min(row["due"], _now() + outcome_verification.PARK_DAYS * 86400 - 60))
+            print(json.dumps(written))
             if passed_on:
                 link_words(root, row, items, words)
             return 0
