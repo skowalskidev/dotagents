@@ -1523,11 +1523,30 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertTrue(wq.no_room(reading), reading)
         root = self.row['cwd']
         busy = dict(LOAD, load_per_core=.1, load5_per_core=.78, steal_percent=43)
-        with patch.object(wq.alloc, 'live_loads', side_effect=lambda data, *a, **k: ({m['name']: dict(busy) for m in data['machines']}, {})):
+        with patch.object(wq.alloc, 'live_loads', side_effect=lambda data, *a, **k: (
+                {m['name']: dict(busy) if m['name'] == 'box' else None for m in data['machines']}, {})):
             wq.write([dict(row('any job'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')])
             result, started = self.start_by_itself('r1', clock=True)
         self.assertEqual(started, [], result)
         self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
+
+    def test_on_a_mac_a_start_by_itself_reads_no_load(self):
+        """30 Dec 2026: the queue still refused its own starts on the Mac by load, at 2.7 per core and even at 1.1
+        with 60 percent idle. The Mac paces them one seen start at a time and stops at the kernel's critical level."""
+        busy = dict(load_per_core=2.7, load5_per_core=2.7, memory_pressure_level=1)
+        self.assertIsNone(wq.no_room(busy, MAC))
+        self.assertIsNone(wq.no_room(dict(busy, load_per_core=1.1, cpu_idle_percent=60), MAC))
+        self.assertTrue(wq.no_room(busy, BOX), 'a Linux server keeps its load line')
+        self.assertIn('critical', wq.no_room(dict(busy, memory_pressure_level=4), MAC))
+        self.assertIn('not seen at work', wq.no_room(dict(busy, young_unseen=1), MAC))
+        self.assertTrue(wq.no_room(None, MAC), 'an unread machine, or one that shut itself, counts as no room')
+        root = self.row['cwd']
+        loaded = dict(LOAD, load_per_core=2.7, load5_per_core=2.7, cpu_idle_percent=60, memory_pressure_level=1)
+        with patch.object(wq.alloc, 'live_loads',
+                          side_effect=lambda data, *a, **k: ({m['name']: dict(loaded) for m in data['machines']}, {})):
+            wq.write([dict(row('any job'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')])
+            result, started = self.start_by_itself('m1', clock=True)
+        self.assertEqual(len(started), 1, result)   # the Linux box is refused above by the same reading
 
     def listed(self):
         """What `work_queue.py starts` prints, one list of fields per line."""

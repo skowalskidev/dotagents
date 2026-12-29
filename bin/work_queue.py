@@ -2143,9 +2143,12 @@ def hold_waiting(rows, root, prs, waits=None):
     return waits
 
 
-def no_room(reading):
-    """Why a machine takes no automatic start now, or None: its load, the higher of the last minute and the last five,
+def no_room(reading, machine=None):
+    """Why a machine takes no automatic start now, or None. On a Mac: one start at a time, each seen at work, and none
+    at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
     must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
+    if machine and alloc.on_mac(machine) and reading:
+        return alloc.next_start_reason(reading.get('young_unseen'), reading)
     loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
     if not loads:
         return 'its load cannot be read'
@@ -3500,7 +3503,7 @@ def prepare_launch(args):
         clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
         if by_itself:   # measured in this call, so a start by itself never trusts an older or a one-minute reading
-            crowded = {name: why for name in machines if (why := no_room(loads.get(name)))}
+            crowded = {name: why for name, m in machines.items() if (why := no_room(loads.get(name), m))}
             machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
