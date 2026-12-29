@@ -10,8 +10,9 @@ A machine keeps two things, and neither is a record:
 A project without a database, or a folder that is off, has the same two files as its whole record, as a copy of this repo starts out.
 
 Every program reads through load() (all machines, in the order written) or lines() (this machine alone), and writes through save().
-load() asks for new lines at most every 5 s, in the background: a call takes about 0.3 s, too long for each message of the human. An
-agent's own command waits for the answer, at most 1 s (WAIT), and so does every reader when the last answer is over 5 minutes old. A
+load() asks for new lines at most every 20 s, in the background: a call takes about 0.3 s, too long for each message of the human, and its
+line alone costs 4.5 kB of the month's 5 GB. An agent's own command asks after 5 s and waits for the answer, at most 1 s (WAIT); every
+reader waits so when the last answer is over 5 minutes old. A
 database that is away costs nobody a wait: old() says since when the reading is old, on stderr and in the notes of the next prompt.
 
   record_sync.py run <project folder>     send what waits here
@@ -58,7 +59,7 @@ import config_db as db  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 STORES = ("decisions", "obligations")
-FRESH_S, AWAY_S, OLD_S, WAIT_S, LATE_S = 5, 60, 300, 1.0, 60
+FRESH_S, CALM_S, AWAY_S, OLD_S, WAIT_S, LATE_S = 5, 20, 60, 300, 1.0, 60
 FIRST = -2 ** 62  # before every place: the lines a folder was switched on with stand below 0, in the order of its file (config.record_lay)
 WAIT = False  # True in a command an agent typed: it waits for the one call. A hook, a guard and every other program does not.
 # Nearly every line holds one of these: a commit id, a checksum that is called one, or a digest in one of our own fields. Anything else of that
@@ -520,14 +521,14 @@ def told(profile, name):
 
 
 def fresh(root):
-    """Sees to it that the lines are here: nothing when somebody asked within 5 s (60 s while it is away), else one call. Never raises, never waits over 1 s."""
+    """Sees to it that the lines are here: nothing when somebody asked within 20 s (5 s for a typed command, 60 s while it is away), else one call. Never raises, never waits over 1 s."""
     try:
         if str(Path(root).resolve()) not in shared():
             return
         profile, name = known(str(root))
         asked, seen = notes(profile, name).with_suffix(".asked"), told(profile, name)
         with contextlib.suppress(FileNotFoundError):
-            if abs(time.time() - asked.stat().st_mtime) < (AWAY_S if seen.get("why") else FRESH_S):
+            if abs(time.time() - asked.stat().st_mtime) < (AWAY_S if seen.get("why") else FRESH_S if WAIT else CALM_S):
                 return
         asked.touch()
         # The first load is long, and a database that gave no answer a moment ago is asked again without anybody waiting for it.

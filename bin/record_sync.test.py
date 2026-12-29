@@ -430,7 +430,7 @@ class Sync(base.Real):
         stack.enter_context(self.on(machine))
         os.environ.pop("AGENT_DELEGATED_WORKER", None)
         for patch in (mock.patch.object(rs.boundaries, "profile_of", return_value="personal"), mock.patch.object(rs, "WAIT", wait), mock.patch.object(rs, "_said", set()),
-                      mock.patch.object(rs, "FRESH_S", -1), mock.patch.object(rs, "poke")):
+                      mock.patch.object(rs, "FRESH_S", -1), mock.patch.object(rs, "CALM_S", -1), mock.patch.object(rs, "poke")):
             started = stack.enter_context(patch)
         rs.known.cache_clear()
         stack.callback(rs.known.cache_clear)
@@ -532,10 +532,18 @@ class Sync(base.Real):
         with self.reading("two", wait=False) as here, mock.patch.object(rs, "fetch") as asked:
             ob.store_state(root)  # a hook takes what is here and starts the call
             self.assertEqual((asked.call_count, here.started.call_count, rs.old(root)), (0, 1, ""))
-            with mock.patch.object(rs, "FRESH_S", 5):
+            with mock.patch.object(rs, "FRESH_S", 5), mock.patch.object(rs, "CALM_S", 20):
                 ob.store_state(root)
                 ob.store_state(root)
-            self.assertEqual(here.started.call_count, 1)
+                self.assertEqual(here.started.call_count, 1)
+                for ago, calls in ((10, (0, 1)), (30, (0, 2))):  # a hook lets 20 s pass
+                    os.utime(rs.notes(*rs.known(str(root))).with_suffix(".asked"), (time.time() - ago,) * 2)
+                    ob.store_state(root)
+                    self.assertEqual((asked.call_count, here.started.call_count), calls, ago)
+                os.utime(rs.notes(*rs.known(str(root))).with_suffix(".asked"), (time.time() - 10,) * 2)
+                with mock.patch.object(rs, "WAIT", True):
+                    ob.store_state(root)  # a typed command asks after 5 s, as before
+                self.assertEqual(asked.call_count, 1)
         with self.reading("two"), mock.patch.object(rs.db, "query", wraps=rs.db.query) as asked:
             self.assertIn("p2", ob.store_state(root)[0])
             self.assertEqual([c.args[3] for c in asked.call_args_list], [rs.WAIT_S])
