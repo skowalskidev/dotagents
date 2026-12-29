@@ -40,6 +40,40 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
+def test_docs_without_smoke_close_only_after_verified_deploy():
+    from unittest.mock import patch
+    import contextlib
+    item = dict(id='product-42', source='product', pr='42', repo='o/r', merge_sha='a'*40,
+                landed_at=ob.DELIVERY_FROM+1, state='open')
+    saved = []
+    files = [dict(filename='docs/use.md'), dict(filename='tests/test_use.py')]
+    def route(args):
+        return files if '/files?' in args[1] else dict(body='## Deploy TLDR\n\n1. Merge.\n', base=dict(ref='main'))
+    with patch.object(ob, 'store_lock', side_effect=lambda *a, **k: contextlib.nullcontext()), \
+         patch.object(ob, 'append_locked', side_effect=lambda root, row: saved.append(row)), \
+         patch.object(ob, 'merge_orders', return_value={}), patch.object(ob, 'merge_deploy') as deploy:
+        def read(state):
+            saved.clear()
+            deploy.return_value = dict(state=state)
+            result = ob.observe_delivery('/unused', item, route, item['landed_at']+60, True)[0]
+            delivery = saved[-1] if saved else {}
+            return result, delivery
+        result, delivery = read('success')
+        check(result == 'observed' and bool(delivery.get('no_smoke')), 'docs and tests without Smoke remain open or lose the gap note')
+        check(ob.delivery_settled(dict(item, delivery=delivery)) and ob.delivered(dict(item, delivery=delivery)), 'the journal cannot settle the documented gap')
+        recorded = ob.state_of([dict(item, t='open', ts=item['landed_at']), {**delivery, 'ts': item['landed_at']+60}])[0][item['id']]
+        check(recorded['state'] == 'closed' and recorded['delivery'].get('no_smoke'), 'replaying the saved delivery lost closure or the gap note')
+        check(not ob.delivered(dict(item, delivery=dict(delivery, smoke=dict(result='fail')))), 'a gap note hid a failed smoke')
+        check(read('failure')[0] == 'open', 'a failed docs deploy closed')
+        for names in ([dict(filename='server/run.py')], [], [dict(filename='docs/use.md')]*100,
+                      [dict(filename='docs/use.md', previous_filename='server/run.py')]):
+            files[:] = names
+            check(read('success')[0] != 'observed', 'product, unread, truncated or renamed product files bypassed Smoke')
+
+
+test_docs_without_smoke_close_only_after_verified_deploy()
+
+
 def product_observation_contract(*, unread_rotation=False):
     import datetime as dt
     import json
@@ -2417,6 +2451,8 @@ def delivery_contract():
     runs[14]=[run(14,merged+60)]
     def route(args):
         path=args[1]
+        if '/files?' in path:
+            return [dict(filename='server/run.py')]
         if '/pulls/' in path:
             return dict(body=bodies.get(int(path.rsplit('/',1)[1]),body),base=dict(ref='main'))
         if '/actions/workflows' in path:

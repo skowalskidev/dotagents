@@ -1938,7 +1938,14 @@ def observe_delivery(root,item,route,now,read):
         author=str((pull.get('user') or {}).get('login') or '').casefold()
         # Another author's steps are theirs, unless he ordered that merge himself.
         ours=bool(merge_orders(root).get(item['pr'])) or bool(author and author==str(getattr(route,'login','') or '').casefold())
-        fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')),steps=tldr_steps(pull.get('body')) if ours else [])
+        fresh=dict(deploy=found,smokes=tldr_smokes(pull.get('body')),steps=tldr_steps(pull.get('body')) if ours else [],no_smoke='')
+        if not fresh['smokes'] and not item.get('beside'):
+            files=route(['api',f"repos/{repo}/pulls/{item['pr']}/files?per_page=100"])
+            files=files if isinstance(files,list) and all(isinstance(f,dict) for f in files) else []
+            quiet=_sibling('pr_landing_gate','pr-landing-gate.py').CATCH_UP_PATH
+            names=[n for f in files for n in (f.get('filename'),f.get('previous_filename')) if n]
+            fresh['no_smoke']=('no Smoke line; docs, tests or CI only' if files and len(files)<100
+                               and all(f.get('filename') for f in files) and all(quiet.search(n) for n in names) else '')
         if item.get('watch'):
             fresh['watch']=plan_watch(item,pull,found,route,now)
         if fresh!={k:delivery.get(k) for k in fresh}:
@@ -1986,19 +1993,22 @@ def unsplit(item):
 
 
 def delivery_settled(item):
-    """Nothing left to read on GitHub: the deploy succeeded and the PR names its smoke. A failure is read again, since a
-    re-run or a fix-forward replaces it, and so is a body with no Smoke line, since the owner can add one."""
+    """Nothing left to read on GitHub: the deploy succeeded and the PR names its smoke or a verified nonproduct gap.
+    A failure and a product change without a Smoke line are read again."""
     delivery=item.get('delivery') or {}
-    return (delivery.get('deploy') or {}).get('state')=='success' and bool(delivery.get('smokes') or item.get('beside'))
+    return (delivery.get('deploy') or {}).get('state')=='success' and bool(delivery.get('smokes') or delivery.get('no_smoke') or item.get('beside'))
 
 
 def delivered(item):
     """A merged PR is done only when its deploy succeeded, its latest recorded smoke passed and its watch has ended."""
     delivery=item.get('delivery') or {}
+    if delivery.get('no_smoke') and (delivery.get('smoke') or {}).get('result')=='fail':
+        return False
     if (item.get('watch') and not delivery.get('watch')) or watch_state(delivery)!=(None,None):
         return False
     # A watch row beside a frozen plan leaves the smoke to that plan.
-    return (delivery.get('deploy') or {}).get('state')=='success' and bool(item.get('beside') or (delivery.get('smoke') or {}).get('result')=='pass')
+    return (delivery.get('deploy') or {}).get('state')=='success' and bool(item.get('beside') or delivery.get('no_smoke')
+                                                                       or (delivery.get('smoke') or {}).get('result')=='pass')
 
 
 def watch_reader():
@@ -2780,7 +2790,7 @@ def state_of(rows, kept=()):
             if item.get('source')!='product':
                 continue
             if t=='product-delivery':
-                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'],**{k:r[k] for k in ('watch','steps') if k in r})
+                item.setdefault('delivery',{}).update(deploy=r['deploy'],smokes=r['smokes'],ts=r['ts'],**{k:r[k] for k in ('watch','steps','no_smoke') if k in r})
             elif t=='product-watch':
                 watched=item.setdefault('delivery',{}).setdefault('watched',[])
                 if not any(same_read(r,old) for old in watched):
