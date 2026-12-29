@@ -721,8 +721,8 @@ def check(names=()):
 
 def close_area(profile, area, moved_at, dry=False):
     """Ends the copies of the area `moved`, so no reading shows them as open work. A question one still asked goes to its text.
-    Left alone: a row under a live claim, and one made after `moved_at`, the time the copies were made. The dry run names those,
-    and each row whose id has no line in the open work, to the terminal alone: their titles go into no file."""
+    Left alone: a row under a live claim, one made after `moved_at`, the time the copies were made, and one whose id has no line in
+    the open work. The dry run names those, to the terminal alone: their titles go into no file."""
     if area != MOVED:
         raise Stop(f"only the area {MOVED} is closed this way, not {area!r}")
     if not re.fullmatch(r"\d{4}-\d\d-\d\d[T ]\d\d:\d\d(:\d\d(\.\d+)?)?(Z|[+-]\d\d:?\d\d)", moved_at):
@@ -733,8 +733,16 @@ def close_area(profile, area, moved_at, dry=False):
     ours = f"area = {db.literal(MOVED)} and status in ('open', 'claimed', 'waiting')"
     live, later = "(status = 'claimed' and lease_until > clock_timestamp())", f"created_at > {db.literal(moved_at)}::timestamptz"
 
+    # A copy carries the id of its row of the open work in its text. A text with no id, or an unknown one, was copied by nobody.
+    pattern = db.literal('"id": ?"([^"]+)"')
+    uncopied = (f"coalesce(substring(task.body from {pattern}), '') not in (select substring(line from {pattern}) "
+                f"from config.record where store = 'obligations' and line ~ {pattern})")
+
     def ask(sql):
         return json.loads(as_owner(*who, sql))
+
+    if ask(f"select to_json({db.literal(moved_at)}::timestamptz > clock_timestamp());"):
+        raise Stop(f"--moved-at is in the future: {moved_at}")
 
     def count():
         got = ask(f"select coalesce(json_object_agg(status, n), '{{}}') from (select status, count(*) as n "
@@ -742,36 +750,38 @@ def close_area(profile, area, moved_at, dry=False):
         return ", ".join(f"{got.get(s, 0)} {s}" for s in ("open", "claimed", "waiting", "done", "dropped"))
 
     def left():
-        return ask(f"select json_build_object('close', count(*) filter (where not {live} and not ({later})), "
-                   f"'live', count(*) filter (where {live}), 'later', count(*) filter (where {later} and not {live})) "
+        return ask(f"select json_build_object('close', count(*) filter (where not {live} and not ({later}) and not ({uncopied})), "
+                   f"'live', count(*) filter (where {live}), 'later', count(*) filter (where {later} and not {live}), "
+                   f"'uncopied', count(*) filter (where {uncopied} and not {live} and not ({later}))) "
                    f"from config.task where {ours};")
+
+    def skipped(got):
+        total = got["live"] + got["later"] + got["uncopied"]
+        return total, (f"{total} ({got['live']} under a live claim, {got['later']} made after the move, "
+                       f"{got['uncopied']} with no row in the open work)")
 
     print(f"config-db: {profile}, tasks of the area {MOVED}, before: {count()}")
     if dry:
-        # A copy carries the id of its row of the open work in its text.
-        pattern = db.literal('"id": ?"([^"]+)"')
-        rows = ask(f"with known as (select distinct substring(line from {pattern}) as id from config.record where store = 'obligations') "
-                   f"select coalesce(json_agg(t order by t.created_at, t.id), '[]') from (select id, title, created_at, {live} as live, "
-                   f"{later} as later, not exists (select from known k where k.id = substring(task.body from {pattern})) as uncopied "
-                   f"from config.task where {ours}) t where live or later or uncopied;")
+        rows = ask(f"select coalesce(json_agg(t order by t.created_at, t.id), '[]') from (select id, title, created_at, {live} as live, "
+                   f"{later} as later, {uncopied} as uncopied from config.task where {ours}) t where live or later or uncopied;")
         for row in rows:
-            why = [text for key, text in (("live", "skipped: under a live claim"), ("later", "skipped: made after the move"),
+            why = [text for key, text in (("live", "under a live claim"), ("later", "made after the move"),
                                           ("uncopied", "no row in the open work")) if row[key]]
             title = "".join(c if c.isprintable() else " " for c in row["title"])
-            print(f"  {row['id']}  {row['created_at']}  {title}  ({'; '.join(why)})")
+            print(f"  {row['id']}  {row['created_at']}  {title}  (skipped: {'; '.join(why)})")
         got = left()
-        print(f"config-db: dry run: {got['close']} would be closed, {got['live'] + got['later']} skipped "
-              f"({got['live']} under a live claim, {got['later']} made after the move); nothing was changed")
+        print(f"config-db: dry run: {got['close']} would be closed, skipped {skipped(got)[1]}; nothing was changed")
         return
     as_owner(*who, f"""update config.task set status = 'dropped', outcome = 'moved to the open work record', owner = coalesce(owner, created_by),
         body = case when question is null then body else concat_ws(E'\\n\\n', nullif(body, ''), 'Asked: ' || question) end,
         needs_level = null, question = null, lease_until = null, finished_at = clock_timestamp(), updated_at = clock_timestamp()
-        where {ours} and not {live} and not ({later});""")
+        where {ours} and not {live} and not ({later}) and not ({uncopied});""")
     got = left()
+    total, said = skipped(got)
     print(f"config-db: {profile}, tasks of the area {MOVED}, after: {count()}")
-    print(f"config-db: skipped {got['live'] + got['later']} ({got['live']} under a live claim, {got['later']} made after the move)")
+    print(f"config-db: skipped {said}")
     import orchestrator_log
-    orchestrator_log.signal("config-db-old-copies", left=got["close"], skipped=got["live"] + got["later"])
+    orchestrator_log.signal("config-db-old-copies", left=got["close"], skipped=total)
 
 
 # --- the night --------------------------------------------------------------------------------------------------------

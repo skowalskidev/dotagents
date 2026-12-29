@@ -3,6 +3,7 @@
 the image's own psql: two profiles with a database each, passwords checked, and a server that is away.
 Without Docker or the image Real is skipped with the reason, or fails when CONFIG_DB_REQUIRED=1."""
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -161,6 +162,43 @@ class Words(unittest.TestCase):
             self.assertEqual(db.run("add", "evidence", {"check_name": "x"}, profile="personal")[0], 0)
             self.assertEqual(db.run("do", "message_send", {"to": "ann", "body": "x"}, profile="personal")[0], 0)
             self.assertEqual(len(db.kept(room, "refused")), 6)
+
+    @contextlib.contextmanager
+    def two_profiles(self):
+        """Two profiles with one kept write each."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
+                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
+                mock.patch.object(db, "login_for", return_value="ann"), mock.patch.object(db, "quiet_window", return_value=(0, 3600)):
+            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n[acme]\nuser=ann\n")
+            keep = lambda profile: db.keep(db.waiting_room(profile), {"verb": "add", "what": "evidence", "values": {"id": "1"}, "login": "ann"})  # noqa: E731
+            keep("personal")
+            keep("acme")
+            yield
+
+    def test_a_read_error_moves_no_write(self):
+        with self.two_profiles():
+            room, real = db.waiting_room("personal"), Path.read_text
+
+            def short_of_files(path, *a, **k):
+                if path.parent == room / "waiting":
+                    raise OSError(errno.EMFILE, "too many open files")
+                return real(path, *a, **k)
+            with mock.patch.object(db, "query", return_value=[]), mock.patch.object(Path, "read_text", short_of_files):
+                self.assertEqual(db.drain(), {"acme": 1})
+            self.assertEqual((len(db.kept(room)), db.kept(room, "refused")), (1, []))
+            self.assertIsNone(db.read_row(room, room / "waiting" / "gone.json"))
+            self.assertEqual(db.kept(room, "refused"), [])
+
+    def test_a_full_disk_at_a_refusal_stops_one_list_only(self):
+        def refuse_one(profile, *a):
+            if profile == "personal":
+                raise db.Refused("no")
+            return []
+        with self.two_profiles(), mock.patch.object(db, "query", side_effect=refuse_one), \
+                mock.patch.object(db.atomic_file, "write_text", side_effect=OSError(errno.ENOSPC, "no space")):
+            self.assertEqual(db.drain(), {"acme": 1, "personal": 0})  # its empty list of messages still had its turn
+            room = db.waiting_room("personal")
+            self.assertEqual((len(db.kept(room)), db.kept(room, "refused")), (1, []))
 
     def test_wrong_use_says_so(self):
         self.assertEqual(call("do")[0], 2)

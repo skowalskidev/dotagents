@@ -349,13 +349,14 @@ done
         code, said = close("--dry-run")
         self.assertEqual((code, rows()), (0, before), said)
         self.assertIn("before: 3 open, 2 claimed, 1 waiting, 0 done, 0 dropped", said)
-        self.assertIn("4 would be closed, 2 skipped (1 under a live claim, 1 made after the move); nothing was changed", said)
+        self.assertIn("3 would be closed, skipped 3 (1 under a live claim, 1 made after the move, 1 with no row in the open work); nothing was changed", said)
         named = {line.split("  ")[3]: line.rpartition("  ")[2] for line in said.splitlines() if line.startswith("  ")}
-        self.assertEqual(named, {"nobody copied": "(no row in the open work)", "held now": "(skipped: under a live claim)",
+        self.assertEqual(named, {"nobody copied": "(skipped: no row in the open work)", "held now": "(skipped: under a live claim)",
                                  "made later": "(skipped: made after the move)"})
         self.assertRegex(said, r"  [0-9a-f-]{36}  2026-01-01T\S+  nobody copied")
         for words, why in ((("close-area", "personal", "reviews", "--moved-at", "2026-01-02T00:00:00Z"), "only the area moved"),
-                           (("close-area", "personal", "moved", "--moved-at", "2026-01-02"), "with its zone")):
+                           (("close-area", "personal", "moved", "--moved-at", "2026-01-02"), "with its zone"),
+                           (("close-area", "personal", "moved", "--moved-at", "2999-01-01T00:00:00Z"), "in the future")):
             code, said = call(*words)
             self.assertEqual((code, rows()), (1, before))
             self.assertIn(why, said)
@@ -366,11 +367,11 @@ done
             code, said = close()
         self.assertEqual(code, 0, said)
         row = json.loads(log.read_text())
-        self.assertEqual((row["t"], row["left"], row["skipped"]), ("config-db-old-copies", 0, 2))
-        self.assertIn("after: 1 open, 1 claimed, 0 waiting, 0 done, 4 dropped", said)
-        self.assertIn("skipped 2 (1 under a live claim, 1 made after the move)", said)
+        self.assertEqual((row["t"], row["left"], row["skipped"]), ("config-db-old-copies", 0, 3))
+        self.assertIn("after: 2 open, 1 claimed, 0 waiting, 0 done, 3 dropped", said)
+        self.assertIn("skipped 3 (1 under a live claim, 1 made after the move, 1 with no row in the open work)", said)
         self.assertNotIn("nobody copied", said)
-        self.assertEqual(rows(), "claim ran out|dropped;copy|dropped;copy that asks|dropped;held now|claimed;made later|open;nobody copied|dropped;real|open")
+        self.assertEqual(rows(), "claim ran out|dropped;copy|dropped;copy that asks|dropped;held now|claimed;made later|open;nobody copied|open;real|open")
         asked = self.owner("select concat_ws('|', owner, outcome, body) from config.task where title = 'copy that asks'", "-At").stdout.strip()
         self.assertEqual(asked, 'lead|moved to the open work record|{"id":"bb2"}\n\nAsked: may I?')
 

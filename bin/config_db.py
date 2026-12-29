@@ -234,12 +234,17 @@ def keep(room, row):
 
 
 def read_row(room, path):
-    """The kept write in this file. None for a file that cannot be read (empty, cut off): it goes to refused/ and holds up nothing."""
+    """The kept write in this file. None for a file that is gone, or whose content is broken (empty, cut off): a broken one goes to
+    refused/ and holds up nothing. A file that only cannot be read now raises Away and stays where it is."""
     try:
         row = json.loads(path.read_text(encoding="utf-8"))
         if all(isinstance(row[k], str) for k in ("verb", "what", "login")) and all(v is None or isinstance(v, str) for v in row["values"].values()):
             return row
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except FileNotFoundError:
+        return None
+    except OSError as why:  # no file handle left, a disk fault: the write itself may be good
+        raise Away(f"a kept write cannot be read now: {why}") from why
+    except (ValueError, KeyError, TypeError, AttributeError):
         pass
     with contextlib.suppress(FileNotFoundError):
         os.replace(path, private(room, "refused") / path.name)
@@ -295,7 +300,8 @@ def send_waiting(profile, place="waiting", until=None):
                 break
             row = read_row(room, path)
             if row is None:
-                refused.append({"verb": "read", "what": path.name, "refused": "the file cannot be read"})
+                if (room / "refused" / path.name).exists():
+                    refused.append({"verb": "read", "what": path.name, "refused": "the file cannot be read"})
                 continue
             try:
                 # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
@@ -345,7 +351,7 @@ def drain(limit_s=DRAIN_S):
         profile, place = turns.pop(0)
         try:
             went, refused = send_waiting(profile, place, until)
-        except (Away, Wrong) as why:  # one list that cannot go costs the others nothing
+        except (Away, Wrong, OSError) as why:  # one list that cannot go, a full disk included, costs the others nothing
             print(f"config-db: {profile}: {place} stay: {why}", file=sys.stderr)
             continue
         tell_refused(refused)

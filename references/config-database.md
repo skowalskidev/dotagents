@@ -213,8 +213,9 @@ config_db.py add decision context=... choice=... why=... can_undo=true certainty
 its record files, which `obligations.py open --all` and `decision_ledger.py list` show.
 The tasks of the area `moved` are copies of 26 Dec 2026 whose real rows are in the open work. A claim that names no area passes them over.
 `config_db_setup.py close-area <profile> moved --moved-at <when the copies were made, with zone> --dry-run` counts them and names, on screen
-alone, each row it would leave and each with no line in the open work; the same without `--dry-run` ends the rest as `dropped`. A row under a
-live claim or made after that time stays. Old rows of `decision` and `ask` beside them stay as they are: those tables only grow.
+alone, each row it would leave; the same without `--dry-run` ends the rest as `dropped`. A row under a live claim, made after that time or
+with no line in the open work stays, and a time in the future is refused. Old rows of `decision` and `ask` beside them
+stay as they are: those tables only grow.
 
 ## Machines take work themselves
 
