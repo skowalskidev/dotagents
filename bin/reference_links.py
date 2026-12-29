@@ -1,15 +1,5 @@
 #!/usr/bin/env python3
-"""Optional final-message link advice. Never blocks or requests another assistant turn.
-
-Stop is always silent. For other events, BARE_REFERENCE_ADVISORY=1 prints at most
-one diagnostic line on stderr and exits 0. No decision, additionalContext, marker or
-transcript read: last_assistant_message is the sole source of final text.
-
---check <file|-> explicitly measures a draft, prints ok or one advisory line,
-and also exits 0. Malformed input fails open; delegated workers stay silent.
-"""
-from __future__ import annotations
-
+"""Shared reference formatting, transcript reading and explicit manual draft check."""
 import json
 import os
 import re
@@ -170,10 +160,6 @@ ITEM_NUMBER = re.compile(r"(?<![\w./:-])#?(\d{3,6})(?![\w/:-])")
 
 
 
-def final_message(payload: dict) -> str:
-    """Advisory input only: never fall back to a transcript."""
-    text = payload.get("last_assistant_message")
-    return text if isinstance(text, str) else ""
 
 
 def _transcript_index():
@@ -185,7 +171,7 @@ def _transcript_index():
     return mod
 
 
-# Shared transcript reader used by other hooks. The advisory uses final_message instead.
+# Shared transcript reader used by reference formatting and measurements.
 def last_message(payload: dict) -> str:
     text = payload.get("last_assistant_message")
     if isinstance(text, str):
@@ -205,32 +191,3 @@ def advice(refs: list[str]) -> str:
 
 
 
-
-def main() -> int:
-    if len(sys.argv) >= 3 and sys.argv[1] == "--check":
-        text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
-        refs = bare_references(text)
-        print(advice(refs) if refs else "ok")
-        return 0
-    if os.environ.get("BARE_REFERENCE_ADVISORY") != "1":
-        return 0
-    try:
-        payload = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        return 0
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
-    from agent_door import reader
-    if reader(payload=payload) == 'agent':
-        return 0
-    if isinstance(payload, dict) and payload.get("hook_event_name") != "Stop":
-        refs = bare_references(final_message(payload))
-        if refs:
-            print(advice(refs), file=sys.stderr)
-    return 0
-
-
-if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except Exception:  # fail open even when an explicit draft cannot be read
-        sys.exit(0)

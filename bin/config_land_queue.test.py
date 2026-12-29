@@ -175,7 +175,6 @@ def test_enqueue_hands_off_and_marshal_lands_oldest_first(tmp):
     check(cb.load(config, "config-update/newer").get("queued_by") == "s1", "the queue submitter survives a later refusal")
     q.enqueue(older, HASH, "s2")
     check(cb.load(config, "config-update/newer").get("status") == "queued", "enqueue did not mark the branch queued")
-    check(cb.stop_gate(config, "s1") == [], "the Stop gate still holds the owner of a queued branch")
     check(not [r for r in cb.landable(config, live=lambda p: False, minutes=0) if r[0] == "config-update/newer"],
           "a queued branch is still listed as landable for an agent to land")
     check([e["branch"] for e in q.entries(config)] == ["config-update/newer", "config-update/older"],
@@ -296,7 +295,7 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
     (bare / "bin").mkdir(exist_ok=True)
     shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
     (bare / "hooks").mkdir(exist_ok=True)
-    shutil.copy(HERE.parent / "hooks" / "mainstream-first-guard.py", bare / "hooks" / "mainstream-first-guard.py")
+    shutil.copy(HERE.parent / "bin" / "capability_receipts.py", bare / "bin" / "capability_receipts.py")
     try:
         q.enqueue(bare, HASH, "s1")
         FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")

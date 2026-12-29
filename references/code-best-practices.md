@@ -40,7 +40,7 @@ Simon's words, 2026-12-17: "so using existing packages etc almost always wins an
 we don't even care about then we still default."
 
 `rules/engineering-standards.md` § Choose mainstream sets the default. The adoption thresholds and
-decision record below apply at selection time through `hooks/mainstream-first-guard.py`.
+decision record below apply at selection time.
 
 When proposing or picking a tool, library, service, or approach, **default to the option with the
 widest adoption and clearest community consensus** — official or large-org backing, high adoption
@@ -53,7 +53,7 @@ security risk, not a recommendation.
 - **Name the mainstream alternative you rejected and why**, so I can judge the call.
 - **DO build on the widest-adopted existing solution before our own code (a utility, a feature, a
   dependency, a heavy run), and fix a proven package's blocker before replacing it:**
-  `references/code-best-practices.md` § Mainstream first. `hooks/mainstream-first-guard.py` asks.
+  `references/code-best-practices.md` § Mainstream first.
 
 **DEFAULT: before writing a new utility, adding a dependency or adopting a pattern, look in this order
 and take the first that fits Simon’s requested outcome:** (1) an OS or runtime facility (`flock`, cgroups through `systemd-run -p
@@ -119,7 +119,6 @@ in for the evidence table. For a rejection:
    platform channel, a wrapper, an upstream pull request), never a rewrite of the parts it already does.
 3. **A research verdict that names a package binds the build:** build on it. Building around it instead is a
    decision for Simon, put with the blockers tried, the features lost and the code we would then own.
-`hooks/mainstream-first-guard.py` notes a dropped dependency in a manifest or a remove command.
 TEST: every package removed in a diff names its blocker and the resolutions tried, and no own code
 replaces a feature the kept package already does (the fix for a health-data package swapped for a
 hand-written native bridge over a version-pin clash a one-line bump would clear, reversed two weeks later).
@@ -159,8 +158,7 @@ the closest owner doc checked; it is the exception, never the default. A config 
 component whose own handling duplicates an upstream feature, its row is `replace`: remove ours.
 **DO verify each row against the owner's current docs this run** (`references/research.md` § Claims
 about third parties); a remembered capability is a guess.
-Enforced by: `hooks/mainstream-first-guard.py` notes a new client protocol loop or language-parsing
-regex at the edit; `bin/pr-landing-gate.py` refuses a Standard or Deep PR whose `## Reuse` table is
+Enforced by: `bin/pr-landing-gate.py` refuses a Standard or Deep PR whose `## Reuse` table is
 missing or invalid (`reuse_errors`, the one parser); `/sk:ship-review` raises hand-rolled logic over a
 listed or findable upstream as a blocker and records each with `python3 ~/.agents/bin/kpi.py
 reuse-finding --pr <url> --component <c> --upstream <u> --source <owner doc>`; `bin/kpi.py reuse` measures

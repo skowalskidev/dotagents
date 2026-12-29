@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse (Write/Edit/MultiEdit, Bash): ask for the mainstream option at the moment an agent is about to
-write a new utility, add a dependency or start a heavy test/build run, instead of finding a tool's limits by
-failing (rules/engineering-standards.md § Choose mainstream; references/code-best-practices.md § Mainstream first).
-
-  1. New utility in the config repo: a Write that CREATES a script under bin/, hooks/ or scripts/ of ~/.agents
-     (worktrees included) without a structured `mainstream:` JSON receipt gets a non-blocking note asking for the maintained mainstream
-     option and selected solution, primary adoption and maintenance evidence, and a verified material gap for a departure.
-     bin/config-land-check.py refuses niche or unmaintained selections, including departures. Existing files remain untouched. Tests (*.test.*, *_test.*, test_*) pass.
-  2. New utility in any other repo: the same question as a non-blocking note (team code takes no marker line).
-  3. New dependency: an edit that adds a name to package.json, deno.json, pubspec.yaml, Brewfile, requirements*.txt or
-     pyproject.toml, or a Bash `flutter|dart pub add`, or a Bash `npm|pnpm|yarn|bun add/install <pkg>`, `deno add`, `pip install <pkg>`,
-     `uv add`, `brew install`, `cargo add`, `go get`, gets a non-blocking note naming the added packages.
-  4. Heavy run: the first `playwright test`, `jest`, `vitest`, `pytest`, `xcodebuild test`, `cargo test|build`
-     of a session with no worker cap on the command gets one note: size workers to the box from the tool's
-     documented per-worker needs (references/testing-strategy.md § Resource preflight).
-  5. Dropped dependency: an edit that removes a name from one of those manifests, or a Bash `npm|pnpm|yarn|bun
-     remove|uninstall`, `flutter|dart pub remove`, `pip uninstall`, `uv remove`, `cargo remove`, gets a note: a
-     blocker on a proven package is resolved (constraint bump, supported version, override, upstream fix) and a
-     feature gap gets a thin extension beside it, before our own code replaces it (the fix for a health-data
-     package swapped for a hand-written native bridge over a version-pin clash a one-line bump would clear).
-  6. Hand-rolled component: an edit to a non-test code file in any repo that adds a client protocol loop (a raw
-     WebSocket, EventSource, message handler or stream reader) or a regex parsing what a person said (dates,
-     weekdays, K/M amounts, yes/no intents) gets a note: name the model-native feature, official SDK or library
-     for it in the Reuse table, or a `nothing upstream does <X>` row (the fix for a voice feature that hand-rolled
-     a realtime socket loop, talk-over cancel and regex parsing of spoken picks over the vendor's agents SDK and
-     the model's own turn detection and function calling). reuse_rows/reuse_errors here are the one Reuse-table
-     parser for bin/pr-landing-gate.py and bin/kpi.py.
-
-Notes go through hookSpecificOutput.additionalContext (code.claude.com/docs/en/hooks, "Add context for Claude").
-Fails open on a malformed payload or any error.
-
-mainstream: Claude Code's own PreToolUse hook API is the facility (https://code.claude.com/docs/en/hooks); no
-package checks "was the mainstream option considered", so this stays a 1-file stdlib hook.
-"""
+"""Capability and reuse receipt readers for landing checks and KPI measurements."""
 from __future__ import annotations
 
 import json
@@ -47,6 +14,7 @@ import tempfile
 from pathlib import Path
 
 GUIDE = "references/code-best-practices.md § Mainstream first"
+MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:\s*(.+)$")
 # Official backing is an identity claim, not an arbitrary nonempty string. Other packages use
 # source-linked repository/registry adoption research; this is not a network attestation service.
 OFFICIAL = {
@@ -58,10 +26,6 @@ OFFICIAL = {
     'github': ({'github actions','github checks'}, {'github'}, {'docs.github.com','github.com'}),
 }
 UTILITY = re.compile(r"/(?:bin|hooks|scripts)/[^/]+$")
-CODE_EXT = {"", ".py", ".sh", ".bash", ".zsh", ".js", ".mjs", ".cjs", ".ts", ".rb"}
-CONFIG_REPO = re.compile(r"/\.agents/")
-MARKER = re.compile(r"(?im)^[\s#/*\"'-]*mainstream:\s*(.+)$")
-
 
 def primary_link(value):
     if not isinstance(value, str):
@@ -343,43 +307,13 @@ def config_feature_units(root, landings, now=None):
             units.extend(dict(key=str(sha)+':'+n,mainstream_checked=n in records and not errors) for n in names)
     return units
 
+
 JSON_DEPS = ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies", "imports")
 BREW = re.compile(r'^\s*(?:brew|cask)\s+"([^"]+)"', re.M)
 REQ = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9_.\[\]-]*)", re.M)
-SEP = re.compile(r"[;&|]|\s(?:&&|\|\|)\s")
-INSTALL = re.compile(
-    r"(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:add|install|i)|deno\s+(?:add|install)|pip3?\s+install"
-    r"|python3?\s+-m\s+pip\s+install|uv\s+(?:add|pip\s+install)|brew\s+install|cargo\s+add|go\s+get|gem\s+install"
-    r"|(?:flutter|dart)\s+pub\s+add)"
-    r"\s+([^;&|\n]*)")
-REMOVE = re.compile(
-    r"(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:remove|uninstall|rm|un)|pip3?\s+uninstall|uv\s+remove"
-    r"|cargo\s+remove|(?:flutter|dart)\s+pub\s+remove)\s+([^;&|\n]*)")
+
 PUB_SECTIONS = ("dependencies", "dev_dependencies")
 PUB_KEY = re.compile(r"^  ([A-Za-z_][A-Za-z0-9_]*)\s*:")
-HEAVY = {
-    "playwright": re.compile(r"\bplaywright\s+test\b"),
-    "jest": re.compile(r"(?:^|[\s/])jest(?:\s|$)"),
-    "vitest": re.compile(r"(?:^|[\s/])vitest(?:\s|$)"),
-    "pytest": re.compile(r"(?:^|[\s/])pytest(?:\s|$)"),
-    "xcodebuild": re.compile(r"\bxcodebuild\b.*\b(?:test|test-without-building|build-for-testing)\b"),
-    "cargo": re.compile(r"\bcargo\s+(?:test|build)\b"),
-}
-WORKER_CAP = re.compile(r"(?:--workers|--max-?workers|--maxWorkers|--jobs|--pool|-j\s*\d|-n\s*\w"
-                        r"|-parallel-testing-worker-count|-maximum-concurrent-test-simulator-destinations"
-                        r"|-parallel-testing-enabled\s+NO|--runInBand|-i\b)", re.I)
-
-
-def note(text: str) -> dict:
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}
-
-
-def is_utility(path: str) -> bool:
-    name = Path(path).name
-    if not UTILITY.search(path) or Path(name).suffix not in CODE_EXT:
-        return False
-    return not (".test." in name or "_test." in name or name.startswith("test_"))
-
 
 def dep_names(name: str, text: str) -> set[str]:
     """Dependency names a manifest declares; empty when the text does not parse."""
@@ -424,40 +358,7 @@ def dep_names(name: str, text: str) -> set[str]:
     return set()
 
 
-def is_manifest(name: str) -> bool:
-    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml",'Cargo.toml','go.mod','Gemfile') or (
-        name.startswith("requirements") and name.endswith(".txt"))
 
-
-def after_edit(tool: str, ti: dict, before: str) -> str:
-    if tool == "Write":
-        return ti.get("content", "")
-    edits = ti.get("edits") if tool == "MultiEdit" else [ti]
-    text = before
-    for e in edits or []:
-        old, new = e.get("old_string", ""), e.get("new_string", "")
-        text = text.replace(old, new) if e.get("replace_all") else text.replace(old, new, 1)
-    return text
-
-
-def added_message(names) -> str:
-    return (f"mainstream-first: this adds {', '.join(sorted(names))}. Before it lands, each one is the widest-"
-            "adopted option for the job (adoption signal from its own repo or registry: stars, weekly downloads, "
-            "official or OS backing, a release this year), the mainstream alternative rejected is named, and its "
-            f"documented resource limits are read. The commit or PR body cites the signal. {GUIDE}.")
-
-
-def removed_message(names) -> str:
-    return (f"keep-the-package: this drops {', '.join(sorted(names))}. When a proven package blocks the build, "
-            "resolve the blocker first: bump the constraint it clashes with, pick the release that supports the "
-            "platform, add an override, or take the fix upstream. When it lacks a feature, keep it for what it "
-            "covers and add a thin extension for the gap. Replacing it with our own code is a deviation: name the "
-            f"blockers tried and put the switch to Simon as a decision. {GUIDE}.")
-
-
-# references/code-best-practices.md § Reuse table: the plan and the PR body name, per component, the
-# model-native feature, official SDK or maintained library that covers it. This is the one parser; the PR
-# landing gate (bin/pr-landing-gate.py) and bin/kpi.py reuse read through it.
 REUSE_GUIDE = "references/code-best-practices.md § Reuse table"
 # `## Reuse` in a plan or PR body; `Reuse: <failure class>` in a commit body (git can strip `#` lines there).
 REUSE_HEAD = re.compile(r"^(?:(#{2,3})[ \t]*Reuse\b[^\n]*|Reuse:[^\n]*)$", re.M | re.I)
@@ -550,147 +451,8 @@ def reuse_decisions(text: str) -> list[str]:
 
 
 # Hand-written client protocol loops and natural-language parsers: the components a vendor SDK or the model
-# itself usually covers (a realtime session client, function calling, structured outputs, turn detection).
-PROTOCOL = re.compile(r"new\s+WebSocket\s*\(|\bwebsockets?\.connect\s*\(|WebSocketChannel\.connect|webSocketTask\s*\("
-                      r"|new\s+EventSource\s*\(|\.onmessage\s*=|addEventListener\(\s*['\"]message['\"]"
-                      r"|\.on\(\s*['\"]message['\"]|\.getReader\(\s*\)|\baiter_lines\(|\biter_lines\(")
-REGEX_SOURCE = re.compile(r"\bre\.(?:compile|search|match|fullmatch|findall|finditer|sub)\(\s*[rbuf]*(['\"])(.+?)\1"
-                          r"|\bRegExp\(\s*r?(['\"`])(.+?)\3|\bRegex\(\s*(?:#)?(['\"])(.+?)\5"
-                          r"|[=(,:!&|?]\s*/((?:\\/|[^/\n*])(?:\\/|[^/\n])*)/[dgimsuy]*")
-LANGUAGE = re.compile(r"(?i)\b(?:jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(?:\)|\?)?\||"
-                      r"\b(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*\s*(?:\)|\?)?\||\btomorrow\b|\btonight\b|\byesterday\b|"
-                      r"\byes\s*\||\|\s*yes\b|\byeah\b|\bnope\b|\bthousand\b|\bmillion\b|\\d[^a-z\n]{0,12}\[?k\b|"
-                      r"\[km\]|\[kKmM\]|\(\?:k\|m\)")
-CODE_FILE = {".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".dart", ".swift", ".kt", ".go", ".rb"}
-TEST_PATH = re.compile(r"(?:\.test\.|_test\.|\.spec\.|/tests?/|/__tests__/|/test_[^/]*$)")
 
 
-def hand_rolled(text: str) -> dict[str, int]:
-    """Counts of client protocol loops and language-parsing regexes in a code text."""
-    parsers = 0
-    for m in REGEX_SOURCE.finditer(text or ""):
-        source = next((g for g in (m.group(2), m.group(4), m.group(6), m.group(7)) if g), "")
-        parsers += bool(LANGUAGE.search(source))
-    return {"client protocol loop": len(PROTOCOL.findall(text or "")), "natural-language parser": parsers}
-
-
-def reuse_message(kinds) -> str:
-    return (f"reuse-first: this adds a hand-written {' and a '.join(sorted(kinds))}. Before writing it, the plan's "
-            "Reuse table (and the PR body's ## Reuse) names the component, the model-native feature, official SDK or "
-            "maintained library that covers it, and the owner doc: e.g. the vendor SDK's session client over its raw "
-            "socket, model function calling or structured outputs over regex extraction of what a user said, the "
-            "model's own turn detection and interruption over our timers. Keep this code only on a row reading "
-            f"`nothing upstream does <X>` with the closest owner doc checked. {REUSE_GUIDE}.")
-
-
-def code_decision(tool: str, ti: dict, path: str) -> dict | None:
-    if Path(path).suffix not in CODE_FILE or TEST_PATH.search(path):
-        return None
-    try:
-        before = Path(path).read_text() if os.path.exists(path) else ""
-    except (OSError, UnicodeDecodeError):
-        before = ""
-    old, new = hand_rolled(before), hand_rolled(after_edit(tool, ti, before))
-    kinds = [kind for kind, n in new.items() if n > old[kind]]
-    return note(reuse_message(kinds)) if kinds else None
-
-
-def file_decision(tool: str, ti: dict) -> dict | None:
-    path = str(ti.get("file_path", ""))
-    name = Path(path).name
-    if tool == "Write" and is_utility(path) and not os.path.exists(path):
-        records, failures = capability_records(ti.get("content", ""))
-        if records and not failures:
-            return None
-        ask = ("a new utility reimplements something a mainstream package or OS facility may already do "
-               "(retries, locking, schema checks, scheduling, waiting, process supervision, port allocation, "
-               "file watching). Name the mainstream option, its adoption signal and a primary link, or the "
-               "closest one checked and why it does not fit.")
-        if CONFIG_REPO.search(path):
-            return note(f"mainstream-first: {ask} The landing check wants it as `mainstream: <JSON receipt>` in a commit body "
-                        f"or a comment line: capability, option, selected, adoption and maintenance evidence. {GUIDE}.")
-        return note(f"mainstream-first: {ask} Say which in the reply or PR body. {GUIDE}.")
-    if is_manifest(name):
-        try:
-            before = Path(path).read_text() if os.path.exists(path) else ""
-        except OSError:
-            before = ""
-        old, new = dep_names(name, before), dep_names(name, after_edit(tool, ti, before))
-        if new - old:
-            return note(added_message(new - old))
-        if old - new and new:  # a parseable manifest that lost a name, not one emptied or unparsed
-            return note(removed_message(old - new))
-        return None
-    return code_decision(tool, ti, path)
-
-
-def install_targets(command: str, pattern: re.Pattern = INSTALL) -> set[str]:
-    names = set()
-    for m in pattern.finditer(command):
-        skip = False
-        for tok in m.group(1).split():
-            if skip:  # the value of -r/-c/-e/--requirement: a file or path, not a new package
-                skip = False
-                continue
-            if tok in ("-r", "-c", "-e", "--requirement", "--constraint", "--editable"):
-                skip = True
-                continue
-            if tok.startswith("-") or tok.startswith((".", "/", ">")) or tok.isdigit():
-                continue
-            names.add(tok)
-    return names
-
-
-def marker_path(session: str, runner: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session or "nosession")
-    return Path(tempfile.gettempdir()) / "agent-mainstream-first" / f"{safe}.{runner}"
-
-
-def bash_decision(command: str, session: str) -> dict | None:
-    names = install_targets(command)
-    if names:
-        return note(added_message(names))
-    dropped = install_targets(command, REMOVE)
-    if dropped:
-        return note(removed_message(dropped))
-    for runner, pattern in HEAVY.items():
-        if not pattern.search(command) or WORKER_CAP.search(command):
-            continue
-        mark = marker_path(session, runner)
-        if mark.exists():
-            return None
-        try:
-            mark.parent.mkdir(parents=True, exist_ok=True)
-            mark.touch()
-        except OSError:
-            pass
-        return note(f"heavy-run preflight: {runner} sizes its worker count from the CPU count unless capped. "
-                    "Before the first run on this box: read the tool's documented per-worker memory and its "
-                    "worker flag, compare with free memory (Linux `free -g`, macOS `memory_pressure`), and cap "
-                    "workers so workers x per-worker memory stays under it. references/testing-strategy.md "
-                    "§ Resource preflight.")
-    return None
-
-
-def decide(payload: dict) -> dict | None:
-    tool = payload.get("tool_name", "")
-    ti = payload.get("tool_input") or {}
-    if tool in ("Write", "Edit", "MultiEdit"):
-        return file_decision(tool, ti)
-    if tool == "Bash":
-        return bash_decision(str(ti.get("command", "")), str(payload.get("session_id", "")))
-    return None
-
-
-def main() -> int:
-    try:
-        out = decide(json.load(sys.stdin))
-    except Exception:
-        return 0
-    if out:
-        print(json.dumps(out))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())
+def is_manifest(name: str) -> bool:
+    return name in ("package.json", "deno.json", "deno.jsonc", "pubspec.yaml", "Brewfile", "pyproject.toml",'Cargo.toml','go.mod','Gemfile') or (
+        name.startswith("requirements") and name.endswith(".txt"))

@@ -5,7 +5,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 Every rule here binds you as it stands. The rules below are the ones for the whole task. Those of one step are on that step's page.
 
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
-- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (5.8 KB: index, design, proof, mainstream, research, judges, plan, skills)
+- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (5.7 KB: index, design, proof, mainstream, research, judges, plan, skills)
 - `~/.agents/worker-pages/build.md`: before the first edit (5.1 KB: index, proof, merge, plan, research, commits, worktree, machines, cleanup, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (5.7 KB: design, hardening)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (3.1 KB: ui)
@@ -16,7 +16,7 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.5 KB: design, merge, commits, config)
 - `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (1.0 KB: proof, merge)
 - `~/.agents/worker-pages/end.md`: before your last report and the cleanup (2.7 KB: index, cleanup, learning)
-- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.5 KB)
+- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.3 KB)
 
 DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. A path without a folder in front, such as `references/x.md`, is under `~/.agents`.
 

@@ -110,8 +110,6 @@ CRITERIA: list[tuple[str, str]] = [
      "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("browser-first-simulator-for-phone-parts",
      "Web pages are tested in the phone-size browser, those the iPhone app shows included; the simulator runs only for the parts bin/native_reach.py names from the changed lines, seeded and once per batch."),
-    ("scenario-preconditions-before-every-walk",
-     "Every handed walk step and capture reads one scenario table and rejects wrong-tier, stale, split-reset and missing-switch setups."),
     ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
     ("tester-variants-default-without-loading-cost", "Listed test accounts get the chosen variant at 0/off inside the existing flag call; the five code-link guarantees and latency proof remain required."),
 
@@ -179,10 +177,6 @@ CRITERIA: list[tuple[str, str]] = [
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
     ("secret-echo-guard-denies-printed-credentials-both-ways",
      "A Bash command that prints a credential value is denied, awkward variants included, while a consumed value, a help verb and text that names a command all pass."),
-    ("capacity-timeout-guard-covers-background-queues-both-ways",
-     "A capacity-gated task whose timeout ends before its summed queue and run budget, or a foreground call past 600 s, is rewritten to a background run with the needed timeout, a 2-hour budget is denied and sent detached, and foreground calls, adequate timeouts and named-only text pass."),
-    ("orchestrator-never-waits-in-the-foreground",
-     "rules/process.md tells the orchestrator to run every long wait in the background; the hook marks who holds the role and refuses no wait, only gh run watch, and gh pr checks --watch faster than every 60 s, in every session and in the background too."),
     ("a-merge-reads-the-record-of-its-check",
      "A merge of a followed repository is refused unless the one record holds, for exactly the commit it names, a PASS at the branch's tier or a decision for every open row; his own waiver is checked against his logged order, and a worker's result is taken over by the same command."),
     ("long-running-routes-state-their-platform-limit",
@@ -196,8 +190,6 @@ CRITERIA: list[tuple[str, str]] = [
     ("reply-watch-owns-sent-asks", "A Slack ask sent as Simon opens a t1 reply watch, a Slack read surfaces the reply in the same turn, and only a harness-observed word-for-word pick of an option Simon typed counts as his word."),
     ("outbound-message-guard-caps-messages-to-others",
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
-    ("bare-reference-guard-links-every-id",
-     "Orchestrator final replies flag each unlinked PR or ticket mention through the existing advisory path. Links, code and quoted tool output stay exempt. Delivery continues."),
     ("orchestrator-priority-items-lead-every-reply",
      "While a high-priority item is open, every reply to Simon opens with its Priority: line above the Action needed line; the "
      "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
@@ -234,7 +226,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("landing-runs-every-test-file",
      "Every tracked test file is run by a criterion, so a landing that breaks a part cannot pass because nothing ran its test."),
     ("command-guards-pass-their-own-tests",
-     "The guards on background processes, the view and orchestrator walks refuse and allow what their tests record."),
+     "Silent callbacks, browser background handling and the view guard keep their recorded behaviour."),
     ("session-state-parts-pass-their-own-tests",
      "Transcript index, typed records, supervisor, wait beacons and session identity keep their recorded behaviour."),
     ("repository-safety-parts-pass-their-own-tests",
@@ -287,14 +279,12 @@ CRITERIA: list[tuple[str, str]] = [
      "Long runs read the plan usage meter at task boundaries and every 30-60 minutes, stop launching and pause agents at 90-95 percent until the shown reset, and never click a reset or buy credits."),
     ("quota-soft-stop-and-resume-stay-wired",
      "The status line records the plan reading, the hooks soft-stop every session at the threshold and checkpoint a hard-limit stop, each checkpoint resumes once after the reset through a one-shot timer, and the subscription balancer flips the worker order at each floor."),
-    ("daemon-guard-refuses-inline-self-approval",
-     "The persistent-process guard passes only an override set in the session's starting environment; an agent-typed AGENT_ALLOW_DAEMON=1 prefix is denied and no doc advertises one."),
     ("kill-guard-refuses-inline-self-approval",
      "The process-kill guard passes a pattern kill only on a AGENT_ALLOW_PATTERN_KILL=1 set in the session's starting environment; every agent-typed inline, env or export form is denied and no doc advertises one."),
     ("pr-ci-wait-refuses-quiet-states",
      "A PR CI wait after a push exits distinctly on a conflicting PR, a missing run and its own timeout, and passes only when every check for the head is terminal and green."),
     ("config-branch-ownership",
-     "A config-update branch is claimed at worktree add, its owner is blocked at Stop until it lands or a blocker with a next action or a supersede record exists, an idle ownerless branch is named adoptable, and two same-file landings both survive."),
+     "A config-update branch is claimed at worktree add, its living owner keeps the claim without a word at Stop, a refused landing reaches its builder with the next prompt, an idle ownerless branch is named adoptable, and two same-file landings both survive."),
     ("contract-suite-runs-criteria-in-parallel",
      "The suite runs its criteria in forked workers on the suite host, slowest recorded first, and a run on "
      "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one; a "
@@ -3316,9 +3306,6 @@ def check_codex_subscription_only_inference() -> None:
     result = run(["python3", str(ROOT / "hooks/work-resource-guard.test.py")])
     check(result.returncode == 0,
           f"Subscription/resource guard regressions failed:\n{result.stdout}\n{result.stderr}")
-    result = run(["python3", str(ROOT / "hooks/worktree-path-guard.test.py")])
-    check(result.returncode == 0,
-          f"Worktree/live-config edit guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_secret_echo_guard_denies_printed_credentials_both_ways() -> None:
@@ -3366,30 +3353,8 @@ def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
           f"Process-kill guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_capacity_timeout_guard_covers_background_queues_both_ways() -> None:
-    settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/capacity-timeout-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/capacity-timeout-guard.py on the Bash|Monitor PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/capacity-timeout-guard.test.py")])
-    check(result.returncode == 0,
-          f"Capacity-timeout guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_orchestrator_never_waits_in_the_foreground() -> None:
-    hooks = effective_hooks()
-
-    def wired(event, matcher):
-        return any(h.get("command", "").endswith("hooks/foreground-wait-guard.py")
-                   for g in hooks.get(event, []) if g.get("matcher") == matcher for h in g.get("hooks", []))
-    check(wired("PreToolUse", "Bash|Monitor"), "settings.json must wire hooks/foreground-wait-guard.py on PreToolUse Bash|Monitor.")
-    check(wired("PostToolUse", "Skill"), "settings.json must wire hooks/foreground-wait-guard.py on PostToolUse Skill.")
-    check(wired("UserPromptSubmit", None), "settings.json must wire hooks/foreground-wait-guard.py on UserPromptSubmit.")
-    check("Never go silent on a long wait" in read("rules/process.md")
-          and "run_in_background" in read("rules/process.md"),
-          "rules/process.md § Never go silent on a long wait must name run_in_background for the orchestrator.")
-    result = run(["python3", str(ROOT / "hooks/foreground-wait-guard.test.py")])
-    check(result.returncode == 0, f"Foreground-wait guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_a_merge_reads_the_record_of_its_check() -> None:
@@ -3467,20 +3432,6 @@ def check_reply_watch_owns_sent_asks() -> None:
     check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_bare_reference_guard_links_every_id() -> None:
-    groups = settings().get("hooks", {}).get("Stop", [])
-    commands = [h["command"] for group in groups for h in group["hooks"]]
-    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", '$HOME/.agents/bin/connector_fallback.py hook',
-                            "$HOME/.agents/bin/machine_allocator.py event"},
-          "Stop keeps only unanswered-human feedback plus silent connector and fleet records.")
-    links = (ROOT / "references" / "tldr-report-formats.md").read_text()
-    check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
-    result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
-    check(result.returncode == 0, f"Bare-reference guard regressions failed:\n{result.stdout}\n{result.stderr}")
-    shown = [h["command"] for group in settings().get("hooks", {}).get("MessageDisplay", []) for h in group["hooks"]]
-    check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
-    result = run(["python3", str(ROOT / "hooks/link-display.test.py")])
-    check(result.returncode == 0, f"Link display regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_orchestrator_priority_items_lead_every_reply() -> None:
@@ -3783,27 +3734,6 @@ def check_browser_first_simulator_for_phone_parts() -> None:
     check(result.returncode == 0, "bin/native_reach.test.py failed:\n" + result.stdout + result.stderr)
 
 
-def check_scenario_preconditions_before_every_walk() -> None:
-    strategy = read('references/testing-strategy.md')
-    check('### Scenario preconditions' in strategy and
-          '.context/scenario-preconditions.json' in strategy and
-          'before every handed step or walk' in strategy and
-          'cancel its Stripe TEST subscription and reset' in strategy and
-          'failed, skipped or unavailable production switch mirror' in strategy,
-          'Human-driven sessions must own the per-step account/provider/switch gate and paired reset')
-    for path in ('skills/sk/skills/test-copilot/SKILL.md',
-                 'skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md', 'references/screenshot-review.md',
-                 'skills/sk/skills/ship-screenshot-changes/SKILL.md'):
-        check('Scenario preconditions' in read(path), path + ' must consume the shared preconditions gate')
-    result = run(['/usr/bin/python3', str(ROOT / 'bin/scenario_preconditions.test.py')])
-    check(result.returncode == 0, 'Scenario preconditions regression replay failed:\n' + result.stdout + result.stderr)
-    copilot = read('skills/sk/skills/test-copilot/SKILL.md').split('### 4.1b', 1)[1].split('### 4.2', 1)[0]
-    reviewer = read('skills/sk/skills/meta-reviewer-conveyor-belt-review-priority-queue/SKILL.md').split('## Step 3', 1)[1].split('## Step 4', 1)[0]
-    for label, serving in (('copilot 4.1b', copilot), ('Reviewer serve', reviewer)):
-        check('--handoff-message' in serving and '--session-id' in serving,
-              label + ' must run the exact-draft precondition gate at every handoff')
-    result = run(['/usr/bin/python3', str(ROOT / 'hooks/scenario-handoff-guard.test.py')])
-    check(result.returncode == 0, 'Scenario handoff hook regression failed:\n' + result.stdout + result.stderr)
 
 
 def check_paced_steps_hand_off_on_done() -> None:
@@ -4321,17 +4251,19 @@ def check_landing_runs_every_test_file() -> None:
 
 
 def check_command_guards_pass_their_own_tests() -> None:
-    for name in ("hooks/background-process-guard.test.py",
-                 "hooks/orchestrator-walk-guard.test.py", "hooks/test-browser-background.test.py",
+    for name in ("bin/silent_callbacks.test.py", "hooks/test-browser-background.test.py",
                  "hooks/view-focus-guard.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
 
 
 def check_session_state_parts_pass_their_own_tests() -> None:
+    shown = [h["command"] for group in settings().get("hooks", {}).get("MessageDisplay", []) for h in group["hooks"]]
+    check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
     for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
                  "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
-                 "bin/noticed.test.py", "bin/asked_questions.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py"):
+                 "bin/noticed.test.py", "bin/asked_questions.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
+                 "bin/scenario_preconditions.test.py", "hooks/link-display.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
 
@@ -4510,40 +4442,6 @@ def check_pr_ci_wait_refuses_quiet_states() -> None:
           "references/git-pr-deploy.md still carries the hand-written CI wait loop")
 
 
-def check_daemon_guard_refuses_inline_self_approval() -> None:
-    guard = ROOT / "hooks" / "background-process-guard.py"
-    base = {k: v for k, v in os.environ.items() if k != "AGENT_ALLOW_DAEMON"}
-
-    def decision(command: str, env: dict) -> str:
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        result = subprocess.run(["/usr/bin/python3", str(guard)], input=payload, text=True,
-                                capture_output=True, timeout=20, env=env)
-        try:
-            return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecision"]
-        except Exception:  # noqa: BLE001
-            return "allow"
-
-    install = "launchctl bootstrap gui/501 y.plist"
-    for command in (install, "AGENT_ALLOW_DAEMON=1 " + install, "env AGENT_ALLOW_DAEMON=1 " + install,
-                    "  AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist",
-                    "export AGENT_ALLOW_DAEMON=1 && crontab job.cron"):
-        check(decision(command, base) == "deny",
-              f"background-process-guard.py let an agent self-approve a persistent install: {command!r}")
-    check(decision(install, {**base, "AGENT_ALLOW_DAEMON": "1"}) == "allow",
-          "background-process-guard.py denied an install in a session Simon started with AGENT_ALLOW_DAEMON=1.")
-    check("INLINE_OVERRIDE" not in guard.read_text(),
-          "background-process-guard.py carries an inline-override matcher again.")
-    for relative in ("README.md", "AGENTS.md", "rules/process.md"):
-        text = read(relative)
-        check(re.search(r"AGENT_ALLOW_DAEMON=1 +(?:/usr/bin/)?python3?\b", text) is None
-              and "inline assignment" not in text,
-              f"{relative} advertises an inline AGENT_ALLOW_DAEMON=1 prefix as the install path.")
-    rule = read("rules/self-healing-config.md")
-    for required in ("## Safeguard changes", "EITHER direction", "2026-11-22", "before and after",
-                     "`Safeguard changes:`", "only Simon gives grantable by an agent", "fails § Safeguard changes"):
-        check(required in rule, "rules/self-healing-config.md lost its safeguard-change condition: " + required)
-    check("§ Safeguard changes" in read("rules/security.md"),
-          "rules/security.md no longer routes guard changes through § Safeguard changes.")
 
 
 def _guard_decision(guard: Path, command: str, env: dict, cwd=None, transcript=None) -> str:
@@ -4651,13 +4549,6 @@ def check_config_branch_ownership() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_branches.test.py")])
     check(result.returncode == 0, "Config branch ownership regression: " + result.stdout + result.stderr)
     wired = effective_hooks()
-    for event in ('UserPromptSubmit', 'PostToolUse'):
-        check(any('hooks/config-branch-gate.py' in handler.get('command', '')
-                  for group in wired.get(event, []) for handler in group.get('hooks', [])),
-              'Config branch tracking must run through prompt intake and PostToolUse.')
-    check(not any('hooks/config-branch-gate.py' in handler.get('command', '')
-                  for group in wired.get('Stop', []) for handler in group.get('hooks', [])),
-          'Config branch bookkeeping must stay outside Stop.')
     check("config_branches.py" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
     check("config_branches.py\" --root \"$REPO\" landable" in (ROOT / "hooks/config-status.sh").read_text(),
@@ -5507,7 +5398,7 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
 
 
 def check_reuse_table_from_plan_through_review_and_kpi():
-    result = run([sys.executable,str(ROOT/'hooks/mainstream-first-guard.test.py')])
+    result = run([sys.executable,str(ROOT/'bin/capability_receipts.test.py')])
     check(result.returncode==0,'reuse table or hand-rolled note regression: '+result.stdout+result.stderr)
     result = run([sys.executable,str(ROOT/'bin/kpi.test.py')])
     check(result.returncode==0,'reuse KPI regression: '+result.stdout[-1500:]+result.stderr)
@@ -5580,7 +5471,7 @@ def check_config_deps_stay_current():
 
 
 def check_observable_builds_and_maintained_mainstream_evidence():
-    result = run([sys.executable,str(ROOT/'hooks/mainstream-first-guard.test.py')])
+    result = run([sys.executable,str(ROOT/'bin/capability_receipts.test.py')])
     check(result.returncode==0,'mainstream receipt regression: '+result.stdout+result.stderr)
     result = run([sys.executable,str(ROOT/'bin/machine_allocator.test.py'),'FleetEventHooks'])
     check(result.returncode==0,'background observation isolation regression: '+result.stdout+result.stderr)

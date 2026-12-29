@@ -30,7 +30,7 @@ each bump: `references/code-best-practices.md` § Pin versions in the repo.
 claimed gap in current owner docs before rejecting it. Keep the option for minor or unrequested gaps.
 When our implementation misses acceptance, reopen the original rejection before another patch.**
 Adoption signals, exceptions, examples and the tested decision receipt: `references/code-best-practices.md`
-§ Mainstream first and `hooks/mainstream-first-guard.py`.
+§ Mainstream first.
 - **DO give the model the judgement and the vendor SDK the protocol: the plan's `## Reuse` table names,
   per component, the model feature, SDK or library covering it; own code only on a `nothing upstream
   does <X>` row:** `references/code-best-practices.md` § Reuse table.

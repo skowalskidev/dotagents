@@ -203,7 +203,7 @@ def state_file(message):
 
 def shown(text, cwd):
     """A whole reply as he sees it: the text with every link the display adds."""
-    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    guard = load("bare_reference_guard", HERE.parent / "bin/reference_links.py")
     slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(cwd)
     until = time.monotonic() + GIT_S
     return outside_code(text, "", lambda part: linked(part, slug, tickets(), guard, cwd, until))[0]
@@ -213,7 +213,7 @@ def check():
     """Manual draft check: show added links, name references still bare, or print ok."""
     text = sys.stdin.read()
     new = shown(text, os.getcwd())
-    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    guard = load("bare_reference_guard", HERE.parent / "bin/reference_links.py")
     missing = guard.bare_references(new)
     print(guard.advice(missing) if new == text and missing else "ok" if new == text else new)
 
@@ -227,7 +227,7 @@ def main():
     text, message = payload.get("delta") or "", str(payload.get("message_id") or "")
     state = state_file(message)
     fence = state.read_text() if payload.get("index") and state.is_file() else ""
-    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    guard = load("bare_reference_guard", HERE.parent / "bin/reference_links.py")
     cwd = payload.get("cwd") or os.getcwd()
     slug = load("monitoring_only", HERE.parent / "bin" / "monitoring_only.py").origin_slug(cwd)
     until = time.monotonic() + GIT_S

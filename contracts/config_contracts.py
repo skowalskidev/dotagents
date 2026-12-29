@@ -31,6 +31,17 @@ nothing at runtime.
 """
 
 CONTRACTS: dict[str, dict] = {
+    "bin/capability_receipts.py": {
+        "mission": "Landing receipts retain their existing validation after runtime workflow guards are removed.",
+        "purpose": "Read capability records, dependency inventories and reuse tables for the landing checks and KPI readers.",
+        "criteria": ["Keep the moved validation functions unchanged; bin/capability_receipts.test.py retains their positive and negative receipt cases."],
+    },
+    "bin/reference_links.py": {
+        "mission": "Existing display and reporting callers keep their shared link formatting and quoted-text reading.",
+        "purpose": "Provide reference formatting, quoted-text stripping and transcript-tail reading without an advisory hook.",
+        "criteria": ["Keep the moved reader functions unchanged; hooks/link-display.test.py and bin/transcript_index.test.py exercise the existing callers."],
+    },
+
     "bin/native_worktrees.py": {
         "mission": "Native isolated agents edit their task checkout without entering protected project configuration paths or losing work during cleanup.",
         "purpose": "Claude worktree lifecycle adapter to the canonical external root with exact ownership receipts.",
@@ -189,15 +200,6 @@ CONTRACTS: dict[str, dict] = {
             "Serialize passes, debounce verified checks for 24 hours, and retry failures or deferrals on the next existing scheduler tick.",
             "Persist bounded private version and outcome metadata; machine status and health expose failures, deferrals and verification older than three days.",
             "Run bin/herdr_update.test.py offline; fixtures never update the launching host or install a new scheduler.",
-        ],
-    },
-    "hooks/scenario-handoff-guard.py": {
-        "mission": "Simon's walk turns stay open until their exact starting state and entry have fresh proof.",
-        "purpose": "Report missing or invalid scenario handoff proof on the next input.",
-        "criteria": [
-            "Delegate walk detection and packet validation to scenario_preconditions.handoff_errors; reuse the existing transcript reader when the host omits the final message.",
-            "Report missing, stale, changed-draft or mismatched scenario evidence in registered walks and active Reviewer items, on the next prompt; ordinary manual setup passes outside a walk.",
-            "Run on UserPromptSubmit, with regression coverage in scenario-handoff-guard.test.py and the routing scenarios.",
         ],
     },
     "bin/native_reach.py": {
@@ -794,7 +796,6 @@ CONTRACTS: dict[str, dict] = {
             "Hold the target's shared Herdr admission lease through native liveness; updater mutations hold exclusive admission. Explicitly absent updaters admit legacy targets; transport failures or broken helpers return 75 without starting a worker.",
             "Reserve machine_allocator.place's platform-, boundary- and load-aware choice on every launch, explicit --on included. A different target requires a matching platform --needs or platform/credential-boundary --reason, logged, with all hard and thrash filters retained. Resolve the platform once from explicit --needs or task text before the connector catalog, and retain it in the recovery receipt. Native tools and home-config tasks infer macOS; --setup permits setup verification only. Ordinary automatic placement waits up to --wait-min (default 0.5 minutes) for remote headroom outside the reservation lock, then permits cool-orchestrator spill while its core cap holds (bin/worker_launch.test.py).",
             "A started worker launched with --priority, or a --label classify_priority reads, gets a worker-priority row with its machine, checkout and boundary for the heavy-step hold; with neither it records nothing (bin/worker_launch.test.py).",
-            "Reject a vendor dashboard/browser brief before machine probes when bin/connector_fallback.py reports missing resolver output or recorded API failures; after automatic placement, recheck the final destination context before provider login checks (bin/connector_fallback.test.py).",
             "Set AGENT_DELEGATED_WORKER=1 through env on local and remote worker launches. Preserve native permission review for the visible worker_launch.py relaunch command. Verify terminal birth and parent. Match the saved platform to the original machine's verified route and current OS audit before charging a restart or stopping the owner. Carry that platform, the original task and newest instruction (bin/observed_progress.test.py, bin/worker_launch.test.py).",
             "Bind delegated Claude workers to the digest of the complete first task and their native launch ID for the first-prompt receipt.",
             "Start each provider through its own launcher (codex-launch.py, claude-launch.py) with hc run --bg --outlive-parent, using the remote machine's home for --on, since hc run does not expand ~.",
@@ -1166,7 +1167,7 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "publish writes one single-line JSON record (v, pid, what, state queued or waiting, reason, since, beat, every, optional until) atomically; what and reason are one line of at most 120 characters, never a command line; an unwritable directory returns None, never raises.",
             "Beacon removes its file on exit and prunes beacons whose pid is gone; run publishes a waiting beacon every --every seconds (at least 5) while its command runs, removes it at the end and exits with the command's code (128 + signal for a signal).",
-            "local-capacity.py background-wait publishes a queued beacon refreshed on each re-check while it holds, and bin/config-land-check.py publishes one while a lock wait blocks (bin/supervisor.test.py LandCheckBeacon); hooks/foreground-wait-guard.py treats wait_beacon.py run as a wait.",
+            "local-capacity.py background-wait publishes a queued beacon refreshed on each re-check while it holds, and bin/config-land-check.py publishes one while a lock wait blocks (bin/supervisor.test.py LandCheckBeacon).",
             "Python 3.9+, standard library only; keep bin/wait_beacon.test.py passing under /usr/bin/python3.",
         ],
     },
@@ -1379,7 +1380,7 @@ CONTRACTS: dict[str, dict] = {
             "check_ship_live fails a Deploy TLDR that leaves a new feature switched off without a step quoting Simon's keep-off (bin/ship_on.py).",
             "The acceptance plan-ID row prints N/A, never FAIL, for a PR citing no frozen plan that was opened before the plan store reached production or carries Simon's logged merge order; a cited plan keeps its full proof (bin/obligations.test.py product_plan_waiver_contract). It prints N/A with the reason when no plan was ever made for the PR or its branch; an existing plan, accepted criteria on the branch, or an unreadable store or branch keeps it failing (product_unplanned_contract). --rerun-plan <sha> prints CARRY for catch-up-only commits since the last PASS and RERUN naming the first product file otherwise (bin/pr-landing-gate.test.py).",
             "Require upfront criterion plans, current-head test and isolation proof, maintained mainstream receipts and armed real-use checks for every tier. Post-deploy smoke and criterion evidence remain open per original PR across every merge path.",
-            "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is hooks/mainstream-first-guard.py reuse_errors (bin/pr-landing-gate.test.py).",
+            "A Standard or Deep PR body holds a Reuse table, one Component | Upstream | Source | Verdict row per component with an https owner doc, verdict reuse, extend, replace or custom, and a custom row reading 'nothing upstream does <X>'; a Light or Hotfix PR is exempt; the parser is bin/capability_receipts.py reuse_errors (bin/pr-landing-gate.test.py).",
             "Fetched body validation imports outbound_message.rendered_table_problems and checks intended table blocks against GitHub body_html table elements. Never fail a PR for blank-line style alone; a missing rendered table fails and the #1967 adjacent-prose control passes.",
             "Once the decision ledger holds Simon's merge order for the PR (merge_ordered: a pending, queued or executed merge decision, or a verified relay), the Test matrix, Verification runs and Design match head lines written for an earlier head pass when every later commit is catch-up only (evidence_carries: a 2-parent merge, a stamp-only migration rename with MANIFEST.txt, or test, CI and docs files); a commit touching any other file fails, naming it, and with no order the head check is unchanged (bin/pr-landing-gate.test.py evidence carry cases #1830, #1833, #1834).",
             "Every visible PR at every tier requires exactly one comparison embed under Verification runs, a section placed directly above Screenshots, an ordered written per-scenario verdict table and timestamp index (each of CHANGED, AFFECTED and UNCHANGED has a row or a reasoned Not covered exclusion, so a lock-in with no changed surface passes on a reasoned CHANGED exclusion and a bare one fails), Playback: PASS, findings and coverage disclosure, and the current head in the heading; duplicate, missing, blocked and stale evidence fail. No-visible-output changes retain their checked-output reason.",
@@ -1591,7 +1592,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "A change lands on current, mainstream, single-sourced foundations, so the next change is cheap rather than archaeological.",
         "purpose": "Versioning, mainstream tool choice, SSOT, background side work, payment paths, legacy policy, soft-archive.",
         "criteria": [
-            "Before a new utility, dependency or heavy run the agent names the mainstream option and its adoption signal, pointing to code-best-practices.md Mainstream first; hooks/mainstream-first-guard.py asks at that moment.",
+            "Before a new utility, dependency or heavy run the agent names the mainstream option and its adoption signal, pointing to code-best-practices.md Mainstream first.",
             "Owns the adoption bar that gates any new tool or pack.",
             "Harden-fully: never trade protection for a working app; narrow the guard instead.",
             "Non-essential side work runs in the background with zero awaited user-path dependencies; every failure degrades quietly. Base/head load and step timing stays unchanged and an injected failure preserves progression. Required payment, access and data checks retain their guarantees.",
@@ -2704,7 +2705,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The Orchestrator is woken only for what it or Simon must act on, and nothing its leads wrote is lost.",
         "purpose": "Retains existing summary timing for known routine messages only; absent labels and unclear urgency go now. Every kept text reaches the Orchestrator whole.",
         "criteria": [
-            "Known routine timing holds apply through hc send, report commands and SendMessage; mode-600 files retain text, id, sender and time. Missing labels, computed unknown kinds and unclear urgency pass immediately. No agent message has a length or shape limit (bin/quiet_reports.test.py).",
+            "Known routine timing holds apply through the existing hc send/report programs; native SendMessage only counts and settles delivered texts; mode-600 files retain text, id, sender and time. Missing labels, computed unknown kinds and unclear urgency pass immediately. No agent message has a length or shape limit (bin/quiet_reports.test.py).",
             "ANSWER and urgent messages pass immediately. A SUMMARY keeps its existing window but requires no id format. Only ids it names are reconciled, after a delivery receipt (bin/quiet_reports.test.py).",
             "READY, a result the Orchestrator must act on now, passes; DONE waits for the summary, and the refusal says which is which and that an acknowledgement is no ANSWER (bin/quiet_reports.test.py).",
             "Never refused: a worker's message, one between leads or to a Reviewer, a lead of another area or profile, a program's own message, Simon's forwarded words, a role or timezone this machine cannot read, and any message while the five-minute watch has not looked here for 15 minutes or the Orchestrator is on another machine; the last two are counted and while the watch stands still the sender hears the ids that still wait (bin/quiet_reports.test.py).",
@@ -2729,14 +2730,13 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/agent_door.py": {
         "mission": "Work reaches the agent that owns it and orders come from one boss, so nothing about the config or the work crosses over by a side way.",
-        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text; area_refusal says what the Orchestrator hands to an area lead.",
+        "purpose": "Counts native message roles and report kinds from the one catalog, refusing nothing in the count and exporting only aggregates without message text.",
         "criteria": [
             "across_profiles lets only the two Orchestrators talk between profiles and names the one to write to; the config area, a parent with its own agents, a terminal without a profile and an unreadable one are never refused (bin/agent_door.test.py AcrossProfiles).",
             "Facts, results and questions pass between every role of one profile, including unknown identities; obsolete refuse mode cannot turn them away (bin/agent_door.test.py).",
             "messages.kinds defines each report kind once. The message check reads those labels, keeps unrecognised prose unknown, ignores quoted/code labels and prefers an urgent kind over progress (bin/agent_door.test.py).",
-            "The raw hc-send hook and agent_roles.send count through the same owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
+            "agent_roles.send counts through the shared owner without a message-table refusal; native sender provenance and permission dialogs remain unchanged (bin/agent_door.test.py).",
             "New logs store metadata and existing message hashes without text. report exports numeric aggregates only, including unknown identity counts (bin/agent_door.test.py).",
-            "area_refusal names the lead for the Orchestrator's message to that lead's worker (hc send or SendMessage), for the start of a worker and for a read of a live system, each only to leads of its own profile; it answers nothing for a lead, its own helper, the start of a lead (agent_roles.py start), the Reviewer, an agent under no lead, a quoted command, a documentation tool, unreadable terminals or when no lead is live (bin/agent_door.test.py AreaRefusal).",
             "Fleet counts require --counts-only; an old or unavailable peer is counted as unavailable and never retried for raw rows (bin/agent_door.test.py).",
         ],
     },
@@ -3059,31 +3059,6 @@ CONTRACTS: dict[str, dict] = {
             "The CLI prints one class line per candidate and exits 1 when any candidate is not PERMANENT.",
             "bin/learning_durability.test.py: 'use OpenAI credits for new tasks because Claude limits are closing "
             "in' is SITUATIONAL and does not land; 'always link every PR with its full URL' is PERMANENT.",
-        ],
-    },
-    "hooks/mainstream-first-guard.py": {
-        "mission": "A tool's adoption and limits are checked when it is chosen, not discovered when it fails.",
-        "purpose": "PreToolUse Edit/Write/MultiEdit and Bash: refuses nothing; notes a new config-repo script under bin/, hooks/ "
-                   "or scripts/ without structured mainstream adoption and maintenance evidence, added dependencies, new utilities "
-                   "in other repos, dropped dependencies and a session's first uncapped heavy test or build run.",
-        "criteria": [
-            "Require structured adoption and maintenance receipts for declared capabilities. Niche or unmaintained selections fail even with a departure reason; URL-only markers fail. Ship and landing gates reuse this validator.",
-            "A Write that creates a non-test code file under bin/, hooks/ or scripts/ of a path inside .agents gets a note "
-            "unless a mainstream: JSON receipt validates (bin/config-land-check.py refuses the landing without one); an existing file, a test or a non-code file passes.",
-            "The same new file in another repo, a dependency added to package.json, deno.json, pubspec.yaml, Brewfile, "
-            "requirements*.txt or pyproject.toml, and an install command naming a package get additionalContext, never a "
-            "deny; a version bump, npm ci and pip install -r stay silent.",
-            "A dependency dropped from one of those manifests, or a remove/uninstall command naming a package, gets a "
-            "keep-the-package note (resolve the blocker, extend for a gap, a replacement is Simon's decision); an "
-            "emptied or unparseable manifest stays silent.",
-            "The first playwright test, jest, vitest, pytest, xcodebuild test or cargo test of a session with no worker "
-            "cap gets one resource-preflight note; a capped or repeated run stays silent.",
-            "An edit to a non-test code file in any repo that adds a client protocol loop (raw WebSocket, EventSource, "
-            "message handler, stream reader) or a regex parsing what a person said (dates, weekdays, K/M amounts, yes/no) "
-            "gets a reuse-first note naming the Reuse table; editing an existing loop, a plain regex, a test or a non-code "
-            "file stays silent; reuse_rows and reuse_errors are the one Reuse-table parser.",
-            "Fails open on a malformed payload; hooks/mainstream-first-guard.test.py covers every case above and "
-            "contracts/routing_scenarios.py fails when settings.json stops wiring it.",
         ],
     },
     "references/mainstream-audit.md": {
@@ -4175,45 +4150,6 @@ CONTRACTS: dict[str, dict] = {
     # your work-skills plugin (e.g. sk-work) is job-specific, lives untracked in work/, and is outside this registry by design.
     # See TRACKED_SKILL_PLUGINS in hooks/config-contract.test.py for why.
     # --- Hooks (wired in settings.json) --------------------------------------------
-    "hooks/worktree-path-guard.py": {
-        "mission": "An edit from inside a worktree never silently lands in the main checkout by using the main repo's absolute path, and parallel sessions never edit the live ~/.agents checkout's shared working tree.",
-        "purpose": "PreToolUse: asks before an Edit/Write from a worktree session that targets the main checkout or a sibling worktree, and denies it for a helper or worker; denies a helper start outside the worktree it is to edit; denies an Edit/Write into a tracked file of the live ~/.agents checkout and names the config-update worktree command.",
-        "criteria": [
-            "Fires only when the session cwd is under `<main>/.claude/worktrees/<name>/` AND the "
-            "resolved target is under the main root but OUTSIDE this worktree (the main tree or a "
-            "sibling worktree); emits permissionDecision 'ask', never 'deny', in a chat Simon types in, since a "
-            "main-checkout edit from a worktree is occasionally intentional. The same edit by a helper (`agent_id`) or a "
-            "delegated worker is denied with the folder to use, so no question reaches Simon.",
-            "Denies the start of a helper (Agent, Task) whose prompt or named brief points at a worktree it would not stand "
-            "in, and bin/worker_launch.py refuses the same --cwd; read-only kinds and `isolation: worktree` pass.",
-            "Never fires when not in a worktree, for a target under this worktree, for a relative "
-            "path (resolved against the worktree cwd), for a target outside the repo (~/.agents, "
-            "/tmp), or for a non-edit tool.",
-            "Fails open on a malformed payload or an unresolvable cwd/path. A guard that breaks the "
-            "session gets switched off.",
-            "Denies, from any session, an Edit/Write whose resolved target is under the live ~/.agents "
-            "checkout, outside its .claude/worktrees/, and not git-ignored there; the reason names the "
-            "config-update worktree command. Ignored areas (projects/ memory, work/, .context) stay open. "
-            "hooks/worktree-path-guard.test.py covers both checks and runs inside the contract suite.",
-        ],
-    },
-    "hooks/background-process-guard.py": {
-        "mission": "No persistent background process is installed without Simon being asked first.",
-        "purpose": "PreToolUse: blocks installing a cron/launchd/systemd persistent process.",
-        "criteria": [
-            "Blocks the install/enable verbs only (crontab install, launchctl load, systemctl "
-            "enable, LaunchAgents/Daemons writes, launchctl load and bootstrap); list and remove pass.",
-            "Overridable only by AGENT_ALLOW_DAEMON=1 in the session's starting environment, which "
-            "Simon sets; a AGENT_ALLOW_DAEMON=1 prefix or env assignment inside the command is denied.",
-            "Judges each command segment (split on &&, ||, ;, | and newlines) on its own; the one sanctioned "
-            "job, the nightly learning Simon asked for, passes only as `~/.agents/bin/nightly_learning.py "
-            "install` from the live checkout or a launchctl bootstrap, enable or kickstart naming "
-            "com.agents.nightly-learning while the installed plist equals bin/nightly_learning.py's template; "
-            "a chained second install, an edited plist or a shell write of the plist is denied; "
-            "hooks/background-process-guard.test.py covers each.",
-            "Fails open on a malformed payload.",
-        ],
-    },
     "hooks/test-browser-background.py": {
         "mission": "A test-browser tab an agent opens never jumps in front of what Simon is working on.",
         "purpose": "PreToolUse fixer: mcp__chrome-devtools__new_page with no background field gets background true through updatedInput.",
@@ -4223,31 +4159,13 @@ CONTRACTS: dict[str, dict] = {
             "hooks/test-browser-background.test.py pins each case.",
         ],
     },
-    "hooks/connector-first-guard.py": {
-        "mission": "Agents exhaust authorized connector routes before handing a blocked task back to Simon.",
-        "purpose": "Connector lifecycle adapter over bin/connector_fallback.py and the private registry catalog.",
-        "criteria": [
-            "SessionStart and SubagentStart inject the catalog; PostToolUse and Claude failure events record outcomes; Stop is silent; the engine hook entry preserves refusal receipts independently. Native approvals and production gates remain.",
-            "Check Bash dispatch and browser launches, Agent/Task briefs, and browser navigation through the shared owner; the first Chrome, Playwright or CUA tool injects connector-first context when registry routes exist; malformed payloads and unrelated tools pass.",
-            "Before a call it advises with the resolver and record commands and refuses nothing (Simon, 26 Dec 2026); grant no login, spend or production-write permission.",
-            "HOOK_ROUTING pins browser-tool names and preview navigation; bin/connector_fallback.test.py tests actual decisions with an isolated registry.",
-        ],
-    },
     "bin/connector_fallback.py": {
-        "mission": "Agents continue through available connector routes after failures and keep blocked claims honest without disrupting previews.",
-        "purpose": "Shared registry-backed checks for briefs, relays and known vendor dashboard navigation.",
+        "mission": "Connector route outcomes remain available without refusing an operation or asking for another turn.",
+        "purpose": "Silent startup catalog information and PostToolUse, PostToolUseFailure, PermissionDenied and Stop outcome accounting.",
         "criteria": [
-            "A message that names a provider and a browser is a relay only when it names a dashboard, its address, or getting in or looking there; a local test walk is none (bin/connector_fallback.test.py).",
-            "Record connector outcomes by session and capability, including hosted 404, auth and classifier failures; recommend the ordered untried usable route and reject a blocked send/read claim while one remains.",
-            "A quiet-window refusal that sent nothing remains a wait on the same route with --wait guidance, no failed health outcome and no route fallback; a later actual success or failure retires that wait (bin/connector_fallback.test.py).",
-            "Read same-boundary providers (the session profile's own root, else its class root, plus common) and outcomes through connector_registry.py; api/env/CLI/MCP/app routes require project-matched failures newer than success and less than 24 hours old.",
-            "Require a fallback brief to carry complete text or JSON resolver output and an explicit all-API-routes-failed statement; a claim alone grants nothing.",
-            "Match exact known dashboard hosts, extended by private dashboardHosts metadata; docs, unrelated previews, unknown hosts and providers without API routes pass.",
-            "Human login/dashboard asks require completed session resolver output for that provider and outcomes for every listed local route, independently of skill signals; a successful route, an unrelated lookup or a command without a result does not clear the ask; empty lookups and local app sign-in controls pass (bin/connector_fallback.test.py, bin/skill_match.test.py, bin/routing_check.test.py).",
-            "Exclude catalog-only home metadata from mandatory local outcome receipts in route analysis; human sign-in checks retain broker or home-host capability diagnosis. Preserve native-route enforcement without manufacturing providers or credentials; agent claims never clear home metadata (bin/connector_fallback.test.py).",
-            "Share checks between worker_launch.py, connector-first-guard.py and explicit route analysis; never open a key or connect to a vendor service.",
-            "Stop only records connector outcomes. A blocked claim in a delivered reply never holds or advises; route advice after a failed call retains the existing provider scope (bin/connector_fallback.test.py).",
-            "hook preserves actual transcript refusal outcomes silently, including pre-tool failures with no PostToolUseFailure; it performs no final-reply judgement and depends on no removable hook file.",
+            "Record a completed route outcome once per tool result using connector_registry.py, with route identifiers and error classes rather than arguments or returned data.",
+            "A quiet-window refusal is a wait, never a failed health outcome. An ambiguous alias never invents a successful route.",
+            "PreToolUse emits nothing. SessionStart and SubagentStart supply the registry catalog without a decision. Stop replays actual pre-tool outcomes through record_outcomes; outcome events emit no advice or permission decision (bin/connector_fallback.test.py).",
         ],
     },
     "hooks/outbound-message-guard.py": {
@@ -4323,16 +4241,6 @@ CONTRACTS: dict[str, dict] = {
             "Each batch notes time, chat and the items it linked, never the words, mode 600; a note that cannot be kept costs no link (hooks/link-display.test.py).",
         ],
     },
-    "hooks/bare-reference-guard.py": {
-        "mission": "Link advice helps readers open referenced work without interrupting delivery or requiring a rewrite.",
-        "purpose": "Manual link check and shared reader for the final assistant payload text.",
-        "activation": {"mode": "manual", "check_args": ["--check", "-"], "expected": "ok"},
-        "criteria": [
-            "Every bare PR/issue number or ticket key is flagged, including a repeat after a linked mention; code spans, code blocks, quoted hook/tool output, correctly targeted Markdown link labels and URLs are exempt.",
-            "The advisory inspects only last_assistant_message through final_message; missing, empty or malformed text stays silent. The shared last_message transcript reader retains its behavior for other hooks. Delegated workers and malformed payloads pass silently.",
-            "Manual link checks and the shared transcript reader remain. Stop neither stages advice nor starts a reference observation.",
-        ],
-    },
     "bin/haiku_judge.py": {
         "mission": "A hook judging Simon's intent or a command's meaning reads it like a person would, fast, instead of a keyword deciding, and a model failure never weakens a guard or grants an approval.",
         "purpose": "The one fast Haiku reasoning step for every hook: the kinds and their questions, the model call, timeout, cache and verdict log.",
@@ -4399,17 +4307,6 @@ CONTRACTS: dict[str, dict] = {
             "hooks/process-kill-guard.test.py pins both directions.",
         ],
     },
-    "hooks/capacity-timeout-guard.py": {
-        "mission": "A capacity-queued background command is never killed by its own task timeout while it still waits or runs.",
-        "purpose": "PreToolUse: gives a Bash capacity run (local-capacity.py run or native-slot.sh run) whose timeout ends before its summed --wait-min plus --max-min plus cleanup, or that runs in the foreground past 600 s, run_in_background true and the timeout it needs; it refuses nothing.",
-        "criteria": [
-            "Sums each run's literal --wait-min (default 5) and --max-min (default 60) across a chain, sh/bash -c, eval and $(...); a timeout, 30 minutes when absent, below the sum plus 2 minutes, or a foreground call past 600 s, returns updatedInput, with no permission decision, holding the same input plus run_in_background true and that needed timeout.",
-            "A sum of 120 minutes or more, or a non-literal --wait-min or --max-min, gets the 2-hour timeout and a note that names the detached start (start_new_session); no call is denied.",
-            "Allows foreground calls, other local-capacity verbs, the detached start_new_session launcher and text that merely names the command (echo, grep, a quoted string); parsing is shared with hooks/secret-echo-guard.py.",
-            "Fails open on a malformed payload.",
-            "hooks/capacity-timeout-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions.",
-        ],
-    },
     "hooks/view-focus-guard.py": {
         "mission": "Simon's view stays where he put it, so nothing jumps while he types; Herdr's own sound and toast tell him who needs him.",
         "purpose": "PreToolUse Bash: denies a command that selects a Herdr space, tab, pane or agent, opens a new one in front, or brings an app or file forward, unless the newest message he typed asks for that one.",
@@ -4421,41 +4318,15 @@ CONTRACTS: dict[str, dict] = {
             "No program in bin/ or hooks/ selects a space, tab or agent (hooks/view-focus-guard.test.py scans them).",
         ],
     },
-    "hooks/foreground-wait-guard.py": {
-        "mission": "Every hook knows which session holds the Orchestrator's role, and no watcher empties the GitHub limit all agents share.",
-        "purpose": "UserPromptSubmit and PostToolUse Skill mark the session when it takes the orchestrator role; PreToolUse Bash refuses the GitHub watchers that empty the shared request limit, and no other command.",
-        "criteria": [
-            "Marks a session orchestrator when a prompt line starts with the role's slash command or a Skill call loads the role's skill (the skill name is read from contracts/agent_roles.json), or when AGENT_ROLE=orchestrator is in the starting environment; the mark lives at state/agent-role/<session_id>, pruned after 14 days.",
-            "Denies gh run watch, and gh pr checks --watch without an interval of 60 s or more, in EVERY session, worker and subagent and in the background too: they empty the GitHub request limit all agents of the account share. The refusal names bin/pr-ci-wait.py --any and --pr. A watcher named in a note or a script being written passes.",
-            "A long wait in the foreground passes in every session, the Orchestrator's included (Simon, 26 Dec 2026: \"i think we ... remove the guards because they always slow us\"); rules/process.md § Never go silent on a long wait keeps the rule.",
-            "Fails open on a malformed payload; hooks/foreground-wait-guard.test.py and a HOOK_ROUTING case in contracts/routing_scenarios.py pin it.",
-        ],
-    },
-    "hooks/orchestrator-walk-guard.py": {
-        "mission": "A test, walk or preview Simon asks for in the Orchestrator reaches the Reviewer, which guides him through it, whatever words he types.",
-        "purpose": "UserPromptSubmit: in an orchestrator session, adds Reviewer routing context when bin/agent_roles.py routes the prompt down; PreToolUse Agent|Task|Bash: denies a spawn (Agent or Task prompt, hc run, worker_launch.py, claude-launch.py) whose brief sets up a walk, preview or copilot test for Simon.",
-        "criteria": [
-            "Reuses hooks/foreground-wait-guard.py is_orchestrator for the session mark; a delegated worker, an Agent-tool subagent and an unmarked session pass.",
-            "The deny reason says \"send it to the Reviewer: agent_roles.py send reviewer\"; a brief stating the Reviewer asked for the setup passes, and so do build, fix and test-suite briefs and the agent_roles.py send call itself.",
-            "The 2026-12-10 prompt \"i wqant to test it quickly to verify the happy path\" gets the Reviewer context; \"run the tests on main\" and \"do you need me to test?\" get none.",
-            "Reads only words Simon typed (typed_messages.own_text): an agent's report, a job notice, a wake, a skill's text and a paste get no context.",
-            "PreToolUse Bash and the MCP tools of live systems: denies the Orchestrator's message to another lead's worker and its read of a live system, names the lead to ask (bin/agent_door.py area_refusal), and writes one text-free area-refusal row; a lead, a worker, a subagent and an unmarked session pass.",
-            "PreToolUse Bash `hc send` and SendMessage of any agent: a message to another profile's agent is denied unless both are Orchestrators, with the address to write to (bin/agent_door.py across_profiles).",
-            "PreToolUse `hc send` and SendMessage of any agent: a clear order outside the sender's area that stops work, empties a machine or puts work first is denied with the command of that decision's owner (bin/decision_owner.py); the other messages pass. It runs after every other refusal and it alone may run out of time: all its targets share one budget below the hook's 5 s, and the refusal between profiles has no limit of its own (across_contract, five slow lists). `hc keys`, `hc run --in`, a send inside `hc exec` or ssh and `hc` by its full path are not seen (hooks/orchestrator-walk-guard.test.py owner_contract).",
-            "Agent messages of any length pass without a length note or long-message journal row; reference advice remains optional (hooks/orchestrator-walk-guard.test.py by_reference_contract).",
-            "PreToolUse SendMessage: missing report labels and unclear urgency go immediately. Known routine reports alone retain summary timing; nothing is removed from kept storage without a receipt (bin/quiet_reports.test.py).",
-            "hooks/orchestrator-walk-guard.test.py and HOOK_ROUTING cases in contracts/routing_scenarios.py pin both directions; fails open on a malformed payload.",
-        ],
-    },
     "bin/config_branches.py": {
         "mission": "A drafted config change is never lost: every config-update/* branch has an owner until it lands, and an ownerless one is adopted.",
-        "purpose": "Ownership records (claim, block with next action, supersede with evidence, adopt) for config-update/* branches in the shared Git directory, plus the stop-gate and adoptable queries.",
+        "purpose": "Ownership records (claim, block with next action, supersede with evidence, adopt) for config-update/* branches in the shared Git directory, plus adoptable and landable queries.",
         "criteria": [
             "A branch is unlanded until origin/main contains it; activity is the newer of its last commit and its owner's heartbeat.",
-            "stop_gate lists only the calling session's own unlanded branches with no blocker or supersede record; block needs the blocker and its next action (at least 4 words) and supersede needs evidence.",
+            "block needs the blocker and its next action (at least 4 words); supersede needs evidence.",
             "adoptable lists unlanded, non-superseded branches idle longer than ADOPT_AFTER_HOURS (4 h: past the longest leased suite run plus queue, and the config fetch cadence); a fresh heartbeat keeps a claim and adopt transfers ownership.",
             "landable lists unlanded, non-blocked, non-superseded, non-queued branches whose last commit is over LAND_AFTER_MIN (10) minutes old, in a clean worktree, with no lander running for it and no process working in it, oldest first; another session's branch only once its owner's heartbeat is that old too.",
-            "bin/config_branches.test.py pins each of these.",
+            "bin/config_branches.test.py and bin/silent_callbacks.test.py pin owner heartbeat, silent automatic claims and refused landing results reaching their own builder at the next prompt.",
         ],
     },
     "bin/config_land_queue.py": {
@@ -4468,7 +4339,7 @@ CONTRACTS: dict[str, dict] = {
             "One full run covers up to 5 landings: it waits at most 30 min, only while something is queued or a branch was committed in the last 30 min, and starts at once otherwise. A change to a guard, the landing step or the ask recorder shares no run.",
             "numbers prints wait per landing, quick-check breaks, full-run breaks and full runs per landing; the marshal logs one row after each full run, and a failed write holds no landing.",
             "enqueue refuses a head with no recorded --check pass and names the command to run.",
-            "enqueue refuses a non-config-update branch, a dirty tracked tree or a hash that is not a sha256, marks the branch queued in bin/config_branches.py (the owner's next-input context and the landable list release it) and starts the marshal only when none holds agent-config-marshal.lock.",
+            "enqueue refuses a non-config-update branch, a dirty tracked tree or a hash that is not a sha256, marks the branch queued in bin/config_branches.py (the landable list releases it) and starts the marshal only when none holds agent-config-marshal.lock.",
             "Sparse queued entries remain visible to direct-run observers, so they leave coalesced full verification to the running marshal. Retry IDs must belong to the target CRITERIA catalog; nested FAIL cap diagnostics are ignored, and every selected failure must report PASS before a retry succeeds (config-land-check.test.py).",
             "The marshal derives P1 from dated current-session live-symptom Evidence and actual changed paths, P2 from standing instructions/orders, P3 otherwise; no hand-typed priority flag exists. It lands ready entries by priority then enqueue FIFO, classifies legacy entries, shows rank/reason in status, and reselects during retry backoff, one at a time, records each landed sha and its finished-to-landed lag in agent-config-land-history.jsonl, removes the merged worktree and branch, and exits when the queue is empty; a second marshal exits at once.",
             "A branch another lander already put on origin/main is recorded as landed, never blocked. A head that moved after review is never landed; a failed land check becomes a config_branches.py block with its log path and the marshal goes on to the next entry; exit 75 retries at most MAX_ATTEMPTS (3) times, RETRY_AFTER_S (300 s) apart, then blocks.",
@@ -4589,7 +4460,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "The config is judged on what reached Simon, never on a script that ran.",
         "purpose": "Counts once a day the results he complained about: replies over the length he set, answers to him over 120 words or with a median over 60, items without a link, replies that say nothing on what he has to do, asks he typed again, merges he ordered twice or still waits for, merge orders he typed that left no row, workers started where another machine with room would have finished clearly sooner, calm machines beside work that waited for room, and heavy steps that took over twice their estimate.",
         "criteria": [
-            "Each number comes from what reached him through the parser that owns it: reply_shape, bare-reference-guard, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
+            "Each number comes from what reached him through the parser that owns it: reply_shape, reference_links, kpi, decision_ledger and the placement rows (bin/noticed.test.py).",
             "Which replies missed is kept for 14 days beside the log, mode 600: time, chat, length and items, never his words or the reply (bin/noticed.test.py). The first prompt of a chat that another chat started is not his, what he types there later is (bin/reply_shape.test.py).",
             "Answers to him hold only with at most one in ten over 120 words and a median of 60 or less; reports he asked for and replies to agents are not counted (test_answers_to_him_are_held_to_their_length_and_their_median).",
             "The open records of every store are one line with its four parts (test_the_records_of_every_store_are_one_line).",
@@ -4643,15 +4514,6 @@ CONTRACTS: dict[str, dict] = {
             "Manual replay flags a new recommendation to adopt a GitHub repo without a refutation read of it and a verify-skill run in the last 6 h; a descriptive 'issue tracker' search is no refutation (item 4).",
             "A step he already has is not new: an earlier ask in the session holds 60% of its content words and every PR or ticket number in it, a bare pointer names an open ask (still Q3 to Q7, two merges still need a yes), or he said he does it himself; a new act after such words is flagged (test_a_repeated_step_passes_and_a_new_one_is_held).",
             "A repeated pending ask, a fenced brief, a guess: line, a report that a step was dropped, delegated workers and an unreadable transcript all pass (answer_verification.test.py controls).",
-        ],
-    },
-    "hooks/config-branch-gate.py": {
-        "mission": "The session that drafted a config change lands it or records why it cannot, so no rule sits unlanded for days.",
-        "purpose": "PostToolUse Bash claims a config-update branch at `git worktree add -b`; UserPromptSubmit reports a pending landing while the session owns a landable (finished, no live lander) branch, and the archive line while it owns any unlanded branch with no recorded blocker.",
-        "criteria": [
-            "Bookkeeping belongs to prompt/PostToolUse events, never Stop.",
-            "Blocks a task turn of the owning session only for a landable branch (bin/config_branches.py landable), so each verified repair lands at the next turn boundary; blocks the archive line for any owned unlanded branch, names the land commands, the block command (blocker plus next action) and the supersede command, refreshes the owner's heartbeat each turn, blocks at most 3 times per set of owned branches, and never blocks a delegated worker.",
-            "bin/config_branches.test.py drives each direction.",
         ],
     },
     "hooks/config-status.sh": {

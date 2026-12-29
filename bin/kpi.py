@@ -745,8 +745,8 @@ def task_line(now=None):
 
 
 def _leads(payload):
-    """hooks/foreground-wait-guard.py owns who holds the Orchestrator's role."""
-    spec = importlib.util.spec_from_file_location("_foreground_guard", CODE / "hooks/foreground-wait-guard.py")
+    """bin/agent_roles.py owns who holds the Orchestrator's role."""
+    spec = importlib.util.spec_from_file_location("_foreground_guard", CODE / "bin/agent_roles.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module.is_orchestrator(payload)
@@ -933,7 +933,7 @@ def orchestrator_day(path, day, roles=(), tops=()):
 
 def orchestrator_days(day=None, state=None, now=None, record=False):
     """orchestrator_day for each Orchestrator session of this machine (state/agent-role, written by
-    hooks/foreground-wait-guard.py) that wrote on `day` (yesterday when unnamed). --record appends one
+    bin/agent_roles.py) that wrote on `day` (yesterday when unnamed). --record appends one
     t=orchestrator-day row per session to the orchestrator log; `kpi.py units` shows the newest."""
     day = day or time.strftime("%Y-%m-%d", time.localtime((now or time.time()) - DAY))
     state = Path(state or os.environ.get("AGENT_ROLE_STATE_DIR") or CONFIG / "state" / "agent-role")
@@ -1452,14 +1452,14 @@ def _gh_pr(repo, pr):
 
 # KPIS.md Build on giants, reuse rows: every standard or deep PR names, per component, the model-native feature,
 # official SDK or library that covers it (references/code-best-practices.md § Reuse table), and review findings of
-# hand-rolled logic over a listed upstream stay rare. The one parser is hooks/mainstream-first-guard.py.
+# hand-rolled logic over a listed upstream stay rare. The one parser is bin/capability_receipts.py.
 REUSE_SLO = {"missingTable": 0, "findingsPerPr": 0.1}
 ANY_TIER = re.compile(r"(?im)\btier\b\W{0,3}(?:hotfix|light|standard|deep)\b|\b(?:hotfix|light|standard|deep)\W{0,3}tier\b")
 EXEMPT_TIER = re.compile(r"(?im)^\W*tier\W*:?\W*(?:light|hotfix)\b")
 
 
 def _reuse_guard():
-    spec = importlib.util.spec_from_file_location("mainstream_first_guard", CODE / "hooks/mainstream-first-guard.py")
+    spec = importlib.util.spec_from_file_location("mainstream_first_guard", CODE / "bin/capability_receipts.py")
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
     return guard
@@ -1996,7 +1996,7 @@ def units(days=7, with_gh=False, state=STATE, now=None, gh_pr=_gh_pr):
     history = config_landing_history(root,window_start)
     config = outcome_verification.config_observations(history, records, window_start, now)
     products, features, inventory = product_inputs(state, window_start, now, ledgers)
-    guard_spec = importlib.util.spec_from_file_location('mainstream_first_guard', CODE/'hooks/mainstream-first-guard.py')
+    guard_spec = importlib.util.spec_from_file_location('mainstream_first_guard', CODE/'bin/capability_receipts.py')
     guard = importlib.util.module_from_spec(guard_spec)
     guard_spec.loader.exec_module(guard)
     config_features = guard.config_feature_units(root,config,now) if config else []

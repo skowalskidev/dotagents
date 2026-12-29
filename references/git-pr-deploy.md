@@ -387,7 +387,7 @@ GitHub starts no `pull_request` run on a conflicting PR, so none of them starts 
 **DO wait on a deploy, a queue run or several runs and merges at once with one call:** `~/.agents/bin/pr-ci-wait.py --repo
 <owner/name> --any run:<run id> merge:<pr> ...`, in the background. It asks one question for all of them every 90 seconds (1 point of
 GitHub's GraphQL limit), ends when the first is over and prints what is left; start it again with those.
-**DON'T run `gh run watch`, nor `gh pr checks --watch` faster than every 60 seconds:** `hooks/foreground-wait-guard.py` refuses both.
+**DON'T run `gh run watch`, nor `gh pr checks --watch` faster than every 60 seconds.**
 One round of `gh run watch` made 171 requests on a deploy, 141 of them for single jobs again, every 3 seconds by default, and all agents
 of the account share 5,000 an hour. TEST: 0 sessions stopped by GitHub's request limit in a week. Source: measured 25 Dec 2026, when nine watchers
 emptied that limit twice; the default interval is in the [gh manual](https://cli.github.com/manual/gh_run_watch).
@@ -1051,8 +1051,7 @@ it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-tes
   to stop a process and DON'T kill another session's process; a live, progressing holder is waited on.
 - **Land at the next turn boundary, not the session's end:** a branch whose last commit is over 10 min old,
   in a clean worktree, with no lander or process working in it, is landable (`bin/config_branches.py
-  landable`). The prompt hook `hooks/config-branch-gate.py` gives the owner its land command,
-  and SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
+  landable`). SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
   A repair whose cited task check is red stays held: record it with `config_branches.py block`.
   Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
 TEST: two independent finished units land within one affected-only pre-land run each, three marshal landings

@@ -257,7 +257,7 @@ def big_case():
     rc = load("_rc_t", BIN / "routing_check.py")
     sm = load("_sm_t", BIN / "skill_match.py")
     ob = load("_ob_t", BIN / "obligations.py")
-    br = load("_br_t", CODE / "hooks" / "bare-reference-guard.py")
+    br = load("_br_t", CODE / "bin" / "reference_links.py")
     dl = load("_dl_t", BIN / "decision_ledger.py")
     guard._TYPED_CACHE.clear()
     guard.typed_messages(str(path))  # the first read builds the index (once per session, then incremental)
@@ -269,7 +269,7 @@ def big_case():
         "decision_ledger said corpus": lambda: (guard._TYPED_CACHE.clear(), dl._typed().said_corpus(str(path))),
         "decision_ledger last_assistant_text": lambda: dl.last_assistant_text(str(path)),
         "obligations turn_window": lambda: ob.turn_window(str(path)),
-        "bare-reference-guard last_message": lambda: br.last_message({"transcript_path": str(path)}),
+        "reference_links last_message": lambda: br.last_message({"transcript_path": str(path)}),
         "routing_check missed": lambda: rc.missed(str(path)),
         "skill_match check": lambda: sm.check(str(path)),
     }

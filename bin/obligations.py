@@ -1207,7 +1207,7 @@ def product_gate(root, repo, pr, head, body, fetch_checks):
             or item.get('branch')!=branch or baseline['feature']!=item.get('feature') or item.get('pr') not in ('',str(pr))
             or item.get('state')!='open' or {c['id']:c['text'] for c in baseline['criteria']}!={c['id']:c['criterion'] for c in item['criteria']}):
         return ['Acceptance: frozen plan and accepted native feature baseline must match the shipping branch']
-    guard=_sibling('capability_guard','../hooks/mainstream-first-guard.py')
+    guard=_sibling('capability_guard','capability_receipts.py')
     receipts,errors=guard.capability_records(body)
     required={k for c in item['criteria'] for k in c['capabilities']}
     if errors or len(receipts)!=len(required) or {r['capability'] for r in receipts}!=required:
@@ -2698,7 +2698,7 @@ def product_units_inputs(root, merged_prs, since, now):
     if merged_prs is None:
         return None,None
     items = store_state(product_root(root))[0].values()
-    guard = _sibling('capability_guard','../hooks/mainstream-first-guard.py')
+    guard = _sibling('capability_guard','capability_receipts.py')
     landings,features = [],[]
     for pr in merged_prs:
         at = _local(pr.get('mergedAt'))
@@ -4697,15 +4697,15 @@ ASK_KIND = re.compile(
 
 @functools.lru_cache(maxsize=1)
 def _quote_guard():
-    """hooks/bare-reference-guard.py, loaded once: a reply is read sentence by sentence."""
-    spec = importlib.util.spec_from_file_location("_bare_reference_guard", Path(__file__).resolve().parent.parent / "hooks" / "bare-reference-guard.py")
+    """bin/reference_links.py, loaded once: a reply is read sentence by sentence."""
+    spec = importlib.util.spec_from_file_location("_bare_reference_guard", Path(__file__).resolve().parent.parent / "bin" / "reference_links.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def _strip_quoted(text):
-    """Quoted tool output, code fences, code spans and blockquoted drafts removed (hooks/bare-reference-guard.py)."""
+    """Quoted tool output, code fences, code spans and blockquoted drafts removed (bin/reference_links.py)."""
     try:
         return _quote_guard().strip_quoted_code(text or "")
     except Exception:
@@ -5720,7 +5720,7 @@ def capture_prompt(payload):
 
 
 def needs_driver(payload):
-    guard = _sibling('needs_role', '../hooks/foreground-wait-guard.py')
+    guard = _sibling('needs_role', 'agent_roles.py')
     return guard.is_orchestrator(payload)
 
 
@@ -5750,9 +5750,39 @@ def needs_post_tool(payload):
 
 
 
+def config_branch_heartbeat(payload):
+    ev, sid = payload.get("hook_event_name"), payload.get("session_id") or ""
+    if ev in {"UserPromptSubmit", "Stop"} and sid and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
+        try:
+            import config_branches
+            config_branches.heartbeat(os.environ.get("AGENT_HOME", str(Path.home() / ".agents")), sid)
+        except Exception as error:
+            try:
+                from config_events import record_hook_error
+                record_hook_error('bin/obligations.py',error)
+            except Exception:
+                pass  # Ownership liveness cannot bypass the unanswered-human backstop.
+
+
+def config_branch_results(payload):
+    """A refused landing is a result for its builder, not a new refusal or instruction."""
+    sid=str(payload.get('session_id') or '')
+    if not sid:
+        return ''
+    try:
+        import config_branches
+        root=os.environ.get('AGENT_HOME',str(Path.home()/'.agents'))
+        findings=[(branch,'Landing result for '+branch+': refused. '+note) for branch,note in config_branches.failed_lands(root,sid)]
+        return quiet_context(_root(payload.get('cwd')),sid,'config-landing-results',findings) if findings else ''
+    except Exception as error:
+        from config_events import record_hook_error
+        record_hook_error('bin/obligations.py',error)
+        return ''
+
 def hook(payload):
     if payload.get('hook_event_name') == 'Stop' and os.environ.get('AGENT_ROLE') == 'judge':
         return ''
+    config_branch_heartbeat(payload)
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     if ev == 'UserPromptSubmit':
@@ -5956,6 +5986,7 @@ def handed_rows(snapshot):
 
 def prompt_context(payload):
     """Refresh durable work projections outside the foreground host hook."""
+    config_branch_heartbeat(payload)
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     root = _root(payload.get("cwd"))
@@ -6034,10 +6065,12 @@ def prompt_context(payload):
         footer = needs_footer(root, sid, needs_text(rows, unknown), human=bool(prompt) and own_words(prompt) == prompt)
         if footer:
             footer = 'End this orchestrator reply with the following current list:\n' + footer
+    landing_result = config_branch_results(payload)
     if quiet_wake:
-        return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': footer}}) if footer else ''
+        shown = '\n'.join(filter(None,(landing_result,footer)))
+        return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': shown}}) if shown else ''
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid), footer)))
+    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid), footer, landing_result)))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""

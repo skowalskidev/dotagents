@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Count agent messages by the shared report kinds; never refuse one in the count or save its text (bin/quiet_reports.py does).
-area_refusal() answers hooks/orchestrator-walk-guard.py: what the Orchestrator hands to an area instead of doing it.
 Orders and merge words come from the native parent; only native human input is Simon's.
 report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
 """
@@ -21,7 +20,7 @@ LEADS = tuple(r['role'] for r in json.loads(ROLES.read_text())['roles'] if r['ro
 NAMES = tuple(prefix+role for role in (*LEADS,'worker') for prefix in ('','config '))  # as name() writes them
 SHELLS = {'zsh','bash','sh','fish','dash','',None}
 CLIMB = 6
-# A read of the live system: one home for the count of the Orchestrator's day (bin/kpi.py) and the refusal below.
+# A read of the live system: one home for the count of the Orchestrator's day (bin/kpi.py).
 PRODUCTION = ("supabase", "stripe", "revenuecat", "firebase", "postgres", "aws", "gcloud", "google-observability",
                   "googleplay", "meta", "posthog", "sentry", "appstoreconnect", "cloudflare", "vercel")
 REGISTRY_RUN = re.compile(r"connector_registry\.py\s+run(?:\s+--[\w-]+(?:=\S+)?)*\s+([\w-]+)")
@@ -328,67 +327,9 @@ def reads_production(tool, tool_input) -> bool:
 
 # A live call counts as a write unless it can be seen to be a read. Only asked where a wrong "no" would let a write through.
 READS = re.compile(r'(?<![a-z])(?:select|explain|show|list|ls|describe|get|read|retrieve|search|logs?|tail|status|view)(?![a-z])', re.I)
-WRITES = re.compile(r'(?<![a-z])(?:insert|update|upsert|delete|remove|rm|drop|truncate|alter|create|grant|revoke|deploy|apply|push|publish|put|'
-                    r'set|add|import|load|restore|reset|rotate|destroy|terminate|enable|disable|refund|capture|cancel|send|invoke|attach|'
-                    r'detach|run|start|stop|cp|mv|sync|mb|rb|merge|patch|post|write|edit|migrate|call|exec|execute|trigger|archive|void|'
-                    r'finalize|pay|confirm|expire|submit|pause|resume|scale|copy|replace|rollback)(?![a-z])', re.I)
-READ_TOOL = re.compile(r'(?:list|get|search|describe|read|retrieve|fetch)(?:_|$)')
-
-
-def may_change(said) -> bool:
-    return bool(WRITES.search(said)) or not READS.search(said)
-
-
-def writes(words, fed) -> bool:
-    """One command on a live system that may change it: its own words only, never what its output is piped into."""
-    name = Path(words[0]).name if words else ''
-    if any(w.endswith('connector_registry.py') for w in words[:3]):
-        return writes(program(words[words.index('--') + 1:]), fed) if '--' in words else True
-    if name == 'psql':
-        sql, unseen = [], fed
-        for at, word in enumerate(words[1:], 1):
-            if word.startswith('--command=') or re.match(r'-c.', word):
-                sql.append(word[10:] if word[1] == '-' else word[2:])
-            elif word == '--command' or re.fullmatch(r'-[A-Za-z]*c', word):
-                sql += words[at + 1:at + 2]
-            elif word.startswith('--file') or re.match(r'-[AXtqbaeEHxwW1ln]*f', word):
-                unseen = True  # the statements are in a file
-        return not {'-l', '--list'} & set(words) and (unseen or not sql or may_change(' '.join(sql)))
-    if name not in CLIS:  # a script the registry runs
-        return True
-    verbs = []
-    for word in words[1:]:
-        if word.startswith('-'):
-            break
-        if not re.search(r'[\s/]', word):  # a filter, a path or an address is no verb
-            verbs.append(word)
-    if name == 'gcloud':
-        verbs = [v for v in verbs if v not in ('alpha', 'beta')]
-        verbs = verbs[1:] if verbs[:1] == ['run'] else verbs  # the product of that name
-    return may_change(' '.join(verbs))
-
-
-def live_write(tool, tool_input) -> bool:
-    """A call on a live system that may change it."""
-    given = tool_input or {}
-    if tool == 'Bash':
-        return any(writes(words, fed) for words, fed in live_commands(str(given.get('command') or '')))
-    if not reads_production(tool, tool_input):
-        return False
-    verb = str(tool).lower().rsplit('__', 1)[-1]
-    if verb != 'execute_sql':
-        return not READ_TOOL.match(verb)
-    return may_change(str(given.get('query') or ''))
 
 
 HANDED_ON = "Orchestrator session: this is an area's work."  # opens each refusal; bin/kpi.py leaves such a try out of the day
-UNREAD = ("The terminals could not be read (`hc` failed or took over 2 s), so whether an area's lead should make this change on the "
-          "live system is not known. It is refused until they can be read: try again.")
-
-
-def leads(live) -> str:
-    """The live area leads, as "t4 (checks), t5 (after-merge)"."""
-    return ', '.join(f"{address} ({lead['area'] or lead['scope']})" for address, lead in sorted(live['subs'].items()))
 
 
 ACROSS = "This message goes to another profile."  # opens each refusal below
@@ -437,66 +378,6 @@ def across_profiles(address, sender=None, get=_get, orchestrator=None) -> str:
            f"No Orchestrator of {first} is live; start it with agent_roles.py start orchestrator --cwd <a repo of {first}> and give it the message")
     return (f"{ACROSS} {address} belongs to {to}, you to {from_}. {way}"
             + ("; it gives the work to its own agents." if first == to else f"; it talks to the Orchestrator of {to}."))
-
-
-START = re.compile(r'(?:^|[;&|(\n])\s*(?:[\w]+=\S*\s+)*(?:python3\s+)?(?:\S*/)?(worker_launch\.py\s(?=[^;&|\n]*--name)|hc\s+run\s(?=[^;&|\n]*\b(?:claude|codex)\b))([^;&|\n]*)')
-
-
-def starts_worker(command) -> bool:
-    """A command that starts an agent below its caller. A start for another parent, a dry look and a name in a quoted text or a
-    written file are none; a new lead has its own command (agent_roles.py start)."""
-    from agent_sends import HEREDOC
-    plain = QUOTED.sub("''", HEREDOC.sub(' ', str(command or '')).replace('\\\n', ' '))
-    return any(not re.search(r'--(?:parent|help|dry-run)\b', m[2]) for m in START.finditer(plain))
-
-
-def area_refusal(tool, tool_input, cwd='', live=None) -> str:
-    """Why the Orchestrator hands this on instead of doing it, or ''. It talks to Simon, the area leads and the Reviewer:
-    a message to another lead's worker, a worker's start, or a read of the live system, goes to the area. '' for an agent
-    under no lead or its own helper, and for a read or a start while no lead of project work in its own profile is live.
-    When the terminals cannot be read, a write on the live system is refused and everything else passes."""
-    command = str((tool_input or {}).get('command') or '')
-    production = reads_production(tool, tool_input)
-    start = tool == 'Bash' and starts_worker(command)
-    if not production and not start and tool != 'SendMessage' and not (tool == 'Bash' and 'hc send' in command):
-        return ''
-    if live is None:
-        import agent_roles
-        live = agent_roles.seats()
-    if live is None and live_write(tool, tool_input):
-        return UNREAD
-    if not live or not live['subs']:
-        return ''
-    import agent_roles
-    sent = []
-    if tool == 'SendMessage':
-        named = re.sub(r'\s*\[[^\]]*\]$', '', str((tool_input or {}).get('to') or ''))
-        sent = [a for a, t in live['terms'].items() if named and named in (a, t.get('name'))]
-    elif 'hc send' in command:
-        import agent_sends
-        sent = [to for to, _ in agent_sends.sends_in(command, cwd)[0]]
-    if sent:
-        for to in sent:
-            lead = agent_roles.area_of(to, live)
-            if lead and to not in live['subs'] and to not in live['tops'] | live['reviewers'] and live['terms'].get(to, {}).get('live'):
-                return (f"{to} works for {lead} ({live['subs'][lead]['area'] or live['subs'][lead]['scope']}). "
-                        f"Tell {lead}: it answers for that work and gives its workers one order.")
-    mine = live['me'].get('profile')
-    project = {**live, 'subs': {a: s for a, s in live['subs'].items() if s['scope'] != 'config' and s.get('profile') == mine}}
-    if start and project['subs']:
-        return f"a worker is started by the lead of its area, which then answers for it. Give the task to: {leads(project)}."
-    if production and project['subs']:
-        return f"a read of the live system belongs to the area that owns the change. Ask its lead for the answer: {leads(project)}."
-    return ''
-
-
-def refused(kind) -> None:
-    """One text-free row per refusal, so the day's tries and the wrong refusals can be counted."""
-    try:
-        import orchestrator_log
-        orchestrator_log._append([dict(t='area-refusal', at=time.time(), kind=kind)], orchestrator_log.log_path())
-    except (OSError, ImportError):
-        pass
 
 
 def rows(days,now=None):

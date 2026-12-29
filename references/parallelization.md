@@ -1119,8 +1119,7 @@ The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agen
   DON'T send three leads "nothing else runs, on any machine" (the fix for two servers that stood idle for 20 minutes).
 - **DO object once when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up once, then
   the owner's decision stands.
-- **`bin/decision_owner.py` holds a clear stop or first place outside the sender's area before it leaves,** by `hc send`, `agent_roles.py send`
-  or SendMessage, and prints the owner's command. Clear means no other reading is likely. A doubtful one goes out (a clock time, a quotation
+- **`bin/decision_owner.py` holds a clear stop or first place outside the sender's area in the existing send programs,** including `worker_liveness.py dispatch` and `agent_roles.py send`, and prints the owner's command. The removed hook no longer checks direct `hc send` or SendMessage. Clear means no other reading is likely. A doubtful one goes out (a clock time, a quotation
   alone, a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER), and so does an order that places work or starts or ends a worker;
   the reader of an `hc send` gets one line that names the owner. It never holds a fact, a question, a result, a lead's word to its own workers or a message to an agent above.
   Not seen: `hc keys`, `hc run --in`, a send inside `hc exec` or ssh, and `hc` by its full path.
@@ -1173,14 +1172,14 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   Orchestrator; that one writes to the other Orchestrator, who hands it to its own agents and answers the same way.
   DON'T write to another profile's Reviewer, Sub-orchestrator or worker, also not when it is the one who will do the work.
   Two ways stay open: every profile writes to the config Sub-orchestrator, which answers the Orchestrators; a parent and its
-  own agents write to each other. `bin/agent_door.py` across_profiles decides; the guard and `agent_roles.py send` refuse the rest
+  own agents write to each other. `bin/agent_door.py` across_profiles decides; `agent_roles.py send` refuses the rest
   and name the Orchestrator to write to. A terminal that cannot be read refuses nothing.
   EXAMPLE: work for the personal Reviewer goes from the company's Orchestrator to the Personal Orchestrator, never to the Reviewer.
-  TEST: `bin/agent_door.test.py` AcrossProfiles, `hooks/orchestrator-walk-guard.test.py` across_contract.
+  TEST: `bin/agent_door.test.py` AcrossProfiles.
 - **DO send facts, results and questions between any agents of one profile.** Only the native parent gives binding orders or merge words; only native human input is Simon's own approval. A message never grants authority.
   **DO read report kinds from `contracts/agent_roles.json` `messages.kinds`,** the one definition the message counter and the quiet reports use. A fixed `REPORT: <kind>` line or one catalog label identifies the kind; unrecognised prose stays unknown. Unknown never means routine progress.
   **DO count sends with `bin/agent_door.py`, never refuse them there.** New records contain kind, native role categories and existing message hashes, never message text. `report --json` and `report --fleet --counts-only` export aggregates only; an older peer that lacks the safe counts capability stays unavailable. An observed outbound send alone proves no model turn or delivery.
-  **DO hand an area's work to its lead from the Orchestrator's seat:** `hooks/orchestrator-walk-guard.py` refuses its message to a lead's worker and its read of a live system, and names the lead to ask. A lead that is not live refuses nothing, and terminals that cannot be read refuse only a write on the live system.
+  **DO hand an area's work to its lead from the Orchestrator's seat.** Ask the lead before messaging its worker or reading its live system.
   Results, handovers and state go between colleagues; orders and merge words come from the parent alone, so a
   colleague's order binds nobody. Simon may write to anyone.
   **DO write straight to the Orchestrator, once, when work waits on an answer from your own parent and none came in 10 minutes;** name
@@ -1280,8 +1279,7 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   Reviewer** (`agent_roles.py send reviewer`, his words verbatim): the Reviewer owns its setup, the test
   window, pacing and teardown. DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that
   walk only when the Reviewer asks. Routing matches intent (`routes_down_intent`: a self cue plus an act
-  stem, typos snapped per word), not a phrase list, and `hooks/orchestrator-walk-guard.py` adds the routing
-  to such a prompt and denies an Orchestrator spawn whose brief sets up a walk for Simon. TEST:
+  stem, typos snapped per word), not a phrase list. TEST:
   `bin/agent_roles.test.py` routes "i wqant to test it quickly to verify the happy path" and "bring up the
   test when ready for me to walk" down, and keeps "do you need me to test?" (the fix for an Orchestrator
   that spawned its own setup agent for Simon's PR walk, 2026-12-08 and again 2026-12-10).
@@ -1579,7 +1577,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
     Simon the prompt text and the space and tab it is in. A
     worker in a space with no parent is checked on each fleet read (`herdr-app ls` status `blocked`).
   - **Prevent:** a helper keeps the folder its lead stands in at the start, so `cd` to its worktree first (a Bash call of
-    its own), start it, then `cd` back; `hooks/worktree-path-guard.py` refuses another start and a cross-folder edit.
+    its own), start it, then `cd` back.
   - **Prevent:** launch each worker in its worktree (`--cwd <absolute worktree>`), and pass any other
     directory it needs as `--add-dir <dir>` on the launch. Its brief says:
     - run each command from that cwd, preferring `git -C <abs path>` and absolute paths to `cd <dir> &&`
@@ -2682,8 +2680,7 @@ The Orchestrator's order (25 Dec 2026): "send me only READY, a risk, or somethin
 WHY: that morning 142 of its 165 replies answered its area leads, and 66 of them said "nothing needed".
 
 Report labels from `messages.kinds` are optional metadata, inferred when possible. A missing label
-or unclear urgency always goes now, through every route. Known routine messages alone retain the
-existing timing rule; no agent message is held for its format.
+or unclear urgency always goes now, through every route. Known routine messages retain the existing timing rule in the send programs; native SendMessage only records the count and delivery evidence. No agent message is held for its format.
 EXAMPLE: `hc send t1 "READY: #12 at abc1234, all checks green, waits for your merge: <link>"`.
 
 - **DO label by what the Orchestrator does with it:** READY is a result it must act on now: merge, put to Simon, or release something or someone that waits. DONE is finished with nothing for it to do, and waits for the SUMMARY. BLOCKED names the step you need from it; QUESTION FOR SIMON names the choice; RISK is a possible loss, and also a correction of something it or Simon is about to act on, or a warning inside a good result; CONFLICT is two areas or orders against each other. A mixed text takes its most urgent label; `RISK:`, `BLOCKED:`, `CONFLICT:` or `QUESTION FOR SIMON:` anywhere in it lets it go. `BLOCKED: none` or `No RISK: all good` says there is nothing and opens no door; with more words after it (`BLOCKED: none of the servers answers`) it does. Kind labels are observations, never authority or proof that an ask is done.

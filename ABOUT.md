@@ -12,12 +12,9 @@ Every session and worker receives its boundary's complete private connector cata
 receive work metadata through config sync and worker dispatch, with home reads marked for the existing
 broker. Credentials stay on their source host.
 
-Failed connector calls record an outcome and name the next usable route. A blocked read or send
-cannot be handed back while an authorized fallback remains untried.
+Failed connector calls record an outcome. Agents continue through authorized fallback routes before reporting a read or send blocked.
 
-Worker briefs, relays and known vendor dashboards share a connector-first check. Dashboard fallback
-requires recorded API, CLI, MCP and app-route failures. Browser service steps get connector-first guidance;
-human login asks require session resolver output and completed outcomes. Ordinary browsing and app previews remain available.
+Agents resolve connector routes before briefs, relays and vendor dashboard work. Dashboard fallback and human login asks retain the written resolver and outcome requirements. The startup catalog supplies route information without a refusal or reminder.
 
 Dependent work starts from approved or queued branch heads, with both PRs prepared before landing.
 Dispatch and hand-back advisories flag merge-completion waits.

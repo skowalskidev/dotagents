@@ -232,7 +232,7 @@ def marked_role(sid, record):
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         return 'worker'
     marks = Path(os.environ.get('AGENT_ROLE_STATE_DIR') or root() / 'state' / 'agent-role')
-    try:  # hooks/foreground-wait-guard.py writes this mark when the Orchestrator's page loads
+    try:  # bin/agent_roles.py writes this mark when the Orchestrator's page loads
         mark = (marks / re.sub(r'[^A-Za-z0-9_.-]', '_', sid)).read_text().strip()
     except OSError:
         mark = ''

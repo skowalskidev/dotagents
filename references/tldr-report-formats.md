@@ -836,8 +836,6 @@ DON'T rely on it for a ticket of an unknown tracker or a PR of another repositor
 EXAMPLE: "#123 waits" is shown as "[#123](https://github.com/org/repo/pull/123) waits".
 TEST: a reply on his screen with a bare PR number of this repository = 0.
 
-The standalone `hooks/bare-reference-guard.py` writes no marker and always exits 0. Setting `BARE_REFERENCE_ADVISORY=1` enables one diagnostic line on stderr. Keeping that advice off stdout prevents the Codex adapter from treating it as Stop feedback. For a draft, run `python3 ~/.agents/hooks/bare-reference-guard.py --check <draft-file>`.
-
 TEST: forty bare PRs flag forty mentions. Forty linked PRs pass. A bare repeat after a link and both IDs in an unlinked group are flagged.
 
 **DO name the new local path, and what to repoint, in the same reply as any change that moves

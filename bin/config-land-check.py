@@ -1896,7 +1896,7 @@ CONFIG_CODE = re.compile(r"^(?:bin|hooks)/[^/]+\.(?:py|sh|js|mjs|ts)$")
 def _guard():
     import importlib.util
     from pathlib import Path
-    spec = importlib.util.spec_from_file_location('mainstream_first_guard', Path(__file__).resolve().parents[1]/'hooks'/'mainstream-first-guard.py')
+    spec = importlib.util.spec_from_file_location('mainstream_first_guard', Path(__file__).resolve().parents[1]/'bin'/'capability_receipts.py')
     owner = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(owner)
     return owner
@@ -1904,7 +1904,7 @@ def _guard():
 
 def reuse_missing(bodies, files):
     """'' unless the landing changes bin/ or hooks/ code (tests excluded) and no commit body carries a valid
-    `Reuse:` candidate table (hooks/mainstream-first-guard.py reuse_errors, candidates=True, the one parser)."""
+    `Reuse:` candidate table (bin/capability_receipts.py reuse_errors, candidates=True, the one parser)."""
     code = sorted(f for f in files if CONFIG_CODE.match(f) and ".test." not in f)
     if not code:
         return ""

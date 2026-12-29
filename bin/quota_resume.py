@@ -1116,10 +1116,10 @@ def context(event: str, text: str) -> dict:
 
 
 def is_orchestrator(payload: dict) -> bool:
-    """The orchestrator mark hooks/foreground-wait-guard.py keeps (one owner of that rule)."""
+    """The orchestrator mark bin/agent_roles.py keeps (one owner of that rule)."""
     try:
         import importlib.util  # noqa: PLC0415
-        spec = importlib.util.spec_from_file_location('_fwg', str(HERE.parent.parent / 'hooks' / 'foreground-wait-guard.py'))
+        spec = importlib.util.spec_from_file_location('_fwg', str(HERE.parent.parent / 'bin' / 'agent_roles.py'))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return bool(mod.is_orchestrator(payload))

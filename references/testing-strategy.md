@@ -302,8 +302,7 @@ kills the youngest job when free memory later drops under half the limit
 on memory usage" of a unit (https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
 `references/dev-server-hygiene.md` § Machine-wide capacity owns admission; this step sizes the run it admits.
 TEST: the first heavy command of a session names a worker cap that the arithmetic above gives, and an
-OOM kill or timeout from oversubscription is a missed preflight. `hooks/mainstream-first-guard.py`
-notes the first uncapped `playwright test`, `jest`, `vitest`, `pytest`, `xcodebuild test` or `cargo test`.
+OOM kill or timeout from oversubscription is a missed preflight.
 
 ## Follow-up pushes and waivers
 
@@ -1033,13 +1032,10 @@ accurate; an active Reviewer item also triggers the gate if it forgot to registe
 the checker command above with `--handoff-message <draft.md> --session-id <native-session-id>` from
 the native session's working directory. Use absolute table/observation paths when the served stack
 is in another worktree. This writes a per-session packet under `.context/scenario-handoffs/`.
-At the next prompt `hooks/scenario-handoff-guard.py` re-runs the same checker against unchanged inputs and
-the exact draft in an active walk; missing, changed, stale or wrong-session proof
-adds a note there and stops nothing. Correct setup and recheck, or withdraw the step. Native Stop cannot retract text
-already rendered; use the checked draft unchanged rather than composing the step in chat first.
+DO correct setup and recheck, or withdraw the step, when proof is missing, changed, stale or for another session.
+Native Stop cannot retract text already rendered; use the checked draft unchanged rather than composing the step in chat first.
 Ordinary connector/editor setup outside a walk does not require account-scenario proof.
-TEST: the real hook names an unchecked step and an old or changed packet; the scenario replay
-rejects a new account in onboarding presented as an existing signed-in free member at its link.
+TEST: the scenario replay rejects a new account in onboarding presented as an existing signed-in free member at its link.
 
 ### Stack and provider identity
 

@@ -7,7 +7,7 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/config-branch-gate.py",
+      "command": "$HOME/.agents/bin/config_branches.py hook",
       "timeout": 5
     },
     {
@@ -32,7 +32,7 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/connector-first-guard.py",
+      "command": "$HOME/.agents/bin/connector_fallback.py hook",
       "timeout": 10
     },
     {

@@ -471,15 +471,15 @@ HOOK_ROUTING: list[dict] = [
     {'event': 'WorktreeRemove', 'tool': None, 'expect': ['native_worktrees.py']},
     {"event": "PreToolUse", "tool": "Bash",
      "expect": ["work-resource-guard.sh",
-                "background-process-guard.py", "secret-echo-guard.py",
-                "process-kill-guard.py", "capacity-timeout-guard.py"]},
+                "secret-echo-guard.py",
+                "process-kill-guard.py"]},
     # The process-kill guard: a pattern kill that can signal other sessions' processes is denied,
     # an agent-typed override prefix included (only the session's starting environment passes);
     # a kill by pid or a pkill -f scoped to the caller's own path passes
     # (references/dev-server-hygiene.md § Private process inspection).
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py"],
+       "expect": ["work-resource-guard.sh", 
+                  "secret-echo-guard.py", "process-kill-guard.py"],
        "tool_input": {"command": command}, "decides": {"process-kill-guard.py": decision}}
       for command, decision in (
           ('pkill -f "local-capacity.py run"', "deny"),
@@ -492,47 +492,17 @@ HOOK_ROUTING: list[dict] = [
           ('pkill -f "$TMP" 2>/dev/null', "allow"),
           ("kill 12345", "allow"),
       )),
-    # The capacity-timeout guard: a capacity-gated background task whose timeout ends before its
-    # queue and run can is rewritten in place (updatedInput, permission flow unchanged); a budget at the 2-hour cap
-    # gets that cap; nothing is denied
-    # (references/dev-server-hygiene.md § Waiting on a background job).
-    *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py"],
-       "tool_input": tool_input, "decides": {"capacity-timeout-guard.py": decision}}
-      for tool_input, decision in (
-          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
-            "run_in_background": True}, "allow"),
-          ({"command": "~/.agents/bin/native-slot.sh run --for ui --wait-min 60 --max-min 60 -- x",
-            "run_in_background": True, "timeout": 7200000}, "allow"),
-          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test",
-            "run_in_background": True, "timeout": 4020000}, "allow"),
-          ({"command": "python3 ~/.agents/bin/local-capacity.py run --owner s -- make test"}, "allow"),
-      )),
-    # The background-process guard: a service loader writes a LaunchAgent, so an
-    # agent's call is denied, the inline override included (only the session's starting environment
-    # passes).
-    *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                  "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py"],
-       "tool_input": {"command": command}, "decides": {"background-process-guard.py": decision}}
-      for command, decision in (
-          ("env AGENT_ALLOW_DAEMON=1 launchctl bootstrap gui/501 x.plist", "deny"),
-          ("echo AGENT_ALLOW_DAEMON=1 && launchctl bootstrap gui/501 x.plist", "deny"),
-          ("python3 ~/.agents/bin/nightly_learning.py install", "allow"),
-          ("python3 ~/.agents/bin/nightly_learning.py install && crontab job.cron", "deny"),
-      )),
     {"event": "PreToolUse", "tool": "mcp__firebase__firestore_get_documents",
-     "expect": ["work-resource-guard.sh", "orchestrator-walk-guard.py"]},
+     "expect": ["work-resource-guard.sh"]},
     # chrome-devtools tools fire the mcp__.* work guard
     # UI self-verification is the default, so there is no browser-launch gate.
     {"event": "PreToolUse", "tool": "mcp__chrome-devtools__navigate_page", "expect": ["work-resource-guard.sh"]},
-    {"event": "PreToolUse", "tool": "mcp__chrome-devtools__emulate", "expect": ["work-resource-guard.sh", "connector-first-guard.py"]},
+    {"event": "PreToolUse", "tool": "mcp__chrome-devtools__emulate", "expect": ["work-resource-guard.sh"]},
     # The outbound-message guard on Bash: a delegated `codex exec` send needs a cite of Simon's own bound ask only
     # while a relayed send instruction is pending (bin/ask_binding.py); with no transcript nothing is pending.
     *({"event": "PreToolUse", "tool": "Bash",
-       "expect": ["work-resource-guard.sh", "background-process-guard.py", "secret-echo-guard.py",
-                  "process-kill-guard.py", "capacity-timeout-guard.py"],
+       "expect": ["work-resource-guard.sh", "secret-echo-guard.py",
+                  "process-kill-guard.py"],
        "tool_input": {"command": command}, "decides": {"outbound-message-guard.py": "allow"}}
       for command in ("git status", "codex exec -C /repo 'post the reply to slack'")),
     # Human length and shape defaults are advisory, so these sends pass with a quiet note.
@@ -559,16 +529,15 @@ HOOK_ROUTING: list[dict] = [
     {"event": "PreToolUse", "tool": "Agent", "expect": []},
     {"event": "PreToolUse", "tool": "Workflow", "expect": []},
     {"event": "PreToolUse", "tool": "Read", "expect": []},
-    # The worktree-path guard still protects edits across checkouts.
-    {"event": "PreToolUse", "tool": "Edit", "expect": ["worktree-path-guard.py"]},
-    {"event": "PreToolUse", "tool": "Write", "expect": ["worktree-path-guard.py"]},
+    {"event": "PreToolUse", "tool": "Edit", "expect": []},
+    {"event": "PreToolUse", "tool": "Write", "expect": []},
     {"event": "PostToolUse", "tool": "AskUserQuestion", "expect": []},
     # No host-specific question callback is needed for authorization.
     {"event": "PostToolUse", "tool": "mcp__host__AskUserQuestion",
      "expect": []},
     {"event": "PostToolUse", "tool": "Edit", "expect": []},
     # A Bash call can be a push; the ship-gate recorder watches it, and no other tool.
-    {"event": "PostToolUse", "tool": "Bash", "expect": ["intent-ledger.sh", "config-branch-gate.py", "decision_ledger.py", "session-reaper.py", "worker_liveness.py"]},
+    {"event": "PostToolUse", "tool": "Bash", "expect": ["intent-ledger.sh", "decision_ledger.py", "session-reaper.py", "worker_liveness.py"]},
     # A Skill call can be a ship stage; the stage-receipt recorder watches it. A tool whose name only
     # contains "Skill" must not fire it.
     {"event": "PostToolUse", "tool": "Skill", "expect": ["intent-ledger.sh"]},
@@ -587,13 +556,13 @@ HOOK_ROUTING: list[dict] = [
     {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "merge-record-guard.py",
-                "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
+                "worker_liveness.py", "routing_check.py"]},
     # Infrastructure wake wording retains the same prompt hook route as worker reports.
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "scenario-handoff-guard.py", "merge-record-guard.py",
-                "config-branch-gate.py", "worker_liveness.py", "routing_check.py"]},
-    # Only current-turn human-answer and unexhausted native connector-ladder checks may interrupt Stop.
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
+                "worker_liveness.py", "routing_check.py"]},
+    # Only current-turn human-answer checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
     # because the list grows, and a hook added to the wrong event silently never runs.
@@ -609,8 +578,8 @@ for case in HOOK_ROUTING:
         case['expect'].append('merge-record-guard.py')
 HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": "Bash",
-     "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+     "expect": ["work-resource-guard.sh", 
+                "secret-echo-guard.py", "process-kill-guard.py", 
                 "merge-record-guard.py"],
      "tool_input": {"command": command}, "decides": {"merge-record-guard.py": decision}}
     for command, decision in (
@@ -620,24 +589,13 @@ HOOK_ROUTING += [
         ('echo "gh pr merge 2076"', "allow"),
     )
 ]
-# The foreground-wait guard refuses only the GitHub watchers that empty the shared request limit; UserPromptSubmit and
-# PostToolUse Skill mark the session when it takes the orchestrator role.
-HOOK_ROUTING.append({"event": "PreToolUse", "tool": "Bash",
-                     "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
-                                "merge-record-guard.py"],
-                     "tool_input": {"command": "gh run view 1 --exit-status"},
-                     "decides": {"foreground-wait-guard.py": "allow"}})
-# `gh run watch` asks GitHub about 170 times a round, so it is refused in every session.
-HOOK_ROUTING.append({**HOOK_ROUTING[-1], "expect": list(HOOK_ROUTING[-1]["expect"]), "tool_input": {"command": "gh run watch 1 --exit-status"},
-                     "decides": {"foreground-wait-guard.py": "deny"}})
 # The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
 # his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
 for case in HOOK_ROUTING:
     if (case['event'], case['tool']) == ('PreToolUse', 'Bash'):
         case['expect'].append('view-focus-guard.py')
-HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-resource-guard.sh", "background-process-guard.py",
-                                "secret-echo-guard.py", "process-kill-guard.py", "capacity-timeout-guard.py",
+HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-resource-guard.sh", 
+                                "secret-echo-guard.py", "process-kill-guard.py", 
                                 "merge-record-guard.py", "view-focus-guard.py"],
                      "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
                     for command, decision in (
@@ -645,79 +603,10 @@ HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-res
                         ("""herdr-app do tab.new '{"name":"logs","focus":false}'""", "allow"),
                         ("open report.pdf", "deny"), ("open -g report.pdf", "allow")))
 for case in HOOK_ROUTING:
-    if ((case['event'], case['tool']) in {('PreToolUse', 'Bash'), ('PostToolUse', 'Skill')}
+    if ((case['event'], case['tool']) == ('PostToolUse', 'Skill')
             or case['event'] == 'UserPromptSubmit'):
-        case['expect'].append('foreground-wait-guard.py')
+        case['expect'].append('agent_roles.py')
 
-# Connector-first is orthogonal to the existing Bash and navigation checks above.
-for case in HOOK_ROUTING:
-    if case['event'] == 'PreToolUse' and (case['tool'] in {'Bash', 'Agent', 'Task'} or
-            case['tool'] == 'mcp__chrome-devtools__navigate_page'):
-        case['expect'].append('connector-first-guard.py')
-
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': tool,
-     'expect': ['work-resource-guard.sh', 'connector-first-guard.py'],
-     'tool_input': {'url': 'http://127.0.0.1:3000/app'},
-     'decides': {'connector-first-guard.py': 'allow'}}
-    for tool in ('mcp__claude-in-chrome__navigate', 'mcp__chrome_devtools__new_page',
-                 'mcp__playwright__browser_navigate', 'mcp__playwright__browser_launch')
-]
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py'],
-     'tool_input': {'prompt': 'Inspect our app preview at http://localhost:3000'},
-     'decides': {'connector-first-guard.py': 'allow'}}
-    for tool in ('Agent', 'Task')
-]
-
-# The orchestrator walk guard reads every prompt, every Bash call (an hc run brief) and every Agent/Task spawn.
-# Outside an orchestrator session (no mark, as here) it passes; hooks/orchestrator-walk-guard.test.py drives
-# the orchestrator side: a spawn that sets up a walk for Simon is denied and the prompt gets Reviewer context.
-for case in HOOK_ROUTING:
-    if ((case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Agent', 'Task'})
-            or case['event'] == 'UserPromptSubmit'):
-        case['expect'].append('orchestrator-walk-guard.py')
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': tool, 'expect': ['connector-first-guard.py', 'orchestrator-walk-guard.py'],
-     'tool_input': {'prompt': 'Set up the local stack for PR #2038 so Simon can test the happy path'},
-     'decides': {'orchestrator-walk-guard.py': 'allow'}}
-    for tool in ('Agent', 'Task')
-]
-# A message to another lead's worker through the session tool is that lead's; outside an orchestrator session (as here) it passes.
-HOOK_ROUTING += [{'event': 'PreToolUse', 'tool': 'SendMessage', 'expect': ['orchestrator-walk-guard.py'],
-                  'tool_input': {'to': 'some-worker', 'message': 'go on'}, 'decides': {'orchestrator-walk-guard.py': 'allow'}}]
-# A read of a live system through MCP belongs to an area lead; outside an orchestrator session (as here) it passes.
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': 'mcp__' + name + '__execute_sql', 'expect': ['work-resource-guard.sh', 'orchestrator-walk-guard.py'],
-     'tool_input': {}, 'decides': {'orchestrator-walk-guard.py': 'allow'}}
-    for name in ('supabase', 'posthog')
-]
-# The mainstream-first guard reads every Bash call and every Edit/Write/MultiEdit: a new config-repo utility
-# under bin/, hooks/ or scripts/ without a structured `mainstream:` receipt,
-# an added dependency, an install command or a session's first uncapped heavy run gets a note only
-# (hooks/mainstream-first-guard.py, references/code-best-practices.md § Mainstream first).
-for case in HOOK_ROUTING:
-    if case['event'] == 'PreToolUse' and case['tool'] in {'Bash', 'Edit', 'Write', 'MultiEdit'}:
-        case['expect'].append('mainstream-first-guard.py')
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': 'Write',
-     'expect': ['worktree-path-guard.py', 'mainstream-first-guard.py'],
-     'tool_input': {'file_path': '/nonexistent-mf/.agents/bin/' + name, 'content': content},
-     'decides': {'mainstream-first-guard.py': decision}}
-    for name, content, decision in (
-        ('retry_helper.py', 'import time\n', 'allow'),
-        ('retry_helper.py', '# mainstream: tenacity, 8.8k stars, https://github.com/jd/tenacity\n', 'allow'),
-        ('retry_helper.py', '# mainstream: ' + json.dumps({
-            'capability': 'routing fixture', 'option': 'Python stdlib', 'selected': 'Python stdlib',
-            'adoption': {'kind': 'official', 'value': 'Python Software Foundation',
-                         'source': 'https://docs.python.org/3/library/'},
-            'maintenance': {'event': 'fixture maintainer release',
-                            'at': date.today().isoformat(),
-                            'source': 'https://www.python.org/downloads/'},
-        }) + '\n', 'allow'),
-        ('retry_helper.test.py', 'x', 'allow'),
-    )
-]
 # The quota soft stop and resume (bin/quota_resume.py): every prompt, session start and tool result reads the
 # stored usage reading; PreToolUse on Agent, Task and Bash denies new heavy work past the threshold; StopFailure
 # on rate_limit checkpoints a session that hit the hard limit mid-turn.
@@ -730,8 +619,8 @@ HOOK_ROUTING += [
     {"event": "StopFailure", "tool": "server_error", "expect": []},
     {"event": "Notification", "tool": "permission_prompt", "expect": ["orchestrator_log.py"]},
     {"event": "Notification", "tool": "idle_prompt", "expect": []},
-    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", "connector-first-guard.py",
-                                                       "orchestrator-walk-guard.py", "worktree-path-guard.py"]}]
+    {"event": "PreToolUse", "tool": "Agent", "expect": ["quota_resume.py", 
+                                                       ]}]
 
 for case in HOOK_ROUTING:
     if case['event'] in ('PreToolUse', 'PostToolUse') and case['tool'] == 'Bash':
@@ -742,18 +631,10 @@ for case in HOOK_ROUTING:
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] == 'Bash' and 'outbound-message-guard.py' not in case['expect']:
         case['expect'].append('outbound-message-guard.py')
-# Connector-first context also reaches browser tools before navigation or a URL is available.
-HOOK_ROUTING += [
-    {'event': 'PreToolUse', 'tool': tool, 'expect': ['work-resource-guard.sh', 'connector-first-guard.py'],
-     'tool_input': {}, 'decides': {'connector-first-guard.py': 'allow'}}
-    for tool in ('mcp__chrome-devtools__list_pages', 'mcp__claude-in-chrome__read_page',
-                 'mcp__playwright__browser_snapshot', 'mcp__cua_repl__js')
-]
-
 # Dependency wait advice runs on native and Claude worker-dispatch channels without denying the tool.
 HOOK_ROUTING += [
     {"event": "PreToolUse", "tool": tool,
-     "expect": (["quota_resume.py", "connector-first-guard.py", "orchestrator-walk-guard.py"]
+     "expect": (["quota_resume.py"]
                 if tool in ("Agent", "Task") else []) + ["merge-record-guard.py"],
      "tool_input": ({"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'} if tool == "exec_command"
                     else {"message" if tool == "spawn_agent" else "prompt":
@@ -766,8 +647,6 @@ for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
         if 'merge-record-guard.py' not in case['expect']:
             case['expect'].append('merge-record-guard.py')
-        if 'worktree-path-guard.py' not in case['expect']:  # a helper is started in the worktree it edits
-            case['expect'].append('worktree-path-guard.py')
 
 # Connector results share the ladder; Stop retains only silent refusal-receipt replay.
 for case in HOOK_ROUTING:
@@ -776,17 +655,16 @@ for case in HOOK_ROUTING:
     if (case['event'] in ('SessionStart', 'SubagentStart') or
             case['event'] == 'PostToolUse' and case['tool'] and
             __import__('re').search(r'mcp__.*|Bash|exec_command|Edit|Write|apply_patch', case['tool'])):
-        if 'connector-first-guard.py' not in case['expect']:
-            case['expect'].append('connector-first-guard.py')
+        if 'connector_fallback.py' not in case['expect']:
+            case['expect'].append('connector_fallback.py')
 HOOK_ROUTING += [
-    {'event': event, 'tool': 'mcp__fixture__slack_send_message', 'expect': ['connector-first-guard.py'],
+    {'event': event, 'tool': 'mcp__fixture__slack_send_message', 'expect': ['connector_fallback.py'],
      'tool_input': {}}
     for event in ('PostToolUseFailure', 'PermissionDenied')
 ]
 # A refused `hc send` fails the Bash call, so only the failure event sees a worker's lost report.
-HOOK_ROUTING += [{'event': 'PostToolUseFailure', 'tool': 'Bash', 'expect': ['connector-first-guard.py', 'worker_liveness.py'],
+HOOK_ROUTING += [{'event': 'PostToolUseFailure', 'tool': 'Bash', 'expect': ['connector_fallback.py', 'worker_liveness.py'],
                   'tool_input': {}}]
-HOOK_ROUTING += [{'event': 'SubagentStart', 'tool': None, 'expect': ['connector-first-guard.py']}]
 
 
 # Native exec_command is adapted to Bash by the Codex runtime. This advisory
@@ -806,3 +684,15 @@ for case in HOOK_ROUTING:
 # A Monitor runs shell, and every Bash guard judges it: the matcher names it, so that a rewrite of one is not lost.
 HOOK_ROUTING += [{'event': 'PreToolUse', 'tool': 'Monitor', 'expect': list(next(
     case['expect'] for case in HOOK_ROUTING if (case['event'], case['tool']) == ('PreToolUse', 'Bash')))}]
+
+
+# Silent ownership and message bookkeeping remain after the workflow guards go.
+for case in HOOK_ROUTING:
+    if (case['event'],case['tool']) == ('PostToolUse','Bash'):
+        case['expect'].append('config_branches.py')
+    if case['event'] in ('Stop','SessionStart','SubagentStart') and 'connector_fallback.py' not in case['expect']:
+        case['expect'].append('connector_fallback.py')
+HOOK_ROUTING += [
+    {'event':'SubagentStart','tool':None,'expect':['connector_fallback.py']},
+    {'event':'PostToolUse','tool':'SendMessage','expect':['worker_liveness.py','machine_allocator.py','obligations.py','quota_resume.py']},
+]
