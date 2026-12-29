@@ -221,17 +221,56 @@ def _other_repos(profile, ident):
 
 
 @functools.lru_cache(maxsize=None)
-def folder_profile(folder):
+def folder_profile(folder, placed_origin='', placed_class=''):
     """The profile a folder belongs to, or None when that is not certain: no folder, no git origin, or two profiles. A worktree that is gone
-    counts as the checkout it stood in."""
+    counts as the checkout it stood in. A folder of another machine's home is judged as the same folder below this one; `placed_origin` and
+    `placed_class`, the git origin and the work|personal side a row was placed with, speak for such a folder only."""
     path = Path(str(folder).split('/.claude/worktrees/')[0]).expanduser() if folder else None
-    if path is None or not path.is_absolute() or not path.is_dir():
+    if path is None or not path.is_absolute():
         return None
+    if not path.is_dir():
+        return _elsewhere(path, placed_origin, placed_class)
     remote = origin(path)
     try:
         return profile_of(remote, str(path)) if remote else None
     except ValueError:
         return None
+
+
+@functools.lru_cache(maxsize=None)
+def _other_homes():
+    """The home folders of the registry's other machines, as each one's audit read its own (bin/host_platform.py). macOS keeps /home on a
+    volume of its own, so a path that was resolved here carries that longer name: both count."""
+    try:
+        import machine_allocator
+        homes = {(m.get('audit') or {}).get('home') for m in machine_allocator.read_registry().get('machines', []) if not m.get('local')}
+        here = {str(Path.home()), os.path.realpath(Path.home())}
+        return tuple({name for home in homes if home and len(Path(home).parts) > 1 for name in (home, os.path.realpath(home))} - here)
+    except Exception:  # noqa: BLE001 - without the list no folder is another machine's, and the row stays here
+        return ()
+
+
+def _elsewhere(path, placed_origin, placed_class):
+    """The profile of a folder that lies on another machine. The same folder below this home and the origin the row was placed with are both
+    asked; one that fits two profiles, or two that differ, or a class that is not the row's, leave it unclear."""
+    if '..' in path.parts:  # only its own machine can follow that: a link stands before it or does not
+        return None
+    below = next((path.relative_to(home) for home in _other_homes() if Path(home) in path.parents), None)
+    if below is None:
+        return None
+    said, known, same = set(), False, Path.home() / below
+    if same.is_dir() and os.path.realpath(same) == os.path.join(os.path.realpath(Path.home()), str(below)):  # a link here need not be one there
+        if remote := origin(same):
+            said.update(matching(remote, str(same), fold=True) or [owner()])
+            known = True
+    if placed_origin:
+        hits = matching(placed_origin, fold=True)
+        said.update(hits or [owner()])
+        known = known or bool(hits)  # an origin that no profile names does not say on its own whose it is
+    if not known or len(said) != 1:
+        return None
+    found = said.pop()
+    return found if not placed_class or profiles()[found]['class'] == placed_class else None
 
 
 PULL = re.compile(r'(?<![\w&])#\d{3,}\b|(?<!/)\bpull/\d+|\bPR ?#?\d{3,}\b')  # a whole link names its repository: that name decides
@@ -300,10 +339,10 @@ def _work_signs():
     return out
 
 
-def side(text, folder):
+def side(text, folder, placed_origin='', placed_class=''):
     """The profile a row of state belongs to, or None when it is not clear: such a row stays in its file. The folder says where it belongs, and
     a name of another profile in the text takes that back. Without a folder only a sign of exactly one work profile decides."""
-    home = folder_profile(folder)
+    home = folder_profile(folder, placed_origin, placed_class)
     if home:
         return None if names_other(text, home) else home
     if folder:

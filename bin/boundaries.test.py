@@ -206,6 +206,48 @@ with unittest.mock.patch.dict(os.environ, PATH=str(slow) + ':' + os.environ['PAT
     (kept / 'config').write_text('[remote "origin"]\n\turl = https://example.test/inner/part.git\n')
     check(b.origin(inner) == 'https://example.test/inner/part.git', f'a repository inside another took the origin around it: {b.origin(inner)}')
 
+# folder_profile(): a row of the work queue names its folder on the machine that works on it (28 Dec 2026: the running rows of a server never reached
+# the database). That folder is judged as the same one below this home, and by the origin the row was placed with. It never guesses.
+with _tf.TemporaryDirectory() as td:
+    top = Path(td).resolve()
+    (top / 'far/real').mkdir(parents=True)
+    (top / 'far/ann').symlink_to(top / 'far/real')  # as macOS does with /home: a resolved path carries another name
+    for name, remote in (('shop', 'AcmeCorp/shop'), ('mine', 'me/mine'), ('both', 'AcmeCorp/ClientLLC')):
+        (Path(HOME) / 'dev' / name).mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(Path(HOME) / 'dev' / name)], check=True)
+        subprocess.run(['git', '-C', str(Path(HOME) / 'dev' / name), 'remote', 'add', 'origin', f'git@example.test:{remote}.git'], check=True)
+    (Path(HOME) / 'dev/link').symlink_to(Path(HOME) / 'dev/shop')
+    (top / 'identity.json').write_text(_json.dumps(ident))
+    (top / 'machines.json').write_text(_json.dumps({'machines': [
+        {'name': 'here', 'local': True, 'audit': {'home': HOME}}, {'name': 'box', 'audit': {'home': '/home/ann'}},
+        {'name': 'linked', 'audit': {'home': str(top / 'far/ann')}}, {'name': 'unread'}, {'name': 'root', 'audit': {'home': '/'}}]}))
+    work, own = 'git@example.test:AcmeCorp/shop.git', 'git@example.test:me/mine.git'
+    with _mock.patch.dict(os.environ, AGENT_IDENTITY_FILE=str(top / 'identity.json'), AGENT_MACHINE_REGISTRY=str(top / 'machines.json')):
+        for part in (b.folder_profile, b._other_homes, b.foreign_names):
+            part.cache_clear()
+        for want, why, args in (
+                ('acme', 'the same folder of another home', ('/home/ann/dev/shop',)),
+                ('acme', 'and its removed worktree', ('/home/ann/dev/shop/.claude/worktrees/gone',)),
+                ('acme', 'the name a resolved path has', (str(top / 'far/real/dev/shop'),)),
+                ('personal', 'a personal folder on a server is personal', ('/home/ann/dev/mine', own, 'personal')),
+                ('acme', 'a folder only that machine has, by the origin it was placed with', ('/home/ann/dev/worktrees/x-1', work, 'work')),
+                (None, 'no folder here and no origin', ('/home/ann/dev/worktrees/x-2',)),
+                (None, 'no folder here and an origin that no profile names', ('/home/ann/dev/worktrees/x-3', own)),
+                (None, 'a home that only looks alike', ('/home/annex/dev/shop', work)),
+                (None, 'a machine that is not in the list', ('/home/bob/dev/shop', work)),
+                (None, 'a way back up', ('/home/ann/dev/mine/../shop', work)),
+                (None, 'a link here need not be one there', ('/home/ann/dev/link',)),
+                (None, 'two profiles for one folder', ('/home/ann/dev/both',)),
+                (None, 'the folder here says one, the row another', ('/home/ann/dev/mine', work)),
+                (None, 'and the other way round', ('/home/ann/dev/shop', own)),
+                (None, 'a personal row never becomes work', ('/home/ann/dev/shop', '', 'personal')),
+                (None, 'a folder of this home that is gone stays unclear', (HOME + '/dev/gone', work))):
+            check(b.folder_profile(*args) == want, f'{why}: {args} gave {b.folder_profile(*args)}, not {want}')
+        check(b.side('build it', '/home/ann/dev/mine') == 'personal' and b.side('like the AcmeCorp one', '/home/ann/dev/mine') is None,
+              'a name of another profile still takes a folder of a server back')
+    for part in (b.folder_profile, b._other_homes, b.foreign_names):
+        part.cache_clear()
+
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

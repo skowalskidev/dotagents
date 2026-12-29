@@ -172,7 +172,7 @@ def probe():
         'taskpolicy': Path('/usr/sbin/taskpolicy').exists(),
     }
     caps.update(tooling())
-    return {'os': 'macos' if macos else system.lower(), 'machine': platform.machine(),
+    return {'os': 'macos' if macos else system.lower(), 'machine': platform.machine(), 'home': str(Path.home()),
             'capabilities': caps}
 
 
@@ -195,7 +195,7 @@ def summary(data=None):
 
 
 AGENT_NAMES = ('claude', 'codex')
-AUDIT_VERSION = 3  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
+AUDIT_VERSION = 4  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
 
 
 def _meminfo():
