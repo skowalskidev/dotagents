@@ -123,12 +123,19 @@ def test_a_night_lands_no_order_that_is_only_true_today(tmp):
     with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(log)}):
         said = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
     row = json.loads(log.read_text().splitlines()[0])
-    check("the gate says what it judged and held", (row["t"], row["judged"], row["held"]) == ("night-orders", 2, 1), str(row))
-    check("each new order is judged, wrapped lines as one", seen == ["**DO link every pull request.**", "**DON'T start builds, for now.**"], str(seen))
+    check("the gate says what it judged and held", (row["t"], row["judged"], row["held"]) == ("night-orders", 3, 3), str(row))
+    check("one call reads each added block, wrapped lines as one", seen == [
+        "**DO link every pull request.**\n\nA line about DO lines in `DO`.\n\n**DON'T start builds, for now.**"], str(seen))
     check("the order of today waits", len(said) == 1 and "SITUATIONAL" in said[0] and "for now" in said[0], str(said))
     with mock.patch.dict(os.environ, {"CLAUDE_HAIKU_JUDGE": "off", "AGENT_ORCHESTRATOR_LOG": str(log)}):
         waits = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"))
-        check("without a judge each order waits", len(waits) == 2 and all("no judge" in w for w in waits), str(waits))
+        check("without a judge the lines wait", len(waits) == 1 and "no judge" in waits[0], str(waits))
+    stub = tmp / "stub.json"
+    stub.write_text(json.dumps({"learning-durability": {"ok": True, "data": {"class": "PERMANENT"}}}))
+    with mock.patch.dict(os.environ, {"CLAUDE_HAIKU_JUDGE": "on", "CLAUDE_HAIKU_JUDGE_STUB": str(stub),
+                                      "CLAUDE_HAIKU_JUDGE_HOME": str(tmp), "AGENT_ORCHESTRATOR_LOG": str(log)}):
+        waits = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"))
+        check("a stand-in's answer is no verdict", len(waits) == 1 and "no judge" in waits[0], str(waits))
     check("the gate and its judge are sealed", {"bin/learning_durability.py", "bin/haiku_judge.py"} <= nl.sealed())
 
 
@@ -285,29 +292,27 @@ def test_a_night_lands_nothing_that_names_another_profiles_work(tmp):
     check("names nobody can check wait", len(said()) == 1 and "cannot be checked" in said()[0], str(said()))
 
 
-def test_a_night_judges_every_form_of_an_order(tmp):
+def test_a_night_judges_every_added_block_in_one_call(tmp):
     root = tmp / "forms"
     subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True)
     write(root, {"README.md": "x\n"})
     git(root, "add", "-A")
     git(root, "commit", "-qm", "seed")
-    forms = {"rules/a.md": "Never push twice.\n\n- **Always** link it.\n\nDon't poll.\n\nIt is slow. Never wait there.\n",
-             "references/b.md": "NUMBER: at most 3.\n\n**TEST:** none waits.\n\nA plain line that says nobody ever did.\n",
-             "output-styles/c.md": "Always answer first.\n", "worker-pages/start": "Do not guess.\n"}
-    write(root, forms)
+    forms = {"rules/a.md": "Link it each time.\n", "references/b.md": "A plain line that opens on no listed word.\n",
+             "skills/s/SKILL.md": "Keep the answer short.\n", "output-styles/c.md": "Answer first.\n", "worker-pages/start": "Read it all.\n",
+             "AGENTS.md": "Commit as you go.\n", "dotfiles/global-AGENTS.md": "Say what broke.\n"}
+    write(root, {**forms, "README.md": "x\nnot read by agents\n"})
     git(root, "add", "-A")
-    git(root, "commit", "-qm", "orders in every form")
+    git(root, "commit", "-qm", "lines in every file agents read")
     seen = []
 
     def judge(text):
         seen.append(text)
-        return {"text": text, "class": "PERMANENT", "lands": True, "source": "cues" if "poll" in text else "haiku"}
+        return {"text": text, "class": "PERMANENT", "lands": True, "source": "haiku"}
     with mock.patch.dict(os.environ, {"AGENT_ORCHESTRATOR_LOG": str(tmp / "forms.jsonl")}):
         said = nl.passing_only(root, "HEAD~1", nl.changes(root, "HEAD~1"), judge)
-    check("every form is judged, plain prose is not", sorted(seen) == sorted(
-        ["Never push twice.", "- **Always** link it.", "Don't poll.", "It is slow. Never wait there.", "NUMBER: at most 3.",
-         "**TEST:** none waits.", "Always answer first.", "Do not guess."]), str(seen))
-    check("no verdict waits", len(said) == 1 and "no judge" in said[0] and "poll" in said[0], str(said))
+    check("one call for the landing", len(seen) == 1 and said == [], f"{len(seen)} {said}")
+    check("every added block is in it", seen and sorted(seen[0].split("\n\n")) == sorted(v.strip() for v in forms.values()), str(seen))
 
 
 def main():
@@ -317,7 +322,7 @@ def main():
     with tempfile.TemporaryDirectory() as raw:
         landings(Path(raw).resolve())
         test_a_night_lands_no_order_that_is_only_true_today(Path(raw).resolve())
-        test_a_night_judges_every_form_of_an_order(Path(raw).resolve())
+        test_a_night_judges_every_added_block_in_one_call(Path(raw).resolve())
         imported_part(Path(raw).resolve())
     print("\n".join("FAIL " + f for f in FAILS) or f"nightly_landing: PASS ({COUNT[0]} checks)")
     return 1 if FAILS else 0

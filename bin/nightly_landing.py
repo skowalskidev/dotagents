@@ -28,8 +28,8 @@ A NIGHTLY landing is refused when any of these holds, and each refusal is append
   3. a guard would refuse less: a test that main holds for it does not pass on the new code, or a call it really
      refused in the last 60 days, replayed on both versions, gets a weaker answer now. A changed guard in hooks/ is
      unproven, and waits, when it has no recorded refusal or main's version repeats fewer than half of them here;
-  4. a new order in a rule, a reference, a skill, an output style or a worker page that bin/learning_durability.py does not
-     class as PERMANENT, or that no judge gave a verdict on.
+  4. lines added to what agents read (rules, references, skills, output styles, worker pages, CLAUDE.md, KPIS.md and both
+     AGENTS.md files) that bin/learning_durability.py does not class as PERMANENT, or that no judge gave a verdict on.
 LIMITS: 3 covers what main's tests and the recorded refusals cover, and no more. A guard in bin/ with no recorded
 refusal rests on main's tests alone. Same-user files are no proof: a queue entry written by hand is not detected.
 """
@@ -62,11 +62,9 @@ MARSHAL = re.compile(r"^\S*[Pp]ython\S*(\s+-\S+)*\s+(\S*config_land_queue\.py)\s
 AGENT = re.compile(r"(^|/)(claude|codex)([.-][\w.-]*|/versions/[^/]+)?$")
 AGENT_MARKS = ("CLAUDECODE", "AGENT_DELEGATED_WORKER", "CODEX_THREAD_ID", "CODEX_SANDBOX")
 LOOSENS = re.compile(r"^Lets through: ", re.M)  # the line a commit carries when it makes a guard refuse less
-INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|(?:rules|references|skills)/.+\.md|(?:output-styles|worker-pages)/.+")
-ORDER = re.compile(r"(?<![\w\"'`/])(?:DO|DON['’]T)\b(?![*_:]*\s+(?:lines?|and|or|half|rules?)\b)")  # an order, not a word about "a DO line" in quotes or code
-# The orders written without DO: a line, bullet, cell or sentence that opens on Never, Always, Don't or Do not, and a NUMBER or TEST line.
-OPENS = re.compile(r"(?:^\s*(?:(?:[-+>#|]|\*(?!\*)|\d+[.)])\s*)*|[.;!?]\s+|\|\s*)[*_]*(?:never|always|don['’]t|do not)\b"
-                   r"|(?<![\w\"'`/])[*_]*(?-i:NUMBER|TEST)[*_]*:", re.I)
+# The files an agent reads as its instructions.
+INSTRUCTION = re.compile(r"CLAUDE\.md|KPIS\.md|AGENTS\.md|dotfiles/global-AGENTS\.md|(?:rules|references|skills)/.+\.md|(?:output-styles|worker-pages)/.+")
+NO_VERDICT, JUDGE_S = ("cues", "stub"), 90  # read off the words alone, or a stand-in's answer, is no verdict; one long text takes a while
 REPLAY_DAYS, REPLAY_MAX, RUN_S, TEST_S = 60, 40, 20, 300
 FAILURE_DAYS = 30
 
@@ -362,9 +360,9 @@ def refusals(root, base="origin/main", state: Path | None = None, projects: Path
 
 
 def passing_only(root, base, changed: dict, classify=None) -> list:
-    """The new orders in instruction files that the durability gate would not keep (bin/learning_durability.py: true only because
-    of today, or meant for one task). Each block of added lines that holds an order is one candidate. A verdict read off the
-    words alone (`cues`: no judge answered) is none, so it waits."""
+    """Why the lines this branch adds to instruction files wait: the durability gate would not keep them (bin/learning_durability.py:
+    true only because of today, or meant for one task). Every added block is judged, all of them as one candidate, so a landing costs
+    one call."""
     paths = sorted(p for p, status in changed.items() if status != "D" and INSTRUCTION.fullmatch(p))
     if not paths:
         return []
@@ -374,18 +372,23 @@ def passing_only(root, base, changed: dict, classify=None) -> list:
             blocks[-1].append(line[1:].strip())
         elif blocks[-1]:
             blocks.append([])
+    blocks = [" ".join(block) for block in blocks if block]
+    if not blocks:
+        return []
+    sys.path.insert(0, str(HERE))
     if classify is None:
-        sys.path.insert(0, str(HERE))
-        from learning_durability import classify
-    rows = [classify(" ".join(block)) for block in blocks
-            if ORDER.search(" ".join(block)) or any(OPENS.search(line) for line in block)]
-    held = [row for row in rows if not row["lands"] or row.get("source") == "cues"]
-    if rows:
-        sys.path.insert(0, str(HERE))
-        import orchestrator_log
-        orchestrator_log.signal("night-orders", judged=len(rows), held=len(held))
-    return [("no judge gave a verdict on a new order: " if row.get("source") == "cues" else
-             f"the durability gate holds a new order as {row['class']}: ") + row["text"][:160] for row in held]
+        import learning_durability as gate_
+        ask = gate_._judge()
+        classify = lambda text: gate_.classify(text, judge=lambda kind, data: ask(kind, data, timeout=JUDGE_S))  # noqa: E731
+    row = classify("\n\n".join(blocks))
+    none = row.get("source") in NO_VERDICT
+    held = none or not row["lands"]
+    import orchestrator_log
+    orchestrator_log.signal("night-orders", judged=len(blocks), held=len(blocks) if held else 0)
+    if not held:
+        return []
+    why = "no judge gave a verdict on the added lines" if none else f"the durability gate holds the added lines as {row['class']}"
+    return [f"{why} of {', '.join(paths)[:160]}: {row.get('cue') or row['text'][:160]}"]
 
 
 def list_for_morning(root, reasons: list, proposals: Path) -> None:
