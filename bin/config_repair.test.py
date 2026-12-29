@@ -239,6 +239,44 @@ class Queue(Case):
         self.assertIn("7d is at 95 %", said()[-1])
         self.assertEqual(self.started, [])
 
+    def test_a_look_waits_for_a_quiet_moment_and_a_first_pass_does_not(self):
+        """29 Dec 2026: room at 10:11, none at 10:14 when the look came, load 9 to 45 beside the hooks that started it."""
+        import config_rooms
+        clock, waited, during = [0], [], []
+
+        def sleep(s):
+            clock[0] += s
+            self.at(T0 + clock[0])
+            waited.append(cr.again_due())
+            while during:
+                during.pop()()
+
+        def look(free, until=T0 + 3000):
+            clock[0] = 0
+            waited.clear()
+            self.at(T0)
+            cr.write("again.json", {"at": T0 - 5, "until": until})
+            with mock.patch.object(config_rooms, "machine_room", lambda: {"free": free(clock[0])}):
+                return cr.quiet_look(sleep, lambda: clock[0])
+        self.assertTrue(look(lambda t: t >= 60))
+        self.assertEqual((clock[0], waited, cr.again_due()), (60, [False] * 3, True), "one look at a time, and the pass after it is due")
+        self.assertFalse(look(lambda t: False))
+        self.assertLess(clock[0], cr.LOOK_S - 60, "it ends before the next look")
+        self.assertEqual(cr.read("again.json", {}), {"at": T0 + 600, "until": T0 + 3000})
+        self.assertFalse(look(lambda t: False, until=T0 + 100))
+        self.at(T0 + 7200)
+        self.assertFalse(cr.again_due(), "the hour is over: the next hourly pass takes over")
+        self.assertTrue(look(lambda t: 1 / 0 if t < 40 else True), "a reading that fails is no room")
+        during.append(lambda: (cr.state() / "again.json").unlink())
+        self.assertFalse(look(lambda t: t >= 60), "an hourly pass ran meanwhile")
+        cr.write("again.json", {"at": T0 + 9000, "until": T0 + 9999})
+        self.assertFalse(cr.quiet_look(sleep, lambda: 0), "not due")
+        with mock.patch.object(cr, "quiet_look", return_value=False) as asked, mock.patch.object(cr, "work", return_value="x") as work:
+            cr.main(["work", "--again"])
+            self.assertEqual((asked.call_count, work.call_count), (1, 0))
+            cr.main(["work"])
+            self.assertEqual((asked.call_count, work.call_count), (1, 1), "the hourly check does not wait")
+
     def test_no_room_on_the_hour_is_looked_at_again_until_there_is_room_or_the_next_hour(self):
         """29 Dec 2026: 132 passes and not one try, because on the hour the machine was full."""
         import config_rooms

@@ -23,7 +23,8 @@ It lands nothing: a repair in files is a finished branch, which the nightly run 
 
 No room: on the hour a machine is often full. That pass leaves the time of its next look in state/config-repair/again.json, 10 minutes on;
 the supervisor's pass (bin/supervisor.py, on the hook events) starts it when due, until one finds room or the next hourly check comes.
-The threshold for room is the same at every look.
+Such a look waits up to 8 minutes for a quiet moment: it is started beside the hooks that fill the machine for some seconds.
+It holds no lock meanwhile. The threshold for room is the same at every look.
 
 Brake: two changes taken back within 7 days (a revert on main, or a trial that harmed a KPI), or the settling week after a rebuild
 (state/config-repair/settling holds its end), leave repairs only: no trial starts, and the nightly run is told. A human's order is not held.
@@ -60,6 +61,7 @@ SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
 WATCH_LEAST_D, WATCH_FAULTS = 1, 3
 DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
 LOOK_S, LOOKS_S = 600, 3600  # no room: look again this much later, for this long after the hourly pass
+QUIET_S, READ_S = 480, 20  # such a look stays this long and reads the machine this often: its load goes from 9 to 45 within three minutes
 HARMS, HARM_D = 2, 7
 FIELDS = {"question", "measure", "better", "days", "cases", "commit", "back"}
 
@@ -378,6 +380,31 @@ def start_agent(prompt, folder, login=None):
             return proc.wait()
 
 
+def quiet_look(sleep=time.sleep, clock=time.monotonic):
+    """True at the first reading of this machine that has room, when a look is due. It holds no lock and has read nothing yet, so the pass
+    after it judges everything afresh and the hourly pass is never shut out. The next look is written first: one look waits at a time, and
+    one that dies loses no other. An hourly pass meanwhile has taken over."""
+    import config_rooms
+    asked = read("again.json", {})
+    if not again_due():
+        return False
+    until = asked.get("until", 0)
+    mine = {"at": now() + (LOOK_S if now() + LOOK_S < until else DAY), "until": until}
+    write("again.json", mine)
+    ends = clock() + QUIET_S
+    while True:
+        with contextlib.suppress(Exception):  # a reading that fails is no room
+            if config_rooms.machine_room()["free"]:
+                break
+        if clock() + READ_S >= ends:
+            return False
+        sleep(READ_S)
+    if read("again.json", {}) != mine:
+        return False
+    write("again.json", {"at": now(), "until": until})
+    return True
+
+
 def work(dry=False, start=start_agent, again=False):
     """One line that says what this pass did. `again`: the look a pass without room asked for, which keeps that pass's end."""
     if again and not again_due():
@@ -636,6 +663,9 @@ def main(argv=None):
             print(got or "no database answered: nothing kept")
             return 0 if got else 75
         if a.word == "work":
+            if a.again and not a.dry_run and not quiet_look():
+                print("no look is due, or the machine stayed full")
+                return 0
             state().mkdir(parents=True, exist_ok=True, mode=0o700)
             with (state() / "lock").open("a") as lock:
                 try:
