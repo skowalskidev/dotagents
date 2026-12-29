@@ -1734,7 +1734,7 @@ def check_review(text, head=None, carry=None, dual=False):
         who, reader, named, verdict, output, delta_from, delta_to = match.groups()
         key = (provider(who),reader)
         current = not head or head.lower().startswith(named.lower()) or bool(
-            delta_from and delta_from.lower() == named.lower() and head.lower().startswith(delta_to.lower())
+            delta_from and (delta_from.lower().startswith(named.lower()) or named.lower().startswith(delta_from.lower())) and head.lower().startswith(delta_to.lower())
             and carry and carry(named.lower()))
         verdict = verdict.upper()
         good = bool(verdict == 'SHIP' and current and output_ok(output))

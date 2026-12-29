@@ -47,6 +47,8 @@ def test_an_older_review_names_the_delta_to_the_current_head():
     named = '\n'.join(line+f'; delta: {old}..{head}' for line in lines)
     check(not gate.check_review(named, head, lambda seen: seen == old, True), 'named native-approved review delta was refused')
     check(bool(gate.check_review(named, head, lambda seen: False, True)), 'a named delta bypassed the native carry rule')
+    for short in (named.replace(f'head {old}', f'head {old[:7]}'), named.replace(f'delta: {old}', f'delta: {old[:7]}')):
+        check(not gate.check_review(short, head, lambda seen: old.startswith(seen), True), 'the short form of the same commit was refused')
     for bad in (named.replace('..'+head, '..'+'c'*40), named.replace('; delta: '+old, '; delta: '+'c'*40),
                 lines[0]+'\n'+lines[1]+f'; delta: {old}..{head}'):
         check(bool(gate.check_review(bad, head, lambda seen: True, True)), 'wrong or missing reader delta passed')
