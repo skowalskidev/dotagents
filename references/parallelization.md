@@ -2029,7 +2029,7 @@ TEST: a new agent file names the count of cases a rule could not decide; without
 - Orchestrate agents so they don't clash on shared state — e.g. not all mutating the same account/CLI/shared file at once.
 - **Gate every fan-out on the machine's free capacity.** Before dispatching parallel agents or a
   workflow, run `python3 ~/.agents/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
-  serially or wait for the next task boundary. On `GO`, start at most as many workers that build, test,
+  serially or wait for the next task boundary. On `GO`, and on a Mac, whose line has no verdict, start at most as many workers that build, test,
   boot or run a stack as `status` shows free heavy slots; read-only and model-only workers count only
   against the 10 below. Thresholds live in `references/dev-server-hygiene.md` § Machine-wide capacity.
   TEST: a parallel dispatch that started while the check read `DEFER` broke the rule.
@@ -2053,7 +2053,8 @@ TEST: a new agent file names the count of cases a rule could not decide; without
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
   runs it on the registered remote host when one answers, and before any run on the Mac it calls
   `local-capacity.py background-wait`, which waits while any priority grant is live (exit 75 after
-  240 min), and for at most 15 min while another owner holds a heavy lease or the host pages swap, then
+  240 min), and for at most 15 min while another owner holds a heavy lease, the Mac's memory is critical or a
+  Linux server pages swap, then
   runs at low QoS; CPU load alone never holds it (the fix for nine config branches queued 2+ h at load
   20-260 with no lease or priority held, 2026-12-10). It re-checks every 3 min, prints one status line
   and publishes a `bin/wait_beacon.py` beacon so Herdr shows it queued, not stale. DON'T start a config

@@ -2322,6 +2322,16 @@ class PriorityTests(unittest.TestCase):
         self.assertEqual(beacons[0]["pid"], os.getpid())
         self.assertEqual(list(waits.glob("*.json")), [], "the beacon is removed when the wait ends")
 
+    def test_on_a_mac_swap_paging_does_not_hold_background_work_and_critical_does(self):
+        """30 Dec 2026: paging still held a config suite 15 min on the Mac, where macOS pages by itself and only
+        the kernel's critical level says the machine has no room."""
+        with mock.patch.object(gate, "load_counts_io", return_value=True):
+            with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 2}):
+                self.assertIsNone(gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))
+            with mock.patch.object(gate.host_platform, "memory_capacity", return_value={"memory_pressure_level": 4}):
+                self.assertIn("critical", gate.background_defer_reason(self.root, sample=(90, 0, 8, None)))
+        self.assertIn("memory thrash", gate.background_defer_reason(self.root, sample=(90, 0, 8, 99.0)))  # Linux
+
     def test_a_priority_hold_still_gives_up_with_exit_75(self):
         with self.assertRaisesRegex(gate.Busy, "config suite deferred: Simon's priority .*gave up after 0 min"):
             gate.prioritize(self.root, "914113e1", 30, False, workspace="/")
@@ -2532,7 +2542,12 @@ class PriorityTests(unittest.TestCase):
         mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
                              env=env, capture_output=True, text=True, timeout=wait_s(20))
         self.assertEqual(mac.returncode, 0, mac.stdout)
-        self.assertTrue(mac.stdout.startswith("GO idle=57%"), mac.stdout)
+        self.assertTrue(mac.stdout.startswith("idle=57% load=200.0 on 8 cores"), mac.stdout)
+        (self.root / "pressure.json").write_text(json.dumps({"load": 200, "cores": 8, "idle": 8.5, "os": "macos"}))
+        busy_mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
+                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
+        self.assertEqual((busy_mac.returncode, len(busy_mac.stdout.splitlines())), (0, 1), busy_mac.stdout)
+        self.assertNotRegex(busy_mac.stdout, r"\b(GO|DEFER)\b")   # a parallel dispatch reads DEFER as wait
         (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
         env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))

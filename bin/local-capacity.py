@@ -1207,7 +1207,7 @@ def load_counts_io():
 
 
 def critical_memory_reason(memory):
-    """The one memory line a priority run still observes on macOS: kernel pressure critical."""
+    """The one memory line a priority run and background work observe on macOS: kernel pressure critical."""
     if (memory or {}).get("memory_pressure_level", 0) >= 4:
         return "macOS memory pressure critical; even a priority run waits"
     return None
@@ -1345,8 +1345,9 @@ def background_hold(root, sample=None):
     """(reason, priority) for why background work (a config landing suite) waits now, or (None, False).
     Simon's priority is front of the line for every Mac resource, so a live grant holds it before the host is
     sampled (priority=True). Otherwise it waits only while another session holds a heavy lease (a native build
-    or a human walk) or the host pages swap (memory thrash). CPU idle and load alone never hold it: the work
-    runs at low QoS, so the scheduler already puts task work first. An unreadable state holds too."""
+    or a human walk), on a Mac while the kernel's level is critical, elsewhere while the host pages swap. CPU idle
+    and load alone never hold it: the work runs at low QoS, so the scheduler already puts task work first. An
+    unreadable state holds too."""
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         return "machine quiet by verified sleep order", True
@@ -1366,7 +1367,9 @@ def background_hold(root, sample=None):
     except GateError as exc:
         return "; ".join(reasons + [str(exc)]), False
     swap = rest[0] if rest else None
-    if swap is not None and swap >= MAX_SWAP_MIB_S:
+    if load_counts_io():  # macOS pages by itself; only its own critical level says it has no room
+        reasons += list(filter(None, [critical_memory_reason(memory_now())]))
+    elif swap is not None and swap >= MAX_SWAP_MIB_S:
         reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
     return ("; ".join(reasons) or None), False
 
@@ -3969,10 +3972,11 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="action", required=True)
     sub.add_parser("status")
     sub.add_parser("jobs", help="parallel jobs a build or test runner may use now, from smoothed CPU idle (1-4)")
-    sub.add_parser("cpu", help="one read-only line: GO or DEFER from CPU idle and load (when idle confirms it); memory is never read; exit 75 on DEFER")
+    sub.add_parser("cpu", help="one read-only line. Linux: GO or DEFER from CPU idle and load, exit 75 on DEFER. A Mac: the numbers, no verdict. Memory is never read")
     background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while "
                                        "Simon's priority is held (exit 75 after --max-min), or for at most 15 min "
-                                       "while a heavy lease is held or swap pages; CPU load alone never holds it")
+                                       "while a heavy lease is held, a Mac's memory is critical or a Linux pages swap; "
+                                       "CPU load alone never holds it")
     background_parser.add_argument("--what", default="background work")
     background_parser.add_argument("--max-min", type=float, default=240)
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
@@ -4119,6 +4123,11 @@ def main(argv=None):
                 print(line)
             print_stacks(snapshot["stacks"])
         elif args.action == "cpu":
+            import machine_allocator
+            if load_counts_io() and not machine_allocator.quiet_active(machine_allocator.read_hold()):
+                idle, load, cores = sample_host()[:3]  # numbers only: a worker reads DEFER as wait
+                print("idle=%.0f%% load=%.1f on %d cores (a Mac: no verdict from the processor)" % (idle, load, cores))
+                return 0
             line, reason = host_reading(processor=True)
             print(line + ("" if reason is None else "; " + reason))
             return BUSY if reason else 0

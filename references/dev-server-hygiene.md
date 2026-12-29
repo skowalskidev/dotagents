@@ -404,7 +404,7 @@ fix for four queues that stalled behind their own retained leases, and for two P
 one owner with a heavy slot free).
 
 DO run `python3 ~/.agents/bin/local-capacity.py cpu` before starting a heavy command outside `run` and
-before dispatching parallel agents or a workflow. It prints one line, `GO` or `DEFER` with idle % and load, and exits 75 on `DEFER`. On `DEFER`, use the
+before dispatching parallel agents or a workflow. It prints one line with idle % and load. On Linux it says `GO` or `DEFER` and exits 75 on `DEFER`; on a Mac it shows the numbers with no verdict. On `DEFER`, use the
 prioritized foreground allowance below when authorized; otherwise wait for the
 next task boundary. TEST: no bare heavy command or parallel dispatch starts while the line reads `DEFER`.
 
