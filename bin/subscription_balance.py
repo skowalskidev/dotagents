@@ -18,13 +18,13 @@ SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.jso
    "prefer": {"provider": "openai", "until": <epoch>, "words": "what he said"} | absent}
 
 POLICY (one decision, recomputed on every reading):
-  usable headroom = 100 - used% - floor_pct_left (live reading first, else Simon's stated figure)
-  urgency         = usable headroom / hours to the sub's reset: the quota that expires fastest unused goes first
-                    (a sub that resets soonest wins when headroom is equal; this is the "drain the sooner reset"
-                    rule weighted by what is left)
-  worker order    = subs with usable headroom, most urgent first; a sub at its floor drops out of the worker order
+  usable headroom = 100 - weekly used% - floor_pct_left (identified week first, else an explicitly stated figure)
+  loss score      = usable headroom squared / hours to reset; weak dates use at most a three-day risk horizon
+  worker order    = available subs with usable headroom, largest loss score first; a sub at its floor drops out of the worker order
                     and keeps only its reserve role (Codex: reviews); every sub at its floor -> order unchanged,
                     soft stop and resume take over (quota_resume.py) and the report names the next reset.
+                    Short limits restrict admission only. Unknown weeks have no score. A near-tie hold ends after five minutes,
+                    and never applies when spare quota can be used while another available plan is over 80 percent.
   preference      = the provider the owner asked to use first (`prefer`), with his words and an end: it leads the worker
                     order while it has usable headroom, and the numbers decide again at its end or at its floor. A start past
                     the end asks them itself, whatever order is still on file.
@@ -65,8 +65,9 @@ def subs_path() -> Path:
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
 PREFER_AHEAD_S = 14 * 86400   # a standing word of his holds two weeks at most
-LEAD_MARGIN = 1.25  # another sub leads the worker order only when it is this many times as urgent
-ASSUMED = 'reset since Simon stated it'   # no meter said it: the stated week is over, so the use is taken as 0
+LEAD_HOLD_S = 300  # a near tie may defer a change for five minutes after a real order change, never for hours
+WEAK_RESET_HOURS = 72  # a three-day risk horizon protects spare quota without outranking a sure deadline tomorrow
+ASSUMED = 'assumed: reset since Simon stated it'
 
 
 def identity_path() -> Path:
@@ -133,6 +134,14 @@ def next_weekly(spec: dict, after: float | None = None) -> float | None:
     return when.timestamp()
 
 
+def weekly_window(provider: str, windows: dict) -> dict:
+    """Only an identified plan week supplies weekly usage. Short and model-specific limits cannot stand in for it."""
+    if provider == 'anthropic':
+        return windows.get('seven_day') or {}
+    return next((windows[k] for k in ('primary', 'secondary') if isinstance(windows.get(k), dict)
+                 and windows[k].get('window_minutes') == 10080), {})
+
+
 def reading(sub: dict) -> dict:
     """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
     runtime = RUNTIME[sub['provider']]
@@ -147,18 +156,63 @@ def reading(sub: dict) -> dict:
         windows = quota_resume.claude_windows(sub_folder(sub))
     windows = quota_resume.counting(windows)   # a full week of one model is not a full account
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
-    if live:
-        fullest = max(live, key=lambda w: w['pct'])
-        weekly = max(live, key=lambda w: w['resets_at'])
-        return {'used': fullest['pct'], 'resets_at': fullest['resets_at'], 'weekly_resets_at': weekly['resets_at'],
+    weekly = weekly_window(sub['provider'], windows)
+    held = any(w['pct'] >= 100 - workers_floor(sub) for w in live)
+    if weekly and weekly.get('resets_at', 0) > quota_resume.now():
+        # An unused period's moving now-plus-a-week date is an estimate, not an observed deadline.
+        placeholder = weekly['pct'] == 0 and abs(weekly['resets_at'] - quota_resume.now() - 7 * 86400) <= 120
+        return {'used': weekly['pct'], 'resets_at': None if placeholder else weekly['resets_at'],
+                'weekly_resets_at': None if placeholder else weekly['resets_at'], 'blocked': held,
+                'reset_quality': 'weak' if sub['provider'] == 'openai' or placeholder else 'observed',
                 'source': 'live %s reading' % runtime, 'windows': [(w['pct'], w['resets_at']) for w in live]}
+    if live:
+        return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'blocked': held,
+                'reset_quality': 'unknown', 'source': 'weekly usage unknown (short or unidentified limits only)'}
     stated = sub.get('stated') or {}
     resets = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated.get('at'))
     if resets and resets <= quota_resume.now():           # a stated week has ended: its usage reset with it
         return {'used': 0.0, 'resets_at': next_weekly(sub.get('weekly_reset') or {}) or resets + 7 * 86400,
-                'weekly_resets_at': None, 'source': ASSUMED}
+                'weekly_resets_at': None, 'source': ASSUMED, 'reset_quality': 'weak'}
     return {'used': float(stated['used_pct']) if 'used_pct' in stated else None, 'resets_at': resets,
-            'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
+            'weekly_resets_at': None, 'reset_quality': 'weak' if sub['provider'] == 'openai' else 'stated',
+            'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
+
+
+def eligible_rows(rows: list) -> list:
+    return [r for r in rows if r.get('headroom') and r.get('loss_score') is not None
+            and not r.get('needs') and not r.get('own_login') and not r.get('blocked')]
+
+
+def allocation_rank(row: dict) -> tuple:
+    return (bool(row.get('away')), bool(row.get('assumed')), not row.get('loss_before_full'), -row['loss_score'],
+            row.get('reset_quality') == 'weak', -row['headroom'], row['provider'])
+
+
+def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = None) -> list:
+    """Strict fallback order: risk weights spare weekly quota twice; no distribution or model call is involved."""
+    at = quota_resume.now() if at is None else at
+    for row in rows:
+        headroom = row.get('headroom')
+        hours = max((row['resets_at'] - at) / 3600, 0.25) if row.get('resets_at') else None
+        if row.get('reset_quality') == 'weak':
+            hours = min(hours or WEAK_RESET_HOURS, WEAK_RESET_HOURS)
+        row['urgency'] = headroom / hours if headroom is not None and hours else None
+        row['loss_score'] = headroom * row['urgency'] if row['urgency'] is not None else None
+    usable = eligible_rows(rows)
+    for row in usable:
+        row['loss_before_full'] = row.get('used') is not None and row['used'] < 80 and any(
+            other is not row and other.get('used') is not None and other['used'] > 80 for other in usable)
+    usable.sort(key=allocation_rank)
+    order = list(dict.fromkeys(r['provider'] for r in usable))
+    best = {provider: next(r for r in usable if r['provider'] == provider) for provider in order}
+    if lead in order[1:] and since and 0 <= at - since < LEAD_HOLD_S:
+        first, current = best[order[0]], best[lead]
+        same_access = (bool(first.get('away')), bool(first.get('assumed'))) == (bool(current.get('away')), bool(current.get('assumed')))
+        sure_before_weak = first.get('reset_quality') != 'weak' and current.get('reset_quality') == 'weak'
+        if same_access and not first['loss_before_full'] and not sure_before_weak and first['loss_score'] <= current['loss_score'] * 1.02:
+            order.remove(lead)
+            order.insert(0, lead)
+    return order
 
 
 def workers_floor(sub: dict) -> float:
@@ -217,19 +271,15 @@ def decide() -> dict:
     for sub in load_subs():
         r = reading(sub)
         floor = workers_floor(sub)
-        hours = max((r['resets_at'] - quota_resume.now()) / 3600.0, 0.25) if r['resets_at'] else None
         headroom = None if r['used'] is None else max(0.0, 100.0 - r['used'] - floor)
-        # The slowest window says how fast this sub can be spent: 8% of a 5-hour window beside 7% of the week made it look 8 times
-        # as urgent for a moment, and the order moved 46 times in a day (27 Dec 2026).
-        urgency = min((max(0.0, 100.0 - pct - floor) / max((at - quota_resume.now()) / 3600.0, 0.25)
-                       for pct, at in r.get('windows') or [(r['used'], r['resets_at'])])) if headroom is not None and hours else None
         drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
                  else False)
         # Claude names the address a login folder is signed in to. No address on file, or none it names, counts as before.
         signed = quota_resume.login_address(sub_folder(sub)) if sub_address(sub) else ''
         here = signed_in_here(sub) if signed else False
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
-                     'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
+                     'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom,
+                     'reset_quality': r.get('reset_quality'), 'blocked': r.get('blocked', False),
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
                      'organization': sub_key(sub).get('organization') if sub['provider'] == 'anthropic' else '',
@@ -241,30 +291,30 @@ def decide() -> dict:
     # An account this machine is not signed in to never leads its order, though it stays in it, so nothing is held for that
     # reason; and a use only assumed never beats one that was read (29 Dec 2026: a second account nobody had signed in to on
     # the servers read 0% there and put Claude first).
-    rank = lambda r: (r['away'], r['assumed'])  # noqa: E731
-    usable = sorted((r for r in rows if r['headroom'] and not r['needs'] and not r['own_login']),
-                    key=lambda r: (rank(r), -r['urgency']))
-    order = list(dict.fromkeys(r['provider'] for r in usable))
     lead = ((quota_resume.read_json(identity_path(), {}) or {}).get('workerProviderOrder') or [''])[0]
-    best = {r['provider']: (rank(r), r['urgency']) for r in reversed(usable)}
-    if lead in order[1:] and best[lead][0] <= best[order[0]][0] and best[order[0]][1] < LEAD_MARGIN * best[lead][1]:  # nearly the same: a move costs more than it brings
-        order.remove(lead)
-        order.insert(0, lead)
+    order = order_rows(rows, lead, first_since(lead) if lead else 0)
     asked = preferred()
     if asked.get('provider') in order:  # one at its floor is not in the order: no word of his spends the reserve
         order.sort(key=lambda provider: provider != asked['provider'])
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
-    if not order and rows:
+    if not order and rows and all(r['used'] is not None for r in rows):
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
         asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
+    elif not order and rows:
+        asks.append('weekly usage unknown; no measured order (the last order stays in place)')
     return {'rows': rows, 'order': order, 'asks': asks, 'prefer': asked}
+
+
+def leading_row(provider: str) -> dict:
+    """The plan represented by this provider's ordering decision, with its source beside its usage."""
+    rows = [r for r in eligible_rows(decide()['rows']) if r['provider'] == provider and r.get('used') is not None]
+    return min(rows, key=allocation_rank, default={})
 
 
 def used_percent(provider: str) -> int | None:
     """How much of the account that leads this provider here is used, None when no figure is known."""
-    rows = [r for r in decide()['rows'] if r['provider'] == provider and r['used'] is not None
-            and not r['own_login'] and not r['away']]
-    return round(min(rows, key=lambda r: (r['assumed'], -(r['urgency'] or 0)))['used']) if rows else None
+    row = leading_row(provider)
+    return round(row['used']) if row else None
 
 
 def chosen_by_balance(why: str) -> bool:
@@ -369,7 +419,9 @@ def cmd_status(args) -> int:
             '; below floor: %s only' % r['reserve_role'] if r['headroom'] == 0 and r['reserve_role'] else '',
             '; reset differs from the stated one' if r['reset_drift'] else '')
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
-            + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else ''))
+            + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else '')
+            + ('; weak reset estimate' if r.get('reset_quality') == 'weak' else '')
+            + ('; at a window floor' if r.get('blocked') else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
     if decision['prefer']:
         asked = decision['prefer']

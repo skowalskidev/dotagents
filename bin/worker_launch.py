@@ -440,7 +440,7 @@ def order():
     if listed:
         try:  # a long turn or a queue can start after his word has ended and before the next reading writes the new order
             import subscription_balance
-            return (subscription_balance.preference_over() and subscription_balance.decide()['order']) or listed
+            return (subscription_balance.load_subs() and subscription_balance.decide()['order']) or listed
         except Exception:  # noqa: BLE001 - the order on file is the last good answer; a start never stops for this
             return listed
     try:
@@ -526,10 +526,11 @@ def balance_why(provider):
     try:
         import subscription_balance
         used = subscription_balance.used_percent(provider)
+        assumed = subscription_balance.leading_row(provider).get('assumed', False)
         asked = subscription_balance.preferred().get('provider') == provider
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
-        used, asked = None, False
-    return 'first in the balance' + (' and asked for first' if asked else '') + ('' if used is None else ': %d%% used' % used)
+        used, asked, assumed = None, False, False
+    return 'first in the balance' + (' and asked for first' if asked else '') + ('' if used is None else ': %d%% used' % used) + (' (assumed)' if assumed else '')
 
 
 def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):

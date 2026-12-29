@@ -407,8 +407,88 @@ def test_status_counts_the_workers_started_from_this_machine():
           'launches per provider: %s' % got)
 
 
+def test_weekly_loss_risk_has_no_multi_hour_leader_margin():
+    import copy
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    def row(provider, used, hours, **extra):
+        return dict(provider=provider, used=used, headroom=95 - used, resets_at=NOW + hours * 3600,
+                    reset_quality='observed', assumed=False, away=False, **extra)
+    # Near equal spend rates must still favor the much larger amount at risk.
+    rows = [row('anthropic', 38, 102), row('openai', 6, 162)]
+    check(sb.order_rows(copy.deepcopy(rows), 'anthropic', NOW - 7200, NOW)[0] == 'openai',
+          'a near rate tie cannot hold the fuller plan in front for hours')
+    # A small numerical crossover gets only a bounded hold, not a multiplicative margin.
+    rows = [row('anthropic', 35, 80), row('openai', 35, 79)]
+    check(sb.order_rows(copy.deepcopy(rows), 'anthropic', NOW - 60, NOW)[0] == 'anthropic' and
+          sb.order_rows(copy.deepcopy(rows), 'anthropic', NOW - 301, NOW)[0] == 'openai',
+          'a near-tie hold expires after five minutes')
+    rows = [row('anthropic', 84, 0.02), row('openai', 12, 48)]
+    check(sb.order_rows(rows, 'anthropic', NOW - 1, NOW)[0] == 'openai' and rows[1]['loss_before_full'],
+          'spare quota leads immediately when the alternative is over 80, with no hold')
+    rows = [row('anthropic', 18, 100), row('openai', 0, 168)]
+    rows[1]['reset_quality'], rows[1]['resets_at'] = 'weak', None
+    check(sb.order_rows(rows, at=NOW)[0] == 'openai' and rows[1]['urgency'] == 95 / 72,
+          'an unused weak-date week retains headroom without inventing a deadline')
+    tied = [row('anthropic', 35, 72), row('openai', 35, 168)]
+    tied[1]['reset_quality'] = 'weak'
+    check(sb.order_rows(tied, 'openai', NOW - 1, NOW)[0] == 'anthropic',
+          'a sure deadline beats a weak date at equal score without a tie hold')
+    with mock.patch.object(sb, 'decide', return_value=dict(rows=[dict(rows[1], own_login=False, assumed=True)])):
+        import worker_launch
+        with mock.patch.object(sb, 'preferred', return_value={}):
+            check('assumed' in worker_launch.balance_why('openai'), 'a launch never prints an assumed number as a measured one')
+
+
+def test_a_short_window_never_supplies_weekly_usage_or_urgency():
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    sub = dict(provider='anthropic', floor_pct_left=5)
+    short = {'five_hour': dict(pct=0, resets_at=NOW + 3 * 3600)}
+    with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
+            mock.patch.object(sb, 'subs_of', return_value=[sub]), \
+            mock.patch.object(sb.quota_resume, 'claude_windows', return_value=short):
+        check(sb.reading(sub)['used'] is None and sb.reading(sub)['resets_at'] is None,
+              'a short-only Claude reading says its week is unknown')
+        short['seven_day'] = dict(pct=14, resets_at=NOW + 4 * 86400)
+        short['five_hour']['pct'] = 96
+        result = sb.reading(sub)
+        check(result['used'] == 14 and result['blocked'], 'a short window can hold admission while the week remains its own number')
+    codex = dict(provider='openai', floor_pct_left=5)
+    for duration, used in ((300, None), (10080, 0)):
+        with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
+                mock.patch.object(sb.quota_resume, 'codex_windows', return_value={
+                    'primary': dict(pct=0, resets_at=NOW + 7 * 86400, window_minutes=duration)}):
+            result = sb.reading(codex)
+        check(result['used'] == used and result['resets_at'] is None, 'duration identifies a week; an unused moving date is unknown')
+
+
+def test_launch_explanation_never_borrows_a_blocked_local_plans_number():
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    import worker_launch
+    common = dict(provider='anthropic', resets_at=NOW + 86400, reset_quality='observed',
+                  own_login=False, needs=None, assumed=False, account='you@acme.example')
+    rows = [dict(common, used=1, headroom=94, away=False, blocked=True, organization='0000-a'),
+            dict(common, used=30, headroom=65, away=True, blocked=False, organization='0000-b')]
+    providers = sb.order_rows(rows, at=NOW)
+    with mock.patch.object(sb, 'decide', return_value=dict(rows=rows, order=providers)), \
+            mock.patch.object(sb, 'preferred', return_value={}):
+        check(sb.leading_row('anthropic')['organization'] == '0000-b' and sb.used_percent('anthropic') == 30,
+              'the selected remote eligible plan supplies the explanation instead of a blocked local plan')
+        check('30% used' in worker_launch.balance_why('anthropic'), 'launch evidence uses the eligible selected plan')
+        rows[1]['needs'] = 'a manual reading'
+        check(sb.leading_row('anthropic') == {} and '% used' not in worker_launch.balance_why('anthropic'),
+              'no eligible plan gives no usage figure, never another plan\'s number')
+
+
 def main():
-    for fn in (test_the_provider_he_asked_for_leads_until_its_end_or_its_floor, test_a_start_after_his_word_ended_asks_the_numbers, test_an_account_kept_from_new_workers_stops_nothing_that_runs,
+    for fn in (test_launch_explanation_never_borrows_a_blocked_local_plans_number,
+               test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
+               test_the_provider_he_asked_for_leads_until_its_end_or_its_floor, test_a_start_after_his_word_ended_asks_the_numbers, test_an_account_kept_from_new_workers_stops_nothing_that_runs,
                test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,

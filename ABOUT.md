@@ -39,6 +39,12 @@ base/head latency check and no added request. Code-link tester safeguards stay i
 
 ## Claude and Codex
 
+New starts try the provider with the most unused weekly quota at risk first and use the next only when it cannot
+take the work. Short limits restrict admission separately. Uncertain reset dates favor unused headroom, and a
+near tie can hold an order for at most five minutes. Explicit provider orders and reserve floors keep priority.
+This stage orders providers. When two eligible plans use the same provider, their machines are still selected
+by load and capacity. Carrying the winning address and organization into placement is the separate plan-placement stage.
+
 Claude quota readings identify an address and its organization. Two plans under one address keep separate
 readings, checkpoints and login rooms. The login flow accepts an organization selector and verifies the plan
 on each machine. Work/personal access still follows the address; an organization setting only narrows access.

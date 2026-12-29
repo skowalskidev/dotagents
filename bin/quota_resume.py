@@ -523,7 +523,8 @@ def codex_log_windows() -> dict:
             for key in ('primary', 'secondary'):
                 win = limits.get(key) or {}
                 if isinstance(win.get('used_percent'), (int, float)) and win.get('resets_at'):
-                    out[key] = {'pct': float(win['used_percent']), 'resets_at': int(win['resets_at'])}
+                    out[key] = {'pct': float(win['used_percent']), 'resets_at': int(win['resets_at']),
+                                **({'window_minutes': win['window_minutes']} if win.get('window_minutes') else {})}
             return out
     return {}
 
@@ -653,7 +654,8 @@ def read_codex_meter() -> dict:
     for key in ('primary', 'secondary'):
         win = limits.get(key) or {}
         if isinstance(win.get('usedPercent'), (int, float)) and win.get('resetsAt'):
-            windows[key] = {'pct': float(win['usedPercent']), 'resets_at': int(win['resetsAt'])}
+            windows[key] = {'pct': float(win['usedPercent']), 'resets_at': int(win['resetsAt']),
+                            **({'window_minutes': win['windowDurationMins']} if win.get('windowDurationMins') else {})}
     for limit_id, other in ((result or {}).get('rateLimitsByLimitId') or {}).items():   # a limit of one model or feature
         for key in ('primary', 'secondary'):
             win = (other or {}).get(key) or {}
