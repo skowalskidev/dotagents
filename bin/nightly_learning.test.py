@@ -853,6 +853,31 @@ def test_a_later_folder_is_judged_by_what_it_names_and_holds():
 test_a_later_folder_is_judged_by_what_it_names_and_holds()
 
 
+def test_a_plain_folder_above_work_checkouts_anywhere_is_unclear():
+    with two_sides() as t:
+        sp = __import__("subprocess")
+        for folder, origin in (("elsewhere/shop", "ShopCo-Inc/a"), (".herdr/worktrees/shop", "ShopCo-Inc/b"), ("up/a/b/shop", "ShopCo-Inc/c"),
+                               ("code/shop", "ShopCo-Inc/d"), ("mine-only/notes", "me/e")):
+            sp.run(["git", "init", "-q", str(t.home / folder)], check=True)
+            sp.run(["git", "-C", str(t.home / folder), "remote", "add", "origin", f"git@example.invalid:{origin}.git"], check=True)
+        (t.home / "linked").mkdir()
+        (t.home / "linked/code").symlink_to(t.home / "code")
+        for folder in ("empty/a/b", "mine-only/more"):
+            (t.home / folder).mkdir(parents=True)
+        later = {"beside": "elsewhere", "hidden": ".herdr", "three down": "up", "through a link": "linked",
+                 "own only": "mine-only", "plain": "empty", "own checkout": "mine"}
+        got = {name: t.m.chat_side("claude-local", t.chat(name, t.mine, t.home / folder)) for name, folder in later.items()}
+        stays = {"own only", "plain", "own checkout"}
+        check(got == {name: "me" if name in stays else None for name in later}, f"sides: {got}")
+        with patch.object(t.m, "BELOW_MAX", 0):
+            getattr(t.m, "checkouts_below", t.boundaries.folder_profile).cache_clear()
+            big = [t.m.chat_side("claude-local", t.chat(f"big-{n}", t.mine, t.home / folder)) for n, folder in enumerate(("empty", "mine-only/notes"))]
+        check(big == [None, "me"], f"a plain folder too big to look through is unclear, an own checkout is not: {big}")
+
+
+test_a_plain_folder_above_work_checkouts_anywhere_is_unclear()
+
+
 def test_an_unclear_chat_is_read_once_its_folder_is_known():
     with two_sides() as t:
         m, login = t.m, t.m.passes()[0]

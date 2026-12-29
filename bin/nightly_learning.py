@@ -73,6 +73,7 @@ import collections
 import contextlib
 import datetime as dt
 import fcntl
+import functools
 import glob
 import json
 import os
@@ -122,6 +123,7 @@ LESSON_SIMILAR = 0.6         # word-set Jaccard at or above which two lessons ar
 MSG_CHARS = 4000             # one typed message in a digest
 REMOTE_MAX_DAYS = 120
 JUDGED = ("claude-local", "codex-local", "config-lessons")  # the sources whose items name a folder, so one may turn clear later
+BELOW_MAX, BELOW_S = 4000, 2.0  # how far one look for checkouts below a folder goes: folders, seconds
 UNCLEAR_MAX = 500              # per source, the newest; a row leaves when it is read or its file is gone (transcripts live 90 days)
 
 sys.path.insert(0, str(CODE / "bin"))
@@ -272,10 +274,36 @@ def chat_side(source: str, path: Path):
     return None if not side or any(leaves(folder, side) for folder in folders[1:]) else side
 
 
+@functools.lru_cache(maxsize=None)
+def checkouts_below(here: Path) -> tuple:
+    """(the checkouts up to three levels below `here`, whether the look got through them all). Links are followed."""
+    found, level, seen, ends = [], [str(here)], 0, time.monotonic() + BELOW_S
+    closed = (os.path.expanduser("~/Library"), os.path.expanduser("~/.Trash"))  # macOS asks before an app's data is opened
+    for _ in range(3):
+        deeper = []
+        for folder in level:
+            try:
+                with os.scandir(folder) as entries:
+                    for entry in entries:
+                        if entry.name in ("node_modules", ".git") or entry.path in closed or not entry.is_dir():
+                            continue
+                        seen += 1
+                        if seen > BELOW_MAX or time.monotonic() > ends:
+                            return tuple(found), False
+                        deeper.append(entry.path)
+                        if os.path.exists(os.path.join(entry.path, ".git")):
+                            found.append(entry.path)
+            except OSError:  # a folder nobody can open
+                continue
+        level = deeper
+    return tuple(found), True
+
+
 def leaves(folder: str, side: str) -> bool:
     """True when a chat that moved here cannot be said to have stayed `side`'s: the folder names another profile's work or
-    stands above it, is in a checkout without an origin, or its repository or path is another profile's. A deleted folder
-    inside a repository that still stands is that repository's; any other plain folder that is there says nothing."""
+    stands above it, is in a checkout without an origin, or its repository or path is another profile's. A plain folder too
+    big to look through counts as above it. A deleted folder inside a repository that still stands is that repository's;
+    any other plain folder that is there says nothing."""
     import boundaries
     at = str(folder).split("/.claude/worktrees/")[0]  # a worktree that is gone counts as the checkout it stood in
     if not os.path.isabs(at) or boundaries.names_other(str(folder), side):
@@ -284,8 +312,11 @@ def leaves(folder: str, side: str) -> bool:
     repo = next((p for p in (here, *here.parents) if (p / ".git").exists()), None)
     if (boundaries.folder_profile(repo) != side) if repo else not here.is_dir():
         return True
-    return (any(Path(place).is_relative_to(here) and Path(place) != here for place in boundaries.other_places(side))
-            or any(name != side for name in boundaries.matching(path=at)))
+    if (any(Path(place).is_relative_to(here) and Path(place) != here for place in boundaries.other_places(side))
+            or any(name != side for name in boundaries.matching(path=at))):
+        return True
+    below, all_seen = checkouts_below(here)  # clones stand anywhere, not only where `other_places` looks
+    return any(boundaries.folder_profile(found) != side for found in below) or not (all_seen or repo)
 
 
 def keeper(login: Login):
