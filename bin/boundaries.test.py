@@ -206,6 +206,68 @@ with unittest.mock.patch.dict(os.environ, PATH=str(slow) + ':' + os.environ['PAT
     (kept / 'config').write_text('[remote "origin"]\n\turl = https://example.test/inner/part.git\n')
     check(b.origin(inner) == 'https://example.test/inner/part.git', f'a repository inside another took the origin around it: {b.origin(inner)}')
 
+# folder_profile(): a row of the work queue names its folder on the machine that works on it (28 Dec 2026: the running rows of a server never reached
+# the database). That folder is judged as the same one below this home, and by the origin the row was placed with. It never guesses.
+with _tf.TemporaryDirectory() as td:
+    top = Path(td).resolve()
+    (top / 'far/real').mkdir(parents=True)
+    (top / 'far/ann').symlink_to(top / 'far/real')  # as macOS does with /home: a resolved path carries another name
+    for name, remote in (('shop', 'AcmeCorp/shop'), ('mine', 'me/mine'), ('both', 'AcmeCorp/ClientLLC')):
+        (Path(HOME) / 'dev' / name).mkdir(parents=True)
+        subprocess.run(['git', 'init', '-q', str(Path(HOME) / 'dev' / name)], check=True)
+        subprocess.run(['git', '-C', str(Path(HOME) / 'dev' / name), 'remote', 'add', 'origin', f'git@example.test:{remote}.git'], check=True)
+    for name, at in (('link', 'shop'), ('alias', 'mine')):
+        (Path(HOME) / 'dev' / name).symlink_to(Path(HOME) / 'dev' / at)
+    (top / 'identity.json').write_text(_json.dumps(ident))
+    (top / 'machines.json').write_text(_json.dumps({'machines': [
+        {'name': 'here', 'local': True, 'audit': {'home': HOME}}, {'name': 'box', 'audit': {'home': '/home/ann'}},
+        {'name': 'linked', 'audit': {'home': str(top / 'far/ann')}}, {'name': 'unread'}, {'name': 'root', 'audit': {'home': '/'}}]}))
+    work, own = 'git@example.test:AcmeCorp/shop.git', 'git@example.test:me/mine.git'
+    with _mock.patch.dict(os.environ, AGENT_IDENTITY_FILE=str(top / 'identity.json'), AGENT_MACHINE_REGISTRY=str(top / 'machines.json')):
+        for part in (b.folder_profile, b._other_homes, b.foreign_names):
+            part.cache_clear()
+        for want, why, args in (
+                ('acme', 'the same folder of another home', ('/home/ann/dev/shop', work)),
+                ('acme', 'and its removed worktree', ('/home/ann/dev/shop/.claude/worktrees/gone', work)),
+                ('acme', 'the name a resolved path has', (str(top / 'far/real/dev/shop'), work)),
+                ('personal', 'a personal folder on a server is personal', ('/home/ann/dev/mine', own, 'personal')),
+                ('acme', 'a folder only that machine has, by the origin it was placed with', ('/home/ann/dev/worktrees/x-1', work, 'work')),
+                ('client', 'a `match` that is a path holds where the folder is not here', ('/home/ann/clients/client/x', own)),
+                (None, 'a path and an origin that name two profiles', ('/home/ann/clients/client/x', work)),
+                (None, 'no origin recorded, though the same folder here is a checkout', ('/home/ann/dev/shop',)),
+                (None, 'and a personal one', ('/home/ann/dev/mine', '', 'personal')),
+                (None, 'no folder here and no origin', ('/home/ann/dev/worktrees/x-2',)),
+                (None, 'no folder here and an origin that no profile names', ('/home/ann/dev/worktrees/x-3', own)),
+                (None, 'a home that only looks alike', ('/home/annex/dev/shop', work)),
+                (None, 'a machine that is not in the list', ('/home/bob/dev/shop', work)),
+                (None, 'a way back up', ('/home/ann/dev/mine/../shop', work)),
+                (None, 'a way back up behind a worktree', ('/home/ann/dev/shop/.claude/worktrees/../../mine', work)),
+                (None, 'and the same in a folder of this machine', (HOME + '/dev/shop/.claude/worktrees/../../mine',)),
+                (None, 'a link here is not read as the folder there', ('/home/ann/dev/alias', own)),
+                (None, 'two profiles for one folder', ('/home/ann/dev/both', work)),
+                (None, 'the folder here says one, the row another', ('/home/ann/dev/mine', work)),
+                (None, 'and the other way round', ('/home/ann/dev/shop', own)),
+                (None, 'a folder of this home that is gone stays unclear', (HOME + '/dev/gone', work))):
+            check(b.folder_profile(*args) == want, f'{why}: {args} gave {b.folder_profile(*args)}, not {want}')
+        check(b.side('build it', '/home/ann/dev/mine', own) == 'personal' and b.side('like the AcmeCorp one', '/home/ann/dev/mine', own) is None,
+              'a name of another profile still takes a folder of a server back')
+        check(b.side('build it', '/home/ann/dev/mine') is None, 'a row of a server with no recorded origin goes nowhere')
+        b.folder_profile.cache_clear()
+        with _mock.patch.object(b, '_other_homes', return_value=('/home/ann', '/home/ann/vm')):  # the shorter one first
+            got = b.folder_profile('/home/ann/vm/dev/mine', own)
+        check(got == 'personal', f'of two homes the one nearest the folder counts: {got}')
+        named = _json.loads(_json.dumps(ident))  # a `match` written as the server's own path, of a folder this machine has not
+        held = named['profiles']['client']['match']
+        named['profiles']['client']['match'] = [*([held] if isinstance(held, str) else held), '/home/ann/abs/gx']
+        (top / 'identity.json').write_text(_json.dumps(named))
+        b.folder_profile.cache_clear()
+        got = (b.folder_profile('/home/ann/abs/gx/site', own), b.folder_profile('/home/ann/abs/gx/site', work),
+               b.folder_profile('/System/Volumes/Data/home/ann/abs/gx/site', own))
+        mac = 'client' if os.path.realpath('/home/ann') != '/home/ann' else None  # only macOS gives /home the longer name
+        check(got == ('client', None, mac), f'a path of the other machine in a `match` counts, and beside another origin it is two profiles: {got}')
+    for part in (b.folder_profile, b._other_homes, b.foreign_names):
+        part.cache_clear()
+
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

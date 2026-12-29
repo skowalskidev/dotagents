@@ -251,6 +251,7 @@ class HardwareAndLoadTests(unittest.TestCase):
         out = subprocess.run([sys.executable, str(SOURCE), '--audit-json'], capture_output=True, text=True)
         data = json.loads(out.stdout)
         self.assertTrue({'os', 'machine', 'capabilities', 'hardware'} <= set(data))
+        self.assertEqual(data['home'], str(Path.home()), 'the registry learns each machine\'s home from its audit')
         self.assertTrue({'cores', 'ram_gib', 'disk_free_gib', 'gpu'} <= set(data['hardware']))
         self.assertGreaterEqual(data['hardware']['cores'], 1)
 
