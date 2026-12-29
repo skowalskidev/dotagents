@@ -14,6 +14,21 @@ DO record his standing word for one provider with its end, on each machine: `bin
 `workers_floor_pct_left` in the local list, never with `floor_pct_left`: that one stops the service too.
 TEST: `subscription_balance.py status` prints "asked for first until" while his word holds.
 
+DO order available plans by unused weekly quota at risk: usable weekly headroom squared, divided by hours to the
+observed reset. For weak reset dates, use the earlier of that date and a three-day risk horizon; an unused period's
+moving now-plus-seven-days estimate is no deadline. This is an allocation score, not a forecast of future usage.
+DO give every new worker, reader and helper to the first provider until it cannot take that work; the second is a
+fallback, never a share. Explicit human orders, provider-bound work, capability requirements, floors and reserves
+keep their existing owners. Ordinary starts recompute the order from the saved readings without a model call.
+This stage orders providers; two eligible plans of one provider are still placed by machine load and capacity.
+DO prefer spare weekly quota immediately when another usable plan is over 80% used. No near-tie hold applies
+there. Otherwise a near score tie may retain the current leader for at most five minutes after its actual change;
+a sure deadline wins an exact tie before larger spare quota, and short-window changes never supply weekly urgency.
+DO label an unidentified week unknown and an assumed post-reset zero assumed, including launch explanations.
+A short limit can restrict admission but cannot become the week. Codex readers retain the native window duration.
+TEST: `bin/subscription_balance.test.py` covers bounded holds, spare-versus-full priority, short-only readings,
+weak unused dates, explicit preference and worker-only floors; the existing worker launcher owns strict fallback.
+
 ## Read the meter
 
 Simon's words, 2026-12-11: "i hope you researched online how to check codex and claude usage because you need to know when to
