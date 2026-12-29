@@ -9,6 +9,10 @@ after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring 
 Which subscription the workers spend, floors and reserve roles: `/sk:meta-subscription-load-balance`
 (`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent, and a switch moves
 every running agent on every machine (`bin/subscription_switch.py`).
+DO record his standing word for one provider with its end, on each machine: `bin/subscription_balance.py prefer openai --until
+<ISO time with zone> --words "<his words>"`; `prefer none` lifts it. DO spare an account that a running service needs with
+`workers_floor_pct_left` in the local list, never with `floor_pct_left`: that one stops the service too.
+TEST: `subscription_balance.py status` prints "asked for first until" while his word holds.
 
 ## Read the meter
 

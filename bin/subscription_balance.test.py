@@ -79,6 +79,80 @@ def test_simons_numbers():
     check(run(tmp, 'stop-pct', 'anthropic').strip() == '95.0', 'Claude soft-stops at 95%')
 
 
+def test_the_provider_he_asked_for_leads_until_its_end_or_its_floor():
+    """29 Dec 2026: he asked for Codex first and every start went to a second Claude account with a fresh week."""
+    tmp = setup(codex_used=70.0, claude_used=1.0)
+    check('worker order: anthropic > openai' in run(tmp, 'status'), 'without a word of his the numbers decide')
+    kept = json.loads((tmp / 'subs.json').read_text())['subscriptions']
+    os.chmod(tmp / 'subs.json', 0o600)
+    run(tmp, 'prefer', 'openai', '--until', '2026-12-13T18:00+07:00', '--words', 'use codex primarily')
+    data = json.loads((tmp / 'subs.json').read_text())
+    check(order(tmp) == ['openai', 'anthropic'] and data['subscriptions'] == kept and data['prefer']['words'] == 'use codex primarily'
+          and (tmp / 'subs.json').stat().st_mode & 0o777 == 0o600, 'his word leads at once, the list and its rights stay: %s' % data)
+    out = run(tmp, 'status')
+    check('worker order: openai > anthropic' in out and 'asked for first until' in out and 'openai' in out.split('asked for first')[1],
+          'status names the word:\n' + out)
+    end = 1797159600   # Sun 13 Dec 2026 18:00 +07
+    check('asked for first' in run(tmp, 'status', now=end - 60) and 'asked for first' not in run(tmp, 'status', now=end + 60),
+          'the word ends at its time')
+    tmp2 = setup(codex_used=91.0, claude_used=1.0)
+    run(tmp2, 'prefer', 'openai', '--until', '2026-12-13T18:00+07:00', '--words', 'use codex primarily')
+    out = run(tmp2, 'status')
+    check(order(tmp2) == ['anthropic'] and 'no room left' in out, 'at its floor the other one works and status says so:\n' + out)
+    run(tmp, 'prefer', 'none')
+    check('prefer' not in json.loads((tmp / 'subs.json').read_text()) and 'asked for first' not in run(tmp, 'status'), 'lifted')
+    env = dict(os.environ, QUOTA_NOW=str(NOW), AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'),
+               AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'), AGENT_QUOTA_NO_SCHEDULER='1')
+    for wrong in (['openai'], ['openai', '--until', '2026-12-13T18:00', '--words', 'x'], ['openai', '--until', '2026-12-13T18:00+07:00'],
+                  ['openai', '--until', '2027-01-13T18:00+07:00', '--words', 'x'], ['openai', '--until', '2026-12-01T18:00+07:00', '--words', 'x']):
+        r = subprocess.run([sys.executable, str(ENGINE), 'prefer', *wrong], capture_output=True, text=True, env=env, timeout=30)
+        check(r.returncode == 2 and 'prefer' not in json.loads((tmp / 'subs.json').read_text()), 'refused: %s -> %s' % (wrong, r.returncode))
+    for broken in ('openai', {'provider': 'openai'}, {'provider': 'openai', 'until': 'soon', 'words': 'x'}, {'provider': 'openai', 'until': end, 'words': ' '},
+                   {'provider': 'other', 'until': end, 'words': 'x'}, {'provider': 'openai', 'until': True, 'words': 'x'},
+                   {'provider': ['openai'], 'until': end, 'words': 'x'}, {'provider': {}, 'until': end, 'words': 'x'},
+                   {'provider': 'openai', 'until': float('inf'), 'words': 'x'}, {'provider': 'openai', 'until': NOW + 15 * 86400, 'words': 'x'}):
+        data['prefer'] = broken
+        (tmp / 'subs.json').write_text(json.dumps(data))
+        check('worker order: anthropic > openai' in run(tmp, 'status'), 'a broken word changes nothing: %r' % (broken,))
+
+
+def test_a_start_after_his_word_ended_asks_the_numbers():
+    """The order on file is written by a reading or a prompt; a start in between must not follow a word that is over."""
+    tmp = setup(codex_used=70.0, claude_used=1.0)
+    run(tmp, 'prefer', 'openai', '--until', '2026-12-12T12:00+07:00', '--words', 'use codex primarily')
+    code = 'import sys; sys.path.insert(0, %r); import worker_launch as w; print(w.choose("Fix it.")[:2])' % str(ENGINE.parent)
+    got = []
+    for now in (1797051600 - 60, 1797051600 + 60):   # a minute before and after Sat 12 Dec 2026 12:00 +07
+        env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
+                   AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
+        r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env, timeout=30)
+        got.append(r.stdout.strip() or r.stderr[-300:])
+    check(got[0].startswith("(['openai', 'anthropic']") and 'asked for first' in got[0] and "'anthropic'" in got[1][:14] and 'asked for' not in got[1],
+          'a start before and after the end: %s' % got)
+    check(order(tmp) == ['openai', 'anthropic'], 'the file itself is left to the next reading')
+
+
+def test_an_account_kept_from_new_workers_stops_nothing_that_runs():
+    """29 Dec 2026: the plan the servers' own service runs on was to be spared, and a higher floor would have stopped that service."""
+    tmp = setup(codex_used=70.0, claude_used=60.0)
+    check('worker order: anthropic' in run(tmp, 'status'), 'Claude has room and leads')
+    data = json.loads((tmp / 'subs.json').read_text())
+    data['subscriptions'][0]['workers_floor_pct_left'] = 100
+    (tmp / 'subs.json').write_text(json.dumps(data))
+    check('worker order: openai\n' in run(tmp, 'status'), 'no new worker goes there')
+    check(run(tmp, 'stop-pct', 'anthropic').strip() == '95.0', 'the soft stop of what runs stays at 95%')
+    os.environ.update(AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_NOW=str(NOW))
+    sys.path.insert(0, str(ENGINE.parent))
+    try:
+        import subscription_balance as engine
+        week = {'seven_day': {'pct': 60.0, 'resets_at': NOW + 2 * 86400}}
+        check(engine.machine_stop('anthropic', week) and not engine.machine_stop('anthropic', week, 'orchestrator')
+              and not engine.machine_stop('openai', {'primary': {'pct': 60.0, 'resets_at': NOW + 86400}}),
+              'a machine on that account takes no new worker, its reserve role passes')
+    finally:
+        os.environ.pop('AGENT_SUBSCRIPTIONS_FILE'), os.environ.pop('QUOTA_NOW')
+
+
 def test_codex_floor_then_reviews_only():
     tmp = setup(codex_used=91.0)
     out = run(tmp, 'status')
@@ -333,8 +407,9 @@ def test_status_counts_the_workers_started_from_this_machine():
           'launches per provider: %s' % got)
 
 
-if __name__ == '__main__':
-    for fn in (test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
+def main():
+    for fn in (test_the_provider_he_asked_for_leads_until_its_end_or_its_floor, test_a_start_after_his_word_ended_asks_the_numbers, test_an_account_kept_from_new_workers_stops_nothing_that_runs,
+               test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
                test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,
@@ -346,3 +421,7 @@ if __name__ == '__main__':
         fn()
     print('subscription_balance.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))
     sys.exit(1 if FAILURES else 0)
+
+
+if __name__ == '__main__':
+    main()

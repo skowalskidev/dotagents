@@ -11,9 +11,11 @@ SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.jso
   {"subscriptions": [{"provider": "anthropic"|"openai", "plan": "Max", "role": "workers",
                       "reserve_role": "orchestrator"|"reviews", "floor_pct_left": 5,
                       "weekly_reset": {"weekday": "Sat", "time": "18:00", "tz": "Asia/Bangkok"} | null,
+                      "workers_floor_pct_left": <kept from new workers only, optional; the soft stop keeps floor_pct_left>,
                       "resets_at": <epoch Simon stated, optional>, "stated": {"used_pct": 82, "at": <epoch>},
                       "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}],
-   "switch_orders": "off" | absent (off: no order to move the running agents is written or shown)}
+   "switch_orders": "off" | absent (off: no order to move the running agents is written or shown),
+   "prefer": {"provider": "openai", "until": <epoch>, "words": "what he said"} | absent}
 
 POLICY (one decision, recomputed on every reading):
   usable headroom = 100 - used% - floor_pct_left (live reading first, else Simon's stated figure)
@@ -23,6 +25,9 @@ POLICY (one decision, recomputed on every reading):
   worker order    = subs with usable headroom, most urgent first; a sub at its floor drops out of the worker order
                     and keeps only its reserve role (Codex: reviews); every sub at its floor -> order unchanged,
                     soft stop and resume take over (quota_resume.py) and the report names the next reset.
+  preference      = the provider the owner asked to use first (`prefer`), with his words and an end: it leads the worker
+                    order while it has usable headroom, and the numbers decide again at its end or at its floor. A start past
+                    the end asks them itself, whatever order is still on file.
   `apply` writes the order to identity.local.json `workerProviderOrder` (agent_setup.worker_provider_order reads it)
   only when it changes, and records the switch in state/quota/balance-log.jsonl.
 
@@ -32,6 +37,8 @@ Commands:
   apply [--dry-run] [--local]
                        write workerProviderOrder when the decided order differs; when the LEADING provider changes
                        on the Mac hub, flip every machine's overlay and queue the agent migration for the orchestrator
+  prefer <provider> --until <ISO time with zone> --words "<his words>"   |   prefer none
+                       put that provider first until then, at most 14 days ahead, on this machine; then apply --local
   stop-pct <provider>  the soft-stop percent quota_resume.py uses for that provider (100 - floor)
 
 Standard library only; Python 3.9+. QUOTA_NOW, AGENT_HOME, AGENT_IDENTITY_FILE, AGENT_SUBSCRIPTIONS_FILE are seams.
@@ -57,6 +64,7 @@ def subs_path() -> Path:
     return Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE')
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
+PREFER_AHEAD_S = 14 * 86400   # a standing word of his holds two weeks at most
 LEAD_MARGIN = 1.25  # another sub leads the worker order only when it is this many times as urgent
 ASSUMED = 'reset since Simon stated it'   # no meter said it: the stated week is over, so the use is taken as 0
 
@@ -141,6 +149,13 @@ def reading(sub: dict) -> dict:
             'weekly_resets_at': None, 'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
 
 
+def workers_floor(sub: dict) -> float:
+    """The percent no new worker may spend: the sub's floor, or more where it is kept for what already runs. The soft stop reads
+    `floor_pct_left` alone, so what runs on that account goes on."""
+    kept = sub.get('workers_floor_pct_left')
+    return max(float(sub.get('floor_pct_left', 5)), float(kept) if isinstance(kept, (int, float)) and not isinstance(kept, bool) else 0.0)
+
+
 def machine_stop(provider: str, windows: dict, role: str | None = None) -> str | None:
     """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live
     reading; two accounts of one provider are told apart by their weekly reset. Below its floor an account serves only
@@ -162,18 +177,34 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
         sub = min(subs, key=apart)
         if apart(sub) > 1800:
             return None
-    used, floor = max(w['pct'] for w in live), float(sub.get('floor_pct_left', 5))
+    used, floor = max(w['pct'] for w in live), workers_floor(sub)
     if used < 100 - floor or (role and role == sub.get('reserve_role') and used < 95):
         return None
     return '%s account here is %d%% used and keeps %d%%%s' % (
         RUNTIME[provider], round(used), floor, ' for the %s only' % sub['reserve_role'] if sub.get('reserve_role') else '')
 
 
+def preferred() -> dict:
+    """The provider the owner asked to use first, {} when none is asked for or its time is over. 29 Dec 2026: he was low on
+    Claude and asked for Codex first; a second Claude account with a fresh week led the order, and every start went against his word."""
+    asked = (quota_resume.read_json(subs_path(), {}) or {}).get('prefer')
+    if (not isinstance(asked, dict) or not isinstance(asked.get('provider'), str) or asked['provider'] not in RUNTIME
+            or not str(asked.get('words') or '').strip()):
+        return {}
+    until = asked.get('until')
+    return asked if type(until) in (int, float) and 0 < until - quota_resume.now() <= PREFER_AHEAD_S else {}
+
+
+def preference_over() -> bool:
+    """Whether the list still holds a word of his that no longer counts: the order on file may still follow it."""
+    return bool((quota_resume.read_json(subs_path(), {}) or {}).get('prefer')) and not preferred()
+
+
 def decide() -> dict:
     rows = []
     for sub in load_subs():
         r = reading(sub)
-        floor = float(sub.get('floor_pct_left', 5))
+        floor = workers_floor(sub)
         hours = max((r['resets_at'] - quota_resume.now()) / 3600.0, 0.25) if r['resets_at'] else None
         headroom = None if r['used'] is None else max(0.0, 100.0 - r['used'] - floor)
         # The slowest window says how fast this sub can be spent: 8% of a 5-hour window beside 7% of the week made it look 8 times
@@ -204,11 +235,14 @@ def decide() -> dict:
     if lead in order[1:] and best[lead][0] <= best[order[0]][0] and best[order[0]][1] < LEAD_MARGIN * best[lead][1]:  # nearly the same: a move costs more than it brings
         order.remove(lead)
         order.insert(0, lead)
+    asked = preferred()
+    if asked.get('provider') in order:  # one at its floor is not in the order: no word of his spends the reserve
+        order.sort(key=lambda provider: provider != asked['provider'])
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
     if not order and rows:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
         asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
-    return {'rows': rows, 'order': order, 'asks': asks}
+    return {'rows': rows, 'order': order, 'asks': asks, 'prefer': asked}
 
 
 def used_percent(provider: str) -> int | None:
@@ -320,11 +354,37 @@ def cmd_status(args) -> int:
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
             + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
+    if decision['prefer']:
+        asked = decision['prefer']
+        print('asked for first until %s: %s%s' % (quota_resume.clock(asked['until']), asked['provider'],
+                                                  '' if asked['provider'] in decision['order'] else ' (no room left: the others work)'))
     for provider, got in sorted(started_workers().items()):
         print('workers started from this machine on %s: %d today, %d in the last 24 h' % (provider, got['today'], got['24h']))
     for ask in decision['asks']:
         print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
     return 0
+
+
+def cmd_prefer(args) -> int:
+    data = quota_resume.read_json(subs_path(), None)
+    if not isinstance(data, dict) or not data.get('subscriptions'):
+        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
+        return 1
+    if args.provider == 'none':
+        data.pop('prefer', None)
+    else:
+        try:
+            until = dt.datetime.fromisoformat((args.until or '').replace('Z', '+00:00'))
+        except ValueError:
+            until = None
+        ahead = until.timestamp() - quota_resume.now() if until and until.tzinfo else 0
+        if not 0 < ahead <= PREFER_AHEAD_S or not (args.words or '').strip():
+            print('prefer needs --until (an ISO time with its zone, at most 14 days ahead) and --words (what he said)', file=sys.stderr)
+            return 2
+        data['prefer'] = {'provider': args.provider, 'until': int(until.timestamp()), 'words': args.words.strip()}
+    quota_resume.atomic_file.write_text(subs_path(), json.dumps(data, indent=1, ensure_ascii=False) + '\n',
+                                        mode=subs_path().stat().st_mode & 0o777)  # who may read the list stays as it is
+    return cmd_apply(argparse.Namespace(dry_run=False, local=True))
 
 
 def cmd_apply(args) -> int:
@@ -398,6 +458,11 @@ def main(argv=None) -> int:
     p.add_argument('--dry-run', action='store_true')
     p.add_argument('--local', action='store_true', help='this machine only: no overlay fan-out, no switch notice')
     p.set_defaults(fn=cmd_apply)
+    p = sub.add_parser('prefer')
+    p.add_argument('provider', choices=[*RUNTIME, 'none'])
+    p.add_argument('--until', help='ISO time with its zone, at most 14 days ahead')
+    p.add_argument('--words', help='what he said')
+    p.set_defaults(fn=cmd_prefer)
     p = sub.add_parser('stop-pct')
     p.add_argument('provider')
     p.set_defaults(fn=lambda a: print(stop_pct(a.provider) or 'unset') or 0)

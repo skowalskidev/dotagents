@@ -438,7 +438,11 @@ def order():
     """The standing order of the balance, else the chat's own provider."""
     listed = agent_setup.worker_provider_order()
     if listed:
-        return listed
+        try:  # a long turn or a queue can start after his word has ended and before the next reading writes the new order
+            import subscription_balance
+            return (subscription_balance.preference_over() and subscription_balance.decide()['order']) or listed
+        except Exception:  # noqa: BLE001 - the order on file is the last good answer; a start never stops for this
+            return listed
     try:
         return [agent_setup.current_provider() or 'anthropic']
     except ValueError:
@@ -522,9 +526,10 @@ def balance_why(provider):
     try:
         import subscription_balance
         used = subscription_balance.used_percent(provider)
+        asked = subscription_balance.preferred().get('provider') == provider
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
-        used = None
-    return 'first in the balance' + ('' if used is None else ': %d%% used' % used)
+        used, asked = None, False
+    return 'first in the balance' + (' and asked for first' if asked else '') + ('' if used is None else ': %d%% used' % used)
 
 
 def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):
