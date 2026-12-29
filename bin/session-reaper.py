@@ -912,7 +912,7 @@ def image_name(name: str, start: bool = False) -> str:
     return name + ("@" if digest else ":latest")
 
 
-def images_read(now: float) -> tuple | None:
+def images_read(now: float) -> "tuple | None":
     """(image rows, ids a container uses now, {id: last seen in use}), or None when one of Docker's answers fails. Docker keeps no
     last use of an image, so every sweep notes it in STATE/docker-images.json: a container that exists now, or one Docker's short
     event memory still names (a test's `--rm` container is gone within minutes). An image met for the first time, and every one when
