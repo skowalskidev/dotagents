@@ -39,14 +39,16 @@ weak unused dates, explicit preference and worker-only floors; the existing work
 ## Read the meter
 
 DO read every configured plan through the existing hourly config check on every machine, including each Claude
-login folder and Codex. Each signed-in folder gets one native meter attempt per hourly pass, bounded within the
-check's background budget; status-line readings, Codex rate-limit events and fresh explicitly stated figures are
+login folder and Codex. Signed-in folders read side by side, at most 40 seconds each and 45 seconds for the pass;
+late reads fail and their owned children terminate and reap. Age starts at read completion. Status-line readings,
+Codex rate-limit events and fresh explicitly stated figures are
 the local fallbacks. The event timestamp owns age, never an idle file's modification time. Home combines the
-same-boundary snapshots already brought back by hourly checks. A week older than 60 minutes or missing its
+same-boundary snapshots already brought back by hourly checks. A week older than 75 minutes or missing its
 weekly identity is unknown; an unused native week with no reset is measured zero with a weak unknown deadline.
 DO keep where a number was read separate from where that plan is usable now. A remote snapshot names its
 current address and organization beside each reading; provenance alone never promotes an away plan.
-DO queue one open question per unread subscription at home, keyed by provider, address, organization and plan.
+DO queue one open question per unread subscription at home only after two hourly attempts in a row supplied
+no fresh reading, keyed by provider, address, organization and plan. Before then leave usage unknown, without a question.
 Name the usage screen and ask for weekly used percent, reset with timezone and organization. No repeat while
 open; a fresh identified local, remote or manual reading closes it. Never sign in or consume a reset to read it.
 DO allow at most one question per plan in 24 hours from its last opening, even after it closed. A failed reading

@@ -1075,7 +1075,30 @@ def test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader():
         check(time.monotonic()-start < 2 and children[0].poll() is not None, 'native timeout includes waiting for stdout and reaps the meter child')
 
 
+def test_a_late_claude_meter_cannot_reenter_through_its_cache():
+    from unittest.mock import patch
+    import quota_resume as qr
+    elapsed=[0]
+    windows={'seven_day':dict(pct=20,resets_at=T0+86400)}
+    key=dict(account='you@acme.example',organization='org-a')
+    def command(argv,**kwargs):
+        elapsed[0]=41
+        return subprocess.CompletedProcess(argv,0,json.dumps(dict(result='usage fixture',num_turns=0,total_cost_usd=0)))
+    with tempfile.TemporaryDirectory() as temp, patch.object(qr,'state',return_value=Path(temp)), \
+            patch.object(qr.time,'monotonic',side_effect=lambda:elapsed[0]), \
+            patch.object(qr,'login_key',return_value=key), patch.object(qr,'child_env',return_value={}), \
+            patch.object(qr.subprocess,'run',side_effect=command), patch.object(qr,'parse_usage_text',return_value=windows), \
+            patch.object(qr,'record_reading') as save:
+        rejected=False
+        try:
+            qr.read_claude_meter('',timeout=40)
+        except TimeoutError:
+            rejected=True
+        check(rejected and not save.called,'a late Claude result is rejected before writing any native fallback cache')
+
+
 def main():
+    test_a_late_claude_meter_cannot_reenter_through_its_cache()
     every_limit_of_an_account()
     for fn in (test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader, test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
                test_a_usage_command_during_an_organization_switch_is_discarded,

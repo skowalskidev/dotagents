@@ -156,7 +156,7 @@ def reading(sub: dict) -> dict:
                     available_remote=bool(aggregate.get(plan_id(sub), {}).get('available')) and
                     0 <= quota_resume.now() - (aggregate.get(plan_id(sub), {}).get('available_at') or 0) <= READING_AGE_S)
     return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'reset_quality': 'unknown',
-            'source': 'weekly usage unknown (reading older than 60 minutes, expired or failed)'}
+            'source': 'weekly usage unknown (reading older than %d minutes, expired or failed)' % (READING_AGE_S // 60)}
 
 
 def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
@@ -185,8 +185,10 @@ def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
             'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
 
 
-READING_AGE_S = 3600
+READING_AGE_S = 75 * 60
 READ_ATTEMPT_S = 3000  # the existing clock may run every 55 minutes; do not skip alternate hourly passes
+NATIVE_READ_S = 40
+NATIVE_PASS_S = 45
 
 
 def plan_id(sub: dict) -> str:
@@ -245,40 +247,69 @@ def cached_reading(sub: dict) -> dict:
 
 def read_on_clock() -> list:
     """Existing hourly check, one bounded native read per signed-in folder, then existing cached ways for every plan."""
+    import concurrent.futures
     import time
     saved, reads, at = plan_readings(), {}, quota_resume.now()
-    deadline = time.monotonic() + 20
+    deadline = time.monotonic() + NATIVE_PASS_S
+    due, groups = [], {}
     for sub in load_subs():
         ident, folder = plan_id(sub), sub_folder(sub)
         old = saved.get(ident) or {}
         if 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
             continue
-        reading, attempts = {}, []
         group = (sub['provider'], folder)
         identified = sub['provider'] != 'anthropic' or bool(sub_address(sub)) or (
             not sub.get('organization') and len(subs_of('anthropic', folder)) == 1)
-        if signed_in_here(sub) and identified:
-            if group not in reads:
-                try:
-                    budget = min(6, deadline - time.monotonic())
-                    if budget <= 0:
-                        raise TimeoutError('hourly read budget ended')
-                    before = quota_resume.login_key(folder) if sub['provider'] == 'anthropic' else None
-                    windows = (quota_resume.read_claude_meter(folder, unused=True, timeout=budget)
-                               if sub['provider'] == 'anthropic' else quota_resume.read_codex_meter(timeout=budget))
-                    after = quota_resume.login_key(folder) if before else None
-                    reads[group] = ({'windows': windows, 'read_at': at, 'source': 'live native %s reading' % RUNTIME[sub['provider']]}
-                                    if before == after and usable_week(sub, {'windows': windows}, at) else {})
-                except Exception as exc:  # an idle or failed meter cannot stop the hourly checks
-                    reads[group] = {}
-                    attempts.append('native: ' + type(exc).__name__)
-            reading = reads[group]
-        else:
-            attempts.append('native: this plan is not signed in here')
+        active = signed_in_here(sub) and identified
+        due.append((sub, group, active))
+        if active:
+            groups.setdefault(group, sub)
+
+    def native(group):
+        provider, folder = group
+        started = time.monotonic()
+        try:
+            budget = min(NATIVE_READ_S, deadline - started - 2)  # leave time for the owned child to terminate and reap
+            if budget <= 0:
+                raise TimeoutError('hourly read budget ended')
+            before = quota_resume.login_key(folder) if provider == 'anthropic' else None
+            windows = (quota_resume.read_claude_meter(folder, unused=True, timeout=budget) if provider == 'anthropic'
+                       else quota_resume.read_codex_meter(timeout=budget))
+            ended = quota_resume.now()
+            if time.monotonic() - started > budget or time.monotonic() > deadline:
+                raise TimeoutError('native reading ended late')
+            after = quota_resume.login_key(folder) if before else None
+            if before != after:
+                raise ValueError('native login changed while reading')
+            return {'windows': windows, 'read_at': ended, 'source': 'live native %s reading' % RUNTIME[provider]}, before, ''
+        except Exception as exc:
+            return {}, None, 'native: ' + type(exc).__name__
+
+    # A native reader saves its own cache before returning. Freeze fallbacks first so a rejected late result
+    # cannot re-enter this pass through that cache; their original event time is checked again at completion.
+    fallbacks = {plan_id(sub): cached_reading(sub) for sub, _, _ in due}
+    if groups:
+        pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(groups))
+        jobs = {pool.submit(native, group): group for group in groups}
+        done, late = concurrent.futures.wait(jobs, timeout=max(0, deadline-time.monotonic()))
+        for job, group in jobs.items():
+            reads[group] = job.result() if job in done else ({}, None, 'native: pass timeout')
+            if job in late:
+                job.cancel()
+        pool.shutdown(wait=False, cancel_futures=True)
+    for sub, group, active in due:
+        ident = plan_id(sub)
+        reading, key, error = reads.get(group, ({}, None, 'native: this plan is not signed in here')) if active else ({}, None, 'native: this plan is not signed in here')
+        if sub['provider'] == 'anthropic' and (sub_address(sub) or sub.get('organization')) and not quota_resume.login_matches(key or {}, sub_key(sub)):
+            reading = {}
+        if reading and not usable_week(sub, reading):
+            reading = {}
+        attempts = [error] if error else []
         if not fresh_reading(reading):
             attempts.append('existing status line/session log/manual reading')
-            reading = cached_reading(sub)
-        saved[ident] = {'attempted_at': at, 'reading': reading or {'read_at': 0, 'windows': {}, 'source': 'unknown'},
+            candidate = fallbacks.get(ident) or {}
+            reading = candidate if fresh_reading(candidate) and usable_week(sub, candidate) else {}
+        saved[ident] = {'attempted_at': quota_resume.now(), 'reading': reading or {'read_at': 0, 'windows': {}, 'source': 'unknown'},
                         'attempts': attempts}
     quota_resume.write_json(quota_resume.state() / 'subscription-readings.json', saved)
     return []  # home aggregates failed readings before asking once, never a repair job on every machine
@@ -287,10 +318,12 @@ def read_on_clock() -> list:
 def reading_snapshot() -> dict:
     out = {}
     for sub in load_subs():
-        row = (plan_readings().get(plan_id(sub)) or {}).get('reading') or cached_reading(sub)
+        saved = plan_readings().get(plan_id(sub)) or {}
+        candidates = [saved.get('reading') or {}, cached_reading(sub)]
+        row = max((r for r in candidates if fresh_reading(r) and usable_week(sub, r)), key=lambda r:r['read_at'], default={})
         current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
         out[plan_id(sub)] = dict(row, current_login={k: current.get(k) or '' for k in ('account','organization')},
-                                access_at=quota_resume.now())
+                                access_at=quota_resume.now(), attempted_at=saved.get('attempted_at') or 0)
     return out
 
 
@@ -427,7 +460,19 @@ def report_readings(snapshots: list, root: Path, at: float) -> dict:
     """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
     import obligations
     readings = collect_readings(snapshots, at)
-    quota_resume.write_json(quota_resume.state() / 'subscription-aggregate.json', readings)
+    path = quota_resume.state() / 'subscription-aggregate.json'
+    streaks = (quota_resume.read_json(path, {}) or {}).get('_attempts') or {}
+    local = plan_readings()
+    for sub in load_subs():
+        key = plan_id(sub)
+        old = streaks.get(key) or {}
+        markers = [(s.get(key) or {}).get('attempted_at') or 0 for s in snapshots] + [(local.get(key) or {}).get('attempted_at') or 0]
+        attempted = max((stamp for stamp in markers if 0 < stamp <= at), default=0)
+        if readings[key]:
+            streaks[key] = {'at': max(old.get('at') or 0, attempted), 'failed': 0}
+        elif attempted > (old.get('at') or 0) and attempted - (old.get('at') or 0) >= READ_ATTEMPT_S:
+            streaks[key] = {'at': attempted, 'failed': (old.get('failed') or 0)+1}
+    quota_resume.write_json(path, dict(readings, _attempts=streaks))
     items = obligations.store_state(root)[0]
     for sub in load_subs():
         ident = 'subscription-reading-' + plan_id(sub)
@@ -435,12 +480,12 @@ def report_readings(snapshots: list, root: Path, at: float) -> dict:
         if readings[plan_id(sub)]:
             if old.get('state') in ('open', 'blocked'):
                 obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'fresh identified weekly reading obtained'}, blocking=False)
-        elif old.get('state') not in ('open', 'blocked') and at - (old.get('last_opened_at') or old.get('ts') or 0) >= 86400:
+        elif (streaks.get(plan_id(sub)) or {}).get('failed', 0) >= 2 and old.get('state') not in ('open', 'blocked') and at - (old.get('last_opened_at') or old.get('ts') or 0) >= 86400:
             label = '%s %s, %s, organization %s' % (sub['provider'], sub.get('plan') or '', sub_address(sub) or 'address unstated', sub.get('organization') or 'unstated')
             screen = 'Claude Code /usage (Current week, all models)' if sub['provider'] == 'anthropic' else 'ChatGPT Settings > Usage (Codex weekly limit)'
             obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-reading', 'owner': 'orchestrator',
                 'last_opened_at': at,
-                'item': 'QUESTION FOR SIMON: %s: hourly native read and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
+                'item': 'QUESTION FOR SIMON: %s: two hourly attempts and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
                 'next': 'wait for one answer; record its stated used_pct and at on this exact subscription; no login or reset action'}, blocking=False)
     lines = record_daily(readings, at)
     day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()

@@ -219,6 +219,14 @@ class FarMachines(Case):
 
 
 class Balance(Case):
+    def test_quota_reports_validate_at_completion_not_the_pass_start(self):
+        import subscription_balance as sb
+        with mock.patch.object(cc, 'now', return_value=NOW+30), \
+                mock.patch.object(cc, 'far_reads', return_value={}), \
+                mock.patch.object(sb, 'report_readings', return_value={'unknown': 0}) as report:
+            cc.quota_reports({'readings': {}})
+        self.assertEqual(report.call_args.args[2], NOW+30)
+
     def test_native_quota_signal_is_present_only_after_the_exact_plan_aggregate_was_read(self):
         import orchestrator_log
         for quota, expected in (({},None),({'unknown':2},2),({'unknown':0},0)):
@@ -257,7 +265,7 @@ class Balance(Case):
         self.assertEqual(self.read((0, 4), mine={"first_since": NOW - 3600}), {})
         self.assertEqual(list(self.read((0, 4), mine={"first_since": NOW - 4 * 3600})), ["idle"])
         self.assertEqual(self.read((1, 0), {"box": (("openai", "anthropic"), (0, 0))}, theirs={"unread": ["openai Pro"]}),
-                         {"unread": "a signed-in subscription's meter was not read for 60 minutes: box openai Pro"})
+                         {"unread": "a signed-in subscription's meter was not read for 75 minutes: box openai Pro"})
 
     def test_machines_that_read_other_accounts_may_hold_another_order(self):
         far = {"box": (("anthropic", "openai"), (0, 1))}

@@ -527,13 +527,13 @@ def quota_readings():
     return sb.read_on_clock()
 
 
-def quota_reports(here, at):
+def quota_reports(here, at=None):
     """Remote snapshots already use the hourly check transport. Only home asks or publishes daily measurements."""
     import subscription_balance as sb
     snapshots = [{key: dict(row, origin=machine()) for key, row in (here.get("readings") or {}).items()}]
     snapshots.extend({key: dict(row, origin=name) for key, row in ((last.get("balance") or {}).get("readings") or {}).items()}
                      for name, (_, last) in far_reads().items())
-    return sb.report_readings(snapshots, BIN.parent, at)
+    return sb.report_readings(snapshots, BIN.parent, now() if at is None else at)
 
 
 def waiting_long(first):
@@ -551,6 +551,7 @@ def waiting_long(first):
 def balance():
     """28 Dec 2026: the provider first in the order got no worker all day, and the servers had another order. The launches of every
     machine stand in its own log, so this reads them where the hourly checks of the other machines already stand."""
+    import subscription_balance as sb
     here = balance_here()
     order = here["order"]
     if not order:
@@ -565,7 +566,7 @@ def balance():
         found.append(("orders", f"the machines' worker orders differ: here {arrow(order)}, {', '.join(differ)}"))
     unread = [f"{name} {plan}" for name, got in every for plan in got.get("unread") or []]
     if unread:
-        found.append(("unread", f"a signed-in subscription's meter was not read for 60 minutes: {', '.join(unread)}"))
+        found.append(("unread", f"a signed-in subscription's meter was not read for {sb.READING_AGE_S // 60} minutes: {', '.join(unread)}"))
     counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for _, got in every) for provider in here["started"]}
     first, rest = order[0], sum(n for provider, n in counts.items() if provider != order[0])
     since = max(got.get("first_since") or 0 for _, got in every if (got.get("order") or [None])[0] == first)
@@ -957,7 +958,7 @@ def run():
         with contextlib.suppress(Exception):  # the reading is kept without it
             result["balance"] = balance_here()
             if home and not os.environ.get("AGENT_CHECKS_NOW"):
-                result["quota"] = quota_reports(result["balance"], at)
+                result["quota"] = quota_reports(result["balance"])  # use completion time, not this pass's start
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
         if not os.environ.get("AGENT_CHECKS_NOW"):
             with contextlib.suppress(Exception):

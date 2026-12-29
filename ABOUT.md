@@ -46,9 +46,11 @@ When two eligible plans use the same provider, new starts prefer the plan with t
 a machine signed in to it has room. Load and capacity choose among machines on that plan. The selected address
 and organization stay in the placement receipt and are checked by the launcher before the new worker starts.
 
-The existing hourly checks read every configured plan on each machine. Native meter reads fall back to saved
-status-line or session readings, then the home check combines the other machines' readings. A week older than
-60 minutes is unknown. At most one question per plan per 24 hours names its usage screen and the weekly number to send,
+The existing hourly checks read every configured plan on each machine. Different signed-in folders read in
+parallel, with 40 seconds per native read and 45 seconds for the pass; the reading's age starts when it ends.
+Native reads fall back to saved status-line or session readings, then home combines the other machines' readings.
+A week older than 75 minutes is unknown. Two hourly attempts in a row without a fresh reading open a question
+that names its usage screen and the weekly number to send. At most one question per plan per 24 hours opens,
 including after an earlier question closed. Until then, a failed reading remains unknown.
 Reading provenance stays separate from current access: a remote plan leads only with its exact current login
 in the same machine snapshot. Reset-loss coverage over six hours stays unknown, including early refreshes.

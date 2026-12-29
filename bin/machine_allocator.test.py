@@ -5035,7 +5035,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         offered['organization']='org-a'
         self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
         offered['organization']='org-b'
-        offered['read_at']=self.at-3601
+        offered['read_at']=self.at-self.sb.READING_AGE_S-1
         self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
 
 

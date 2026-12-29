@@ -611,21 +611,27 @@ def own_windows(folder: str, key: dict | None = None) -> dict:
 def read_claude_meter(folder: str | None = None, unused: bool = False, timeout: float = 90) -> dict:
     """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0). A week nobody has
     used yet states 0 % and no reset time: with `unused` it is given as 0 % with reset 0, and it is not saved."""
+    deadline = time.monotonic() + timeout
     folder = login_folder() if folder is None else folder
     env = dict(child_env(), AGENT_DELEGATED_WORKER='1')
     env.pop('CLAUDE_CONFIG_DIR', None)
     if folder:
         env['CLAUDE_CONFIG_DIR'] = folder
     identity = login_key(folder)
+    budget = deadline - time.monotonic()
+    if budget <= 0:
+        raise TimeoutError('Claude meter deadline ended')
     out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
                          stdin=subprocess.DEVNULL,  # it reads what waits there: the rest of a caller's script was gone on 28 Dec 2026
-                         timeout=timeout, env=env, cwd=str(state()))
+                         timeout=budget, env=env, cwd=str(state()))
     if login_key(folder) != identity:
         return {}  # a result from another login cannot name, save or judge this one's meter
     data = json.loads(out.stdout)
     if data.get('num_turns') or data.get('total_cost_usd'):
         raise RuntimeError('/usage ran a model turn; not used as a meter')
     windows = parse_usage_text(data.get('result', ''))
+    if time.monotonic() > deadline:
+        raise TimeoutError('Claude meter ended late; not cached')
     if windows:
         shared = {k: w for k, w in own_windows(folder, identity).items() if k in SHARED}   # /usage names every other limit there is
         record_reading(folder, {**shared, **windows}, 'usage-command', sure=True, read_as=identity)
@@ -640,6 +646,7 @@ def read_codex_meter(timeout: float = 30) -> dict:
     """Codex app-server `account/rateLimits/read` (codex app-server generate-json-schema): the same numbers as
     chatgpt.com/settings/usage. Sends only initialize and that read; never account/rateLimitResetCredit/consume."""
     import selectors
+    deadline = time.monotonic() + timeout
     proc = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, env=child_env())
     try:
@@ -647,7 +654,6 @@ def read_codex_meter(timeout: float = 30) -> dict:
                         {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read', 'params': None}):
             proc.stdin.write(json.dumps(message) + '\n')
         proc.stdin.flush()
-        deadline = time.monotonic() + timeout
         result = None
         pending = b''
         with selectors.DefaultSelector() as selector:
@@ -670,6 +676,8 @@ def read_codex_meter(timeout: float = 30) -> dict:
         proc.wait(timeout=2)
         proc.stdin.close()
         proc.stdout.close()
+    if time.monotonic() > deadline:
+        return {}  # the child is reaped; a late result must not become a fresh fallback cache
     limits = (result or {}).get('rateLimits') or {}
     windows = {}
     for key in ('primary', 'secondary'):
