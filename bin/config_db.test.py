@@ -479,6 +479,17 @@ class Real(unittest.TestCase):
         room = db.waiting_room("personal")
         self.assertEqual((len(db.kept(room)), len(db.kept(room, "refused"))), (0, 1))
 
+    def test_an_error_postgres_gives_on_one_row_is_refused(self):
+        """Class XX counted as away for the pooler's sake, so a row Postgres itself fails on would have waited for ever."""
+        self.sql("create function public.fails_on_one() returns trigger language plpgsql as $$ begin if new.check_name = 'broken' then "
+                 "raise exception 'boom' using errcode = 'XX000'; end if; return new; end $$; "
+                 "create trigger fails_on_one before insert on config.evidence for each row execute function public.fails_on_one()")
+        self.addCleanup(self.sql, "drop trigger fails_on_one on config.evidence; drop function public.fails_on_one()")
+        code, answer, _ = call("add", "evidence", f"commit_sha={SHA}", "check_name=broken", "result=pass")
+        self.assertNotIn("queued", answer)
+        self.assertIn("XX000", answer["refused"])
+        self.assertEqual(db.kept(db.waiting_room("personal")), [])
+
     def test_each_machine_keeps_its_reading_for_the_others_once_a_day(self):
         self.good("read", "task_open")
         with mock.patch.object(db, "of_a_test", return_value=False), mock.patch.dict(os.environ, CONFIG_DB_MACHINE="box"):

@@ -402,6 +402,7 @@ CONTRACTS: dict[str, dict] = {
             "A check that belongs to the profile runs on the one machine that holds the turn. Of 8 callers at one moment 1 gets it; a holder that wakes up after its end gets CF001 on every write, also before anybody took over (Turns).",
             "A server reads the database of each profile it has a connection for, without the turn, and each real run starts one drain of the waiting writes (bin/config_checks.test.py Runs).",
             "Without a config database, or while it is away, every other check runs.",
+            "A database that has not answered the turn for a day is one red finding, whatever the reason (bin/config_checks.test.py).",
             "The supervisor's pass starts it once in 55 minutes on every machine that has the config, in the background; a start that fails never stops the pass (bin/supervisor.test.py test_the_configs_own_checks_start_once_an_hour_on_any_machine_and_never_stop_the_pass).",
             "The home machine reads the time of the last hourly check of every other machine over ssh: none, or one older than 3 hours, is red by name; a quiet, ruled out or silent machine is left to the look at the machines (bin/config_checks.test.py FarMachines).",
             "A refusal by a hook that is gone is no open row (bin/config_checks.test.py test_a_refusal_by_a_guard_that_is_gone_is_no_open_row).",

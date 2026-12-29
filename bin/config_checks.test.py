@@ -649,13 +649,24 @@ class Counts(Case):
         self.run_with({}, code=75)
         self.assertTrue([1 for w, _ in self.run_with({})[1] if w == "kpi_reading"])
 
-    def test_while_supabase_refuses_the_home_machine_checks_without_a_turn(self):
-        refused = (75, {"ok": False, "away": "Supabase refuses this project, over the free plan: read-only"})
-        for home, state in ((True, "red"), (False, "skip")):
-            with mock.patch.object(cc, "is_home", return_value=home), mock.patch.object(cc, "connected", return_value=[]), \
-                    mock.patch.object(cc, "has_database", return_value=True), mock.patch.object(cc, "ask_database", return_value=refused):
-                checks = self.answers(database=("red", [("acme:refused", "acme: refused")], ""))["checks"]
-            self.assertEqual(checks["database"]["state"], state, home)
+    def test_a_database_that_stays_away_a_day_raises_one_finding(self):
+        """A paused project was only "away": the home machine skipped the database check for days and nothing said so."""
+        answer = [(75, {"ok": False, "away": "connection refused"})]
+
+        def at(hours):
+            with mock.patch.dict(os.environ, AGENT_CHECKS_NOW=str(NOW + hours * 3600)), mock.patch.object(cc, "has_database", return_value=True), \
+                    mock.patch.object(cc, "connected", return_value=[]), mock.patch.object(cc, "ask_database", lambda *a, **k: answer[0]):
+                return self.answers()["checks"]["database"]
+        self.assertEqual([at(0)["state"], at(23)["state"]], ["skip", "skip"])
+        late = at(25)
+        self.assertEqual((late["state"], list(late["found"]), late["found"]["away"]["since"]), ("red", ["away"], NOW))
+        self.assertIn("has not answered this machine since", late["found"]["away"]["text"])
+        self.assertIn("connection refused", late["found"]["away"]["text"])
+        self.assertEqual(at(26)["found"]["away"]["text"], late["found"]["away"]["text"], "one finding, not a new one each hour")
+        kept, answer[0] = answer[0], (0, {"rows": [None]})  # it answers: another machine has the turn
+        self.assertEqual(at(27)["state"], "skip")
+        answer[0] = kept
+        self.assertEqual(at(60)["state"], "skip", "the day is counted from the start anew")
 
     def test_only_the_machine_with_the_turn_checks_the_database(self):
         result, said = self.run_with({}, fence=None)

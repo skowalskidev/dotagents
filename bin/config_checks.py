@@ -45,6 +45,8 @@ import atomic_file  # noqa: E402
 
 EACH_S, ALL_S, TURN = 25, 50, "config-checks"
 KEEP_CHANGES, SHOWN = 2000, 5
+ELSEWHERE = "another machine has the turn, or did it this hour"
+AWAY_S = 86400  # a database that has not answered this long is one finding, whatever the reason: paused, refused, unreachable
 STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
@@ -731,7 +733,7 @@ def take_turn():
     if code:
         return None, answer.get("away") or answer.get("refused") or "the database did not answer"
     fence = (answer["rows"] or [None])[0]   # one number, or null
-    return fence, "" if fence is not None else "another machine has the turn, or did it this hour"
+    return fence, "" if fence is not None else ELSEWHERE
 
 
 def read_last():
@@ -872,7 +874,8 @@ def run():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return None
-        at, before = now(), read_last().get("checks", {})
+        last = read_last()
+        at, before = now(), last.get("checks", {})
         FAR.clear()
         skip, fence, base, home = {}, None, has_database(), True
         with contextlib.suppress(subprocess.SubprocessError, OSError):
@@ -884,8 +887,9 @@ def run():
         why = "no config database for this folder's profile"
         if base and not server:
             fence, why = take_turn()
-        import config_db
-        if fence is None and not server and not (home and str(why).startswith(config_db.REFUSES_US)):  # for days: home checks on without a turn
+        # Since when the database has not answered the turn; none once it does.
+        away = (last.get("away_since") or at) if base and not server and fence is None and why != ELSEWHERE else None
+        if fence is None and not server:
             skip.update({n: why for n in once})
         after = {}
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
@@ -901,6 +905,9 @@ def run():
         pool.shutdown(wait=False, cancel_futures=True) if sys.version_info >= (3, 9) else pool.shutdown(wait=False)
         for name, reason in skip.items():
             after[name] = {"state": "skip", "found": {}, "why": reason, "read_at": None}
+        if away and at - away >= AWAY_S:  # the database check cannot run, and until now nothing said so
+            text = f"the config database has not answered this machine since {time.strftime('%d %b %H:%M', time.localtime(away))}: {why[:150]}"
+            after["database"] = {"state": "red", "found": {"away": {"text": text, "since": away}}, "why": "", "read_at": at}
         ran = repair(after, at)
         note_changes(before, after, at)
         with contextlib.suppress(Exception):  # the reading is kept, whatever the store of open work says
@@ -922,7 +929,7 @@ def run():
             told = ", ".join(f"{n} {after[n]['state']} {len(after[n]['found'])}" for n in once)
             ask_database("do", "turn_end", name=TURN, fence=str(fence), result=told, next_in="55 minutes")
         result = {"at": at, "machine": machine(), "seconds": round(time.time() - at, 1) if not os.environ.get("AGENT_CHECKS_NOW") else 0,
-                  "database": base, "checks": {n: after[n] for n in CHECKS}}
+                  "database": base, "away_since": away, "checks": {n: after[n] for n in CHECKS}}
         with contextlib.suppress(Exception):  # the reading is kept without it
             result["balance"] = balance_here()
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)

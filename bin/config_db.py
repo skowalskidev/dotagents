@@ -59,7 +59,6 @@ RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour 
 STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
 PASSES_ON = {"query", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
 # What a project over the free plan answers: a 402 name from the API's list, or Postgres refusing a write in read-only mode (25006).
-REFUSES_US = "Supabase refuses this project"  # how the reason of a Restricted starts
 RESTRICTED = re.compile(r"exceed_\w*quota|payment required|project (?:is |has been )?restricted|fair use polic", re.I)
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
 # What a bare read shows: open rows, only the columns a turn needs.
@@ -263,9 +262,11 @@ def query(profile, login, sql, limit_s=ANSWER_S):
     said = " ".join(done.stderr.split())[-300:]
     # Only the server's own error decides: an error with a code quotes the row in its DETAIL, and a row may hold any words.
     if error.group(1) == "25006" if error else RESTRICTED.search(done.stderr):
-        raise Restricted(f"{REFUSES_US}, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
-    # Class 57, 08, 53 and XX: the server is stopping, the line broke, it is full, the pooler failed. Not an answer to this statement.
-    if error and error.group(1)[:2] not in ("57", "08", "53", "XX"):
+        raise Restricted(f"Supabase refuses this project, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
+    # Class 57, 08 and 53: the server is stopping, the line broke, it is full. XX without a LOCATION line comes from the pooler. None of
+    # these answers this statement. With that line Postgres itself failed on it: kept as away, its row would be sent again for ever.
+    poolers = error and error.group(1)[:2] == "XX" and not re.search(r"^LOCATION:  ", done.stderr, re.M)
+    if error and error.group(1)[:2] not in ("57", "08", "53") and not poolers:
         raise Refused(f"{error.group(1)}: {error.group(2)}")
     raise Away(said or f"psql ended with {done.returncode}")
 

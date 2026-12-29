@@ -30,6 +30,7 @@ pooler's too. Its month starts on the day the organization was made; the dashboa
 - Over the month's limit Supabase may [answer 402, make the database read-only or pause the project](https://supabase.com/docs/guides/platform/billing-faq)
   until the next month starts. The config then works as with a database that is away: work goes on from the local files, writes wait and
   none is marked refused, a merge goes by the files, and the check names the cause in one line. A paid plan needs the human's yes.
+- A database that has not answered for a day, whatever the reason, is one finding of the hourly checks.
 
 ## Set up one profile: one sign-in, once (Mac or Linux, about 5 minutes)
 
