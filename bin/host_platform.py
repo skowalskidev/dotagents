@@ -569,25 +569,43 @@ def mac_memory_capacity():
             'psi_memory_some10': None}
 
 
-def _account_windows():
+def _account_key():
+    try:
+        import quota_resume
+        return quota_resume.login_key('')
+    except Exception:
+        return {}
+
+
+def _account_windows(identity=None):
     """This machine's own usage windows per agent ({'claude': {window: {pct, resets_at}}, 'codex': ...}): the figures
     its sessions reported last, no login and no request. Each machine may be signed in to a different account."""
     try:
         import quota_resume
-        return {'claude': quota_resume.claude_windows(''), 'codex': quota_resume.codex_windows()}  # the default login's
+        identity = quota_resume.login_key('') if identity is None else identity
+        reading = quota_resume.read_json(quota_resume.reading_file(''), {}) or {}
+        return {'claude': quota_resume.signed_in_windows(reading, identity.get('account') or '', identity),
+                'codex': quota_resume.codex_windows()}  # both the windows and their name use this exact captured key
     except Exception:  # noqa: BLE001 - an unreadable meter never costs the load reading
         return {}
 
 
-def _quota_placement():
+def _quota_placement(identity=None):
     """Only existing local metadata, never a native meter request on the placement path."""
     try:
         import quota_resume
         import subscription_balance
-        return {'quota_plans': subscription_balance.placement_snapshot(),
-                'account_logins': {'claude': quota_resume.login_key('')}}
+        identity = quota_resume.login_key('') if identity is None else identity
+        return {'quota_plans': subscription_balance.placement_snapshot(identity),
+                'account_logins': {'claude': identity}}
     except Exception:
         return {}  # missing metadata leaves ordinary placement and the session soft stop intact
+
+
+def _account_probe():
+    identity = _account_key()
+    return {'accounts': _account_windows(identity), 'account_logins': {'claude': identity},
+            **_quota_placement(identity)}
 
 
 def _heavy_steps():
@@ -652,8 +670,7 @@ def load():
             'psi_cpu_some10': _psi_some10('cpu'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
-            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows(), 'heavy': _heavy_steps(),
-            **_quota_placement()}
+            'agents': _agent_count(), 'cores': cores, 'heavy': _heavy_steps(), **_account_probe()}
     history = average.pop('cpu_history', None)
     result.update(average)
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None

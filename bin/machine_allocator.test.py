@@ -4992,6 +4992,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         for _ in range(3):
             pick=alloc.place(self.fleet,self.loads,task())['placements'][0]
             self.assertEqual(pick['name'],'spare')
+            self.assertEqual(pick.get('account_login'),self.sb.sub_key(self.subs[1]),'native login recheck retains the identity whose floor was admitted')
             self.assertEqual((pick['balance_plan']['account'],pick['balance_plan']['organization'],pick['balance_plan']['used']),
                              ('you@acme.example','org-b',10))
         # The winning plan is a strict preference while it has room, not a quota share or a capacity bypass.

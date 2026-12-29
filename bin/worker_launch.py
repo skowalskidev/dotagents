@@ -335,6 +335,11 @@ def place_worker_once(args, boundary):
         fcntl.flock(lock, fcntl.LOCK_EX)
         loads, _ = machine_allocator.live_loads(data)
         machines = [m for m in data['machines'] if needs == 'any' or (m.get('audit') or {}).get('os') == needs]
+        if getattr(args, 'fallback_on', None):
+            target = machine_allocator.machine_alias({'machines': machines}, args.fallback_on)
+            if target is None:
+                return machine_allocator.REFUSED, None, 'explicit fallback machine is not eligible'
+            machines = [target]  # the verified explicit machine stays; all ordinary admission checks still run
         now_ts = time.time()
         machine_allocator.apply_reservations(data, loads, now_ts)
         # A native task has only its platform eligible; CPU saturation does not send it to Linux.
@@ -389,6 +394,7 @@ def place_worker_once(args, boundary):
                 if getattr(args,'launch_id',None):
                     task['launch_id'] = args.launch_id
                     args.owns_reservation = True
+                args.placed_provider = provider
                 args.placement_evidence = dict(
                     getattr(args, 'value_evidence', {}), task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
                                                load_before=machine_allocator.load_snapshot(loads),
@@ -526,7 +532,7 @@ def balance_why(provider, selected_plan=None):
     try:
         import subscription_balance
         selected = selected_plan if selected_plan and selected_plan.get('provider') == provider else None
-        used = round(selected['used']) if selected and selected.get('used') is not None else subscription_balance.used_percent(provider)
+        used = (round(selected['used']) if selected.get('used') is not None else None) if selected is not None else subscription_balance.used_percent(provider)
         assumed = selected.get('assumed', False) if selected else subscription_balance.leading_row(provider).get('assumed', False)
         asked = subscription_balance.preferred().get('provider') == provider
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
@@ -1292,6 +1298,21 @@ def registered_checkout(origin, ssh_on, run):
     return str(repo_freshness.locate(slug))
 
 
+def release_launch_reservation(args, force=False):
+    """Release only this logical launch's charge, before a proven-not-started provider is placed again."""
+    if not getattr(args, 'owns_reservation', False) and not force:
+        return
+    path = machine_allocator.reservations_path()
+    if path.exists():
+        with open(str(path)+'.lock','a') as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            rows = machine_allocator._rows(time.time())
+            kept = [r for r in rows if (r.get('task') or {}).get('launch_id') != args.launch_id]
+            if len(kept) != len(rows):
+                machine_allocator._write_rows(path,kept)
+    args.owns_reservation = False
+
+
 def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before_start=None, parent_scope=None):
     args = copy.copy(args)
     import session_rotate
@@ -1301,6 +1322,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
     args.brief = agent_setup.worker_brief_task(args.brief)
     args.launch_id = getattr(args, 'launch_id', None) or uuid.uuid4().hex
     args.owns_reservation = False
+    args.__dict__.pop('placed_provider', None)
     args.parent_scope=parent_scope
     def starting():
         if before_start:
@@ -1309,14 +1331,7 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
     try:
         return launch_worker(args,run,sleep,placement,starting)
     finally:
-        if args.owns_reservation:
-            path = machine_allocator.reservations_path()
-            with open(str(path)+'.lock','a') as lock:
-                fcntl.flock(lock,fcntl.LOCK_EX)
-                rows = machine_allocator._rows(time.time())
-                kept = [r for r in rows if (r.get('task') or {}).get('launch_id')!=args.launch_id]
-                if len(kept)!=len(rows):
-                    machine_allocator._write_rows(path,kept)
+        release_launch_reservation(args)
 
 
 def ship_off_problem(brief):
@@ -1407,6 +1422,7 @@ def worktree_guard():
 
 
 def launch_worker(args, run, sleep, placement, before_start):
+    original = copy.copy(args)  # restore source checkout, explicit target and task text before another provider's placement
     args.role, args.deep = worker_role(args, run)
     if bare_macos_preference(args):
         args.needs = 'any'
@@ -1429,12 +1445,15 @@ def launch_worker(args, run, sleep, placement, before_start):
     if args.on == 'here':
         args.on = None
     ident = identity()
+    fallback_source = getattr(args, 'fallback_source', None)
     try:
         requested_dest = placement is not None or (explicit and args.on and Path(cwd).is_absolute())
         # A destination-only Linux path identifies a registered checkout without a local Git probe.
-        remote_layout = None if requested_dest else foreign_checkout(cwd)
+        remote_layout = None if requested_dest or fallback_source else foreign_checkout(cwd)
         foreign_home = remote_layout is not None
-        if requested_repo or foreign_home:
+        if fallback_source:
+            expected_origin, boundary = fallback_source
+        elif requested_repo or foreign_home:
             expected_origin = registered_origin(requested_repo or remote_layout[2])
             problem = connector_fallback.brief_problem(args.brief, '', remote=expected_origin)
             if problem:
@@ -1494,7 +1513,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             return machine_allocator.BUSY, {'name': args.name, 'error': 'machine quiet by verified sleep order'}
         ssh_on, herdr_on = targets(args.on, run)
         args.native_target = (ssh_on,herdr_on)
-        if requested_repo:
+        if fallback_source or requested_repo:
             args.cwd = registered_checkout(expected_origin,ssh_on,run)
         elif foreign_home:
             args.cwd = destination_cwd('~/'+remote_layout[1],args.on,run,ssh_on=ssh_on)
@@ -1519,7 +1538,7 @@ def launch_worker(args, run, sleep, placement, before_start):
     boundary = target_boundary
     args.boundary = boundary
     args.project_origin = expected_origin
-    if requested_repo or foreign_home:
+    if fallback_source or requested_repo or foreign_home:
         args.project_cwd = args.cwd
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
@@ -1545,9 +1564,12 @@ def launch_worker(args, run, sleep, placement, before_start):
         if twin:
             return 2, {'name': args.name, 'error': f'a live terminal already has this name ({twin.get("address")}); '
                                                    'do not launch again, message it with hc send'}
-    tried = []
+    tried = list(getattr(args, 'prior_provider_failures', []) or [])
     stops, waiting = getattr(args, 'box_stops', None) or {}, []
-    for provider in provider_choice(args):
+    providers = provider_choice(args)
+    placed = getattr(args, 'placed_provider', None) or next((p for p, agent in AGENT_KIND.items()
+              if agent == (pick.get('login') or {}).get('agent')), None) or providers[0]
+    for provider in [placed]:
         if provider in stops:   # this box's own login is at its stop: a fall-through never starts there
             waiting.append(stops[provider])
             tried.append({'provider': provider, 'reason': stops[provider]})
@@ -1560,7 +1582,10 @@ def launch_worker(args, run, sleep, placement, before_start):
         if available is None:
             return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
         selected_plan = pick.get('balance_plan') or {}
-        problem = login_problem(provider, boundary, ssh_on, ident, run, profile, selected_plan=selected_plan) if available else (
+        admission_key = pick.get('account_login') or {}
+        checked_plan = selected_plan if selected_plan.get('provider') == provider else (
+            dict(admission_key, provider=provider) if admission_key and (pick.get('login') or {}).get('agent') == AGENT_KIND[provider] else {})
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile, selected_plan=checked_plan) if available else (
             readiness_reasons[0] if readiness_reasons else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
@@ -1645,8 +1670,10 @@ def launch_worker(args, run, sleep, placement, before_start):
                 return 1, maybe_started(args.name, pick['name'], 'native worker birth unverified: ' + wrong)
             if tried:
                 args.provider_why = '; '.join('%s skipped: %s' % (t['provider'], t['reason']) for t in tried)
-            elif selected_plan.get('provider') == provider and str(args.provider_why).startswith('first in the balance'):
-                args.provider_why = balance_why(provider, selected_plan)
+                if checked_plan.get('provider') == provider:
+                    args.provider_why += '; ' + balance_why(provider, checked_plan)
+            elif checked_plan.get('provider') == provider and str(args.provider_why).startswith('first in the balance'):
+                args.provider_why = balance_why(provider, checked_plan)
             args.verified_terminal = native
             receipt_needs = None
             try:
@@ -1683,6 +1710,22 @@ def launch_worker(args, run, sleep, placement, before_start):
         tried.append({'provider': provider, 'reason': reason})
         print(f'worker_launch: {provider} did not start {args.name}: {reason}; trying the next provider',
               file=sys.stderr)
+    remaining = providers[providers.index(placed)+1:] if placed in providers else []
+    if remaining:
+        # No worker may exist on this path: ambiguous native starts already returned above.
+        release_launch_reservation(args, force=True)
+        following = copy.copy(original)
+        following.providers = remaining
+        following.provider_why = args.provider_why
+        following.provider_words = getattr(args, 'provider_words', None)
+        following.prior_provider_failures = tried
+        if placement is None and explicit:
+            following.fallback_on = pick['name']
+        elif placement is not None:
+            following.on = (getattr(args, 'queue_constraints', None) or {}).get('machine')
+            following.fallback_on = following.on
+            following.fallback_source = (expected_origin, boundary)
+        return launch(following, run=run, sleep=sleep, before_start=before_start, parent_scope=args.parent_scope)
     if waiting:   # nothing else started either: the work waits for quota, as when no box has any
         return not_placed(machine_allocator.BUSY, '; '.join('%s: %s' % (t['provider'], t['reason']) for t in tried))
     record({'name': args.name, 'on': args.on or 'here', 'provider': None, 'fallback_from': tried,

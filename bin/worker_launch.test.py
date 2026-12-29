@@ -669,7 +669,7 @@ def test_local_and_mac_name_this_computer():
         with mock.patch.object(worker_launch, 'place_worker', side_effect=place), \
                 mock.patch.object(worker_launch.machine_allocator, 'read_registry', return_value={'machines': [{'name': 'home', 'local': True}]}):
             worker_launch.launch(args(word), run=run, sleep=lambda _: None)
-        check(seen == [(None, 'here')], f'--on {word} did not mean this computer: {seen}')
+        check(seen and all(item==(None,'here') for item in seen), f'--on {word} did not mean this computer on every provider attempt: {seen}')
     _, run = fake_hc(True)
     seen = []
     with mock.patch.object(worker_launch, 'place_worker', side_effect=lambda r, b: (seen.append(r.on), (1, None, 'stop'))[1]), \
@@ -1599,6 +1599,60 @@ with mock.patch.object(worker_launch,'registry_machine',return_value=None), \
     import subscription_balance as quota_balance
     with mock.patch.object(quota_balance,'used_percent',return_value=88), mock.patch.object(quota_balance,'preferred',return_value={}):
         check('10% used' in worker_launch.balance_why('anthropic',selected), 'launch usage names the selected plan rather than the caller local plan')
+        check('% used' not in worker_launch.balance_why('anthropic',dict(selected,used=None)),
+              'an admitted identity with an unknown week never borrows another plan usage')
+
+def test_a_provider_fallback_places_again_and_releases_only_its_old_reservation():
+    for explicit,drift in ((False,False),(True,False),(False,True)):
+        registry.write_text(json.dumps({'machines':[placement_machine('mac','macos',True),placement_machine('server','linux')]}))
+        state,base=fake_hc(True)
+        def runner(cmd,**kw):
+            if cmd[0] in ('ssh','bash') and 'claude auth status' in cmd[-1]:
+                org='org-b' if cmd[0]=='ssh' or drift else 'org-a'
+                return subprocess.CompletedProcess(cmd,0,json.dumps(dict(loggedIn=True,email='me@home.test',orgId=org)),'')
+            return base(cmd,**kw)
+        with tempfile.TemporaryDirectory() as raw:
+            path=Path(raw)/'slots.json'
+            peer=dict(name='peer',expires=time.time()+600,task=dict(launch_id='unrelated-launch'))
+            path.write_text(json.dumps([peer]))
+            seen=[]
+            def place(request,boundary):
+                providers=worker_launch.provider_choice(request)
+                provider=providers[0]
+                old=json.loads(path.read_text())
+                if seen:
+                    check(old==[peer], 'fallback must release the old provider reservation before fresh placement, retaining peers')
+                fixed=getattr(request,'fallback_on',None)
+                name='mac' if provider=='openai' or fixed or drift else 'server'
+                organization='org-a' if name=='mac' else 'org-b'
+                plan=dict(provider=provider,account='me@home.test',organization=organization,used=88 if name=='mac' else 10,
+                          loss_score=0.5 if name=='mac' else 300,assumed=False)
+                pick=dict(name=name,local=name=='mac',balance_plan={} if drift and provider=='anthropic' else plan,
+                          account_login=dict(account='me@home.test',organization=organization),
+                          login=dict(agent=worker_launch.AGENT_KIND[provider],boundary=boundary))
+                request.owns_reservation=True
+                request.placed_provider=provider
+                path.write_text(json.dumps(old+[dict(name=name,expires=time.time()+600,task=dict(launch_id=request.launch_id,agent=pick['login']['agent']))]))
+                seen.append((provider,name))
+                return 0,pick,'fresh fixture placement'
+            with mock.patch.object(worker_launch,'place_worker',side_effect=place), \
+                    mock.patch.object(worker_launch,'order',return_value=['openai','anthropic']), \
+                    mock.patch.object(worker_launch,'provider_available',side_effect=lambda provider,*a,**kw:provider=='anthropic'), \
+                    mock.patch.object(alloc,'reservations_path',return_value=path):
+                code,result=worker_launch.launch(args('here' if explicit else None),run=runner,sleep=lambda _:None)
+            wanted='mac' if explicit or drift else 'server'
+            if drift:
+                check(code!=0 and not state['runs'] and seen==[('openai','mac'),('anthropic','mac')],
+                      'a login change after the floor probe cannot spend a worker reserve even with no ranked weekly plan')
+                check(json.loads(path.read_text())==[peer], 'the refused fallback releases its own fresh reservation and preserves peers')
+                continue
+            check(code==0 and result.get('on')==('here' if explicit else 'server') and seen==[('openai','mac'),('anthropic',wanted)],
+                  f'fallback re-enters placement for its provider and preserves an explicit machine: {seen} {result}')
+            check(result.get('balance_plan',{}).get('organization')==('org-a' if explicit else 'org-b'),
+                  'the fallback launch carries the plan selected by its own fresh placement')
+
+
+test_a_provider_fallback_places_again_and_releases_only_its_old_reservation()
 
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))

@@ -294,12 +294,13 @@ def reading_snapshot() -> dict:
     return out
 
 
-def placement_snapshot() -> dict:
+def placement_snapshot(identity: dict | None = None) -> dict:
     """Fresh default-login readings with the actual signed-in key, for the existing machine-load probe."""
     out = {}
     subs = load_subs()
+    identity = quota_resume.login_key('') if identity is None else identity
     for sub in subs:
-        if sub_folder(sub) or not signed_in_here(sub):
+        if sub_folder(sub) or (not quota_resume.login_matches(identity, sub_key(sub)) if sub['provider'] == 'anthropic' else not signed_in_here(sub)):
             continue
         row = cached_reading(sub)
         saved = (plan_readings().get(plan_id(sub)) or {}).get('reading') or {}
@@ -310,15 +311,15 @@ def placement_snapshot() -> dict:
         if not fresh_reading(row) or not usable_week(sub, row):
             continue
         if sub['provider'] == 'anthropic':
-            identity = quota_resume.login_key('')
             if not quota_resume.login_matches(identity, sub_key(sub)):
                 continue
+            key = identity
         else:
             # Codex's current meter protocol here does not name an account; several Codex plans cannot be inferred.
             if sum(s['provider'] == 'openai' and not sub_folder(s) for s in subs) != 1:
                 continue
-            identity = dict(account=sub_address(sub), organization=sub.get('organization') or '')
-        out[plan_id(sub)] = dict(row, provider=sub['provider'], **{k: identity.get(k) or '' for k in ('account', 'organization')})
+            key = dict(account=sub_address(sub), organization=sub.get('organization') or '')
+        out[plan_id(sub)] = dict(row, provider=sub['provider'], **{k: key.get(k) or '' for k in ('account', 'organization')})
     return out
 
 

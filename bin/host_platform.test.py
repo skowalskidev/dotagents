@@ -63,6 +63,31 @@ class CpuHardwareTests(unittest.TestCase):
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_quota_windows_and_identity_remain_paired_during_a_switch(self):
+        import host_platform as hp
+        import quota_resume as q
+        import subscription_balance as sb
+        a=dict(account='you@acme.example',organization='org-a')
+        b=dict(account='you@acme.example',organization='org-b')
+        current=[a]
+        windows={'org-a':{'seven_day':dict(pct=10,resets_at=1900003600)},
+                 'org-b':{'seven_day':dict(pct=60,resets_at=1900003600)}}
+        def captured(_data,_address,key):
+            current[0]=b  # the user switches after this read captured its identity
+            return windows[key['organization']]
+        def old_read(_folder):
+            key=q.login_key('')
+            return captured({},key['account'],key)
+        with patch.object(q,'login_key',side_effect=lambda _:current[0]) as key_read, \
+                patch.object(q,'claude_windows',side_effect=old_read), patch.object(q,'signed_in_windows',side_effect=captured), \
+                patch.object(q,'read_json',return_value={}), patch.object(q,'codex_windows',return_value={}), \
+                patch.object(sb,'placement_snapshot',return_value={}):
+            packet=hp._account_probe() if hasattr(hp,'_account_probe') else {'accounts':hp._account_windows(),**hp._quota_placement()}
+        identity=packet['account_logins']['claude']
+        self.assertEqual(packet['accounts']['claude'],windows[identity['organization']], 'one plan windows must never acquire another plan name')
+        self.assertEqual((identity['organization'],key_read.call_count),('org-a',1))
+        self.assertEqual(current[0],b,'the fixture really switched the current login during the probe')
+
     def test_quota_placement_probe_keeps_the_native_key_without_requesting_a_meter(self):
         import host_platform as hp
         import subscription_balance as sb

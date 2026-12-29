@@ -1547,19 +1547,26 @@ def crowd_reason(machine, load, task=None):
     return None
 
 
+def account_login(load, task, machine=None):
+    """Identity paired with this probe's windows; None when the task uses another local login folder."""
+    if task.get('agent') == 'claude' and (machine or {}).get('local'):
+        import boundaries
+        if task.get('boundary') in boundaries.own_login_classes():
+            return None
+    return (load.get('account_logins') or {}).get(task.get('agent')) or {}
+
+
 def account_reason(load, task, machine=None):
     """Why the login this machine would use has no quota for the task, or None (also when nothing is known)."""
     provider = {'claude': 'anthropic', 'codex': 'openai'}.get(task.get('agent'))
     windows = (load.get('accounts') or {}).get(task.get('agent'))
     if not provider or not windows:
         return None
-    if task.get('agent') == 'claude' and (machine or {}).get('local'):  # the load carries the default login's meter
-        import boundaries
-        if task.get('boundary') in boundaries.own_login_classes():
-            return None
+    identity = account_login(load, task, machine)
+    if identity is None:
+        return None
     try:
         import subscription_balance
-        identity = (load.get('account_logins') or {}).get(task.get('agent'))
         return (subscription_balance.machine_stop(provider, windows, task.get('role'), identity=identity) if identity else
                 subscription_balance.machine_stop(provider, windows, task.get('role')))
     except Exception:  # noqa: BLE001 - the session's own soft stop still applies
@@ -2471,6 +2478,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                                      'soonest_s': min((r['finish_s'] for r in result['finish'].values() if r['room']), default=None),
                                      'broker': broker.get(machine['name'], []),
                                      'balance_plan': selected_plan,
+                                     'account_login': account_login(load, task, machine) or {},
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
         if load.get('pace_left') is not None and not (high or native or measure):
             load['pace_left'] -= 1
