@@ -270,15 +270,19 @@ def chat_side(source: str, path: Path):
 
 
 def leaves(folder: str, side: str) -> bool:
-    """True when a chat that moved here cannot be said to have stayed `side`'s: the folder is gone, or its origin or path is
-    another profile's. A folder that is there and names no profile says nothing."""
+    """True when a chat that moved here cannot be said to have stayed `side`'s: the folder names another profile's work or
+    stands above it, is in a checkout without an origin, or its repository or path is another profile's. A deleted folder
+    inside a repository that still stands is that repository's; any other plain folder that is there says nothing."""
     import boundaries
-    if got := boundaries.folder_profile(folder):
-        return got != side
     at = str(folder).split("/.claude/worktrees/")[0]  # a worktree that is gone counts as the checkout it stood in
-    if not os.path.isabs(at) or not os.path.isdir(at):
+    if not os.path.isabs(at) or boundaries.names_other(str(folder), side):
         return True
-    return any(name != side for name in boundaries.matching(boundaries.origin(at), at, fold=True))
+    here = Path(at)
+    repo = next((p for p in (here, *here.parents) if (p / ".git").exists()), None)
+    if (boundaries.folder_profile(repo) != side) if repo else not here.is_dir():
+        return True
+    return (any(Path(place).is_relative_to(here) and Path(place) != here for place in boundaries.other_places(side))
+            or any(name != side for name in boundaries.matching(path=at)))
 
 
 def keeper(login: Login):

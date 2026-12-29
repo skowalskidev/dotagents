@@ -780,6 +780,7 @@ def two_sides():
                 import config_repair
                 boundaries.foreign_names.cache_clear()
                 boundaries.folder_profile.cache_clear()
+                getattr(boundaries, "other_places", boundaries.folder_profile).cache_clear()
                 yield types.SimpleNamespace(m=m, home=home, mine=home / "mine", work=home / "work", plain=home / "plain",
                                             own_dir=own_dir, default_dir=default_dir, chat=chat, identity=identity,
                                             repair=config_repair, boundaries=boundaries)
@@ -800,6 +801,28 @@ def test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys():
 
 
 test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys()
+
+
+def test_a_later_folder_is_judged_by_what_it_names_and_holds():
+    with two_sides() as t:
+        sp = __import__("subprocess")
+        for folder, origin in (("dev/shop-api", "ShopCo-Inc/api"), ("notes-repo", "me/repo")):
+            sp.run(["git", "init", "-q", str(t.home / folder)], check=True)
+            sp.run(["git", "-C", str(t.home / folder), "remote", "add", "origin", f"git@example.invalid:{origin}.git"], check=True)
+        sp.run(["git", "init", "-q", str(t.home / "bare-checkout")], check=True)
+        for folder in ("shopco-export", "plain/sub", "bare-checkout/sub"):
+            (t.home / folder).mkdir(parents=True, exist_ok=True)
+        later = {"names the other profile": t.home / "shopco-export", "no origin": t.home / "bare-checkout/sub",
+                 "above the other repositories": t.home / "dev", "far above them": t.home,
+                 "deleted in my repo": t.home / "notes-repo/deleted/deep", "gone worktree": t.mine / ".claude/worktrees/x",
+                 "deleted in the other repo": t.work / "deleted", "deleted outside": t.home / "plain/deleted",
+                 "plain": t.home / "plain/sub"}
+        got = {name: t.m.chat_side("claude-local", t.chat(name, t.mine, folder)) for name, folder in later.items()}
+        stays = {"deleted in my repo", "gone worktree", "plain"}
+        check(got == {name: "me" if name in stays else None for name in later}, f"sides: {got}")
+
+
+test_a_later_folder_is_judged_by_what_it_names_and_holds()
 
 
 def test_an_unclear_chat_is_read_once_its_folder_is_known():
