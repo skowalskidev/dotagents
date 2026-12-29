@@ -548,6 +548,7 @@ class Ordered(Case):
         import shutil
         import monitoring_only
         for known in (patch.object(monitoring_only, "origin_slug", return_value=REPO),  # neither is asked of git each time
+                      patch.object(mr, "elsewhere", return_value={}),  # no other machine's record is part of a row
                       patch.object(decision_ledger, "root_of", functools.lru_cache(maxsize=None)(decision_ledger.root_of))):
             known.start()
             self.addCleanup(known.stop)
@@ -572,6 +573,8 @@ class Ordered(Case):
     def test_nothing_he_types_merges_what_was_refused_before(self):
         """29 Dec 2026: the hold rules may only refuse more than the code at d5f9090d did. Each row was run through that code
         and this one; the first string is what that code did."""
+        if type(self) is not Ordered:
+            self.skipTest("the classes built on this one have nothing to add to it")
         refused = []
         for (before, now), rows in HIS_WORDS.items():
             self.assertFalse([i for i in range(4) if before[i] == "-" and now[i] == "m"], rows)

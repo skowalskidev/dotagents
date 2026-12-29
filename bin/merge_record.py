@@ -558,7 +558,7 @@ def his_stop(repo, pr, cwd):
     words = " ".join(str(hold.get("quote") or "").split())[:120]
     over = ", which holds every merge here" if hold.get("every") else ""
     again = f'a new "merge #{pr or "N"}" of his'
-    lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("kind") == "bare-stop"
+    lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")
             else f"It is lifted by {again}")
     who = "a message not proven his said" if hold.get("unproven") else "he said"
     return f'{who} "{words}" {age}{over}. {lift}'
