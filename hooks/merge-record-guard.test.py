@@ -1577,5 +1577,123 @@ class MainStaysOutUntilHisWord(Case):
         self.assertIn("REFUSE: Too early", out.getvalue())
 
 
+def locked_for_good(test, file):
+    """A second program that holds the lock of this file, as one that compacts it does, and never lets go within any limit here."""
+    file.parent.mkdir(parents=True, exist_ok=True)
+    holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                               "print('held', flush=True)\ntime.sleep(60)", str(file)], stdout=subprocess.PIPE, text=True)
+    test.addCleanup(lambda: (holder.kill(), holder.wait(), holder.stdout.close()))
+    test.assertEqual(holder.stdout.readline(), "held\n")
+
+
+HOST_S = next(h["timeout"] for h in json.loads((ROOT / "contracts/bash_guards.json").read_text())["handlers"] if "merge-record-guard" in h["command"])
+
+
+class ALockNobodyLetsGo(Ordered):
+    """29 Dec 2026: a hold wrote its row while another program held the record's lock. The write had no end, the host stopped the guard
+    at its limit, and a guard that is stopped gives no answer: the merge passed (https://code.claude.com/docs/en/hooks)."""
+
+    def program(self):
+        """(what the hook says, its seconds) when it runs as the program it is and is stopped where the host stops it."""
+        (self.dir / "bin/gh").write_text("#!/bin/sh\necho billing/charge.py\n")  # the changed files of the pull request
+        call = json.dumps({"tool_name": "Bash", "tool_input": {"command": MERGE}, "cwd": str(self.shop)})
+        began = time.monotonic()
+        try:
+            p = subprocess.run([sys.executable, str(GUARD)], input=call, capture_output=True, text=True, timeout=HOST_S)
+        except subprocess.TimeoutExpired:
+            self.fail(f"no answer within {HOST_S} s: the host stops the guard here and the merge passes")
+        self.assertEqual((p.returncode, p.stderr), (0, ""))
+        return (json.loads(p.stdout)["hookSpecificOutput"] if p.stdout else {}), time.monotonic() - began
+
+    def test_a_merge_that_must_be_held_is_held_and_says_what_was_not_written(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said["permissionDecision"], "deny")
+        for part in ("his order o7 stands", "money, access or data", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+        self.assertEqual(len(self.alerted()), 1, "the open row has a lock of its own and is still set down")
+
+    def test_a_merge_that_may_pass_passes_and_says_what_was_not_written(self):
+        self.gate("Screenshots: missing")
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertNotIn("permissionDecision", said)
+        for part in ("merges on his order o7", "Not written: landing-gates.jsonl stayed locked"):
+            self.assertIn(part, said["additionalContext"])
+        self.assertLess(took, 8)
+
+    def test_a_merge_with_nothing_to_write_passes_without_a_word(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.program()
+        self.assertEqual(said, {})
+        self.assertLess(took, 8)
+
+    def hook(self, **patched):
+        """(what the whole hook answers, its seconds) in this program, the given names of the guard replaced."""
+        out = io.StringIO()
+        call = {"tool_name": "Bash", "cwd": str(self.shop), "tool_input": {"command": MERGE}}
+        with patch.multiple(guard, done=lambda late: 0, **patched), patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), \
+                contextlib.redirect_stdout(out):
+            began = time.monotonic()
+            guard.hook()
+            took = time.monotonic() - began
+        return json.loads(out.getvalue())["hookSpecificOutput"] if out.getvalue() else {}, took
+
+    def test_a_failure_from_another_machine_that_cannot_be_written_here_still_holds(self):
+        self.gate(at="2026-12-25T01:00:00Z")
+        (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
+        there = json.dumps({"at": "2026-12-25T02:00:00Z", "head": H, "repo": REPO, "pr": 7, "result": "FAIL", "missing": 1, "rows": ["Money: seen to fail"]})
+        self.files.return_value = ["billing/charge.py"]
+        locked_for_good(self, mr.path())
+        with patch.object(machine_allocator, "run_hc", return_value=types.SimpleNamespace(returncode=0, stdout=there + "\n", stderr="")):
+            said, took = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny", said)
+        self.assertIn("Money: seen to fail", said["permissionDecisionReason"])
+        self.assertIn("Not written", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_when_time_runs_out_the_row_about_it_waits_no_longer_either(self):
+        self.gate()
+        locked_for_good(self, mr.path())
+        said, took = self.hook(LAST=1, verdict=lambda *_: time.sleep(30))
+        self.assertEqual(said["permissionDecision"], "deny")
+        self.assertIn("could not be judged", said["permissionDecisionReason"])
+        self.assertLess(took, 8)
+
+    def test_what_breaks_while_a_hold_is_written_down_does_not_lose_the_hold(self):
+        self.gate("Money: missing", seen=["Money: missing"])
+        self.files.return_value = ["billing/charge.py"]
+        with patch.object(mr, "leave_held", side_effect=TypeError("x")):
+            said, _ = self.hook()
+        self.assertEqual(said.get("permissionDecision"), "deny")
+        self.assertEqual([r["error"] for r in mr.events("merge-record-crash")], ["TypeError"])
+
+    def test_every_other_writer_waits_for_the_lock_as_before(self):
+        self.gate()
+        self.program()
+        self.hook()
+        import orchestrator_log
+        self.assertIsNone(orchestrator_log.LOCK_WAIT)
+        file = mr.path()
+        holder = subprocess.Popen([sys.executable, "-c", "import fcntl, sys, time\nf = open(sys.argv[1], 'a')\nfcntl.flock(f, fcntl.LOCK_EX)\n"
+                                   "print('held', flush=True)\ntime.sleep(3)", str(file)], stdout=subprocess.PIPE, text=True)
+        holder.stdout.readline()
+        began = time.monotonic()
+        self.gate(at="2026-12-25T05:00:00Z")
+        self.assertGreater(time.monotonic() - began, guard.WAIT)
+        holder.communicate()
+        self.assertEqual(len(mr.rows()), 2)
+
+    def test_the_last_moment_and_what_follows_stay_under_the_hosts_limit(self):
+        settings = json.loads((ROOT / "settings.json").read_text())["hooks"]["PreToolUse"]
+        limits = [HOST_S, *(h["timeout"] for one in settings for h in one["hooks"] if "merge-record-guard" in h["command"])]
+        self.assertEqual(len(limits), 2)
+        self.assertLessEqual(guard.LAST + guard.AFTER, min(limits) - 2, "2 s stay for the start of the program")
+        self.assertLess(guard.WAIT, guard.LAST - guard.LIMIT + 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

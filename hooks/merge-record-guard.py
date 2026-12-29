@@ -30,8 +30,9 @@ before his logged merge word (bin/refresh_merges.py `early`).
 `$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
 A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off: the
-answer is a decision then too, with a row `merge-record-late`. A record that cannot be read holds the merge, but never
-one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names.
+answer is a decision then too, with a row `merge-record-late`. A write waits WAIT seconds in all for another program's lock,
+then the answer says what was not written: a guard the host stops gives no answer, and the merge passes. A record that cannot be read holds the merge, but never
+one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names. A hold that already stands when it crashes stays a hold.
 """
 
 import contextlib
@@ -48,6 +49,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
 LIMIT, LAST = 10, 12  # seconds: all reads outside this program together, and the answer whatever hangs; the guard is stopped at 15
+WAIT, AFTER = 2, 1  # seconds all writes together wait for another program's lock, and what writing a row may take after LAST
 MAYBE = re.compile(r"\bmerges?\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
 API_MERGE = re.compile(r"(?:^|/)repos/(.+?)/pulls/([^/\s]+)/merge/?$")
 API_BRANCH = re.compile(r"(?:^|/)repos/(.+?)/merges/?$")
@@ -349,8 +351,11 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
     for one in asked if not broken else ():
         if not isinstance(one, str) and "/" in one[0] and not one[0].startswith("<"):
             look.setdefault(one[0], []).append((one[1] if one[1].isdecimal() else "", one[2]))  # the last run may have been on another machine
-    unread = merge_record.elsewhere(look, until.left(5)) if look else {}
+    unwritten = []
+    unread = merge_record.elsewhere(look, until.left(5), unwritten) if look else {}
     found = merge_record.rows() if look else found
+    if unwritten:  # results this record could not be written with still count for this merge
+        found = merge_record.with_far(found, unwritten) or found
     def judged(pair):
         merge, one = pair
         return (one, None, None) if isinstance(one, str) else verdict(merge, found, *one, unread.get(one[0], {}), until, broken)
@@ -473,6 +478,21 @@ def crashed(command, cwd, exc, event="merge-record-crash"):
         pass
 
 
+def impatient(command):
+    """bin/orchestrator_log.py, its writes in this program waiting WAIT seconds in all for another program's lock, else None:
+    a command without these words writes nothing. A write that waits past LAST gets the guard stopped, and then the merge passes."""
+    if not re.search(r"\b(?:gh|git|curl)\b", command):
+        return None
+    try:
+        sys.path.insert(0, str(BIN))
+        import orchestrator_log
+    except (Exception, SystemExit):  # what needs it fails by itself, and says so
+        return None
+    orchestrator_log.LOCK_WAIT = WAIT
+    orchestrator_log.MISSED.clear()
+    return orchestrator_log
+
+
 def dependency_wait_advice(text: str) -> str:
     """Advisory only: local text cannot prove live approval or queue status."""
     pattern = r"\bwait(?:ing)?\s+(?:for|on)\s+#(\d+)\s+to\s+(?:merge|land)\b"
@@ -518,6 +538,7 @@ def hook() -> int:
     texts, notes = [], []
     if tool in {"Bash", "exec_command"}:
         cwd, said, late = str(payload.get("cwd") or os.getcwd()), [], False
+        log = impatient(command)
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
         read = []
         HUNG.clear()
@@ -534,17 +555,27 @@ def hook() -> int:
             late = bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
-            crashed(command, cwd, exc, "merge-record-late")
             why = said[0] if said else [f"it could not be judged in {LAST} s. Run the same command again"]
-        except SystemExit as exc:  # its code could be read as this guard's own answer
-            crashed(command, cwd, exc)
-            raise RuntimeError(f"a part of the guard stopped: {exc}") from exc
-        except Exception as exc:
-            crashed(command, cwd, exc)
-            raise
+            signal.setitimer(signal.ITIMER_REAL, AFTER)  # the alarm is used up, and this row must not hang either
+            with contextlib.suppress(Late):
+                crashed(command, cwd, exc, "merge-record-late")
+        except (Exception, SystemExit) as exc:
+            why = said[0] if said else []  # a hold that stands already is not lost by what breaks behind it
+            with contextlib.suppress(Late):
+                crashed(command, cwd, exc)
+            if not why:
+                if isinstance(exc, SystemExit):  # its code could be read as this guard's own answer
+                    raise RuntimeError(f"a part of the guard stopped: {exc}") from exc
+                raise
         finally:
             signal.setitimer(signal.ITIMER_REAL, *before[1])
             signal.signal(signal.SIGALRM, before[0] or signal.SIG_DFL)
+            if log:
+                log.LOCK_WAIT = None
+        if log and log.MISSED:
+            missed = (f"Not written: {', '.join(dict.fromkeys(os.path.basename(p) for p in log.MISSED))} stayed locked by another "
+                      "program, so a row of this guard is missing there. The answer itself stands")
+            why, notes = ([*why, missed], notes) if why else (why, [*notes, missed])
         if why:
             answer("PreToolUse", permissionDecision="deny", permissionDecisionReason="Merge held. " + "\n".join(why) + ".")
             return done(late)

@@ -711,12 +711,18 @@ def fetched(name, limit):
     return (got.stdout, "") if got.returncode == 0 else ("", " ".join((got.stderr or "it did not give its record").split())[:120])
 
 
-def keep(text, name, repo, pr, head):
-    """Copy the results in another machine's record that are about this commit, with that machine's name. How many were new."""
+def keep(text, name, repo, pr, head, unwritten=None):
+    """Copy the results in another machine's record that are about this commit, with that machine's name. How many were new.
+    One that cannot be written goes to `unwritten`, when the caller gave a list, so that it still counts."""
     known = {(r.get("at"), r.get("source") or "gate", r["result"]) for r in about(rows(), repo, pr, head)}
     new = [row for row in about(passed_on(text, name), repo, pr, head) if (row.get("at"), row.get("source") or "gate", row["result"]) not in known]
     for row in new:
-        add(row)
+        try:
+            add(row)
+        except OSError:
+            if unwritten is None:
+                raise
+            unwritten.append(row)
     return len(new)
 
 
@@ -729,9 +735,9 @@ def silent(repo, unread):
     return {name: why for name, why in unread.items() if name not in resting}
 
 
-def elsewhere(wanted, limit=5):
+def elsewhere(wanted, limit=5, unwritten=None):
     """Keep what the other machines recorded for these commits, {repository: [(number, commit)]}; every machine is read once and all at
-    the same time. {repository: {machine: why it was not read}}."""
+    the same time. {repository: {machine: why it was not read}}. `unwritten` takes the results this record cannot be written with."""
     from concurrent.futures import ThreadPoolExecutor
     there = {}
     for repo in wanted:
@@ -749,7 +755,7 @@ def elsewhere(wanted, limit=5):
         for name in [n for n, why in of.items() if not why]:
             text, of[name] = texts[name]
             for pr, head in wanted[repo] if not of[name] else ():
-                keep(text, name, repo, pr, head)
+                keep(text, name, repo, pr, head, unwritten)
     return {repo: {name: why for name, why in of.items() if why} for repo, of in there.items()}
 
 

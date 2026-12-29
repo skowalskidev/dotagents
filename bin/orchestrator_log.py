@@ -39,6 +39,7 @@ import re
 import statistics
 import subprocess
 import sys
+import time
 
 LOG = os.environ.get("AGENT_ORCHESTRATOR_LOG") or os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "state", "orchestrator-log.jsonl")
@@ -63,6 +64,35 @@ def _iso_at(value) -> str:
     return value if isinstance(value, str) else ""
 
 
+LOCK_WAIT = None  # seconds the writes of this process may still wait, all together, for another program's lock; None: until it is free
+MISSED: list = []  # the files that got no row because of that
+
+
+class Busy(OSError):
+    """Another program held the file's lock for longer than this one may wait."""
+
+
+def _lock(fh, kind: int) -> None:
+    """flock, which waits without end, unless LOCK_WAIT is set: a program the host stops after a limit sets it."""
+    global LOCK_WAIT
+    if LOCK_WAIT is None:
+        fcntl.flock(fh, kind)
+        return
+    began = time.monotonic()
+    try:
+        while True:
+            try:
+                fcntl.flock(fh, kind | fcntl.LOCK_NB)
+                return
+            except BlockingIOError:
+                if time.monotonic() - began >= LOCK_WAIT:
+                    MISSED.append(fh.name)
+                    raise Busy(f"{fh.name} is locked by another program") from None
+                time.sleep(0.02)
+    finally:
+        LOCK_WAIT = max(0, LOCK_WAIT - (time.monotonic() - began))
+
+
 def _append(rows: list, path: str) -> None:
     """Under a shared lock: bin/state_retention.py puts a shorter file in this one's place while it holds the lock alone,
     so a writer that opened the old file opens again and no row is lost. A line an ended writer left half written is closed
@@ -72,7 +102,7 @@ def _append(rows: list, path: str) -> None:
     data, lock = "".join(json.dumps(row) + "\n" for row in rows).encode(), fcntl.LOCK_SH
     while True:
         with open(path, "ab+", buffering=0) as fh:
-            fcntl.flock(fh, lock)
+            _lock(fh, lock)
             if not os.path.samestat(os.fstat(fh.fileno()), os.stat(path)):
                 continue
             size = os.fstat(fh.fileno()).st_size
