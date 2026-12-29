@@ -317,6 +317,39 @@ class Door(unittest.TestCase):
             with patch.object(door,'check',side_effect=RuntimeError('fixture counter failed')),patch.object(wl,'confirm_send',return_value=dict(delivered=True)):
                 self.assertTrue(wl.dispatch('orc',text)['delivered'],'counter failure must not lose a delivered message')
 
+    def test_a_message_the_receiver_took_in_mid_work_is_delivered_though_its_turn_number_stands_still(self):
+        import contextlib,machine_allocator,merge_record,tempfile,time
+        text='[from w1] SUMMARY: fixture\n- one row'
+        with tempfile.TemporaryDirectory() as tmp:
+            chat=Path(tmp)/'a-project'/'s1.jsonl';chat.parent.mkdir()
+            stamp=lambda ago:time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime(time.time()-ago))
+            def write(*rows):chat.write_text(''.join(json.dumps(r,separators=(',',':'))+'\n' for r in rows))
+            took=lambda words,ago=0:dict(type='attachment',timestamp=stamp(ago),attachment=dict(type='queued_command',prompt=words))
+            with patch.dict(os.environ,HC_TERMINAL_ID='w1',WORKER_LIVENESS_STATE=tmp+'/state',WORKER_LIVENESS_PROJECTS=tmp), \
+                 patch.object(wl,'untagged_sender',return_value=[]),patch.object(wl,'hc_json',side_effect=lambda args,**kw:get(args[1])), \
+                 patch.object(merge_record,'terminal_session',return_value='s1') as session, \
+                 patch.object(machine_allocator,'machine_alias',return_value=None),patch.object(machine_allocator,'read_registry',return_value={}), \
+                 patch.object(machine_allocator,'start_order_guard',side_effect=lambda *a,**k:contextlib.nullcontext(True)), \
+                 patch.object(wl,'confirm_send',return_value=dict(delivered=False,pending=True,before=1,receipt=dict(turn=1))):
+                write()
+                self.assertTrue(wl.dispatch('orc',text).get('pending'))
+                for why,rows in (('nothing taken',()),
+                                 ('it waits in the queue',(dict(type='queue-operation',operation='enqueue',timestamp=stamp(0),content=text),)),
+                                 ('the same text of an hour ago',(took(text,3600),)),
+                                 ('another text',(took('[from w1] SUMMARY: fixture'),)),
+                                 ('a longer one that quotes it',(took(text+'\n- a second row'),took('<hc from="w2">see: '+text+'</hc>'))),
+                                 ('a command that printed it',(dict(type='user',timestamp=stamp(0),toolUseResult=dict(stdout=text),message=dict(content=text)),))):
+                    write(*rows)
+                    self.assertFalse(wl.dispatch('orc',text)['delivered'],why)
+                write(took('<pasted_content id="1">\n<hc from="w1">'+text+'</hc>\n</pasted_content id="1">'))
+                self.assertFalse(wl.taken('box/orc',text,0),'another machine gives no answer')
+                with patch.object(wl,'confirm_send',return_value=dict(delivered=False,verdict='WEDGED',next='look')):
+                    self.assertFalse(wl.dispatch('orc',text)['delivered'],'a stuck chat stays a stuck chat')
+                self.assertTrue(wl.dispatch('orc',text).get('pending'))
+                self.assertTrue(wl.dispatch('orc',text)['delivered'],'it was read, and counted as lost')
+                self.assertTrue(session.called)
+                self.assertTrue(wl.dispatch('orc',text).get('pending'),'a later send of the same words is a new one')
+
     def test_fleet_exports_aggregate_counts_only_and_marks_unavailable_peers(self):
         self.assertIsNotNone(getattr(door,'counts',None),'aggregate-only exporter missing')
         aggregate=dict(kind='done',count=3,worker_to_top=2,sub_to_top=1,unknown_identity=0)

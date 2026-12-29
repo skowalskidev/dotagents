@@ -480,6 +480,54 @@ def pending_path(address, text):
     return state_dir() / ('pending-' + hashlib.sha256((address + '\0' + text).encode()).hexdigest() + '.json')
 
 
+TAKEN_BYTES = 32 * 1024 * 1024
+
+
+def messages_in(words):
+    """The whole messages one line of a chat holds: the line itself, without the frame a chat puts around a long paste, and what each
+    hc tag frames. A text inside a longer one is a quote, not a delivery."""
+    words = re.sub(r'^<pasted_content id="[^"]*">\n?(.*?)\n?</pasted_content(?: id="[^"]*")?>$', r'\1', words.strip(), flags=re.S)
+    return {w.strip() for w in (words, *re.findall(r'<hc from=[^>]*>(.*?)</hc>', words, re.S))}
+
+
+def taken(address, text, since, session=None):
+    """Does the receiver's own transcript show that it took this text at or after `since`? Its turn number moves only when it comes to rest,
+    and one background job keeps it from that: summaries it had read within two minutes counted as lost for nine hours (29 Dec 2026).
+    A text that still waits in its queue has no such line. Another machine's or another program's chat gives no answer: False."""
+    if '/' in address or not text.strip():
+        return False
+    if session is None:
+        import merge_record
+        session = merge_record.terminal_session(address)
+    path = next(projects_dir().glob('*/' + session + '.jsonl'), None) if session else None
+    try:
+        with open(path, 'rb') if path else open(os.devnull, 'rb') as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - TAKEN_BYTES))
+            for raw in f:
+                if b'queued_command' not in raw and b'"type":"user"' not in raw:
+                    continue
+                try:
+                    row = json.loads(raw)
+                except ValueError:
+                    continue
+                note = row.get('attachment') or {}
+                if row.get('type') == 'user' and not row.get('toolUseResult'):
+                    words = (row.get('message') or {}).get('content')
+                elif row.get('type') == 'attachment' and note.get('type') == 'queued_command':
+                    words = note.get('prompt')
+                else:
+                    continue
+                if isinstance(words, list):
+                    words = '\n'.join(str(p.get('text') or '') for p in words if isinstance(p, dict) and p.get('type') == 'text')
+                at = parse_ts(row.get('timestamp') or '')
+                if at and at.timestamp() >= since - 5 and text.strip() in messages_in(str(words or '')):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
 def dispatch(address, text, typed=False, **kwargs):
     """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command. `typed`: an agent wrote this text
     into a command, so the label rule of bin/quiet_reports.py holds; a program's own message always goes."""
@@ -515,6 +563,8 @@ def dispatch(address, text, typed=False, **kwargs):
         if not allowed:
             return {'delivered':False,'address':address,'next':'source quiet; route the task through fleet placement'}
         result = confirm_send(address, text, **kwargs)
+    if pending and result.get('pending') and taken(address, text, pending.get('at', time.time())):
+        result = {'delivered': True, 'address': address, 'receipt': pending.get('receipt'), 'taken': True}
     if not pending and not kwargs.get('already_sent'):
         try:
             import agent_door
@@ -788,7 +838,7 @@ def observed(payload, command):
         return f'UNCONFIRMED DISPATCH {address}: no accepted native send receipt; inspect the result before retrying'
     result = dispatch(address, text, before=before, already_sent=True, observe_only=True, send_options=options, receipt=receipt)
     if result['delivered']:
-        return f"CONFIRMED DISPATCH {address}: observed completed turn {result['turn']}"
+        return f"CONFIRMED DISPATCH {address}: " + ('its chat took this text' if result.get('taken') else f"observed completed turn {result.get('turn')}")
     if result.get('pending'):
         return f"PENDING DISPATCH {address}: {result['next']}; delivery is not yet confirmed"
     return f"UNCONFIRMED DISPATCH {address}: run {result['next']}; started:true is not progress"
