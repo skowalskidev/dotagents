@@ -46,7 +46,8 @@ hold supersedes it. Relayed TEXT (an <hc> quote of his words) is never an order;
 (2026-12-03: Simon repeated a merge order 4 times because a worker's guard refused the relayed quote).
 
 Fails open on extraction errors (prints nothing, exits 0); the guard's use of it fails closed as before.
-Skips AGENT_DELEGATED_WORKER=1. CLI: list | cancel <id> [--reason "..."] | quote <id>
+In a delegated worker's chat (AGENT_DELEGATED_WORKER=1) his typed words reach its parent and a hold in them holds; they order nothing (worker_words).
+CLI: list | cancel <id> [--reason "..."] | quote <id>
 [--root DIR]. `quote` prints a live merge
 order's words (order_quote), the waiver text intent-ledger.sh gate accepts as "[order <id>]".
 Env: DECISION_LEDGER_HOME (key dir, default ~/.agents/state), DECISION_LEDGER_NOW (ISO clock, tests).
@@ -1452,6 +1453,19 @@ def _owner(root: Path, pr: str) -> str:
     return held if held and held != os.environ.get("HC_TERMINAL_ID") else ""
 
 
+def _lead(root: Path, pr: str) -> str:
+    """The live lead of the area that holds this PR, else of the standing area; "" when a worker holds it, this session leads it, or none is live."""
+    import agent_roles
+    import work_queue
+    import worker_liveness
+    live, terms = agent_roles.area_seats(me=""), worker_liveness.hc_json(["ls"], timeout=5)
+    if not live or work_queue.pr_worker(pr, terms if isinstance(terms, list) else (terms or {}).get("terminals", []), root):
+        return ""
+    lead = agent_roles.home(dict(source="product", pr=pr, item="", next=""), live, agent_roles.profile_here(str(root))[0],
+                            agent_roles.pr_areas([], live))[0]
+    return lead if lead != os.environ.get("HC_TERMINAL_ID") else ""
+
+
 def _set_draft(root: Path, pr: str, repo: str, draft: bool) -> bool:
     """Put Simon's own open PR in draft while he holds it (GitHub never merges a draft), or back. True when changed."""
     def gh(*args):
@@ -1498,7 +1512,7 @@ def sync(root: Path, dry: bool = False) -> list:
         except (OSError, ValueError):
             saved = {}
         sent, drafts, told = (saved.setdefault(k, {}) for k in ("sent", "drafts", "told"))
-        workers, withdrawn = (saved.setdefault(k, {}) for k in ("workers", "withdrawn"))
+        workers, withdrawn, leads = (saved.setdefault(k, {}) for k in ("workers", "withdrawn", "leads"))
         state, now_s = replay(root), time.time()
         wants, machines = relay_wants(state), relay_machines(root)
         for pr, (action, d) in wants.items():
@@ -1585,6 +1599,16 @@ def sync(root: Path, dry: bool = False) -> list:
                             orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not order_waits(d, state) and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
                         if action == "merge":
                             withdrawn.pop(pr, None)
+                elif leads.get(pr) != d["id"]:  # its worker is gone, unnamed, or on a machine that sleeps: whoever leads it finds it or starts one
+                    import lost_machine
+                    try:
+                        lead = _lead(root, pr)
+                    except Exception:  # noqa: BLE001 - the terminals can't be read now; the next look asks again
+                        lead = ""
+                    if lead and (dry or lost_machine.tell(lead, f"[from decision ledger] Simon {'holds' if typed_hold else 'ordered the merge of'} "
+                                 f"#{pr}, and no live worker of it is found to be told. His signed word is in the ledger: hand it to whoever holds #{pr}.")):
+                        out.append(f"told the lead {lead} {action} #{pr}")
+                        leads[pr] = d["id"]
         # A stop on every merge names no pull request, so what GitHub would merge by itself is read there and held as a numbered
         # hold is, in draft. A draft whose hold has ended and that no order above speaks of is made ready again.
         if any(not d.get("program") and not hold_over(d) for d in standing_stops(state)):
@@ -1611,6 +1635,12 @@ def sync_in_background(root: Path) -> None:
                          start_new_session=True)
     except OSError:
         pass
+
+
+def retry_sync(root: Path) -> None:
+    """From the five-minute watch: an order that reached nobody goes on without waiting for his next message."""
+    if (Path(root) / STORE).exists() and any(d.get("pr") and d["status"] == "pending" and d["action"] == "merge" for d in replay(Path(root)).values()):
+        sync_in_background(Path(root))
 
 
 def relayed_for(number: str, repo: str, head=None) -> dict | None:
@@ -3707,8 +3737,8 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     # The corpus comes from the session's transcript index, so a multi-day transcript costs only its new bytes.
     if scheduled_text(root, payload.get("prompt")):
         return
-    prompt = _typed().strip_echoes(typed_only(str(payload.get("prompt") or "")).strip(),
-                                   _typed().said_corpus(str(payload.get("transcript_path") or "")))
+    whole = typed_only(str(payload.get("prompt") or "")).strip()
+    prompt = _typed().strip_echoes(whole, _typed().said_corpus(str(payload.get("transcript_path") or "")))
     program = payload.get("headless")  # a headless chat's words order nothing (capture_intake)
     unproven = program or not_his(prompt, str(payload.get("transcript_path") or ""), str(payload.get("ts") or ""), root,
                                   payload.get("session_id", ""))
@@ -3734,6 +3764,12 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             import orchestrator_log
             orchestrator_log.signal("program-words", orders=sum(d["action"] != "hold" and d.get("session") == payload.get("session_id") for d in replay(root).values()))
         return
+    if whole and not prompt:  # nothing of his own beside it: a reply pasted under a question of his is no order he waits for
+        lost = {n: line for n, line, _ in explicit_orders(whole)}
+        if lost:
+            stop_note(root, session, f"NOT COUNTED as his order for {', '.join('#' + n for n in lost)}: he pasted \"{next(iter(lost.values()))[:160]}\", words a "
+                                     "reply had written, and only his own count. Nothing is logged. Tell him so now; "
+                                     f"{' and '.join(f'`merge #{n}`' for n in lost)} alone counts.")
     if not captured:
         capture_standing(root,payload)
     said = stop_word(prompt)
@@ -4493,9 +4529,62 @@ def saved_gate_pairs(root, mode, lines):
 
 def foreground_intake(payload):
     """Persist this human input for the existing refresh worker; perform no remote or model work."""
-    if (os.environ.get("AGENT_DELEGATED_WORKER")!="1"
-            and payload.get("hook_event_name")=="UserPromptSubmit"):
+    if payload.get("hook_event_name")!="UserPromptSubmit":
+        return
+    if os.environ.get("AGENT_DELEGATED_WORKER")=="1":
+        hear_worker(payload)
+    else:
         capture_intake(intake_root(payload.get("cwd")),payload)
+
+
+def hear_worker(payload):
+    """Hand a prompt of a delegated worker's chat to worker_words, apart from the prompt, which never waits for it."""
+    words = typed_only(str(payload.get("prompt") or "")).strip()
+    path = str(payload.get("transcript_path") or "")
+    if not words or not os.path.isfile(path) or os.environ.get("DECISION_LEDGER_HOME") or _typed().headless():
+        return
+    try:
+        run = subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "worker-words"], stdin=subprocess.PIPE,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+                               env={**os.environ, "AGENT_DELEGATED_WORKER": "0"})
+        run.stdin.write(json.dumps({k: payload.get(k) for k in ("hook_event_name", "prompt", "session_id", "transcript_path", "cwd")}).encode())
+        run.stdin.close()
+    except OSError:
+        pass
+
+
+def worker_words(payload, wait=time.sleep) -> str:
+    """Tell a delegated worker's parent what he typed into its chat, and keep a hold in it; returns why not, else "".
+    It orders no merge: mostly agents write there, and bin/agent_sends.py is no proof of who typed. Taken are only words that
+    the chat's own file holds as typed, that are not its first message, no brief and no known send of an agent."""
+    import human_record
+    root, path, sid = intake_root(payload.get("cwd")), str(payload["transcript_path"]), str(payload.get("session_id") or "")
+    words, me = typed_only(payload["prompt"]).strip(), os.environ.get("HC_TERMINAL_ID", "")
+    for _ in range(5):  # the host writes the message down just before or after its hook ran
+        typed = [human_record._flat(t) for t in human_record._typed_texts(path)]
+        if human_record._flat(words) in typed:
+            break
+        wait(1)
+    else:
+        return "not typed in this chat"
+    import prompt_hook
+    first = prompt_hook.first_transcript_prompt(payload)
+    if not first or first[1] in {hashlib.sha256(t.encode()).hexdigest() for t in (payload["prompt"], words)} or human_record.is_brief(words, me or None):
+        return "the brief this chat was started with"
+    if agent := not_his(words, path, "", root, sid, lifting=True):
+        return agent
+    capture_intake(root, {**payload, "headless": True})
+    drain_intakes(root, open_prs(root))
+    os.environ.pop("HC_TERMINAL_ID", None)  # the worker itself may be the one the order is for
+    sync(root)
+    from config_events import scrub
+    import lost_machine
+    import worker_liveness
+    seat = worker_liveness.hc_json(["get", me]) if me else {}
+    if seat.get("parent"):
+        lost_machine.tell(seat["parent"], f"[from decision ledger] Typed in the chat of your worker {me} ({seat.get('name') or 'unnamed'}), by all signs by Simon. "
+                          f"It may change the plan. A hold in it holds; a merge word in it is no order yet:\n\n{scrub(words, limit=8000)}")
+    return ""
 
 
 def capture_intake(root, payload):
@@ -4542,7 +4631,7 @@ def capture_intake(root, payload):
             or re.search(r"\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+",words,re.I)):
         return
     receipt = dict(id=ident,ts=now(),root=str(root.resolve()),session_id=sid,transcript_path=path,end=end)
-    if _typed().headless():  # known only now, in the chat's own hook: the drain may run in any chat
+    if payload.get("headless") or _typed().headless():  # known only now, in the chat's own hook: the drain may run in any chat
         receipt["headless"] = True
     if len(words)>32768 and end:
         receipt["prompt_digest"] = hashlib.sha256(words.encode()).hexdigest()
@@ -4692,6 +4781,8 @@ def main(argv: list) -> int:
             if m:
                 merge_waits_for_closing(root_of(payload.get("cwd")), m.group(1))
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1":
+            if argv[0] == "hook":
+                foreground_intake(payload)
             return 0
         try:
             global _HOOK_READS, _HOOK_DEADLINE
@@ -4780,6 +4871,9 @@ def main(argv: list) -> int:
             pass
         finally:
             _HOOK_READS = _HOOK_DEADLINE = None
+        return 0
+    if argv[0] == "worker-words":
+        print(worker_words(json.load(sys.stdin)) or "recorded")
         return 0
     if argv[0] == "waiver-pairs" and argv[1:2] in (["gates"], ["waivers"]) and "--root" in argv:
         saved_gate_pairs(Path(argv[argv.index("--root")+1]),argv[1],sys.stdin)

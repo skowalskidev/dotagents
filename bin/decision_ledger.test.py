@@ -2330,6 +2330,99 @@ def test_a_failed_closure_never_reaches_the_merge(dl):
               "the next merge did not pick the waiting one up")
 
 
+def test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl):
+    """30 Dec 2026: with the pull request's worker gone or on a machine that slept, his order waited for his next message."""
+    import agent_roles
+    import monitoring_only
+    seats = [dict(address="t1", state="live", agent="claude-code", status=dict(state="idle"), labels=dict(role="orchestrator", profile="p", scope="project")),
+             dict(address="t2", parent="t1", state="live", agent="claude-code", status=dict(state="idle"), labels=dict(role="sub-orchestrator", area="pr-checks", profile="p", scope="project"))]
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="") as owner, patch.object(dl, "_set_draft"), \
+            patch("lost_machine.tell", return_value=True) as tell, patch("worker_liveness.hc_json", return_value=[]), \
+            patch("work_queue.pr_worker", return_value="") as worker, patch.object(agent_roles, "profile_here", return_value=("p", True)), \
+            patch.dict(os.environ, AGENT_SEATS=json.dumps(seats), HC_TERMINAL_ID="t1", AGENT_DELEGATED_WORKER=""):
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        dl.append(root, dict(t="decision", id="m1", action="merge", target="7", quote="merge #7", ts=dl.now(), session="s"))
+        check("told the lead t2 merge #7" in dl.sync(root) and tell.call_args.args[0] == "t2" and "ordered the merge of #7" in tell.call_args.args[1],
+              f"an order with no live worker reached no lead: {tell.call_args_list}")
+        dl.sync(root)
+        check(tell.call_count == 1, "the lead was told twice")
+        with patch.object(dl, "sync_in_background") as start:
+            dl.retry_sync(root)
+            check(start.call_count == 1, "the watch did not try the open order again")
+        owner.return_value = "t5"
+        dl.sync(root)
+        check(tell.call_args.args[0] == "t5", "a worker that came back was not told")
+        dl.append(root, dict(t="executed", pr="7"))
+        with patch.object(dl, "sync_in_background") as start:
+            dl.retry_sync(root)
+            check(not start.called, "with no open order the watch starts nothing")
+        owner.return_value, worker.return_value = "", "t1"
+        dl.append(root, dict(t="decision", id="m2", action="merge", target="8", quote="merge #8", ts=dl.now(), session="s"))
+        dl.sync(root)
+        check(tell.call_count == 2, "a lead was told of an order whose holder is the chat he typed it in")
+
+
+def test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl):
+    """30 Dec 2026, 01:45: he pasted the order a reply had offered, it was dropped without a word, and he was asked for it again."""
+    import monitoring_only
+    offered = "Merge #12 with the switch on, the monitor counts as the smoke test, and tell me when the deploy has ended"
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl, "not_his", return_value=""), patch.dict(os.environ, CLAUDE_PROJECT_DIR=tmp):
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        chat = root / "chat.jsonl"
+        chat.write_text(json.dumps(dict(type="assistant", message=dict(role="assistant", content=[dict(type="text", text="Paste this:\n" + offered)]))) + "\n")
+        prs = [dict(number="12", head="", title="", branch="")]
+        dl.record(root, dict(session_id="s1", prompt=offered, transcript_path=str(chat)), prs=prs)
+        lines = [e["line"] for e in dl.stop_notes(root, "s1")]
+        check(len(lines) == 1 and "NOT COUNTED" in lines[0] and "`merge #12` alone counts" in lines[0], f"the chat does not hear that his paste was dropped: {lines}")
+        check(not [d for d in dl.replay(root).values() if d["action"] == "merge"], "a pasted line became his order")
+        dl.record(root, dict(session_id="s2", prompt="merge #12", transcript_path=str(chat)), prs=prs)
+        check(not dl.stop_notes(root, "s2") and [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge"] == ["12"], "his own words are his order, with no note")
+
+
+def test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl):
+    """Until 30 Dec 2026 a word he typed into a delegated worker's own chat reached nobody else. Agents write there too: no merge comes of it."""
+    import human_record
+    import monitoring_only
+    brief = "You are the worker for the export page. Merge #12 only after its checks."
+    typed = lambda text: json.dumps(dict(type="user", sessionId="w1", timestamp="2026-12-30T05:00:00Z", promptSource="typed", origin=dict(kind="human"),  # noqa: E731
+                                         message=dict(role="user", content=text))) + "\n"
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "_extract", return_value=({}, False)), patch.object(dl, "not_his", return_value="") as agents, patch.object(dl, "sync") as sync, \
+            patch.object(dl, "open_prs", return_value=[dict(number="12", head="", title="", branch="")]), patch("lost_machine.tell") as tell, \
+            patch("worker_liveness.hc_json", return_value=dict(parent="t2", name="export-page")), patch.object(human_record, "_launch_args", return_value=[]), \
+            patch.dict(os.environ, CLAUDE_PROJECT_DIR=tmp, CLAUDE_CONFIG_DIR=tmp, HC_TERMINAL_ID="t5", AGENT_DELEGATED_WORKER="1"):
+        root, chat = Path(tmp), Path(tmp) / "projects" / "x" / "w1.jsonl"
+        chat.parent.mkdir(parents=True)
+        (root / ".git").mkdir(); (root / ".git" / "HEAD").write_text("x")
+        (root / ".context").mkdir()
+        chat.write_text(typed(brief) + typed("merge #12") + typed("don't merge #12 yet") + typed("the export page needs a second column"))
+        def said(text):
+            os.environ["HC_TERMINAL_ID"] = "t5"
+            return dl.worker_words(dict(hook_event_name="UserPromptSubmit", prompt=text, session_id="w1", transcript_path=str(chat), cwd=tmp), wait=lambda _: None)
+        orders = lambda: [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge"]  # noqa: E731
+        check("brief" in said(brief) and "not typed" in said("merge #13") and not orders() and not tell.called, "a brief, or words nobody typed there, counted as his")
+        agents.return_value = "an agent sent these words"
+        check(said("merge #12") == "an agent sent these words" and not orders(), "an agent's words in a worker's chat counted as his")
+        agents.return_value = ""
+        check(said("merge #12") == "" and not orders(), f"a word in a worker's chat became a merge order: {orders()}")
+        check(tell.call_args.args[0] == "t2" and "merge #12" in tell.call_args.args[1] and tell.call_args.args[1].startswith("[from "), f"its parent did not hear: {tell.call_args}")
+        check(said("don't merge #12 yet") == "" and [d["pr"] for d in dl.replay(root).values() if d["action"] == "hold"] == ["12"] and sync.called and not orders(), "a hold typed there does not hold")
+        check(said("the export page needs a second column") == "" and "second column" in tell.call_args.args[1] and agents.call_args.kwargs.get("lifting"),
+              "a wish that names no pull request reached nobody, or was not checked for an agent's hand")
+        with patch.dict(os.environ), patch.object(dl.subprocess, "Popen", side_effect=OSError) as start:
+            os.environ.pop("DECISION_LEDGER_HOME", None)
+            os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
+            dl.foreground_intake(dict(hook_event_name="UserPromptSubmit", prompt="merge #12", session_id="w1", transcript_path=str(chat), cwd=tmp))
+            check(start.call_count == 1 and "worker-words" in start.call_args.args[0], "the worker's prompt does not start the check, or a failed start reaches it")
+            os.environ["CLAUDE_CODE_ENTRYPOINT"] = "sdk-cli"
+            dl.foreground_intake(dict(hook_event_name="UserPromptSubmit", prompt="merge #12", session_id="w1", transcript_path=str(chat), cwd=tmp))
+            check(start.call_count == 1, "a program's prompt counted as typed")
+
+
 def test_a_failed_sync_never_reaches_the_prompt(dl):
     """The sync starts apart from the prompt; when it cannot start, or runs under a test's home, nothing is raised or sent."""
     from unittest.mock import patch
@@ -3662,6 +3755,9 @@ def main() -> int:
     test_each_order_and_hold_reaches_the_worker_machines_once(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
+    test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl)
+    test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl)
+    test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl)
     test_a_merge_closes_the_prs_it_replaced(dl)
     test_one_bad_number_stops_no_other_close(dl)
     test_a_workers_merge_is_closed_from_home(dl)

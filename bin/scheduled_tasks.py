@@ -716,10 +716,15 @@ def fleet_command(cmd, root, sid):
             import session_rotate
             session_rotate.start_finish()
             return ()
+        def orders():
+            import decision_ledger
+            decision_ledger.retry_sync(root)
+            return ()
         collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
             # First: with nothing lost it is one short read, and a slow fleet reading must not cost a message its turn.
             collectors.insert(0,('lost-messages',lambda:lost_messages(root,sid)))
+            collectors.insert(1,('orders',orders))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
                                ('restarts',restarts)])

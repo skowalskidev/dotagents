@@ -637,7 +637,7 @@ def test_the_watch_hands_over_lost_messages():
     import outcome_verification
     with tempfile.TemporaryDirectory() as d:
         (Path(d)/'subscription').write_text('/repo')
-        restarts=[]
+        restarts, orders = [], []
         def sample(cmd, **flush):
             out=io.StringIO()
             with mock.patch.object(alloc,'event_session',return_value=(Path('/repo'),Path(d))), mock.patch.object(alloc,'event_leader',return_value=True), \
@@ -646,13 +646,14 @@ def test_the_watch_hands_over_lost_messages():
                  mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
                  mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
                  mock.patch.object(outcome_verification,'scan_acceptance',return_value=dict(part='config-outcomes')), \
-                 mock.patch.object(machine_health,'start_due'), mock.patch('session_rotate.start_finish') as again, mock.patch.object(wake_engine,'record_fleet') as logged, \
+                 mock.patch.object(machine_health,'start_due'), mock.patch('session_rotate.start_finish') as again, mock.patch('decision_ledger.retry_sync',side_effect=lambda root: orders.append(root)), mock.patch.object(wake_engine,'record_fleet') as logged, \
                  mock.patch.object(obligations,'queue_context') as told, mock.patch.object(obligations,'_sibling') as sibling, contextlib.redirect_stdout(out):
                 sent=sibling.return_value.relay_lost; sent.configure_mock(**flush)
                 wake_engine.fleet_command(cmd,'/repo','sid')
             restarts.append(again.call_count)
             return sent.call_count, told.call_args_list, logged.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         check(sample('fleet-sample',return_value=dict(sent=[]))==(1,[],[],['hooks','deploys','config-outcomes']),'each look sends what is due and says nothing')
+        check(orders==[Path('/repo')],'each look tries the orders that reached nobody again')
         check(restarts==[1],f'each look takes up a session a restart left at its shell: {restarts}')
         count,told,_,_ = sample('fleet-sample',return_value=dict(late=['late one','late two']))
         check([c.args[3] for c in told]==[['late one'],['late two']] and len({c.args[2] for c in told})==2,f'each late report is one alert: {told}')
@@ -690,7 +691,7 @@ def test_the_watch_starts_a_due_health_pass():
                  mock.patch.object(wake_engine,'hook_reading',return_value=dict(part='hooks')), \
                  mock.patch.object(wake_engine,'deployed_reading',return_value=dict(part='deploys')), \
                  mock.patch.object(outcome_verification,'scan_acceptance',return_value=dict(part='config-outcomes')), \
-                 mock.patch.object(wake_engine,'lost_messages',return_value=()), mock.patch.object(machine_health,'start_due',**health) as due, mock.patch('session_rotate.start_finish'), contextlib.redirect_stdout(out):
+                 mock.patch.object(wake_engine,'lost_messages',return_value=()), mock.patch('decision_ledger.retry_sync'), mock.patch.object(machine_health,'start_due',**health) as due, mock.patch('session_rotate.start_finish'), contextlib.redirect_stdout(out):
                 wake_engine.fleet_command(cmd,'/repo','sid')
             return due.call_args_list, [json.loads(line)['part'] for line in out.getvalue().splitlines()]
         started, parts = sample('fleet-sample')

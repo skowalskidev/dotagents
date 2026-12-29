@@ -5088,8 +5088,8 @@ CONTRACTS: dict[str, dict] = {
             "Only a command whose merges the files all let through is then judged with what the config database holds of other machines, asked by a program of its own that "
             "is ended after 3 s with all below it. It can hold such a merge and lets through none the files hold, over 400 records made by chance; whatever breaks or hangs "
             "there is named and leaves the answer of the files. A FAIL recorded there counts also from a machine at rest; the text says which program ends such a hold here.",
-            "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s: the "
-            "answer is always a decision, with a merge-record-late row where a machine gave none in time.",
+            "One deadline of 10 s covers every pull request and machine of the command, and what has no limit of its own is cut off at 12 s and tried once more: the "
+            "answer is always a decision, too slow is said as such, with a merge-record-late row where a machine gave none in time.",
             "Reads `ssh`, `hc run`, `hc exec`, `bash -c`, `-Ro/n` and a GraphQL query file like the command itself; a `$` in the "
             "repository or number is refused with the words to write it out. The API merge of a branch into main is one too. A merge in a script, an alias, a program or a heredoc fed to a shell is not seen, and the file says so.",
             "A crash, an exit of a part included, lets the merge through and leaves one merge-record-crash row (time, repository, number, error class); the daily count names it.",
@@ -5276,7 +5276,7 @@ CONTRACTS: dict[str, dict] = {
             "orders and creates none; a statement about someone else merging ('i will tell david to merge his own prs') "
             "is never logged, bound or read as an order.",
             "Every clear merge word gets a row: a link before or after the word, two links in one sentence, an order with a condition, a list order answering the one ask of the last reply, an order that opens a message followed at once by its link, and an order in the transcript that no hook logged (queued mid-turn or the hook cut off). Holds, retractions, pasted and agent text, questions and closed PRs still give none (bin/decision_ledger.test.py test_every_clear_merge_word_gets_a_row).",
-            "Skips AGENT_DELEGATED_WORKER=1; an extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the excluded PR stays excluded, later holds supersede earlier orders and forged lines are ignored.",
+            "A delegated worker's chat orders no merge: what he typed there reaches the worker's parent and a hold in it holds. An order with no live worker is told to the area's lead once, and bin/scheduled_tasks.py tries again at each fleet look. An order that is only a pasted line of a reply is not logged, and the chat hears it. An extraction error logs nothing and exits 0. bin/decision_ledger.test.py replays the 28 Nov 2026 sequence: bound to the later PR, the excluded PR stays excluded, later holds supersede earlier orders and forged lines are ignored.",
         ],
     },
     "bin/quota_resume.py": {
