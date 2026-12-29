@@ -240,12 +240,23 @@ def chat_folders(source: str, path: Path) -> list:
 
 def chat_side(source: str, path: Path):
     """The profile a chat belongs to, or None when that is not clear: the folder it started in decides, and a later folder
-    of another profile takes it back (bin/boundaries.py folder_profile)."""
+    that is gone or belongs elsewhere takes it back (bin/boundaries.py folder_profile)."""
     import boundaries
-    sides = [boundaries.folder_profile(folder) for folder in chat_folders(source, path)]
-    if not sides or not sides[0] or set(filter(None, sides)) != {sides[0]}:
-        return None
-    return sides[0]
+    folders = chat_folders(source, path)
+    side = boundaries.folder_profile(folders[0]) if folders else None
+    return None if not side or any(leaves(folder, side) for folder in folders[1:]) else side
+
+
+def leaves(folder: str, side: str) -> bool:
+    """True when a chat that moved here cannot be said to have stayed `side`'s: the folder is gone, or its origin or path is
+    another profile's. A folder that is there and names no profile says nothing."""
+    import boundaries
+    if got := boundaries.folder_profile(folder):
+        return got != side
+    at = str(folder).split("/.claude/worktrees/")[0]  # a worktree that is gone counts as the checkout it stood in
+    if not os.path.isabs(at) or not os.path.isdir(at):
+        return True
+    return any(name != side for name in boundaries.matching(boundaries.origin(at), at, fold=True))
 
 
 def keeper(login: Login):

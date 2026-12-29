@@ -3,12 +3,14 @@
 (oldest first, capped), skips learned and live sessions, advances only over finished items on success,
 and the SessionStart line shows a summary once. No agent, launchd or network call."""
 import importlib.util
+import contextlib
 import json
 import os
 import shutil
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 from unittest.mock import patch
 import subprocess
@@ -733,6 +735,71 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
 
 
 test_two_logins_learn_one_after_the_other_each_on_its_own()
+
+
+@contextlib.contextmanager
+def two_sides():
+    """A throwaway machine: the config's own checkout and a notes folder (profile me, its own login folder), a work checkout
+    (profile shopco, the default login), and a fresh copy of the module and of everything it asks."""
+    import subprocess as sp
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw).resolve()
+        own_dir, default_dir = home / ".claude-own", home / ".claude"
+        for folder, origin in ((".agents", "me/config"), ("mine", "me/notes"), ("work", "ShopCo-Inc/shop")):
+            sp.run(["git", "init", "-q", str(home / folder)], check=True)
+            sp.run(["git", "-C", str(home / folder), "remote", "add", "origin", f"git@example.invalid:{origin}.git"], check=True)
+        for folder in ("plain", "shop-notes"):
+            (home / folder).mkdir()
+        identity = {"configRepairLogins": ["shopco"], "profiles": {
+            "me": {"class": "personal", "owner": True, "emails": ["me@example.invalid"], "logins": {"claude": str(own_dir)}},
+            "shopco": {"class": "work", "match": ["ShopCo-Inc", str(home / "shop-notes")], "emails": ["w@example.invalid"]}}}
+        (home / "identity.json").write_text(json.dumps(identity))
+        (home / "machines.json").write_text(json.dumps({"machines": [{"name": "here", "local": True, "ssh": None}]}))
+        own_dir.mkdir()
+        (own_dir / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "me@example.invalid"}}))
+        (home / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": "w@example.invalid"}}))
+
+        def chat(sid, *folders, age_h=5.0, login=own_dir, text=None):
+            path = login / "projects" / "-p" / f"{sid}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("".join(json.dumps({"type": "user", "cwd": str(f), "origin": {"kind": "human"},
+                                                "message": {"role": "user", "content": text or f"keep {sid}"}}) + "\\n" for f in folders))
+            os.utime(path, (NOW - age_h * 3600,) * 2)
+            return path
+        env = {"HOME": str(home), "NIGHTLY_LEARNING_HOME": str(home), "AGENT_IDENTITY_FILE": str(home / "identity.json"),
+               "AGENT_SESSION_LEARNING_DIR": str(home / ".agents/state/session-learning"), "AGENT_MACHINE_REGISTRY": str(home / "machines.json"),
+               "CONFIG_REPAIR_STATE": str(home / "repair"), "QUOTA_LOGIN_FILE": str(home / ".claude.json"), "GIT_CONFIG_GLOBAL": "/dev/null",
+               "AGENT_ORCHESTRATOR_LOG": str(home / "log.jsonl"), "AGENT_HOME": str(home / ".agents")}
+        kept = {name: sys.modules.pop(name, None) for name in ("nightly_learning", "config_repair", "config_home")}
+        try:
+            with patch.dict(os.environ, env):
+                spec = importlib.util.spec_from_file_location("nightly_learning", HERE / "nightly_learning.py")
+                m = sys.modules["nightly_learning"] = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(m)
+                import boundaries
+                import config_repair
+                boundaries.foreign_names.cache_clear()
+                boundaries.folder_profile.cache_clear()
+                yield types.SimpleNamespace(m=m, home=home, mine=home / "mine", work=home / "work", plain=home / "plain",
+                                            own_dir=own_dir, default_dir=default_dir, chat=chat, identity=identity,
+                                            repair=config_repair, boundaries=boundaries)
+        finally:
+            for name, module in kept.items():
+                sys.modules.pop(name, None)
+                if module is not None:
+                    sys.modules[name] = module
+
+
+def test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys():
+    with two_sides() as t:
+        cases = {"stayed": [t.mine, t.mine], "plain folder": [t.mine, t.plain], "gone folder": [t.mine, t.home / "deleted"],
+                 "other profile": [t.mine, t.work], "other profile by path": [t.mine, t.home / "shop-notes"]}
+        got = {name: t.m.chat_side("claude-local", t.chat(name, *folders)) for name, folders in cases.items()}
+        check(got == {"stayed": "me", "plain folder": "me", "gone folder": None, "other profile": None,
+                      "other profile by path": None}, f"sides: {got}")
+
+
+test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys()
 
 shutil.rmtree(TMP, ignore_errors=True)
 if FAILS:
