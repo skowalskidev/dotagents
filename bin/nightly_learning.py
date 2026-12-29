@@ -193,6 +193,9 @@ def identity_fault() -> str:
         path = Path(os.environ.get("AGENT_IDENTITY_FILE") or boundaries.IDENTITY)
         if path.exists():
             ident = json.loads(path.read_text())
+            named = ident.get("profiles", {"own": {}})
+            if not ident or not (isinstance(named, dict) and named):
+                return "identity.local.json cannot be read (it names nobody)"
             boundaries.profiles(ident)
             if len(boundaries.matching(boundaries.origin(str(AGENTS)), str(AGENTS), ident, fold=True)) > 1:
                 return "identity.local.json cannot be read (two profiles match this config)"
@@ -1526,8 +1529,8 @@ def learn(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False
         for got in done:
             orchestrator_log.signal("learning-login", further=got["login"].further, ran="batches" in got, status=got["status"])
     failed = any(got["status"] == "failed" for got in done)
-    if not ran and not any(got.get("limited") or got["status"] == "failed" for got in done if got["login"].multi):
-        return int(failed)
+    if not ran and not failed and not any(got.get("limited") for got in done if got["login"].multi):
+        return 0
     open_items, loose = open_repairs()
     ok = not failed
     at = iso(now())

@@ -217,7 +217,7 @@ check(nl.digest("claude-local", own, NOW - 5 * DAY)[0] == "", "the job's own run
 
 # gate: a success within 12 h skips a scheduled start; a manual run is never held by it.
 os.environ["AGENT_IDENTITY_FILE"] = str(TMP / "identity.json")
-(TMP / "identity.json").write_text("{}")
+(TMP / "identity.json").write_text(json.dumps({"profiles": {"personal": {"class": "personal", "owner": True}}}))
 recent = {"lastSuccess": nl.iso(NOW - 3600)}
 why = nl.gate(recent, "launchd")
 check("already succeeded" in why or "not the home machine" in why, f"gate recent: {why}")
@@ -958,8 +958,9 @@ def test_a_broken_identity_reads_nothing_and_a_stray_entry_stops_nothing():
             check([login.name for login in m.passes()] == ["me"], "no list, no further login")
         except TypeError as exc:
             check(False, f"no list raised: {exc}")
-        for text in ("{broken", "[1]"):
+        for text in ("{broken", "[1]", "{}", '{"profiles": {}}', '{"profiles": []}', '{"profiles": "me"}'):
             path.write_text(text)
+            m.SUMMARY.unlink(missing_ok=True)
             logins = m.passes()
             check([m.source_files(login) for login in logins] == [{}], f"{text}: nothing is read: {m.source_files(logins[0])}")
             said = []
@@ -970,6 +971,10 @@ def test_a_broken_identity_reads_nothing_and_a_stray_entry_stops_nothing():
                 code = m.learn("manual")
             check(code == 1 and not agent.called and "identity.local.json cannot be read" in "\n".join(said) and not m.BOOKMARK.exists(),
                   f"{text}: the run says so and keeps no mark: {code} {said}")
+            line = m.SUMMARY.read_text() if m.SUMMARY.exists() else ""
+            check("identity.local.json cannot be read" in line, f"{text}: and the morning line says it: {line[:200]!r}")
+            paid = t.repair.payer()
+            check(paid[0] is None and "identity.local.json" in paid[1], f"{text}: no login pays for a repair: {paid}")
 
 
 test_a_broken_identity_reads_nothing_and_a_stray_entry_stops_nothing()

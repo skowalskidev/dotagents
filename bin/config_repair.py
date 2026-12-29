@@ -319,6 +319,9 @@ def why_not(name, folder, fresh=None):
 def payer(text=""):
     """((profile, folder) of the login that pays for this fault, ""), or (None, why none does)."""
     import boundaries
+    import nightly_learning
+    if fault := nightly_learning.identity_fault():
+        return None, fault  # nobody can say whose login a folder is
     said = []
     for place, (name, folder) in enumerate(logins()):
         if place and text and boundaries.names_other(text, name):
