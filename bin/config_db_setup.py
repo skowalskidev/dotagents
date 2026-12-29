@@ -413,6 +413,17 @@ def retire_shared(profile):
     print(f"config-db: {profile}: {len(set(names) & set(there))} shared logins stopped")
 
 
+def not_landed():
+    """Why the SQL files of this checkout may not go into a database; '' once its commit is in origin/main and no file there is loose."""
+    git = lambda *words: subprocess.run(["git", "-C", str(cs.ROOT), *words], capture_output=True, text=True, timeout=60)  # noqa: E731
+    if git("merge-base", "--is-ancestor", "HEAD", "origin/main").returncode:
+        return "its commit is not in origin/main"
+    loose = git("status", "--porcelain", "--untracked-files=all", "--", cs.FILES)
+    if loose.returncode or loose.stdout.strip():
+        return f"{cs.FILES} holds a change that is not committed"
+    return ""
+
+
 def update(profile):
     """True when the database got SQL files it did not have. The files ran on an empty database before they landed."""
     with open(db.private(db.waiting_room(profile), "update") / "lock", "w") as lock:  # sessions that start together ask together
@@ -422,6 +433,8 @@ def update(profile):
             return False
         except Stop:
             pass
+        if why := not_landed():  # a branch or a half-written file never reaches a database
+            raise Stop(f"the SQL files of {cs.ROOT} do not run for {profile}: {why}")
         who = owner_word(profile)
         if not who:
             raise Stop(f"{profile} has new SQL files and no owner's password here: config_db_setup.py setup {profile}")

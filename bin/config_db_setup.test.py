@@ -206,6 +206,33 @@ class Alone(unittest.TestCase):
         self.assertEqual((st.session_port(6543), st.session_port(5433)), (5432, 5433))
         self.assertEqual((st.full_name("ann", "postgres.example"), st.full_name("ann", "postgres")), ("ann.example", "ann"))
 
+    def test_sql_files_that_have_not_landed_run_nowhere(self):
+        """29 Dec 2026: `sql-waits` in a checkout on a branch would have run that branch's SQL files in the database."""
+        repo = self.tmp / "repo"
+        git = lambda *words: subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.invalid", "-c", "user.name=t", *words],  # noqa: E731
+                                            check=True, capture_output=True)
+        (repo / cs.FILES).mkdir(parents=True)
+        first, loose = repo / cs.FILES / "0001_a.sql", repo / cs.FILES / "0002_b.sql"
+        first.write_text("select 1;\n")
+        for words in (("init", "-q"), ("add", "-A"), ("commit", "-qm", "seed"), ("update-ref", "refs/remotes/origin/main", "HEAD")):
+            git(*words)
+
+        def runs():
+            with mock.patch.object(st.cs, "ROOT", repo), mock.patch.object(st, "part_same", side_effect=[st.Stop("new files"), None]), \
+                    mock.patch.object(st, "owner_word", return_value=("section", "owner", "word")), mock.patch.object(st, "run_files") as ran:
+                try:
+                    return st.update("personal"), ran.call_count
+                except st.Stop as why:
+                    return str(why).rpartition(": ")[2], ran.call_count
+        self.assertEqual(runs(), (True, 1))
+        loose.write_text("select 2;\n")
+        self.assertEqual(runs(), (f"{cs.FILES} holds a change that is not committed", 0))
+        loose.unlink()
+        first.write_text("select 3;\n")
+        self.assertEqual(runs(), (f"{cs.FILES} holds a change that is not committed", 0))
+        git("commit", "-qam", "a branch of its own")
+        self.assertEqual(runs(), ("its commit is not in origin/main", 0))
+
 
 class Guide(unittest.TestCase):
     def test_every_command_and_link_target_in_the_guide_exists(self):
@@ -426,7 +453,7 @@ done
         self.assertFalse(st.update("personal"))
         real, said = st.part_same, iter([st.Stop("new files"), None])
         with mock.patch.object(st, "part_same", side_effect=lambda p: (_ for _ in ()).throw(e) if (e := next(said)) else None), \
-                mock.patch.object(st, "run_files", wraps=st.run_files) as ran:
+                mock.patch.object(st, "not_landed", return_value=""), mock.patch.object(st, "run_files", wraps=st.run_files) as ran:
             self.assertTrue(st.update("personal"))
         self.assertEqual(ran.call_args.args[1:], ("postgres", OWNER))
         real("personal")
@@ -436,7 +463,8 @@ done
         # Without the owner's password it says what to do and changes nothing.
         kept = [line for line in st.pass_lines() if "postgres:postgres" not in line]
         (db.files() / "pgpass").write_text("\n".join(kept) + "\n")
-        with mock.patch.object(st, "part_same", side_effect=st.Stop("new files")), self.assertRaisesRegex(st.Stop, "setup personal"):
+        with mock.patch.object(st, "part_same", side_effect=st.Stop("new files")), mock.patch.object(st, "not_landed", return_value=""), \
+                self.assertRaisesRegex(st.Stop, "setup personal"):
             st.update("personal")
 
 

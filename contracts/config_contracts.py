@@ -345,6 +345,7 @@ CONTRACTS: dict[str, dict] = {
             "is reported with the exact fix and nothing moves.",
             "activate and session-start restore a working settings.json only when upstream already holds every edit made to it, removals included; any other edit stays and is reported (bin/settings_split.test.py).",
             "Every fast-forward that brings a changed supabase/migrations file, a landing's and a remote pull's too, starts it on the home machine with a config database, and nothing otherwise (bin/settings_split.test.py).",
+            "`update` runs SQL files only from a checkout whose commit is in origin/main and whose supabase/migrations holds no uncommitted or untracked file (bin/config_db_setup.test.py).",
             "A clone takes an update at session start; a clone with commits of its own keeps them and gets the merge command; a fork with an `upstream` remote is told how many changes wait and nothing merges into it (bin/settings_split.test.py).",
             "activate refuses a non-main or dirty checkout with the reason, fast-forwards live main to its upstream and runs "
             "agents-link.sh repair; bin/settings_split.test.py injects an autoMode block and ends with it moved and live main 0 behind.",
