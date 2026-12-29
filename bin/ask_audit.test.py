@@ -1934,6 +1934,13 @@ class AfterALanding(unittest.TestCase):
         self.land(at=T + 50)  # the same landing activated again
         self.assertEqual(aa.clause_rows()["C43"]["live_at"], T)
 
+    def test_two_second_looks_are_open_at_a_time_and_a_reading_makes_room(self):
+        self.assertEqual(list(self.land(plan={"clauses": {}})["kept"]), ["A1", "A3"])
+        self.assertEqual(list(self.land(plan={"clauses": {}})["kept"]), ["A1", "A3"], "the same landing activated again")
+        self.assertEqual(self.land(sha="e" * 40, at=T + 50, plan={"clauses": {}})["kept"], {}, "both still wait for a reader")
+        self.mark("A1", "pass", "--at", self.iso(T + 60))
+        self.assertEqual(list(self.land(sha="d" * 40, at=T + 200, plan={"clauses": {}})["kept"]), ["A4"])
+
     def test_an_older_landing_recovered_late_takes_nothing_back(self):
         self.land(at=T)
         self.land(sha="e" * 40, at=T - 50)
