@@ -521,12 +521,13 @@ def role_provider(role):
     return 'anthropic' if setting and setting['tier'] == 'design' else None
 
 
-def balance_why(provider):
+def balance_why(provider, selected_plan=None):
     """'first in the balance: 3% used', without the figure when no meter says it."""
     try:
         import subscription_balance
-        used = subscription_balance.used_percent(provider)
-        assumed = subscription_balance.leading_row(provider).get('assumed', False)
+        selected = selected_plan if selected_plan and selected_plan.get('provider') == provider else None
+        used = round(selected['used']) if selected and selected.get('used') is not None else subscription_balance.used_percent(provider)
+        assumed = selected.get('assumed', False) if selected else subscription_balance.leading_row(provider).get('assumed', False)
         asked = subscription_balance.preferred().get('provider') == provider
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
         used, asked, assumed = None, False, False
@@ -709,7 +710,7 @@ def targets(on, run):
     return machine.get('ssh') or on, name or on
 
 
-def login_problem(provider, boundary, on, ident, run, profile=None):
+def login_problem(provider, boundary, on, ident, run, profile=None, selected_plan=None):
     """'' when the provider's login on that machine bills the task's boundary (and profile), else why not."""
     where = on or 'this machine'
     agent = AGENT_KIND[provider]
@@ -737,6 +738,10 @@ def login_problem(provider, boundary, on, ident, run, profile=None):
         status = None
     if not isinstance(status, dict) or not status.get('loggedIn'):
         return f'could not read a signed-in Claude login on {where}'
+    if selected_plan and selected_plan.get('provider') == provider:
+        import quota_resume
+        if not quota_resume.login_matches(quota_resume.login_fields(status), selected_plan):
+            return f'the selected quota plan changed on {where}; place this new worker again'
     emails = boundaries.profiles(ident).get(profile, {}).get('emails') if profile else []
     if profile:
         import quota_resume
@@ -1554,7 +1559,8 @@ def launch_worker(args, run, sleep, placement, before_start):
         available = provider_available(provider, launcher, herdr_on, environment, run, reasons=readiness_reasons)
         if available is None:
             return 2, {'name':args.name,'error':'cannot verify provider executable on selected native machine'}
-        problem = login_problem(provider, boundary, ssh_on, ident, run, profile) if available else (
+        selected_plan = pick.get('balance_plan') or {}
+        problem = login_problem(provider, boundary, ssh_on, ident, run, profile, selected_plan=selected_plan) if available else (
             readiness_reasons[0] if readiness_reasons else 'provider executable or launcher missing on selected machine')
         if problem:
             tried.append({'provider': provider, 'reason': problem})
@@ -1639,6 +1645,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                 return 1, maybe_started(args.name, pick['name'], 'native worker birth unverified: ' + wrong)
             if tried:
                 args.provider_why = '; '.join('%s skipped: %s' % (t['provider'], t['reason']) for t in tried)
+            elif selected_plan.get('provider') == provider and str(args.provider_why).startswith('first in the balance'):
+                args.provider_why = balance_why(provider, selected_plan)
             args.verified_terminal = native
             receipt_needs = None
             try:
@@ -1646,6 +1654,7 @@ def launch_worker(args, run, sleep, placement, before_start):
             except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
                 print('worker_launch: worker started; recovery receipt could not be saved; observe this terminal before any retry', file=sys.stderr)
             result = {'name': args.name, 'on': args.on or 'here', 'provider': provider, 'provider_why': args.provider_why,
+                      'balance_plan': selected_plan if selected_plan.get('provider') == provider else {},
                       'boundary': boundary, 'profile': profile, 'role': args.role, 'deep': args.deep,
                       'fallback_from': tried}
             result['address'] = native['address']
@@ -1662,6 +1671,8 @@ def launch_worker(args, run, sleep, placement, before_start):
                     expected_throughput=pick.get('expected_throughput'), free_cores=pick.get('free_cores'),
                     finish_s=pick.get('finish_s'), soonest_s=pick.get('soonest_s'),
                     boundary=boundary, provider=provider, provider_why=args.provider_why, launch_id=args.launch_id,
+                    balance_plan=selected_plan if selected_plan.get('provider') == provider else {},
+                    selected_plan_eligible=True if selected_plan.get('provider') == provider else None,
                     placement_needs=args.placement_needs, receipt_needs=receipt_needs,
                     platform_receipt_matches=receipt_needs == args.placement_needs,
                     **getattr(args, 'placement_evidence', {}))])

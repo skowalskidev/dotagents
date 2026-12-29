@@ -45,16 +45,19 @@ base/head latency check and no added request. Code-link tester safeguards stay i
 New starts try the provider with the most unused weekly quota at risk first and use the next only when it cannot
 take the work. Short limits restrict admission separately. Uncertain reset dates favor unused headroom, and a
 near tie can hold an order for at most five minutes. Explicit provider orders and reserve floors keep priority.
-This stage orders providers. When two eligible plans use the same provider, their machines are still selected
-by load and capacity. Carrying the winning address and organization into placement is the separate plan-placement stage.
+When two eligible plans use the same provider, new starts prefer the plan with the most quota at risk while
+a machine signed in to it has room. Load and capacity choose among machines on that plan. The selected address
+and organization stay in the placement receipt and are checked by the launcher before the new worker starts.
 
 The existing hourly checks read every configured plan on each machine. Native meter reads fall back to saved
 status-line or session readings, then the home check combines the other machines' readings. A week older than
-60 minutes is unknown. One open question per unread plan names its usage screen and the weekly number to send.
+60 minutes is unknown. At most one question per plan per 24 hours names its usage screen and the weekly number to send,
+including after an earlier question closed. Until then, a failed reading remains unknown.
 Reading provenance stays separate from current access: a remote plan leads only with its exact current login
 in the same machine snapshot. Reset-loss coverage over six hours stays unknown, including early refreshes.
-The first hourly home check each day queues one line per plan for the completed day, with usage and every observed
-reset transition. Last unused quota is an estimate when readings bracket a reset; exact loss stays unknown.
+The first hourly home check each day queues one report for the completed day, with one line per plan and every
+observed reset transition. It closes the previous daily report automatically. Last unused quota is an estimate
+when readings bracket a reset; exact loss stays unknown.
 
 Claude quota readings identify an address and its organization. Two plans under one address keep separate
 readings, checkpoints and login rooms. The login flow accepts an organization selector and verifies the plan

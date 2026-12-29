@@ -579,6 +579,17 @@ def _account_windows():
         return {}
 
 
+def _quota_placement():
+    """Only existing local metadata, never a native meter request on the placement path."""
+    try:
+        import quota_resume
+        import subscription_balance
+        return {'quota_plans': subscription_balance.placement_snapshot(),
+                'account_logins': {'claude': quota_resume.login_key('')}}
+    except Exception:
+        return {}  # missing metadata leaves ordinary placement and the session soft stop intact
+
+
 def _heavy_steps():
     """What this machine's own heavy steps took and waited (bin/finish_time.py); {} never stops a load reading."""
     try:
@@ -641,7 +652,8 @@ def load():
             'psi_cpu_some10': _psi_some10('cpu'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
-            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows(), 'heavy': _heavy_steps()}
+            'agents': _agent_count(), 'cores': cores, 'accounts': _account_windows(), 'heavy': _heavy_steps(),
+            **_quota_placement()}
     history = average.pop('cpu_history', None)
     result.update(average)
     result['cpu_instant_percent'] = 100 - raw_idle if raw_idle is not None else None

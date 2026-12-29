@@ -1559,7 +1559,9 @@ def account_reason(load, task, machine=None):
             return None
     try:
         import subscription_balance
-        return subscription_balance.machine_stop(provider, windows, task.get('role'))
+        identity = (load.get('account_logins') or {}).get(task.get('agent'))
+        return (subscription_balance.machine_stop(provider, windows, task.get('role'), identity=identity) if identity else
+                subscription_balance.machine_stop(provider, windows, task.get('role')))
     except Exception:  # noqa: BLE001 - the session's own soft stop still applies
         return None
 
@@ -2421,7 +2423,27 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             return (last, later, *alike, -score, -strength, machine['name'])
         under = [e for e in ranked if (priority_busy_reason(e[3], e[4]) if high else busy_reason(e[3], e[4])) is None]
         pick = ([e for e in under if e[3]['name'] == prefer] or under or ranked) if prefer else ranked
+        selected_plan = {}
+        if not prefer and task.get('agent') in ('claude', 'codex'):
+            try:
+                import subscription_balance
+                provider = {'claude': 'anthropic', 'codex': 'openai'}[task['agent']]
+                def plan_offer(e):
+                    if task['agent'] == 'claude' and e[3].get('local'):
+                        import boundaries
+                        if task.get('boundary') in boundaries.own_login_classes():
+                            return {}  # this task uses its own folder, not the default meter in the machine probe
+                    return e[4].get('quota_plans') or {}
+                selected_plan = subscription_balance.placement_plan(provider, [plan_offer(e) for e in roomy])
+                matches = [e for e in roomy if selected_plan and subscription_balance.placement_matches(selected_plan, plan_offer(e))]
+                if matches:
+                    pick = matches  # all hard admission checks already passed; this plan gets every new start while it has room
+                else:
+                    selected_plan = {}
+            except Exception:
+                selected_plan = {}  # unknown plan preference does not erase an eligible machine
         tier, score, strength, machine, load = min(pick, key=order)
+        task['balance_plan'] = selected_plan
         if prefer and machine['name'] != prefer:
             mine = [e for e in ranked if e[3]['name'] == prefer]
             result['spilled_from'] = prefer
@@ -2448,6 +2470,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                                      'finish_s': finish[machine['name']]['finish_s'],
                                      'soonest_s': min((r['finish_s'] for r in result['finish'].values() if r['room']), default=None),
                                      'broker': broker.get(machine['name'], []),
+                                     'balance_plan': selected_plan,
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
         if load.get('pace_left') is not None and not (high or native or measure):
             load['pace_left'] -= 1

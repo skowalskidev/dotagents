@@ -529,13 +529,14 @@ def test_hourly_readings_try_each_plan_then_fallback_and_ask_once():
         stack.enter_context(mock.patch.object(obligations, 'store_state', side_effect=lambda _: (items, {})))
         def add(_, row, **kw):
             events.append(row)
-            items[row['id']] = dict(row, state='closed' if row['t']=='close' else 'open')
+            items[row['id']] = dict(items.get(row['id']) or {}, **row, state='closed' if row['t']=='close' else 'open')
         stack.enter_context(mock.patch.object(obligations, 'store_add', side_effect=add))
         sb.report_readings([snapshot], root, NOW)
         sb.report_readings([snapshot], root, NOW+30)
         questions = [r for r in events if r.get('source')=='subscription-reading']
         daily = [r for r in events if r.get('source')=='subscription-daily']
-        check(len(questions)==1 and len(daily)==3 and 'org-b' in questions[0]['item'], 'one open question per unknown plan and one daily line per plan, with exact organization')
+        check(len(questions)==1 and len(daily)==1 and len(daily[0]['item'].splitlines())==4 and 'org-b' in questions[0]['item'],
+              'one open question per unknown plan and one daily row with a line per plan, with exact organization')
         check('weekly used percent' in questions[0]['item'] and '/usage' in questions[0]['item'], 'a question names the screen and the number to send')
         import agent_roles
         live={'subs':{'t2':dict(scope='config',profile='personal',area='config',blocked=False)},
@@ -659,6 +660,25 @@ def test_review_a_multi_week_gap_never_passes_the_daily_loss_measure():
         check(saved.get('gaps') and saved['resets'][-1].get('coverage_unknown'), 'review 4: the multi-week interval is durably recorded unknown')
 
 
+def test_placement_snapshot_names_only_the_actual_signed_in_plan():
+    from unittest import mock
+    import subscription_balance as sb
+    subs=[dict(provider='anthropic',account='you@acme.example',organization='org-a',plan='Max'),
+          dict(provider='anthropic',account='you@acme.example',organization='org-b',plan='Team')]
+    signed=dict(account='you@acme.example',organization='org-b')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=subs), \
+            mock.patch.object(sb,'sub_folder',return_value=''), mock.patch.object(sb,'sub_key',side_effect=lambda s:dict(account=s['account'],organization=s['organization'])), \
+            mock.patch.object(sb,'signed_in_here',side_effect=lambda s:s['organization']==signed['organization']), \
+            mock.patch.object(sb.quota_resume,'login_key',return_value=signed), mock.patch.object(sb,'plan_readings',return_value={}), \
+            mock.patch.object(sb,'cached_reading',return_value=dict(read_at=NOW,source='live claude reading',windows={'seven_day':dict(pct=10,resets_at=NOW+86400)})), \
+            mock.patch.object(sb.quota_resume,'read_claude_meter') as native:
+        rows=sb.placement_snapshot()
+        check(list(rows)==[sb.plan_id(subs[1])] and rows[sb.plan_id(subs[1])]['organization']=='org-b',
+              'the machine probe offers only its actual signed-in plan, never another organization sharing the address')
+        check(not native.called, 'placement reads saved metadata and performs no native meter request')
+
+
 
 def test_review_origin_does_not_make_a_departed_plan_available():
     from unittest import mock
@@ -705,10 +725,64 @@ def test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week():
         check(event['coverage_unknown'] and not event['estimated_miss'], 'over six hours supplies neither a pass nor a miss')
 
 
+def test_one_plan_is_asked_at_most_once_in_24_hours_even_after_a_fresh_reading():
+    from unittest import mock
+    import subscription_balance as sb
+    import obligations
+    sub=dict(provider='openai',plan='Pro')
+    items,events={},[]
+    def add(_,row,**kw):
+        events.append(row)
+        items[row['id']]=dict(items.get(row['id']) or {},**row,state='closed' if row['t']=='close' else 'open')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub]), \
+            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), \
+            mock.patch.object(obligations,'store_add',side_effect=add):
+        sb.report_readings([],Path(temp),NOW)
+        fresh={sb.plan_id(sub):dict(read_at=NOW+60,source='live reading',windows={'primary':dict(pct=12,resets_at=NOW+86400,window_minutes=10080)})}
+        sb.report_readings([fresh],Path(temp),NOW+60)
+        for at in (NOW+3601,NOW+12*3600,NOW+86400-1):
+            result=sb.report_readings([],Path(temp),at)
+            check(result['unknown']==1,'suppressed questions leave the plan explicitly unknown')
+        questions=[r for r in events if r.get('source')=='subscription-reading']
+        check(len(questions)==1 and items['subscription-reading-'+sb.plan_id(sub)]['state']=='closed',
+              'a closed question does not reopen at the next failed hour')
+        sb.report_readings([],Path(temp),NOW+86400)
+        check(len([r for r in events if r.get('source')=='subscription-reading'])==2,
+              'one question may open again after a full 24 hours from its last opening')
+
+
+def test_one_daily_row_holds_all_plans_and_closes_the_previous_day():
+    from unittest import mock
+    import subscription_balance as sb
+    import obligations
+    subs=[dict(provider='openai',plan='Pro'),dict(provider='anthropic',plan='Max')]
+    items,events={},[]
+    def add(_,row,**kw):
+        events.append(row)
+        items[row['id']]=dict(items.get(row['id']) or {},**row,state='closed' if row['t']=='close' else 'open')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=subs), \
+            mock.patch.object(sb,'sub_folder',return_value=''), \
+            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), \
+            mock.patch.object(obligations,'store_add',side_effect=add):
+        sb.report_readings([],Path(temp),NOW)
+        sb.report_readings([],Path(temp),NOW+60)
+        daily=[r for r in items.values() if r.get('source')=='subscription-daily']
+        check(len(daily)==1 and len(daily[0]['item'].splitlines())==3 and 'Pro' in daily[0]['item'] and 'Max' in daily[0]['item'],
+              'one row per completed day contains one line for each plan and does not repeat hourly')
+        sb.report_readings([],Path(temp),NOW+86400)
+        daily=[r for r in items.values() if r.get('source')=='subscription-daily']
+        check(len(daily)==2 and sum(r['state']=='open' for r in daily)==1 and sum(r['state']=='closed' for r in daily)==1,
+              'the next daily row closes the previous row automatically without deleting its evidence')
+
+
 def main():
+    test_one_plan_is_asked_at_most_once_in_24_hours_even_after_a_fresh_reading()
+    test_one_daily_row_holds_all_plans_and_closes_the_previous_day()
     test_review_origin_does_not_make_a_departed_plan_available()
     test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week()
-    for fn in (test_review_cold_start_does_not_trust_a_three_hour_meter, test_review_expired_manual_zero_is_unknown_for_every_consumer,
+    for fn in (test_placement_snapshot_names_only_the_actual_signed_in_plan, test_review_cold_start_does_not_trust_a_three_hour_meter, test_review_expired_manual_zero_is_unknown_for_every_consumer,
                test_review_remote_aggregate_feeds_the_order_and_keeps_event_provenance, test_review_a_multi_week_gap_never_passes_the_daily_loss_measure,
                test_hourly_readings_try_each_plan_then_fallback_and_ask_once, test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss,
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,

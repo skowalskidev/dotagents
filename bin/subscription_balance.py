@@ -294,6 +294,67 @@ def reading_snapshot() -> dict:
     return out
 
 
+def placement_snapshot() -> dict:
+    """Fresh default-login readings with the actual signed-in key, for the existing machine-load probe."""
+    out = {}
+    subs = load_subs()
+    for sub in subs:
+        if sub_folder(sub) or not signed_in_here(sub):
+            continue
+        row = cached_reading(sub)
+        saved = (plan_readings().get(plan_id(sub)) or {}).get('reading') or {}
+        aggregate = quota_resume.read_json(quota_resume.state() / 'subscription-aggregate.json', {}) or {}
+        for candidate in (saved, aggregate.get(plan_id(sub)) or {}):
+            if fresh_reading(candidate) and usable_week(sub, candidate) and candidate.get('read_at', 0) > row.get('read_at', 0):
+                row = candidate
+        if not fresh_reading(row) or not usable_week(sub, row):
+            continue
+        if sub['provider'] == 'anthropic':
+            identity = quota_resume.login_key('')
+            if not quota_resume.login_matches(identity, sub_key(sub)):
+                continue
+        else:
+            # Codex's current meter protocol here does not name an account; several Codex plans cannot be inferred.
+            if sum(s['provider'] == 'openai' and not sub_folder(s) for s in subs) != 1:
+                continue
+            identity = dict(account=sub_address(sub), organization=sub.get('organization') or '')
+        out[plan_id(sub)] = dict(row, provider=sub['provider'], **{k: identity.get(k) or '' for k in ('account', 'organization')})
+    return out
+
+
+def placement_plan(provider: str, offers: list) -> dict:
+    """Choose among the plans on machines with room, without the caller's local/away preference."""
+    rows = []
+    for sub in load_subs():
+        if sub['provider'] != provider or sub_folder(sub) or sub.get('needs'):
+            continue
+        candidates = [offer[plan_id(sub)] for offer in offers if plan_id(sub) in offer]
+        candidates = [r for r in candidates if r.get('provider') == provider and fresh_reading(r) and usable_week(sub, r)
+                      and (provider != 'anthropic' or quota_resume.login_matches(r, sub_key(sub)))]
+        if not candidates:
+            continue
+        sample = max(candidates, key=lambda r: r['read_at'])
+        value = window_reading(sub, sample['windows'], sample.get('source') or 'live placement reading')
+        used = value['used']
+        rows.append(dict(value, provider=provider, plan=sub.get('plan'), plan_id=plan_id(sub),
+                         account=sample.get('account') or '', organization=sample.get('organization') or '',
+                         floor_pct_left=workers_floor(sub),
+                         headroom=None if used is None else max(0, 100 - used - workers_floor(sub)),
+                         away=False, own_login=False, assumed=False, needs=None))
+    order_rows(rows)
+    return min(eligible_rows(rows), key=allocation_rank, default={})
+
+
+def placement_matches(selected: dict, offer: dict) -> bool:
+    row = offer.get(selected.get('plan_id')) or {}
+    if not row or row.get('provider') != selected.get('provider') or not fresh_reading(row) or not usable_week(selected, row):
+        return False
+    if selected['provider'] == 'anthropic' and not quota_resume.login_matches(row, selected):
+        return False
+    live = [w for w in quota_resume.counting(row.get('windows') or {}).values() if w.get('resets_at', 0) > quota_resume.now()]
+    return not any(w['pct'] >= 100 - selected['floor_pct_left'] for w in live)
+
+
 def collect_readings(snapshots: list, at: float | None = None) -> dict:
     at = quota_resume.now() if at is None else at
     out = {}
@@ -373,20 +434,25 @@ def report_readings(snapshots: list, root: Path, at: float) -> dict:
         if readings[plan_id(sub)]:
             if old.get('state') in ('open', 'blocked'):
                 obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'fresh identified weekly reading obtained'}, blocking=False)
-        elif old.get('state') not in ('open', 'blocked'):
+        elif old.get('state') not in ('open', 'blocked') and at - (old.get('last_opened_at') or old.get('ts') or 0) >= 86400:
             label = '%s %s, %s, organization %s' % (sub['provider'], sub.get('plan') or '', sub_address(sub) or 'address unstated', sub.get('organization') or 'unstated')
             screen = 'Claude Code /usage (Current week, all models)' if sub['provider'] == 'anthropic' else 'ChatGPT Settings > Usage (Codex weekly limit)'
             obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-reading', 'owner': 'orchestrator',
+                'last_opened_at': at,
                 'item': 'QUESTION FOR SIMON: %s: hourly native read and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
                 'next': 'wait for one answer; record its stated used_pct and at on this exact subscription; no login or reset action'}, blocking=False)
     lines = record_daily(readings, at)
     day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()
-    for ident, line in lines:
-        key = 'subscription-daily-' + day + '-' + ident
+    key = 'subscription-daily-' + day
+    if lines:
         if key not in items:
             # This is the Top's usage report; explicit scope keeps the config-root default area from absorbing it.
             obligations.store_add(root, {'t': 'open', 'id': key, 'source': 'subscription-daily', 'owner': 'orchestrator', 'scope': 'project',
-                'item': 'Daily quota: ' + line, 'next': 'report this daily measurement; unknown is not a pass'}, blocking=False)
+                'item': 'Daily quota for ' + day + '\n' + '\n'.join(line for _, line in lines),
+                'next': 'report these daily measurements; unknown is not a pass'}, blocking=False)
+        for ident, old in items.items():
+            if ident != key and old.get('source') == 'subscription-daily' and old.get('state') in ('open','blocked'):
+                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'superseded by daily quota report ' + day}, blocking=False)
     return {'readings': readings, 'daily': [line for _, line in lines], 'unknown': sum(not r for r in readings.values())}
 
 
@@ -434,7 +500,7 @@ def workers_floor(sub: dict) -> float:
     return max(float(sub.get('floor_pct_left', 5)), float(kept) if isinstance(kept, (int, float)) and not isinstance(kept, bool) else 0.0)
 
 
-def machine_stop(provider: str, windows: dict, role: str | None = None) -> str | None:
+def machine_stop(provider: str, windows: dict, role: str | None = None, identity: dict | None = None) -> str | None:
     """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live
     reading; two accounts of one provider are told apart by their weekly reset. Below its floor an account serves only
     its reserve role. The worker order is one answer for the whole fleet, so it cannot say this: 22 Dec 2026, "Claude
@@ -443,10 +509,13 @@ def machine_stop(provider: str, windows: dict, role: str | None = None) -> str |
     live = [w for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
             and (w.get('resets_at') or 0) > quota_resume.now()]
     subs = subs_of(provider)  # the windows a machine reports are its default login's
+    identity = identity if identity and identity.get('account') and any(sub_address(s) or s.get('organization') for s in subs) else None
+    if provider == 'anthropic' and identity:
+        subs = [s for s in subs if quota_resume.login_matches(identity, sub_key(s))]
     if not live or not subs:
         return None
     sub = subs[0]
-    if len(subs) > 1:
+    if len(subs) > 1 and not identity:
         weekly = max(w['resets_at'] for w in live)
         week = 7 * 86400
         def apart(s):

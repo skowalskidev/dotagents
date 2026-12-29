@@ -63,6 +63,16 @@ class CpuHardwareTests(unittest.TestCase):
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_quota_placement_probe_keeps_the_native_key_without_requesting_a_meter(self):
+        import host_platform as hp
+        import subscription_balance as sb
+        import quota_resume as q
+        sample={'plan-b':dict(account='you@acme.example',organization='org-b')}
+        with patch.object(sb,'placement_snapshot',return_value=sample), patch.object(q,'login_key',return_value=sample['plan-b']), \
+                patch.object(q,'read_claude_meter') as claude, patch.object(q,'read_codex_meter') as codex:
+            self.assertEqual(hp._quota_placement(),dict(quota_plans=sample,account_logins={'claude':sample['plan-b']}))
+            claude.assert_not_called();codex.assert_not_called()
+
     def test_slow_cpu_probe_cannot_refresh_earlier_linux_memory_sample(self):
         import time
         import host_platform as hp

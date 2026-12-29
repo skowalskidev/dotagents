@@ -1583,6 +1583,23 @@ with mock.patch.object(worker_launch.subprocess,'run',return_value=subprocess.Co
 with mock.patch.object(worker_launch.subprocess,'run',side_effect=[subprocess.CompletedProcess([],0,'https://github.com/example/product.git\n',''),subprocess.CompletedProcess([],0,'https://github.com/example/config.git\n','')]):
     check(not worker_launch.config_draft(args('server')),'product checkout became config')
 
+import quota_resume as quota_identity
+selected=dict(provider='anthropic',account='you@acme.example',organization='org-b',used=10,assumed=False)
+with mock.patch.object(worker_launch,'registry_machine',return_value=None), \
+        mock.patch.object(worker_launch.boundaries,'unwired',return_value=[]), \
+        mock.patch.object(worker_launch.boundaries,'profiles',return_value={'side':{'emails':['you@acme.example']}}), \
+        mock.patch.object(worker_launch,'profile_env',return_value=[]), \
+        mock.patch.object(quota_identity,'profile_login_matches',return_value=True), \
+        mock.patch.object(worker_launch,'on_machine',return_value=subprocess.CompletedProcess([],0,json.dumps(dict(loggedIn=True,email='you@acme.example',orgId='org-b')),'')) as status:
+    check(worker_launch.login_problem('anthropic','work','box',{},None,'side',selected_plan=selected)=='',
+          'the native login check accepts the selected plan organization')
+    status.return_value=subprocess.CompletedProcess([],0,json.dumps(dict(loggedIn=True,email='you@acme.example',orgId='org-a')),'')
+    check('selected quota plan changed' in worker_launch.login_problem('anthropic','work','box',{},None,'side',selected_plan=selected),
+          'same-address organization drift after placement never starts on the other plan')
+    import subscription_balance as quota_balance
+    with mock.patch.object(quota_balance,'used_percent',return_value=88), mock.patch.object(quota_balance,'preferred',return_value={}):
+        check('10% used' in worker_launch.balance_why('anthropic',selected), 'launch usage names the selected plan rather than the caller local plan')
+
 if FAILS:
     print('worker_launch.test: FAIL\n  ' + '\n  '.join(FAILS))
     sys.exit(1)

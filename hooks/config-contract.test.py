@@ -3574,7 +3574,7 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
 def check_allocator_one_priority_model_routes_live_work() -> None:
     def flat(rel: str) -> str:
         return " ".join((ROOT / rel).read_text().split())
-    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement"]),
+    for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement", "QuotaPlanPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
                        ("local-capacity.test.py", ["StackTests", "MisplacedTests", "HeavyHoldTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)

@@ -20,7 +20,14 @@ moving now-plus-seven-days estimate is no deadline. This is an allocation score,
 DO give every new worker, reader and helper to the first provider until it cannot take that work; the second is a
 fallback, never a share. Explicit human orders, provider-bound work, capability requirements, floors and reserves
 keep their existing owners. Ordinary starts recompute the order from the saved readings without a model call.
-This stage orders providers; two eligible plans of one provider are still placed by machine load and capacity.
+DO retain the winning address and organization through new-worker placement. Among machines passing every
+existing admission check, prefer a fresh measured plan with spare capacity by the same weekly loss score.
+Give it every new start while it has room; use machine load to choose among its machines, then fall back when
+it cannot take the work. Explicit placement, platform needs, boundary, machine caps, floors and soft stops
+retain their checks. A profile's own folder never borrows the default login's reading. Missing or stale plan
+identity supplies no preference. The existing launch login check verifies the selected organization again.
+TEST: `bin/machine_allocator.test.py` QuotaPlanPlacement covers a fuller plan on the faster machine beside
+a spare plan resetting tomorrow, fallback at capacity, short-window stops, worker floors and boundaries.
 DO prefer spare weekly quota immediately when another usable plan is over 80% used. No near-tie hold applies
 there. Otherwise a near score tie may retain the current leader for at most five minutes after its actual change;
 a sure deadline wins an exact tie before larger spare quota, and short-window changes never supply weekly urgency.
@@ -42,7 +49,10 @@ current address and organization beside each reading; provenance alone never pro
 DO queue one open question per unread subscription at home, keyed by provider, address, organization and plan.
 Name the usage screen and ask for weekly used percent, reset with timezone and organization. No repeat while
 open; a fresh identified local, remote or manual reading closes it. Never sign in or consume a reset to read it.
-DO queue one daily line per plan at the first home check after midnight, reporting the completed local day.
+DO allow at most one question per plan in 24 hours from its last opening, even after it closed. A failed reading
+before that remains unknown without another question.
+DO queue one daily report at the first home check after midnight, reporting the completed local day with one
+line per plan. Its key is the day; opening it closes older daily reports, preserving their evidence in the queue.
 Retain each observed usage drop and changed reset date separately. Report last observed unused share and
 the measurement gap; a changed date alone proves no reset. An estimate over 20% beside another plan over 80%
 is an estimated miss only with readings at most six hours apart. A longer gap is unknown for both pass and miss,

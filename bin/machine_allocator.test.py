@@ -4963,5 +4963,81 @@ class AdmissionPacing(unittest.TestCase):
             self.assertIn(key, alloc.THRESHOLDS)
 
 
+class QuotaPlanPlacement(unittest.TestCase):
+    def setUp(self):
+        import subscription_balance as sb
+        self.sb = sb
+        self.at = 1900000000
+        self.subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max', floor_pct_left=5),
+                     dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team', floor_pct_left=5)]
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(mock.patch.object(sb, 'load_subs', return_value=self.subs))
+        stack.enter_context(mock.patch.object(sb, 'subs_of', return_value=self.subs))
+        stack.enter_context(mock.patch.object(sb, 'sub_folder', return_value=''))
+        stack.enter_context(mock.patch.object(sb, 'sub_key', side_effect=lambda s: dict(account=s['account'],organization=s['organization'])))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'now', return_value=self.at))
+        self.fast = machine('fast', 'linux', LINUX_CAPS, 16, 32, 'work', [WORK_CLAUDE])
+        self.spare = machine('spare', 'linux', LINUX_CAPS, 4, 16, 'work', [WORK_CLAUDE])
+        self.fleet = [self.fast, self.spare]
+        self.loads = {}
+        for box, sub, used, hours in ((self.fast,self.subs[0],88,96),(self.spare,self.subs[1],10,24)):
+            reading=dict(provider='anthropic', account=sub['account'], organization=sub['organization'], read_at=self.at,
+                         source='live native claude reading', windows={'seven_day': dict(pct=used,resets_at=self.at+hours*3600)})
+            self.loads[box['name']] = dict(IDLE_LINUX, load_per_core=0.01 if box==self.fast else 0.15,
+                accounts={'claude':reading['windows']}, account_logins={'claude':sb.sub_key(sub)},
+                quota_plans={sb.plan_id(sub):reading})
+
+    def test_the_plan_with_spare_quota_gets_all_new_starts_before_the_faster_fuller_plan(self):
+        for _ in range(3):
+            pick=alloc.place(self.fleet,self.loads,task())['placements'][0]
+            self.assertEqual(pick['name'],'spare')
+            self.assertEqual((pick['balance_plan']['account'],pick['balance_plan']['organization'],pick['balance_plan']['used']),
+                             ('you@acme.example','org-b',10))
+        # The winning plan is a strict preference while it has room, not a quota share or a capacity bypass.
+        self.loads['spare']['active_workers']=alloc.agent_cap(self.spare)
+        pick=alloc.place(self.fleet,self.loads,task())['placements'][0]
+        self.assertEqual(pick['name'],'fast')
+        self.assertEqual(pick['balance_plan']['organization'],'org-a')
+
+    def test_floors_short_limits_boundaries_and_explicit_placement_keep_their_guarantees(self):
+        spare=self.loads['spare']
+        spare['accounts']['claude']['five_hour']=dict(pct=96,resets_at=self.at+3600)
+        result=alloc.place(self.fleet,self.loads,task())
+        self.assertEqual(result['placements'][0]['name'],'fast')
+        self.assertIn('spare',result['busy'])
+        spare['accounts']['claude'].pop('five_hour')
+        self.spare['boundary']='personal'
+        self.spare['runs']=['personal']
+        self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
+        self.spare['boundary']='work'
+        self.spare['runs']=None
+        self.assertEqual(alloc.place(self.fleet,self.loads,dict(task(),prefer='fast'))['placements'][0]['name'],'fast')
+        self.subs[1]['workers_floor_pct_left']=100
+        self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
+
+    def test_worker_launch_placement_preserves_the_winning_plan_in_its_reservation(self):
+        import worker_launch
+        request=argparse.Namespace(name='quota-plan-fixture',brief='Fix the parser.',needs='any',priority='normal',job='small',role='worker',label=None,on=None)
+        with tempfile.TemporaryDirectory() as temp, mock.patch.object(worker_launch,'machine_allocator',alloc), \
+                mock.patch.object(worker_launch,'provider_choice',return_value=['anthropic']), \
+                mock.patch.object(alloc,'read_registry',return_value={'machines':self.fleet}), \
+                mock.patch.object(alloc,'reservations_path',return_value=Path(temp)/'reservations.json'), \
+                mock.patch.object(alloc,'live_loads',return_value=(self.loads,[])), mock.patch.object(alloc,'apply_reservations'), \
+                mock.patch.object(alloc,'read_parked',return_value=[]), mock.patch.object(alloc,'_held',return_value=[]), \
+                mock.patch.object(alloc,'reserve') as reserve:
+            code,pick,_=worker_launch.place_worker_once(request,'work')
+        self.assertEqual((code,pick['name'],pick['balance_plan']['organization']),(0,'spare','org-b'))
+        self.assertEqual(reserve.call_args.args[2]['balance_plan']['organization'],'org-b')
+
+    def test_an_unknown_or_wrong_organization_never_claims_the_winning_plan(self):
+        offered=next(iter(self.loads['spare']['quota_plans'].values()))
+        offered['organization']='org-a'
+        self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
+        offered['organization']='org-b'
+        offered['read_at']=self.at-3601
+        self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
+
+
 if __name__ == '__main__':
     unittest.main()
