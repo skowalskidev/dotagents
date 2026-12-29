@@ -3702,14 +3702,16 @@ def misplaced(args):
             words = list(lexer)
         if words and words[0] == 'env':
             words = words[1:]
-        backend = False
+        backends = {}  # the last value counts, and one remote backend beside a local one makes it a remote build
         while words and re.fullmatch(r'[A-Za-z_]\w*=.*', words[0]):
             key, value = words.pop(0).split('=', 1)
             address = urlsplit(value)
-            backend |= bool(re.search(r'API|BACKEND|GRAPHQL|SERVER', key, re.I) and address.scheme in ('http', 'https')
-                            and address.hostname in ('localhost', '127.0.0.1', '::1', '0.0.0.0', '10.0.2.2', 'host.docker.internal'))
+            if re.search(r'API|BACKEND|GRAPHQL|SERVER', key, re.I) and address.scheme in ('http', 'https'):
+                backends[key] = address.hostname in ('localhost', '127.0.0.1', '::1', '0.0.0.0', '10.0.2.2', 'host.docker.internal')
+            else:
+                backends.pop(key, None)
         build = ' '.join(words)
-        if (backend and re.fullmatch(r'(?:npm|pnpm|yarn) (?:run )?build(?: --[^;&|]*)?|(?:npx )?(?:vite|next) build(?: --[^;&|]*)?', build)
+        if (backends and all(backends.values()) and re.fullmatch(r'(?:npm|pnpm|yarn) (?:run )?build(?: --[^;&|]*)?|(?:npx )?(?:vite|next) build(?: --[^;&|]*)?', build)
                 and not any(w in (';', '&&', '||', '|', '&') for w in words)
                 and not any(kind != 'build' and re.search(pattern, finish_time.said_by(args.command, os.getcwd()))
                             for kind, pattern in finish_time.KINDS)):

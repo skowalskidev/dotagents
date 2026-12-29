@@ -4661,6 +4661,9 @@ class MisplacedTests(unittest.TestCase):
                             ['env', 'SITE_URL=http://localhost:8080', 'npm', 'run', 'build'],
                             ['env', 'API_URL=http://localhost.example.invalid:8080', 'npm', 'run', 'build'],
                             ['bash', '-lc', 'echo API_URL=http://localhost:8080 && npm run build'],
+                            ['env', 'API_URL=http://localhost:8080', 'API_URL=https://api.example.invalid', 'npm', 'run', 'build'],
+                            ['env', 'API_URL=http://localhost:8080', 'API_URL=', 'npm', 'run', 'build'],
+                            ['env', 'API_URL=http://localhost:8080', 'SERVER_URL=https://api.example.invalid', 'npm', 'run', 'build'],
                             ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build && npm test'],
                             ['bash', '-lc', "API_URL='http://localhost:8080 npm run build"]):
                 self.assertEqual(placed(command)[0], 'github', command)
