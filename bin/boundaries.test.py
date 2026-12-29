@@ -261,8 +261,10 @@ with _tf.TemporaryDirectory() as td:
         named['profiles']['client']['match'] = [*([held] if isinstance(held, str) else held), '/home/ann/abs/gx']
         (top / 'identity.json').write_text(_json.dumps(named))
         b.folder_profile.cache_clear()
-        got = (b.folder_profile('/home/ann/abs/gx/site', own), b.folder_profile('/home/ann/abs/gx/site', work))
-        check(got == ('client', None), f'a path of the other machine in a `match` counts, and beside another origin it is two profiles: {got}')
+        got = (b.folder_profile('/home/ann/abs/gx/site', own), b.folder_profile('/home/ann/abs/gx/site', work),
+               b.folder_profile('/System/Volumes/Data/home/ann/abs/gx/site', own))
+        mac = 'client' if os.path.realpath('/home/ann') != '/home/ann' else None  # only macOS gives /home the longer name
+        check(got == ('client', None, mac), f'a path of the other machine in a `match` counts, and beside another origin it is two profiles: {got}')
     for part in (b.folder_profile, b._other_homes, b.foreign_names):
         part.cache_clear()
 

@@ -4555,8 +4555,9 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(park('/home/ann/dev/mine', [mine], 'here')[0], None)
             self.assertEqual(park('/home/bob/dev/mine', [box])[0], None)
             self.assertEqual(len(asked), before)
-            answers['box-ssh'] = 'Welcome to AcmeCorp box\n\n' + read
-            self.assertEqual(park('/home/ann/dev/mine', [box])[0], read, 'a greeting of the login shell is no part of the origin')
+            for greeting in ('Welcome to AcmeCorp box\n\n', 'Welcome to AcmeCorp box ', '\x1b]0;AcmeCorp box\x07'):
+                answers['box-ssh'] = greeting + read
+                self.assertEqual(park('/home/ann/dev/mine', [box])[0], read, 'what the login shell prints is no part of the origin')
             same_alias = dict(name='box-ssh', ssh='other-ssh', audit={'home': '/home/cy'})
             self.assertEqual(park('/home/ann/dev/mine', [box, same_alias], 'box-ssh')[0], None, 'a name that fits two machines still parks')
             with mock.patch.object(alloc, 'read_registry', side_effect=ValueError('broken')):

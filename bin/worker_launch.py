@@ -633,7 +633,7 @@ def checkout_origin(cwd, on, run, strict=False):
     if strict and (not r or not (r.stdout or '').strip()):
         raise ValueError(f'cannot read git origin at {cwd} on {on or "here"}; prepare that checkout before launch')
     said = (r.stdout or '').strip() if r else ''
-    return said.splitlines()[-1].strip() if said else ''  # a login shell may print a greeting first
+    return re.split(r'[\s\x00-\x1f\x7f]', said)[-1]  # a login shell may print a greeting or a window title first, also with no line break
 
 
 def repo_profile(cwd, on, ident, run, strict=False):
