@@ -506,6 +506,18 @@ class Wiring(unittest.TestCase):
                     given = dict(command=f"local-capacity.py run --owner s --max-min {minutes} -- true", description="d")
                     answer = said("Monitor", dict(given, **({"timeout_ms": lasts} if lasts else {})))
                     self.assertEqual(answer.get("permissionDecision") == "deny", refused, (apart, minutes, lasts))
+                # No time it names stops the handover: the guards still judge, and a plain command still passes.
+                for lasts in ("60000", "soon", "\u00b2", "9" * 5000, None, -1, 0, True, [60000], {}):
+                    given = dict(description="d", timeout_ms=lasts)
+                    self.assertEqual(said("Monitor", dict(given, command="pkill node")).get("permissionDecision"), "deny", (apart, lasts))
+                    self.assertEqual(said("Monitor", dict(given, command="ls")), {}, (apart, lasts))
+                # A handover that fails for any other reason refuses: nothing is passed on unjudged.
+                for given in (dict(command=["pkill", "node"]), "pkill node"):
+                    payload = dict(session_id="s", hook_event_name="PreToolUse", tool_name="Monitor", tool_input=given, cwd=home)
+                    done = subprocess.run([str(HERE / "bash-guards.sh")], input=json.dumps(payload), text=True, env=env, cwd=home,
+                                          capture_output=True, timeout=60)
+                    self.assertEqual((done.returncode, done.stdout), (2, ""), (apart, given))
+                    self.assertIn("refused", done.stderr)
 
     def test_a_reader_of_the_wiring_sees_each_guard(self):
         hooks = json.loads((HERE.parent / "settings.json").read_text())["hooks"]
