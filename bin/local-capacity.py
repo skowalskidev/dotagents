@@ -3694,6 +3694,29 @@ def misplaced(args):
         pass
     try:
         import finish_time
+        from urllib.parse import urlsplit
+        words = [str(w) for w in args.command if w != '--']
+        if len(words) == 3 and Path(words[0]).name in ('bash', 'sh', 'zsh') and words[1] in ('-c', '-lc'):
+            lexer = shlex.shlex(words[2], posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            words = list(lexer)
+        if words and words[0] == 'env':
+            words = words[1:]
+        backend = False
+        while words and re.fullmatch(r'[A-Za-z_]\w*=.*', words[0]):
+            key, value = words.pop(0).split('=', 1)
+            address = urlsplit(value)
+            backend |= bool(re.search(r'API|BACKEND|GRAPHQL|SERVER', key, re.I) and address.scheme in ('http', 'https')
+                            and address.hostname in ('localhost', '127.0.0.1', '::1', '0.0.0.0', '10.0.2.2', 'host.docker.internal'))
+        build = ' '.join(words)
+        if (backend and re.fullmatch(r'(?:npm|pnpm|yarn) (?:run )?build(?: --[^;&|]*)?|(?:npx )?(?:vite|next) build(?: --[^;&|]*)?', build)
+                and not any(w in (';', '&&', '||', '|', '&') for w in words)
+                and not any(kind != 'build' and re.search(pattern, finish_time.said_by(args.command, os.getcwd()))
+                            for kind, pattern in finish_time.KINDS)):
+            return None
+    except Exception:  # noqa: BLE001 - what cannot be read never grants the local-build exception
+        pass
+    try:
         route = finish_time.on_github(args.command, os.getcwd())
     except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
         return None

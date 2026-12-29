@@ -4645,6 +4645,29 @@ esac
 class MisplacedTests(unittest.TestCase):
     """KPIS.md 3, 25 Dec 2026: tests GitHub can run and steps over an hour kept the first item waiting."""
 
+    def test_only_a_build_bound_to_a_local_backend_stays_here(self):
+        import argparse
+        import finish_time
+        def placed(command):
+            return gate.misplaced(argparse.Namespace(command=command, owner='probe', simulator=None, max_min=30, long=None, here=None))
+        with mock.patch.object(finish_time, 'on_github', return_value='ci.yml'), mock.patch.object(finish_time, 'only_shows', return_value=False):
+            for command in (['env', 'VITE_API_URL=http://127.0.0.1:8080', 'npm', 'run', 'build'],
+                            ['bash', '-lc', 'BACKEND_URL=http://localhost:8080 npm run build'],
+                            ['env', 'API_URL=http://[::1]:8080', 'npm', 'run', 'build']):
+                self.assertIsNone(placed(command), command)
+            for command in (['env', 'API_URL=http://127.0.0.1:8080', 'npm', 'test'],
+                            ['env', 'API_URL=http://127.0.0.1:8080', 'npm', 'run', 'build-and-test'],
+                            ['env', 'API_URL=https://api.example.invalid', 'npm', 'run', 'build'],
+                            ['env', 'SITE_URL=http://localhost:8080', 'npm', 'run', 'build'],
+                            ['env', 'API_URL=http://localhost.example.invalid:8080', 'npm', 'run', 'build'],
+                            ['bash', '-lc', 'echo API_URL=http://localhost:8080 && npm run build'],
+                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build && npm test'],
+                            ['bash', '-lc', "API_URL='http://localhost:8080 npm run build"]):
+                self.assertEqual(placed(command)[0], 'github', command)
+            args = argparse.Namespace(command=['env', 'API_URL=http://localhost:8080', 'npm', 'run', 'build'],
+                                      owner='probe', simulator=None, max_min=90, long=None, here=None)
+            self.assertEqual(gate.misplaced(args)[0], 'long', 'a local backend waived the duration guard')
+
     def test_a_step_that_belongs_elsewhere_is_refused_before_it_waits(self):
         import finish_time
         with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, mock.patch.object(finish_time, "on_github", lambda c, cwd: "gh workflow run x.yml" if "npm" in c else ""):
