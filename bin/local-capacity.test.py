@@ -1351,6 +1351,7 @@ sys.exit(result.returncode)
         child = mock.Mock(pid=43210, returncode=None)
         with mock.patch.object(gate, "pid_start", return_value="child-start"), \
              mock.patch.object(gate.OwnedGroup, "child_identity", return_value=(43210, os.getpid(), 43210, ["child-start"], "S")), \
+             mock.patch.object(gate.OwnedGroup, "group_running", return_value=True), \
              mock.patch.object(gate.os, "killpg", side_effect=PermissionError("denied")) as signal_group:
             for _ in range(2):
                 with self.assertRaises(gate.GateError):
