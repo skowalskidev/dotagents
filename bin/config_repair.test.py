@@ -277,6 +277,28 @@ class Queue(Case):
             cr.main(["work"])
             self.assertEqual((asked.call_count, work.call_count), (1, 1), "the hourly check does not wait")
 
+    def test_a_database_that_is_away_or_a_claim_that_raises_costs_one_look_not_the_hour(self):
+        import config_rooms
+        cr.write("begun", T0 - 30 * cr.DAY)
+        cr.fault("a", "mac: b")
+        due = lambda: cr.read("again.json", {}).get("at")  # noqa: E731
+        with mock.patch.object(cr, "rows", return_value=None):
+            self.assertEqual(cr.work(start=self.agent("repaired")), "the database gave no answer")
+        self.assertEqual(due(), T0 + 600)
+        cr.next_look(0)
+        with mock.patch.object(config_rooms, "take", return_value=(config_rooms.AWAY, {"why": "away"})):
+            cr.work(start=self.agent("repaired"))
+        self.assertEqual(due(), T0 + 600)
+        cr.next_look(0)
+        with mock.patch.object(config_rooms, "take", side_effect=OSError("gone")), self.assertRaises(OSError):
+            cr.work(start=self.agent("repaired"))
+        self.assertEqual(due(), T0 + 600)
+        with mock.patch.object(cr, "may_start", return_value="another machine is home"):
+            cr.work(start=self.agent("repaired"))
+        self.assertIsNone(due(), "an answer that is no in general asks for no look")
+        self.assertIn("repaired", cr.work(start=self.agent("repaired")))
+        self.assertIsNone(due())
+
     def test_no_room_on_the_hour_is_looked_at_again_until_there_is_room_or_the_next_hour(self):
         """29 Dec 2026: 132 passes and not one try, because on the hour the machine was full."""
         import config_rooms

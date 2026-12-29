@@ -405,13 +405,21 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic):
     return True
 
 
+def next_look(until):
+    """The next look stands LOOK_S from now while the hour of `until` lasts; else none does."""
+    if now() + LOOK_S < until:
+        write("again.json", {"at": now() + LOOK_S, "until": until})
+    else:
+        (state() / "again.json").unlink(missing_ok=True)
+
+
 def work(dry=False, start=start_agent, again=False):
     """One line that says what this pass did. `again`: the look a pass without room asked for, which keeps that pass's end."""
     if again and not again_due():
         return "no look is due"
     until = read("again.json", {}).get("until", 0) if again else now() + LOOKS_S
     if not dry:
-        (state() / "again.json").unlink(missing_ok=True)
+        next_look(until)  # it stands while the database is away or something raises; an answer below takes it back
     waiting = []
     there = rows(status="open")
     if there is None:
@@ -424,8 +432,10 @@ def work(dry=False, start=start_agent, again=False):
             import obligations
             obligations.store_add(BIN.parent, {"t": "open", "id": f"repair-{row['title'][:80]}", "source": "config-repair", "owner": "config", "pr": "",
                                                "item": f"{TRIES} tries did not repair: {row['body']}"[:600], "next": "find the cause; what was tried stands in state/config-repair/runs"})
+    if there is not None and not dry:
+        next_look(0)
     if not waiting:
-        return "no fault waits"
+        return "no fault waits" if there is not None else "the database gave no answer"
     why = may_start()
     pays = {r["id"]: payer(f"{r['title']} {r['body']}") for r in waiting} if not why else {}
     if pays and not any(who for who, _ in pays.values()):
@@ -449,6 +459,7 @@ def work(dry=False, start=start_agent, again=False):
             return f"{len(waiting)} faults wait: {login}: {no}"
     release = lambda: held and log(what="released", login=login, hold=held["hold"])  # noqa: E731 - nothing started
     try:
+        next_look(until)
         code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
     except BaseException:
         release()
@@ -456,9 +467,9 @@ def work(dry=False, start=start_agent, again=False):
     if code:
         release()
         waits(str(got.get("why") or got))
-        if code == config_rooms.NONE and now() + LOOK_S < until:
-            write("again.json", {"at": now() + LOOK_S, "until": until})
+        next_look(until)
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
+    next_look(0)
     task = got["task"]
     folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
     folder.mkdir(parents=True, mode=0o700)
