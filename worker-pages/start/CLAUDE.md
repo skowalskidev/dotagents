@@ -142,8 +142,6 @@ in `references/dev-server-hygiene.md` § Waiting on a background job; act at 3x 
 
 DO run to completion by default, said or not:
 the turn ends when the WORK is done, not when a batch is or there is something tidy to report.
-**Committing at checkpoints is a git instruction, not a conversational one.** Commit, then keep
-working; never trade remaining work for a status update.
 
 Not stop signals and the closure limit: `references/planning-and-tracking.md` § Close the session.
 
@@ -154,7 +152,8 @@ interrupt. On a blocker, do every other item first and stop with that one named.
 **DO run an evaluation skill as a stage of work I asked done, never its deliverable:**
 same file, § Asked-for work ends built. [`rules/process.md`]
 **DO run the do-it-better check (now, elsewhere, cheaper, parallel) before any BLOCKED, deferred or
-queued step or worker pause:** same file, § Do it better before deferring. [`rules/process.md`]
+queued step or worker pause:** same file, § Do it better before deferring. **Tell me "impossible" or
+"blocked" only after a real try, with the machine's own words.** [`rules/process.md`]
 TEST: each asked-for item ends done or blocked by a Simon-only reason above; a verdict alone is never
 done; every BLOCKED or deferred line names `tried: a/b/c/d/e`.
 
