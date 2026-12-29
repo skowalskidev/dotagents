@@ -51,7 +51,7 @@ STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
 SOON_D, QUARTER_D, SLOW_ROLE = 30, 90, 5
-NO_FAULT = {"machines", "refused", "leftovers", "roles", "node", "memories"}  # work for a person's lead or with rows of its own, nothing in the config to repair
+NO_FAULT = {"machines", "refused", "leftovers", "roles", "node", "memories", "quota-readings"}  # work for a person's lead or with rows of its own, nothing in the config to repair
 
 
 class Unknown(Exception):
@@ -518,7 +518,22 @@ def balance_here():
     import subscription_balance as sb
     order = agent_setup.worker_provider_order()
     return {"order": order, "started": sb.started_workers(by_balance=True), "accounts": sb.readable_accounts(),
-            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0, "open": sb.open_providers()}
+            "unread": sb.unread_meters(), "first_since": sb.first_since(order[0]) if order else 0, "open": sb.open_providers(),
+            "readings": sb.reading_snapshot()}
+
+
+def quota_readings():
+    import subscription_balance as sb
+    return sb.read_on_clock()
+
+
+def quota_reports(here, at):
+    """Remote snapshots already use the hourly check transport. Only home asks or publishes daily measurements."""
+    import subscription_balance as sb
+    snapshots = [{key: dict(row, origin=machine()) for key, row in (here.get("readings") or {}).items()}]
+    snapshots.extend({key: dict(row, origin=name) for key, row in ((last.get("balance") or {}).get("readings") or {}).items()}
+                     for name, (_, last) in far_reads().items())
+    return sb.report_readings(snapshots, BIN.parent, at)
 
 
 def waiting_long(first):
@@ -550,7 +565,7 @@ def balance():
         found.append(("orders", f"the machines' worker orders differ: here {arrow(order)}, {', '.join(differ)}"))
     unread = [f"{name} {plan}" for name, got in every for plan in got.get("unread") or []]
     if unread:
-        found.append(("unread", f"a signed-in subscription's meter was not read for 24 h: {', '.join(unread)}"))
+        found.append(("unread", f"a signed-in subscription's meter was not read for 60 minutes: {', '.join(unread)}"))
     counts = {provider: sum(got["started"].get(provider, {}).get("3h", 0) for _, got in every) for provider in here["started"]}
     first, rest = order[0], sum(n for provider, n in counts.items() if provider != order[0])
     since = max(got.get("first_since") or 0 for _, got in every if (got.get("order") or [None])[0] == first)
@@ -637,6 +652,7 @@ def show_starts():
 
 # name: (where, command or None, reader, exit codes that carry a reading)
 CHECKS = {
+    "quota-readings": ("each", None, quota_readings, ()),
     "parts": ("each", ["config_health.py", "open", "--json"], broken_parts, (0,)),
     "stale-tasks": ("each", ["supervisor.py", "kpi", "--json"], stale_tasks, (0, 1)),
     "disk": ("each", None, disk, ()),
@@ -675,7 +691,7 @@ REPAIRS = [
     ("parts", r"the last scan of the parts is", ["config_health.py", "scan"], False),  # else only a chat's start does it: none on a server
 ]
 RAN_LATER = "each refused part ran later"
-ROWLESS = {"parts", "machines", "refused"}  # the first two have rows of their own (bin/config_health.py, bin/machine_health.py)
+ROWLESS = {"parts", "machines", "refused", "quota-readings"}  # quota questions and daily reports have stable plan identities of their own
 
 
 def look(name):
@@ -940,6 +956,8 @@ def run():
                   "database": base, "away_since": away, "checks": {n: after[n] for n in CHECKS}}
         with contextlib.suppress(Exception):  # the reading is kept without it
             result["balance"] = balance_here()
+            if home and not os.environ.get("AGENT_CHECKS_NOW"):
+                result["quota"] = quota_reports(result["balance"], at)
         atomic_file.write_text(folder / "last.json", json.dumps(result, indent=1, ensure_ascii=False), mode=0o600)
         if not os.environ.get("AGENT_CHECKS_NOW"):
             with contextlib.suppress(Exception):
@@ -992,6 +1010,7 @@ def main(argv=None):
         states, piles = [c["state"] for c in result["checks"].values()], ("programs", "test-programs")
         balanced = result["checks"].get("balance") or {}
         orchestrator_log.signal("config-checks", unknown=states.count("unknown"), read=len(states), late=len((result["checks"].get("far") or {}).get("found") or {}),
+                                **({"quota_unknown": result["quota"]["unknown"]} if type((result.get("quota") or {}).get("unknown")) is int else {}),
                                 **({"starved": len(balanced["found"])} if balanced.get("state") in ("ok", "red") else {}),
                                 **({"piles": sum(len(result["checks"][n]["found"]) for n in piles)} if all(result["checks"][n]["state"] in ("ok", "red") for n in piles) else {}))
     print(json.dumps(result, ensure_ascii=False)) if a.json else show(result)

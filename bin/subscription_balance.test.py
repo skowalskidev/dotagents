@@ -6,6 +6,7 @@ back after a reset, and a sub that needs a login is named for Simon instead of u
 from __future__ import annotations
 
 import json
+import datetime as dt
 import os
 import subprocess
 import sys
@@ -39,7 +40,7 @@ def setup(codex_used=None, claude_used=None, extra_sub=None):
                                                                      'other': 'kept'}))
     if codex_used is not None:
         (tmp / 'codex').mkdir()
-        (tmp / 'codex' / 'r.jsonl').write_text(json.dumps({'payload': {'rate_limits': {
+        (tmp / 'codex' / 'r.jsonl').write_text(json.dumps({'timestamp': dt.datetime.fromtimestamp(NOW, dt.timezone.utc).isoformat(), 'payload': {'rate_limits': {
             'primary': {'used_percent': codex_used, 'window_minutes': 10080, 'resets_at': CODEX_RESET},
             'secondary': None, 'plan_type': 'pro', 'rate_limit_reached_type': None}}}, separators=(',', ':')) + '\n')
     if claude_used is not None:
@@ -50,6 +51,12 @@ def setup(codex_used=None, claude_used=None, extra_sub=None):
 
 
 def run(tmp, *args, now=NOW):
+    # Fixtures model a freshly delivered native reading; preserve every original usage/reset value.
+    for meter in (tmp / 'agents' / 'state' / 'quota').glob('reading*.json'):
+        data=json.loads(meter.read_text())
+        if data.get('windows') and not data.get('read_at'):
+            data['read_at']=NOW
+            meter.write_text(json.dumps(data))
     env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'),
                AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
                AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
@@ -123,6 +130,10 @@ def test_a_start_after_his_word_ended_asks_the_numbers():
     code = 'import sys; sys.path.insert(0, %r); import worker_launch as w; print(w.choose("Fix it.")[:2])' % str(ENGINE.parent)
     got = []
     for now in (1797051600 - 60, 1797051600 + 60):   # a minute before and after Sat 12 Dec 2026 12:00 +07
+        meter=tmp/'agents/state/quota/reading.json'
+        fresh=json.loads(meter.read_text());fresh['read_at']=now;meter.write_text(json.dumps(fresh))
+        event=tmp/'codex/r.jsonl'
+        fresh=json.loads(event.read_text());fresh['timestamp']=dt.datetime.fromtimestamp(now,dt.timezone.utc).isoformat();event.write_text(json.dumps(fresh,separators=(',',':'))+'\n')
         env = dict(os.environ, TZ='Asia/Bangkok', QUOTA_NOW=str(now), AGENT_HOME=str(tmp / 'agents'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
                    AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
         r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, env=env, timeout=30)
@@ -170,8 +181,8 @@ def test_all_at_floor_then_reset():
     check(order(tmp) == ['anthropic', 'openai'], 'the order is left alone while everything waits')
     tmp = setup()
     out = run(tmp, 'status', now=1797073200 + 3600)     # Sat 12 Dec 19:00 +07, after Claude's weekly reset
-    check('reset since Simon stated it' in out and 'used 0%' in out and 'resets Sat 18:00' in out,
-          'after the Saturday reset Claude counts as 0% used until the next Saturday:\n' + out)
+    check('weekly usage unknown' in out and 'used ?' in out,
+          'after an unobserved reset an old stated figure stays unknown:\n' + out)
 
 
 def test_each_real_run_records_how_often_the_order_changed_in_a_day():
@@ -449,7 +460,7 @@ def test_a_short_window_never_supplies_weekly_usage_or_urgency():
     short = {'five_hour': dict(pct=0, resets_at=NOW + 3 * 3600)}
     with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
             mock.patch.object(sb, 'subs_of', return_value=[sub]), \
-            mock.patch.object(sb.quota_resume, 'claude_windows', return_value=short):
+            mock.patch.object(sb, 'cached_reading', return_value=dict(windows=short, read_at=NOW, source='live claude reading')):
         check(sb.reading(sub)['used'] is None and sb.reading(sub)['resets_at'] is None,
               'a short-only Claude reading says its week is unknown')
         short['seven_day'] = dict(pct=14, resets_at=NOW + 4 * 86400)
@@ -459,8 +470,8 @@ def test_a_short_window_never_supplies_weekly_usage_or_urgency():
     codex = dict(provider='openai', floor_pct_left=5)
     for duration, used in ((300, None), (10080, 0)):
         with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
-                mock.patch.object(sb.quota_resume, 'codex_windows', return_value={
-                    'primary': dict(pct=0, resets_at=NOW + 7 * 86400, window_minutes=duration)}):
+                mock.patch.object(sb, 'cached_reading', return_value=dict(windows={
+                    'primary': dict(pct=0, resets_at=NOW + 7 * 86400, window_minutes=duration)},read_at=NOW,source='live codex reading')):
             result = sb.reading(codex)
         check(result['used'] == used and result['resets_at'] is None, 'duration identifies a week; an unused moving date is unknown')
 
@@ -485,8 +496,222 @@ def test_launch_explanation_never_borrows_a_blocked_local_plans_number():
               'no eligible plan gives no usage figure, never another plan\'s number')
 
 
+def test_hourly_readings_try_each_plan_then_fallback_and_ask_once():
+    from unittest import mock
+    import contextlib
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    import obligations
+    with tempfile.TemporaryDirectory() as temp, contextlib.ExitStack() as stack:
+        root = Path(temp)
+        subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max'),
+                dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team'),
+                dict(provider='openai', plan='Pro')]
+        identity = dict(account='you@acme.example', organization='org-a')
+        stack.enter_context(mock.patch.object(sb, 'load_subs', return_value=subs))
+        stack.enter_context(mock.patch.object(sb, 'sub_folder', return_value=''))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'state', return_value=root))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'now', return_value=NOW))
+        stack.enter_context(mock.patch.object(sb.quota_resume, 'login_key', return_value=identity))
+        stack.enter_context(mock.patch.object(sb, 'signed_in_here', side_effect=lambda sub: sub.get('organization') != 'org-b'))
+        native = stack.enter_context(mock.patch.object(sb.quota_resume, 'read_claude_meter', return_value={'seven_day': dict(pct=0, resets_at=0)}))
+        codex = stack.enter_context(mock.patch.object(sb.quota_resume, 'read_codex_meter', side_effect=TimeoutError()))
+        cached = {'windows': {'primary': dict(pct=22, resets_at=NOW+86400, window_minutes=10080)}, 'read_at': NOW-60, 'source': 'live cached codex reading'}
+        fallback = stack.enter_context(mock.patch.object(sb, 'cached_reading', side_effect=lambda sub: cached if sub['provider']=='openai' else {}))
+        sb.read_on_clock()
+        sb.read_on_clock()
+        check(native.call_count == codex.call_count == 1, 'the existing clock attempts each native login once an hour')
+        check(fallback.call_count == 2, 'failed native read and inactive second organization try existing fallback ways')
+        check(sb.reading(subs[0])['used'] == 0 and sb.reading(subs[0])['resets_at'] is None, 'a native unused week is measured zero with a weak unknown deadline')
+        check(sb.reading(subs[1])['used'] is None and sb.reading(subs[2])['used'] == 22, 'two organizations never share the successful native number')
+        snapshot = sb.reading_snapshot()
+        items, events = {}, []
+        stack.enter_context(mock.patch.object(obligations, 'store_state', side_effect=lambda _: (items, {})))
+        def add(_, row, **kw):
+            events.append(row)
+            items[row['id']] = dict(row, state='closed' if row['t']=='close' else 'open')
+        stack.enter_context(mock.patch.object(obligations, 'store_add', side_effect=add))
+        sb.report_readings([snapshot], root, NOW)
+        sb.report_readings([snapshot], root, NOW+30)
+        questions = [r for r in events if r.get('source')=='subscription-reading']
+        daily = [r for r in events if r.get('source')=='subscription-daily']
+        check(len(questions)==1 and len(daily)==3 and 'org-b' in questions[0]['item'], 'one open question per unknown plan and one daily line per plan, with exact organization')
+        check('weekly used percent' in questions[0]['item'] and '/usage' in questions[0]['item'], 'a question names the screen and the number to send')
+        import agent_roles
+        live={'subs':{'t2':dict(scope='config',profile='personal',area='config',blocked=False)},
+              'terms':{'t1':dict(live=True,name='orchestrator'),'t2':dict(live=True,name='config')}, 'tops':{'t1'},
+              'me':dict(address='t1',role='orchestrator',scope='project',profile='personal')}
+        delivered=agent_roles.handed(questions+daily,live,config_root=True)
+        check({r['id'] for r in delivered}=={r['id'] for r in questions+daily},
+              'the existing role router hands both the question and each daily line to the Orchestrator, including in the config root')
+        remote = {sb.plan_id(subs[1]): {'read_at': NOW, 'windows': {'seven_day': dict(pct=37, resets_at=NOW+86400)}, 'source': 'live remote reading'}}
+        sb.report_readings([snapshot, remote], root, NOW+60)
+        check(items['subscription-reading-'+sb.plan_id(subs[1])]['state']=='closed', 'the other machine existing hourly transport closes the exact plan question')
+        check(not sb.collect_readings([snapshot, remote], NOW+3601)[sb.plan_id(subs[1])], 'a reading past 60 minutes is unknown, including remote readings')
+
+
+def test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss():
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume, 'state', return_value=Path(temp)), \
+            mock.patch.object(sb, 'load_subs', return_value=[dict(provider='openai', plan='Pro'), dict(provider='anthropic', plan='Max')]):
+        a, b = sb.load_subs()
+        def snap(sub, used, at, reset):
+            key='primary' if sub['provider']=='openai' else 'seven_day'
+            return {sb.plan_id(sub): dict(read_at=at, source='live native reading', windows={key: dict(pct=used,resets_at=reset,window_minutes=10080)})}
+        sb.record_daily({**snap(a,15,NOW,NOW+60),**snap(b,89,NOW,NOW+86400)},NOW)
+        sb.record_daily({**snap(a,0,NOW+120,NOW+7*86400),**snap(b,90,NOW+120,NOW+86400)},NOW+120)
+        lines=sb.record_daily({},NOW+86400)
+        check('last unused 85%' in lines[0][1] and 'estimated miss' in lines[0][1] and 'loss unknown' in lines[0][1], 'daily completed-day line preserves the reset estimate and names a miss while another plan was over 80')
+        saved=sb.quota_resume.read_json(Path(temp)/'subscription-daily.json',{})
+        check(saved[sb.plan_id(a)]['resets'][0]['verdict']=='unknown', 'an hourly bracket never pretends exact reset loss was measured')
+        sb.record_daily(snap(a,0,NOW+86460,NOW+8*86400),NOW+86460)
+        saved=sb.quota_resume.read_json(Path(temp)/'subscription-daily.json',{})
+        check(saved[sb.plan_id(a)]['resets'][-1]['kind']=='date moved or interval unobserved', 'a moving unused reset date alone never proves a refresh')
+
+
+def test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime():
+    from unittest import mock
+    sys.path.insert(0, str(ENGINE.parent))
+    import subscription_balance as sb
+    with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ,QUOTA_CODEX_SESSIONS=temp), \
+            mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), mock.patch.object(sb.quota_resume,'now',return_value=NOW):
+        import datetime as dt
+        row={'timestamp':dt.datetime.fromtimestamp(NOW-7200,dt.timezone.utc).isoformat(),'payload':{'rate_limits':{
+            'primary':dict(used_percent=13,resets_at=NOW+86400,window_minutes=10080),'plan_type':'pro'}}}
+        path=Path(temp)/'reading.jsonl'
+        path.write_text(json.dumps(row,separators=(',',':'))+'\n')
+        os.utime(path,(NOW,NOW))
+        check(sb.meter_read_at(dict(provider='openai'))==NOW-7200, 'touching an idle transcript never refreshes the rate-limit reading')
+        check(sb.cached_reading(dict(provider='openai'))=={}, 'stale session event cannot pass the one-hour fallback freshness check')
+
+
+def test_review_cold_start_does_not_trust_a_three_hour_meter():
+    from unittest import mock
+    import subscription_balance as sb
+    named=dict(provider='anthropic',account='you@acme.example',organization='org-a',plan='Max')
+    check(sb.plan_id(named)==sb.plan_id(dict(named,plan='Renamed')) and sb.plan_id(named)!=sb.plan_id(dict(named,organization='org-b')),
+          'known plan identity is address plus organization, stable across display-label changes')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb.quota_resume,'codex_log_reading',return_value={}):
+        Path(temp,'codex-reading.json').write_text(json.dumps(dict(read_at=NOW-10800,windows={
+            'primary':dict(pct=5,resets_at=NOW+86400,window_minutes=10080)})))
+        check(sb.reading(dict(provider='openai',plan='Pro'))['used'] is None, 'review 1: cold start rejects the three-hour-old identified week')
+
+
+def test_review_expired_manual_zero_is_unknown_for_every_consumer():
+    from unittest import mock
+    import subscription_balance as sb
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb.quota_resume,'codex_log_reading',return_value={}):
+        sub=dict(provider='openai',plan='Pro',resets_at=NOW-600,stated=dict(used_pct=0,at=NOW-1200))
+        cached=sb.cached_reading(sub)
+        sb.quota_resume.write_json(Path(temp)/'subscription-readings.json',{sb.plan_id(sub):{'reading':cached}})
+        check(sb.reading(sub)['used'] is None, 'review 2: a fresh manual zero with an expired reset never supplies ordering')
+        with mock.patch.object(sb,'load_subs',return_value=[sub]):
+            check(not sb.usable_week(sub,cached) and not sb.collect_readings([{sb.plan_id(sub):cached}])[sb.plan_id(sub)],
+                  'review 2: expired manual zero fails the common validity rule')
+        sub.pop('resets_at')
+        valid=sb.cached_reading(sub)
+        check(sb.usable_week(sub,valid), 'a measured manual unused week with no reset is valid')
+
+
+def test_review_remote_aggregate_feeds_the_order_and_keeps_event_provenance():
+    from unittest import mock
+    import subscription_balance as sb
+    import obligations
+    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b',floor_pct_left=5)
+    other=dict(provider='openai',plan='Pro',floor_pct_left=10)
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub,other]), \
+            mock.patch.object(sb,'sub_folder',return_value=''), mock.patch.object(sb,'sub_key',return_value=dict(account=sub['account'],organization='org-b')), \
+            mock.patch.object(sb,'cached_reading',return_value={}), mock.patch.object(obligations,'store_state',return_value=({},{})), \
+            mock.patch.object(obligations,'store_add'), mock.patch.object(sb.quota_resume,'login_address',return_value='other@acme.example'), \
+            mock.patch.object(sb,'preferred',return_value={}), mock.patch.object(sb,'identity_path',return_value=Path(temp)/'identity.json'):
+        sb.quota_resume.write_json(Path(temp)/'subscription-readings.json',{sb.plan_id(sub):{'reading':{'windows':{},'read_at':0}}})
+        remote={sb.plan_id(sub):dict(read_at=NOW-60,origin='box-b',source='live remote claude reading',windows={
+            'seven_day':dict(pct=11,resets_at=NOW+86400)})}
+        remote[sb.plan_id(sub)].update(current_login=dict(account=sub['account'],organization='org-b'),access_at=NOW)
+        remote[sb.plan_id(other)]=dict(read_at=NOW,origin='home',source='live native codex reading',windows={
+            'primary':dict(pct=85,resets_at=NOW+86400,window_minutes=10080)})
+        result=sb.report_readings([remote],Path(temp),NOW)
+        check(result['unknown']==0 and sb.reading(sub)['used']==11, 'review 3: the exact remote plan feeds ordering as well as closing its question')
+        check(sb.decide()['order'][:1]==['anthropic'], 'review 3: an available remote spare plan can lead a fuller local provider')
+        saved=sb.quota_resume.read_json(Path(temp)/'subscription-aggregate.json',{}).get(sb.plan_id(sub),{})
+        check(saved.get('origin')=='box-b' and saved.get('read_at')==NOW-60, 'review 3: aggregate retains event time and machine provenance')
+
+
+def test_review_a_multi_week_gap_never_passes_the_daily_loss_measure():
+    from unittest import mock
+    import subscription_balance as sb
+    sub=dict(provider='openai',plan='Pro')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb,'load_subs',return_value=[sub]):
+        def row(used,at,reset):
+            return {sb.plan_id(sub):dict(read_at=at,source='live native codex reading',windows={'primary':dict(pct=used,resets_at=reset,window_minutes=10080)})}
+        sb.record_daily(row(90,NOW,NOW+86400),NOW)
+        late=NOW+8*86400
+        sb.record_daily(row(0,late,late+7*86400),late)
+        lines=sb.record_daily({},late+86400)
+        check('SLI pass' not in lines[0][1] and 'unknown' in lines[0][1], 'review 4: an eight-day unread gap cannot pass any intervening week')
+        saved=sb.quota_resume.read_json(Path(temp)/'subscription-daily.json',{})[sb.plan_id(sub)]
+        check(saved.get('gaps') and saved['resets'][-1].get('coverage_unknown'), 'review 4: the multi-week interval is durably recorded unknown')
+
+
+
+def test_review_origin_does_not_make_a_departed_plan_available():
+    from unittest import mock
+    import subscription_balance as sb
+    import obligations
+    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b',floor_pct_left=5)
+    other=dict(provider='openai',plan='Pro',floor_pct_left=10)
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub,other]), \
+            mock.patch.object(sb,'sub_folder',return_value=''), mock.patch.object(sb,'sub_key',return_value=dict(account=sub['account'],organization='org-b')), \
+            mock.patch.object(sb,'cached_reading',return_value={}), mock.patch.object(obligations,'store_state',return_value=({},{})), \
+            mock.patch.object(obligations,'store_add'), mock.patch.object(sb.quota_resume,'login_address',return_value='you@acme.example'), \
+            mock.patch.object(sb.quota_resume,'login_key',return_value=dict(account=sub['account'],organization='org-a')), \
+            mock.patch.object(sb,'preferred',return_value={}), mock.patch.object(sb,'identity_path',return_value=Path(temp)/'identity.json'):
+        rows={sb.plan_id(sub):dict(read_at=NOW-2100,origin='box-r',source='live cached claude reading',
+                    current_login=dict(account=sub['account'],organization='org-a'),access_at=NOW,
+                    windows={'seven_day':dict(pct=1,resets_at=NOW+86400)}),
+              sb.plan_id(other):dict(read_at=NOW,source='live codex reading',windows={
+                    'primary':dict(pct=55,resets_at=NOW+86400,window_minutes=10080)})}
+        sb.report_readings([rows],Path(temp),NOW)
+        decision=sb.decide()
+        check(sb.reading(sub)['used']==1 and decision['rows'][0]['away'] and decision['order'][:1]==['openai'],
+              'review 5: provenance keeps usage known but cannot promote a departed plan as available')
+        rows[sb.plan_id(sub)]['current_login']['organization']='org-b'
+        sb.report_readings([rows],Path(temp),NOW)
+        check(not sb.decide()['rows'][0]['away'] and sb.decide()['order'][:1]==['anthropic'],
+              'the exact current login in the same snapshot can promote the remote plan')
+
+
+def test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week():
+    from unittest import mock
+    import subscription_balance as sb
+    sub=dict(provider='openai',plan='Pro')
+    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
+            mock.patch.object(sb,'load_subs',return_value=[sub]):
+        def row(used,at,reset):
+            return {sb.plan_id(sub):dict(read_at=at,source='live native codex reading',windows={'primary':dict(pct=used,resets_at=reset,window_minutes=10080)})}
+        sb.record_daily(row(90,NOW,NOW+3600),NOW)
+        late=NOW+48*3600
+        sb.record_daily(row(0,late,late+7*86400),late)
+        lines=sb.record_daily({},late+86400)
+        check('SLI pass' not in lines[0][1] and 'unknown' in lines[0][1], 'review 6: a scheduled and an early reset hidden in 48 hours never pass')
+        event=sb.quota_resume.read_json(Path(temp)/'subscription-daily.json',{})[sb.plan_id(sub)]['resets'][-1]
+        check(event['coverage_unknown'] and not event['estimated_miss'], 'over six hours supplies neither a pass nor a miss')
+
+
 def main():
-    for fn in (test_launch_explanation_never_borrows_a_blocked_local_plans_number,
+    test_review_origin_does_not_make_a_departed_plan_available()
+    test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week()
+    for fn in (test_review_cold_start_does_not_trust_a_three_hour_meter, test_review_expired_manual_zero_is_unknown_for_every_consumer,
+               test_review_remote_aggregate_feeds_the_order_and_keeps_event_provenance, test_review_a_multi_week_gap_never_passes_the_daily_loss_measure,
+               test_hourly_readings_try_each_plan_then_fallback_and_ask_once, test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss,
+               test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
                test_the_provider_he_asked_for_leads_until_its_end_or_its_floor, test_a_start_after_his_word_ended_asks_the_numbers, test_an_account_kept_from_new_workers_stops_nothing_that_runs,
                test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,

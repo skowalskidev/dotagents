@@ -31,6 +31,25 @@ weak unused dates, explicit preference and worker-only floors; the existing work
 
 ## Read the meter
 
+DO read every configured plan through the existing hourly config check on every machine, including each Claude
+login folder and Codex. Each signed-in folder gets one native meter attempt per hourly pass, bounded within the
+check's background budget; status-line readings, Codex rate-limit events and fresh explicitly stated figures are
+the local fallbacks. The event timestamp owns age, never an idle file's modification time. Home combines the
+same-boundary snapshots already brought back by hourly checks. A week older than 60 minutes or missing its
+weekly identity is unknown; an unused native week with no reset is measured zero with a weak unknown deadline.
+DO keep where a number was read separate from where that plan is usable now. A remote snapshot names its
+current address and organization beside each reading; provenance alone never promotes an away plan.
+DO queue one open question per unread subscription at home, keyed by provider, address, organization and plan.
+Name the usage screen and ask for weekly used percent, reset with timezone and organization. No repeat while
+open; a fresh identified local, remote or manual reading closes it. Never sign in or consume a reset to read it.
+DO queue one daily line per plan at the first home check after midnight, reporting the completed local day.
+Retain each observed usage drop and changed reset date separately. Report last observed unused share and
+the measurement gap; a changed date alone proves no reset. An estimate over 20% beside another plan over 80%
+is an estimated miss only with readings at most six hours apart. A longer gap is unknown for both pass and miss,
+including providers whose period can refresh early. Exact loss remains unknown, never a pass by default.
+TEST: `bin/subscription_balance.test.py` covers the hourly clock, two organizations, failed native reads,
+fresh remote fallback, one open question, daily reset transitions and event age independent of file modification.
+
 Simon's words, 2026-12-11: "i hope you researched online how to check codex and claude usage because you need to know when to
 stop".
 

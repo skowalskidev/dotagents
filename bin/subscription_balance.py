@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
 import os
 import subprocess
@@ -144,27 +145,33 @@ def weekly_window(provider: str, windows: dict) -> dict:
 
 def reading(sub: dict) -> dict:
     """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
+    saved = plan_readings().get(plan_id(sub), {}).get('reading') or {}
+    aggregate = quota_resume.read_json(quota_resume.state() / 'subscription-aggregate.json', {}) or {}
+    candidates = [saved, aggregate.get(plan_id(sub)) or {}, cached_reading(sub)]
+    valid = [row for row in candidates if fresh_reading(row) and usable_week(sub, row)]
+    if valid:
+        newest = max(valid, key=lambda row: row['read_at'])
+        return dict(window_reading(sub, newest['windows'], newest['source']),
+                    read_at=newest['read_at'], origin=newest.get('origin') or '',
+                    available_remote=bool(aggregate.get(plan_id(sub), {}).get('available')) and
+                    0 <= quota_resume.now() - (aggregate.get(plan_id(sub), {}).get('available_at') or 0) <= READING_AGE_S)
+    return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'reset_quality': 'unknown',
+            'source': 'weekly usage unknown (reading older than 60 minutes, expired or failed)'}
+
+
+def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
     runtime = RUNTIME[sub['provider']]
-    if runtime == 'codex':
-        windows = quota_resume.codex_windows()
-    elif sub_address(sub) or len(subs_of(sub['provider'], sub_folder(sub))) > 1:
-        # Several Claude accounts share one status-line file: read only this account, by its address or its weekly reset.
-        weekly = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
-        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub), address=sub_address(sub),
-                                                     organization=sub_key(sub).get('organization') or '')
-    else:
-        windows = quota_resume.claude_windows(sub_folder(sub))
     windows = quota_resume.counting(windows)   # a full week of one model is not a full account
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     weekly = weekly_window(sub['provider'], windows)
     held = any(w['pct'] >= 100 - workers_floor(sub) for w in live)
-    if weekly and weekly.get('resets_at', 0) > quota_resume.now():
+    if weekly and (weekly.get('resets_at', 0) > quota_resume.now() or weekly.get('pct') == 0 and not weekly.get('resets_at') and source):
         # An unused period's moving now-plus-a-week date is an estimate, not an observed deadline.
-        placeholder = weekly['pct'] == 0 and abs(weekly['resets_at'] - quota_resume.now() - 7 * 86400) <= 120
+        placeholder = weekly['pct'] == 0 and (not weekly.get('resets_at') or abs(weekly['resets_at'] - quota_resume.now() - 7 * 86400) <= 120)
         return {'used': weekly['pct'], 'resets_at': None if placeholder else weekly['resets_at'],
                 'weekly_resets_at': None if placeholder else weekly['resets_at'], 'blocked': held,
                 'reset_quality': 'weak' if sub['provider'] == 'openai' or placeholder else 'observed',
-                'source': 'live %s reading' % runtime, 'windows': [(w['pct'], w['resets_at']) for w in live]}
+                'source': source or 'live %s reading' % runtime, 'windows': [(w['pct'], w['resets_at']) for w in live]}
     if live:
         return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'blocked': held,
                 'reset_quality': 'unknown', 'source': 'weekly usage unknown (short or unidentified limits only)'}
@@ -176,6 +183,211 @@ def reading(sub: dict) -> dict:
     return {'used': float(stated['used_pct']) if 'used_pct' in stated else None, 'resets_at': resets,
             'weekly_resets_at': None, 'reset_quality': 'weak' if sub['provider'] == 'openai' else 'stated',
             'source': 'stated by Simon' if 'used_pct' in stated else 'no reading'}
+
+
+READING_AGE_S = 3600
+READ_ATTEMPT_S = 3000  # the existing clock may run every 55 minutes; do not skip alternate hourly passes
+
+
+def plan_id(sub: dict) -> str:
+    """Question/report identity is stable across moving reset estimates; authorization still uses sub_key."""
+    identity = [sub['provider'], sub_address(sub), str(sub.get('organization') or '').casefold(),
+                str(sub.get('plan') or '').casefold(), sub.get('profile') or '']
+    if identity[1] and identity[2] and identity[2] != '?':
+        identity = identity[:3]  # the subscription is address plus organization, not its editable display label
+    return hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:24]
+
+
+def plan_readings() -> dict:
+    return quota_resume.read_json(quota_resume.state() / 'subscription-readings.json', {}) or {}
+
+
+def fresh_reading(row: dict, at: float | None = None) -> bool:
+    at = quota_resume.now() if at is None else at
+    return bool(row.get('windows')) and 0 <= at - (row.get('read_at') or 0) <= READING_AGE_S
+
+
+def usable_week(sub: dict, row: dict, at: float | None = None) -> bool:
+    at = quota_resume.now() if at is None else at
+    week = weekly_window(sub['provider'], row.get('windows') or {})
+    return bool(week) and type(week.get('pct')) in (int, float) and 0 <= week['pct'] <= 100 and (
+        (week.get('resets_at') or 0) > at or week['pct'] == 0 and not week.get('resets_at'))
+
+
+def cached_reading(sub: dict) -> dict:
+    """Existing status-line or session-log fallback. File modification is never the meter event's time."""
+    if sub['provider'] == 'openai':
+        rows = [quota_resume.read_json(quota_resume.state() / 'codex-reading.json', {}) or {},
+                quota_resume.codex_log_reading()]
+    else:
+        data = quota_resume.read_json(quota_resume.reading_file(sub_folder(sub)), {}) or {}
+        rows = quota_resume.matching_rows(data, sub_key(sub))
+        if not rows:
+            reset = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
+            windows = quota_resume.claude_account_windows(reset, folder=sub_folder(sub), address=sub_address(sub),
+                                                         organization=sub_key(sub).get('organization') or '')
+            rows = [r for r in (data.get('accounts') or {}).values() if windows and r.get('windows') == windows]
+        if not rows and not sub_address(sub) and not sub.get('organization') and len(subs_of('anthropic', sub_folder(sub))) <= 1:
+            rows = [data]
+    good = [r for r in rows if fresh_reading(r) and usable_week(sub, r)]
+    if good:
+        row = max(good, key=lambda r: r['read_at'])
+        return {'windows': row['windows'], 'read_at': row['read_at'], 'source': 'live %s reading (cached)' % RUNTIME[sub['provider']]}
+    stated = sub.get('stated') or {}
+    if type(stated.get('used_pct')) in (int, float) and 0 <= quota_resume.now() - (stated.get('at') or 0) <= READING_AGE_S:
+        reset = sub.get('resets_at') or next_weekly(sub.get('weekly_reset') or {}, stated['at']) or 0
+        if reset > quota_resume.now() or stated['used_pct'] == 0 and not reset:
+            key = 'seven_day' if sub['provider'] == 'anthropic' else 'primary'
+            return {'windows': {key: {'pct': stated['used_pct'], 'resets_at': reset, 'window_minutes': 10080}},
+                    'read_at': stated['at'], 'source': 'stated by Simon (manual reading)'}
+    return {}
+
+
+def read_on_clock() -> list:
+    """Existing hourly check, one bounded native read per signed-in folder, then existing cached ways for every plan."""
+    import time
+    saved, reads, at = plan_readings(), {}, quota_resume.now()
+    deadline = time.monotonic() + 20
+    for sub in load_subs():
+        ident, folder = plan_id(sub), sub_folder(sub)
+        old = saved.get(ident) or {}
+        if 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
+            continue
+        reading, attempts = {}, []
+        group = (sub['provider'], folder)
+        identified = sub['provider'] != 'anthropic' or bool(sub_address(sub)) or (
+            not sub.get('organization') and len(subs_of('anthropic', folder)) == 1)
+        if signed_in_here(sub) and identified:
+            if group not in reads:
+                try:
+                    budget = min(6, deadline - time.monotonic())
+                    if budget <= 0:
+                        raise TimeoutError('hourly read budget ended')
+                    before = quota_resume.login_key(folder) if sub['provider'] == 'anthropic' else None
+                    windows = (quota_resume.read_claude_meter(folder, unused=True, timeout=budget)
+                               if sub['provider'] == 'anthropic' else quota_resume.read_codex_meter(timeout=budget))
+                    after = quota_resume.login_key(folder) if before else None
+                    reads[group] = ({'windows': windows, 'read_at': at, 'source': 'live native %s reading' % RUNTIME[sub['provider']]}
+                                    if before == after and usable_week(sub, {'windows': windows}, at) else {})
+                except Exception as exc:  # an idle or failed meter cannot stop the hourly checks
+                    reads[group] = {}
+                    attempts.append('native: ' + type(exc).__name__)
+            reading = reads[group]
+        else:
+            attempts.append('native: this plan is not signed in here')
+        if not fresh_reading(reading):
+            attempts.append('existing status line/session log/manual reading')
+            reading = cached_reading(sub)
+        saved[ident] = {'attempted_at': at, 'reading': reading or {'read_at': 0, 'windows': {}, 'source': 'unknown'},
+                        'attempts': attempts}
+    quota_resume.write_json(quota_resume.state() / 'subscription-readings.json', saved)
+    return []  # home aggregates failed readings before asking once, never a repair job on every machine
+
+
+def reading_snapshot() -> dict:
+    out = {}
+    for sub in load_subs():
+        row = (plan_readings().get(plan_id(sub)) or {}).get('reading') or cached_reading(sub)
+        current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
+        out[plan_id(sub)] = dict(row, current_login={k: current.get(k) or '' for k in ('account','organization')},
+                                access_at=quota_resume.now())
+    return out
+
+
+def collect_readings(snapshots: list, at: float | None = None) -> dict:
+    at = quota_resume.now() if at is None else at
+    out = {}
+    for sub in load_subs():
+        ident = plan_id(sub)
+        candidates = [snapshot.get(ident) or {} for snapshot in snapshots]
+        good = [r for r in candidates if fresh_reading(r, at) and usable_week(sub, r, at)]
+        best = max(good, key=lambda r: r['read_at'], default={})
+        proof = [r.get('access_at') or 0 for r in candidates if sub['provider'] == 'anthropic'
+                 and 0 <= at - (r.get('access_at') or 0) <= READING_AGE_S
+                 and quota_resume.login_matches(r.get('current_login') or {}, sub_key(sub))]
+        out[ident] = dict(best, available=bool(proof), available_at=max(proof,default=0)) if best else {}
+    return out
+
+
+def record_daily(readings: dict, at: float) -> list:
+    """Keep each actual reading and reset transition. Unknown intervals never become a passing loss measurement."""
+    path = quota_resume.state() / 'subscription-daily.json'
+    history = quota_resume.read_json(path, {}) or {}
+    day = dt.datetime.fromtimestamp(at).strftime('%Y-%m-%d')
+    report_day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()
+    lines, subs = [], load_subs()
+    used = {plan_id(s): (weekly_window(s['provider'], (readings.get(plan_id(s)) or {}).get('windows') or {}) or {}).get('pct') for s in subs}
+    for sub in subs:
+        ident, row = plan_id(sub), readings.get(plan_id(sub)) or {}
+        prior = history.get(ident) or {}
+        old = prior.get('last') or {}
+        current = weekly_window(sub['provider'], row.get('windows') or {})
+        prior['resets'] = [r for r in prior.get('resets', []) if r['at'] >= at - 8 * 86400]
+        if current and row.get('read_at', 0) > old.get('read_at', 0):
+            reset_changed = old.get('reset') and current.get('resets_at') != old['reset']
+            dropped = old.get('used') is not None and current['pct'] < old['used']
+            elapsed = old.get('reset') and old['read_at'] < old['reset'] <= row['read_at']
+            if old and (dropped or elapsed or reset_changed):
+                # A date moving alone is not proof of a reset. The last unused share is an estimate, not exact loss.
+                other_full = bool(old.get('other_over_80'))
+                prior['resets'].append({'at': row['read_at'], 'old_reset': old.get('reset'),
+                    'new_reset': current.get('resets_at'), 'unused_last_seen': 100 - old['used'],
+                    'gap_s': row['read_at'] - old['read_at'], 'other_over_80': other_full,
+                    'kind': 'reset observed' if dropped else 'date moved or interval unobserved',
+                    'coverage_unknown': row['read_at'] - old['read_at'] > 6 * 3600,
+                    'verdict': 'pass (unused upper bound <=20%)' if dropped and old['used'] >= 80 and row['read_at'] - old['read_at'] <= 6 * 3600 else 'unknown',
+                    'estimated_miss': bool(dropped and 100 - old['used'] > 20 and other_full and row['read_at'] - old['read_at'] <= 6 * 3600)})
+                if row['read_at'] - old['read_at'] > 6 * 3600:
+                    prior.setdefault('gaps', []).append({'from': old['read_at'], 'to': row['read_at'],
+                        'coverage': 'unknown: more than 6 hours between readings can hide additional resets'})
+            prior['last'] = {'read_at': row['read_at'], 'used': current['pct'], 'reset': current.get('resets_at'),
+                             'other_over_80': any(v is not None and v > 80 for k, v in used.items() if k != ident)}
+        prior.setdefault('days', {})[day] = {'used': current.get('pct'), 'source': row.get('source'), 'read_at': row.get('read_at')}
+        prior['days'] = {k: v for k, v in prior['days'].items() if k >= (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=8)).isoformat()}
+        end = prior['days'].get(report_day) or {}
+        gaps = [g for g in prior.get('gaps', []) if dt.datetime.fromtimestamp(g['from']).date().isoformat() <= report_day <= dt.datetime.fromtimestamp(g['to']).date().isoformat()]
+        events = [r for r in prior['resets'] if dt.datetime.fromtimestamp(r['at']).strftime('%Y-%m-%d') == report_day]
+        loss = '; '.join('%s: last unused %.0f%%, gap %.0f min, loss unknown%s' % (
+            r['kind'], r['unused_last_seen'], r['gap_s'] / 60, ', estimated miss (another >80%)' if r['estimated_miss'] else '') for r in events)
+        label = '%s %s [%s]' % (sub['provider'], sub.get('plan') or '', sub.get('organization') or 'organization unstated')
+        verdict = 'pass (each observed reset unused upper bound <=20%)' if not gaps and events and all(r['verdict'].startswith('pass') for r in events) else 'unknown'
+        if gaps:
+            loss += '; unobserved interval over 6 hours, intervening periods unknown'
+        lines.append((ident, '%s, %s: used %s; %s; reset-loss SLI %s' % (report_day, label,
+            'unknown' if end.get('used') is None else '%.0f%% (%s)' % (end['used'], end.get('source') or 'reading'),
+            loss or 'no reset observed; lost unknown', verdict)))
+        history[ident] = prior
+    quota_resume.write_json(path, history)
+    return lines
+
+
+def report_readings(snapshots: list, root: Path, at: float) -> dict:
+    """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
+    import obligations
+    readings = collect_readings(snapshots, at)
+    quota_resume.write_json(quota_resume.state() / 'subscription-aggregate.json', readings)
+    items = obligations.store_state(root)[0]
+    for sub in load_subs():
+        ident = 'subscription-reading-' + plan_id(sub)
+        old = items.get(ident) or {}
+        if readings[plan_id(sub)]:
+            if old.get('state') in ('open', 'blocked'):
+                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'fresh identified weekly reading obtained'}, blocking=False)
+        elif old.get('state') not in ('open', 'blocked'):
+            label = '%s %s, %s, organization %s' % (sub['provider'], sub.get('plan') or '', sub_address(sub) or 'address unstated', sub.get('organization') or 'unstated')
+            screen = 'Claude Code /usage (Current week, all models)' if sub['provider'] == 'anthropic' else 'ChatGPT Settings > Usage (Codex weekly limit)'
+            obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-reading', 'owner': 'orchestrator',
+                'item': 'QUESTION FOR SIMON: %s: hourly native read and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
+                'next': 'wait for one answer; record its stated used_pct and at on this exact subscription; no login or reset action'}, blocking=False)
+    lines = record_daily(readings, at)
+    day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()
+    for ident, line in lines:
+        key = 'subscription-daily-' + day + '-' + ident
+        if key not in items:
+            # This is the Top's usage report; explicit scope keeps the config-root default area from absorbing it.
+            obligations.store_add(root, {'t': 'open', 'id': key, 'source': 'subscription-daily', 'owner': 'orchestrator', 'scope': 'project',
+                'item': 'Daily quota: ' + line, 'next': 'report this daily measurement; unknown is not a pass'}, blocking=False)
+    return {'readings': readings, 'daily': [line for _, line in lines], 'unknown': sum(not r for r in readings.values())}
 
 
 def eligible_rows(rows: list) -> list:
@@ -285,7 +497,7 @@ def decide() -> dict:
                      'organization': sub_key(sub).get('organization') if sub['provider'] == 'anthropic' else '',
                      'organization_label': quota_resume.login_label(sub_key(sub)) if sub['provider'] == 'anthropic' else '',
                      'signed_in': here,
-                     'away': sub['provider'] == 'anthropic' and bool(signed) and not here,
+                     'away': sub['provider'] == 'anthropic' and bool(signed) and not here and not r.get('available_remote'),
                      'assumed': r['source'] == ASSUMED})
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
     # An account this machine is not signed in to never leads its order, though it stays in it, so nothing is held for that
@@ -342,9 +554,7 @@ def meter_read_at(sub: dict) -> float:
     """When this machine last read the sub's meter, 0 when never."""
     if sub['provider'] == 'openai':
         at = (quota_resume.read_json(quota_resume.state() / 'codex-reading.json', {}) or {}).get('read_at') or 0
-        root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
-        logs = [p.stat().st_mtime for p in root.glob('**/*.jsonl')] if quota_resume.codex_log_windows() else []
-        return max([at, *logs])
+        return max(at, quota_resume.codex_log_reading().get('read_at') or 0)
     data = quota_resume.read_json(quota_resume.reading_file(sub_folder(sub)), {}) or {}
     if not sub_address(sub):
         return data.get('read_at') or 0
@@ -360,7 +570,7 @@ def signed_in_here(sub: dict) -> bool:
     return bool(signed['account']) and (not sub_address(sub) or quota_resume.login_matches(signed, sub_key(sub)))
 
 
-def unread_meters(older_than: float = 86400) -> list:
+def unread_meters(older_than: float = READING_AGE_S) -> list:
     """The subscriptions of the worker order this machine is signed in to and has not read for this long."""
     return ['%s %s' % (s['provider'], s.get('plan')) for s in load_subs()
             if not sub_folder(s) and signed_in_here(s) and quota_resume.now() - meter_read_at(s) > older_than]

@@ -219,6 +219,30 @@ class FarMachines(Case):
 
 
 class Balance(Case):
+    def test_native_quota_signal_is_present_only_after_the_exact_plan_aggregate_was_read(self):
+        import orchestrator_log
+        for quota, expected in (({},None),({'unknown':2},2),({'unknown':0},0)):
+            with mock.patch.object(cc,'run',return_value=dict(checks={n:dict(state='unknown',found={}) for n in ('programs','test-programs')},quota=quota)), \
+                    mock.patch.object(orchestrator_log,'signal') as told, contextlib.redirect_stdout(io.StringIO()):
+                cc.main(['run','--json'])
+            self.assertEqual(told.call_args.kwargs.get('quota_unknown'),expected)
+
+    def test_the_existing_clock_reads_each_machine_and_only_home_queues_plan_reports(self):
+        import subscription_balance as sb
+        self.assertEqual(cc.CHECKS['quota-readings'][:2], ('each', None))
+        with mock.patch.object(sb, 'read_on_clock', return_value=[]) as read:
+            self.assertEqual(cc.quota_readings(), [])
+            read.assert_called_once_with()
+        local = {'a': {'read_at': NOW}}
+        remote = {'b': {'read_at': NOW-60}}
+        with mock.patch.object(cc, 'far_reads', return_value={'box': (None, {'balance': {'readings': remote}})}), \
+                mock.patch.object(sb, 'report_readings', return_value={'unknown': 0}) as report:
+            self.assertEqual(cc.quota_reports({'readings': local}, NOW), {'unknown': 0})
+            report.assert_called_once_with([{'a': dict(read_at=NOW, origin=cc.machine())},
+                                            {'b': dict(read_at=NOW-60, origin='box')}], cc.BIN.parent, NOW)
+        self.assertIn('quota-readings', cc.NO_FAULT)
+        self.assertIn('quota-readings', cc.ROWLESS)
+
     """28 Dec 2026: the provider first in the order got no worker all day, and the servers had another order."""
 
     def read(self, here, others=None, order=("openai", "anthropic"), waiting=0, age=600, mine=None, theirs=None):
@@ -233,7 +257,7 @@ class Balance(Case):
         self.assertEqual(self.read((0, 4), mine={"first_since": NOW - 3600}), {})
         self.assertEqual(list(self.read((0, 4), mine={"first_since": NOW - 4 * 3600})), ["idle"])
         self.assertEqual(self.read((1, 0), {"box": (("openai", "anthropic"), (0, 0))}, theirs={"unread": ["openai Pro"]}),
-                         {"unread": "a signed-in subscription's meter was not read for 24 h: box openai Pro"})
+                         {"unread": "a signed-in subscription's meter was not read for 60 minutes: box openai Pro"})
 
     def test_machines_that_read_other_accounts_may_hold_another_order(self):
         far = {"box": (("anthropic", "openai"), (0, 1))}
@@ -316,11 +340,12 @@ class Acts(Case):
             self.assertEqual([k for k, _ in cc.failed()], ["a"])
 
     def test_an_agent_that_works_on_old_rules_is_named_and_an_idle_one_is_not(self):
-        came = float(subprocess.run(["git", "-C", str(cc.BIN.parent), "reflog", "-1", "--format=%ct"], capture_output=True, text=True).stdout)
+        came = NOW - 7200  # a source archive has no reflog; this case owns its activation time
         rows = [dict(terminal=name, pid=1, behind=old, seen=came + after) for name, old, after in
                 (("t1a", True, 3600), ("t1b", True, -3600), ("t1c", False, 3600), ("t1d", True, 60))]
         import rules_reread
-        with mock.patch.object(rules_reread, "behind", return_value={"agents": rows}):
+        with mock.patch.object(rules_reread, "behind", return_value={"agents": rows}), \
+                mock.patch.object(cc.subprocess, "run", return_value=mock.Mock(stdout=str(int(came)), returncode=0)):
             self.assertEqual([k for k, _ in cc.agents()], ["agent t1a"])
         with mock.patch.object(rules_reread, "behind", return_value=None):
             self.assertRaises(cc.Unknown, cc.agents)
@@ -561,6 +586,7 @@ class ListedCommands(Case):
 
     def test_it_can_start_these_commands_and_no_other(self):
         self.assertEqual({n: (c[1] or [None])[:2] for n, c in cc.CHECKS.items()}, {
+            "quota-readings": [None],
             "parts": ["config_health.py", "open"], "stale-tasks": ["supervisor.py", "kpi"], "disk": [None], "programs": [None], "file-watcher": [None], "test-programs": ["session-reaper.py", "orphan-tests"],
             "timers": ["session-reaper.py", "timer-state"],
             "current": ["settings_split.py", "version"], "leftovers": ["obligations.py", "dropped"], "roles": [None], "starts": [None], "far": [None], "balance": [None], "agents": [None], "node": [None], "memories": [None], "night-run": ["nightly_learning.py", "status"],

@@ -499,7 +499,7 @@ def codex_windows() -> dict:
     return codex_log_windows()
 
 
-def codex_log_windows() -> dict:
+def codex_log_reading() -> dict:
     root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
     files = sorted(glob.glob(str(root / '**' / '*.jsonl'), recursive=True), key=os.path.getmtime, reverse=True)[:3]
     for name in files:
@@ -525,8 +525,17 @@ def codex_log_windows() -> dict:
                 if isinstance(win.get('used_percent'), (int, float)) and win.get('resets_at'):
                     out[key] = {'pct': float(win['used_percent']), 'resets_at': int(win['resets_at']),
                                 **({'window_minutes': win['window_minutes']} if win.get('window_minutes') else {})}
-            return out
+            try:
+                stamp = json.loads(line).get('timestamp')
+                read_at = dt.datetime.fromisoformat(stamp.replace('Z', '+00:00')).timestamp() if stamp else 0
+            except (ValueError, TypeError, AttributeError):
+                read_at = 0
+            return {'windows': out, 'read_at': read_at}
     return {}
+
+
+def codex_log_windows() -> dict:
+    return codex_log_reading().get('windows') or {}
 
 
 # ------------------------------------------------------------------ meter readers (zero model calls)
@@ -599,7 +608,7 @@ def own_windows(folder: str, key: dict | None = None) -> dict:
     return own.get('windows') or {}
 
 
-def read_claude_meter(folder: str | None = None, unused: bool = False) -> dict:
+def read_claude_meter(folder: str | None = None, unused: bool = False, timeout: float = 90) -> dict:
     """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0). A week nobody has
     used yet states 0 % and no reset time: with `unused` it is given as 0 % with reset 0, and it is not saved."""
     folder = login_folder() if folder is None else folder
@@ -610,7 +619,7 @@ def read_claude_meter(folder: str | None = None, unused: bool = False) -> dict:
     identity = login_key(folder)
     out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
                          stdin=subprocess.DEVNULL,  # it reads what waits there: the rest of a caller's script was gone on 28 Dec 2026
-                         timeout=90, env=env, cwd=str(state()))
+                         timeout=timeout, env=env, cwd=str(state()))
     if login_key(folder) != identity:
         return {}  # a result from another login cannot name, save or judge this one's meter
     data = json.loads(out.stdout)
@@ -627,9 +636,10 @@ def read_claude_meter(folder: str | None = None, unused: bool = False) -> dict:
     return windows
 
 
-def read_codex_meter() -> dict:
+def read_codex_meter(timeout: float = 30) -> dict:
     """Codex app-server `account/rateLimits/read` (codex app-server generate-json-schema): the same numbers as
     chatgpt.com/settings/usage. Sends only initialize and that read; never account/rateLimitResetCredit/consume."""
+    import selectors
     proc = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, env=child_env())
     try:
@@ -637,18 +647,29 @@ def read_codex_meter() -> dict:
                         {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read', 'params': None}):
             proc.stdin.write(json.dumps(message) + '\n')
         proc.stdin.flush()
-        deadline = time.time() + 30
+        deadline = time.monotonic() + timeout
         result = None
-        while time.time() < deadline:
-            line = proc.stdout.readline()
-            if not line:
-                break
-            reply = json.loads(line)
-            if reply.get('id') == 2:
-                result = reply.get('result') or {}
-                break
+        pending = b''
+        with selectors.DefaultSelector() as selector:
+            selector.register(proc.stdout, selectors.EVENT_READ)
+            while time.monotonic() < deadline and result is None:
+                if not selector.select(max(0, deadline - time.monotonic())):
+                    break
+                chunk = os.read(proc.stdout.fileno(), 65536)
+                if not chunk:
+                    break
+                pending += chunk
+                while b'\n' in pending:
+                    line, pending = pending.split(b'\n', 1)
+                    reply = json.loads(line)
+                    if reply.get('id') == 2:
+                        result = reply.get('result') or {}
+                        break
     finally:
         proc.kill()
+        proc.wait(timeout=2)
+        proc.stdin.close()
+        proc.stdout.close()
     limits = (result or {}).get('rateLimits') or {}
     windows = {}
     for key in ('primary', 'secondary'):

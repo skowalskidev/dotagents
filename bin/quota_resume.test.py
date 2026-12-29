@@ -1059,9 +1059,25 @@ def test_a_locked_meter_journal_never_delays_saving_the_reading():
                   'an unavailable observation never loses the sure reading')
 
 
+def test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader():
+    from unittest.mock import patch
+    import quota_resume as qr
+    import time
+    real_popen = subprocess.Popen
+    children = []
+    def reader(_argv, **kwargs):
+        child = real_popen([sys.executable, '-c', 'import time; time.sleep(10)'], **kwargs)
+        children.append(child)
+        return child
+    with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, AGENT_HOME=temp), patch.object(qr.subprocess, 'Popen', side_effect=reader):
+        start = time.monotonic()
+        check(qr.read_codex_meter(timeout=0.05) == {}, 'an idle app-server gives no invented window')
+        check(time.monotonic()-start < 2 and children[0].poll() is not None, 'native timeout includes waiting for stdout and reaps the meter child')
+
+
 def main():
     every_limit_of_an_account()
-    for fn in (test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
+    for fn in (test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader, test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
                test_a_usage_command_during_an_organization_switch_is_discarded,
                test_missing_and_empty_organization_fields_give_identical_answers,
                test_meter_gap_uses_the_delivered_windows_and_skips_a_new_week,

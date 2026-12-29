@@ -48,6 +48,14 @@ near tie can hold an order for at most five minutes. Explicit provider orders an
 This stage orders providers. When two eligible plans use the same provider, their machines are still selected
 by load and capacity. Carrying the winning address and organization into placement is the separate plan-placement stage.
 
+The existing hourly checks read every configured plan on each machine. Native meter reads fall back to saved
+status-line or session readings, then the home check combines the other machines' readings. A week older than
+60 minutes is unknown. One open question per unread plan names its usage screen and the weekly number to send.
+Reading provenance stays separate from current access: a remote plan leads only with its exact current login
+in the same machine snapshot. Reset-loss coverage over six hours stays unknown, including early refreshes.
+The first hourly home check each day queues one line per plan for the completed day, with usage and every observed
+reset transition. Last unused quota is an estimate when readings bracket a reset; exact loss stays unknown.
+
 Claude quota readings identify an address and its organization. Two plans under one address keep separate
 readings, checkpoints and login rooms. The login flow accepts an organization selector and verifies the plan
 on each machine. Work/personal access still follows the address; an organization setting only narrows access.
