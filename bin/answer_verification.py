@@ -2,8 +2,7 @@
 # mainstream: {"capability":"verify-before-answer","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
 """Verify before answering: a reply's NEW recommendation, verdict or step for Simon rests on a read.
 
-references/research.md § Verify before answering owns the rule; this is its Stop backstop (a Claude Code
-command Stop hook), called from bin/obligations.py's Stop handler (one Stop owner). It checks only lines
+references/research.md § Verify before answering owns the rule. Replay retains all three checks; Stop saves only A and B as silent notes for the next independently started person-facing turn, never feedback or a wake. It checks only lines
 that are new against the previous reply, so a repeated pending ask never re-blocks. Three mechanical checks:
 
   A. A new recommendation, Yay/Nay verdict or `Your part:` / `Action needed:` step, and this turn ran no read at all
@@ -29,7 +28,7 @@ import sys
 from pathlib import Path
 
 WINDOW_S = 6 * 3600          # how far back an owner-docs or refutation read still counts
-MAX_BYTES = 32 * 1024 * 1024  # tail read cap, as obligations.ran_pr_status_this_turn uses
+MAX_BYTES = 32 * 1024 * 1024  # the existing bounded transcript reader budget
 
 DECISION = re.compile(r"\(recommended\)|^\W*(?:Yay|Nay):|^\W*(?:Action needed|Your part[^:\n]{0,30}):(?!\W*(?:none|nothing|no\b|(?:just )?(?:leave|keep|wait|stay)\b))", re.I | re.M)
 # "Your part: leave the phone plugged in" keeps things as they are: no new step to verify.
@@ -257,9 +256,8 @@ def repeated(line, asks, his):
 
 
 def findings(reply, entries, cwd=""):
-    """Why the reply's new lines hold the turn, judged against the entries before it. A step he already has, or one
-    whose vendor docs or route some agent checked, passes. A vendor step nobody checked holds: all five such holds
-    in 30 hours of 2026-12-21 and 22 were right."""
+    """Find unverified new lines against earlier entries. Existing steps, vendor reads and route receipts remain exempt.
+    The caller selects manual replay or the two silent next-turn notes; this finder never continues a turn."""
     turn_reads, window, previous = context(entries)
     asks, his = earlier(entries)
     lines = [x for x in new_lines(reply, previous) if not repeated(x, asks, his)]
@@ -320,7 +318,7 @@ def _entries_tail(path):
 
 
 def verdict(said, payload):
-    """Why a finished reply holds the turn, or '' (fails open on any read error)."""
+    """The manual replay finding for a finished reply, or '' (fails open on any read error)."""
     if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
         return ""
     path = payload.get("transcript_path")
@@ -334,6 +332,151 @@ def verdict(said, payload):
         return " ".join(findings(said, entries, str(payload.get("cwd") or "")))
     except Exception:  # noqa: BLE001 - Stop never fails on a backstop read error
         return ""
+
+
+NOTE_END = 'Read it up before you rely on it. Write to him about it only if it was wrong, inside a reply you owe him anyway.'
+
+
+def _notes_allowed(payload):
+    from agent_door import reader
+    import typed_messages
+    if (os.environ.get('AGENT_DELEGATED_WORKER') == '1' or os.environ.get('AGENT_ROLE') == 'judge'
+            or typed_messages.headless()):
+        return False
+    path = payload.get('transcript_path')
+    if path:
+        with open(path, 'rb') as source:
+            try:
+                first = json.loads(source.readline(4 * 1024 * 1024))
+            except (ValueError, UnicodeError):
+                first = {}
+        if isinstance(first, dict) and first.get('type') == 'session_meta':
+            return False
+    return reader(payload=payload) == 'person'
+
+
+def _note_error(phase, error):
+    try:
+        import orchestrator_log
+        orchestrator_log.signal('answer-note-error', phase=phase, error=type(error).__name__)
+    except Exception:
+        pass
+
+
+def capture_notes(said, payload):
+    """Store only the two retained findings silently; never print, hold or wake a turn. Notes read Claude transcripts only."""
+    try:
+        if not _notes_allowed(payload) or payload.get('stop_hook_active') or not said:
+            return
+        path = payload.get('transcript_path')
+        if not path or not os.access(path, os.R_OK):
+            raise OSError('transcript unavailable')
+        entries = _entries_tail(path)
+        import hashlib
+        import time
+        turn = hashlib.sha256(json.dumps([said, [(e.get('uuid'), e.get('timestamp')) for e in entries if _is_input(e)][-1:]]).encode()).hexdigest()
+        while entries and entries[-1].get('type') == 'assistant' and not _tools(entries[-1]):
+            entries.pop()
+        found = findings(said, entries, str(payload.get('cwd') or ''))
+        rows = {}
+        for finding in found:
+            if finding.startswith('Verify before answering: this reply makes a new call or step for Simon ('):
+                kind, vendor = 'read', ''
+                step = finding.partition('(')[2].rsplit(') but this turn ran no read.', 1)[0]
+            elif finding.startswith('Verify before answering: the step asks Simon to act in '):
+                kind = 'vendor-docs'
+                vendor = finding.split('act in ', 1)[1].partition(' (')[0]
+                step = finding.partition('(')[2].rsplit(') with no read of ', 1)[0]
+            else:
+                continue
+            import config_events
+            whole = next((line.strip() for line in _prose(said) if line.strip().startswith(step)), step)
+            rows.setdefault(kind, dict(kind=kind, vendor=vendor, step=config_events.scrub(' '.join(whole.split()), limit=160)))
+        if not rows:
+            return
+        if 'read' in rows and 'vendor-docs' in rows and rows['read']['step'] == rows['vendor-docs']['step']:
+            rows['read']['vendor'] = rows['vendor-docs']['vendor']
+        from prompt_hook import _directory, _locked
+        folder = _directory('answer-notes', payload)
+        fd = _locked(folder/'notes.lock')
+        if fd is None:
+            raise OSError('note store busy')
+        try:
+            store = folder/'notes.json'
+            previous = json.loads(store.read_text()) if store.exists() else {}
+            if previous.get('turn') == turn:
+                return
+            import atomic_file
+            atomic_file.write_text(store, json.dumps(dict(turn=turn, at=time.time(), offset=Path(path).stat().st_size,
+                                                         rows=list(rows.values())))+'\n', mode=0o600)
+        finally:
+            os.close(fd)
+    except Exception as error:
+        _note_error('capture', error)
+
+
+def take_notes(payload):
+    """Spend a note with the next independently started turn, once; never start one. Notes read Claude transcripts only."""
+    try:
+        if payload.get('hook_event_name') != 'UserPromptSubmit' or not _notes_allowed(payload):
+            return ''
+        from prompt_hook import _directory, _locked
+        folder = _directory('answer-notes', payload, create=False)
+        store = folder/'notes.json'
+        if not store.is_file():
+            return ''
+        fd = _locked(folder/'notes.lock')
+        if fd is None:
+            raise OSError('note store busy')
+        try:
+            state = json.loads(store.read_text())
+            rows = state.get('rows') or []
+            if not rows:
+                return ''
+            import time
+            import atomic_file
+            import orchestrator_log
+            now = time.time()
+            reads = []
+            if 0 <= now - state['at'] <= 86400:
+                with open(payload['transcript_path'], 'rb') as source:
+                    source.seek(state['offset'])
+                    raw = source.read(MAX_BYTES + 1)
+                if len(raw) > MAX_BYTES:
+                    raise OSError('new transcript window exceeds the existing reader budget')
+                for line in raw.splitlines():
+                    entry = json.loads(line)
+                    if not entry.get('isSidechain'):
+                        reads += [t for t in _tools(entry) if is_read(t)]
+            lines, events = [], []
+            for row in rows:
+                kind, vendor = row['kind'], row['vendor']
+                stale = not 0 <= now - state['at'] <= 86400
+                if kind == 'vendor-docs':
+                    read_up = any(t.get('name') in ('WebFetch', 'WebSearch') and vendor in _tool_text(t).lower() for t in reads)
+                    read_up = read_up or bool(reads) and route_known(vendor, ' '.join(_tool_text(t) for t in reads), str(payload.get('cwd') or ''), now)
+                else:
+                    words = _words(row['step'])
+                    read_up = any(len(words & _words(_tool_text(t)+' '+str((t.get('input') or {}).get('file_path') or ''))) >= max(1, SAME*len(words))
+                                  or vendor and vendor in _tool_text(t).lower() for t in reads)
+                action = 'expired' if stale else 'read-up' if read_up else 'delivered'
+                events.append(dict(action=action, note_kind=kind, lines=int(action == 'delivered'),
+                                   session=str(payload.get('session_id') or ''), turn=state['turn']))
+                if action == 'delivered':
+                    missing = 'no read stood behind it' if kind == 'read' else "no read of the vendor's own docs stood behind it"
+                    lines.append('Previous reply: '+row['step']+'; '+missing+'. '+NOTE_END)
+            atomic_file.write_text(store, json.dumps(dict(state, rows=[]))+'\n', mode=0o600)
+            for event in events:
+                try:
+                    orchestrator_log.signal('answer-note', **event)
+                except Exception:
+                    pass  # a lost delivery count never loses the note text already taken for this input
+            return '\n'.join(lines)
+        finally:
+            os.close(fd)
+    except Exception as error:
+        _note_error('take', error)
+        return ''
 
 
 def replay(path, line_no):

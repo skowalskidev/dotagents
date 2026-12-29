@@ -175,7 +175,7 @@ on an already authorized host and retains its exact-action approval. Catalog-onl
 through `connector_registry.py run` or acquire credentials. Keep the remote keyless except the server
 read-only role (§ Remote data requests).
 DO require local outcome receipts only for locally declared routes. A `catalog-only` resolver entry
-is home-host metadata, so the worker's Stop check skips its unrecordable local outcome requirement;
+is home-host metadata, so the local route analysis skips its unrecordable outcome requirement;
 use the approved broker or report the actual missing host capability without inventing a provider.
 DO retain home metadata in the human sign-in check: direct reads to the approved home broker and
 report other missing exact capabilities to the parent. The home owner diagnoses its locally declared
@@ -183,7 +183,7 @@ routes and owns any human auth ask under the existing gate; a worker reports to 
 than asking Simon to sign in. A missing local provider or an agent's claim about the broker grants
 no remote login, credential copy or permission to skip the home owner's diagnosis.
 NUMBER: zero `record` demands for a provider absent from the worker's registry.
-TEST: the text/JSON receipt and actual Stop fixtures in `bin/connector_fallback.test.py` leave
+TEST: the text/JSON receipt and actual route-analysis fixtures in `bin/connector_fallback.test.py` leave
 catalog-only outcomes advisory, reject premature sign-in asks and still block an untried native route.
 NUMBER: every route id in the boundary's roots appears once in the route index, with ordered chains
 for every declared capability; no project provisioning filter hides a fallback.
@@ -192,16 +192,16 @@ TEST: `bin/connector_registry.test.py` checks complete coverage, refresh, export
 
 DO let `hooks/connector-first-guard.py` record actual connector outcomes and supply the next untried
 usable route after PostToolUse or PostToolUseFailure. PermissionDenied records classifier failures
-without retry permission; actual transcript results cover pre-tool refusals at Stop. Logs contain only
+without retry permission; silent transcript replay records pre-tool refusals. Logs contain only
 route identifiers and error classes, never arguments, queries or returned data. An ambiguous connector
 alias requires an explicit record of the exact route, never a guessed success for every candidate.
 DO continue the same requested capability on the next authorized route; keep a quiet-window or policy
 restriction on every route it covers. Before retrying a send, verify delivery to prevent duplicates.
 The hook performs no service call and grants no login, spend or production-write approval.
-DO finish with a blocked read/send only after the usable route ladder is exhausted; Stop rejects an
+DO finish with a blocked read/send only after the usable route ladder is exhausted; Route analysis identifies an
 operational blocked claim with an untried route and names the exact next step. A read success does
 not clear a send. Ordinary progress, unrelated tools and exhausted ladders finish quietly.
-TEST: a simulated hosted Slack 404 names `slack/codex-app`; a blocked send fails Stop until its routes
+TEST: a simulated hosted Slack 404 names `slack/codex-app`; a blocked send remains unproven until its routes
 have actual outcomes. These are isolated fixtures, never live sends or synthetic live health records.
 
 ### Auth ask: say how it worked, lead with a device code, record the lifetime
@@ -382,7 +382,7 @@ DO apply this section alongside Capability diagnosis before reporting a route fa
 DO resolve the exact service capability before the first account-service step. Browser tools receive
 connector-first context; UI walks, local previews and ordinary browsing remain available. Known vendor
 dashboards also require recorded API, CLI, MCP and app-route failures before fallback. The shared owner
-is `bin/connector_fallback.py`, called by `hooks/connector-first-guard.py` and the Stop routing check.
+is `bin/connector_fallback.py`, called by `hooks/connector-first-guard.py` and explicit route analysis.
 
 DO ask for human login or dashboard access only after this session's completed resolver output and
 recorded outcomes cover every returned route. A command with no result is no receipt; an unrelated

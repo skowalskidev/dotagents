@@ -765,26 +765,7 @@ class StatusReplyRefusals(unittest.TestCase):
         path.write_text(''.join(json.dumps(e) + '\n' for e in events))
         return dict(session_id='s', transcript_path=str(path))
 
-    def test_status_reply_without_a_fresh_run_is_refused(self):
-        import obligations, tempfile
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': ''}):
-            self.assertIn('without a pr_status.py run', obligations.status_reply_reason(self.TABLE, self._payload(tmp, False)))
-            self.assertEqual(obligations.status_reply_reason(self.TABLE, self._payload(tmp, True)), '')
 
-    def test_waiting_on_simon_row_without_context_or_reply_words_is_refused(self):
-        import obligations, tempfile
-        bare = '| [#2408 Paywall](u) | Needs your decision: What countdown choice? | pass | Simon |\n\nYour call\n1. What countdown choice?'
-        full_q = ('Should the paywall show a 24-hour countdown that resets for each new visitor? Reply ‘countdown #2408’ '
-                  '(timer shown, may lift conversion) or ‘no countdown #2408’ (static page). Recommend countdown.')
-        full = f'| [#2408 Paywall](u) | Needs your decision: {full_q} | pass | Simon |\n\nYour call\n1. {full_q}'
-        no_words = full.replace('‘countdown #2408’', 'countdown').replace('‘no countdown #2408’', 'none')
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': ''}):
-            payload = self._payload(tmp, True)
-            self.assertIn('context', obligations.status_reply_reason(bare, payload))
-            self.assertIn('reply words', obligations.status_reply_reason(no_words, payload))
-            self.assertEqual(obligations.status_reply_reason(full, payload), '')
-            self.assertIn('no Questions or Your call block',
-                          obligations.status_reply_reason(full.split('\n\nYour call')[0], payload))
 
 
 class QuestionsGlance(unittest.TestCase):
@@ -1117,25 +1098,6 @@ class QuestionsGlance(unittest.TestCase):
             self.assertEqual(saved['phase'], 'complete')
             self.assertIsNotNone(saved['refresh_end_at'])
 
-    def test_named_table_is_exempt_but_other_long_reply_and_current_choice_still_fail(self):
-        import reply_shape, obligations
-        data, facts = self.data()
-        facts['history']['1']['questions'] = [dict(q='Does this need your decision?', a='No.', at=1)]
-        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
-        table = self.table(data, facts)
-        said = 'Nothing needed from you.\n\n'+table
-        self.assertEqual(reply_shape.problems(said), {})
-        payload = dict(session_id='fixture', transcript_path='')
-        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
-                patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
-            self.assertEqual(obligations.status_reply_reason(said, payload), '')
-            self.assertIn('question', obligations.status_reply_reason(said+'\n#1 needs your decision.', payload))
-            self.assertIn('question', obligations.status_reply_reason(said.replace(ps.GLANCE_HEADER,
-                '| PR | Some other questions | Reply |'), payload))
-        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), \
-                patch.object(obligations, 'ran_pr_status_this_turn', return_value=False):
-            self.assertIn('pr_status.py run', obligations.status_reply_reason(said, payload))
-        self.assertIn('long', reply_shape.problems('Nothing needed from you. '+('many words '*200)))
 
     def test_single_pr_and_session_status_do_not_overwrite_full_saved_inventory(self):
         import argparse, contextlib, io, sys, tempfile
@@ -2379,52 +2341,7 @@ class TableContent(unittest.TestCase):
         self.assertIn(ps.clock_text(now+600), columns(self.row(answer, 2821))[2])
         self.assertIn('1. Needs you: 1', answer)
 
-    def test_a_reply_with_changed_rows_is_named_by_row(self):
-        import obligations
-        self.standing_list()
-        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
-        answer, _ = self.view(2706, 2820, 2816)
-        stored = json.loads(Path(os.environ['PR_STATUS_PRINTS']).read_text())
-        self.assertEqual({n: name for n, (name, _) in stored[-1]['rows'].items()}, {'2706': 'needs', '2816': 'needs', '2820': 'work'})
-        lines = {n: self.row(answer, n) for n in (2706, 2820, 2816)}
-        work = answer[answer.index('**2. Being'):]
-        for said, wrong in ((answer, ''), ('Two wait for you.\n\n'+answer, ''), (answer.replace(lines[2816]+'\n', ''), 'left out: #2816'),
-                            (answer.replace(lines[2706], lines[2706].replace('a person checks it first', 'later')), 'rewritten: #2706'),
-                            (answer.replace(lines[2820], lines[2820].replace('2820', '2821')), 'not printed: #2821'),
-                            (answer[:answer.index('**2. Being')], ''), (work, 'left out: #2706, #2816'), ('no table here', ''),
-                            (answer.replace('org/repo', 'org/other').replace('a person checks', 'nobody checks'), '')):
-            self.assertIn(wrong, ps.changed_rows(said))
-            self.assertEqual(bool(wrong), bool(ps.changed_rows(said)), said[:200])
-        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
-            payload = dict(session_id='fixture', transcript_path='')
-            self.assertEqual(obligations.status_reply_reason(answer, payload), '')
-            self.assertIn('rewritten: #2706', obligations.status_reply_reason(answer.replace('a person checks it first', 'later'), payload))
-        self.view(2706, 2820)
-        self.assertEqual(ps.changed_rows(answer), '', 'another session printed since: the older print still counts')
-        rows = json.loads(Path(os.environ['PR_STATUS_PRINTS']).read_text())
-        Path(os.environ['PR_STATUS_PRINTS']).write_text(json.dumps([dict(row, at=time.time()-1900) for row in rows]))
-        self.assertEqual(ps.changed_rows('x\n'+answer.replace('a person', 'nobody')), '', 'an old print judges nothing')
 
-    def test_a_status_in_another_form_without_his_words_and_the_answers_is_refused(self):
-        """28 Dec 2026: "still doesn't show the questions and answers for each one". The reply had made its own table: What, My pick, Reply."""
-        import obligations
-        Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
-        row = lambda n, q, a: dict(q=q, a=a, full=[a+' It costs nothing.'], at=time.time()-60, source='session')
-        asked = {2706: ('is #2706 quick?', 'Yes, it is quick.'), 2816: ('does #2816 | the bar move?', 'No, it stands still.')}
-        answer, _ = self.view(2706, 2816, 2820, history={str(n): dict(questions=[], typed_questions=[row(n, *asked[n])] if n in asked else [], unread=0)
-                                                         for n in (2706, 2816, 2820)})
-        own = '**1. Needs you**\n\n| What | My pick | Reply |\n|---|---|---|\n' + ''.join(
-            f'| [#{n}]({self.LINK}{n}): a change | Merge | `merge {n}` / `leave {n}` |\n' for n in (2706, 2816, 2820))
-        as_list = '# 1. Needs you\n\n' + ''.join(f'**[#{n}]({self.LINK}{n}): a change**\n- **You:** "is … quick"\n' for n in (2706, 2816)) + \
-                  f'\n# 2. Being worked on\n\n- [#2820]({self.LINK}2820): a change\n'
-        told = own + '\n'.join(line.replace('<br>', '\n') for n in (2706, 2816) for line in [self.row(answer, n).split(' | ')[1]])
-        two = '\n'.join(own.splitlines()[:6])
-        for said, left_out in ((own, '#2706, #2816'), (as_list, '#2706, #2816'), (told, ''), (answer, ''), (two, ''),
-                               (told.replace('It costs nothing.', '', 1), '#2706'), (own.replace('org/repo', 'org/other'), ''),
-                               (f'Next up:\n- 18:30: [#2706]({self.LINK}2706)\n- 19:00: [#2816]({self.LINK}2816)\n- 20:00: [#2820]({self.LINK}2820)', '')):
-            self.assertEqual(ps.changed_rows(said), left_out and 'your row leaves out his words and the answers: '+left_out, said)
-        with patch.dict(os.environ, {'AGENT_DELEGATED_WORKER': '0'}), patch.object(obligations, 'ran_pr_status_this_turn', return_value=True):
-            self.assertIn('leaves out his words and the answers: #2706, #2816', obligations.status_reply_reason(own, dict(session_id='fixture', transcript_path='')))
 
     def ask(self, text, days=0):
         import asked_questions, obligations
@@ -2449,13 +2366,6 @@ class TableContent(unittest.TestCase):
         ending = answer.split(ps.AGAIN)[1].strip().splitlines()
         self.assertEqual([line[:3] for line in ending], ['1. ', '2. ', '3. '])
         self.assertEqual(ending[2], '3. Which bird house do we hang up? ‘oak house’ or ‘tin house’')
-        # The Stop check
-        self.assertEqual(ps.changed_rows(answer), '')
-        without = answer.replace(rows[2]+'\n', '')
-        self.assertEqual(ps.changed_rows(without), 'open questions to him left out or shortened: ‘oak house’', 'its short line at the end is no row')
-        self.assertIn('‘wall yes’', ps.changed_rows(answer.replace('people pay first', 'pay')))
-        self.assertEqual(ps.changed_rows('Nothing needed from you. #2706 is live.'), '', 'no status answer')
-        self.assertIn('‘oak house’', ps.changed_rows('**1. Needs you: 1**\n\n- the shop: `wall yes` or `wall no`'))
         import outbound_message
         self.assertEqual(outbound_message.decision_question_problems(ps.split_glance_table(answer)[1]), [])
         # A word in some other chat takes nothing off the list; the close in the store does.
@@ -2464,7 +2374,7 @@ class TableContent(unittest.TestCase):
         asked_questions.settle(self.root, [dict(t=time.time(), sid='chat', text='tin house it is')])
         self.assertNotIn('oak house', self.view(2706, 2820)[0])
 
-    def test_the_stop_check_looks_only_at_a_status_and_asks_for_no_answered_question(self):
+    def test_the_manual_check_looks_only_at_a_status(self):
         """The outside reader, 28 Dec 2026: "The swing is live." with one table row was held for a question it had nothing to do with."""
         import asked_questions, obligations
         Path(os.environ['PR_STATUS_PRINTS']).unlink(missing_ok=True)
@@ -2478,12 +2388,6 @@ class TableContent(unittest.TestCase):
         self.assertIn('‘oak house’', ps.missing_asks('**Needs you: 1**\n\n- Should I buy the bench? Should I paint the wall?'), 'a list by hand is a status')
         row = next(line for line in answer.splitlines() if 'paint the wall' in line and line.startswith('| '))
         self.assertEqual(ps.missing_asks(answer.replace(row+'\n', '')), 'open questions to him left out or shortened: ‘yes’', 'the other yes/no question does not stand for it')
-        without = '\n'.join(line for line in answer.splitlines() if not (line.startswith('| ') and 'bird house' in line))
-        with patch.object(obligations, '_root', return_value=self.root):
-            payload = dict(session_id='chat', cwd=str(self.root))
-            self.assertIn('‘oak house’', ps.changed_rows(without, lambda: obligations.open_question_ids(payload)))
-            asked_questions.settle(self.root, [dict(t=time.time(), sid='chat', text='oak house')])
-            self.assertEqual(ps.changed_rows(without, lambda: obligations.open_question_ids(payload)), '', 'he answered it since the print')
 
     def test_the_count_of_missing_questions_can_be_wrong(self):
         """The outside reader, 28 Dec 2026: the signal wrote "missing 0" as a constant."""

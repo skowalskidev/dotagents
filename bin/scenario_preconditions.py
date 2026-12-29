@@ -20,7 +20,7 @@ that source. A guest without a customer in a billing project still needs a real
 test-provider lookup, not N/A. For zero required switches only, mirror can be
 not-applicable with runtime.mirror_absence_evidence; skipped/failed always stop.
 --handoff-message DRAFT --session-id NATIVE_ID binds the exact draft to fresh
-proof in cwd/.context/scenario-handoffs/. The Stop adapter revalidates it.
+proof in cwd/.context/scenario-handoffs/. Stop records delivered steps silently.
 """
 import argparse
 import datetime as dt
@@ -270,27 +270,24 @@ def walk_reason(cwd, session_id, message, record=False, again=''):
 WALK_ENDS_S = 3 * 3600
 
 
-def stop_reason(payload):
-    """The same check at the end of a reply, for a chat that sent the step without the check above. A setup outside a test walk is none."""
+def record_step(payload):
+    """Keep delivered walk history and its fault count without advice or a continued turn."""
     message, sid, cwd = payload.get('last_assistant_message'), payload.get('session_id'), Path(payload.get('cwd') or '.')
     if not isinstance(message, str) or not isinstance(sid, str) or not sid.strip() or not is_walk_step(message):
-        return ''
-    # Without a registered walk only a numbered step counts: a setup a Reviewer hands over is none.
+        return
     if not (walk_context_path(cwd, sid).exists() or
             step_of(message)[0] and (os.environ.get('AGENT_ROLE') == 'reviewer' or reviewer_has_active_item(cwd))):
-        return ''
+        return
     try:
         packet = json.loads(handoff_packet_path(cwd, sid).read_text())
         again = str(packet.get('again') or '') if packet.get('message_sha256') == message_digest(message) else ''
     except (OSError, ValueError, AttributeError):
         again = ''
     reason = walk_reason(cwd, sid, message, record=True, again=again)
-    try:
-        import orchestrator_log
-        orchestrator_log.signal('walk-step', step=step_of(message)[0], fault=int(bool(reason)))
-    except Exception:  # noqa: BLE001 - counting never holds a reply
-        pass
-    return reason
+    import orchestrator_log
+    orchestrator_log.signal('walk-step', step=step_of(message)[0], fault=int(bool(reason)))
+
+
 
 
 def end_walk(cwd, session_id):
@@ -335,7 +332,7 @@ def is_walk_step(message):
 
 
 def handoff_errors(payload):
-    """Check a scoped walk at Stop; ordinary manual setup does not activate a test walk."""
+    """Check a scoped walk before a handoff; ordinary manual setup does not activate a test walk."""
     message = payload.get('last_assistant_message') or ''
     if not isinstance(message, str) or not is_walk_step(message):
         return []

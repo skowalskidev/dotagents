@@ -70,7 +70,7 @@ applied through to a verified finish — resuming the main thread after any tang
   a new part joins the plan mid-run. Apply each verdict to the plan: BUILD goes ahead, BUILD-CHANGED
   rewrites the part, REFUTED drops it with its evidence, DECIDE goes to Simon in the one end block. A Light
   quick-path change writes `Not using /sk:work-does-this-make-sense-to-build: <reason>` instead.
-  TEST: `bin/routing_check.py` holds the Stop when this skill ran, a file was then edited, and neither the
+  TEST: explicit routing analysis flags when this skill ran, a file was then edited, and neither the
   verdict run nor that line exists (the fix for a health check and a cloud-store removal built before any
   verdict, and Simon naming the skill 114 times, 2026-08-13 to 2026-12-12).
 

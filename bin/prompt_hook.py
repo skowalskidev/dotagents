@@ -126,18 +126,6 @@ def stop_feedback(text, payload):
     return json.dumps({'decision': 'block', 'reason': text})
 
 
-def quiet_note(texts, payload):
-    """Hand the agent what a Stop check saw, with its next prompt: Simon sees no error and no second message."""
-    texts = [t for t in texts if t]
-    if not texts:
-        return
-    try:
-        stage_ready('reply-notes', payload, json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
-            'additionalContext': 'REPLY NOTES (about your last reply, which Simon has read; he sees none of this). '
-                                 + ' '.join(texts) + ' If a line of it was wrong, open your next reply with the '
-                                 'corrected line; if it holds, do not mention it.'}}))
-    except OSError:
-        pass  # a lost note never holds or changes a reply
 
 
 def take_ready(producer, payload):
@@ -362,8 +350,24 @@ def dispatch(payload):
     # One interpreter replaces sixteen simultaneous cold Python starts. Capture
     # durable intake separately; all inventory and reconciliation is deferred.
     started = time.monotonic()
+    try:
+        import orchestrator_log
+        orchestrator_log.LOCK_WAIT = 0.3  # shared by all producers, not reset at each signal
+    except ImportError:
+        pass  # a partial fixture install must still dispatch every other producer
     handlers = [h for h in catalog() if h.get('foreground')]
     contexts = []
+    try:
+        import answer_verification
+        note = answer_verification.take_notes(payload)
+        if note:
+            contexts.append(note)
+    except Exception as error:
+        try:
+            import orchestrator_log
+            orchestrator_log.signal('answer-note-error', phase='prompt', error=type(error).__name__)
+        except Exception:
+            pass
     os.environ['AGENT_PROMPT_DISPATCH'] = '1'
     for handler in handlers:
         command = handler['command']
@@ -385,6 +389,15 @@ def dispatch(payload):
             import obligations
             obligations.capture_prompt(payload)
             value = ''
+            try:
+                import blocked_work
+                value = blocked_work.prompt_note(payload)
+            except Exception as error:
+                try:
+                    import orchestrator_log
+                    orchestrator_log.signal('prompt-producer-error', producer='blocked-work', error=type(error).__name__)
+                except Exception:
+                    pass  # partial fixture installs may lack the logger too; never drop later producers
         elif 'scheduled_tasks.py' in command and (source / 'scheduled_tasks.py').exists():
             value = ''
             if os.environ.get('AGENT_DELEGATED_WORKER') != '1':
@@ -413,10 +426,6 @@ def dispatch(payload):
             contexts.extend(filter(None, [stop_blocks.report(payload)]))
     except Exception:  # an advisory line never costs the other contexts
         pass
-    for producer in ('reply-notes', 'status-links'):
-        staged = take_ready(producer, payload)
-        if staged:
-            contexts.append(json.loads(staged)['hookSpecificOutput']['additionalContext'])
     quota = take_ready('quota-post', payload)
     if quota:
         from quota_resume import current_notice

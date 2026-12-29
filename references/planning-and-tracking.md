@@ -534,7 +534,9 @@ wait, cancelled task or unarmed timer supplies no proof.
 
 ### Stop and the next input
 
-Stop checks one thing. If the current turn contains human input, it must have a nonempty final reply.
+Source: Simon, 2026-12-29: "i think the guards should be bare minimum and remove all overhead ones which impede ops"; delegated builder brief no-second-message-29dec.md, Done when 1-3.
+
+DO let Stop hold only a verified native human input with no final reply. Once a reply is delivered, Stop stays silent for every role. It captures question, promise, outcome, walk and PR records without another turn. Only a new call or step without a read and a vendor step without its docs become silent notes, once on the next independently started turn; they expire after 24 hours or a read of the same thing.
 Use the host’s nonempty `last_assistant_message` immediately. When the field is absent or empty,
 consult the bounded transcript tail. The native final field is authoritative and requires no file read.
 [Claude Code Stop input](https://code.claude.com/docs/en/hooks#stop-input).
@@ -652,7 +654,7 @@ change outside a merged Deploy TLDR. Each ask carries a recommendation and the e
 content changed or Simon wrote since it was last shown; a wake or background-event reply with no change
 is one line or nothing. A block that shrank because you took items yourself shows once beside the line
 naming what you did, then stays quiet like any unchanged block. `bin/obligations.py` keeps an unchanged Needs you footer quiet on wakes, and its
-Stop hook blocks a wake final that repeats the previous final's ask block.
+The unchanged ask block stays in the record; Stop never asks for another reply.
 
 TEST: replay the backfill case (proceeds on the PR's count, no ask to Simon), an overnight run of wakes
 (the ask block appears once), and a control (a product merge with no merge word still asks).
@@ -690,7 +692,7 @@ Mission-level trade-offs: `references/config-writing-standard.md` § Missions.
 Owned by `rules/communication.md` § Close the session. Detail:
 
 - **DO take a finish time and "all is done" from the open rows of the database, never from a list in a file.** `obligations.py`
-  holds a reply that says all is finished while an ask of his is open there, and hands you the count a finish time has to cover.
+  keeps the open rows available for the finish time and next input. A completion claim never holds Stop.
   Simon's words, 2026-12-27, for references/planning-and-tracking.md: "this is the last time and then the future will be done by design".
   WHY: that day a finish time had left out his older asks, because the list it came from did not hold them.
 - **Close what the session made before the archive line:** its merged branch (detach its own worktree,
@@ -716,7 +718,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
   reconcile is all `done` ends with the learning note and a closed Herdr space and never shows the go
   ask; a session with an unmerged PR or open decision shows that item and no learning note (the fix for
   a finished session that asked for go after Simon said everything was done). **His go stands for the rest of the session:** after a `done` note, run the learning
-  over his newer messages unasked before the archive line (the Stop hook says so), and ask again only
+  over his newer messages unasked before the archive line (the next-input record shows it), and ask again only
   after a `skip` note. TEST: a session with one go never shows a second learning ask (the fix for a
   go followed by a second learning ask over the messages sent after it). The learning ask joins the other open asks in the end block; it never replaces
   the PR status block or a blocker.
@@ -751,7 +753,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
   Simon's quoted keep-off or a Simon-only blocker (§ A merge word runs the Deploy TLDR), never a new ask.
 - **Time-only checks**: what only time, a real customer or a future event can confirm is no loose end:
   drop it, or use one short "will show up naturally" clause.
-- **Outstanding work** (process.md "name all outstanding work", living-plan, the Stop-hook reconcile)
+- **Outstanding work** (process.md "name all outstanding work", living-plan, the silent next-input reconcile)
   means work the ask requires or a blocker with evidence. A check only time or a real customer can
   confirm is not outstanding. This never weakens CI, tests, the reachable walkthrough, security review
   or the ship landing gate, and never lets a requested feature go unbuilt.
@@ -1070,14 +1072,12 @@ opportunity, `observe <id> pass|fail --offset <record-start-byte> --quote '<obse
 that complete record itself. Old records, duplicate offsets, tests and replays do not count. A failure
 reopens the record and resets the clean count; after the follow-up deploy, `reset <id>` establishes a
 fresh baseline (`--live-log` can bind the log after deployment). Progress says **landed, unverified**.
-The existing Stop handler issues one actionable correction per unchanged missing-proof condition;
-native Stop continuations never repeat it. Negated completion and explicit pending real-use status pass.
-The correction grants no observed verdict and never changes closure history or KPIs. Record the next
+The Stop handler retains outcome-dependency records silently. Missing proof never continues an answered turn. Negated completion and explicit pending real-use status pass.
+This capture grants no observed verdict and never changes closure history or KPIs. Record the next
 step with a tool; send no filler status to satisfy a Stop hook.
 DO forward an ask with a delivered `hc send <owner>` that says "forward" and quotes Simon's words: the
-Stop check then registers it owned by that terminal and parks it on its report. A live background task
-started after the ask, or a silent worker launched for it or named in the reply, holds it for that Stop
-only. For any other wait, ONE call: `register ... --park --owner <owner> --by <date> --trigger <event>
+silent Stop capture then registers it owned by that terminal and parks it on its report. A live background task
+started after the ask, or a silent worker launched for it or named in the reply, keeps its observation pending. For any other wait, ONE call: `register ... --park --owner <owner> --by <date> --trigger <event>
 --next-observation <check> --reason <evidence>`; `park <ask-id>` parks an existing record.
 The live owner receives the pending count or reopened follow-up on the next input; questions,
 progress, explicit drops and supersedes retain their existing paths. Per-ask close timestamps and
@@ -1107,12 +1107,12 @@ DO park an observation that waits only on a human decision, a held merge or a fu
 `park <id> --owner <owner> --by <date> --trigger '<event>' --next-observation '<check after event>'
 --reason '<actual dependency evidence>'`. Keep its ask open and unobserved. The existing context carries
 that owner, trigger and next check; its observation deadline pauses while the dependency waits.
-Complete pending wait records leave the Stop debt immediately, including the first post-park turn;
+Complete pending wait records remain pending and unobserved, including the first post-park turn;
 they remain unobserved. Incomplete wait metadata, resumed work and reopened failures stay actionable.
 DO run `resume <id> --evidence '<event receipt>' [--live-log <path>]` after the event actually occurs.
 It establishes a fresh baseline and rearms the existing time bound; it grants neither approval nor
 success. A recorded real failure reopens even during a wait. DON'T park agent-doable work to avoid it,
-or treat an unmerged PR as observed. NUMBER: one Stop correction for unchanged debt, zero filler replies.
+or treat an unmerged PR as observed. NUMBER: zero Stop corrections for proof debt or a delivered reply.
 DO keep a parked landing's own `Acceptance:` checks running: the cases it waits for close it, and a failure after the
 wait began reopens it; only its deadline waits.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,

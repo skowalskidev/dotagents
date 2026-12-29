@@ -572,12 +572,13 @@ CRITERIA: list[tuple[str, str]] = [
     ("answers-are-verified-before-they-reach-simon",
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
-     "blocks the rest at Stop through bin/obligations.py, and bin/kpi.py measures corrected answers and unneeded steps."),
+     "supports explicit replay while bin/kpi.py measures corrected answers and unneeded steps; Stop adds no second reply."),
+    ("stop-needs-only-human-answer", "An answered Stop is silent and records remain; only an unanswered native human input holds it."),
     ("stop-blocks-are-scored-and-repaired",
      "A Stop check that keeps holding good replies is found and queued for repair without Simon pasting it"),
     ("replies-put-simons-part-first",
      "Every reply Simon reads is shaped before he sees it by the output style and the per-prompt line, on Claude and "
-     "Codex, and bin/reply_shape.py backs both at Stop, workers he types into included."),
+     "Codex; Stop never reopens an answered turn for its shape."),
     ("data-verdicts-are-corroborated-and-scored",
      "A keep, delete, revert or turn-on verdict from data runs through bin/kpi_verdict.py: the replay of the four "
      "18-19 Dec 2026 verdicts and the eleven-test review still reaches the same per-platform verdicts, a headline "
@@ -3469,9 +3470,9 @@ def check_reply_watch_owns_sent_asks() -> None:
 def check_bare_reference_guard_links_every_id() -> None:
     groups = settings().get("hooks", {}).get("Stop", [])
     commands = [h["command"] for group in groups for h in group["hooks"]]
-    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", "$HOME/.agents/hooks/connector-first-guard.py",
+    check(set(commands) == {"$HOME/.agents/bin/obligations.py hook", '$HOME/.agents/bin/connector_fallback.py hook',
                             "$HOME/.agents/bin/machine_allocator.py event"},
-          "Stop keeps human-answer and connector-ladder checks plus silent, nonblocking fleet events.")
+          "Stop keeps only unanswered-human feedback plus silent connector and fleet records.")
     links = (ROOT / "references" / "tldr-report-formats.md").read_text()
     check("hooks/bare-reference-guard.py" in links, "references/tldr-report-formats.md § Links must name its optional advisory.")
     result = run(["python3", str(ROOT / "hooks/bare-reference-guard.test.py")])
@@ -3959,9 +3960,9 @@ def check_config_repair_timing_has_one_owner() -> None:
           "Ledger intake must direct repair timing to its canonical owner exactly once.")
     stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
     check(set(stop_commands) == {"$HOME/.agents/bin/obligations.py hook",
-                                 "$HOME/.agents/hooks/connector-first-guard.py",
+                                 '$HOME/.agents/bin/connector_fallback.py hook',
                                  "$HOME/.agents/bin/machine_allocator.py event"},
-          "Stop permits human-answer, connector-ladder and silent fleet event hooks; repair bookkeeping stays outside Stop.")
+          "Stop permits unanswered-human feedback and silent record hooks; repair bookkeeping stays outside Stop.")
 
 
 def check_automatic_config_repair_lifecycle() -> None:
@@ -4933,8 +4934,7 @@ def check_ship_live_by_default() -> None:
                  "It ships at 0 in the migration; merge it and set it live at 33%."):
         check(not ship_on.problems(text), "bin/ship_on.py refused an allowed line: " + text)
     for path, marker in (("bin/worker_launch.py", "ship_off_problem(args.brief)"),
-                         ("bin/pr-landing-gate.py", "check_ship_live(found.get(\"Deploy TLDR\")"),
-                         ("bin/obligations.py", "ship_off_offer_reason(said, payload)")):
+                         ("bin/pr-landing-gate.py", "check_ship_live(found.get(\"Deploy TLDR\")")):
         check(marker in (ROOT / path).read_text(), f"{path} no longer calls bin/ship_on.py ({marker})")
 
 
@@ -5528,8 +5528,8 @@ def check_reuse_table_from_plan_through_review_and_kpi():
 def check_answers_are_verified_before_they_reach_simon():
     result = run([sys.executable, str(ROOT / 'bin/answer_verification.test.py')])
     check(result.returncode == 0, 'answer verification regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('answer_verification.verdict(said, payload)' in read('bin/obligations.py'),
-          'the Stop handler no longer runs the verify-before-answer check')
+    check('answer_verification.verdict(said, payload)' not in read('bin/obligations.py'),
+          'verification advice must not reopen an answered turn')
     check('## Verify before answering' in read('references/research.md')
           and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
     check('quality.correctedAnswerRate' in read('KPIS.md') and '"quality.correctedAnswerRate"' in read('bin/kpi.py'),
@@ -5545,7 +5545,7 @@ def check_stop_blocks_are_scored_and_repaired():
 def check_replies_put_simons_part_first():
     result = run([sys.executable, str(ROOT / 'bin/reply_shape.test.py')])
     check(result.returncode == 0, 'reply shape regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    check('reply_shape.verdict(said, payload)' in read('bin/obligations.py'), 'the Stop handler lost the reply-shape check')
+    check('reply_shape.verdict(said, payload)' not in read('bin/obligations.py'), 'reply shape must not reopen Stop')
     check('from reply_shape import context_for' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
     check('"$A/output-styles" "$C/output-styles"' in read('bin/agents-link.sh'), 'agents-link.sh no longer links the output style')
     check('## Reply shape' in read('references/tldr-report-formats.md') and '§ Reply shape' in read('rules/communication.md'),
@@ -6625,6 +6625,15 @@ def isolated_tmpdir():
         os.environ["PATH"] = path
         tempfile.tempdir = None
         shutil.rmtree(root, ignore_errors=True)
+
+
+
+
+def check_stop_needs_only_human_answer():
+    result = run([sys.executable, str(ROOT / 'bin/one_reply.test.py')])
+    check(result.returncode == 0, 'one-reply regression: ' + result.stdout + result.stderr)
+    check('answer_verification.take_notes(payload)' in read('bin/prompt_hook.py'), 'the two silent notes lost their next-turn consumer')
+    check('scenario_preconditions.record_step(' in read('bin/obligations.py'), 'Stop lost the silent walk-history writer')
 
 
 if __name__ == "__main__":

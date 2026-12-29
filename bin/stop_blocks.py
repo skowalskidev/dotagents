@@ -19,8 +19,8 @@ never sent for repair on a guess:
 A rule is due at FALSE_PER_DAY false blocks in a day, or one pasted. Blocks from before the rule's own file last changed
 on main do not count: that repair is already live. The repair is ONE queue row per rule (label fix-stop-rule-<rule>), so
 nothing is launched twice, and its brief carries the held replies as test cases.
-It narrows a false match; it never removes a check (the brief says so, and stop_blocks.test.py fails when a rule named
-here no longer exists in its owner file or a control case stops being held).
+Only an unanswered native human input can hold Stop. Retired writing/advice rules are no longer active rows.
+The background pass also counts every native Stop hold by reason for the daily acceptance signal.
 Reply text stays in state/stop-blocks/ (untracked, credentials masked). A failure here never holds a prompt or a reply.
 """
 # mainstream: the alert-quality practice of the Google SRE Workbook (precision of an alert,
@@ -28,6 +28,7 @@ Reply text stays in state/stop-blocks/ (untracked, credentials masked). A failur
 from __future__ import annotations
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -51,15 +52,9 @@ BEFORE, AFTER = 400_000, 3_000_000  # bytes of transcript read around a block
 
 # rule, the words its message holds, what it asks for, the file that owns it
 RULES = (
-    ('new-step-without-read', 'makes a new call or step', 'read', 'bin/answer_verification.py'),
-    ('vendor-step-without-docs', 'the step asks Simon to act in', 'read', 'bin/answer_verification.py'),
-    ('outcome-proof', 'Outcome proof is missing', 'read', 'bin/outcome_verification.py'),
-    ('connector-ladder', 'Connector ladder REQUIRED NEXT STEP', 'read', 'bin/connector_fallback.py'),
-    ('status-without-run', 'lists PR status rows without', 'read', 'bin/obligations.py'),
-    ('part-missing', "Missing: what you need to do", 'words', 'bin/reply_shape.py'),
-    ('ask-not-named', 'refers to an ask without', 'words', 'bin/obligations.py'),
-    ('ask-without-question', 'without a self-contained question', 'words', 'bin/obligations.py'),
+    ('unanswered-human-input', 'Reply to Simon’s message', 'words', 'bin/obligations.py'),
 )
+
 SUMMARY = 'This session is being continued from a previous conversation'
 PASTE = re.compile(r'stop hooks?\s+reported a problem|\bran \d+ stop hooks?\b', re.I)
 STANDS = re.compile(r"\bnothing (?:has )?change[sd]\b|\b(?:hasn't changed|unchanged|same as before)\b|"
@@ -237,9 +232,10 @@ is found and repaired without him pasting it.
 - The held replies, with what the agent did next: `{cases}`. Read each one first and say whether the block was right.
 - If every block was right, change nothing: report that, and why it looked false.
 - Otherwise narrow the match so these replies pass. Add each false one as a test case that must pass, and keep a control
-  case beside it that must still be held (a new step or claim with no read behind it; a reply that lacks his part).
-- Never remove the check, widen a cap, or turn a hold into a note. If only that would fix it, stop and send the
-  Orchestrator the case, the behaviour before and after, and what would no longer be caught.
+  case beside it that must still be held (a verified native human input with no final reply).
+- Keep the sole unanswered-input rule. Writing shape, links, completion claims and operational advice never hold Stop.
+  The two retained evidence findings are silent next-turn records, not controls that must hold. Send an unresolved
+  change of that policy to the config lead with the case and the behaviour before and after.
 - The replies are private: put a made-up reply of the same shape in the test, never his text, names or numbers.
 - Land it on its own, then report one line: the rule, the cases, the commit.
 """)
@@ -259,7 +255,52 @@ def queued_rules():
             if str(r.get('label')).startswith('fix-stop-rule-')}
 
 
-def check(hours=24, dry=False, projects=None, state=None, now=None, changed=owner_changed, open_rules=None, send=queue):
+def daily_counts(now=None, state=None, extracted=None):
+    """One completed Claude day after this machine first ran the change; missing input is unknown."""
+    now = time.time() if now is None else now
+    try:
+        clock = STATE/'daily.json'
+        if not clock.exists():
+            _save(clock, dict(first_run=now, last_day=''))
+            return None
+        seen = json.loads(clock.read_text())
+        first = float(seen['first_run'])
+        if not isinstance(extracted, dict) or extracted.get('complete') is not True or extracted.get('skipped'):
+            return None
+        logs = Path(state or config_events.STATE)
+        if not any(p.is_file() and p.stat().st_size for p in logs.glob('events-*.jsonl')):
+            return None
+        prior = datetime.date.fromisoformat(seen['last_day']) if seen.get('last_day') else datetime.date.fromtimestamp(first)
+        start = lambda date: time.mktime(date.timetuple())
+        date, today = prior + datetime.timedelta(days=1), datetime.date.fromtimestamp(now)
+        if date >= today:
+            return None
+        rows = [(config_events.parse_ts(row.get('ts') or '') or 0, row) for row in config_events.query(None, start(date), state) if row.get('kind')]
+        while date < today:  # a day with no readable event stays unknown and never holds up the days after it
+            midnight, ended = start(date), start(date + datetime.timedelta(days=1))
+            dated = [row for at, row in rows if first <= midnight <= at < ended]
+            if dated:
+                break
+            date += datetime.timedelta(days=1)
+        else:
+            return None
+        day = date.isoformat()
+        events = [row for row in dated if row.get('kind') == 'hook_block' and row.get('hook_event') == 'Stop']
+        counts = {}
+        for row in events:
+            rule = rule_of(row.get('reason'))
+            reason = rule[0] if rule else str(row.get('component') or 'other')
+            counts[reason] = counts.get(reason, 0) + 1
+        result = dict(day=day, complete=True, after_change=True, held=len(events), by_reason=counts)
+        import orchestrator_log
+        orchestrator_log._append([dict(t='stop-daily', at=orchestrator_log._now(), epoch=now, **result)], orchestrator_log.log_path())
+        _save(clock, dict(seen, last_day=day))
+        return result
+    except Exception:
+        return None
+
+
+def check(hours=24, dry=False, projects=None, state=None, now=None, changed=owner_changed, open_rules=None, send=queue, extracted=None):
     """Score, record, and queue what is due. Returns {rule: false blocks} it queued (or would, with dry)."""
     now = now or time.time()
     if not dry:
@@ -270,6 +311,7 @@ def check(hours=24, dry=False, projects=None, state=None, now=None, changed=owne
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return {}  # another session's pass is scoring the same blocks
+        daily_counts(now, state, extracted)
     rows, seen = scored(hours, projects, state, now), _load(STATE / 'repairs.json')
     waiting = queued_rules() if open_rules is None else set(open_rules)
     for rule in waiting:  # a repair is under way: blocks until it ends belong to it
@@ -301,8 +343,8 @@ def hook(payload):
         return {}
     stamp.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     stamp.touch()
-    config_events.update(budget_s=15)
-    return check()
+    extracted = config_events.update(budget_s=15)
+    return check(extracted=extracted)
 
 
 def main(argv=None):

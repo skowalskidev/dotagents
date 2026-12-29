@@ -52,11 +52,7 @@ one-line meaning, the recommendation and the reply words. A row or bullet above 
 stops. **DO make every later mention ONE short line naming the thing itself and his reply words** ("Still
 yours: uninstall Conductor? `yes` or `no`"), until he asks about it or it changed; then write it in full
 again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
-"your a/b/c answer", "option 2", "the two decisions" or "see above". The `bin/obligations.py` Stop hook
-blocks once per turn on a final message that names options by letter or number, or waits on "your
-answer/decision", without naming the ask (`bin/outbound_message.py bare_option_problems`; `check-action`
-runs it on a draft), and on a first waiting ask with no full question. "Anything that needs your call"
-and "nothing needs your decision" wait on nobody and pass. WHY: Simon was sent the same uninstall
+"your a/b/c answer", "option 2", "the two decisions" or "see above". `bin/outbound_message.py check-action` checks a draft for undefined options and a first waiting ask with no full question. This writing rule has no Stop backstop. WHY: Simon was sent the same uninstall
 question about five times on 22 Dec 2026 because this section asked for it in full each time.
 TEST: "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer." fails; the same
 line followed by the question, `a)`/`b)`/`c)` lines, the recommendation and the spend question passes
@@ -152,16 +148,10 @@ Three layers, first two before Simon sees anything:
    every request ([docs](https://code.claude.com/docs/en/output-styles)).
 2. `bin/reply_shape.py context_for`, the last line of every prompt's context on Claude and Codex: `CONTEXT` on his
    prompt, `AGENT_CONTEXT` on a turn an agent's or job's message woke.
-3. `bin/reply_shape.py verdict`, the Stop backstop through `bin/obligations.py`.
 
-**DO hold a turn after a reply only when Simon is missing a line he needs and the check is sure of it.** A
-second message costs him a read each time. So his missing part, or a new step or call with no read behind it, holds the turn for that one
-line; a too long reply, a repeated ask and a vendor step nobody looked up go to the agent as a `REPLY NOTES`
-line with its next prompt, and he sees nothing. Doubt stays silent: steps for him near the top, a yes or no to his question, or his part under its own
-label lower down all count as said. A held turn uses Claude Code's plain feedback, never its error form
-(`bin/prompt_hook.py` `stop_feedback`; Codex reads only the block form).
-DO answer a held turn with only the line it names. TEST: no Stop check prints "reported a problem" in a Claude
-chat, and the false stops of 22 Dec pass (`bin/reply_shape.test.py`).
+`references/planning-and-tracking.md` § Stop and the next input owns the sole human-answer backstop.
+Question, promise, outcome and PR records are kept silently, without staging reply advice.
+The existing writing rules above still govern the reply before it is sent.
 DO state his part on a status-only message too, and again on his messages or a changed outcome (moved from
 `rules/communication.md` § Answer first).
 DO put his part first in a plan: his steps, never your own ("Your part later, about 15 minutes: ..."),
@@ -263,9 +253,7 @@ last message answers every question asked during the turn.
 WHY: across a long turn the work's status crowds out the question that started it; Simon then sees a
 wall of status and has to ask again (the fix for a session whose closing messages reported PR status
 and never answered "should we just let people on the paywall pay?").
-Backstop: the `hooks/intent-ledger.sh` stop reconciliation reason repeats this rule at the end of a
-work turn. It does not detect a missing answer: whether a line answers a question needs judgement, and
-a second Stop block would add the very wall of text this rule removes.
+The ledger retains the typed questions and delivered replies for accounting. Stop adds no reconciliation reminder after an answer.
 
 ## App build line
 
@@ -839,7 +827,7 @@ Simon's words, 2026-12-15: "links you always need to respond with links".
 
 Link **every mention** of a PR, issue, commit, ticket, Slack thread, CI run, artifact, preview or document to its own full URL in Markdown. Apply this to decisions, tables and grouped references, for example [#123](https://github.com/org/repo/pull/123), [#124](https://github.com/org/repo/pull/124). Reuse verified URLs from the inventory or source receipts. If the source supplies no URL, say which link is unavailable.
 
-The status inventory and Needs you footer link PR references in questions, answers and exact reply words. An orchestrator’s final-message check flags bare PR numbers and ticket IDs at the next prompt, including IDs grouped under a different PR’s link. It reads the delivered text locally and allows Stop to finish. Code spans other than his reply words (those hold the reply once), fenced examples, quoted tool output and literal step or line numbers are exempt. Each ID grouped in a link label must match its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. A missing or empty final message provides no link advice. Native Stop defers a five-second, failure-isolated count-only observation to the existing journal; replies without references earn no observation credit.
+The status inventory and Needs you footer link PR references in questions, answers and exact reply words. Code, fenced examples, quoted tool output and literal step or line numbers remain literal. Each ID grouped in a link label matches its destination. When a source URL is unavailable, place `(link unavailable)` immediately after that mention. Stop emits no link advice and starts no reference observation.
 
 Simon's words: "you're still not providing links alywas" (23 Dec 2026).
 
@@ -1016,15 +1004,12 @@ and names what is missing. The print ends by asking each one again, short and nu
 - DO give each question reply words that name it (`bench yes`, not `yes`). With common words each new wording becomes a row of its own.
 - DO close one that his later order made pointless: `asked_questions.py show` gives the id, then `obligations.py close <id> --evidence "withdrawn: <why>"`.
 - "Don't merge #N yet" in your reply takes back your older ask to merge it. Ask again once it can merge.
-TEST: the Stop check refuses a status that leaves one out and names its reply word (`bin/asked_questions.test.py` Sent, `bin/pr_status.test.py` TableContent).
-**DON'T rebuild or edit the tables by hand:** the Stop check compares them with the last print and names each row left out, moved or rewritten, and in a
-table or list of your own each PR whose `You:` and answer lines are missing. A wrong row: say so in one line under the tables and repair its source. TEST: `bin/pr_status.test.py` TableContent.
+**DON'T rebuild or edit the tables by hand.** A wrong row: say so under the tables and repair its source. The renderer includes each open question and its reply words; Stop does not compare the delivered text.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
 choice is about in 8+ words, each option with its consequence, the recommendation, the exact reply words.
-`obligations.py handback --kind decision` requires `--question`. TEST: the Stop check refuses a waiting row
-without context or reply words, and a 3+ row PR status with no `pr_status.py` run this turn.
+`obligations.py handback --kind decision` requires `--question`. These remain writing and handback checks, without a Stop correction.
 Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
 
 **DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**

@@ -342,7 +342,7 @@ not done:
 - **Reconcile the ledger and promote it out**, because the worktree is disposable and it dies there.
   Append one verdict per clause of each recorded ask, tagged with its source, via
   `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`; each runtime clause's line carries
-  `runtime: observed`, `runtime: open` or `runtime: blocked`, which the Stop hook reads. Then put the reconciliation and the
+  `runtime: observed`, `runtime: open` or `runtime: blocked` for the outcome record. Then put the reconciliation and the
   plan-vs-sources delta where each part belongs: each source's verdicts on its own ticket, anything
   cross-cutting on the primary (the ticket the branch is named for, else the PR title prefix, else
   the first source) with the rest linked, and a ticket with no verdicts gets no comment. With no

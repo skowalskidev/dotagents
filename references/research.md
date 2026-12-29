@@ -104,13 +104,8 @@ then ask only what no route can do, naming both reads.
 recommendation that depends on a trial waits for the trial's result.
 **DON'T** flip a recommendation across replies without a new read: each flip is a correction.
 
-The Stop backstop `bin/answer_verification.py` (called from `bin/obligations.py`'s Stop handler) holds a
-reply whose NEW recommendation, Yay/Nay or `Action needed:` line comes from a turn with no read, or which
-recommends adopting a GitHub repo with no refutation read and verify-skill run, or which asks Simon to act
-in a vendor with no read of its docs, no resolve and no route outcome any agent recorded in 6 h. A step he already has, in full or as a pointer ("same as before"), one he
-said he does himself, a fenced brief and a `guess:` line pass; Stop retries and delegated workers pass.
-`bin/stop_blocks.py` scores every Stop hold by what the agent did next and queues a repair for a check that held
-two good replies in a day, or one Simon pasted back; a pasted one needs one line from you and no repair here.
+`bin/answer_verification.py replay` supports explicit review of past answers. Stop saves only a new call or step without a read and a vendor step without its docs, silently, for the next independently started person-facing turn. Each kind arrives once, expires after 24 hours or a read of the same thing, and never starts a turn. Write to him about it only if it was wrong, inside a reply already owed.
+`bin/stop_blocks.py` retains native held-turn records and counts them by reason in the background.
 `bin/kpi.py` measures the outcome: `quality.correctedAnswerRate` and `quality.unneededHumanSteps` (`KPIS.md`).
 TEST: a replay of a session through `answer_verification.py replay <transcript> <line>` catches each
 answer later corrected (the fix for four first answers in one session: a worker's "nobody is dealt in"

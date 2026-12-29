@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Optional final-message link advice. Never blocks or requests another assistant turn.
 
-Stop is silent unless BARE_REFERENCE_ADVISORY=1. With that setting, print at most
-one diagnostic line on stderr and exit 0. No decision, additionalContext, marker or
+Stop is always silent. For other events, BARE_REFERENCE_ADVISORY=1 prints at most
+one diagnostic line on stderr and exits 0. No decision, additionalContext, marker or
 transcript read: last_assistant_message is the sole source of final text.
 
 --check <file|-> explicitly measures a draft, prints ok or one advisory line,
@@ -166,39 +166,8 @@ def bare_references(text: str) -> list[str]:
 
 REPLY_ITEM = re.compile(r"^(?:merge|close|hold|ship|deploy|review|revert|cancel|land|flag|skip|keep|reopen|approve|test)\b(?:[\s,&]|and|when|if|ready|#)*?(?=#?\d{3,6}\b)", re.I)
 ITEM_NUMBER = re.compile(r"(?<![\w./:-])#?(\d{3,6})(?![\w/:-])")
-POINTS_BACK = re.compile(r"\b(?:still (?:open|waiting|with you|need(?:s|ed)?)|open with you|waits? on you|waiting on you|left with you|unanswered)\b", re.I)
-SAYS_NOTHING = frozenset("still open with you waiting on wait waits left unanswered need needs needed your reply replies say type answer word words or and the a "
-                         "to for in of it is are part call action from before same as above earlier also both all one two three four then now".split())
 
 
-def _says(line: str) -> int:
-    """Words of a line that tell him something: no reply words, item numbers, URLs or pointers back."""
-    line = BARE_URL.sub(" ", CODE_SPAN.sub(" ", re.sub(r"\]\([^)]*\)", "] ", line)))
-    return len([w for w in re.findall(r"[A-Za-z][A-Za-z'\u2019-]+", TICKET.sub(" ", line)) if w.lower() not in SAYS_NOTHING])
-
-
-def bare_reply_words(text: str) -> list[str]:
-    """Reply words he cannot act on from the line they stand in (references/tldr-report-formats.md § Links). An item number in
-    them needs its link and what it does in the same line; words with no number, on a line that points back to an older ask,
-    need their subject. WHY: "Still open with you: `merge 12`, `merge 34` and `picks yes`" passed as code (2026-12-23)."""
-    for pattern in (QUOTED_TOOL, FENCE, OPEN_FENCE, BLOCKQUOTE):
-        text = pattern.sub(" ", text or "")
-    found = []
-    for line in text.splitlines():
-        spans = [m.group().strip("` ") for m in CODE_SPAN.finditer(line)]
-        urls = re.findall(r"[a-z][a-z0-9+.-]*://[^\s<>()\[\]]+", line, re.I)
-        items = [x for x in spans if REPLY_ITEM.match(x)]
-        plain = [x for x in spans if x not in items and re.fullmatch(r"[A-Za-z][\w' -]{1,40}", x) and " " in x] if POINTS_BACK.search(line) else []
-        told = _says(line)
-        for span in items:
-            bare = [n for n in ITEM_NUMBER.findall(span) if not any(covers(u, "#" + n, False) for u in urls)]
-            if bare:
-                found.append(f"`{span}` has no link for " + ", ".join("#" + n for n in bare))
-            elif told < 3:
-                found.append(f"`{span}` does not say what it does")
-        if plain and told < 3:
-            found += [f"`{x}` does not say what it is about" for x in plain]
-    return found
 
 
 def final_message(payload: dict) -> str:
@@ -235,38 +204,9 @@ def advice(refs: list[str]) -> str:
     return f"Link advisory: {listed} could use a clickable link; no rewrite required."
 
 
-def record_observation(payload):
-    """Record counts from an actual delivered reply, never its private text. A link the screen added (hooks/link-display.py) counts,
-    by the rule of bin/noticed.py; the start of the chat's id finds the reply behind a miss."""
-    if not isinstance(payload, dict) or payload.get('hook_event_name') != 'Stop':
-        return
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
-    from agent_door import reader
-    if reader(payload=payload) == 'agent':
-        return
-    text = final_message(payload)
-    stripped=strip_quoted_code(text)
-    refs=reference_matches(stripped)
-    if not text or not refs:
-        return  # A reply without references is not a real-use opportunity.
-    import time
-    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'bin'))
-    import noticed
-    import orchestrator_log
-    chat, now = str(payload.get('session_id') or ''), time.time()
-    bare = bare_references(text)
-    left = noticed.still_bare(bare, chat, now, noticed.shown_links(now - noticed.SHOWN_S))
-    missing = sum(ref in left for ref in bare)  # each mention counts, as before
-    unavailable=sum(stripped.startswith(UNAVAILABLE,m.end()) for m,_ in refs)
-    orchestrator_log._append([dict(t='status-links-observed', policy_id='per-mention-v1',
-        epoch=now, chat=chat[:8], unlinked=missing, unavailable=unavailable, fully_linked=missing==0 and unavailable==0)],
-        orchestrator_log.log_path())
 
 
 def main() -> int:
-    if sys.argv[1:] == ['--record-observation']:
-        record_observation(json.loads(sys.stdin.read() or '{}'))
-        return 0
     if len(sys.argv) >= 3 and sys.argv[1] == "--check":
         text = sys.stdin.read() if sys.argv[2] == "-" else Path(sys.argv[2]).read_text(encoding="utf-8")
         refs = bare_references(text)

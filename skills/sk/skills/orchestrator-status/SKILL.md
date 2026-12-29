@@ -84,13 +84,11 @@ answering a test or review question holds no test steps and issues the hand-off,
    DO, when a row says "being checked again" or "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
    Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
    each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
-   findings, changes and Ready to merge verdict. Never hand-write a PR status list: the `obligations.py hook` Stop
-   check refuses a reply with 3 or more PR rows and no `pr_status.py` run since Simon's last message.
+   findings, changes and Ready to merge verdict. Never hand-write a PR status list; render the inventory read this turn. Stop does not enforce that writing rule.
    Give every item waiting on Simon's choice, in its row AND in the end block, one question of 8+ words saying
    what the choice is about, each option with its consequence, the recommendation and the exact reply words
-   (the same Stop check refuses a bare label such as "countdown choice"). A feature PR's merge option ships
-   it live with the watcher on; never offer or recommend "merge switched off, decide later" (the Stop check
-   refuses it: `references/git-pr-deploy.md` § Ship live by default). Simon, 2026-12-17: "anything that is
+   (a bare label such as "countdown choice" names no decision). A feature PR's merge option ships
+   it live with the watcher on; never offer or recommend "merge switched off, decide later" (`references/git-pr-deploy.md` § Ship live by default). Simon, 2026-12-17: "anything that is
    waiting on my choices ... should have at the bottom an actionable question".
    Record completed feedback on the existing obligation before rendering; refresh current source facts
    outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain

@@ -210,10 +210,12 @@ def shown(text, cwd):
 
 
 def check():
-    """`--check` by hand: the text on stdin as he would see it, or `ok` when no link is added."""
+    """Manual draft check: show added links, name references still bare, or print ok."""
     text = sys.stdin.read()
     new = shown(text, os.getcwd())
-    print("ok" if new == text else new)
+    guard = load("bare_reference_guard", HERE / "bare-reference-guard.py")
+    missing = guard.bare_references(new)
+    print(guard.advice(missing) if new == text and missing else "ok" if new == text else new)
 
 
 def main():

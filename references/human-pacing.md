@@ -24,7 +24,7 @@ purpose of me testing that shit again").
 2. A step that repeats an action with the same result (the same test card for the second offer) is yours: do it on the test account and send the
    result with the next new step. No repeat: the step sent again after it failed, another account or amount, another result. Must he do one again,
    as after a fix, draft it with `--again "<why>"`. The memory lasts until `end-walk`, three hours at most, also across scenarios.
-TEST: `bin/scenario_preconditions.test.py` WalkBriefing: the draft check refuses both, and a chat that skipped it is held once at the end of its reply.
+TEST: `bin/scenario_preconditions.test.py` WalkBriefing: the draft check refuses both. Stop records the delivered step silently, so the next draft remembers it; no second reply is requested.
 
 **DO format every step Do / Expect / Then with the real target**, and carry:
 - one action per step — three things is three steps;
@@ -66,8 +66,7 @@ unreliable. This overrides answer-first ordering for a blocking step, and only t
 
 **DO record the finished step before you send the next one, and make that step the last thing you
 say.** Append the step's result with `hooks/intent-ledger.sh note reconcile <scratch.md>` first. A
-record written after the step message lets the Stop hook reopen the turn, and the human then gets a
-second message after the step. (the fix for a 7-step walk where 6 steps were followed by "Step N is
+record written before the next draft lets it retain the step already done. Stop records delivered walk steps silently and never reopens a turn for a late note. (the fix for a 7-step walk where 6 steps were followed by "Step N is
 recorded, waiting for you")
 
 **DO end every step message with the hand-off line `Reply "done".`, and read the result yourself.**

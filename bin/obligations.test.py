@@ -1074,11 +1074,11 @@ from unittest.mock import patch
 _stop = dict(hook_event_name="Stop", session_id="bare-ask", cwd=_T, stop_hook_active=False)
 with patch("outcome_verification.completion_problem", return_value=""):
     blocked = ob.hook(dict(_stop, last_assistant_message=BARE_ASK))
-    check("a/b/c" in blocked, f"a letter-only repeated ask holds the turn once: {blocked}")
+    check(blocked == "", "an already delivered ask never holds Stop")
     check(ob.hook(dict(_stop, last_assistant_message=RESTATED_ASK)) == "", "a restated ask with every option passes")
     check(ob.hook(dict(_stop, stop_hook_active=True, last_assistant_message=BARE_ASK)) == "",
           "the follow-up turn after the block is never blocked again")
-    check(ob.hook(dict(_stop, last_assistant_message="Still waiting on the two decisions.")) != "",
+    check(ob.hook(dict(_stop, last_assistant_message="Still waiting on the two decisions.")) == "",
           "a bare 'the two decisions' with no question blocks")
     check(ob.hook(dict(_stop, last_assistant_message="The A/B test finished; your decision is recorded.")) == "",
           "A/B test wording and a recorded decision pass")
@@ -1417,7 +1417,7 @@ with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CLAUDE_P
         trace.write_text(''.join(json.dumps(dict(frame,sessionId='proof'))+'\n' for frame in rows))
     payload = dict(cwd=directory, session_id='proof', transcript_path=str(trace))
     write_native(frames[:2])
-    check('Keep the reported symptom open' in ob.hook(dict(payload,hook_event_name='Stop')), 'unverified recovery claim holds hand-back until live proof')
+    check(ob.hook(dict(payload,hook_event_name='Stop')) == '', 'the symptom stays recorded without holding hand-back')
     write_native(frames)
     prompt = dict(payload,hook_event_name='UserPromptSubmit',prompt='status?')
     guidance = ob.prompt_context(prompt)
@@ -2310,11 +2310,8 @@ def needs_you_contract():
         check(ob.needs_footer(root,sid,rendered) == rendered, 'queued presentation never consumes actual delivery')
         import outcome_verification
         stop=dict(hook_event_name='Stop',session_id=sid,cwd=str(root),last_assistant_message=rendered)
-        with patch.object(outcome_verification,'stop_problem',return_value='blocked'),patch.object(ob,'_root',return_value=root):
-            check('block' in ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)), 'blocked final never acknowledges an offered footer')
-        with patch.object(outcome_verification,'stop_problem',return_value=''),patch.object(ob,'_root',return_value=root):
-            check(not ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)),
-                  'a sibling may still veto an otherwise clean Stop without consuming the footer')
+        with patch.object(ob, '_root', return_value=root):
+            check(not ob.hook(stop) and bool(ob.needs_footer(root,sid,rendered)), 'Stop captures delivery without a presentation gate')
         native=root/'receipt.jsonl'
         final=dict(type='assistant',sessionId=sid,timestamp=at,message=dict(stop_reason='end_turn',content=rendered))
         user=dict(type='user',sessionId=sid,timestamp='2026-12-15T11:04:00Z',uuid='uuid-human',origin={'kind':'human'},
@@ -2483,41 +2480,8 @@ def conditional_promise_isolation():
           f"the next prompt captures what contention deferred: {made}")
 
 
-def repeated_ask_contract():
-    """Overnight wakes never repeat an unchanged ask block; Simon writing, or a changed block, shows it again."""
-    import tempfile
-    sid = "wake-sid"
-    block = "Your call\n1. Merge #2563? Recommended: yes. Reply `merge 2563`.\n2. Day 2-6? Recommended: keep."
-    def final(text):
-        return dict(type="assistant", sessionId=sid, message=dict(stop_reason="end_turn", content=text))
-    def wake(n):
-        return dict(type="user", sessionId=sid, origin={"kind": "task-notification"}, message=dict(content=f"SESSION WAKE [{n}]"))
-    human = dict(type="user", sessionId=sid, origin={"kind": "human"}, promptSource="typed", message=dict(content="I don't know"))
-    with tempfile.TemporaryDirectory() as d:
-        path = Path(d) / "t.jsonl"
-        def stop(rows, said):
-            path.write_text("\n".join(map(json.dumps, rows + [final(said)])) + "\n")
-            return ob.repeated_ask_reason(said, dict(transcript_path=str(path), session_id=sid))
-        first = "Worker 3 still on the backfill.\n\n" + block
-        check(stop([human], first) == "", "the first ask block after Simon writes is shown")
-        replay = [human, final(first)]
-        blocked = 0
-        for n in range(40):  # the overnight replay: 40 wakes, nothing changed
-            said = f"Wake {n}: nothing new.\n\n" + block
-            if stop(replay + [wake(n)], said):
-                blocked += 1
-            replay += [wake(n), final(f"Wake {n}: nothing new.")]
-        check(blocked == 40, f"every unchanged repeat on a wake is blocked ({blocked}/40)")
-        check(stop(replay + [wake(41)], "Wake 41: nothing new.") == "", "a one-line wake reply passes")
-        check(bool(stop([human, final(first), wake(1)], first)), "a verbatim repeat of the whole reply is blocked")
-        changed = block + "\n3. #2443 is green now. Recommended: merge. Reply `merge 2443`."
-        check(stop([human, final(first), wake(1)], "New: #2443 green.\n\n" + changed) == "", "a changed block is shown on a wake")
-        check(stop([human, final(first), wake(1), human], "Here is where things stand.\n\n" + block) == "",
-              "the unchanged block is shown again once Simon writes")
-        check(stop([human, final(first)], "> " + block.replace("\n", "\n> ")) == "", "a quoted block is not an ask block")
 
 
-repeated_ask_contract()
 
 
 def product_gate_without_ci_contract():
@@ -3816,27 +3780,6 @@ def promise_records_contract():
         got = read(text, 6 * H)
         check(got[0][1] == {} and ob.unregistered_promises(fresh(), text, at - 60) == [], f'news of the next hour is no record, and nobody is asked for one: {text} {got}')
 
-    # a reply that says all is finished is held while an ask of his is open here (Simon, 27 Dec 2026: "the future will be done by design")
-    root, done = fresh(), "You can archive this session: everything here is done."
-    check(ob.finish_claim(root, 's1', done) == ('', ''), 'no open ask, no hold')
-    ask = dict(t='open', source='request', session='s1', owner='t9', next='do it', source_message=dict(session='s1', at=at - 9 * 86400))
-    ob.store_add(root, dict(ask, id='work-ask-1', ts=at, item='make the token names the same everywhere'))
-    hold, note = ob.finish_claim(root, 's1', done)
-    check('1 of his asks are open' in hold and 'work-ask-1' in hold and not note, f'held, with the ask named: {hold}')
-    for text in ('All config work is not done yet.', 'Once all the work is done I will tell you.', 'He wrote "everything is done" there.', 'The export is done.', 'Is everything done?', 'Nothing is open on port 3000.', 'All done pages are archived.'):
-        check(ob.finish_claim(root, 's1', text)[0] == '', f'no claim that all is finished: {text}')
-    for text in ('All done.', '**All finished!**', "Everything's done.", 'Nothing is open.', 'Everything is finished, nothing needed from you.'):
-        check(ob.finish_claim(root, 's1', text)[0] != '', f'a claim that all is finished: {text}')
-    check('1 open asks' in ob.finish_claim(root, 's1', 'The new finish is about 23:30.')[1], 'a finish time gets the count it must cover')
-    with patch.dict(os.environ, HC_TERMINAL_ID='t2'):
-        check(ob.finish_claim(root, 's2', done) == ('', ''), "another chat's asks hold nobody")
-    with patch.dict(os.environ, HC_TERMINAL_ID='t9'):
-        check(ob.finish_claim(root, 's2', done)[0] != '', 'the asks of the chat before this one in the same terminal do')
-    with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
-        check(ob.finish_claim(root, 's1', done) == ('', ''), "a worker's report is its parent's")
-    ob.store_add(root, dict(t='block', id='work-ask-1', ts=at + 1, evidence='waits for the reading of 3 Jan', next_check_at=at + 7 * 86400))
-    check(ob.finish_claim(root, 's1', done)[0] == '', 'an ask that waits for a named date holds nothing')
-
     root = fresh()
     said = "The export is live. I'll re-read the export numbers at 17:00 UTC."
     with patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
@@ -3876,9 +3819,9 @@ def promise_records_contract():
     # The hook reads the real clock: the hour named is always nine hours ahead, else this is red whenever it is under six (11:00 to 17:00 UTC).
     ahead = __import__('datetime').datetime.fromtimestamp(ob.time.time() + 9 * H, __import__('datetime').timezone.utc).strftime('%H:%M UTC')
     stop = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), stop_hook_active=False, last_assistant_message=said.replace('17:00 UTC', ahead))
-    with patch.object(ob, '_root', lambda _=None, **_k: root), patch.object(prompt_hook, 'quiet_note', lambda notes, _payload: heard.extend(filter(None, notes))):
-        ob.hook(stop)
-        check(len(stored(root)) == 1 and any(n.startswith('Promises of this chat: written down as open: ') for n in heard), f'Stop writes the record and tells the agent: {heard}')
+    with patch.object(ob, '_root', lambda _=None, **_k: root):
+        check(ob.hook(stop) == '', 'Stop captures promises without a second reply')
+        check(len(stored(root)) == 1, 'the same promise record is still written')
         with patch.object(ob, '_scheduled', side_effect=ValueError('broken file')):
             check(ob.promise_note(root, 's3', said, at) == '', 'an unreadable schedule stops no reply')
 

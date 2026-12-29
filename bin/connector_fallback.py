@@ -203,7 +203,7 @@ def auth_problems(path):
 
 
 def auth_state_problems(state):
-    """One verdict owner for Stop checks and per-request adherence metrics."""
+    """One verdict owner for explicit route analysis and per-request adherence metrics."""
     lines = [line for line in state['reply'].splitlines() if ASK.search(line) and (
         LOGIN.search(line) or re.search(r'\bopen\b.{0,80}\b(?:dashboard|hpanel)\b', line, re.I))
         and not re.search(r'\b(?:tap|click|press)\b.{0,30}\bsign[ -]?in\b.{0,60}\b(?:localhost|preview|app)\b', line, re.I)
@@ -472,13 +472,13 @@ def observe_outcome(payload, declared=None):
                      '. Report the recorded outcomes and the exact human-only or policy blocker.')
 
 
-def blocked_problems(payload):
+def record_outcomes(payload):
+    """Silently preserve actual pre-tool refusal receipts; never judge or continue a final reply."""
     cwd = payload.get('cwd') or str(Path.cwd())
-    text = str(payload.get('last_assistant_message') or '')
     started = time.monotonic()
     receipts = session_receipts(payload.get('transcript_path'))
     if receipts is None:
-        return []
+        return None
     # Pre-tool hook rejections fire no PostToolUseFailure. Fold their actual transcript results too.
     known = ladder_state(payload)['events']
     declared = None  # read once per Stop: a result that is no connector call is never saved, so each Stop replays it
@@ -490,40 +490,7 @@ def blocked_problems(payload):
         declared = declared_routes(cwd) if declared is None else declared
         observe_outcome(dict(recorded, cwd=cwd, session_id=payload.get('session_id'),
                              transcript_path=payload.get('transcript_path'), hook_event_name='PostToolUse'), declared)
-    if not text:
-        text = receipts.get('reply', '')
-    # By sentence: a "can't" about a layout says nothing of the service that the next sentence names.
-    lines = [line for line in re.split(r"\n|(?<=[.!?;])\s+", text) if re.search(
-        r"\b(?:blocked|unavailable|cannot|can't|not connected)\b|\bno (?:production |prod )?routes\b", line, re.I)
-        and not re.search(r"\b(?:not blocked|no longer blocked|unblocked)\b", line, re.I)]
-    if not lines:
-        return []
-    state = ladder_state(payload)
-    catalog = registry.connector_catalog(cwd)
-    providers_known = {item['provider'] for item in catalog.get('routes', {}).values()}
-    problems = []
-    for line in lines:
-        named = {name for name in providers_known if re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', line, re.I)}
-        caps = {cap for cap in set(state['attempts']) | set(state['waits']) if cap.split('.')[0] in named}
-        if named:
-            action = 'send' if re.search(r'\b(?:send|post|reply)\b', line, re.I) else 'read' if re.search(r'\bread\b', line, re.I) else ''
-            exact = {name + '.' + action for name in named if action and name + '.' + action in catalog.get('capabilities', {})}
-            caps = exact or caps or named
-        elif re.search(r'\b(?:send|read|connector|route)\b', line, re.I):
-            caps = set(state['attempts']) | set(state['waits'])
-        for cap in sorted(caps):
-            if cap in state['waits']:
-                problems.append(quiet_step(state['waits'][cap]))
-                continue
-            attempts = state['attempts'].get(cap, {})
-            if 'ok' in attempts.values():
-                continue
-            # Imported metadata is not an executable local provider record. A worker cannot
-            # satisfy `record` for it; the approved home-broker path remains advisory guidance.
-            route = next_route(cap, cwd, attempts, local_only=True)
-            if route:
-                problems.append(next_step(cap, route))
-    return list(dict.fromkeys(problems))
+    return None
 
 
 def browser_advice(tool, data, cwd, transcript=None):
@@ -765,3 +732,28 @@ def fix(problem):
             'Before a dashboard/browser fallback, include the resolver output and '
             '"All <provider> API routes failed." in the brief. A relayed suggestion is not a route. '
             'No login or production-write authorization is granted. Rule: rules/connectors.md.')
+
+
+def hook(payload):
+    """Silent connector records; shared with the pending removal of the frontend guard."""
+    event = payload.get('hook_event_name')
+    if event == 'Stop':
+        record_outcomes(payload)
+        return
+    if event not in {'PostToolUse', 'PostToolUseFailure', 'PermissionDenied'}:
+        return
+    cwd = payload.get('cwd') or str(Path.cwd())
+    registry.refresh_changed_catalogs(cwd)
+    if payload.get('tool_name') not in {'Edit', 'Write', 'apply_patch'}:
+        observe_outcome(payload)
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:] == ['hook']:
+        try:
+            payload = json.load(sys.stdin)
+            if isinstance(payload, dict):
+                hook(payload)
+        except Exception:
+            pass  # record-only producer; no output or held turn, including partial hook-removal installs

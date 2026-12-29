@@ -125,7 +125,7 @@ class Outcomes(unittest.TestCase):
         with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
              mock.patch.object(obligations,'ledger_asks',return_value=[]), \
              mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
-            self.assertEqual(json.loads(obligations.hook(payload))['decision'],'block')
+            self.assertEqual(obligations.hook(payload),'')
             for claim in ('Landed. Tests green.','Shipped, all tests pass.','Done; observation pending.'):
                 self.assertTrue(outcome.completion_problem(self.root,'session',claim),claim)
             self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed.\nReal-use verification pending.')),'')
@@ -206,48 +206,14 @@ class Outcomes(unittest.TestCase):
              mock.patch.object(obligations,'ask_verdicts',return_value=asks):
             for i in range(120):
                 self.assertEqual(obligations.hook(dict(payload,last_assistant_message=statuses[i%len(statuses)])),'')
-            first=json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))
-            self.assertEqual(first['decision'],'block')
-            for word in ('register --session session --ask <ask-id>','--park','park <ask-id>','--owner','--trigger','--next-observation','do not send filler'):
-                self.assertIn(word,first['reason'])
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.')),'')
             for i in range(120):
                 self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.',stop_hook_active=bool(i%2))),'')
             self.assertEqual(outcome.metrics(asks)['observedBeforeCloseRatio'],0)
             asks.append(dict(asks[-1],id='ask-new'))
-            self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))['decision'],'block')
+            self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.')),'')
 
-    def test_new_miss_surfaces_and_native_continuation_keeps_legitimate_restate_check(self):
-        ask=dict(id='ask',session='session',verdict='done',closed_at=100,ask='deliver requested change')
-        payload=dict(hook_event_name='Stop',session_id='session',cwd=str(self.root),last_assistant_message='Done.')
-        with mock.patch.object(obligations,'_ledger_text',return_value='ledger'), \
-             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
-             mock.patch.object(obligations,'ask_verdicts',return_value=[ask]):
-            self.assertEqual(outcome.stop_problem(self.root,'session','Done.',True),'')
-            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
-            self.assertEqual(outcome.stop_problem(self.root,'session','Done.'),'')
-            row=self.register()
-            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
-            outcome.scan(100000)
-            self.assertTrue(outcome.stop_problem(self.root,'session','Done.'))
-            with mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0'):
-                self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='waiting on your a/b/c answer.')))['decision'],'block')
-            self.assertTrue(outcome.completion_problem(self.root,'session','Nothing held us up and all work is done.'))
-            self.assertTrue(outcome.completion_problem(self.root,'session','Nothing merged; all work is done.'))
 
-    def test_same_symptom_recurring_after_closure_gets_its_own_correction(self):
-        rows={'s-example':dict(id='s-example',source='symptom',session='session',state='open',since=100,successes=0)}
-        with mock.patch.object(obligations,'_ledger_text',return_value=''), \
-             mock.patch.object(obligations,'ledger_asks',return_value=[]), \
-             mock.patch.object(obligations,'ask_verdicts',return_value=[]), \
-             mock.patch.object(obligations,'store_state',side_effect=lambda root:(rows,{})):
-            self.assertTrue(outcome.stop_problem(self.root,'session','Fixed.'))
-            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
-            rows['s-example'].update(state='closed',since=110,successes=3)
-            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
-            rows['s-example'].update(state='open',since=120,recurrence=120,successes=0)
-            self.assertTrue(outcome.stop_problem(self.root,'session','Fixed.'))
-            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.',True),'')
-            self.assertEqual(outcome.stop_problem(self.root,'session','Fixed.'),'')
 
     def test_36_parked_records_pass_the_first_stop_even_after_an_earlier_notice(self):
         for prior_notice in (False,True):
@@ -262,7 +228,7 @@ class Outcomes(unittest.TestCase):
                  mock.patch.object(obligations,'ledger_asks',return_value=[]), \
                  mock.patch.object(obligations,'ask_verdicts',return_value=asks):
                 if prior_notice:
-                    self.assertEqual(json.loads(obligations.hook(dict(payload,last_assistant_message='Landed. Tests green.')))['decision'],'block')
+                    self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Landed. Tests green.')),'')
                 for row in records:
                     outcome.park(row['id'],'t6','human merge followed by deploy','inspect first production run',
                                  'parent confirmed current human merge hold',101,by=90000)
@@ -276,7 +242,7 @@ class Outcomes(unittest.TestCase):
                     self.assertFalse(outcome.verdict(sid,row['ask']))
                     self.assertEqual(outcome.read()[row['id']]['state'],'pending')
                 outcome.resume(records[0]['id'],'actual merge and deployment receipts',102)
-                problem=json.loads(obligations.hook(dict(payload,last_assistant_message='Done.')))['reason']
+                problem=outcome.completion_problem(self.root,sid,'Done.')
                 self.assertIn('ask-0',problem)
                 self.assertNotIn('ask-1,',problem)
                 self.assertEqual(obligations.hook(dict(payload,last_assistant_message='Done.')),'')

@@ -1753,10 +1753,10 @@ class ProactiveReconciliation(unittest.TestCase):
                        transcript_path=str(native), last_assistant_message=said, stop_hook_active=True)
         with patch.dict(os.environ, AGENT_DELEGATED_WORKER='0'), patch.object(obligations, 'register'), \
                 patch.object(obligations, '_root', return_value=Path(self.row['cwd'])), \
-                patch.object(outcome_verification, 'stop_problem', return_value='outcome still open'):
+                patch.object(outcome_verification, 'completion_problem', return_value='outcome still open'):
             with patch.object(obligations, 'store_lock', side_effect=obligations.StoreContention('busy')):
                 reply = obligations.hook(payload)
-            self.assertIn('outcome still open', reply)
+            self.assertEqual(reply, '')
             self.assertNotIn('decision wait could not', reply)
             self.assertEqual(obligations.store_state(self.row['cwd'])[0], {})
             obligations.capture_prior_pr_question(self.row['cwd'], payload)

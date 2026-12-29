@@ -2292,29 +2292,6 @@ def _prints():
         return []
 
 
-def changed_rows(said, still=None):
-    """What a reply with the status tables did to the print: a row left out, moved or rewritten. 24 Dec 2026: the hand-made
-    version dropped answered questions and miscounted. A reply with table 1 alone answers "what needs me". '' when it matches
-    one of the prints of the last half hour, or when there is none. Rows in another form must hold the printed words."""
-    try:
-        rows = table_rows(said)
-    except ValueError:
-        return ''
-    if left_out := missing_asks(said, still):
-        return left_out
-    if status_rows(said) - set(rows) and (left_out := missing_history(said)):
-        return left_out
-    alone, found = {name for name, _ in rows.values()} == {'needs'}, []
-    for kept in _prints() if rows else []:
-        if kept.get('repo') != _table_repo(said):
-            continue
-        printed = {n: tuple(row) for n, row in kept['rows'].items() if not alone or row[0] == 'needs' or n in rows}
-        parts = [(word, [n for n in {**printed, **rows} if test(n)]) for word, test in (
-            ('left out', lambda n: n not in rows), ('not printed', lambda n: n not in printed),
-            ('in another table', lambda n: n in rows and n in printed and rows[n][0] != printed[n][0]),
-            ('rewritten', lambda n: n in rows and n in printed and rows[n][0] == printed[n][0] and rows[n][1] != printed[n][1]))]
-        found.append('; '.join(f"{word}: {', '.join('#'+n for n in ns)}" for word, ns in parts if ns))
-    return '' if '' in found or not found else found[-1]
 
 
 def sentence_excerpt(text, limit=200, whole=False):
@@ -2544,7 +2521,7 @@ def count_open(root, text):
 
 
 def record_sent(root, said):
-    """The same count for the status he really got, after the Stop check: what the check itself missed shows here."""
+    """Count questions in the delivered status silently; this records facts and never continues Stop."""
     try:
         import orchestrator_log
         if is_status(said):

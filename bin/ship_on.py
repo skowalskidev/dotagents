@@ -5,7 +5,7 @@
 references/git-pr-deploy.md § Ship live by default: a new feature or offer goes live on merge. A switch
 left at 0%, a dark launch or "turn it on later" is allowed only when Simon asked for it (his quoted words,
 or a `Keep-off:` line naming him). One detector, three callers: bin/worker_launch.py refuses such a brief,
-bin/pr-landing-gate.py fails such a Deploy TLDR, and bin/obligations.py's Stop check refuses a reply to
+bin/pr-landing-gate.py fails such a Deploy TLDR, and the explicit draft check flags a reply to
 Simon that offers a switched-off merge as an option.
 
 Usage: ship_on.py check <file>|-   (exit 1 and one line per finding)

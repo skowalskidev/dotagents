@@ -9,10 +9,10 @@ nobody could say how each one ended. A dead letter queue keeps such work visible
   blocked_work.py show <transcript>    the calls of one chat and its helpers that were refused and did not run later, from its first one
 
 A refused call is done when the same call ran later. The same file written by another tool after a refusal is `another way`: that needs
-a second look, as a refusal may not be got round. At the end of a turn (`obligations.py hook`) a worker whose reply names no refusal is
-asked once; everybody else reads it as a note with the next prompt. An error here never holds a turn. Test: bin/blocked_work.test.py.
+a second look, as a refusal may not be got round. The next prompt may name each still-missing refused step once. Stop is silent for every role. An error here never holds a turn. Test: bin/blocked_work.test.py.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,10 +22,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 TAIL = 8 * 1024 * 1024  # as much of a transcript as one look reads
-NAMED = re.compile(r"\b(?:refus|block|denied|deny|not allowed|guard|permission|could not|couldn't|can't|cannot)", re.I)
 ENDS = {"done": "the same result by an allowed way", "not needed": "why", "right": "the refusal was right", "repaired": "its cause"}
-LOOSE = re.compile(r"\bnohup\b|\bdisown\b|\bsetsid\b|(?<![&>|])&\s*(?:$|[;)\n])")
-RUNS = re.compile(r"\b(?:still )?(?:running|runs|started|in the background|finished|ended|stopped)\b", re.I)
 WRITERS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 
@@ -109,21 +106,36 @@ def still_open(name, since):
     return None
 
 
-def stop_note(payload, said):
-    """(text for the agent, hold the turn once?)."""
-    path = payload.get("transcript_path")
-    if not path or not Path(path).is_file() or payload.get("stop_hook_active"):
-        return "", False
-    some = calls(path)
-    cut = max((i for i, row in enumerate(some) if row["at"] < (payload.get("question_input_at") or "")), default=-1) + 1
-    left, _, other = ends(some[cut:])
-    texts, worker = [], os.environ.get("AGENT_DELEGATED_WORKER") == "1"
-    if (left or other) and not NAMED.search(said):
-        texts.append(f"{len(left)} refused call(s) did not run later and {len(other)} got their result by another tool, and your reply names none: say for each "
-                     "what was refused and whether the result is the same, not needed, or missing.")
-    if any(LOOSE.search(row["command"]) and not row["background"] and row["ok"] for row in some[cut:]) and not RUNS.search(said):
-        texts.append("You started a job that nothing tracks: say what it is, look at its end yourself and tell its result.")
-    return " ".join(texts), bool(worker and texts)
+
+
+def describe(call):
+    """The same safe locator in a prompt and show: time, tool and short target, never a command."""
+    import config_events
+    tool, value = call['tool'], call['target']
+    if value.startswith('file:'):
+        short = value
+    else:
+        short = 'call'
+        prefix = 'call:'+tool
+        if value.startswith(prefix+'{'):
+            from urllib.parse import urlsplit
+            args = json.loads(value[len(prefix):])
+            host = urlsplit(str(args.get('url') or '')).hostname
+            if host:
+                short = 'host:'+host
+    return ' '.join(str(call['at']).split())+' '+tool+' '+config_events.scrub(' '.join(short.split()), limit=110)
+
+
+def prompt_note(payload):
+    """One line per still-missing refused step, once, on its owner's next prompt; never at Stop."""
+    path = payload.get('transcript_path')
+    if payload.get('hook_event_name') != 'UserPromptSubmit' or not path or not Path(path).is_file():
+        return ''
+    left, _, _ = ends(calls(path))
+    import obligations
+    items = [(hashlib.sha256(row['target'].encode()).hexdigest()[:16],
+              'Refused '+describe(row)+' still missing; read it with blocked_work.py show <transcript>.') for row in left]
+    return obligations.quiet_context(obligations._root(payload.get('cwd')), str(payload.get('session_id') or ''), 'refused-work', items)
 
 
 def wrong_end(ident, evidence):
@@ -186,7 +198,7 @@ def main(argv=None):
         left, done, other = ends(calls(file, 0))  # whole: the hourly check counts past the last TAIL bytes
         for word, some in (("open", left), ("another way", other)):
             for call in some:
-                print(f"{word}: {call['at'][:16]} {call['tool']} {call['target'][:110]}")
+                print(f"{word}: {describe(call)}")
     return 0
 
 

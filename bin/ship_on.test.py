@@ -103,14 +103,6 @@ class Callers(unittest.TestCase):
             brief.write_text("Build the quiz skip arm live on merge, watcher on.")
             self.assertIsNone(worker_launch.ship_off_problem(f"Read and do the brief in {brief}"))
 
-    def test_stop_check_refuses_a_switched_off_merge_offer_once(self):
-        import obligations
-        with mock.patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": ""}):
-            self.assertTrue(obligations.ship_off_offer_reason(MUST_FIRE[2], {}))
-            self.assertEqual(obligations.ship_off_offer_reason(MUST_FIRE[2], {"stop_hook_active": True}), "")
-            self.assertEqual(obligations.ship_off_offer_reason("Merging #2407 (ships live, watcher on).", {}), "")
-        with mock.patch.dict(os.environ, {"AGENT_DELEGATED_WORKER": "1"}):
-            self.assertEqual(obligations.ship_off_offer_reason(MUST_FIRE[2], {}), "")
 
 
 if __name__ == "__main__":

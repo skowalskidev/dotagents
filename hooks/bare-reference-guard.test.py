@@ -62,7 +62,7 @@ class AdvisoryTests(unittest.TestCase):
                 self.assertEqual(len(guard.bare_references(text)), 1)
                 self.assertIn("Link advisory:", self.invoke(text, enabled=True))
 
-    def test_orchestrator_native_stop_stages_advice_without_continuation(self):
+    def test_native_stop_and_next_prompt_stage_no_link_advice(self):
         sys.path.insert(0, str(HOOK.parent.parent / 'bin'))
         import obligations, prompt_hook, reply_shape
         ids = list(range(2300, 2340))
@@ -71,7 +71,7 @@ class AdvisoryTests(unittest.TestCase):
         self.assertEqual(len(guard.bare_references(bare)), 40)
         self.assertEqual(guard.bare_references(linked), [])
         self.assertEqual(guard.bare_references('#2393,#2400'), ['#2393','#2400'])
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch('outcome_verification.stop_problem',return_value=None):
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch('outcome_verification.completion_problem',return_value=None):
             def stop(text, role, **extra):
                 payload=dict(hook_event_name='Stop',session_id='fixture',cwd=root,last_assistant_message=text,**extra)
                 with mock.patch.dict(os.environ,AGENT_ROLE=role,AGENT_DELEGATED_WORKER='0',AGENT_QUIET_CONTEXT_STATE=root,AGENT_PROMPT_STATE=root,AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
@@ -86,50 +86,12 @@ class AdvisoryTests(unittest.TestCase):
                 return '\n\n'.join(parts)
             self.assertEqual(stop(bare,'worker'),'')
             self.assertEqual(stop(bare,'orchestrator',agent_id='subagent'),'')
-            self.assertIn('#2300',stop(bare,'orchestrator'))
+            self.assertEqual(stop(bare,'orchestrator'), '')
             self.assertEqual(stop(linked,'orchestrator'),'')
-            self.assertIn('#2320',stop(linked+' and #2320','orchestrator'))
+            self.assertEqual(stop(linked+' and #2320','orchestrator'), '')
             self.assertEqual(stop('color: #123456; Step #12; #release-ready','orchestrator'),'')
 
-    def test_native_observation_records_counts_without_text(self):
-        sys.path.insert(0,str(HOOK.parent.parent/'bin'))
-        import orchestrator_log
-        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',AGENT_ORCHESTRATOR_LOG=str(Path(temp)/'observations.jsonl')), \
-                mock.patch.object(orchestrator_log,'_append') as append:
-            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='A private sentence [#7](https://github.com/example/repo/pull/7).'))
-            row=append.call_args.args[0][0]
-            self.assertEqual((row['t'],row['unlinked']),('status-links-observed',0))
-            self.assertNotIn('private',json.dumps(row))
-            self.assertTrue(row['fully_linked'])
-            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='See #99 (link unavailable).'))
-            self.assertFalse(append.call_args.args[0][0]['fully_linked'])
-            append.reset_mock()
-            guard.record_observation(dict(hook_event_name='Stop',last_assistant_message='No reference in this reply.'))
-            append.assert_not_called()
-            with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER='1'):
-                guard.record_observation(dict(hook_event_name='Stop', last_assistant_message='See #99.'))
-            append.assert_not_called()
 
-    def test_a_link_shown_on_screen_counts_and_the_row_names_the_chat_not_the_words(self):
-        """The screen adds links the saved text never holds (hooks/link-display.py): counting the text alone called fine replies wrong."""
-        sys.path.insert(0,str(HOOK.parent.parent/'bin'))
-        chat, said = 'abcdef12-3456-4890-8bcd-ef1234567890', 'A private sentence: #41, #42 and again #41.'
-        with tempfile.TemporaryDirectory() as temp:
-            log = Path(temp)/'observations.jsonl'
-            def observed(*shown, session=chat):
-                (Path(temp)/'links-shown.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in shown))
-                with mock.patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',AGENT_ORCHESTRATOR_LOG=str(log)):
-                    guard.record_observation(dict(hook_event_name='Stop',session_id=session,last_assistant_message=said))
-                row = json.loads(log.read_text().splitlines()[-1])
-                return row['unlinked'], row['fully_linked'], row['chat']
-            link = dict(at=time.time()-5, chat=chat, linked=['#41','#42'])
-            self.assertEqual(observed(link), (0, True, 'abcdef12'))
-            self.assertEqual(observed(dict(link, linked=['#41'])), (1, False, 'abcdef12'), 'the one that stayed bare on screen')
-            self.assertEqual(observed(dict(link, linked=['#42'])), (2, False, 'abcdef12'), 'each mention counts')
-            for other in (dict(link, chat='another'), dict(link, at=time.time()-700)):
-                self.assertEqual(observed(other), (3, False, 'abcdef12'), f'another chat or time proves nothing: {other}')
-            self.assertNotIn('private', log.read_text())
-            self.assertNotIn(chat, log.read_text(), 'eight characters of the id, no more')
 
     def test_observation_failure_keeps_stop_and_next_prompt_working(self):
         sys.path.insert(0,str(HOOK.parent.parent/'bin'))
@@ -137,12 +99,12 @@ class AdvisoryTests(unittest.TestCase):
         # The dispatch forks a background writer into this folder; it may still write while the folder goes.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, mock.patch.dict(os.environ,AGENT_ROLE='orchestrator',AGENT_DELEGATED_WORKER='0',AGENT_PROMPT_STATE=root,
                                                                   AGENT_ORCHESTRATOR_LOG=str(Path(root)/'observations.jsonl')), \
-             mock.patch('outcome_verification.stop_problem',return_value=None), mock.patch.object(obligations,'_root',return_value=root):
+             mock.patch('outcome_verification.completion_problem',return_value=None), mock.patch.object(obligations,'_root',return_value=root):
             payload=dict(hook_event_name='Stop',session_id='observation-failure',cwd=root,last_assistant_message='See #7.')
             with mock.patch.object(prompt_hook,'deferred_context',side_effect=RuntimeError('telemetry unavailable')):
                 self.assertEqual(obligations.hook(payload),'')
             with mock.patch.object(prompt_hook,'catalog',return_value=[]), mock.patch.object(prompt_hook,'deferred_context',return_value=''):
-                self.assertIn('#7',prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit')))
+                self.assertNotIn('#7',prompt_hook.dispatch(dict(payload,hook_event_name='UserPromptSubmit')))
 
     def test_single_digit_and_bundled_wrong_target(self):
         self.assertEqual(guard.bare_references('PR #7'),['#7'])
@@ -179,25 +141,6 @@ class AdvisoryTests(unittest.TestCase):
                     self.assertEqual(guard.transform_references(linked, {'7': pr}), (linked, []))
                     self.assertEqual(guard.bare_references(linked.replace(run, pr)), ['#7'])
 
-    def test_reply_words_need_their_link_and_their_subject(self):
-        url = "https://github.com/org/repo/pull/"
-        # The closing line he quoted back on 2026-12-23: four numbers, no link, and an answer to nobody knows what.
-        closing = "Still open with you: `merge 2760 2720 in time for midnight`, `merge 2727`, `merge 2745` and `picks yes`."
-        found = guard.bare_reply_words(closing)
-        self.assertEqual(4, len(found), found)
-        for number in ("2760", "2720", "2727", "2745"):
-            self.assertIn("#" + number, " ".join(found))
-        self.assertIn("`picks yes` does not say what it is about", found)
-        for bad in ("Your part: reply `merge 2727` if you're happy with it.", "1. Say `close #1667`.",
-                    f"`merge 2760 2720` turns on both Pip tips, see [#2760]({url}2760).", f"- [#1966]({url}1966): `merge #1966`",
-                    "Still waiting on your word: `pause Pip`."):
-            self.assertTrue(guard.bare_reply_words(bad), bad)
-        for good in (f"`merge 2727`: the paywall shows seat alerts first ([#2727]({url}2727)).",
-                     f"Still open with you: `picks yes` keeps the three hotel picks on [the board](https://example.com/board).",
-                     f"[`merge 2727`]({url}2727) puts seat alerts first on the paywall.",
-                     "Run `kill 48213`, then `sleep 3000` and open port `8080`.", "It uses `git merge main` and `review --depth 100`.",
-                     "The suite printed `merged 1204 rows`.", "```\nmerge 2727\n```", "> `merge 2727`", "Reply `list ok` or say what to change."):
-            self.assertEqual([], guard.bare_reply_words(good), good)
 
     def test_exempt_regions(self):
         for text in (

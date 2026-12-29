@@ -1944,37 +1944,6 @@ def completion_problem(root, session, said, transcript=''):
             'Record the next step with a tool; do not send filler, repeat a status, or manufacture evidence.')
 
 
-def stop_problem(root, session, said, stop_hook_active=False, transcript=''):
-    """Notify once per unchanged condition; native continuation never retries an impossible wait."""
-    if stop_hook_active:
-        return ''
-    problem = completion_problem(root, session, said, transcript)
-    if not problem:
-        return ''
-    # This latch is not a verdict. No outcome, ledger or KPI is closed or credited here.
-    path = state_path().with_name('outcome-stop-notices.json')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256((str(Path(root).resolve())+'\0'+session).encode()).hexdigest()
-    states = [(r['id'], r['state'], r.get('reopened',0), r.get('registered_at'), r.get('waiting'))
-              for r in read().values() if r.get('session') == session and r.get('ask','') in problem]
-    symptoms = []
-    if problem.startswith('Keep the reported symptom open'):
-        import obligations
-        symptoms = [(r['id'],r['state'],r.get('recurrence'),r.get('since'),r.get('successes',0))
-                    for r in obligations.store_state(root)[0].values()
-                    if r.get('source')=='symptom' and r.get('session')==session and r['id'] in problem]
-    fingerprint = hashlib.sha256((problem+json.dumps([sorted(states),sorted(symptoms)],sort_keys=True)).encode()).hexdigest()
-    with path.with_suffix('.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            notices = json.loads(path.read_text())
-        except FileNotFoundError:
-            notices = {}
-        if notices.get(key) == fingerprint:
-            return ''
-        notices[key] = fingerprint
-        atomic_file.write_text(path, json.dumps(notices), mode=0o600)
-    return problem
 
 
 def pending_context(session, owner, records=None):

@@ -57,24 +57,36 @@ class Refused(unittest.TestCase):
             self.assertEqual(len(b.ends(b.calls(path, 0))[0]), 1)
             with mock.patch("builtins.print") as said:
                 b.main(["show", str(path)])
-        self.assertEqual([line.split()[-1] for line in (c.args[0] for c in said.call_args_list)], ["x", "y"])
+        shown = [c.args[0] for c in said.call_args_list]
+        self.assertEqual(len(shown), 2)
+        self.assertTrue(all('2026-12-27T00:00:00Z Bash call' in line for line in shown))
+        self.assertTrue(all('make ' not in line for line in shown), 'commands stay private')
 
-    def test_a_worker_that_says_nothing_is_asked_once_and_one_that_names_it_is_not(self):
-        payload = dict(transcript_path=self.chat(("Bash", {"command": "make x"}, True)))
-        with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):
-            text, hold = b.stop_note(payload, "Done: all is built.")
-            self.assertTrue(hold and "1 refused call(s)" in text)
-            self.assertEqual(b.stop_note(payload, "The build was refused; open."), ("", False))
-            self.assertEqual(b.stop_note(dict(payload, stop_hook_active=True), "Done."), ("", False))
-        with mock.patch.dict(os.environ, AGENT_DELEGATED_WORKER=""):
-            self.assertFalse(b.stop_note(payload, "Done.")[1])
+    def test_a_missing_refused_step_is_named_once_at_the_next_prompt_only(self):
+        path = self.chat(("Bash", {"command": "make x"}, True))
+        payload = dict(transcript_path=path, cwd=str(Path(path).parent), session_id='refused-fixture', hook_event_name='Stop')
+        with tempfile.TemporaryDirectory() as state, mock.patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=state):
+            self.assertEqual(b.prompt_note(payload), '')
+            payload['hook_event_name'] = 'UserPromptSubmit'
+            note = b.prompt_note(payload)
+            self.assertIn('Refused 2026-12-27T00:00:00Z Bash call', note)
+            self.assertNotIn('make x', note)
+            self.assertEqual(b.prompt_note(payload), '')
+        self.assertEqual(self.counts(("Bash", {"command": "make x"}, True)), (1, 0, 0))
 
-    def test_a_job_that_nothing_tracks_is_named(self):
-        loose = dict(transcript_path=self.chat(("Bash", {"command": "nohup long.sh > /t/log &"}, False)))
-        self.assertIn("nothing tracks", b.stop_note(loose, "Built.")[0])
-        self.assertEqual(b.stop_note(loose, "The copy is still running.")[0], "")
-        for fine in ({"command": "a && b 2>&1"}, {"command": "long.sh &", "run_in_background": True}):
-            self.assertEqual(b.stop_note(dict(transcript_path=self.chat(("Bash", fine, False))), "Built.")[0], "")
+    def test_prompt_and_show_share_a_locator_without_secret_values(self):
+        secret = 'gh'+'p_'+'a1B2'*9
+        path = self.chat(('Write', {'file_path':'/tmp/result.md'}, True),
+                         ('Bash', {'command':'send --token '+secret}, True))
+        with tempfile.TemporaryDirectory() as state, mock.patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=state):
+            note = b.prompt_note(dict(transcript_path=path, cwd=str(Path(path).parent), session_id='locators', hook_event_name='UserPromptSubmit'))
+            with mock.patch('builtins.print') as printed:
+                b.main(['show', path])
+        for call in printed.call_args_list:
+            self.assertIn(call.args[0].removeprefix('open: '), note)
+        self.assertIn('file:/tmp/result.md', note)
+        self.assertNotIn(secret, note)
+        self.assertNotIn('--token', note)
 
     def test_only_four_ends_close_refused_work(self):
         self.assertIn("refused-ab", b.wrong_end("refused-ab", "did a smaller version"))

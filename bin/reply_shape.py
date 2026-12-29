@@ -2,15 +2,10 @@
 # mainstream: {"capability":"short-replies","option":"anthropics/claude-code","selected":"anthropics/claude-code","adoption":{"kind":"stars","value":159601,"source":"https://github.com/anthropics/claude-code"},"maintenance":{"at":"2026-12-17","source":"https://github.com/anthropics/claude-code/releases","event":"Claude Code v2.1.352 released 2026-12-17"},"decision":{"kind":"extend"}}
 """Every reply Simon reads: his part first, then only what he needs to act or decide.
 
-rules/communication.md § Answer first owns the rule. Three layers carry it, in this order:
+rules/communication.md § Answer first owns the rule. Two layers carry it, in this order:
   1. output-styles/tldr.md, the Claude Code output style, sent with every request (before he sees anything);
   2. CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex (before he sees anything);
-  3. verdict below, called from bin/obligations.py's Stop handler, the backstop once such a reply got out.
-A Stop check cannot unshow a reply, so a second message is worth it only for a line he is missing: his part.
-Length alone goes to the agent as a note with its next prompt, and any doubt about his part stays silent.
-
-Who is covered: every main chat; and a delegated worker's reply when Simon typed the prompt it answers (its
-first prompt is its supervisor's brief, and an <hc> relay is another agent's words).
+Stop never applies these writing checks after a final reply. Draft checks, prompt context and replay metrics remain.
 
 CLI: `reply_shape.py check <file|->` judges a draft; `reply_shape.py replay [--days N] [--since ISO]` prints the
 share of replies to his typed prompts over the cap and without his part first, per host.
@@ -347,71 +342,10 @@ def latest_prompt(path):
     return (found or ("", False)) + (True,)
 
 
-def unmeasured_time(said, payload, items=None, leads=None, now=None):
-    """The hold for a time he is about to be promised for the first item that nobody added up from its steps, else ''. 24 and
-    25 Dec 2026: "ready about" went 09:30, 12:30, 10:00, 13:00 for work whose tests take 8 minutes. Only the Orchestrator's chat."""
-    if not re.search(r"\d:[0-5]\d", said):
-        return ""
-    import datetime
-    import finish_time
-    import pr_status
-    now = datetime.datetime.now(datetime.timezone.utc) if now is None else now
-    times = pr_status.promised_times(said, now.isoformat())
-    if not times:
-        return ""
-    if items is None:
-        import work_queue
-        items = work_queue.first_items(now.timestamp())
-    first = str(items[0]["pr"]) if items else ""
-    due = next((due for number, _, due in times if str(number) == first), None)
-    if due is None or finish_time.promised(first, due, now.timestamp()):
-        return ""
-    if leads is None:
-        import kpi
-        leads = kpi._leads
-    if not leads(payload):
-        return ""
-    return (f"The time for #{first}, the first item, has no measured sum. Run `python3 ~/.agents/bin/finish_time.py timetable <steps> --pr {first} "
-            f"--at {time.strftime('%H:%M', time.localtime(due))}` (steps such as ci+review=20 deploy). If it refuses, promise the time it names, or name "
-            "the step that holds it. Then send only the line that changes.")
 
 
-def verdict(said, payload):
-    """(stop, note): his part is missing, so hold the turn for that one line; the reply was too long, so tell the
-    agent quietly. Either is '' when it does not apply (fails open: a backstop)."""
-    if payload.get("stop_hook_active") or not (said or "").strip():
-        return "", ""
-    if os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk") or said.lstrip().startswith("{"):
-        return "", ""  # a headless judge's or reviewer's structured answer
-    path = payload.get("transcript_path") or ""
-    try:
-        text, his, first = latest_prompt(path) if os.access(path, os.R_OK) else ("", False, True)
-        if reader(human=his, first=first, headless=headless_codex(path)) == 'agent':
-            return '', ''
-    except Exception:
-        return '', ''
-    try:
-        guess = unmeasured_time(said, payload)
-        if guess:
-            return guess, ""
-    except Exception:  # noqa: BLE001 - an unreadable order or log never holds a reply
-        pass
-    try:
-        if not problems(said):
-            return "", ""  # the common path reads no transcript
-        found = problems(said, text if his else "")
-    except Exception:  # noqa: BLE001 - a read error never holds a reply
-        return "", ""
-    stop = ("Missing: what you need to do. Send that one line only, `Your part: <exact step>` or `Nothing needed from "
-            "you.` He has read the rest; repeat none of it." if "part" in found else "")
-    note = ("It was too long: " + found["long"] + ". Put your next reply inside the cap and keep every failure, risk, "
-            "cost and decision, one line each (rules/communication.md § Answer first)." if "long" in found else "")
-    return stop, note
 
 
-def stop_reason(said, payload):
-    """The part of the verdict that holds the turn."""
-    return verdict(said, payload)[0]
 
 
 def finals(path, since):

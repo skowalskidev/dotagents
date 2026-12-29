@@ -5552,40 +5552,6 @@ def settle_pr_question(root, payload, items=None):
     return [store_add(root, dict(t='close', ts=_now(), id=row['id'], session=sid,
                                 evidence='Native human reply to PR choice: ' + prompt), blocking=False)]
 
-def repeated_ask_reason(said, payload):
-    """Name a final that repeats the last shown ask block unchanged with no message from Simon since
-    (references/planning-and-tracking.md § Decide within standing authority)."""
-    block = ask_block(said)
-    path, sid = payload.get('transcript_path'), payload.get('session_id')
-    if not block or not path or not sid:
-        return ''
-    index = _transcript_index()
-    current, skipped = said.strip(), False
-    try:
-        for raw in native_tail(path):
-            row = json.loads(raw)
-            if not isinstance(row, dict) or row.get('sessionId') != sid or row.get('isSidechain'):
-                continue
-            message = row.get('message') or {}
-            if row.get('type') == 'user' and not row.get('isMeta') and (row.get('origin') or {}).get('kind') == 'human':
-                return ''  # Simon wrote since: showing the asks again answers him
-            if row.get('type') == 'assistant' and message.get('stop_reason') == 'end_turn':
-                text = index.content_text(message.get('content'))
-                previous = ask_block(text)
-                if text.strip() == current and not skipped:
-                    skipped = True  # this turn's own final, when the transcript already holds it
-                    continue
-                if not previous:
-                    continue  # compare with the last final that showed an ask block
-                if previous != block:
-                    return ''
-                return ("It repeated the previous reply's unchanged ask block and Simon has not written since. "
-                        "Answer the next wake with one line naming the new fact, or nothing. Take any "
-                        "recommended option inside standing authority yourself and say what you did "
-                        "(references/planning-and-tracking.md § Decide within standing authority).")
-    except (OSError, ValueError):
-        return ''
-    return ''
 
 
 def latest_final(path, sid):
@@ -5639,12 +5605,14 @@ def unanswered_input(payload, expected=None, at=None, since=None):
             stamp = _local(row.get('timestamp', ''))
             if stamp is None or stamp > at or since is not None and stamp <= since:
                 continue  # Judge the native input at intake, independent of later messages and replies.
-        if at is not None and row.get('type') in ('event_msg','response_item'):
-            import typed_messages
-            if (native_session != sid or not typed_messages.typed_origin(row)
-                    or not typed_messages.typed_origin(row.get('payload') or {})):
-                return ""
         native = row.get("payload") or {}
+        codex_input = (row.get('type') == 'event_msg' and native.get('type') == 'user_message' or
+                       row.get('type') == 'response_item' and native.get('type') == 'message' and native.get('role') == 'user')
+        if row.get('type') in ('event_msg','response_item') and (at is not None or codex_input):
+            import typed_messages
+            if (at is not None and native_session != sid or not typed_messages.typed_origin(row)
+                    or not typed_messages.typed_origin(native)):
+                return ""
         if row.get("type") == "event_msg":
             if native.get("type") == "task_complete" and (native.get("last_agent_message") or "").strip():
                 return ""
@@ -5735,158 +5703,20 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
-def _as_shown(said, payload):
-    """The reply as it stood on his screen. Claude Code's display hook adds the missing links there and never in the saved
-    text, so judging the saved text sent a second message for a link he had (24 Dec 2026). Codex has no such hook."""
-    if "/.claude" not in str(payload.get("transcript_path") or ""):
-        return said
-    try:
-        return _sibling('link_display', '../hooks/link-display.py').shown(said, payload.get("cwd") or os.getcwd())
-    except Exception:  # noqa: BLE001 - what the screen showed is unknown, so the saved text is judged
-        return said
 
 
-def bare_option_reason(said, payload):
-    """One Stop block when a final reply points at an ask's options without spelling them out (once per turn)."""
-    from agent_door import reader
-    if payload.get("stop_hook_active") or reader(payload=payload) == 'agent' or not said:
-        return ""
-    from outbound_message import bare_option_problems
-    found = bare_option_problems(_strip_quoted(said))
-    try:
-        found += _sibling('status_links', '../hooks/bare-reference-guard.py').bare_reply_words(_as_shown(said, payload))
-    except Exception:  # noqa: BLE001 - a broken link check never holds a reply
-        pass
-    if not found:
-        return ""
-    return ("Your last message refers to an ask without naming it (" + "; ".join(found)[:400] + "). Send one short line "
-            "per ask that names the thing itself and his exact reply words, with each PR or ticket number in them linked in that same "
-            "line (`merge 12`: what it does, [#12](its URL)); write the question and its options out only if "
-            "he has not been shown them (references/tldr-report-formats.md §§ Human-facing messages, Links).")
 
 
-def ship_off_offer_reason(said, payload):
-    """One Stop block when a reply to Simon offers to merge a feature switched off (once per turn).
-
-    references/git-pr-deploy.md § Ship live by default: a merge option ships the feature live with the watcher on.
-    """
-    if payload.get("stop_hook_active") or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or not said:
-        return ""
-    plain = _strip_quoted(said)
-    if not re.search(r"\bmerg", plain, re.I):
-        return ""
-    import ship_on
-    found = ship_on.problems(plain)
-    if not found:
-        return ""
-    return ship_on.message(found, "Your last message") + (". Send the reply again with the merge option shipping "
-                                                          "the feature live, watcher on.")
 
 
-STATUS_ROW = re.compile(r'^\s*\|\s*\[?#\d+', re.M)
 
 
-def ran_pr_status_this_turn(path, sid):
-    """True when a tool call since Simon's latest typed prompt ran bin/pr_status.py."""
-    import typed_messages
-    if not path:
-        return False
-    for raw in _transcript_index().reverse_lines(str(path), max_bytes=32 * 1024 * 1024):
-        try:
-            row = json.loads(raw)
-        except ValueError:
-            continue
-        if not isinstance(row, dict) or row.get('isSidechain') or (sid and row.get('sessionId') not in (None, sid)):
-            continue
-        content = (row.get('message') or {}).get('content')
-        if row.get('type') == 'assistant' and isinstance(content, list):
-            if any(isinstance(c, dict) and c.get('type') == 'tool_use' and
-                   'pr_status.py' in json.dumps(c.get('input') or {}) for c in content):
-                return True
-        elif (row.get('type') == 'user' and not row.get('isMeta') and typed_messages.typed_origin(row) and
-              (isinstance(content, str) or isinstance(content, list) and
-               not any(isinstance(c, dict) and c.get('type') == 'tool_result' for c in content))):
-            return False
-    return False
 
 
-def stated_before(said, payload):
-    """True when an earlier reply in this chat wrote the waiting ask out in full (same PR or ticket, else mostly the
-    same words): references/tldr-report-formats.md § Human-facing messages, full once and one short line after."""
-    from outbound_message import WAITS_ON_CHOICE, decision_question_problems, human_lines
-    path, sid = payload.get('transcript_path'), payload.get('session_id')
-    waiting = [ln for ln in human_lines(said) if WAITS_ON_CHOICE.search(ln)]
-    if not path or not waiting:
-        return False
-    refs = re.compile(r'#\d+|\b[A-Z]{2,6}-\d+\b')
-    index, left = _transcript_index(), list(waiting)
-    try:
-        for raw in native_tail(path):
-            if b'"end_turn"' not in raw:
-                continue
-            row = json.loads(raw)
-            if not isinstance(row, dict) or row.get('isSidechain') or (sid and row.get('sessionId') not in (None, sid)):
-                continue
-            text = index.content_text((row.get('message') or {}).get('content'))
-            block = ask_block(text)
-            if not block or text.strip() == said.strip() or decision_question_problems(text) or '?' not in block:
-                continue
-            words = _content_words(block)
-            def shown(line):
-                named = set(refs.findall(line))
-                mine = _content_words(WAITS_ON_CHOICE.sub('', line))
-                return bool(named and named <= set(refs.findall(block))) or (
-                    not named and len(mine) >= 2 and len(mine & words) / len(mine) >= RELAY_MATCH)
-            left = [ln for ln in left if not shown(ln)]
-            if not left:
-                return True
-    except (OSError, ValueError, AttributeError):
-        return False
-    return False
 
 
-def open_question_ids(payload):
-    """The questions to him that are open once his newest message is read, or None when that can't be told."""
-    try:
-        import asked_questions
-        root, sid = _root(payload.get('cwd')), payload.get('session_id') or ''
-        if sid and payload.get('transcript_path') and needs_driver(payload):
-            asked_questions.catch_up(root, sid, str(payload['transcript_path']))
-        return {r['id'] for r in asked_questions.open_rows(root)}
-    except Exception:
-        return None
 
 
-def status_reply_reason(said, payload):
-    """One Stop block for a hand-written PR status table, or a waiting-on-Simon item without its full question."""
-    from agent_door import reader
-    if payload.get('stop_hook_active') or reader(payload=payload) == 'agent' or not said:
-        return ''
-    reasons = []
-    if len(set(re.findall(r'^\s*\|\s*\[?(?:PR\s+)?#(\d+)', said, re.M))) >= 3 and not ran_pr_status_this_turn(
-            payload.get('transcript_path'), payload.get('session_id')):
-        reasons.append('Your reply lists PR status rows without a pr_status.py run this turn. Run '
-                       '`python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` and render its rows, '
-                       'conclusions and Q&A as printed (references/tldr-report-formats.md § PR inventory).')
-    from outbound_message import decision_question_problems
-    from pr_status import changed_rows, split_glance_table
-    try:
-        _, current_reply = split_glance_table(said)
-        differs = changed_rows(said, lambda: open_question_ids(payload))
-    except ValueError:
-        current_reply, differs = said, ''
-    if differs:
-        reasons.append('The status tables differ from what pr_status.py printed (' + differs[:400] + '). Show the printed rows. When a '
-                       'row is wrong, say so in one line under the tables and repair its source (the newest questions-*.md, or the PR).')
-    found = decision_question_problems(current_reply)
-    if found and stated_before(said, payload):
-        found = []  # shown in full already: one short line is the rule now
-    if found:
-        reasons.append('An item waits on Simon without a self-contained question (' + '; '.join(found)[:500] + '). If '
-                       'nothing waits on him, say `Nothing needed from you.` If something does, write it once, in the end '
-                       'block only: what the choice is about, each option with its consequence, the recommendation and the '
-                       'exact reply words.')
-    return ' '.join(reasons)
 
 
 def needs_driver(payload):
@@ -5919,48 +5749,10 @@ def needs_post_tool(payload):
     return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
 
 
-RESEND = (" Simon has already seen this reply: send only the line that changes or the fact you confirmed, never the "
-          "whole reply again.")
-
-
-ALL_FINISHED = re.compile(r"\b(?:you can archive this session|(?:everything|all (?:of )?(?:the |your )?(?:config )?(?:work|asks|points|fixes))(?: here| else)? "
-                          r"(?:is|are) (?:now |all )?(?:done|finished|complete)|everything['’]s (?:now |all )?(?:done|finished|complete)|nothing (?:is |else is )?(?:left )?open(?= here|\W*$))\b"
-                          r"|^\W*all (?:is )?(?:done|finished)(?=\W*$|[:,;.!])", re.I)
-FINISH_TIME = re.compile(r"\b(?:finish\w*|all done|done|estimate|eta)\b[^.!?\n]{0,50}\b(?:midnight|\d{1,2}:\d\d)\b", re.I)
-NOT_A_CLAIM = re.compile(r"\b(?:not|never|when|once|until|after|before|if|unless|except|but|would|will)\b|n['’]t\b|\?", re.I)
-
-
-def finish_claim(root, sid, said):
-    """(what holds the turn, what the next prompt says). Simon, 27 Dec 2026: "the future will be done by design". On that day a finish time
-    of 00:30 had left out his older asks, since it came from a list and not from the open rows. A reply that says all is finished while an
-    ask of his is open here is held once; a finish time gets the count of the asks it has to cover."""
-    if not sid or os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        return '', ''
-    plain = re.sub(r"```.*?```|`[^`]*`|\"[^\"\n]*\"|“[^”\n]*”|^>.*$", ' ', said or '', flags=re.S | re.M)
-    claims = [s for s in re.split(r"(?<=[.!?])\s+|\n", plain) if ALL_FINISHED.search(s) and not NOT_A_CLAIM.search(s)]
-    if not (claims or FINISH_TIME.search(plain)):
-        return '', ''
-    mine_too = os.environ.get('HC_TERMINAL_ID', '').lower()  # the chat before this one in the same terminal
-    mine = sorted((r for r in held_rows(root, _now()) if r['state'] in ('open', 'blocked') and isinstance(r.get('source_message'), dict)
-                   and (r.get('session') == sid or mine_too and r.get('owner') == mine_too)), key=lambda r: r['source_message'].get('at') or 0)
-    late = [r for r in mine if r['state'] == 'open']
-    if not mine or claims and not late:
-        return '', ''
-    shown = '; '.join(f"{r['id']} ({time.strftime('%d %b', time.localtime(r['source_message'].get('at') or 0))}) {str(r.get('item'))[:70]}" for r in (late or mine)[:3])
-    if claims:
-        return (f"Your reply says that all is finished, and {len(late)} of his asks are open here, the oldest: {shown}. Close each one with its "
-                "proof (obligations.py close <id> --evidence ... --shows ...), or say in one line what stays open and until when."), ''
-    return '', (f"The finish time you gave has to cover {len(late)} open asks of his here and {len(mine) - len(late)} that wait for a date, the oldest: {shown}. "
-                "If it left one out, give him the corrected time first.")
-
-
-def stop_block(reason, shape='', payload=None):
-    """One held turn. It carries the reply-shape reason too (one per turn), else asks for the change alone."""
-    from prompt_hook import stop_feedback
-    return stop_feedback(reason + (' ' + shape if shape else RESEND), payload or {})
-
 
 def hook(payload):
+    if payload.get('hook_event_name') == 'Stop' and os.environ.get('AGENT_ROLE') == 'judge':
+        return ''
     ev = payload.get("hook_event_name")
     sid = payload.get("session_id") or ""
     if ev == 'UserPromptSubmit':
@@ -5968,91 +5760,63 @@ def hook(payload):
         record_sync.poke(_root(payload.get('cwd')))
     if ev == "PostToolUse":
         return needs_post_tool(payload)
-    if ev == "Stop" and os.environ.get("AGENT_ROLE") == "judge":
-        return ""  # a judge's last message IS its verdict: a held stop replaced a DO NOT SHIP with "Nothing needed from you."
     if ev == "Stop":
-        import outcome_verification
+        import orchestrator_log
+        orchestrator_log.LOCK_WAIT = 0.3  # one shared journal-lock budget for every writer in this invocation
+        # A final is already visible. Capture its records silently; only an unanswered native human input holds Stop.
         said = payload.get('last_assistant_message') or ''
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
             said = final_entry[1] if final_entry else ''
+        root = _root(payload.get('cwd'))
         try:
-            capture_pr_question(_root(payload.get('cwd')), sid, said)
-        except (OSError, StoreContention):
-            pass  # The native final is durable; the next prompt pass retries without blocking this turn.
+            import answer_verification
+            answer_verification.capture_notes(said, payload)
+        except Exception as error:
+            try:
+                import orchestrator_log
+                orchestrator_log.signal('answer-note-error', phase='dispatch', error=type(error).__name__)
+            except Exception:
+                pass
+        try:
+            import scenario_preconditions
+            scenario_preconditions.record_step(dict(payload, last_assistant_message=said))
+        except Exception as error:
+            try:
+                import orchestrator_log
+                orchestrator_log.signal('stop-record-error', producer='walk-step', error=type(error).__name__)
+            except Exception:
+                pass
+        try:
+            capture_pr_question(root, sid, said)
+        except Exception:
+            pass  # the native final remains the retry source
         try:
             if sid and said and needs_driver(payload):
                 import asked_questions
-                asked_questions.note(_root(payload.get('cwd')), sid, said, _now())
-        except Exception:  # an odd row of the store must not switch off the checks below; the next prompt reads the reply again
+                asked_questions.note(root, sid, said, _now())
+        except Exception:
             pass
-        import reply_shape  # rules/communication.md § Answer first: his part first, then a TLDR
-        import answer_verification  # references/research.md § Verify before answering
-        from prompt_hook import quiet_note, stop_feedback
-        shape, too_long = reply_shape.verdict(said, payload)
-        # He has read the reply: a second message helps only when he is missing something. The rest goes to the
-        # agent with its next prompt (references/tldr-report-formats.md § Reply shape).
-        unverified = answer_verification.verdict(said, payload)
-        root = _root(payload.get('cwd'))
-        blocked, hold = '', False
         try:
-            import blocked_work
-            blocked, hold = blocked_work.stop_note(payload, said)
-        except Exception:  # noqa: BLE001 - a look at refused work never holds a turn by failing
+            promise_note(root, sid, said)
+        except Exception:
             pass
-        if hold and not payload.get('stop_hook_active'):
-            return stop_block(blocked, shape, payload)
         try:
-            unfinished, covers = finish_claim(root, sid, said)
-        except (OSError, ValueError, KeyError, StoreContention):
-            unfinished = covers = ''  # a busy store never holds a turn
-        if unfinished and not payload.get('stop_hook_active'):
-            return stop_block(unfinished, shape, payload)
-        quiet_note([too_long, repeated_ask_reason(said, payload), promise_note(root, sid, said), blocked, covers or unfinished], payload)
-        problem = outcome_verification.stop_problem(root,sid,said,payload.get('stop_hook_active',False),
-                                                     payload.get('transcript_path') or '')
-        if problem:
-            return stop_block(problem, shape, payload)
-        bare = bare_option_reason(said, payload)
-        if bare:
-            return stop_block(bare, shape, payload)
-        dark = ship_off_offer_reason(said, payload)
-        if dark:
-            return stop_block(dark, shape, payload)
-        import scenario_preconditions
+            import outcome_verification
+            outcome_verification.completion_problem(root, sid, said, payload.get('transcript_path') or '')
+        except Exception:
+            pass  # dependency/outcome records remain best effort; their text never continues this turn
         try:
-            step = scenario_preconditions.stop_reason(dict(payload, last_assistant_message=said))
-        except (OSError, ValueError, TypeError, AttributeError):
-            step = ''  # a walk's own files never hold a turn by failing
-        if step and not payload.get('stop_hook_active'):
-            return stop_block(step, shape, payload)
-        status = status_reply_reason(said, payload)
-        if status:
-            return stop_block(status, shape, payload)
-        import pr_status
-        pr_status.record_sent(root, said)
-        if unverified:
-            return stop_block(unverified, shape, payload)
-        if shape:
-            return stop_feedback(shape, payload)
-        final = payload.get("last_assistant_message")
+            import pr_status
+            pr_status.record_sent(root, said)
+        except Exception:
+            pass
+        final = payload.get('last_assistant_message')
         ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
-        if ident and quiet_context("/", sid, "unanswered-input", [(ident, ident)]):
-            return stop_feedback("Reply to Simon’s message before ending this turn.", payload)
-        if isinstance(final, str) and final.strip() and sid and needs_driver(payload):
-            try:
-                links = _sibling('status_links', '../hooks/bare-reference-guard.py')
-                missing = links.bare_references(final)
-                if missing:
-                    from prompt_hook import stage_ready
-                    stage_ready('status-links',payload,links.advice(missing))
-                from prompt_hook import deferred_context
-                deferred_context('status-links-observation', payload,
-                    [sys.executable, str(Path(__file__).resolve().parents[1]/'hooks/bare-reference-guard.py'),
-                     '--record-observation'], budget=5)
-            except Exception:  # Advisory and telemetry failures cannot change Stop progression.
-                pass
-        return ""
+        if ident and quiet_context('/', sid, 'unanswered-input', [(ident, ident)]):
+            from prompt_hook import stop_feedback
+            return stop_feedback('Reply to Simon’s message before ending this turn.', payload)
+        return ''
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
     capture_prompt(payload)

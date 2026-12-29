@@ -610,7 +610,7 @@ DO prove the condition of a conditional merge word first ("make sure ... and if 
 then merge"): the ledger keeps his words for it, says "conditional, prove first", and it is no leave to merge before the
 landing gate passes on the final commit. That gate checks its own rows and never reads his words, so name on the pull request
 what shows his condition (the walk, the test, the yes he waits for) before the merge.
-**A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, Stop, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
+**A forward or descriptive order is a decision, logged and carried out (28 Nov):** "merge it when you're done", "the one you're working on now" or "the new rule" orders the PR that work becomes. `bin/decision_ledger.py` (UserPromptSubmit, PostToolUse Bash) logs it from Simon's typed prompt to `.context/decisions.jsonl` with one Haiku step, binds it to the PR that matches (never one he excluded with "not N"), and surfaces it so the agent merges once the ship gate passes and CI is green, without being told twice; a later hold supersedes it. When a hook says "Logged decision", act on it.
 DO use a pinned `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`
 with the repository's merge method. Keep Simon's authorization and later holds attached to the PR;
 ask before merging another owner's PR or overriding a teammate's hold. Existing authorization stands.
@@ -1733,8 +1733,7 @@ toggle, its branch, dead CSS and storage, the persisted setting plus its strip-m
 loser-only test.
 TEST: `python3 bin/ship_on.py check <file>` exits 1 on a brief, Deploy TLDR or reply that defaults a new
 feature off without Simon's quoted ask; `bin/worker_launch.py` refuses that brief,
-`bin/pr-landing-gate.py` fails that Deploy TLDR, and the `bin/obligations.py` Stop check refuses that
-offer (the fix for feature PRs shipped at 0% and an orchestrator recommending "merge switched off,
+`bin/pr-landing-gate.py` fails that Deploy TLDR; the manual draft check flags that offer (the fix for feature PRs shipped at 0% and an orchestrator recommending "merge switched off,
 decide later", 2026-12-21).
 
 ### A merge word runs the Deploy TLDR

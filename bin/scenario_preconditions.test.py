@@ -238,7 +238,16 @@ class WalkBriefing(unittest.TestCase):
         return f'{lead}**Step {number} of 9 · the shed**\n- **Do:** {does}\n- **Expect:** {sees}\n\nReply `done`.'
 
     def stop(self, message, session='chat'):
-        return sp.stop_reason(dict(last_assistant_message=message, session_id=session, cwd=str(self.cwd)))
+        payload=dict(last_assistant_message=message, session_id=session, cwd=str(self.cwd))
+        active=sp.walk_context_path(self.cwd,session).exists() or (sp.step_of(message)[0] and os.environ.get('AGENT_ROLE')=='reviewer')
+        try:
+            packet=json.loads(sp.handoff_packet_path(self.cwd,session).read_text())
+            again=packet.get('again','') if packet.get('message_sha256')==sp.message_digest(message) else ''
+        except (OSError,ValueError):
+            again=''
+        reason=sp.walk_reason(self.cwd,session,message,again=again) if active else ''
+        self.assertIsNone(sp.record_step(payload))
+        return reason
 
     def test_a_walk_is_registered_only_with_its_whole_briefing(self):
         for name in self.briefing:
@@ -337,14 +346,17 @@ class WalkBriefing(unittest.TestCase):
             self.assertEqual(self.stop('- **Do:** authorize the connector\n- **Expect:** Connected', session='third'), '', 'a setup it hands over')
         self.assertEqual(self.stop('The walk is over.'), '')
 
-    def test_the_end_of_reply_check_holds_the_step_once(self):
+    def test_stop_records_the_step_without_any_feedback(self):
         import obligations
         self.begin()
-        payload = dict(hook_event_name='Stop', session_id='chat', cwd=str(self.cwd), last_assistant_message=self.step(1, 'paint the wall', 'a red wall'))
-        with patch.object(obligations, '_root', lambda *_a, **_k: self.cwd), patch.object(obligations, 'stop_block', lambda reason, *_: reason):
-            self.assertIn('without its briefing', obligations.hook(payload))
-            self.assertNotIn('without its briefing', obligations.hook(dict(payload, stop_hook_active=True)))
-        self.assertEqual([json.loads(r)['fault'] for r in (self.cwd / 'log.jsonl').read_text().splitlines() if '"walk-step"' in r], [1, 1])
+        payload=dict(hook_event_name='Stop',session_id='chat',cwd=str(self.cwd),last_assistant_message=self.step(1,'paint the wall','a red wall'))
+        with patch.dict(os.environ,AGENT_ROLE='reviewer',AGENT_DELEGATED_WORKER='0'), patch.object(obligations,'_root',return_value=self.cwd):
+            self.assertEqual(obligations.hook(payload),'')
+            self.assertEqual(obligations.hook(dict(payload,stop_hook_active=True)),'')
+        self.assertEqual([json.loads(r)['fault'] for r in (self.cwd/'log.jsonl').read_text().splitlines() if '"walk-step"' in r],[1,1])
+
+
+
 
 
 if __name__ == '__main__':

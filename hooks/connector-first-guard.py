@@ -20,11 +20,8 @@ def main():
                 print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': advice}}))
             return 0
         if event == 'Stop':
-            problems = connector_fallback.blocked_problems(payload)
-            if problems:
-                from prompt_hook import stop_feedback
-                print(stop_feedback('\n'.join(problems), payload))
-            return 0
+            connector_fallback.hook(payload)
+            return 0  # cached Stop wiring stays silent in either landing order
         if event in {'PostToolUse', 'PostToolUseFailure', 'PermissionDenied'}:
             connector_fallback.registry.refresh_changed_catalogs(cwd)
             if payload.get('tool_name') in {'Edit', 'Write', 'apply_patch'}:
@@ -46,7 +43,7 @@ def main():
             problem = None
         if problem:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse',
-                  # A note, no refusal: the call goes out, and Stop still holds a blocked claim with a route untried.
+                  # A pre-call note only; Stop never asks for a second reply.
                   'additionalContext': connector_fallback.fix(problem)}}))
         else:
             advice = connector_fallback.browser_advice(tool, data, cwd, payload.get('transcript_path'))

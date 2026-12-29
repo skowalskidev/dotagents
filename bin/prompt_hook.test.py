@@ -357,6 +357,19 @@ class PromptBudget(unittest.TestCase):
         typed("a program's prompt", CLAUDE_CODE_ENTRYPOINT="sdk-cli")
         self.assertEqual(len(list((there / "state/prompts").iterdir())), 1, "an agent's prompt is no message of his")
 
+    def test_a_missing_optional_reader_is_logged_and_keeps_later_producers(self):
+        import obligations
+        import orchestrator_log
+        handlers = [dict(command='$HOME/.agents/bin/obligations.py hook', foreground=True),
+                    dict(command='another-producer', foreground=True)]
+        with patch.object(prompt_hook, 'catalog', return_value=handlers), patch.object(obligations, 'capture_prompt'), \
+             patch.dict(sys.modules, {'blocked_work': None}), patch.object(orchestrator_log, 'signal') as logged, \
+             patch.object(prompt_hook, '_invoke', return_value='OTHER PRODUCER'), \
+             patch.object(prompt_hook, 'deferred_context', return_value=''):
+            result = prompt_hook.dispatch(self.payload)
+        self.assertIn('OTHER PRODUCER', result)
+        logged.assert_any_call('prompt-producer-error', producer='blocked-work', error='ModuleNotFoundError')
+
     def test_native_front_door_runs_all_producers_with_bounded_host_latency(self):
         import agent_runtime
         installation = self.home / ".agents"

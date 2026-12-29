@@ -669,12 +669,15 @@ Should I order the bench? Reply `bench yes`, or `no bench` to keep the lawn free
         row = next(r for r in aq.gathered(aq.open_rows(self.root)) if r["id"] == "p1")
         self.assertIn("Send the shed key", pr_status.glance_ask(row, pr_status.datetime.now().astimezone(), {})[1])
 
-    def test_an_error_in_this_reading_switches_no_other_stop_check_off(self):
+    def test_a_question_read_error_leaves_the_reply_silent_and_pr_facts_recorded(self):
+        import pr_status
         payload = dict(hook_event_name="Stop", session_id="s", cwd=str(self.root), last_assistant_message="| #11 | a |\n| #12 | b |\n| #13 | c |\n")
         with patch.dict(os.environ, {"AGENT_ROLE": "orchestrator", "AGENT_DELEGATED_WORKER": "0"}), patch.object(ob, "_root", lambda *_a, **_k: self.root), \
-                patch.object(ob, "status_reply_reason", return_value="the check ran") as check, patch.object(aq, "note", side_effect=KeyError("reply_words")):
-            ob.hook(payload)
-            self.assertEqual(check.call_count, 1)
+                patch.object(ob, "needs_driver", return_value=True), patch.object(pr_status, 'record_sent') as facts, \
+                patch.object(aq, "note", side_effect=KeyError("reply_words")) as note:
+            self.assertEqual(ob.hook(payload), '')
+            note.assert_called_once()
+            facts.assert_called_once()
 
     def test_one_question_in_other_words_takes_one_line_and_keeps_each_row(self):
         for n, text in enumerate(("Should I have the 5 old hedges and the 20 dry shrubs pulled out?", "Should I have the 5 forgotten hedges and the 18 dry shrubs pulled out?",

@@ -129,6 +129,8 @@ def main():
         r = subprocess.run([str(HERE / "link-display.py"), "--check"], input=text, capture_output=True, text=True, cwd=HERE,
                            env={**os.environ, "AGENT_LINK_OFFLINE": "1", "AGENT_LINK_STATE": "/nonexistent"}, timeout=20)
         check(r.returncode == 0 and (r.stdout.strip() != "ok") == want, f"--check on {text!r}: {r.stdout!r} {r.stderr}")
+        if want:
+            check('#1200' in r.stdout, 'the manual draft check names the missing reference')
     settings = json.loads((HERE.parent / "settings.json").read_text())["hooks"].get("MessageDisplay") or []
     hooks = [h for group in settings for h in group["hooks"]]
     check([h["command"].endswith("/hooks/link-display.sh") and h.get("timeout", 10) <= 3 for h in hooks] == [True], f"wiring: {hooks}")

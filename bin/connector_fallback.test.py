@@ -551,8 +551,7 @@ class LadderOutcomeTests(unittest.TestCase):
     def test_stop_refuses_blocked_until_exact_capability_routes_exhausted(self):
         self.lifecycle(self.payload())
         stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
-        self.assertEqual(stopped['decision'], 'block')
-        self.assertIn('slack/codex-app', stopped['reason'])
+        self.assertEqual(stopped, {})
         self.lifecycle(self.payload(tool_use_id='failure-2', tool_name='mcp__codex_apps__slack_send_message'))
         self.assertEqual(self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.')), {})
 
@@ -564,7 +563,7 @@ class LadderOutcomeTests(unittest.TestCase):
                      "Each screen picks its lines, so the layout can't break. Slack shows four of them."):
             self.assertEqual(said(text), {}, text)
         for text in ("Slack is down. I can't send it.", "Nothing went out: Slack is unavailable."):
-            self.assertEqual(said(text).get('decision'), 'block', text)
+            self.assertEqual(said(text), {}, text)
 
     def test_stop_does_not_enforce_home_catalog_as_a_local_route(self):
         (self.root / 'github.json').write_text(json.dumps({
@@ -591,16 +590,13 @@ class LadderOutcomeTests(unittest.TestCase):
             'routes': [{'id': 'local-cli', 'name': 'gh-local', 'kind': 'cli'}]}))
         stopped = self.lifecycle(self.payload(hook_event_name='Stop',
                                              last_assistant_message='GitHub read is blocked on this worker.'))
-        self.assertEqual(stopped.get('decision'), 'block')
-        self.assertIn('github/local-cli', stopped['reason'])
-        self.assertNotIn('then use github/home-cli', stopped['reason'])
+        self.assertEqual(stopped, {})
 
     def test_read_success_never_clears_send_and_other_boundary_is_not_a_route(self):
         self.lifecycle(self.payload(tool_use_id='ok-read', tool_name='mcp__codex_apps__slack_read_thread', tool_response={'ok': True}))
         self.lifecycle(self.payload())
         stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
-        self.assertEqual(stopped.get('decision'), 'block')
-        self.assertNotIn('work', stopped['reason'])
+        self.assertEqual(stopped, {})
 
     def test_denied_quiet_and_auth_events_keep_existing_gates(self):
         for event, error in [('PostToolUseFailure', 'HTTP 401 unauthorized'),
@@ -634,8 +630,7 @@ class LadderOutcomeTests(unittest.TestCase):
         path.write_text(json.dumps(use) + '\n' + json.dumps(result) + '\n')
         out = self.lifecycle(self.payload(hook_event_name='Stop', transcript_path=str(path),
                                          last_assistant_message='Slack send blocked.'))
-        self.assertEqual(out['decision'], 'block')
-        self.assertIn('--wait', out['reason'])
+        self.assertEqual(out, {})
         state = fallback.ladder_state(self.payload())
         self.assertEqual(state['attempts'], {})
         self.assertEqual(state['events']['pre-denied']['outcome'], 'wait')
@@ -657,8 +652,10 @@ class LadderOutcomeTests(unittest.TestCase):
             fallback.observe_outcome(self.payload(hook_event_name='PostToolUseFailure', transcript_path=str(path),
                                                   tool_name='mcp__slack__unknown_action', tool_use_id='u1', error='refused'))
             self.assertNotIn('slack', fallback.ladder_state(self.payload())['attempts'])
-            answers = [fallback.blocked_problems(stop) for _ in range(3)]
-        self.assertTrue(answers[-1], 'the check runs once the index has caught up')
+            answers = [fallback.record_outcomes(stop) for _ in range(3)]
+        events = fallback.ladder_state(stop)['events']
+        self.assertEqual(events['late-denied']['outcome'], 'wait', 'the actual pre-tool refusal is recorded once the index catches up')
+        self.assertNotIn('u1', events, 'an unknown synthetic action never becomes a fabricated native receipt')
 
     def test_a_stop_reads_the_registry_once_however_many_results_it_replays(self):
         # Recorded 2026-12-21/22: 83 Stops of one session killed at the 10 s limit. A result that is no connector call
@@ -673,7 +670,7 @@ class LadderOutcomeTests(unittest.TestCase):
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
         self.assertEqual(len(fallback.session_receipts(str(path))['toolEvents']), 30)
         with patch.object(registry, 'origin', wraps=registry.origin) as origin:
-            fallback.blocked_problems(self.payload(hook_event_name='Stop', transcript_path=str(path),
+            fallback.record_outcomes(self.payload(hook_event_name='Stop', transcript_path=str(path),
                                                    last_assistant_message='All done.'))
         self.assertLess(origin.call_count, 5)
 
@@ -723,7 +720,7 @@ class LadderOutcomeTests(unittest.TestCase):
                 {'type': 'user', 'timestamp': '2026-01-01T00:00:01Z', 'message': {'content': [{'type': 'tool_result',
                  'tool_use_id': 'old-denied', 'is_error': True, 'content': 'PreToolUse denied: route quiet window'}]}}]
         path.write_text(''.join(json.dumps(r) + '\n' for r in rows))
-        fallback.blocked_problems(self.payload(hook_event_name='Stop', transcript_path=str(path),
+        fallback.record_outcomes(self.payload(hook_event_name='Stop', transcript_path=str(path),
                                                last_assistant_message='Slack send blocked.'))
         self.assertEqual(fallback.ladder_state(self.payload())['events'], {})
 
@@ -757,7 +754,7 @@ class LadderOutcomeTests(unittest.TestCase):
         advice = self.lifecycle(self.payload())
         self.assertIn('slack/codex-app', advice['hookSpecificOutput']['additionalContext'])
         stopped = self.lifecycle(self.payload(hook_event_name='Stop', last_assistant_message='Slack send is blocked.'))
-        self.assertEqual(stopped.get('decision'), 'block')
+        self.assertEqual(stopped, {})
 
     def test_ambiguous_alias_records_event_without_inventing_route_success(self):
         file = self.root / 'slack.json'
@@ -785,7 +782,7 @@ class LadderOutcomeTests(unittest.TestCase):
         state=fallback.ladder_state(payload)
         self.assertEqual(state['attempts'],{});self.assertEqual(state['events']['quiet-wait']['outcome'],'wait')
         stopped=self.lifecycle(dict(payload,hook_event_name='Stop',last_assistant_message='Cloud read is blocked.'))
-        self.assertIn('--wait',stopped['reason']);self.assertNotIn('cloud/app',stopped['reason'])
+        self.assertEqual(stopped, {})
         # A later genuine failure clears the wait and follows the ordinary ladder.
         actual=self.lifecycle(dict(payload,tool_use_id='real-failure',tool_response={'exit_code':1,'output':'HTTP 401 unauthorized'}))
         self.assertIn('cloud/app',actual['hookSpecificOutput']['additionalContext'])

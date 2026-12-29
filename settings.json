@@ -259,8 +259,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
-            "timeout": 10
+            "command": "$HOME/.agents/bin/machine_allocator.py event",
+            "timeout": 5
           }
         ]
       },
@@ -268,8 +268,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/bin/machine_allocator.py event",
-            "timeout": 5
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
+            "timeout": 10
           }
         ]
       }

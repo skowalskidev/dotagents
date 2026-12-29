@@ -769,9 +769,11 @@ for case in HOOK_ROUTING:
         if 'worktree-path-guard.py' not in case['expect']:  # a helper is started in the worktree it edits
             case['expect'].append('worktree-path-guard.py')
 
-# Connector results and failed/denied calls share the same ladder; Stop checks only premature blocked claims.
+# Connector results share the ladder; Stop retains only silent refusal-receipt replay.
 for case in HOOK_ROUTING:
-    if (case['event'] in ('Stop', 'SessionStart', 'SubagentStart') or
+    if case['event'] == 'Stop':
+        case['expect'].append('connector_fallback.py')
+    if (case['event'] in ('SessionStart', 'SubagentStart') or
             case['event'] == 'PostToolUse' and case['tool'] and
             __import__('re').search(r'mcp__.*|Bash|exec_command|Edit|Write|apply_patch', case['tool'])):
         if 'connector-first-guard.py' not in case['expect']:
