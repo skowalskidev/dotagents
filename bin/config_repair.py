@@ -84,8 +84,12 @@ def write(name, value):
 
 def log(**row):
     state().mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(os.open(state() / "runs.jsonl", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
-        out.write(json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")
+    path, cut = state() / "runs.jsonl", False
+    with contextlib.suppress(OSError), open(path, "rb") as had:  # no file yet, or an empty one
+        had.seek(-1, os.SEEK_END)
+        cut = had.read(1) != b"\n"
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as out:
+        out.write("\n" * cut + json.dumps({"at": now(), **row}, ensure_ascii=False) + "\n")  # a cut row never takes the next one with it
 
 
 def waits(why):
@@ -96,11 +100,35 @@ def waits(why):
         log(what="waits", why=why[:300])
 
 
+def torn(line, at, place):
+    """The held share a cut line of runs.jsonl stands for, or None. It may have been the start row of a run (reserve), which
+    then used the share: what the line no longer says counts as the most it can be, for every further login."""
+    line = line.strip("\x00 ")
+    start, seen = '{"at": N, "what": "hold"', re.sub(r'^\{"at": [\d.e+]*', '{"at": N', line)
+    if not (seen.startswith(start) or start.startswith(seen)):
+        return None
+    said = [re.search(p, line) for p in (r'"at": ([\d.]+),', r'"login": "([^"]*)"', r'"hold": "([0-9a-f]{32})"')]
+    return {"at": float(said[0][1]) if said[0] else at, "what": "hold", "login": said[1][1] if said[1] else "*",
+            "hold": said[2][1] if said[2] else f"torn-{place}", "room": WEEK_ROOM}
+
+
 def runs(days):
+    path, rows, cut = state() / "runs.jsonl", [], []
     try:
-        rows = [json.loads(x) for x in (state() / "runs.jsonl").read_text(encoding="utf-8").splitlines() if x.strip()]
-    except (OSError, ValueError):
+        text, written = path.read_text(encoding="utf-8", errors="replace"), path.stat().st_mtime
+    except OSError:
         return []
+    for n, line in enumerate(text.split("\n")):  # not splitlines: a row's own words may hold other line ends
+        if line.strip():
+            try:
+                row = json.loads(line)
+                row["at"] + 0
+                rows.append(row)
+            except (ValueError, KeyError, TypeError):
+                cut.append((len(rows), line, n))
+    for after, line, n in reversed(cut):
+        if held := torn(line, rows[after]["at"] if after < len(rows) else written, n):
+            rows.insert(after, held)
     return [r for r in rows if r["at"] >= now() - days * DAY]
 
 
@@ -227,18 +255,20 @@ def logins():
 
 def used_room(days=7, login=""):
     """Percent of this login's week that the repairs and the learning of these days used, at most: another session's use in the same minutes counts too.
-    A try that names no login was paid by the config's own. A held row (reserve) counts until the row of its run replaces it."""
+    A try that names no login was paid by the config's own. A held row (reserve) counts until the row of its run replaces it; one
+    cut before it named a login ("*", torn) counts for each further login."""
     own, rows = logins()[0][0], runs(days)
     closed = {r["hold"] for r in rows if r.get("hold") and r.get("what") != "hold"}
     return sum(max(0.0, r.get("room", 0.0)) for r in rows
-               if (r.get("what") in ("try", "learning") or r.get("what") == "hold" and r["hold"] not in closed) and (r.get("login") or own) == (login or own))
+               if (r.get("what") in ("try", "learning") or r.get("what") == "hold" and r["hold"] not in closed)
+               and ((r.get("login") or own) == (login or own) or r.get("login") == "*" and (login or own) != own))
 
 
 def fresh_week(folder):
     """The week window /usage gives now for the login in `folder` ('' the default), or None: no answer is no number."""
     import quota_resume as quota
     try:
-        return quota.read_claude_meter(folder).get("seven_day")  # `/usage`: no model turn
+        return quota.read_claude_meter(folder, unused=True).get("seven_day")  # `/usage`: no model turn
     except Exception:  # noqa: BLE001 - whatever kept it from answering, there is no reading
         return None
 
@@ -371,10 +401,14 @@ def work(dry=False, start=start_agent):
         if no:
             waits(f"{login}: {no}")
             return f"{len(waiting)} faults wait: {login}: {no}"
-    code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+    release = lambda: held and log(what="released", login=login, hold=held["hold"])  # noqa: E731 - nothing started
+    try:
+        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+    except BaseException:
+        release()
+        raise
     if code:
-        if held:
-            log(what="released", login=login, hold=held["hold"])
+        release()
         waits(str(got.get("why") or got))
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     task = got["task"]

@@ -614,7 +614,7 @@ def test_two_logins_learn_one_after_the_other_each_on_its_own():
 
         bm = lambda name="": json.loads((home / ".agents/state" / f"learning-bookmark{name}.json").read_text())  # noqa: E731
         import types
-        with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter", side_effect=lambda folder=None: {"seven_day": {"pct": meter(folder)[1], "resets_at": 4102444800}}) as read, \
+        with patch.object(config_repair, "meter", side_effect=meter), patch.object(quota_resume, "read_claude_meter", side_effect=lambda folder=None, **_: {"seven_day": {"pct": meter(folder)[1], "resets_at": 4102444800}}) as read, \
                 patch.object(quota_resume, "soft_stop", side_effect=stop_of_own), patch.object(m, "pull_remotes", return_value={}), \
                 patch.object(m, "writeback", return_value={}), \
                 patch.object(m, "agent_command", side_effect=lambda prompt: [sys.executable, str(home / "stand_in.py"), str(prompt)]), \
@@ -901,7 +901,7 @@ def test_a_further_logins_batch_fits_the_share_left_and_counts_whatever_happens(
         second = m.passes()[1]
         week, silent, held = {"pct": 10.0, "resets_at": 4102444800}, [], []
 
-        def usage(folder=None):
+        def usage(folder=None, **_):
             if silent:
                 raise RuntimeError("no answer")
             return {"seven_day": dict(week)}

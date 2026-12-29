@@ -55,6 +55,7 @@ class Case(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.state, self.base, self.started, self.homes, self.logins = Path(tmp.name), Base(), [], [], [("mine", "")]
         import config_home, config_rooms, obligations  # noqa: E401
+        self.real_week = getattr(cr, "fresh_week", None)
 
         def take(agent, area=None, lease="", cwd=None, ident=None, home=None):
             self.homes.append(home)
@@ -189,6 +190,38 @@ class Queue(Case):
         self.assertEqual(cr.taken(week(10), week(12), 4.0), (2.0, {}))
         self.assertEqual(cr.taken(week(90), week(3, 999999), 4.0), (3, {"reset": True}))
         self.assertEqual(cr.taken(week(10), None, 4.0), (4.0, {"unread": True}))
+
+    def test_a_cut_line_costs_no_other_row_and_a_cut_start_row_counts_as_held(self):
+        self.logins = [("mine", ""), ("other", "/other")]
+        path = self.state / "runs.jsonl"
+        cr.log(what="try", key="x", login="other", room=1.5)
+        with open(path, "a") as out:
+            out.write('{"at": %s, "what": "try", "key": "cu\n{"at": %s, "what": "hold", "of": "learning", "key": "run", "log' % (T0, T0))
+        self.assertEqual((cr.used_room(login="other"), cr.used_room(login="mine")), (6.5, 0))
+        cr.log(what="waits", why="later")
+        self.assertEqual(cr.used_room(login="other"), 6.5, "a row written after it stays one row, and the share stays held")
+        self.assertEqual(cr.runs(7)[-1]["why"], "later")
+
+    def test_a_take_that_raises_releases_the_hold(self):
+        import boundaries, config_rooms  # noqa: E401
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False), \
+                mock.patch.object(config_rooms, "take", side_effect=OSError("no rooms")):
+            cr.fault("a", "mac: b")
+            with self.assertRaises(OSError):
+                cr.work(start=self.agent("repaired"))
+        self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
+
+    def test_a_week_nobody_used_yet_reads_as_zero(self):
+        import quota_resume
+        said = lambda line: mock.Mock(stdout=json.dumps({"num_turns": 0, "total_cost_usd": 0, "result": line}))
+        real = self.real_week
+        for line, want in (("Current week (all models): 0% used", {"pct": 0.0, "resets_at": 0}), ("Current week (all models): 9% used", None)):
+            with mock.patch.object(quota_resume.subprocess, "run", return_value=said(line)), mock.patch.object(quota_resume, "state", lambda: self.state):
+                self.assertEqual(real(""), want, line)
 
     def test_why_nothing_started_is_written_once_per_reason(self):
         import config_rooms

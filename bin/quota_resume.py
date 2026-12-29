@@ -448,8 +448,9 @@ def own_windows(folder: str) -> dict:
     return own.get('windows') or {}
 
 
-def read_claude_meter(folder: str | None = None) -> dict:
-    """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0)."""
+def read_claude_meter(folder: str | None = None, unused: bool = False) -> dict:
+    """Run Claude Code's local /usage command in print mode: no model turn (num_turns 0, total_cost_usd 0). A week nobody has
+    used yet states 0 % and no reset time: with `unused` it is given as 0 % with reset 0, and it is not saved."""
     folder = login_folder() if folder is None else folder
     env = dict(child_env(), AGENT_DELEGATED_WORKER='1')
     env.pop('CLAUDE_CONFIG_DIR', None)
@@ -467,6 +468,8 @@ def read_claude_meter(folder: str | None = None) -> dict:
         record_reading(folder, {**shared, **windows}, 'usage-command', sure=True)
     for line in unread_limits(data.get('result', '')):
         print('claude: a limit nobody here can read: ' + line[:120])
+    if unused and 'seven_day' not in windows and re.search(r'(?m)^\s*Current week \(all models\)\s*:\s*0% used\s*$', data.get('result', '')):
+        windows = {**windows, 'seven_day': {'pct': 0.0, 'resets_at': 0}}
     return windows
 
 
