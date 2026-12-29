@@ -12,6 +12,50 @@ when="${1:-before}" list=bash_guards apart=bash-guards-apart event=PreToolUse ma
 [ "$when" != after ] || { list=bash_after apart=bash-after-apart event=PostToolUse mark=@PostToolUse; }
 root="$(cd "$(dirname "$0")/.." && pwd)"
 input="$(cat)"
+# A Monitor command runs in the shell too. The matcher names Monitor, so its own input arrives here and the guards read it as
+# a Bash call: done here, so the runner and the old way both get it. A rewrite made for a Bash call does not fit a Monitor,
+# so it is a refusal. A Monitor lives 5 minutes unless it says more, 30 at most (tools reference, § Monitor tool).
+case "$input" in *'"Monitor"'*)
+  unjudged() { echo "bash-guards: this Monitor command could not be handed to the guards, so it is refused. Run it with the Bash tool. [hooks/bash-guards.sh]" >&2; exit 2; }
+  as_bash="$(printf '%s' "$input" | python3 -c '
+import json, sys
+call = json.loads(sys.stdin.buffer.read())
+given = call.get("tool_input") or {}
+if call.get("tool_name") != "Monitor" or given.get("command") is None:
+    sys.exit(10)
+if not isinstance(given["command"], str):
+    sys.exit(11)
+said = given.get("timeout_ms")
+if isinstance(said, str) and said.isascii() and said.isdigit():
+    said = float(said)
+lasts = min(said, 1800000) if type(said) in (int, float) and said > 0 else 300000
+call.update(tool_name="Bash", tool_input=dict(given, run_in_background=True, timeout=lasts))
+print(json.dumps(call))
+' 2>/dev/null)"
+  case $? in
+    10) ;;  # another tool, or a websocket watch: nothing to hand on
+    0)
+      answer="$(printf '%s' "$as_bash" | /bin/bash "$0" "$when")"; rc=$?
+      [ $rc = 0 ] || [ $rc = 2 ] || unjudged
+      [ -z "$answer" ] || printf '%s' "$answer" | python3 -c '
+import json, sys
+text = sys.stdin.read()
+try:
+    said = json.loads(text)
+    out = said["hookSpecificOutput"]
+    del out["updatedInput"]
+except (ValueError, KeyError, TypeError):
+    print(text)
+    sys.exit()
+out.pop("additionalContext", None)
+out.update(permissionDecision="deny", permissionDecisionReason="A guard rewrites this command, and its rewrite fits only a "
+           "Bash call: run it with the Bash tool. " + out.get("permissionDecisionReason", ""))
+print(json.dumps(said))
+' || unjudged
+      exit $rc ;;
+    *) unjudged ;;
+  esac ;;
+esac
 why="switched by hand"
 if [ ! -e "$HOME/.config/agents/$apart" ]; then
   out="$(printf '%s' "$input" | "$root/hooks/bash-guards.py" "$when")"

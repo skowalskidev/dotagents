@@ -799,3 +799,8 @@ for case in HOOK_ROUTING:
 for case in HOOK_ROUTING:
     if case['event'] == 'PostToolUse':
         case['expect'].append('obligations.py')
+
+
+# A Monitor runs shell, and every Bash guard judges it: the matcher names it, so that a rewrite of one is not lost.
+HOOK_ROUTING += [{'event': 'PreToolUse', 'tool': 'Monitor', 'expect': list(next(
+    case['expect'] for case in HOOK_ROUTING if (case['event'], case['tool']) == ('PreToolUse', 'Bash')))}]

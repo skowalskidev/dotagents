@@ -12,7 +12,7 @@ Claude Code counts a key press on an open question as the person's own answer (2
 answered one, and the answer read like his). So, with no exception and whatever his last message says: `hc keys`,
 `hc interrupt` (the stop key answers with no), `hc attach` and `hc send --force`, also through bin/herdr.py, and
 `herdr-app do terminal.send_key`, `terminal.paste` and `terminal.paste_image`, while the terminal is blocked or its state
-can't be read (a paste names no terminal, so it is always refused). Monitor commands are judged like Bash ones. Programs
+can't be read (a paste names no terminal, so it is always refused). hooks/bash-guards.sh hands a Monitor command on as a Bash call. Programs
 of this config that answer a dialog of their own start call `hc` themselves and are not read.
 Not covered: `hc connect`, a command built in a variable or piped or `<<<`-fed into a shell, one started through
 `caffeinate`, `script`, `gtimeout` or `make`, `import herdr as`, a `send` imported from it, and a dialog that opens
@@ -373,7 +373,7 @@ def main():
     try:
         payload = json.load(sys.stdin)
         command = (payload.get("tool_input") or {}).get("command")
-        if payload.get("tool_name") not in ("Bash", "Monitor") or not isinstance(command, str):  # a Monitor runs shell too
+        if payload.get("tool_name") != "Bash" or not isinstance(command, str):
             return 0
         try:
             found = view_changes(command, payload.get("cwd") or "")
