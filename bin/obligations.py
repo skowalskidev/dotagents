@@ -282,6 +282,8 @@ HIS_WORDS_RE = re.compile(r"\bSimon\b[^\n]{0,40}\b(?:verbatim|typed|said|dictate
 LEDGER_NEXT = 'give the ask a verdict and its next actor'  # the same for an ask that only the intent ledger holds
 TYPED_NEXT = 'Complete the requested action and verify its outcome'  # the recorder's standard step: nobody has read it yet
 SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same for a fault he names in passing
+NEXT_PLACEHOLDERS = {''.join(c for c in step.lower() if c.isalpha())
+                     for step in ('later', TYPED_NEXT, LEDGER_NEXT, SYMPTOM_NEXT)}
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 QUIET_LISTS = True  # an Orchestrator gets the "rows new or changed" list in the windows of bin/quiet_reports.py; its `off` command ends that
@@ -2734,6 +2736,7 @@ def state_of(rows, kept=()):
     """`kept`: ids of reports that stay on this machine (record_sync.kept_reports). Such a row takes no place of one in the database: 27 Dec
     2026, a report held back here had replaced one that the database went on showing as open."""
     items, overrides, report_threads, opened, opener = {}, {}, {}, set(), {}
+    agent_dates = {}  # derived only from block journal entries, never an editable open-row counter
     for r in rows:
         t = r.get("t")
         if t == "open":
@@ -2867,6 +2870,11 @@ def state_of(rows, kept=()):
                     continue
                 if t == 'block' and (o['state'] == 'superseded' or o['state'] == 'withdrawn' and 'a program sent it' in str(o.get('reason'))):
                     continue  # A waiting-state note cannot revive an older delivery report, nor a program's prompt that was never his ask.
+                if t == 'block' and not r.get('by_step'):
+                    date = r.get('until') or r.get('due')
+                    dates = agent_dates.setdefault(o['id'], [])
+                    if date and (not dates or dates[-1] != date):
+                        dates.append(date)  # the journal cannot authenticate the mover, so every assigned date counts
                 if r.get("session"):
                     o["touched_session"] = r["session"]
                 still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
@@ -2892,6 +2900,7 @@ def state_of(rows, kept=()):
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
                 wait_dates(o, r)
                 if t=='block':
+                    o['by_step'] = bool(r.get('by_step'))  # belongs to every affected item, including a #PR block
                     o['next']=o['reason']
                     o['question']=r.get('question') or ''
                     o['due']=r.get('due') or o.get('due')
@@ -2909,6 +2918,7 @@ def state_of(rows, kept=()):
             elif delivered(item):
                 item['state']='closed'
     for item in items.values():
+        item['agent_date_moves'] = max(0, len(agent_dates.get(item['id'], ())) - 1)
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
     return items, overrides
@@ -3050,12 +3060,17 @@ class TerminalInventory(list):
         self.away = frozenset(away)  # machines hc cannot reach now: their terminals are missing, not gone
 
 
+_LIVE_TERMINALS_READ = []  # one native observation, including an unknown result, for this short-lived process
+
+
 def live_terminals(fresh=False):
     """[{address, agent, state, where}] from one `hc ls --json`, or None when hc cannot answer (then no owner is judged dead). The list is
     cached for 60 s, and a cached one never proves an owner gone: pass fresh for that. OBLIGATIONS_LIVE stubs it in tests."""
     stub = os.environ.get("OBLIGATIONS_LIVE")
     if stub is not None:
         return json.loads(stub) if stub else None
+    if _LIVE_TERMINALS_READ:
+        return _LIVE_TERMINALS_READ[0]
     cache = LOG.parent / "obligation-hc-ls.json"
     try:
         got = json.loads(cache.read_text())
@@ -3076,7 +3091,9 @@ def live_terminals(fresh=False):
             cache.write_text(json.dumps({"t": time.time(), "terminals": rows}))
         except OSError:
             pass
-    return TerminalInventory(rows, away=away) if isinstance(rows, list) else None
+    observed = TerminalInventory(rows, away=away) if isinstance(rows, list) else None
+    _LIVE_TERMINALS_READ.append(observed)
+    return observed
 
 
 KEPT_RE = re.compile(r'done, preserved:\s*(none\b|[0-9a-f]{7,40}\b)(?=[\s\S]*?\blearned:\s*\S)', re.I)
@@ -3485,7 +3502,8 @@ def typed_daily(root, send, now=None):
         since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
         take_in(root)
         settle_parts(root, now=now)
-        dropped = [r for kind in ('dropped', 'perhaps', 'waits') for r in dropped_parts(root, now, kind)] + closed_parts(root, now, last and last['ts'])
+        parts = dropped_parts(root, now, 'groups')
+        dropped = [r for group in parts.values() for r in group] + closed_parts(root, now, last and last['ts'])
         rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
@@ -3505,7 +3523,7 @@ def typed_daily(root, send, now=None):
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
                             for r in waits[:TYPED_NAMED]]
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
-                         + dropped_text(root, now, TYPED_NAMED, last and last['ts'])
+                         + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     try:
         got = send(root, text)
@@ -6309,10 +6327,11 @@ def record_counts(root, days=1, now=None):
     items = store_state(root)[0]
     rows = [r for r in held_rows(root, now) if r['state'] in ('open', 'blocked')]
     shut = [r for r in ours(store_rows(root)) if r.get('t') == 'close' and r['ts'] >= now - days * 86400]
-    dropped = {r['id'] for r in dropped_parts(root, now)}  # counted once, not as late too
+    groups = dropped_parts(root, now, 'groups')
+    dropped = {r['id'] for r in groups['dropped']}  # counted once, not as late too
     return {'no owner': sum(not str(r.get('owner') or '').strip() for r in rows), 'no deadline': sum(not r.get('due') for r in rows),
             'past deadline': sum(bool(r.get('due')) and now > r['due'] and owner_kind(r.get('owner')) != 'simon' and r['id'] not in dropped for r in rows),
-            'dropped': len(dropped), 'closed without proof': sum(bool(unproven(r.get('evidence'), items.get(r.get('id')))) for r in shut), 'records': len(rows) + len(shut)}
+            'dropped': len(dropped), 'dated': len(groups['dated']), 'closed without proof': sum(bool(unproven(r.get('evidence'), items.get(r.get('id')))) for r in shut), 'records': len(rows) + len(shut)}
 
 
 def fill_records(root, now=None, dry=False):
@@ -7140,18 +7159,36 @@ def perhaps_note(root, sid):
 def dropped_parts(root, now=None, kind='dropped'):
     """The parts of his messages older than a day with no owner that lives, or that nobody moved for a day. Goal 0. What waits for a named
     event stands on its own list. Counted apart: 'perhaps', what a reply perhaps answered, and 'waits', what waits for him: only while the
-    question put to him that the part names is open. "later --owner simon" moves nothing (25 Dec 2026)."""
-    now, items = _now(now), store_state(root)[0]
+    question put to him that the part names is open. "later --owner simon" moves nothing (25 Dec 2026).
+    'dated' keeps a bounded given hold visible apart: both dates within 14 days, a concrete next step and a confirmed live agent."""
+    now, (items, notes) = _now(now), store_state(root)
     rows = [r for r in held_rows(root, now) if 'part' in r and r['state'] in ('open', 'blocked') and not r.get('after')]
-    terms = live_terminals() if any(owner_kind(r['owner']) == 'worker' for r in rows) else None
+    terms = live_terminals(fresh=True) if any(owner_kind(r['owner']) in ('worker', 'self') for r in rows) else None
 
     def kind_of(r):
         his, old = owner_kind(r['owner']) == 'simon', now - r['source_message']['at'] >= DROPPED_S
         if his and asks_him(items, r):
             return 'waits'
-        still = his or now - r.get('moved', r['since']) >= DROPPED_S or owner_kind(r['owner']) == 'worker' and owner_alive(r['owner'], terms) is False
-        return '' if not (old and still) else 'perhaps' if r.get('perhaps') and not his else 'dropped'
-    return sorted((r for r in rows if kind_of(r) == kind), key=lambda r: r['source_message']['at'])
+        alive = owner_alive(r['owner'], terms) if not his else False
+        ended = owner_kind(r['owner']) == 'worker' and alive is False
+        still = his or now - r.get('moved', r['since']) >= DROPPED_S or ended
+        if not (old and still):
+            return ''
+        if r.get('perhaps') and not his:
+            return 'perhaps'
+        dates = (r.get('due'), r.get('quiet_until'))
+        step = ' '.join(str(r.get('next') or '').lower().split())
+        automatic = r.get('by_step')
+        letters = ''.join(c for c in step if c.isalpha())
+        if (alive is True and not automatic and r.get('agent_date_moves', 0) <= 1 and letters and letters not in NEXT_PLACEHOLDERS and not only_typed(r)
+                and all(type(at) in (int, float) and now < at <= now + 14 * 86400 for at in dates)):
+            return 'dated'
+        return 'dropped'
+    groups = {k: [] for k in ('dropped', 'dated', 'perhaps', 'waits')}
+    for row in sorted(rows, key=lambda r: r['source_message']['at']):
+        if group := kind_of(row):
+            groups[group].append(row)
+    return groups if kind == 'groups' else groups.get(kind, [])
 
 
 def asks_him(items, part, question=''):
@@ -7177,14 +7214,21 @@ def older_asks(root):
     return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
 
 
-def dropped_text(root, now=None, limit=None, since=0):
+def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
     """The number, then what is counted apart from it, each by name. `limit` never shortens what was closed: nothing else shows a wrong close."""
     from shlex import quote
-    dropped, perhaps, waits, shut, older = dropped_parts(root, now), dropped_parts(root, now, 'perhaps'), dropped_parts(root, now, 'waits'), closed_parts(root, now, since), older_asks(root)
+    groups = dropped_parts(root, now, 'groups') if groups is None else groups
+    dropped, dated, perhaps, waits = (groups[k] for k in ('dropped', 'dated', 'perhaps', 'waits'))
+    if counts is not None:
+        counts.update(dropped=len(dropped), dated=len(dated))
+    shut, older = closed_parts(root, now, since), older_asks(root)
+    soonest = min((min(r['due'], r['quiet_until']) for r in dated), default=None)
+    date = time.strftime('%d %b %H:%M', time.localtime(soonest)) if soonest is not None else 'none'
     items = store_state(root)[0] if waits else {}
     blind = [r for r in dropped if unread(r)]
     unlisted = sum(bool(r.get('unlisted')) for r in dropped) - sum(bool(r.get('unlisted')) for r in blind)
     return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
+             + f' Dated: {len(dated)}, soonest {date}.'
              + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
              + (f' Close each with a receipt: {RECEIPT}. Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
             + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
@@ -7193,10 +7237,11 @@ def dropped_text(root, now=None, limit=None, since=0):
             + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
             + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
             + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits[:limit], dropped_lines(waits[:limit]))]
+            + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated[:limit], dropped_lines(dated[:limit]))]
             + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
             + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
             + ([f'Older, being read by hand: {older}'] if older else [])
-            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits))) > limit else []))
+            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits, dated))) > limit else []))
 
 
 def one_line(row):
@@ -8463,8 +8508,10 @@ def main(argv):
             print(read_again(root))
         return 0
     if a.cmd == "dropped":
-        lines = dropped_text(_root(a.root, explicit=True))
-        print("\n".join([*lines, f"parts without an owner or movement: {len(lines)}"]))
+        counts = {}
+        lines = dropped_text(_root(a.root, explicit=True), counts=counts)
+        print("\n".join([*lines, f"parts without an owner or movement: {counts['dropped']}",
+                         f"parts dated by a living owner: {counts['dated']}"]))
         return 0
     if a.cmd == "records":
         for root in [_root(a.root, explicit=True)] if a.root else store_roots():

@@ -1027,6 +1027,11 @@ def scan_criterion(criterion, at, *, deadline, max_bytes=64*1024*1024):
                      cycle_at=criterion.get('cycle_at'), window_id=window,
                      due_at=criterion.get('cycle_at',criterion['registered_at'])+(window+1)*criterion['cadence_seconds'],
                      evidence=evidence,evidence_id=evidence)
+        if event.get('t') == 'noticed' and event.get('result') == 'open-records':
+            counts = dict(dropped=(event.get('parts') or {}).get('dropped'), dated=event.get('dated'))
+            check['counts'] = counts
+            check['reading'] = ', '.join(f"{key} {value if value is not None else 'unread'}" for key, value in counts.items())
+            criterion['last_reading'] = check['reading']
         if same:
             check['first_read']=same  # Preserve the original scheduled read and its separate detection time.
             prior[prior.index(same)]=check  # A later failure in a sampled window must replace its success.

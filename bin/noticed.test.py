@@ -238,14 +238,29 @@ class Noticed(unittest.TestCase):
             missed, total, more = noticed.open_records(1, NOW)
         self.assertEqual((missed, total, more["parts"]), (3, 2, {"no owner": 1, "no deadline": 1, "past deadline": 1, "dropped": 0, "closed without proof": 0}))
         line = noticed.text(dict(result="open-records", missed=missed, total=total, **more))
-        self.assertTrue(line.endswith("3 of 2, 1 no owner, 1 no deadline, 1 past deadline"), line)
+        self.assertTrue(line.endswith("3 of 2, 1 no owner, 1 no deadline, 1 past deadline, 0 dropped, 0 dated"), line)
         obligations.write_message(a, "s", NOW - 86400, "add the export button", "orchestrator")
         with mock.patch.object(obligations, "store_roots", return_value=[a, b]):
             self.assertEqual(noticed.open_records(1, NOW)[2]["parts"]["dropped"], 1, "a part of his message a day old that nobody moved")
 
+    def test_dropped_and_dated_are_beside_each_other_in_json_text_and_signal(self):
+        import obligations
+        counts = dict(records=12, **{'no owner': 0, 'no deadline': 0, 'past deadline': 0,
+                                    'dropped': 3, 'dated': 9, 'closed without proof': 0})
+        with mock.patch.object(obligations, 'store_roots', return_value=['one']), \
+             mock.patch.object(obligations, 'record_counts', return_value=counts):
+            missed, total, more = noticed.open_records(1, NOW)
+        row = dict(result='open-records', missed=missed, total=total, holds=False, **more)
+        self.assertEqual((missed, more['parts']['dropped'], more['dated']), (3, 3, 9))
+        self.assertIn('3 dropped, 9 dated', noticed.text(row))
+        signal = noticed.record([row], NOW)[0]
+        self.assertEqual((signal['parts']['dropped'], signal['dated']), (3, 9))
+        self.assertIn('3 dropped, 9 dated', noticed.line(NOW))
+        self.assertIn('unread dated', noticed.text({k: v for k, v in row.items() if k != 'dated'}))
+
     def test_no_words_of_his_are_stored(self):
         kept = noticed.record(self.measured(), NOW)
-        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median", "parts"} for r in kept))
+        self.assertTrue(all(set(r) <= {"t", "at", "epoch", "result", "missed", "total", "value", "limit", "holds", "unread", "median", "parts", "dated"} for r in kept))
 
     def test_a_miss_or_a_missing_count_is_a_breach_until_a_clean_day(self):
         rows = [dict(result=r, name=n, missed=0, total=9, value=0, limit=limit, holds=True) for r, (n, limit) in noticed.LIMITS.items()]

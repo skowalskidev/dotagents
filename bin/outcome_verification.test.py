@@ -37,6 +37,20 @@ def on_main(root):
     return git('rev-parse','HEAD')
 
 class Outcomes(unittest.TestCase):
+    def test_the_open_records_criterion_keeps_dropped_and_dated_together(self):
+        source = self.root/'orchestrator-log.jsonl'
+        source.write_text(json.dumps(dict(t='noticed', result='open-records', epoch=100,
+                                          missed=3, parts={'dropped': 3}, dated=9))+'\n')
+        criterion = dict(id='open-records', registered_at=90, source=source.name, live_log=str(source), offset=0, inode=None,
+                         check=dict(where={'t':'noticed', 'result':'open-records'}, field='missed', op='eq', value=0),
+                         cadence_seconds=300, checks=[])
+        outcome.scan_criterion(criterion, 120, deadline=outcome.time.monotonic()+1)
+        check = criterion['checks'][-1]
+        self.assertEqual(check['result'], 'fail', 'dated parts do not make dropped parts pass')
+        self.assertEqual(check['counts'], {'dropped': 3, 'dated': 9})
+        self.assertEqual(check['reading'], 'dropped 3, dated 9')
+        self.assertEqual(criterion['last_reading'], check['reading'])
+
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
         self.root=Path(self.tmp.name)

@@ -6,9 +6,11 @@ Turns runs on a throwaway local Postgres, like bin/config_schema_faults.test.py:
 failed when CONFIG_DB_REQUIRED=1.
 """
 import concurrent.futures
+import contextlib
 import fcntl
 import importlib.util
 import json
+import io
 import os
 from pathlib import Path
 import shutil
@@ -35,7 +37,7 @@ real_has_database, real_refusals = cc.has_database, cc.refusals
 NOW = 1798225200.0  # 2026-12-25T19:00:00Z
 GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its keys)
     "parts": ({"parts": {}, "scannedAt": NOW - 60}, {"parts": {"mcp:x": {"why": "CLOSED"}}, "scannedAt": NOW - 60}, ["mcp:x"]),
-    "leftovers": ("parts without an owner or movement: 0\n", "one | part\nparts without an owner or movement: 1\n", ["leftovers"]),
+    "leftovers": ("parts without an owner or movement: 0\nparts dated by a living owner: 0\n", "one | part\nparts without an owner or movement: 1\nparts dated by a living owner: 2\n", ["leftovers"]),
     "timers": ({"state": "running", "why": "started"}, {"state": "stopped", "why": "inactive"}, ["cleanup-timer"]),
     "test-programs": ({"stopped": [], "kept": {}}, {"stopped": ["would stop pgid 7 bash in /tmp/reaper-test-x"], "kept": {}}, ["test-programs"]),
     "stale-tasks": ({"ts": 1, "items": []}, {"ts": 1, "items": [{"task": "b1", "sid": "s", "age_min": 90}]}, ["b1"]),
@@ -53,6 +55,26 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
 
 
 class Case(unittest.TestCase):
+    def test_leftovers_reads_the_real_dropped_command_output(self):
+        import obligations as ob
+        base = dict(state='open', source='request', owner='t7', part=1, item='build the menu',
+                    next='build the menu after the hold', source_message=dict(at=NOW-2*86400), since=NOW-2*86400)
+        items = dict(dated=dict(base, id='dated', due=NOW+3600, quiet_until=NOW+3600),
+                     dropped=dict(base, id='dropped', due=NOW-1, quiet_until=NOW-1))
+        out = io.StringIO()
+        with mock.patch.object(ob, 'store_state', return_value=(items, {})), \
+             mock.patch.object(ob, 'held_rows', return_value=list(items.values())), \
+             mock.patch.object(ob, 'live_terminals', return_value=[]), mock.patch.object(ob, 'owner_alive', return_value=True), \
+             mock.patch.object(ob, 'closed_parts', return_value=[]), mock.patch.object(ob, 'older_asks', return_value=0), \
+             mock.patch.object(ob, '_root', return_value=self.tmp), mock.patch.object(ob, '_now', return_value=NOW), \
+             contextlib.redirect_stdout(out):
+            self.assertEqual(ob.main(['dropped', '--root', str(self.tmp)]), 0)
+        text = out.getvalue()
+        self.assertIn('parts without an owner or movement: 1\nparts dated by a living owner: 1', text)
+        self.assertEqual(cc.leftovers(text), [('leftovers', '1 parts of his messages have no living owner or did not move for a day and 1 dated beside them')])
+        with self.assertRaises(cc.Unknown):
+            cc.leftovers('parts without an owner or movement: 1\n')
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

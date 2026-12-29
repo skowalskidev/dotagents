@@ -109,10 +109,13 @@ def stale_tasks(text):
 def leftovers(text):
     """`obligations.py dropped`: parts of his messages with no living owner, or a day without movement. The nightly run gives each an owner."""
     found = re.search(r"^parts without an owner or movement: (\d+)$", text, re.M)
+    dated = re.search(r"^parts dated by a living owner: (\d+)$", text, re.M)
     if not found:
         raise Unknown("no count of the parts nobody holds")
+    if not dated:
+        raise Unknown('no count of the parts with dated holds')
     n = int(found[1])
-    return [("leftovers", f"{n} parts of his messages have no living owner or did not move for a day")] if n else []
+    return [("leftovers", f"{n} parts of his messages have no living owner or did not move for a day and {int(dated[1])} dated beside them")] if n else []
 
 
 def roles():

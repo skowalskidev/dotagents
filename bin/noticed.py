@@ -244,8 +244,9 @@ def open_records(days, now):
     import obligations
     counts = [obligations.record_counts(root, days, now) for root in obligations.store_roots()]
     total = sum(c.pop("records") for c in counts)
+    dated = sum(c.pop('dated', 0) for c in counts)  # visible beside misses, never added to their numerator
     parts = {k: sum(c[k] for c in counts) for k in (counts[0] if counts else ())}
-    return sum(parts.values()), total, {"parts": parts}
+    return sum(parts.values()), total, {"parts": parts, "dated": dated}
 
 
 def measure(days=1, now=None, kept=None):
@@ -327,7 +328,9 @@ def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
     median = f", median {row['median']} words" if "median" in row else ""
-    parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n)
+    parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n and k != 'dropped')
+    if row['result'] == 'open-records':
+        parts += f", {row.get('parts', {}).get('dropped', 'unread')} dropped, {row.get('dated', 'unread')} dated"
     return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}{parts}"
 
 

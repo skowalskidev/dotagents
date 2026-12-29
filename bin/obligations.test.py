@@ -40,6 +40,181 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
+def test_dated_parts_stay_visible_and_only_valid_holds_count_apart():
+    from unittest.mock import patch
+    now, day = 1_800_000_000, 86400
+    base = dict(id='part-1', state='open', source='request', owner='t1', part=1,
+                source_message=dict(at=now-2*day), since=now-2*day, item='add the menu',
+                due=now+120, quiet_until=now+240, next='build the menu after the dated hold')
+    current, notes = [base], {}
+    with patch.object(ob, 'store_state', side_effect=lambda *_: ({r['id']: r for r in current}, notes)), \
+         patch.object(ob, 'held_rows', side_effect=lambda *_: current), \
+         patch.object(ob, 'live_terminals', return_value=[]), \
+         patch.object(ob, 'owner_alive', side_effect=lambda owner, _: {'t1': True, 't9': False}.get(owner)), \
+         patch.object(ob, 'closed_parts', return_value=[]), patch.object(ob, 'older_asks', return_value=0):
+        check(ob.dropped_parts('.', now) == [] and ob.dropped_parts('.', now, 'dated') == current,
+              'a live owner with a next step and two bounded future dates is dated, never lost')
+        text = ob.dropped_text('.', now, 1)
+        date = ob.time.strftime('%d %b %H:%M', ob.time.localtime(now+120))
+        check(text[0].startswith('Dropped: 0 parts') and f'Dated: 1, soonest {date}.' in text[0]
+              and any('part-1' in line for line in text), 'dated parts and their soonest ending remain on the list')
+        with patch.object(ob, 'store_rows', return_value=[]):
+            counts = ob.record_counts('.', now=now)
+        check((counts['dropped'], counts['dated']) == (0, 1), 'the records JSON always stores both counts')
+        for change, reason in ((dict(due=now), 'due expired'), (dict(quiet_until=now), 'hold expired'),
+                               (dict(due=None), 'due absent'), (dict(quiet_until=None), 'hold absent'),
+                               (dict(due=now+14*day+1), 'due over fourteen days'),
+                               (dict(quiet_until=now+14*day+1), 'hold over fourteen days'),
+                               (dict(next='  '), 'no next step'), (dict(next='later'), 'bare later'),
+                               (dict(next=ob.TYPED_NEXT), 'recorder placeholder'),
+                               (dict(owner='t9'), 'owner ended'), (dict(owner='t5'), 'owner unconfirmed'),
+                               (dict(owner='simon'), 'no agent owns it'), (dict(by_step=True), 'automatic date on the row')):
+            current[:] = [dict(base, **change)]
+            check(ob.dropped_parts('.', now) == current and not ob.dropped_parts('.', now, 'dated'),
+                  f'an invalid dated hold stays dropped: {reason}')
+        current[:] = [dict(base, due=now+14*day, quiet_until=now+14*day)]
+        check(ob.dropped_parts('.', now, 'dated') == current, 'fourteen days exactly is still bounded')
+        current[:] = [dict(base, by_step=True)]
+        check(ob.dropped_parts('.', now) == current and not ob.dropped_parts('.', now, 'dated'),
+              'a date the block inferred by itself stays dropped')
+        current[:] = [dict(base, perhaps='reply abcd1234 10:00 (u1)')]
+        check(ob.dropped_parts('.', now, 'perhaps') == current and not ob.dropped_parts('.', now, 'dated'),
+              'perhaps answered keeps its existing count even with a valid dated hold')
+        current[:] = []
+        check('Dated: 0, soonest none.' in ob.dropped_text('.', now)[0], 'zero dated holds is printed too')
+
+
+def test_a_dated_part_is_rechecked_at_the_next_reading():
+    from unittest.mock import patch
+    now, day = 1_800_000_000, 86400
+    row = dict(id='dated', state='open', owner='t7', part=1, source='request', item='build the menu',
+               source_message=dict(at=now-2*day), since=now-2*day, due=now+120,
+               quiet_until=now+120, next='build the menu after the hold')
+    alive = [True]
+    with patch.object(ob, 'store_state', return_value=({'dated': row}, {})), \
+         patch.object(ob, 'held_rows', return_value=[row]), \
+         patch.object(ob, 'live_terminals', return_value=[]) as inventory, \
+         patch.object(ob, 'owner_alive', side_effect=lambda *_: alive[0]):
+        check(ob.dropped_parts('.', now, 'dated') == [row], 'the first reading sees a valid dated hold')
+        alive[0] = False
+        check(ob.dropped_parts('.', now) == [row] and not ob.dropped_parts('.', now, 'dated'),
+              'an ended owner returns to dropped at the next reading')
+        alive[0] = True
+        check(ob.dropped_parts('.', now+120) == [row], 'a date that just passed returns to dropped')
+        check(all(call.kwargs.get('fresh') is True for call in inventory.call_args_list),
+              'every classification requests a fresh owner inventory')
+
+
+def test_the_second_agent_date_move_returns_a_part_to_dropped():
+    from unittest.mock import patch
+    now, day = 1_800_000_000, 86400
+    opened = dict(t='open', id='part-date', ts=now-2*day, source='request', owner='t7', part=1,
+                  source_message=dict(at=now-2*day), item='build the menu', next='build the menu after the hold')
+    rows = [opened]
+    def date(at, **extra):
+        rows.append(dict(t='block', id='part-date', ts=now-60+len(rows), until=at,
+                         reason='build the menu after the hold', owner='t7', **extra))
+        state = ob.state_of(rows)
+        with patch.object(ob, 'store_state', return_value=state), patch.object(ob, 'live_terminals', return_value=[]), \
+             patch.object(ob, 'owner_alive', return_value=True):
+            return state[0]['part-date'], ob.dropped_parts('.', now, 'dated')
+    first, dated = date(now+120)
+    check(first.get('agent_date_moves') == 0 and len(dated) == 1, 'the first assigned date is allowed')
+    moved, dated = date(now+240)
+    check(moved.get('agent_date_moves') == 1 and len(dated) == 1, 'one move is allowed')
+    repeated, dated = date(now+240)
+    check(repeated.get('agent_date_moves') == 1 and len(dated) == 1, 'writing the same date again is no move')
+    automatic, dated = date(now+360, by_step=True)
+    check(automatic.get('agent_date_moves') == 1 and not dated, 'an automatic date counts as no move and stays dropped')
+    restored, dated = date(now+240)
+    check(restored.get('agent_date_moves') == 1, 'an automatic date did not replace the last assigned date')
+    last, dated = date(now+480, human=True)
+    check(last.get('agent_date_moves') == 2 and not dated,
+          'the second move is dropped; an unverifiable human label grants no exemption')
+    last.update(due=now+480, quiet_until=now+480)
+    with patch.object(ob, 'store_state', return_value=({'part-date': last}, {})), \
+         patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=True):
+        check(not ob.dropped_parts('.', now, 'dated') and ob.dropped_parts('.', now) == [last],
+              'the move cap itself refuses a third assigned date even with both dates ahead')
+
+
+def test_a_process_reads_the_native_owner_inventory_only_once():
+    from unittest.mock import patch
+    import herdr
+    import json
+    import subprocess
+    result = subprocess.CompletedProcess([], 0, json.dumps({'terminals': [], 'machines': []}))
+    with patch.dict(os.environ), patch.object(ob, 'LOG', Path(_T)/'one-inventory/events.jsonl'), \
+         patch.object(ob, '_LIVE_TERMINALS_READ', [], create=True), \
+         patch.object(herdr, 'run_process', return_value=result) as native:
+        os.environ.pop('OBLIGATIONS_LIVE', None)
+        for _ in range(5):
+            check(ob.live_terminals(fresh=True).fresh is True, 'the shared reading is native, never a kept negative')
+        check(native.call_count == 1, 'at most one native inventory read per process')
+    with patch.dict(os.environ), patch.object(ob, '_LIVE_TERMINALS_READ', [], create=True), \
+         patch.object(herdr, 'run_process', side_effect=OSError('away')) as native:
+        os.environ.pop('OBLIGATIONS_LIVE', None)
+        check(ob.live_terminals(fresh=True) is None and ob.live_terminals(fresh=True) is None,
+              'an unreadable inventory remains unknown, never an empty proof')
+        check(native.call_count == 1, 'a failed native read is not repeated within the process')
+
+
+def test_automatic_dates_survive_updates_and_pr_alias_blocks():
+    from unittest.mock import patch
+    now, day = 1_800_000_000, 86400
+    opened = dict(t='open', id='part-auto', ts=now-3*day, source='request', owner='t7', part=1, pr='12',
+                  source_message=dict(at=now-3*day), item='build the menu', next='build the menu after the hold')
+    for target in ('part-auto', '#12'):
+        rows = [opened, dict(t='block', id=target, ts=now-2*day, until=now+day, by_step=True,
+                             reason='build the menu after the hold', owner='t7'),
+                dict(t='update', id='part-auto', ts=now-day-1, changes={'checked_at': 1})]
+        def classify():
+            state = ob.state_of(rows)
+            with patch.object(ob, 'store_state', return_value=state), patch.object(ob, 'live_terminals', return_value=[]), \
+                 patch.object(ob, 'owner_alive', return_value=True):
+                return state[0]['part-auto'], ob.dropped_parts('.', now, 'dated')
+        item, dated = classify()
+        check(item.get('by_step') is True and not dated, f'an update or alias cannot lose automatic date provenance: {target}')
+        rows.append(dict(t='block', id='#12', ts=now-day-1, until=now+2*day,
+                         reason='build the menu after the assigned hold', owner='t7'))
+        item, dated = classify()
+        check(item.get('by_step') is False and len(dated) == 1, 'an explicitly assigned date replaces the automatic one')
+
+
+def test_later_with_punctuation_names_no_next_step():
+    from unittest.mock import patch
+    now, day = 1_800_000_000, 86400
+    row = dict(id='part-later', state='blocked', source='request', owner='t7', part=1,
+               source_message=dict(at=now-2*day), since=now-2*day, due=now+120, quiet_until=now+120)
+    with patch.object(ob, 'store_state', return_value=({'part-later': row}, {})), \
+         patch.object(ob, 'held_rows', return_value=[row]), patch.object(ob, 'live_terminals', return_value=[]), \
+         patch.object(ob, 'owner_alive', return_value=True):
+        for step in ('later', 'Later.', 'LATER!', "'later?'", 'later...', '-', '...', '123', ob.TYPED_NEXT+'.'):
+            row['next'] = step
+            check(not ob.dropped_parts('.', now, 'dated'), f'punctuation cannot make a placeholder concrete: {step}')
+        row['next'] = 'build the menu later.'
+        check(ob.dropped_parts('.', now, 'dated') == [row], 'an actual step remains concrete')
+
+
+def test_the_daily_list_names_a_dated_part_once():
+    from unittest.mock import patch
+    import asked_questions
+    now, day = 1_800_000_000, 86400
+    row = dict(id='part-once', state='blocked', source='request', owner='t7', part=1, session='s',
+               source_message=dict(at=now-2*day), since=now-2*day, ts=now-2*day, item='build the menu',
+               due=now+120, quiet_until=now+120, next='build the menu after the hold')
+    sent = []
+    with patch.object(ob, 'store_state', return_value=({'part-once': row}, {})), \
+         patch.object(ob, 'store_rows', return_value=[]), patch.object(ob, 'store_add'), \
+         patch.object(ob, 'held_rows', return_value=[row]), patch.object(ob, 'take_in'), patch.object(ob, 'settle_parts'), \
+         patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=True), \
+         patch.object(ob, 'closed_parts', return_value=[]), patch.object(ob, 'older_asks', return_value=0), \
+         patch.object(asked_questions, 'daily', return_value=[]):
+        ob.typed_daily('.', lambda _, text: sent.append(text) or True, now)
+    check(len(sent) == 1 and sent[0].count('part-once') == 1, 'a dated part appears in one group, once')
+    check('Dated: 1' in sent[0], 'its dated group remains visible')
+
+
 def test_docs_without_smoke_close_only_after_verified_deploy():
     from unittest.mock import patch
     import contextlib
@@ -76,6 +251,13 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
             check(read('success')[0] != 'observed', 'a list shorter than the pull request says, or of unknown length, bypassed Smoke')
 
 
+test_dated_parts_stay_visible_and_only_valid_holds_count_apart()
+test_a_dated_part_is_rechecked_at_the_next_reading()
+test_the_second_agent_date_move_returns_a_part_to_dropped()
+test_a_process_reads_the_native_owner_inventory_only_once()
+test_automatic_dates_survive_updates_and_pr_alias_blocks()
+test_later_with_punctuation_names_no_next_step()
+test_the_daily_list_names_a_dated_part_once()
 test_docs_without_smoke_close_only_after_verified_deploy()
 
 
@@ -3866,7 +4048,7 @@ def promise_records_contract():
         store.write(json.dumps(dict(t='open', id='q1', source='real-use', owner='simon', item='x', next='y', ts=at, due=at + 1, proof='p')) + '\n')
         store.write(json.dumps(dict(t='close', id='o20', evidence='done', ts=at)) + '\n')
     counts = ob.record_counts(root, 1, at + 60)
-    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'dropped': 0, 'closed without proof': 1, 'records': 23}, f'the four counts: {counts}')
+    check(counts == {'no owner': 3, 'no deadline': 21, 'past deadline': 0, 'dropped': 0, 'dated': 0, 'closed without proof': 1, 'records': 23}, f'the counts, with dated beside dropped: {counts}')
     text = (root / ob.STORE).read_text()
     plan = ob.fill_records(root, at, dry=True)
     check((root / ob.STORE).read_text() == text and plan == {'open': 22, 'owner': 3, 'deadline': 20, 'proof': 20, 'left': 1}, f'a dry run only counts: {plan}')
@@ -4382,7 +4564,8 @@ def put_off_contract():
             check(ob.read_again(root, over - 60, answer) == 0 and any(ident in x for x in ob.dropped_text(root, over - 60, 40)), f'before the date it waits, on the list: {given}')
             if given:
                 sent = []
-                with patch.object(ob, 'dropped_parts', return_value=[]):
+                with patch.object(ob, 'dropped_parts', side_effect=lambda root, now=None, kind='dropped':
+                                  {k: [] for k in ('dropped', 'dated', 'perhaps', 'waits')} if kind == 'groups' else []):
                     ob.typed_daily(root, lambda _, text: sent.append(text) or True, over - 60)
                 check(ident in ''.join(sent), 'also when nobody counts it as dropped')
             check(ob.read_again(root, over + 60, lambda *_: (None, {})) == 0 and ob.store_state(root)[0][ident]['again'] == 1, f'after it the model is asked: {given}')
