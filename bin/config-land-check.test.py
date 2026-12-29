@@ -3369,7 +3369,43 @@ def test_a_landing_reads_each_commit_and_stops_without_the_list_of_names():
             assert "private names cannot be checked" in said(unreadable), "a landing without a readable list of names passed"
         fx.commit("unit", "for zanzibar-widgets\n", "fix: name it")
         fx.commit("unit", "for a customer\n", "fix: take it out")
-        assert "blocked the landing" in said(), "a name that only the history holds passed"
+        first = git(fx.root, "rev-parse", "HEAD~1")
+        assert f"commit {first[:12]} holds it" in said(), f"a name that only the history holds passed: {said()}"
+
+
+def test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once():
+    with tempfile.TemporaryDirectory() as tmp:
+        fx = GitHubFixture(tmp)
+        git(fx.root, "switch", "-q", "main")
+        fx.commit("shop", "for Zanzibar Widgets\n", "chore: main holds a name that was listed later")
+        git(fx.root, "push", "-q", "origin", "main")
+        git(fx.root, "switch", "-q", "config-update/unit")
+        git(fx.root, "merge", "-q", "--no-edit", "main")
+        ran = []
+        real = subprocess.run
+
+        def run(argv, *a, **k):
+            if isinstance(argv, list) and "--range" in argv:
+                ran.append(argv[-1])
+            return real(argv, *a, **k)
+
+        def scan(**more):
+            ran.clear()
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(fx.identity), **more), patch.object(mod.subprocess, "run", run), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                try:
+                    mod.secret_scan(str(fx.root), git(fx.root, "rev-parse", "origin/main"), git(fx.root, "rev-parse", "HEAD"))
+                except SystemExit:
+                    return "stopped"
+            return len(ran)
+
+        assert scan(SKIP_IDENTITY_GUARD="1") == 3 and scan() == 3, "an exception was kept as clean"
+        assert scan() == 1, "commits that passed were read again"
+        fx.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets", "Another Shop"]}))
+        assert scan() == 3, "a new list of names did not read them again"
+        (fx.root / "unit").write_text("for Zanzibar Widgets\n")
+        git(fx.root, "commit", "-q", "--amend", "-a", "--no-edit")
+        assert scan() == "stopped", "a name put in while merging passed"
 
 
 def test_github_comes_first_then_the_machines_and_it_can_be_left_out():
@@ -3500,7 +3536,8 @@ def main():
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
-             test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
+             test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names,
+             test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,
              test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits,
              test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run, test_a_github_run_has_twenty_minutes_from_its_push,

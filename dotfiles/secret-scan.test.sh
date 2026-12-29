@@ -107,6 +107,7 @@ named(){  # <what> <file name>
   git -C "$REPO" reset -q; rm -f "$REPO/$2"; return "$rc"
 }
 named "empty" "docs/shopco-live.md" && fail "did not block a name in the name of an empty file" || pass "blocks a name in a file's name"
+named "accents" "docs/Zoë shopco-live.md" && fail "did not block a name beside an accent in a file's name" || pass "blocks a name beside an accent in a file's name"
 named "plain" "docs/plain.md" && pass "passes an ordinary file name" || fail "blocked an ordinary file name"
 
 # A conflict resolution is in no commit's own diff. The token is made here, so no scanner finds one in this file.

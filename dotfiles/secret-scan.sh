@@ -20,7 +20,7 @@ if [ "${1:-}" = "--range" ]; then
   case "$RANGE" in *..*) ;; *) echo "secret-scan: --range needs <base>..<head>" >&2; exit 2 ;; esac
 fi
 changes() { if [ -n "$RANGE" ]; then git diff "${RANGE%%..*}" "${RANGE##*..}"; else git diff --cached; fi; }
-names() { if [ -n "$RANGE" ]; then git diff --name-only --no-renames --diff-filter=d "${RANGE%%..*}" "${RANGE##*..}"; else git diff --cached --name-only --no-renames --diff-filter=d; fi; }
+names() { if [ -n "$RANGE" ]; then git -c core.quotePath=false diff --name-only --no-renames --diff-filter=d "${RANGE%%..*}" "${RANGE##*..}"; else git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=d; fi; }
 # A commit text is published like a file (23 Dec 2026: five on main named a server that carries the employer's name).
 texts() { if [ -n "$RANGE" ]; then git log --format=%B "$RANGE"; fi; }
 
