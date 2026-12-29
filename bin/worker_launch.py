@@ -632,7 +632,8 @@ def checkout_origin(cwd, on, run, strict=False):
     r = on_machine(on, 'git -C %s remote get-url origin' % shlex.quote(cwd), run)
     if strict and (not r or not (r.stdout or '').strip()):
         raise ValueError(f'cannot read git origin at {cwd} on {on or "here"}; prepare that checkout before launch')
-    return (r.stdout or '').strip() if r else ''
+    said = (r.stdout or '').strip() if r else ''
+    return said.splitlines()[-1].strip() if said else ''  # a login shell may print a greeting first
 
 
 def repo_profile(cwd, on, ident, run, strict=False):

@@ -265,7 +265,8 @@ def _elsewhere(path, placed_origin, placed_class):
         if remote := origin(same):
             said.update(matching(remote, str(same), fold=True) or [owner()])
             known = True
-    hits = matching(placed_origin, str(same), fold=True)  # a `match` that is a path holds there too
+    # a `match` that is a path holds there too, also one written as that machine's own path
+    hits = [*matching(placed_origin, str(same), fold=True), *matching(placed_origin, str(path), fold=True)]
     said.update(hits or [owner()])
     if not (known or hits) or len(said) != 1:  # an origin that no profile names does not say on its own whose it is
         return None

@@ -4464,7 +4464,9 @@ def park_origin(folder, machine=None):
     data = read_registry()
     hosts = [machine_alias(data, machine)] if machine else [
         m for m in data.get('machines', []) if (home := (m.get('audit') or {}).get('home')) and Path(home) in path.parents]
-    found = {worker_launch.checkout_origin(str(path), m.get('ssh') or m['name'], subprocess.run)
+    def soon(command, **kw):  # a machine that is away or slow must not hold up the parking
+        return subprocess.run(command, **{**kw, 'timeout': 5})
+    found = {worker_launch.checkout_origin(str(path), m.get('ssh') or m['name'], soon)
              for m in hosts if m and not m.get('local')}
     origin = found.pop() if len(found) == 1 else ''
     return re.sub(r'(?<=://)[^/]*@', '', origin)  # a token in the address stays out of the file
@@ -4479,7 +4481,10 @@ def cmd_park(args):
         raise SystemExit('park --state paused needs --machine: the machine the paused worker runs on')
     given = str(Path(args.cwd or os.getcwd()).expanduser())
     cwd = str(Path(given).resolve())
-    far = park_origin(given, args.machine)
+    try:
+        far = park_origin(given, args.machine)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):  # a broken list of machines costs the origin, never the row
+        far = ''
     if not far and not Path(cwd).is_dir():
         print('park: no git origin read for %s; the row stays in this machine\'s file' % given, file=sys.stderr)
     boundary = args.boundary

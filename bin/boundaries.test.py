@@ -256,6 +256,13 @@ with _tf.TemporaryDirectory() as td:
         with _mock.patch.object(b, '_other_homes', return_value=('/home/ann', '/home/ann/vm')):  # the shorter one first
             got = b.folder_profile('/home/ann/vm/dev/mine', own)
         check(got == 'personal', f'of two homes the one nearest the folder counts: {got}')
+        named = _json.loads(_json.dumps(ident))  # a `match` written as the server's own path, of a folder this machine has not
+        held = named['profiles']['client']['match']
+        named['profiles']['client']['match'] = [*([held] if isinstance(held, str) else held), '/home/ann/abs/gx']
+        (top / 'identity.json').write_text(_json.dumps(named))
+        b.folder_profile.cache_clear()
+        got = (b.folder_profile('/home/ann/abs/gx/site', own), b.folder_profile('/home/ann/abs/gx/site', work))
+        check(got == ('client', None), f'a path of the other machine in a `match` counts, and beside another origin it is two profiles: {got}')
     for part in (b.folder_profile, b._other_homes, b.foreign_names):
         part.cache_clear()
 

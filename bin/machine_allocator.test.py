@@ -4555,6 +4555,24 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(park('/home/ann/dev/mine', [mine], 'here')[0], None)
             self.assertEqual(park('/home/bob/dev/mine', [box])[0], None)
             self.assertEqual(len(asked), before)
+            answers['box-ssh'] = 'Welcome to AcmeCorp box\n\n' + read
+            self.assertEqual(park('/home/ann/dev/mine', [box])[0], read, 'a greeting of the login shell is no part of the origin')
+            same_alias = dict(name='box-ssh', ssh='other-ssh', audit={'home': '/home/cy'})
+            self.assertEqual(park('/home/ann/dev/mine', [box, same_alias], 'box-ssh')[0], None, 'a name that fits two machines still parks')
+            with mock.patch.object(alloc, 'read_registry', side_effect=ValueError('broken')):
+                self.assertEqual(park('/home/ann/dev/mine', [box])[0], None, 'a broken list of machines still parks')
+
+    def test_park_waits_five_seconds_at_most_for_a_slow_machine(self):
+        """29 Dec 2026: an outside reader's stand-in that answered slowly held one park for 30 seconds."""
+        box = dict(name='box', ssh='box-ssh', audit={'home': '/home/ann'})
+        waits = []
+        def slow(command, **kw):
+            waits.append(kw.get('timeout'))
+            raise subprocess.TimeoutExpired(command, kw.get('timeout'))
+        with mock.patch.object(alloc, 'read_registry', return_value={'machines': [box]}), \
+                mock.patch.object(alloc.subprocess, 'run', slow):
+            self.assertEqual(alloc.park_origin('/home/ann/dev/mine'), '')
+        self.assertEqual(waits, [5])
 
     def test_a_wait_names_elapsed_time_without_relaxing_admission(self):
         result = alloc.place(self.fleet, self.loads(strong=4, mac=6), task(size='big'))
