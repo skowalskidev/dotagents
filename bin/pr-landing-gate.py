@@ -87,7 +87,7 @@ adopt and rebuild PRs. A Light PR's Part verdicts section is never checked: its 
 A Standard or Deep PR holds a Reuse section: one | Component | Upstream | Source | Verdict | row per
 component the diff implements, an https owner doc per row, Verdict reuse, extend, replace or custom, and
 each custom row reading `nothing upstream does <X>` (references/code-best-practices.md § Reuse table;
-hooks/mainstream-first-guard.py reuse_errors is the one parser, shared with bin/kpi.py reuse).
+bin/capability_receipts.py reuse_errors is the one parser, shared with bin/kpi.py reuse).
 A PR whose title or --brief text (the ticket or brief) names a port, counterpart or "same as" another app,
 platform or flow (PORT_CLAIM) holds a Parity section: a | State | Source | Port | Test | Verdict | table, one
 row per source state, each with a test and MATCH or CANT, and one '### Can't match, why' line with a policy
@@ -151,7 +151,7 @@ from outbound_message import rendered_table_problems
 import ship_on  # references/git-pr-deploy.md § Ship live by default
 import importlib.util as _ilu
 
-_spec = _ilu.spec_from_file_location("mainstream_first_guard", HERE.parent / "hooks" / "mainstream-first-guard.py")
+_spec = _ilu.spec_from_file_location("mainstream_first_guard", HERE.parent / "bin" / "capability_receipts.py")
 REUSE = _ilu.module_from_spec(_spec)
 _spec.loader.exec_module(REUSE)
 
@@ -670,7 +670,7 @@ LINK = re.compile(r"https?://|\]\(")
 
 
 def check_reuse(body):
-    """Missing-row strings for the Reuse table; the parser is hooks/mainstream-first-guard.py reuse_errors."""
+    """Missing-row strings for the Reuse table; the parser is bin/capability_receipts.py reuse_errors."""
     return ["Reuse: " + e for e in REUSE.reuse_errors(body)]
 
 

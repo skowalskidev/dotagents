@@ -356,22 +356,12 @@ def _honored(m, later):
     return False
 
 
-def ladder_gap(req):
-    """Per-request metrics use the same completed-result verdict as the session Stop check."""
-    import connector_fallback as connectors
-    state = connectors._receipt_init()
-    for name, tin, uid in req["uses"]:
-        connectors._receipt_step(state, {'message': {'content': [
-            {'type': 'tool_use', 'name': name, 'input': tin, 'id': uid},
-            {'type': 'tool_result', 'tool_use_id': uid, 'content': req['results'].get(uid, '')}]}}, None)
-    state['reply'] = req['text']
-    return connectors.auth_state_problems(state)
 
 
 def evaluate(path, typed=None, last_only=False, start=0):
-    """[(request index, match, honoured)] for every request that acted, plus ladder gaps per request."""
+    """[(request index, match, honoured)] for every request that acted, without a connector refusal check."""
     reqs = requests(path, typed, last_only, start)
-    rows, gaps = [], {}
+    rows = []
     for i, req in enumerate(reqs):
         acted = any(name in ACTIONS for name, _, _ in req["uses"])
         found = match(req["prompt"])
@@ -380,38 +370,31 @@ def evaluate(path, typed=None, last_only=False, start=0):
             continue
         for m in found:
             rows.append((i, m, _honored(m, reqs[i:])))
-        if any(m.get("signal") and m["signal"]["id"] == "connector-ladder" for m in found):
-            gap = ladder_gap(req)
-            if gap:
-                gaps[i] = gap
-    return reqs, rows, gaps
+    return reqs, rows
 
 
 def check(path, typed=None):
     # Only the last request's verdicts are reported, and _honored reads only requests after it: read just that one.
-    reqs, rows, gaps = evaluate(path, typed, last_only=True)
-    # Human access asks must not depend on the original prompt matching a service signal.
-    import connector_fallback
-    auth = connector_fallback.auth_problems(path)
+    reqs, rows = evaluate(path, typed, last_only=True)
     if not reqs:
-        return auth
+        return []
     last = len(reqs) - 1
     out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or record "
            "python3 ~/.agents/bin/skill_event.py decline " + m["skill"] + " '<reason>' in tool context" for i, m, ok in rows if i == last and not ok]
-    return out + auth
+    return out
 
 
 def adherence(path, typed=None):
-    _, rows, gaps = evaluate(path, typed)
-    matched = len(rows) + len(gaps)
+    _, rows = evaluate(path, typed)
+    matched = len(rows)
     return {"matched": matched, "honored": sum(ok for _, _, ok in rows)}
 
 
 def adherence_by_request(path, typed=None, start=0):
     """{byte offset of a request: [matched, honoured]} for each request with a match."""
-    reqs, rows, gaps = evaluate(path, typed, start=start)
+    reqs, rows = evaluate(path, typed, start=start)
     out = {}
-    for i, _, ok in [*rows, *((i, None, False) for i in gaps)]:
+    for i, _, ok in rows:
         found = out.setdefault(reqs[i]["at"], [0, 0])
         found[0] += 1
         found[1] += ok

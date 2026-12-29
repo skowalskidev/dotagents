@@ -93,18 +93,7 @@ class SkillMatchTests(unittest.TestCase):
         self.assertTrue(sm._honored({'skill':'sk:ship-screenshot-changes'},[{'text':'','uses':[('Bash',call,{})]}]))
         self.assertEqual(event.declined('Bash',{'command':"echo 'bin/skill_event.py decline sk:ship-screenshot-changes reason'"}),[])
 
-    def test_a_slack_read_that_asks_for_sign_in_with_routes_untried_flags(self):
-        rows = sm.check(self.transcript(self.slack_read(say("Please run /mcp and sign in to Slack, then I'll read it."))))
-        self.assertTrue(any(r.startswith("connector ladder:") and "slack/chrome-web" in r for r in rows), rows)
 
-    def test_a_slack_read_that_runs_the_ladder_to_the_end_passes(self):
-        rows = sm.check(self.transcript(self.slack_read(
-            use("Bash", "rec2", command="python3 ~/.agents/bin/connector_registry.py record slack chrome-web fail"),
-            result("rec2", "recorded fail for slack/chrome-web at now"),
-            use("Bash", "rec3", command="python3 ~/.agents/bin/connector_registry.py record slack claude-ai fail"),
-            result("rec3", "recorded fail for slack/claude-ai at now"),
-            say("Every route failed; run /mcp and sign in to claude.ai Slack."))))
-        self.assertEqual(rows, [])
 
     # (b) PR mobile images too wide, fixed with edits and no screenshot skill.
     def test_b_pr_images_too_wide_without_the_screenshot_skill_flags(self):

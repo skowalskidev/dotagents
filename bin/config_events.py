@@ -842,6 +842,19 @@ def stats(state=None) -> dict:
             "last_run_seconds": st.get("lastRunSeconds"), "last_run_complete": st.get("lastRunComplete")}
 
 
+
+def record_hook_error(component, error):
+    """Append a class-only producer failure; a failed log never holds a tool call."""
+    try:
+        stamp=time.strftime('%Y-%m-%dT%H:%M:%SZ',time.gmtime())
+        row=dict(ts=stamp,kind='hook_error',component=component,outcome='error',reason=type(error).__name__)
+        STATE.mkdir(parents=True,exist_ok=True)
+        path=STATE / _month_log(STATE,stamp)
+        with open(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_APPEND,0o600),'a') as file:
+            file.write(json.dumps(row,separators=(',',':'))+'\n')
+    except Exception:
+        pass
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)

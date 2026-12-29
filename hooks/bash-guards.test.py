@@ -433,7 +433,7 @@ class Wiring(unittest.TestCase):
         text = bg.AFTER.read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")  # hooks/bash-guards.sh reads it line by line
         self.assertEqual(len(after), len(set(after)))
-        self.assertGreaterEqual(len(after), 9)
+        self.assertEqual(len(after), 9)
         every = {"bin/quota_resume.py", "bin/machine_allocator.py", "bin/obligations.py"}
         self.assertLessEqual(every, set(after))
         for tool in ("Bash", "Edit", "Read", "Skill", "mcp__x__Bash", "TaskOutput", "Bashful"):
@@ -501,8 +501,8 @@ class Wiring(unittest.TestCase):
                 self.assertEqual((rewritten.get("permissionDecision"), "updatedInput" in rewritten), ("deny", False), apart)
                 self.assertIn("Bash tool", rewritten["permissionDecisionReason"])
                 self.assertEqual(said("Monitor", dict(ws={"url": "wss://example.com"}, description="d", timeout_ms=60000)), {})
-                # A run of up to 17 minutes outlasts a Monitor that names no time (5 minutes), and one of 40 outlasts any.
-                for minutes, lasts, refused in ((10, None, True), (10, 1800000, False), (33, 3600000, True)):
+                # Without the removed capacity-timeout fixer, this hook leaves the tool's timeout policy to the host.
+                for minutes, lasts, refused in ((10, None, False), (10, 1800000, False), (33, 3600000, False)):
                     given = dict(command=f"local-capacity.py run --owner s --max-min {minutes} -- true", description="d")
                     answer = said("Monitor", dict(given, **({"timeout_ms": lasts} if lasts else {})))
                     self.assertEqual(answer.get("permissionDecision") == "deny", refused, (apart, minutes, lasts))
@@ -524,7 +524,7 @@ class Wiring(unittest.TestCase):
         seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash|Monitor"
                 for h in g["hooks"]]
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
-        self.assertGreaterEqual(len(seen), 14)
+        self.assertEqual(len(seen), 8)
         self.assertIn("$HOME/.agents/hooks/work-resource-guard.sh", seen)
         after = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"]]
         self.assertEqual(after, [h["command"] for h in bg.catalog(bg.AFTER)])

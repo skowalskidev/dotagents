@@ -2123,7 +2123,7 @@ def orchestrator_facts(root, snapshot, history_budget=120.0, *, progress=None, h
 @lru_cache(maxsize=1)
 def reference_formatter():
     import runpy
-    return runpy.run_path(str(Path(__file__).resolve().parents[1]/'hooks/bare-reference-guard.py'))['transform_references']
+    return runpy.run_path(str(Path(__file__).resolve().parents[1]/'bin/reference_links.py'))['transform_references']
 
 
 TICKET_UNAVAILABLE = re.compile(r'((?<![\w/.-])[A-Z][A-Z0-9]{1,5}-\d+) \(link unavailable\)')

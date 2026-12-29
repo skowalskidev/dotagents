@@ -12,7 +12,7 @@ message goes).
                                  (`decisions.owners`; bin/decision_owner.py holds an order that goes around it)
   agent_roles.py walk-setup <text...>
                                  the phrase that makes an agent brief set up a walk, preview or copilot test for
-                                 Simon (hooks/orchestrator-walk-guard.py denies that spawn in the Orchestrator)
+                                 Simon (the Reviewer owns setup)
   agent_roles.py find  <role> [--cwd DIR]
                                  the live role agent of DIR's profile (bin/boundaries.py); exit 1 if none
   agent_roles.py start <role> [--cwd DIR] [--handover] <brief...>
@@ -899,6 +899,18 @@ def migrate_config_rows(root,at=None):
 
 
 def main(argv):
+    if argv == ["role-hook"]:
+        try:
+            payload=json.load(sys.stdin)
+            if isinstance(payload,dict):
+                role_hook(payload)
+        except Exception as error:
+            try:
+                from config_events import record_hook_error
+                record_hook_error('bin/agent_roles.py',error)
+            except Exception:
+                pass
+        return 0
     roles = load()
     if argv[:1] == ["decides"]:
         text = decides(*argv[1:2])
@@ -992,6 +1004,65 @@ def main(argv):
         print(f"{name}: space={r['space']} owns={'; '.join(r['owns'])} down={r['routes_down'] or '-'} "
               f"up={r['escalates_to'] or '-'} talks_to_simon={r['talks_to_simon']}")
     return 0
+
+
+
+STATE = Path(os.environ.get("AGENT_ROLE_STATE_DIR") or ROLES_FILE.parents[1] / "state" / "agent-role")
+KEEP_S = 14 * 86400
+ROLE = "orchestrator"
+
+def role_skill(path=ROLES_FILE):
+    rows = json.loads(Path(path).read_text())["roles"]
+    return next(r["skill"] for r in rows if r["role"] == ROLE)
+
+
+def delegated(payload):
+    return (os.environ.get("AGENT_DELEGATED_WORKER") == "1" or bool(payload.get("agent_id"))
+            or bool(payload.get("agent_type"))
+            or "/subagents/" in str(payload.get("transcript_path") or "").replace(os.sep, "/"))
+
+
+def _marker(session_id):
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", str(session_id))
+    return STATE / safe if safe else None
+
+
+def mark(session_id):
+    path = _marker(session_id)
+    if not path:
+        return
+    STATE.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for old in STATE.iterdir():
+        try:
+            if now - old.stat().st_mtime > KEEP_S:
+                old.unlink()
+        except OSError:
+            pass
+    path.write_text(ROLE + "\n")
+
+
+def is_orchestrator(payload):
+    if delegated(payload):
+        return False
+    env_role = os.environ.get("AGENT_ROLE", "")
+    if env_role:
+        return env_role == ROLE
+    path = _marker(payload.get("session_id") or "")
+    return bool(path) and path.is_file() and path.read_text().strip() == ROLE
+
+
+def role_hook(payload):
+    event = payload.get('hook_event_name')
+    skill = role_skill()
+    if event == 'UserPromptSubmit':
+        prompt = str(payload.get('prompt') or '')
+        if not delegated(payload) and re.search(r'(?m)^\s*/(?:sk:)?' + re.escape(skill) + r'\b', prompt):
+            mark(payload.get('session_id') or '')
+    elif event == 'PostToolUse' and payload.get('tool_name') == 'Skill':
+        name = str((payload.get('tool_input') or {}).get('skill') or '').split(':')[-1]
+        if name == skill and not delegated(payload):
+            mark(payload.get('session_id') or '')
 
 
 if __name__ == "__main__":

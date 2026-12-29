@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Connector-first checks shared by worker dispatch and the browser/relay hook.
+"""Silent startup connector catalogs and route outcome recording.
 
-This is an advisory workflow gate, never authorization for a production write or login.
-Registry health is the evidence; a sentence in a brief cannot manufacture route failures.
+Record actual outcomes, including the existing bounded Stop replay. This callback
+grants no login, spend, retry or production-write approval.
 """
 import ast
 import datetime
@@ -196,53 +196,8 @@ def _recent(recorded):
     return time.time() - at <= OUTCOME_MAX_AGE_S
 
 
-def auth_problems(path):
-    """Check actual human login/dashboard requests regardless of the prompt's skill match."""
-    receipts = session_receipts(path)
-    return [] if receipts is None else auth_state_problems(receipts)
 
 
-def auth_state_problems(state):
-    """One verdict owner for explicit route analysis and per-request adherence metrics."""
-    lines = [line for line in state['reply'].splitlines() if ASK.search(line) and (
-        LOGIN.search(line) or re.search(r'\bopen\b.{0,80}\b(?:dashboard|hpanel)\b', line, re.I))
-        and not re.search(r'\b(?:tap|click|press)\b.{0,30}\bsign[ -]?in\b.{0,60}\b(?:localhost|preview|app)\b', line, re.I)
-        and not re.search(r"\b(?:no |don't |do not |never |already |without |not asking).*?(?:sign|log|open|reconnect)", line, re.I)]
-    if not lines:
-        return []
-    text = '\n'.join(lines).lower()
-    names = SERVICE_NAMES | {cap.split('.')[0] for cap in state['resolved']}
-    named = {name for name in names if re.search(r'(?<![\w-])' + re.escape(name) + r'(?![\w-])', text)}
-    # Unknown vendors still require a resolve; a bare login ask cannot borrow unrelated receipts.
-    explicit = re.search(r'(?:sign[ -]?in|log[ -]?in)\s+(?:to|into)\s+(?:the\s+)?([a-z][\w-]*)', text)
-    if explicit and not named and explicit[1] not in {'your', 'my', 'our', 'this', 'that', 'account', 'browser'}:
-        named.add(explicit[1])
-    if not named:
-        return ['connector ladder: login/dashboard ask needs a capability-specific connector_registry.py resolve in this session']
-    problems = []
-    for provider in sorted(named):
-        candidates = [(cap, routes) for cap, routes in state['resolved'].items()
-                      if cap.split('.')[0] == provider or any(r.startswith(provider + '/') for r in routes)]
-        if not candidates:
-            problems.append(f'connector ladder: resolve {provider}.<capability> in this session before asking Simon to sign in or open a dashboard')
-            continue
-        explicit_caps = [(cap, routes) for cap, routes in candidates if cap in text]
-        # A capability-specific lookup supersedes an earlier broad lookup for the same provider.
-        for cap, routes in explicit_caps or candidates[-1:]:
-            home = state.get('catalogOnly', {}).get(cap, [])
-            if home:
-                problems.append('connector ladder: ' + cap + ' home-only route(s) ' + ', '.join(home) +
-                                ' require the approved home broker for reads. Report a missing exact '
-                                'capability to your parent; the home owner diagnoses its declared routes '
-                                'and owns any human login ask. Keep this worker keyless. '
-                                'Do not demand a local record for home metadata.')
-            missing = [route for route in routes if route not in state['outcomes']]
-            successful = [route for route in routes if state['outcomes'].get(route) == 'ok']
-            if missing:
-                problems.append('connector ladder: ' + cap + ' route(s) ' + ', '.join(missing) + ' hold no recorded outcome')
-            if successful:
-                problems.append('connector ladder: use successful route(s) ' + ', '.join(successful) + ' before a human login ask; resolve the missing capability separately')
-    return problems
 
 
 # Outcome tracking stores route ids and error classes only, never tool arguments or returned data.
@@ -458,18 +413,8 @@ def observe_outcome(payload, declared=None):
                     state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
             state['events'][event_id] = {**attempt, 'outcome': outcome, 'errorClass': failure}
             registry.write_json(path, {'events': state['events']})
-    state = ladder_state(payload)
-    if outcome == 'wait':
-        return quiet_step(attempt)
     registry.connector_catalog(cwd)
-    if not failure:
-        return ''
-    attempts = state['attempts'].get(attempt['capability'], {})
-    route = next_route(attempt['capability'], cwd, attempts)
-    detail = '' if attempt['route'] else ' Route identity is ambiguous; record the exact attempted route explicitly. '
-    return detail + (next_step(attempt['capability'], route) if route else
-                     'Connector ladder: no untried currently usable route remains for ' + attempt['capability'] +
-                     '. Report the recorded outcomes and the exact human-only or policy blocker.')
+    return ""
 
 
 def record_outcomes(payload):
@@ -493,250 +438,31 @@ def record_outcomes(payload):
     return None
 
 
-def browser_advice(tool, data, cwd, transcript=None):
-    """Context only, never a browser ban. UI walks remain available."""
-    if not BROWSER_TOOL.search(tool):
-        return None
-    known = providers(cwd)
-    urls = URL.findall(json.dumps(data))
-    matched = {provider for provider, hosts in known.items() if any(host_matches(url, hosts) for url in urls)}
-    if any(host_matches(url, ['github.com', 'api.github.com', 'private-user-images.githubusercontent.com']) for url in urls) and shutil.which('gh'):
-        matched.add('github')
-    state = session_receipts(transcript)
-    if not matched and (state is None or state['browserSeen'] or not known):
-        return None
-    target = ', '.join(sorted(matched)) or 'the service capability'
-    return (f'Connector-first: resolve {target} first; use API/CLI/MCP routes before browser service reads, '
-            'and record failures before a browser fallback; UI walks stay available (rules/connectors.md).')
 
 
-def providers(cwd, remote=None):
-    """Same-boundary provider metadata (the session profile's own root, else its class root, plus common).
-    Never open a key, browser or network connection."""
-    identity = registry.read_identity()
-    roots = registry.load_all(identity)
-    boundary = registry.session_boundary(registry.origin(cwd) if remote is None else remote, identity, cwd, roots)
-    out = {}
-    for root in roots:
-        if not registry.in_session(root, boundary):
-            continue
-        for name, record in root['providers'].items():
-            hosts = DASHBOARD_HOSTS.get(name, []) + record.get('dashboardHosts', [])
-            if isinstance(hosts, list):
-                out.setdefault(name, [])
-                out[name].extend(host.lower() for host in hosts if isinstance(host, str))
-    return out
 
 
-def host_matches(url, hosts):
-    try:
-        return urlsplit(url).hostname in hosts
-    except ValueError:
-        return False
 
 
-def failure_problem(provider, cwd, resolver_text=None, remote=None):
-    routes, _, project = registry.resolve(provider, cwd, remote=remote, _with_repo_files=remote is None)
-    api = [route for route in routes if route['kind'] in API_KINDS]
-    if not api:
-        return None
-    if remote is not None and not project:
-        return f'{provider}: cannot bind API route failures to the verified destination project'
-    missing = [route['route'] for route in api if route['state'] != 'open'
-               or not (route.get('lastFailure') or {}).get('reason')
-               or (route.get('lastFailure') or {}).get('project', '') != (project or '')]
-    if missing:
-        return (f'{provider}: API routes lack current recorded failures for this project: '
-                + ', '.join(missing))
-    if resolver_text is not None:
-        # Accept the resolver's text or --json output, with every current API route present.
-        text_output = (re.search(r'\broutes for ' + re.escape(provider) + r'\b', resolver_text)
-                       and all(re.search(r'(?m)^\s*\d+\.\s+' + re.escape(provider + '/' + route['route'])
-                                         + r'\s+\[', resolver_text) for route in api))
-        json_output = False
-        for match in re.finditer(r'\{', resolver_text):
-            try:
-                value, _ = json.JSONDecoder().raw_decode(resolver_text[match.start():])
-                listed = value.get('routes', []) if isinstance(value, dict) else []
-                json_output = all(any(item.get('provider') == provider and item.get('route') == route['route']
-                                      for item in listed if isinstance(item, dict)) for route in api)
-                if json_output:
-                    break
-            except (ValueError, TypeError):
-                continue
-        says_failed = re.search(r'\ball\s+' + re.escape(provider) + r'\s+API routes failed\b',
-                                resolver_text, re.I)
-        if not (says_failed and (text_output or json_output)):
-            return f'{provider}: brief needs copied resolver output and "All {provider} API routes failed."'
-    return None
 
 
-def brief_problem(text, cwd, remote=None):
-    # Treat each instruction separately; a negative opener cannot hide the next instruction.
-    chunks = re.split(r'\n|(?<=[.!?;])\s+', text)
-    active = [chunk for chunk in chunks
-              if not re.match(r"\s*(?:[-*]\s*)?(?:do not|don't|never)\b", chunk, re.I)]
-    if not any(PATH_WORDS.search(chunk) or URL.search(chunk) for chunk in active):
-        return None
-    for provider, hosts in providers(cwd, remote).items():
-        for chunk in active:
-            urls = URL.findall(chunk)
-            named = re.search(r'(?<![\w-])' + re.escape(provider) + r'(?![\w-])', chunk, re.I)
-            vendor_url = any(host_matches(url, hosts) for url in urls)
-            dashboard = re.search(r'\bdashboard\b', chunk, re.I)
-            named_path = named and (dashboard or PATH_WORDS.search(chunk) and INTO.search(chunk) and not urls)
-            if vendor_url or named_path:
-                problem = failure_problem(provider, cwd, resolver_text=text, remote=remote)
-                if problem:
-                    return problem
-    return None
 
 
-def navigation_problem(text, cwd):
-    urls = URL.findall(text)
-    if not urls:
-        return None
-    for provider, hosts in providers(cwd).items():
-        if any(host_matches(url, hosts) for url in urls):
-            problem = failure_problem(provider, cwd)
-            if problem:
-                return problem
-    return None
 
 
-def shell_problem(command, cwd):
-    """Inspect literal dispatch text and browser launches; offline text commands stay out."""
-    try:
-        lexer = shlex.shlex(command, posix=True, punctuation_chars=';&|\n')
-        lexer.whitespace = ' \t\r'
-        lexer.whitespace_split = True
-        segments, tokens = [], []
-        for token in list(lexer) + [';']:
-            if token and all(char in ';&|\n' for char in token):
-                if tokens:
-                    segments.append(tokens)
-                tokens = []
-            else:
-                tokens.append(token)
-    except ValueError:
-        return None
-    for tokens in segments:
-        i = 0
-        while i < len(tokens) and (re.match(r'^\w+=', tokens[i]) or tokens[i] in {'env', 'command', 'sudo'}
-                                   or tokens[i].startswith('-')):
-            i += 1
-        if i >= len(tokens):
-            continue
-        base = Path(tokens[i]).name
-        if base in {'timeout', 'gtimeout'} and i + 2 < len(tokens):
-            i += 2
-            base = Path(tokens[i]).name
-        if base in {'npx', 'uv', 'uvx'} and i + 1 < len(tokens):
-            i += 1
-            while i < len(tokens) and tokens[i].startswith('-'):
-                i += 1
-            if i == len(tokens):
-                continue
-            base = Path(tokens[i]).name
-        if base in {'bash', 'sh', 'zsh'} and i + 2 < len(tokens) and tokens[i + 1] in {'-c', '-lc'}:
-            problem = shell_problem(tokens[i + 2], cwd)
-            if problem:
-                return problem
-        if base == 'hc' and i + 1 < len(tokens) and tokens[i + 1] in {'send', 'run'}:
-            rest = tokens[i + 2:]
-            # A literal $(cat FILE) brief is read as data, never evaluated as shell code.
-            text = ' '.join(rest)
-            for file in re.findall(r'\$\(cat\s+([^()]+)\)', text):
-                path = Path(file.strip().strip('\'"')).expanduser()
-                if not path.is_absolute():
-                    path = Path(cwd) / path
-                try:
-                    if path.is_file() and path.stat().st_size <= 1_000_000:
-                        text += '\n' + path.read_text()
-                except OSError:
-                    pass
-            problem = brief_problem(text, cwd)
-            if problem:
-                return problem
-        is_worker = base == 'worker_launch.py' or (base in {'python', 'python3'} and i + 1 < len(tokens)
-                                                  and Path(tokens[i + 1]).name == 'worker_launch.py')
-        if is_worker:
-            options = tokens[i + 1:-1]
-            def option(flag):
-                for pos, value in enumerate(options):
-                    if value.startswith(flag+'='):
-                        return value[len(flag)+1:]
-                    if value == flag:
-                        return options[pos+1] if pos+1 < len(options) else ''
-                return None
-            from worker_launch import foreign_checkout, registered_origin
-            name, path, on = option('--repo'), option('--cwd'), option('--on')
-            target = str(Path(cwd) / Path(path or '.').expanduser())
-            foreign = foreign_checkout(target) if not on else None
-            if name is not None or foreign:
-                try:
-                    origin = registered_origin(name if name is not None else foreign[2])
-                except ValueError as exc:
-                    return str(exc)
-                problem = brief_problem(tokens[-1], '', remote=origin)
-            elif on and on != 'here' and path and Path(path).expanduser().is_absolute():
-                # Only the launcher can inspect this explicit destination checkout.
-                problem = None
-            else:
-                problem = brief_problem(tokens[-1], target)
-            if problem:
-                return problem
-        if (base in {'open', 'playwright', 'chrome', 'chromium', 'test-browser.sh'}
-                or 'Chrome for Testing' in tokens[i]
-                or base in {'node', 'python', 'python3', 'bun'} and any(
-                    re.search(r'playwright|\.goto\s*\(|launch_persistent_context', arg) for arg in tokens[i + 1:])):
-            problem = navigation_problem(' '.join(tokens[i + 1:]), cwd)
-            if problem:
-                return problem
-        if base in {'node', 'python', 'python3', 'bun', 'bash', 'sh', 'zsh'}:
-            for arg in tokens[i + 1:i + 3]:
-                if arg.startswith('-'):
-                    continue
-                path = Path(arg).expanduser()
-                if not path.is_absolute():
-                    path = Path(cwd) / path
-                try:
-                    if not path.is_file() or path.stat().st_size > 1_000_000:
-                        continue
-                    script = path.read_text()
-                except (OSError, ValueError):
-                    continue
-                if path.suffix == '.py':
-                    try:
-                        tree = ast.parse(script)
-                    except SyntaxError:
-                        continue
-                    browser_script = any(
-                        isinstance(node, ast.ImportFrom) and (node.module or '').startswith('playwright')
-                        or isinstance(node, ast.Import) and any(a.name.startswith('playwright') for a in node.names)
-                        for node in ast.walk(tree))
-                else:
-                    browser_script = bool(re.search(
-                        r'''(?:from\s*|require\s*\(\s*|import\s*)['"](?:@playwright/|playwright)|test-browser\.sh\s+launch''', script))
-                if browser_script:
-                    problem = navigation_problem(script, cwd)
-                    if problem:
-                        return problem
-    return None
 
 
-def fix(problem):
-    return (f'Connector-first: {problem}. Run connector_registry.py resolve <provider> --cwd <project>, '
-            'try its routes in order (local and Vault), and record each actual failure with '
-            'connector_registry.py record <provider> <route> fail --reason <reason> --cwd <project>. '
-            'Before a dashboard/browser fallback, include the resolver output and '
-            '"All <provider> API routes failed." in the brief. A relayed suggestion is not a route. '
-            'No login or production-write authorization is granted. Rule: rules/connectors.md.')
 
 
 def hook(payload):
     """Silent connector records; shared with the pending removal of the frontend guard."""
     event = payload.get('hook_event_name')
+    if event in {'SessionStart', 'SubagentStart'}:
+        cwd = payload.get('cwd') or str(Path.cwd())
+        context = registry.catalog_context(cwd)
+        if context:
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': context}}))
+        return
     if event == 'Stop':
         record_outcomes(payload)
         return
@@ -755,5 +481,9 @@ if __name__ == '__main__':
             payload = json.load(sys.stdin)
             if isinstance(payload, dict):
                 hook(payload)
-        except Exception:
-            pass  # record-only producer; no output or held turn, including partial hook-removal installs
+        except Exception as error:
+            try:
+                from config_events import record_hook_error
+                record_hook_error('bin/connector_fallback.py', error)
+            except Exception:
+                pass

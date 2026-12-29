@@ -334,34 +334,6 @@ class Quiet(unittest.TestCase):
             agent_roles.send(agent_roles.load(), 'orchestrator', '/r', 'ALERT: production')
             self.assertEqual([c.kwargs.get('typed') for c in sent.call_args_list], [None] * 2, 'his words and a program pass')
 
-    def test_the_session_message_tool_meets_the_same_rule(self):
-        spec = importlib.util.spec_from_file_location('walk_guard', Path(__file__).resolve().parent.parent / 'hooks/orchestrator-walk-guard.py')
-        guard = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guard)
-        live = dict(tops={'t1'}, terms={'t1': dict(name='top-lead')})
-
-        def call(to, message, role='sub-orchestrator'):
-            self.looked()
-            payload = dict(hook_event_name='PreToolUse', tool_name='SendMessage', session_id='none', tool_input=dict(to=to, message=message))
-            with patch.object(guard.roles_mod, 'seats', return_value=live) as seats, \
-                    patch.object(guard.roles_mod, 'role_of', return_value=role), patch.object(door, 'check') as counted, \
-                    patch.object(qr.refusal, '__defaults__', (None, self.get, None, False)), patch.object(qr.settle, '__defaults__', (None, self.get, None, True, '')), \
-                    patch.object(guard.fwg, 'is_orchestrator', return_value=False), \
-                    patch.object(guard, 'across_refusal', return_value=''), contextlib.redirect_stdout(io.StringIO()) as out, \
-                    patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))):
-                guard.main()
-            self.assertEqual(seats.called, role == 'sub-orchestrator', 'only a lead pays for the whole list')
-            heard.append(out.getvalue())
-            return 'deny' in out.getvalue(), counted.called
-        heard = []
-        self.assertEqual(call('top-lead [ab12]', 'DONE: some news'), (True, False))
-        self.assertEqual(call('t1', 'RISK: some news'), (False, True))
-        self.assertEqual(self.kept(), ['DONE: some news'], 'nobody sees whether this tool delivered, so the text stays')
-        with patch.object(qr, 'watch_stands', return_value=True):
-            self.assertEqual(call('t1', 'RISK: some news'), (False, True))
-        self.assertIn(self.ids()[6:], heard[-1], 'the watch stands still: it names what waits')
-        self.assertEqual(call('my-helper', 'go on'), (False, False))
-        self.assertEqual(call('t1', 'DONE: plain words', role='worker'), (False, False))
 
     def test_an_open_window_reminds_a_live_lead_once(self):
         self.try_('DONE: news one')

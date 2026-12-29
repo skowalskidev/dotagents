@@ -763,8 +763,41 @@ def count_sends(sent, budget_s=2):
     worker.join(budget_s)
 
 
+
+def native_message_result(payload):
+    """Bookkeeping after SendMessage; no label rule, length rule, note or refusal."""
+    if payload.get('hook_event_name')!='PostToolUse' or payload.get('is_error'):
+        return
+    try:
+        import agent_roles
+        import agent_door
+        import quiet_reports
+        me=os.environ.get('HC_TERMINAL_ID')
+        if not me or agent_roles.role_of(me)!=agent_roles.SUB:
+            return
+        given=payload.get('tool_input') or {}
+        named=re.sub(r'\s*\[[^\]]*\]$','',str(given.get('to') or given.get('recipient') or ''))
+        live=agent_roles.seats() if named else None
+        to=next((a for a in sorted((live or {}).get('tops') or ()) if named in (a,live['terms'][a].get('name'))),'')
+        text=str(given.get('message') or given.get('content') or '')
+        if not to or not text:
+            return
+        response=payload.get('tool_response')
+        if isinstance(response,str):
+            try:response=json.loads(response)
+            except ValueError:response={}
+        proved=isinstance(response,dict) and (response.get('success') is True or response.get('delivered') is True)
+        agent_door.check(to,text)
+        quiet_reports.settle(to,text,proved=proved,transcript=str(payload.get('transcript_path') or ''))
+    except Exception as error:
+        from config_events import record_hook_error
+        record_hook_error('bin/worker_liveness.py',error)
+
 def send_hook(payload):
     """Observe a standalone native send. Hooks never type, retry or stop a terminal."""
+    if payload.get('tool_name')=='SendMessage':
+        native_message_result(payload)
+        return '' 
     command = (payload.get('tool_input') or {}).get('command', '')
     if payload.get('hook_event_name') == 'PostToolUseFailure':
         return lost_report(payload) if 'hc send' in command else ''

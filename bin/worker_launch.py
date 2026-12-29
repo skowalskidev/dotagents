@@ -1413,12 +1413,6 @@ def worker_role(args, run):
     return (lifted, reason) if reason else (role, None)
 
 
-def worktree_guard():
-    import importlib.util
-    spec = importlib.util.spec_from_file_location('worktree_path_guard', Path(__file__).resolve().parents[1] / 'hooks/worktree-path-guard.py')
-    guard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(guard)
-    return guard
 
 
 def launch_worker(args, run, sleep, placement, before_start):
@@ -1455,20 +1449,10 @@ def launch_worker(args, run, sleep, placement, before_start):
             expected_origin, boundary = fallback_source
         elif requested_repo or foreign_home:
             expected_origin = registered_origin(requested_repo or remote_layout[2])
-            problem = connector_fallback.brief_problem(args.brief, '', remote=expected_origin)
-            if problem:
-                return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
             boundary = boundaries.profiles(ident)[boundaries.profile_of(expected_origin,'',ident)]['class']
         else:
             if not requested_dest:
-                problem = connector_fallback.brief_problem(args.brief, cwd)
-                if problem:
-                    return 2, {'name':args.name,'error':connector_fallback.fix(problem)}
                 args.cwd = os.path.abspath(cwd)
-                problem = worktree_guard().start_problem(args.brief, args.cwd, chosen=True)
-                if problem:
-                    return 2, {'name': args.name, 'error': problem + 'with --cwd <that folder>; or name '
-                               f'{args.cwd} in the brief as the folder it works in.'}
             initial_ssh = ((registry_machine(args.on) or {}).get('ssh') or args.on) if requested_dest and args.on else None
             if requested_dest and args.on and placement is None:
                 args.cwd = destination_cwd(args.cwd,args.on,run,ssh_on=initial_ssh)
@@ -1527,9 +1511,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         profile = boundaries.profile_of(expected_origin,args.cwd,ident)
     except (ValueError,OSError) as exc:
         return 2, {'name': args.name, 'error': str(exc)}
-    problem = connector_fallback.brief_problem(args.brief, args.cwd, remote=expected_origin)
-    if problem:
-        return 2, {'name': args.name, 'error': connector_fallback.fix(problem)}
     if getattr(args,'required_profile',None) and profile != args.required_profile:
         return 2, {'error':'source and destination credential profiles differ'}
     target_boundary = boundaries.profiles(ident)[profile]['class']

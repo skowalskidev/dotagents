@@ -62,13 +62,7 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
-      "timeout": 5,
-      "foreground": false
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
+      "command": "$HOME/.agents/bin/agent_roles.py role-hook",
       "timeout": 5,
       "foreground": false
     },
@@ -80,19 +74,7 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/scenario-handoff-guard.py",
-      "timeout": 8,
-      "foreground": false
-    },
-    {
-      "type": "command",
       "command": "$HOME/.agents/hooks/merge-record-guard.py context",
-      "timeout": 8,
-      "foreground": false
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/hooks/config-branch-gate.py",
       "timeout": 8,
       "foreground": false
     },

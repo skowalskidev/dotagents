@@ -2896,9 +2896,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     for r in rows:
         if r.get('state', 'queued') in alloc.FILLABLE and brief_hold(r, ts):
             why = r['brief_refused']['reason'][:200]
-            out.append('%s waits, retried within %d min: %s' % (r['label'], BRANCH_RETRY_S // 60, why)
-                       if why.startswith('Branch held:') else 'BRIEF REFUSED: %s skipped after %d refusal(s); fix its brief now: %s'
-                       % (r['label'], r['brief_refused'].get('tries', 1), why))
+            out.append('%s waits, retried within %d min: %s' % (r['label'], BRANCH_RETRY_S // 60, why))
     out += ['OTHER PROJECT: %d unlaunched row(s) belong to %s; run work_queue.py check there, launch none from here'
             % (n, home) for home, n in sorted(elsewhere.items())]
     queued = sum(1 for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r))
@@ -3670,7 +3668,7 @@ def release_claim(rows, row, reason):
     if asked_by_name(row):
         row['not_started'] = str(reason)[:300]
     if brief_guard(reason):
-        # Its brief fails the same check on every machine: retrying it first would hold every free slot.
+        # The branch has a live writer: let other rows use the free slot until the next owner check.
         prior = row.get('brief_refused') or {}
         same = prior.get('brief') == brief_digest(row)
         row['brief_refused'] = {'at': now_ts(), 'reason': str(reason)[:300], 'brief': brief_digest(row),
@@ -3691,10 +3689,8 @@ def brief_digest(row):
     return hashlib.sha256((row.get('brief') or '').encode()).hexdigest()[:16]
 
 
-BRIEF_RETRY_S = 30 * 60
-BRIEF_RETRY_MAX_S = 8 * 3600   # the same refused brief doubles its wait up to this (54 refusals on 21-22 Dec 2026)
 BRANCH_RETRY_S = 5 * 60  # a branch frees the moment its worker ends: never doubled
-BRIEF_GUARDS = ('Connector-first:', 'Branch held:')
+BRIEF_GUARDS = ('Branch held:',)
 
 
 def brief_guard(reason):
@@ -3703,16 +3699,14 @@ def brief_guard(reason):
 
 
 def brief_hold(row, ts):
-    """The skip reason while a refused brief waits for its fix, or None once it is retried."""
+    """The short retry window for an existing branch writer; retired connector refusals never hold work."""
     refused = row.get('brief_refused') or {}
+    if not str(refused.get('reason') or '').startswith('Branch held:'):
+        return None
     if refused.get('brief') and refused['brief'] != brief_digest(row):
         return None
-    held = str(refused.get('reason')).startswith('Branch held:')
-    wait = BRANCH_RETRY_S if held else min(BRIEF_RETRY_MAX_S, BRIEF_RETRY_S * 2 ** (min(refused.get('tries', 1), 10) - 1))
-    if refused and ts - refused.get('at', 0) < wait:
-        if held:
-            return refused['reason'][:160]
-        return 'brief refused at launch; fix the brief (work_queue.py check names the guard): ' + refused['reason'][:120]
+    if ts - refused.get('at', 0) < BRANCH_RETRY_S:
+        return refused['reason'][:160]
     return None
 
 

@@ -1044,20 +1044,20 @@ class ClaimedLaunch(unittest.TestCase):
         self.assertIn('reclaimed 0 absent claim(s); kept 2 live, 1 unverified', out.getvalue())
 
     def test_a_brief_guard_refusal_steps_aside_so_the_next_item_takes_the_slot(self):
-        refusal = 'Connector-first: supabase: API routes lack current recorded failures. Rule: rules/connectors.md.'
+        refusal = 'Branch held: live worker box/t19h holds this branch.'
         with patch('worker_launch.launch', return_value=(2, {'error': refusal})):
             self.assertEqual(wq.cmd_launch(self.args), 1)
         refused = wq.alloc.read_parked()[0]
         self.assertEqual(refused['state'], 'queued')
-        self.assertTrue(refused['brief_refused']['reason'].startswith('Connector-first'))
+        self.assertTrue(refused['brief_refused']['reason'].startswith('Branch held:'))
         loads = {'box': dict(LOAD), 'mac': dict(LOAD)}
         ts = refused['brief_refused']['at']
         nxt = dict(row('next item', at=99), cwd=self.row['cwd'], agent='codex')
         picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + 60)
         self.assertEqual(picked['label'], 'next item', why)
         found, _, _ = wq.findings([refused], {}, ts=ts + 60, machines=MACHINES)
-        self.assertTrue(any(f.startswith('BRIEF REFUSED: run pinned suite') for f in found), found)
-        picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + wq.BRIEF_RETRY_S + 1)
+        self.assertTrue(any(f.startswith('run pinned suite waits, retried within 5 min: Branch held:') for f in found), found)
+        picked, _, why = wq.select([dict(refused, at=0), nxt], MACHINES, loads, ts + wq.BRANCH_RETRY_S + 1)
         self.assertEqual(picked['label'], 'run pinned suite', why)
         # A transient refusal is never held.
         wq.write([self.row])
@@ -2479,11 +2479,11 @@ class SourceSettlesRow(unittest.TestCase):
         read.assert_called_once_with(Path(args.root).resolve(), timeout=wq.PR_READ_S, fresh=True)
         self.assertGreaterEqual(wq.PR_READ_S, 15)
 
-    def test_a_refused_brief_waits_longer_each_time_until_it_changes(self):
+    def test_a_held_branch_keeps_a_short_retry_until_the_brief_changes(self):
         r = dict(self.row, brief='call the service')
-        for tries, wait in ((1, 1800), (2, 3600), (3, 7200)):
+        for tries, wait in ((1, 300), (2, 300), (3, 300)):
             with redirect_out(), patch.object(wq, 'now_ts', return_value=self.NOW):
-                wq.release_claim([r], dict_claim(r), 'Connector-first: route')
+                wq.release_claim([r], dict_claim(r), 'Branch held: live worker box/t19h')
             self.assertEqual(r['brief_refused']['tries'], tries)
             self.assertTrue(wq.brief_hold(r, self.NOW + wait - 1))
             self.assertIsNone(wq.brief_hold(r, self.NOW + wait))

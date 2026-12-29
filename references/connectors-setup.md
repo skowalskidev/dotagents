@@ -183,26 +183,22 @@ routes and owns any human auth ask under the existing gate; a worker reports to 
 than asking Simon to sign in. A missing local provider or an agent's claim about the broker grants
 no remote login, credential copy or permission to skip the home owner's diagnosis.
 NUMBER: zero `record` demands for a provider absent from the worker's registry.
-TEST: the text/JSON receipt and actual route-analysis fixtures in `bin/connector_fallback.test.py` leave
-catalog-only outcomes advisory, reject premature sign-in asks and still block an untried native route.
+TEST: `bin/connector_fallback.test.py` records route outcomes without advisory output; `bin/connector_registry.test.py` preserves boundary and route identity.
 NUMBER: every route id in the boundary's roots appears once in the route index, with ordered chains
 for every declared capability; no project provisioning filter hides a fallback.
 TEST: `bin/connector_registry.test.py` checks complete coverage, refresh, export fields and boundaries;
-`bin/connector_fallback.test.py` checks the injected worker brief and remote metadata transport.
+`bin/connector_registry.test.py` checks worker catalogs and remote metadata transport.
 
-DO let `hooks/connector-first-guard.py` record actual connector outcomes and supply the next untried
-usable route after PostToolUse or PostToolUseFailure. PermissionDenied records classifier failures
-without retry permission; silent transcript replay records pre-tool refusals. Logs contain only
+DO let `bin/connector_fallback.py hook` record actual connector outcomes after PostToolUse or PostToolUseFailure.
+PermissionDenied records classifier failures without retry permission. Logs contain only
 route identifiers and error classes, never arguments, queries or returned data. An ambiguous connector
 alias requires an explicit record of the exact route, never a guessed success for every candidate.
 DO continue the same requested capability on the next authorized route; keep a quiet-window or policy
 restriction on every route it covers. Before retrying a send, verify delivery to prevent duplicates.
 The hook performs no service call and grants no login, spend or production-write approval.
-DO finish with a blocked read/send only after the usable route ladder is exhausted; Route analysis identifies an
-operational blocked claim with an untried route and names the exact next step. A read success does
+DO finish with a blocked read/send only after the usable route ladder is exhausted. The agent names the exact next step when a usable route remains. A read success does
 not clear a send. Ordinary progress, unrelated tools and exhausted ladders finish quietly.
-TEST: a simulated hosted Slack 404 names `slack/codex-app`; a blocked send remains unproven until its routes
-have actual outcomes. These are isolated fixtures, never live sends or synthetic live health records.
+TEST: a simulated hosted Slack 404 records one route failure without a note or refusal. These are isolated fixtures, never live sends or synthetic live health records.
 
 ### Auth ask: say how it worked, lead with a device code, record the lifetime
 
@@ -223,15 +219,13 @@ DO offer a durable alternative, as one `Your call` line, only for a read-only ro
 DON'T propose a longer session, a weaker MFA or a shared key as the durable route.
 TEST: an auth ask quotes the resolver's last-success line and a post-login record carries a lifetime.
 
-DO apply `bin/connector_fallback.py` before a dashboard/browser fallback in a worker brief, relay or
-navigation. Include the provider's complete resolver output (text or `--json`) and the sentence
+DO apply `rules/connectors.md` before a dashboard/browser fallback in a worker brief, relay or navigation. Include the provider's complete resolver output (text or `--json`) and the sentence
 `All <provider> API routes failed.` in a fallback brief. Each `api` or `env` route needs a recorded
 failure newer than its success, less than 24 hours old, with a reason for this project. A claim in
-the brief alone clears nothing. A dashboard navigation checks the same recorded outcomes.
+the brief alone clears nothing. The agent checks the same recorded outcomes before dashboard navigation.
 DO declare additional exact vendor dashboard hostnames in the provider's optional `dashboardHosts`
-list in its private registry record; no URLs, wildcards or app-preview hosts. Built-in public vendor
-defaults live in the shared checker. Documentation hosts and unrelated previews pass.
-TEST: `bin/connector_fallback.test.py` pins rejected relays, recorded-failure fallbacks and preview navigation.
+list in its private registry record; no URLs, wildcards or app-preview hosts. Keep these declarations as route metadata; ordinary documentation and previews remain available.
+TEST: `bin/connector_fallback.test.py` pins silent outcome recording and startup catalog information.
 
 ### Migrating legacy manifests
 
@@ -379,18 +373,16 @@ Simon's words, 2026-12-12: "doesn't try roundabout workarounds when connectors a
 
 DO apply this section alongside Capability diagnosis before reporting a route failed.
 
-DO resolve the exact service capability before the first account-service step. Browser tools receive
-connector-first context; UI walks, local previews and ordinary browsing remain available. Known vendor
+DO resolve the exact service capability before the first account-service step. UI walks, local previews and ordinary browsing remain available. Known vendor
 dashboards also require recorded API, CLI, MCP and app-route failures before fallback. The shared owner
-is `bin/connector_fallback.py`, called by `hooks/connector-first-guard.py` and explicit route analysis.
+for outcome recording is `bin/connector_fallback.py`; the agent applies the route checks before acting.
 
 DO ask for human login or dashboard access only after this session's completed resolver output and
 recorded outcomes cover every returned route. A command with no result is no receipt; an unrelated
 provider's lookup cannot clear the ask. A successful route serves the read; resolve a different missing
 capability separately. Empty resolution is valid evidence: check exposed tools and authenticated CLIs,
 offer `/sk:setup-connectors`, then use the authorized no-API path (e.g. OS metrics for an unconfigured
-hosting vendor). TEST: `bin/connector_fallback.test.py`, `bin/skill_match.test.py` and
-`bin/routing_check.test.py` replay missing resolve, incomplete outcomes and their valid controls.
+hosting vendor). TEST: `bin/connector_registry.test.py` checks resolver output and route outcomes.
 
 ### GitHub media and asset reads
 

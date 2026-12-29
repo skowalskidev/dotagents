@@ -688,7 +688,6 @@ class Progress(unittest.TestCase):
                 # evidence. The launcher's own suite exercises the evidence refusals.
                 with ExitStack() as stack:
                     managers=(
-    patch.object(launch.connector_fallback,'brief_problem',return_value=''),
                             patch.object(launch,'identity',return_value={}),
                             patch.object(launch,'targets',return_value=(remote,remote)),
                             patch.object(launch,'checkout_origin',return_value='https://github.com/example/project'),

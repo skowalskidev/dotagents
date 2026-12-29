@@ -362,9 +362,8 @@ DO inspect pending work on the same concern before branching. Reuse the owning s
 it is active; never stage or land another session's WIP. Validate the final change and commit with
 `-F`. Review `git diff origin/main...config-update/<slug>` before sync. Preserve the live checkout
 until the validated change lands. A branch name is not proof of authorization or readiness.
-DO own landing of the branch you draft: `hooks/config-branch-gate.py` claims it at `git worktree add -b`
-(or run `python3 ~/.agents/bin/config_branches.py claim config-update/<slug>`) and blocks hand-back
-until it lands, or `config_branches.py block <branch> "<blocker; next action>"` / `supersede <branch>
+DO own landing of the branch you draft: `bin/config_branches.py hook` silently records its owner after `git worktree add -b`.
+If its claim is missing, run `python3 ~/.agents/bin/config_branches.py claim config-update/<slug>`. Land it, or `config_branches.py block <branch> "<blocker; next action>"` / `supersede <branch>
 "<evidence>"` records why not. DO adopt an ADOPTABLE branch named at session start (no live owner, idle
 over 4 h): `config_branches.py adopt <branch>`, merge origin/main into it (never rebase), keep both sides'
 intent, land it (the land check runs the suite); or supersede it with evidence. DON'T drop or ignore it.

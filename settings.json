@@ -32,31 +32,11 @@
         ]
       },
       {
-        "matcher": "Agent|Task|SendMessage",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
-            "timeout": 5
-          }
-        ]
-      },
-      {
         "matcher": "mcp__.*",
         "hooks": [
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/work-resource-guard.sh"
-          }
-        ]
-      },
-      {
-        "matcher": "mcp__.*(supabase|stripe|revenuecat|firebase|postgres|aws|gcloud|posthog|sentry|cloudflare|vercel)__.*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/orchestrator-walk-guard.py",
-            "timeout": 15
           }
         ]
       },
@@ -76,41 +56,6 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/outbound-message-guard.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|Task",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/worktree-path-guard.py",
-            "timeout": 10
-          }
-        ]
-      },
-      {
-        "matcher": "Edit|Write|MultiEdit|NotebookEdit",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/worktree-path-guard.py",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/mainstream-first-guard.py",
-            "timeout": 5
-          }
-        ]
-      },
-      {
-        "matcher": "Agent|Task|mcp__.*(navigate|new_page|browser.*(launch|open)).*|mcp__.*(chrome[-_]devtools|claude[-_]in[-_]chrome|playwright|cua_repl).*",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
             "timeout": 10
           }
         ]
@@ -168,7 +113,7 @@
           },
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/foreground-wait-guard.py",
+            "command": "$HOME/.agents/bin/agent_roles.py role-hook",
             "timeout": 5
           }
         ]
@@ -208,7 +153,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
             "timeout": 10
           }
         ]
@@ -230,6 +175,16 @@
             "type": "command",
             "command": "$HOME/.agents/bin/obligations.py hook",
             "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "SendMessage",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
+            "timeout": 15
           }
         ]
       }
@@ -388,8 +343,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
-            "timeout": 10
+            "command": "$HOME/.agents/bin/machine_allocator.py event",
+            "async": true
           }
         ]
       },
@@ -397,8 +352,8 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/bin/machine_allocator.py event",
-            "async": true
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
+            "timeout": 10
           }
         ]
       }
@@ -461,7 +416,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
             "timeout": 10
           }
         ]
@@ -473,7 +428,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
             "timeout": 10
           }
         ]
@@ -495,7 +450,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.agents/hooks/connector-first-guard.py",
+            "command": "$HOME/.agents/bin/connector_fallback.py hook",
             "timeout": 10
           }
         ]

@@ -11,7 +11,7 @@ else runs, on any machine", by hand and past the allocator and the queue. Two se
 
 THE TABLE is `decisions.owners` in contracts/agent_roles.json. Nothing here names an owner or a command of its own.
 
-  refusal()   before the send (hooks/orchestrator-walk-guard.py for `hc send` and SendMessage, bin/worker_liveness.py dispatch for
+  refusal()   before the send (bin/worker_liveness.py dispatch for
               agent_roles.py send). A CLEAR stop or first place outside the sender's area is held, and the owner's command is printed.
               Clear means no other reading is likely. A doubtful one goes out, and so does every order that places work or starts or
               ends a worker: a word check that held those would hold normal talk.

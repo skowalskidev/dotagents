@@ -8,7 +8,7 @@
 
 A check that a script ran says nothing about its outcome (24 Dec 2026: about three of four real-use checks counted only
 that). Each number here is read from what reached him, through the parser that already owns it: reply length and his part
-(reply_shape.py), links (hooks/bare-reference-guard.py), asks he typed again (kpi.py), merges he ordered
+(reply_shape.py), links (bin/reference_links.py), asks he typed again (kpi.py), merges he ordered
 and merge orders that got no row (decision_ledger.py, over the chats ask_audit.py lists) and the machine a worker started
 on (the placement rows). Only counts are stored, never his words.
 
@@ -45,7 +45,7 @@ LATER, FEW = 1.25, 8  # an estimate a quarter later is clear; under eight judged
 
 
 def guard():
-    spec = importlib.util.spec_from_file_location("bare_reference_guard", HERE.parent / "hooks/bare-reference-guard.py")
+    spec = importlib.util.spec_from_file_location("bare_reference_guard", HERE.parent / "bin/reference_links.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

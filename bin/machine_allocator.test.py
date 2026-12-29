@@ -1372,7 +1372,6 @@ class SleepQuiet(unittest.TestCase):
                         ('started',(True,'')),('record_priority',None)]:
                     api.enter_context(mock.patch.object(wl,name,return_value=value))
                 api.enter_context(mock.patch.object(wl,'update_admission',side_effect=lambda *a:contextlib.nullcontext(destination_admitted)))
-                api.enter_context(mock.patch.object(wl.connector_fallback,'brief_problem',return_value=None))
                 # In this fixture the native launcher is the sole model substitution.
                 rc,res=launch_real(args,run=transport,sleep=lambda *_:None,**options)
                 if not destination_admitted:

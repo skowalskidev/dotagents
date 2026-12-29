@@ -2,20 +2,17 @@
 """Ownership records for config-update/* branches, so a drafted change cannot be lost.
 
 A drafting session owns its branch until it lands. This module keeps one JSON record per branch in
-<git-common-dir>/agent-config-branches/ (shared by every worktree) and answers three questions:
-
-  stop-gate   which unlanded branches this session owns with no recorded blocker (the Stop hook blocks
-              hand-back on them, the way the ship gate blocks an unrecorded PR head);
+<git-common-dir>/agent-config-branches/ (shared by every worktree) and answers these questions:
   landable    which unlanded branches are finished (last commit over LAND_AFTER_MIN old, clean worktree) and
               have no live owner (no lander or process working in the worktree; for another session's
-              branch, no heartbeat in that window either): the Stop hook and SessionStart name them so each
+              branch, no heartbeat in that window either): SessionStart names them so each
               lands at the next turn boundary, one at a time, instead of waiting for the session's end;
   adoptable   which unlanded branches have no live owner (idle longer than ADOPT_AFTER_HOURS), for the
               SessionStart note and the next config-touching session to adopt;
   records     claim, block (a blocker AND its next action), supersede (evidence) and adopt.
 
 A branch counts as landed when origin/main contains it. Activity is the newer of the last commit and the
-owner's last heartbeat; the Stop hook refreshes the heartbeat on every turn of the owning session.
+owner's last recorded activity.
 """
 import argparse
 import json
@@ -30,7 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 
 # 4 h: past the longest leased suite run plus its queue (65 min) with margin, and the cadence of the
-# config repo's own fetch stamp; a live session's Stop hook refreshes the heartbeat every turn, so only a
+# config repo's own fetch stamp and recorded activity, so only a
 # session idle for the whole window loses the claim, and adopting is a merge plus a validated landing.
 ADOPT_AFTER_HOURS = 4
 # A branch whose last commit is this old, in a clean worktree, is finished: land it at the next turn boundary
@@ -93,6 +90,9 @@ def claim(root, branch, session, now=None, how="claimed"):
                         "status": "owned", "note": how})
 
 
+
+
+
 def heartbeat(root, session, now=None):
     now = now or time.time()
     for branch in unlanded(root):
@@ -100,15 +100,17 @@ def heartbeat(root, session, now=None):
         if data.get("session") == session:
             save(root, branch, dict(data, heartbeat=now))
 
-
 def block(root, branch, session, reason, now=None, by=""):
     """Record a blocker. `by="marshal"` marks a failed landing, which the owner's next turn must fix
-    (failed_lands); an owner's own blocker carries no `by`."""
+    in its branch status; an owner's own blocker carries no `by`."""
     if len(reason.split()) < 4:
         raise ValueError("a blocker needs the blocker AND its next action, in at least 4 words")
     data = load(root, branch)
     save(root, branch, dict(data, session=data.get("session") or session, heartbeat=now or time.time(),
                             status="blocked", note=reason, blocked_by=by))
+
+
+
 
 
 def failed_lands(root, session):
@@ -122,7 +124,6 @@ def failed_lands(root, session):
             rows.append((branch, data.get("note", "")))
     return rows
 
-
 def supersede(root, branch, evidence, now=None):
     if len(evidence.split()) < 4:
         raise ValueError("superseding needs the evidence (the landed sha or PR that replaces it)")
@@ -130,10 +131,6 @@ def supersede(root, branch, evidence, now=None):
                             note=evidence))
 
 
-def stop_gate(root, session):
-    """Branches this session owns that are unlanded and carry no blocker or supersede record."""
-    return [b for b in unlanded(root)
-            if load(root, b).get("session") == session and load(root, b).get("status", "owned") == "owned"]
 
 
 def adoptable(root, hours=ADOPT_AFTER_HOURS, now=None, exclude_session=""):
@@ -197,7 +194,32 @@ def session_from_env():
     return re.sub(r"[^A-Za-z0-9._-]", "", os.environ.get("CLAUDE_CODE_SESSION_ID", ""))
 
 
+
+WORKTREE_ADD = re.compile(r"git\b[^\n;&|]*\bworktree\s+add\b[^\n;&|]*?\s-b\s+(config-update/[A-Za-z0-9._-]+)")
+
+
+def hook(payload):
+    """Record a created branch's owner after the command, without advice or refusal."""
+    if payload.get('hook_event_name') != 'PostToolUse':
+        return
+    session=re.sub(r'[^A-Za-z0-9._-]','',str(payload.get('session_id') or ''))
+    found=WORKTREE_ADD.search(str((payload.get('tool_input') or {}).get('command') or ''))
+    if session and found:
+        claim(os.environ.get('AGENT_HOME',str(Path.home()/'.agents')),found.group(1),session)
+
 def main(argv=None):
+    if (sys.argv[1:] if argv is None else argv) == ['hook']:
+        try:
+            payload=json.load(sys.stdin)
+            if isinstance(payload,dict):
+                hook(payload)
+        except Exception as error:
+            try:
+                from config_events import record_hook_error
+                record_hook_error('bin/config_branches.py',error)
+            except Exception:
+                pass
+        return 0
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--root", default=str(Path.home() / ".agents"))
     sub = ap.add_subparsers(dest="cmd", required=True)

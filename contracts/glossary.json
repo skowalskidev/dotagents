@@ -1,6 +1,8 @@
 {
   "_doc": "The config's one glossary: each term, what it means here, the page that uses the term, and under `names` the parts that carry it. Read it before naming anything; method: references/code-best-practices.md § Use the industry's name. bin/config-land-check.py refuses a landing that adds a bin/, hooks/, skill, reference or agent role name no row covers: list the name under its term, or add a row with term, means, source (a page you opened, or `none found: <what you searched>`) and names.",
   "terms": [
+    {"term": "capability receipt", "means": "recorded evidence for a chosen capability, reused by landing validation and measurements", "source": "none found: existing repository receipt reader moved unchanged", "names": ["capability_receipts"]},
+    {"term": "reference link", "means": "a clickable reference plus the shared reader that formats and measures it", "source": "none found: existing repository reference reader moved unchanged", "names": ["reference_links"]},
     {"term": "Stop hook", "means": "a native hook at the end of an agent turn; here it holds only a human input that has no final reply, while other producers record silently", "source": "https://code.claude.com/docs/en/hooks#stop", "names": ["one_reply"]},
     {"term": "orchestrator", "means": "the lead that breaks work down, hands it to workers and puts their results together", "source": "https://www.anthropic.com/engineering/building-effective-agents", "names": []},
     {"term": "worker", "means": "an agent that does one delegated part and returns its result", "source": "https://www.anthropic.com/engineering/building-effective-agents", "names": []},
