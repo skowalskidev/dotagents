@@ -46,8 +46,8 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
     item = dict(id='product-42', source='product', pr='42', repo='o/r', merge_sha='a'*40,
                 landed_at=ob.DELIVERY_FROM+1, state='open')
     saved = []
-    files = [dict(filename='docs/use.md'), dict(filename='tests/test_use.py')]
-    changed = [2]
+    files = [dict(filename=n) for n in ('docs/use.md', 'tests/test_use.py', 'README.md', 'server/README.md', 'NOTES.md')]
+    changed = [len(files)]
     def route(args):
         return files if '/files?' in args[1] else dict(body='## Deploy TLDR\n\n1. Merge.\n', base=dict(ref='main'), changed_files=changed[0])
     with patch.object(ob, 'store_lock', side_effect=lambda *a, **k: contextlib.nullcontext()), \
@@ -66,7 +66,7 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
         check(recorded['state'] == 'closed' and recorded['delivery'].get('no_smoke'), 'replaying the saved delivery lost closure or the gap note')
         check(not ob.delivered(dict(item, delivery=dict(delivery, smoke=dict(result='fail')))), 'a gap note hid a failed smoke')
         check(read('failure')[0] == 'open', 'a failed docs deploy closed')
-        for names in ([dict(filename='server/run.py')], [], [dict(filename='docs/use.md')]*100,
+        for names in ([dict(filename='server/run.py')], [dict(filename='src/content/price.md')], [], [dict(filename='docs/use.md')]*100,
                       [dict(filename='docs/use.md', previous_filename='server/run.py')]):
             files[:], changed[0] = names, len(names) if len(names) < 100 else 101
             check(read('success')[0] != 'observed', 'product, unread, truncated or renamed product files bypassed Smoke')
