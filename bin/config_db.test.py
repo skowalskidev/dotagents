@@ -469,6 +469,16 @@ class Real(unittest.TestCase):
         with mock.patch.object(db, "psql_path", return_value=str(client)):
             self.assertTrue(self.good("do", "task_add", "title=the pooler failed", "area=plan")["queued"])
 
+    def test_the_words_of_a_refused_row_never_say_over_the_plan(self):
+        """A bad row that quoted "payment required" was taken for the plan's refusal and held every write behind it."""
+        self.connect(port=1)
+        for result in ("payment required", "pass"):
+            self.assertTrue(self.good("add", "evidence", f"commit_sha={SHA}", "check_name=x", f"result={result}")["queued"])
+        self.connect()
+        self.assertEqual(call("send")[1]["sent"], 1)
+        room = db.waiting_room("personal")
+        self.assertEqual((len(db.kept(room)), len(db.kept(room, "refused"))), (0, 1))
+
     def test_each_machine_keeps_its_reading_for_the_others_once_a_day(self):
         self.good("read", "task_open")
         with mock.patch.object(db, "of_a_test", return_value=False), mock.patch.dict(os.environ, CONFIG_DB_MACHINE="box"):

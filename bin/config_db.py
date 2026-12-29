@@ -261,7 +261,8 @@ def query(profile, login, sql, limit_s=ANSWER_S):
         return json.loads(done.stdout or "[]")
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
     said = " ".join(done.stderr.split())[-300:]
-    if RESTRICTED.search(done.stderr) or error and error.group(1) == "25006":
+    # Only the server's own error decides: an error with a code quotes the row in its DETAIL, and a row may hold any words.
+    if error.group(1) == "25006" if error else RESTRICTED.search(done.stderr):
         raise Restricted(f"{REFUSES_US}, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
     # Class 57, 08, 53 and XX: the server is stopping, the line broke, it is full, the pooler failed. Not an answer to this statement.
     if error and error.group(1)[:2] not in ("57", "08", "53", "XX"):
