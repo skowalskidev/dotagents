@@ -472,8 +472,8 @@ class Real(unittest.TestCase):
     def test_the_words_of_a_refused_row_never_say_over_the_plan(self):
         """A bad row that quoted "payment required" was taken for the plan's refusal and held every write behind it."""
         self.connect(port=1)
-        for result in ("payment required", "pass"):
-            self.assertTrue(self.good("add", "evidence", f"commit_sha={SHA}", "check_name=x", f"result={result}")["queued"])
+        for task in (["task_id=payment required"], []):  # the server's message quotes the bad value
+            self.assertTrue(self.good("add", "evidence", f"commit_sha={SHA}", "check_name=x", "result=pass", *task)["queued"])
         self.connect()
         self.assertEqual(call("send")[1]["sent"], 1)
         room = db.waiting_room("personal")
