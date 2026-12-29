@@ -421,11 +421,16 @@ def active_standing(root):
     return [d for d in state.values() if d.get('kind')=='standing' and d['status']=='active']
 
 
+def pinned_class_pr(pr, number, slug, head):
+    """The identity a class request needs before a route, login or journal can decide anything."""
+    return (isinstance(pr, dict) and str(pr.get('number')) == str(number)
+            and str(pr.get('url', '')).lower() == f'https://github.com/{slug}/pull/{number}'.lower()
+            and bool(re.fullmatch(r'[0-9a-f]{40}', head or '')) and head == pr.get('headRefOid'))
+
+
 def _class_lookup(state, number, pr, slug, head, spec, login=""):
     import monitoring_only
-    if (not isinstance(pr,dict) or str(pr.get('number'))!=str(number) or
-            str(pr.get('url','')).lower()!=f'https://github.com/{slug}/pull/{number}'.lower() or
-            not re.fullmatch(r'[0-9a-f]{40}', head or '') or head!=pr.get('headRefOid')):
+    if not pinned_class_pr(pr, number, slug, head):
         return None
     files = pr.get('files')
     inventory = (isinstance(files,list) and files and type(pr.get('changedFiles')) is int
@@ -494,6 +499,8 @@ def _session_worker_login(root):
 
 def class_order_for(root, number, pr=None, repo=None, head=None, state=None):
     """Return a scoped policy decision only for an explicitly identified repository and pinned PR."""
+    if not repo or not pinned_class_pr(pr, number, repo, head):
+        return None
     import monitoring_only
     if not repo or repo.lower()!=monitoring_only.origin_slug(root).lower() or not re.fullmatch(r'[1-9]\d*',str(number)):
         return None

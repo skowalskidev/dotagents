@@ -42,6 +42,24 @@ def check(ok: bool, msg: str) -> None:
         print("FAIL:", msg)
 
 
+def test_an_unpinned_class_lookup_does_no_login_or_journal_read(dl):
+    import monitoring_only
+    head = 'a' * 40
+    with patch.object(monitoring_only, 'origin_slug', side_effect=AssertionError('unneeded origin read')), \
+         patch.object(dl, '_session_worker_login', side_effect=AssertionError('unneeded login read')), \
+         patch.object(dl, 'policy_states', side_effect=AssertionError('unneeded journal read')):
+        for facts in (None, {}, {'number': 7, 'url': 'https://github.com/o/r/pull/7', 'headRefOid': 'b'*40}):
+            check(dl.class_order_for(PROJECT, '7', facts, 'o/r', head) is None,
+                  'an unpinned class request is rejected before any route or journal read')
+    facts = dict(number=7, url='https://github.com/o/r/pull/7', headRefOid=head)
+    with patch.object(monitoring_only, 'origin_slug', return_value='o/r'), \
+         patch.object(monitoring_only, 'spec_for', return_value=({}, None)), \
+         patch.object(dl, '_class_lookup', return_value={'checked': True}) as lookup:
+        check(dl.class_order_for(PROJECT, '7', facts, 'o/r', head, state={}) == {'checked': True},
+              'a pinned request still reaches the full class decision owner')
+        check(lookup.call_count == 1, 'the pinned request is checked once')
+
+
 def setup() -> dict:
     (TMP / "bin").mkdir()
     gh = TMP / "bin" / "gh"
@@ -3365,6 +3383,7 @@ def main() -> int:
     env = setup()
     sys.path.insert(0, str(ROOT / "bin"))
     import decision_ledger as dl
+    test_an_unpinned_class_lookup_does_no_login_or_journal_read(dl)
     test_an_empty_git_folder_is_no_checkout(dl)
     test_the_order_of_several_pull_requests(dl)
     test_a_headless_chat_orders_nothing(dl)
