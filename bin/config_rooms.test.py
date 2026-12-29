@@ -79,7 +79,7 @@ class Login(Case):
         import quota_resume as quota
         windows = {"five_hour": {"pct": pct, "resets_at": time.time() + 900}} if windows is None else windows
         meter = {"windows": windows, "read_at": at or 1000, "accounts": {"9999999999": {"account": who, "read_at": 2000, "windows": windows}}}
-        with mock.patch.object(quota, "read_json", return_value=meter), mock.patch.object(quota, "login_address", return_value=who), \
+        with mock.patch.object(quota, "read_json", return_value=meter), mock.patch.object(quota, "login_key", return_value={'account': who}), \
                 mock.patch.object(quota, "claude_windows", return_value=windows), mock.patch.object(quota, "threshold", return_value=95.0), \
                 mock.patch.object(rooms, "codex_account", return_value=who):
             return rooms.login_room(agent)
@@ -91,6 +91,25 @@ class Login(Case):
         self.assertNotEqual(room["name"], self.read(who="you@example.com")["name"])
         full = self.read(pct=96)
         self.assertEqual((full["free"], full["why"]), (False, "five_hour is at 96 %"))
+
+    def test_two_organizations_have_distinct_rooms_and_the_legacy_name_stays(self):
+        import hashlib
+        import quota_resume as quota
+        account, now = 'you@acme.example', time.time()
+        windows = {'seven_day': {'pct': 1, 'resets_at': now + 3600}}
+        meter = {'accounts': {str(int(now + 3600)): dict(account=account, organization='0000-a', read_at=now, windows=windows),
+                              str(int(now + 7200)): dict(account=account, organization='0000-b', read_at=now - 5, windows=windows)}}
+        found = []
+        with mock.patch.object(quota, 'read_json', return_value=meter), mock.patch.object(quota, 'claude_windows', return_value=windows), \
+                mock.patch.object(quota, 'soft_stop', return_value=None):
+            for organization in ('0000-a', '0000-b', ''):
+                if not organization:
+                    meter['accounts'] = {str(int(now + 3600)): dict(account=account, read_at=now, windows=windows)}
+                with mock.patch.object(quota, 'login_key', return_value=dict(account=account, organization=organization)):
+                    found.append(rooms.login_room('claude'))
+        self.assertNotEqual(found[0]['name'], found[1]['name'])
+        self.assertEqual(found[1]['read_at'], now - 5)
+        self.assertEqual(found[2]['name'], 'login/' + hashlib.sha256(f'claude:{account}'.encode()).hexdigest()[:12])
 
     def test_an_old_reading_is_read_anew_before_a_task_is_taken_on_it(self):
         import quota_resume as quota
@@ -107,6 +126,13 @@ class Login(Case):
         for case in (dict(who=""), dict(windows={}), dict(agent="codex", who="")):
             room = self.read(**case)
             self.assertEqual((room["name"], room["free"]), (None, False), case)
+
+    def test_an_organization_without_an_address_never_names_a_room(self):
+        import quota_resume as quota
+        with mock.patch.object(quota, 'login_key', return_value=dict(account='', organization='0000-a')), \
+                mock.patch.object(quota, 'claude_windows', side_effect=AssertionError('an unnamed login has no meter')):
+            room = rooms.login_room('claude')
+        self.assertEqual((room['name'], room['free']), (None, False))
 
 
 class Take(unittest.TestCase):

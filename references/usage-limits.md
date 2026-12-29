@@ -99,8 +99,38 @@ after firing; its paused rows and resume trigger remain in the queue (the fix fo
 
 DO put the hook's `LOGIN NEAR ITS STOP` line to Simon at once, in one line with its reply words. NUMBER: ten points
 before the soft stop, once per login and full window. It names a login of the same profile with more room; on his reply run its
-`claude_login.py switch` command. A meter counts for a login only by its address (`bin/quota_resume.py`).
+`claude_login.py switch` command. A meter counts for a login by its address and organization (`bin/quota_resume.py`).
 TEST: no soft stop of a login comes without this line before it.
+
+### One address, two plans
+
+DO derive Claude login identities from `quota_resume.login_key(folder)`: the native `oauthAccount` email and
+organization UUID, with name, type and seat tier for display. Remote checks normalize `claude auth status`
+through the same `login_fields` owner. No extra process runs on a status-line update.
+DO keep each reading, session and checkpoint with its organization. An idle chat updates its recorded plan;
+its read time never refreshes another plan. With no matching number there is no quota stop. A legacy reading
+without an organization counts only when it is the sole row for that address. Two such rows count for neither
+plan until a sure `/usage` read identifies one. A sure read labels only its own row; the others remain unknown.
+DO let a subscription's stated weekly reset identify one row within the existing reset tolerance when either
+side omits its organization, including a subscription known only by its billing label. Two rows in tolerance, no matching row, a different address or a
+known different organization yield no number. This does not attribute that reading to the signed-in login,
+which has no stated reset. A legacy file containing only windows keeps its previous single-reading behavior.
+NUMBER: zero stops from another organization's reading. TEST: `bin/quota_resume.test.py`
+`test_one_address_two_organizations_never_share_a_meter` covers equal timestamps, reversed rows, idle writes,
+96% versus 1%, legacy ambiguity, equal reset epochs and same-address checkpoint moves.
+
+An absent organization field already means unknown, exactly like an empty field; no state migration or rewrite is required.
+
+DO name an optional organization UUID in a subscription's `organization` field. In `identity.local.json`,
+`claudeLogins` may list public metadata objects with `account`, `organization`, `organization_name`,
+`organization_type` and `seat_tier`; a profile's optional `claudeOrganization` selects an id, name, type or tier.
+The address continues to decide work/personal access when an organization is unknown, exactly as before.
+A declared organization can only narrow that access. With these fields absent a single login keeps its text.
+
+DO hash Claude room names with the organization when it is known. With none, preserve the existing address-only
+hash. Old database rows stay under their original names: they receive no new reading once an organization is
+known, become stale after the existing 10-minute reading limit, and their outstanding claims release or expire
+under the existing lease. Do not relabel or delete another plan's claims.
 
 ## Resume after the reset
 

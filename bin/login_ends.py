@@ -18,6 +18,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries  # noqa: E402
+import quota_resume  # noqa: E402
 
 MACS_APP = "/Applications/Tailscale.app/Contents/MacOS/Tailscale"
 
@@ -57,7 +58,11 @@ def claude_logins():
             continue
         got = answer(["claude", "auth", "status", "--json"], {**clean, "CLAUDE_CONFIG_DIR": home} if home else clean)
         ends = got.get("loginExpiresAt") if got.get("loggedIn") else None
-        yield {"what": f"Claude Code login {name}", "ends": ends, "renew": "bin/claude_login.py open", **({} if ends else {"now": "no end date given" if got.get("loggedIn") else "not signed in"})}
+        identity = quota_resume.login_fields(got)
+        plan = ' (' + quota_resume.login_label(identity) + ')' if quota_resume.split_login(identity['account'], home) else ''
+        yield {"what": f"Claude Code login {name}{plan}", "ends": ends, "renew": "bin/claude_login.py open",
+               **{k: v for k, v in identity.items() if k != 'account'},
+               **({} if ends else {"now": "no end date given" if got.get("loggedIn") else "not signed in"})}
 
 
 def tailscale():

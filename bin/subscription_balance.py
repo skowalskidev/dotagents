@@ -92,6 +92,15 @@ def sub_address(sub: dict) -> str:
     return account if '@' in account else ''
 
 
+def sub_key(sub: dict) -> dict:
+    """Optional organization in settings is resolved by the same identity owner as native login checks."""
+    address = sub_address(sub)
+    try:
+        return quota_resume.wanted_login(address, str(sub.get('organization') or ''), sub_folder(sub))
+    except ValueError:
+        return {'account': address, 'organization': sub.get('organization') or '?'}
+
+
 def subs_of(provider: str, folder: str = '') -> list:
     """The subs that share one login folder. Another login's use never counts here."""
     real = lambda path: os.path.realpath(path) if path else ''  # noqa: E731
@@ -100,6 +109,8 @@ def subs_of(provider: str, folder: str = '') -> list:
 
 def stop_pct(provider: str, folder: str = '') -> float | None:
     for sub in subs_of(provider, folder):
+        if provider == 'anthropic' and sub.get('organization') and not signed_in_here(sub):
+            continue
         if isinstance(sub.get('floor_pct_left'), (int, float)):
             return 100.0 - float(sub['floor_pct_left'])
     return None
@@ -130,7 +141,8 @@ def reading(sub: dict) -> dict:
     elif sub_address(sub) or len(subs_of(sub['provider'], sub_folder(sub))) > 1:
         # Several Claude accounts share one status-line file: read only this account, by its address or its weekly reset.
         weekly = next_weekly(sub.get('weekly_reset') or {}) or sub.get('resets_at')
-        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub), address=sub_address(sub))
+        windows = quota_resume.claude_account_windows(weekly, folder=sub_folder(sub), address=sub_address(sub),
+                                                     organization=sub_key(sub).get('organization') or '')
     else:
         windows = quota_resume.claude_windows(sub_folder(sub))
     windows = quota_resume.counting(windows)   # a full week of one model is not a full account
@@ -215,12 +227,15 @@ def decide() -> dict:
                  else False)
         # Claude names the address a login folder is signed in to. No address on file, or none it names, counts as before.
         signed = quota_resume.login_address(sub_folder(sub)) if sub_address(sub) else ''
+        here = signed_in_here(sub) if signed else False
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom, 'urgency': urgency,
                      'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
-                     'signed_in': bool(signed) and signed == sub_address(sub),
-                     'away': sub['provider'] == 'anthropic' and bool(signed) and signed != sub_address(sub),
+                     'organization': sub_key(sub).get('organization') if sub['provider'] == 'anthropic' else '',
+                     'organization_label': quota_resume.login_label(sub_key(sub)) if sub['provider'] == 'anthropic' else '',
+                     'signed_in': here,
+                     'away': sub['provider'] == 'anthropic' and bool(signed) and not here,
                      'assumed': r['source'] == ASSUMED})
     # The worker order is the fleet's, on default logins: a profile's own login is shown and never decides it.
     # An account this machine is not signed in to never leads its order, though it stays in it, so nothing is held for that
@@ -283,7 +298,7 @@ def meter_read_at(sub: dict) -> float:
     data = quota_resume.read_json(quota_resume.reading_file(sub_folder(sub)), {}) or {}
     if not sub_address(sub):
         return data.get('read_at') or 0
-    return max((v.get('read_at') or 0 for v in (data.get('accounts') or {}).values() if v.get('account') == sub_address(sub)),
+    return max((v.get('read_at') or 0 for v in quota_resume.matching_rows(data, sub_key(sub))),
                default=0)
 
 
@@ -291,8 +306,8 @@ def signed_in_here(sub: dict) -> bool:
     """Whether this machine is signed in to the sub's account. Claude names the address; Codex keeps a login file."""
     if sub['provider'] == 'openai':
         return (Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex') / 'auth.json').exists()
-    signed = quota_resume.login_address(sub_folder(sub))
-    return bool(signed) and (not sub_address(sub) or signed == sub_address(sub))
+    signed = quota_resume.login_key(sub_folder(sub))
+    return bool(signed['account']) and (not sub_address(sub) or quota_resume.login_matches(signed, sub_key(sub)))
 
 
 def unread_meters(older_than: float = 86400) -> list:
@@ -346,7 +361,9 @@ def cmd_status(args) -> int:
         return 1
     for r in decision['rows']:
         print('%-9s %-5s used %s (%s), floor %d%% left, resets %s, urgency %s%s%s' % (
-            r['provider'], r['plan'] or '', '?' if r['used'] is None else '%d%%' % round(r['used']), r['source'],
+            r['provider'], (r['plan'] or '') + (' [' + r['organization_label'] + ']'
+                if r['provider'] == 'anthropic' and quota_resume.split_login(r['account']) else ''),
+            '?' if r['used'] is None else '%d%%' % round(r['used']), r['source'],
             r['floor_pct_left'], quota_resume.clock(r['resets_at']) if r['resets_at'] else '?',
             '-' if r['urgency'] is None else '%.2f%%/h' % r['urgency'],
             '; below floor: %s only' % r['reserve_role'] if r['headroom'] == 0 and r['reserve_role'] else '',
