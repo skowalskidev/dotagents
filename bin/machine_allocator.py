@@ -372,6 +372,11 @@ def pacing_on():
     return os.environ.get('AGENT_ADMISSION_PACING', 'on') != 'off'
 
 
+def pace_allowance(machine, row, now_ts, t):
+    """(starts left, why none); a Mac has no band: past a line of ours it goes one start at a time (next_start_reason)."""
+    return (None, None) if on_mac(machine) else admission_pacing.allowance(row, now_ts, t)
+
+
 def apply_pacing(machines, loads, now_ts):
     """Fold each fresh native reading into its machine's pacing state and mark the reading with pace_left (slots
     this window) and pace_reason (why none). Runs on the RAW reading, before reservations are charged."""
@@ -387,7 +392,7 @@ def apply_pacing(machines, loads, now_ts):
         row = admission_pacing.observe(state.get(machine['name']), admission_pacing.used_share(load, limit),
                                        None if load_counts_io(machine, load) else load.get('load_per_core'), now_ts, t)
         state[machine['name']] = row
-        load['pace_left'], load['pace_reason'] = admission_pacing.allowance(row, now_ts, t)
+        load['pace_left'], load['pace_reason'] = pace_allowance(machine, row, now_ts, t)
         load['pace_util'], load['pace_zone'] = row.get('ewma'), admission_pacing.zone(row, t)
     _write_pacing(state)
     return loads
@@ -1911,10 +1916,25 @@ def load_counts_io(machine, load):
             and math.isfinite(idle) and idle >= thresholds()['busy_idle_percent'])
 
 
+def on_mac(machine):
+    """A processor line or pacing band of ours refuses no start on a Mac: macOS shares a busy processor itself and its
+    load counts disk wait (Simon 30 Dec 2026, "the MacBook already self regulates"). Linux servers keep theirs."""
+    return (machine.get('audit') or {}).get('os') == 'macos'
+
+
+def next_start_reason(unseen, load):
+    """'Start one, read, then the next', the one meaning of it: past a line or count of ours the next start goes when
+    the last one is seen at work and the kernel level is not critical. `unseen`: started, not seen at work yet."""
+    if (load.get('memory_pressure_level') or 0) >= 4:
+        return 'macOS memory pressure is critical'
+    if unseen:
+        return 'the last start is not seen at work yet, one start at a time'
+    return None
+
+
 def cpu_backlog_reason(machine, load):
-    """Every new dispatch observes the latest one-minute run queue: on Linux always; on macOS only when no measured
-    CPU idle replaces it (busy_reason's idle line then decides)."""
-    if load_counts_io(machine, load):
+    """Every new dispatch on a Linux machine observes the latest one-minute run queue; a Mac has no such line."""
+    if on_mac(machine):
         return None
     if load.get('load_per_core', 0) > 1.5:
         return 'load backlog %.2f per vCPU exceeds 1.5 (overloaded); queue new work' % load['load_per_core']
@@ -2348,7 +2368,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     high_waiting = sorted({r['name'] for r in high_rows if r['name'] in by_name
                            and busy_reason(*by_name[r['name']])})
     for _ in range(count):
-        ranked = []
+        ranked, waiting_behind = [], set()  # a loaded Mac goes after every free server
         for machine, load in eligible:
             if task.get('succeeds_on') == machine['name']:
                 load = unasked(load)  # it takes the place of a worker there (agent_cap)
@@ -2369,10 +2389,17 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 busy[machine['name']] = load['pace_reason']
                 continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
+            loaded = lead and not native and not yields and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE
+            crowded = loaded and on_mac(machine)  # it takes what no free server can
+            if crowded:
+                waits = next_start_reason(load.get('reserved_workers'), load)
+                if waits:
+                    busy[machine['name']] = waits
+                    continue
             if lead and load.get('agents_unread') and not (native or task.get('platform') == 'macos' or task.get('succeeds_on') == machine['name']):
                 busy[machine['name']] = 'its agents were not read; only work that can run nowhere else starts here'
                 continue
-            if lead and not native and load['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE and not yields:
+            if loaded and not on_mac(machine):
                 busy[machine['name']] = ('orchestrator load %.2f per core at or over its core count; work a worker '
                                          'can run waits for one' % load['load_per_core'])
                 continue
@@ -2415,15 +2442,20 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 score *= 0.75 + 0.25 * min(1, max(0, available) / max_ram)
             score /= 1 + max(0, load['load_per_core'])
             ranked.append((tier, score, strength, machine, load))
+            if crowded:
+                waiting_behind.add(machine['name'])
         if not ranked:
             break
+
+        def behind(machine):
+            return machine['name'] in waiting_behind or task.get('mac_waits') and is_orchestrator(machine, names)
         finish = finish_times([(e[3], e[4]) for e in ranked], task)
-        roomy = [e for e in ranked if e[0] < 4 and not (task.get('mac_waits') and is_orchestrator(e[3], names))]
+        roomy = [e for e in ranked if e[0] < 4 and not behind(e[3])]
         soonest = min((finish[e[3]['name']]['finish_s'] for e in roomy), default=None)
 
         def order(e):
             tier, score, strength, machine, _ = e
-            last = tier if tier >= 4 else 1 if task.get('mac_waits') and is_orchestrator(machine, names) else 0
+            last = tier if tier >= 4 else 1 if behind(machine) else 0
             seconds = finish[machine['name']]['finish_s']
             later = 0 if last or seconds <= finish_time.NEAR * soonest else seconds
             alike = (is_orchestrator(machine, names), strength < STRONG_STRENGTH) if last < 4 else ()
@@ -2638,10 +2670,11 @@ def fill_reason(machine, load, machines, ram_gib=SLOT_RAM_GIB):
         # Spare scheduling capacity protects running work. Only actual candidates
         # and pending launches consume the RAM budget; the kernel floor stays free.
         charge(after, hw, reserve_ram=False)
-    why = busy_reason(machine, after) or overload_reason(machine, after)
+    why = (turns_away(after) or thrash_reason(after, machine) if on_mac(machine) else
+           busy_reason(machine, after) or overload_reason(machine, after))
     if why:
         return 'no headroom with %d reserve slot(s): %s' % (thresholds()['fill_reserve_slots'], why)
-    if is_orchestrator(machine, machines) and after['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE:
+    if is_orchestrator(machine, machines) and not on_mac(machine) and after['load_per_core'] >= ORCHESTRATOR_MAX_LOAD_PER_CORE:
         return 'orchestrator would reach %.2f per core (cap %.1f)' % (after['load_per_core'],
                                                                      ORCHESTRATOR_MAX_LOAD_PER_CORE)
     return None

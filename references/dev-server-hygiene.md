@@ -335,9 +335,10 @@ command stored in a string variable, which zsh does not word-split, so nothing r
 DON'T run a later step that reads a deferred step's output (the fix for two chained verification runs
 whose 75 under host contention let later steps read missing output for about 20 minutes).
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
-`claim-sim`) defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
-`iostat -d -C -n 0 -c 2 -w 1` sample), on Linux the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`;
-on macOS load counts disk wait, so measured idle decides: load 33-53 at 53% idle admits), or swap paging (pages in + out over the
+`claim-sim`) on Linux defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
+`iostat -d -C -n 0 -c 2 -w 1` sample) or the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`). On a Mac no
+processor line refuses a start (macOS shares a busy processor itself and its load counts disk wait); it only pauses a
+lower step beside the priority. On both it defers on swap paging (pages in + out over the
 same iostat interval: `vm_stat` on macOS, `/proc/vmstat` on Linux) is at or over 4 MiB/s
 (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too); the exit-75 reason carries the reading.
 CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s

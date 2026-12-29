@@ -926,7 +926,7 @@ def simulator_pressure():
     try:
         if PRESSURE_FIXTURE is not None:
             fixture = json.loads(PRESSURE_FIXTURE.read_text())
-            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os", "update", *MEMORY_KEYS}:
+            if not isinstance(fixture, dict) or not {"load", "cores"} <= set(fixture) <= {"load", "cores", "idle", "os", *MEMORY_KEYS}:
                 raise ValueError("invalid pressure fixture")
             load, cores = fixture["load"], fixture["cores"]
         else:
@@ -1216,35 +1216,21 @@ def critical_memory_reason(memory):
     return None
 
 
-def update_prepares():
-    """True while macOS prepares an update in the background: its worker alone took 97% to 141% of a core for hours on 24 Dec 2026."""
-    if PRESSURE_FIXTURE is not None:
-        return bool(json.loads(PRESSURE_FIXTURE.read_text()).get("update"))
-    if sys.platform != "darwin":
-        return False
-    try:
-        rows = subprocess.run(["ps", "-Ao", "pcpu=,comm="], capture_output=True, text=True, timeout=5).stdout.splitlines()
-        return any("UpdateBrain" in row and float(row.split()[0].replace(",", ".")) >= 20 for row in rows)
-    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
-        return False
-
-
 def simulator_waits(load, cores, others):
     """Why a simulator does not start now, or None. Beside suites or a stack it held this kind of machine over 5 load units per
     core in 68% of the minutes, alone in 40% (54 h to 24 Dec 2026), so it gets the machine to itself. On macOS neither
-    the load, which counts disk wait, nor a busy processor holds it."""
+    the load, which counts disk wait, a busy processor nor a macOS update being prepared holds it."""
     if others:
         return "other heavy work runs here (%s)" % "; ".join(others)
     if load > LOAD_PER_CORE * cores and not load_counts_io():
         return "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
-    if update_prepares():
-        return "macOS prepares an update in the background"
     return None
 
 
-def host_reading(priority_allowance=False, sample=None, profile=None, simulator=False):
-    """Apply the CPU and memory guards before local heavy work starts; a simulator's memory is machine_reason's, and on
-    macOS a busy processor holds none: one runs only with no other heavy step beside it (simulator_waits). Linux: 1-minute load over 1.5 per logical core
+def host_reading(priority_allowance=False, sample=None, profile=None, simulator=False, processor=False):
+    """Apply the CPU and memory guards before local heavy work starts; a simulator's memory is machine_reason's. On
+    macOS no processor line refuses a start; `processor` reads it all the same, for the callers that only slow
+    (a lower step paused beside the priority, the `cpu` line a worker sizes its slices by). Linux: 1-minute load over 1.5 per logical core
     refuses, a priority allowance included. macOS: load counts disk wait, so measured CPU idle decides, and a
     priority allowance (Simon's named PR or route) passes CPU contention and every memory line short of critical."""
     import machine_allocator
@@ -1253,8 +1239,8 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     macos = load_counts_io()
-    one_walk = macos and simulator  # alone, a busy processor only makes it slower
-    if load > LOAD_PER_CORE * cores and not (one_walk or macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
+    lines = processor or not macos
+    if lines and load > LOAD_PER_CORE * cores and not (macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
         reason = "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
         if macos:
             reason += " and CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT)
@@ -1288,7 +1274,7 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
             idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
         return line, None
     reasons = []
-    if not (priority_allowance or one_walk) and idle < MIN_IDLE_PERCENT:
+    if lines and not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
     line = "%s idle=%.0f%% (min %d) load=%.1f (%s on %d cores)" % (
         "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load,
@@ -3504,7 +3490,8 @@ class CooperativeRun(OwnedGroup):
             with locked(self.root):
                 priority = read_priority(self.root)
             # Without a primary, full CPU utilization is useful work, not contention.
-            reason = host_reading()[1] if priority and not priority_matches(priority, self.owner) else None
+            reason = (host_reading(processor=True)[1]
+                      if priority and not priority_matches(priority, self.owner) else None)
         except Busy as exc:
             reason = str(exc)  # failed probes never permit a resume
         if reason:
@@ -4116,7 +4103,7 @@ def main(argv=None):
                 print(line)
             print_stacks(snapshot["stacks"])
         elif args.action == "cpu":
-            line, reason = host_reading()
+            line, reason = host_reading(processor=True)
             print(line + ("" if reason is None else "; " + reason))
             return BUSY if reason else 0
         elif args.action == "background-wait":

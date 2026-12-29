@@ -1892,8 +1892,8 @@ in the project reads that from the changed files; its line is the answer, no opi
    link, check it. DON'T walk sign-up again to reach it.
 4. **ONE warmed simulator run per finished batch, all its PRs together,** never per PR or per fix, and no
    first boot of a new simulated phone while someone works on that Mac. `local-capacity.py` gives the run
-   the machine to itself: it waits for other heavy work and for a macOS update being
-   prepared (on a Mac neither load nor a busy processor holds it), and other heavy work goes elsewhere meanwhile.
+   the machine to itself: it waits for other heavy work (on a Mac neither load nor a busy
+   processor holds it), and other heavy work goes elsewhere meanwhile.
 5. **ONE short app smoke per release candidate, or per day with web merges:** open the app, sign in, open
    each main page once, so a page that breaks only inside the app is still found.
 WHY: 54 h to 2026-12-24 on one Mac: a simulator beside suites or a stack kept load over 5 per core in 68%

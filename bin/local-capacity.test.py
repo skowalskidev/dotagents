@@ -378,7 +378,7 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(gate.Busy):
                 gate.acquire(self.root, "gamma", os.getpid(), None)
 
-    def test_a_simulator_waits_for_other_work_the_load_and_a_macos_update(self):
+    def test_a_simulator_waits_for_other_work_and_a_linux_load(self):
         token = gate.acquire(self.root, "suite", os.getpid(), None)
         with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py") as behind:
             gate.acquire(self.root, "walk", os.getpid(), SIM)
@@ -386,9 +386,6 @@ class GateTests(unittest.TestCase):
         gate.release(self.root, token)
         with self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
             gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))  # Linux load is runnable work
-        with mock.patch.object(gate, "update_prepares", return_value=True), \
-                self.assertRaisesRegex(gate.Busy, "macOS prepares an update"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
         gate.acquire(self.root, "walk", os.getpid(), SIM)  # the control: a calm machine takes it
 
     def test_his_named_priority_starts_beside_other_work(self):
@@ -398,13 +395,6 @@ class GateTests(unittest.TestCase):
                 mock.patch.object(gate, "read_priority", return_value={"owner": "walk", "workspaces": []}), \
                 mock.patch.object(gate, "priority_binding", return_value=None):
             gate.acquire(self.root, "walk", os.getpid(), SIM)
-
-    def test_only_a_working_update_helper_counts(self):
-        rows = {" 97.2 /System/x/UpdateBrainService": True, "  0.0 /System/x/UpdateBrainService": False, " 99.0 /usr/bin/other": False}
-        for row, busy in rows.items():
-            with mock.patch.object(gate.sys, "platform", "darwin"), \
-                    mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout=row + "\n")):
-                self.assertEqual(gate.update_prepares(), busy, row)
 
     def test_simulator_cap_is_one_named_constant(self):
         self.assertEqual(gate.MAX_BOOTED_SIMULATORS, 1)
@@ -2931,11 +2921,10 @@ class MacLoadTests(unittest.TestCase):
                 self.assertIn("idle decides", line)
                 gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
-    def test_low_idle_still_defers_ordinary_work_on_macos(self):
+    def test_low_idle_refuses_no_ordinary_work_on_macos(self):
         with self.under(200, 10):
-            self.assertIn("CPU idle 10% is below 20%", gate.host_reading()[1])
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "ordinary", os.getpid(), None)
+            self.assertIsNone(gate.host_reading()[1])
+            gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
     def test_linux_keeps_the_load_ceiling(self):
         with mock.patch.object(gate, "simulator_pressure", return_value=(33, 8)), \
@@ -3039,7 +3028,7 @@ class MachineSaysNoTests(unittest.TestCase):
         PriorityTests.setUp(self)
         self.reports = Path(self.tmp.name) / "reports"
         self.reports.mkdir()
-        for name, value in (("update_prepares", mock.Mock(return_value=False)), ("KILL_REPORTS", self.reports),
+        for name, value in (("KILL_REPORTS", self.reports),
                             ("CRITICAL_CHECK_S", 0.1), ("CRITICAL_HOLD_S", 0.3)):
             patch = mock.patch.object(gate, name, value)
             patch.start()
@@ -3109,8 +3098,12 @@ class MachineSaysNoTests(unittest.TestCase):
     def test_on_a_mac_a_busy_processor_never_keeps_the_one_simulator_off(self):
         with self.under(97, 5, self.FREE):
             self.walk()
-            with self.assertRaisesRegex(gate.Busy, "CPU idle 5% is below"):
-                gate.acquire(self.root, "suite", os.getpid(), None)  # a suite still waits: not decided yet
+
+    def test_on_a_mac_a_busy_processor_refuses_no_heavy_step(self):
+        with self.under(97, 5, self.FREE):
+            gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
+            # still read where a lower step beside the priority is paused: that is his order, not a refusal
+            self.assertIn("CPU idle 5% is below", gate.host_reading(processor=True)[1])
         token = gate.acquire(self.root, "suite", os.getpid(), None)
         self.addCleanup(gate.release, self.root, token)
         with self.under(97, 5, self.FREE), self.assertRaisesRegex(gate.Busy, "other heavy work runs here"):

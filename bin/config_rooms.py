@@ -56,7 +56,7 @@ def machine_room(ram_gib=None):
             alloc.note_workers(load, here["name"], census)
         pace = alloc.read_pacing().get(here["name"]) if alloc.pacing_on() else None
         if pace:
-            load["pace_left"], load["pace_reason"] = alloc.admission_pacing.allowance(pace, at, alloc.thresholds())
+            load["pace_left"], load["pace_reason"] = alloc.pace_allowance(here, pace, at, alloc.thresholds())
     why = alloc.fill_reason(here, load, data["machines"], **({"ram_gib": ram_gib} if ram_gib else {}))
     can = (here.get("audit") or {}).get("capabilities") or {}
     return dict(name="machine/" + slug(here["name"]), free=why is None, why=why or "", read_at=at,

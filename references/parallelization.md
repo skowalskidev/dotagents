@@ -286,12 +286,14 @@ regressions replay a worker at five times its core count beside a cool capable w
   each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
-  machine has headroom; place the rest in priority order after it. A busy reason is CPU saturation (idle now
-  under `busy_idle_percent`; load over 1.5 per vCPU on Linux, or on macOS only while idle is also under `busy_idle_percent`, since macOS load counts disk wait; steal) or thrash (macOS critical kernel
+  machine has headroom; place the rest in priority order after it. A busy reason is, on Linux, CPU saturation (idle now
+  under `busy_idle_percent`; load over 1.5 per vCPU; steal). On a Mac no processor line or pacing band refuses a start: a
+  loaded one takes what no free server can, one start at a time (`next_start_reason`: the last one seen at work, kernel
+  level not critical). Everywhere it is thrash (macOS critical kernel
   pressure, or warn beside another memory line, Linux PSI memory, active swap paging, available RAM under 4 GiB; swap in use alone never). Exit 75 means every eligible
   machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
 - **DO let admission pacing smooth normal and low work; never launch a burst around it.** `bin/admission_pacing.py`
-  runs on every live read: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
+  runs on every live read of a Linux machine: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
   default 0.60-0.75), an AIMD step per `pace_window_s` below the band, one admission per window inside it,
   one per three windows above it, and after an overload the machine stays closed until its one-minute load is at
   or under `backlog_release_load_per_core` for a full window. A `paced:` busy reason means wait for the next
@@ -602,7 +604,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
   so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). All machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Linux machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
   capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
   swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
   that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
@@ -676,7 +678,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   A machine answers itself whether it takes new work (`room` in its reading, `host_platform.py room` on it, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
   after a no, or with no answer from a machine that has its own rules, the work goes to the next one. CPU steal discounts both
   placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or one-minute load over 1.5 per logical CPU. Swap occupancy alone never defers; low available
+  or one-minute load over 1.5 per logical CPU (Linux). Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
