@@ -290,7 +290,7 @@ for f in supabase/migrations/*.sql; do
 done
 """)
         tool.chmod(0o755)
-        (self.tmp / "identity.json").write_text(json.dumps({"profiles": {"personal": {"owner": True}}}))
+        (self.tmp / "identity.json").write_text(json.dumps({"profiles": {"personal": {"owner": True, "emails": ["ann@example.com"]}}}))
         self.machine("one")
         home = mock.patch.object(st.config_home, "is_home", side_effect=lambda: (self.home, "a test"))
         self.home = True
@@ -486,7 +486,7 @@ class Cloud(Real):
 
     def setUp(self):
         super().setUp()
-        cloud = self.cloud = dict(orgs=[dict(slug="acme", name="Acme Inc")], projects=[], members={"acme": 4}, plan="free", calls=[], state="ACTIVE_HEALTHY")
+        cloud = self.cloud = dict(orgs=[dict(slug="acme", name="Acme Inc")], projects=[], members={"acme": 4}, plan="free", mail="Ann@example.com", roles={}, calls=[], state="ACTIVE_HEALTHY")
         def run(text, *flags):  # not as the owner, whose password changes here
             return self.owner(text, *flags, user="supabase_admin")
 
@@ -500,20 +500,24 @@ class Cloud(Real):
                 cloud["calls"].append((self.command, self.path))
                 if self.headers["Authorization"] != "Bearer " + KEY:
                     return 401, {"message": "bad key"}
+                if path == ["profile"]:
+                    return 200, dict(primary_email=cloud["mail"])
                 if path == ["organizations"]:
                     if self.command == "POST":
                         cloud["orgs"].append(dict(slug="own", name=body["name"]))
                         return 201, cloud["orgs"][-1]
                     return 200, cloud["orgs"]
                 if path[0] == "organizations":
-                    return 200, [{}] * cloud["members"].get(path[1], 1) if path[2:] else dict(plan=cloud["plan"])
+                    return 200, [dict(email=cloud["mail"], role_name=cloud["roles"].get(path[1], "Owner"))] * cloud["members"].get(path[1], 1) if path[2:] else dict(plan=cloud["plan"])
                 if path == ["projects"]:
                     if self.command == "POST":
-                        cloud["projects"].append(dict(ref="abc", name=body["name"], organization_slug=body["organization_slug"]))
+                        cloud["projects"].append(dict(ref="abc" if len(cloud["projects"]) < 2 else "abd", name=body["name"], organization_slug=body["organization_slug"]))
                         run(f"alter role postgres password '{body['db_pass']}'")
                         return 201, cloud["projects"][-1]
                     return 200, cloud["projects"]
                 row = next(p for p in cloud["projects"] if p["ref"] == path[1])
+                if path[2:] == ["functions"]:
+                    return 200, []
                 if path[2:] == ["restore"]:
                     cloud["state"] = "ACTIVE_HEALTHY"
                     return 201, {}
@@ -548,7 +552,7 @@ class Cloud(Real):
         plain = st.as_owner, st.run_files, st.write_files
         self.during(mock.patch.multiple(account, address=address, certificate=lambda profile, text="": "/dev/null"))
         self.during(mock.patch.multiple(
-            st, as_owner=lambda s, *a: plain[0]({k: v for k, v in s.items() if not k.startswith("ssl")}, *a),
+            st, as_owner=lambda s, *a, **kw: plain[0]({k: v for k, v in s.items() if not k.startswith("ssl")}, *a, **kw),
             run_files=lambda s, *a: plain[1]({k: v for k, v in s.items() if not k.startswith("ssl")}, *a),
             write_files=lambda p, s, w: plain[2](p, {**{k: v for k, v in s.items() if not k.startswith("ssl")}, "sslmode": "disable"}, w),
             ref_of=lambda profile: "abc"))
@@ -606,6 +610,117 @@ class Cloud(Real):
         self.assertFalse(account.awake(KEY, "abc", wait=False))
         with self.assertRaisesRegex(st.Stop, "401.*sign in again"):
             account.api("old", "GET", "/v1/projects")
+
+    # A database of its own for one agent (bin/config_db_instance.py)
+
+    def instance(self, *words, typed=""):
+        one = load("config_db_instance", "config_db_instance.py")
+        one.st = st
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out), mock.patch.object(sys, "stdin", io.StringIO(typed)), \
+                mock.patch.object(sys.stdin, "isatty", return_value=True, create=True):
+            code = one.main(list(words))
+        return code, out.getvalue()
+
+    def github(self, code=0):
+        tool = self.tmp / "bin/gh"
+        tool.write_text(f'#!/bin/bash\necho "$@" >> {self.tmp}/gh-argv\ncat > {self.tmp}/secret\nexit {code}\n')
+        tool.chmod(0o755)
+        return self.tmp / "secret"
+
+    def test_an_agent_gets_a_free_database_of_its_own_and_opens_one_schema(self):
+        self.cloud["projects"].append(dict(ref="xyz", name="dotagents-personal", organization_slug="mine", status="ACTIVE_HEALTHY"))
+        secret, words = self.github(), ("make", "personal", "--agent", "shop-watch-agent:watch:acme/shop:monitor:WATCH_DB")
+        code, said = self.instance(*words)
+        self.assertEqual(code, 0, said)
+        made = self.cloud["projects"][-1]
+        self.assertEqual((made["name"], made["organization_slug"]), ("shop-watch-agent", "own"))
+        self.assertEqual(self.cloud["orgs"][-1]["name"], "Personal agents")
+        self.assertRegex(said, r"signed in as ann@example.com; it holds 1 organizations: Acme Inc; 1 projects: dotagents-personal\n(.*\n)*read back: the 1 projects")
+        self.assertEqual((self.tmp / "gh-argv").read_text().split(), ["secret", "set", "WATCH_DB", "--env", "monitor", "--repo", "acme/shop"])
+        url = secret.read_text()
+        bot = url.split(":")[2].split("@")[0]
+        self.assertRegex(url, r"^postgresql://watch_agent:[\w-]{40,}@127\.0\.0\.1:5432/postgres\?sslmode=verify-full$")
+        # The sign-in's key and the login's password stay nowhere on the machine, the screen or a command line.
+        files = [p for p in self.tmp.rglob("*") if p.is_file() and p not in (secret, self.tmp / "bin/supabase")]
+        self.assertFalse([p for p in files if KEY in p.read_text(errors="replace") or bot in p.read_text(errors="replace")])
+        self.assertFalse(KEY in said or bot in said)
+        self.assertEqual({stat.S_IMODE(p.stat().st_mode) for p in db.files().iterdir()}, {0o600})
+        # The agent's tables come as the owner; the login works in its schema and nowhere else.
+        code, said = self.instance("apply", "personal", "shop-watch-agent", typed="create table watch.memory (id bigint generated always as identity, said jsonb)")
+        self.assertEqual(code, 0, said)
+
+        self.owner("create function public.whoami() returns text language sql security definer as 'select current_user::text'", user="supabase_admin")
+
+        def as_bot(text):
+            return subprocess.run(["docker", "exec", "-i", "-e", "PGPASSWORD=" + bot, self.owner.container, "psql", "-X", "-At", "-v", "ON_ERROR_STOP=1",
+                                   "-h", "127.0.0.1", "-U", "watch_agent", "-d", "postgres", "-c", text], capture_output=True, text=True)
+        self.assertEqual(as_bot("insert into memory (said) values ('{}') returning id").stdout.split()[0], "1")
+        self.assertEqual(as_bot("select count(*) from memory").stdout.strip(), "1")
+        for text in ("drop table watch.memory", "create table watch.more (n int)", "create table public.more (n int)", "create schema more",
+                     "select * from vault.decrypted_secrets", "select * from auth.users", "create role more", "set role postgres", "select public.whoami()"):
+            self.assertRegex(as_bot(text).stderr, "denied|must be owner|does not exist", text)
+        # Again: no sign-in, no second project, a new password; a refusal of GitHub is said without the password.
+        with mock.patch.object(account, "browser_key", side_effect=AssertionError("asked again")):
+            self.assertEqual(self.instance(*words)[0], 0)
+            self.assertNotEqual(secret.read_text(), url)
+            self.assertRegex(self.instance("make", "personal", "--agent", "shop-watch-agent:reports")[1], "belongs to the schema watch, not reports")
+            self.github(code=1)
+            code, said = self.instance(*words)
+        self.assertEqual((code, "GitHub took no secret" in said, len(self.cloud["projects"])), (1, True, 2))
+        self.cloud["members"]["own"] = 2  # the agents' organization may have more members, and the next agent goes into the same one
+        self.assertEqual(account.new_project(KEY, "x", "", "ap-southeast-1", agents="Personal agents", name="shop-help-agent")["organization_slug"], "own")
+        self.assertEqual([o["name"] for o in self.cloud["orgs"]], ["Acme Inc", "Personal agents"])
+
+    def test_no_free_place_or_a_strange_account_makes_nothing(self):
+        def made():
+            return [c for c in self.cloud["calls"] if c[0] != "GET"]
+        self.cloud["mail"] = "bob@other.example"
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-watch-agent:watch", "--agent", "shop-help-agent:help")[1], "bob@other.example is no address of personal. Nothing was made")
+        self.cloud["mail"] = "ann@example.com"
+        self.cloud["projects"] += [dict(ref=r, name=n, organization_slug="acme", status="ACTIVE_HEALTHY") for r, n in (("x", "dotagents-personal"), ("y", "shop"))]
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-watch-agent:watch", "--agent", "shop-help-agent:help")[1], "no free place at ann@example.com: dotagents-personal, shop are active")
+        for words in (("make", "nobody", "--agent", "shop-a:a1"), ("make", "personal", "--agent", "shop-a:auth"), ("make", "personal", "--agent", "a;b:a1"),
+                      ("make", "personal", "--agent", "dotagents-x:a1"), ("make", "personal", "--agent", "shop-a:a1:x"), ("apply", "personal", "shop-a")):
+            self.assertEqual(self.instance(*words)[0], 1, words)
+        self.assertEqual((made(), list(db.files().glob("*.instance"))), ([], []))
+        self.cloud["projects"].append(dict(ref="z", name="shop-help-agent", organization_slug="acme", status="ACTIVE_HEALTHY"))
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-watch-agent:watch", "--agent", "shop-help-agent:help")[1],
+                         "shop-help-agent exists already, outside Personal agents. Nothing was made or changed")
+        # One made by hand in the agents' organization is taken over while it is empty, and left alone when anything stands in it.
+        self.cloud["orgs"].append(dict(slug="own", name="Personal agents"))
+        self.cloud["projects"][-1]["organization_slug"] = "own"
+        self.owner("create table public.orders (n int)", user="supabase_admin")
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-help-agent:help")[1], r"in use \(public.orders\). Nothing was made or changed")
+        self.owner("drop table public.orders; create role help_agent bypassrls", user="supabase_admin")
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-help-agent:help")[1], r"in use \(the login help_agent\)")
+        self.owner("drop role help_agent", user="supabase_admin")
+        self.cloud["projects"].append(dict(self.cloud["projects"][-1], ref="z2"))
+        self.assertRegex(self.instance("make", "personal", "--agent", "shop-help-agent:help")[1], "shop-help-agent exists twice in this account")
+        self.cloud["projects"].pop()
+        for key, value, word in (("plan", "pro", "not on the free plan"), ("state", "INACTIVE", "is inactive: restore it in the dashboard first")):
+            with mock.patch.dict(self.cloud, {key: value}):
+                self.assertRegex(self.instance("make", "personal", "--agent", "shop-help-agent:help")[1], word + ".*Nothing was made or changed")
+        self.assertEqual({path for _, path in made()}, {"/v1/projects/z/database/query"})  # looked, changed nothing
+        self.assertEqual(self.instance("make", "personal", "--agent", "shop-help-agent:help")[0], 0)
+        self.assertEqual(([o["name"] for o in self.cloud["orgs"]], len(self.cloud["projects"])), (["Acme Inc", "Personal agents"], 3))
+        db.files().joinpath("personal-shop-help-agent.instance").unlink()
+        self.assertEqual(self.instance("make", "personal", "--agent", "shop-help-agent:help")[0], 0)  # its own schema is no stranger's
+        db.files().joinpath("personal-shop-help-agent.instance").unlink()
+        self.cloud["projects"].pop()
+        # The stand-in has one Postgres for all projects, so here they share one owner's password.
+        same = mock.patch.object(account.secrets, "token_urlsafe", return_value="p" * 43)
+        same.start()
+        self.addCleanup(same.stop)
+        # One place left: the first is made, the second is named. A paused project takes no place.
+        self.cloud["projects"][1]["status"] = "INACTIVE"
+        code, said = self.instance("make", "personal", "--agent", "shop-watch-agent:watch", "--agent", "shop-help-agent:help")
+        self.assertEqual((code, "shop-watch-agent: ready" in said, "shop-help-agent: NOT made, no free place left" in said), (1, True, True), said)
+        # Projects of an organization that somebody else owns take none: the missing one follows with a sign-in of its own.
+        self.cloud["roles"]["acme"] = "Developer"
+        code, said = self.instance("make", "personal", "--agent", "shop-watch-agent:watch", "--agent", "shop-help-agent:help")
+        self.assertEqual((code, said.count(": ready"), [p["name"] for p in self.cloud["projects"][2:]]), (0, 2, ["shop-watch-agent", "shop-help-agent"]), said)
+        self.assertRegex(st.nightly(), "2 looked after")
 
 
 if __name__ == "__main__":

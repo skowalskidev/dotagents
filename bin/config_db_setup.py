@@ -882,6 +882,13 @@ def nightly():
                 more += [f"{profile}'s new connection to its Vault"] if keep(profile) else []
         except Exception as why:  # one profile's fault never costs the other its turn
             failed.append(f"{profile}: {' '.join(str(why).split())[:200] or type(why).__name__}")
+    for path in sorted(db.files().glob("*.instance")):  # an agent's own database: Supabase pauses a free project after a week without use
+        try:
+            row = json.loads(path.read_text(encoding="utf-8"))
+            as_owner(row["section"], row["owner"], row["password"], "select 1", limit_s=20)
+            seen += 1
+        except Exception as why:
+            failed.append(f"{path.stem}: {' '.join(str(why).split())[:200]} (paused? Restore it in Supabase's dashboard)")
     if not seen and not failed and not more:
         return "no database on this machine"
     try:

@@ -488,6 +488,16 @@ CONTRACTS: dict[str, dict] = {
             "`key` keeps a new account key only when it opens the config's project alone, and a project's folder opens its own profile's database only (bin/config_db_setup.test.py Alone).",
         ],
     },
+    "bin/config_db_instance.py": {
+        "mission": "An agent that runs elsewhere keeps its memory in a free database of its own, after one line and one sign-in by the human.",
+        "purpose": "Makes the free project, the schema and the one login, and hands its address to a GitHub environment.",
+        "criteria": [
+            "The login opens its own schema alone, and may neither drop nor make a table (bin/config_db_setup.test.py Cloud).",
+            "The sign-in's key and the login's password are in no file, on no screen and in no command line (bin/config_db_setup.test.py Cloud).",
+            "With two active free projects, a strange account or a wrong name it stops before it makes anything (bin/config_db_setup.test.py Cloud).",
+            "A second run asks for no sign-in, makes no second project and gives a new password (bin/config_db_setup.test.py Cloud).",
+        ],
+    },
     "bin/config_db_account.py": {
         "mission": "After one sign-in agents run and improve the database alone, and a new machine is ready with the same sign-in.",
         "purpose": "Works with a Supabase account's key: finds, makes, names and wakes the config project, and keeps its connection in its Vault.",

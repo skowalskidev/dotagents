@@ -59,8 +59,8 @@ def keep_key(profile, word):
     atomic_file.write_text(key_file(profile), word + "\n", mode=0o600)
 
 
-def sign_in(profile):
-    """The CLI's own browser sign-in, in a folder of its own, so another account's sign-in on this machine stays."""
+def browser_key(profile):
+    """The key of the CLI's own browser sign-in, stored nowhere: it works in a folder of its own, so another account's sign-in here stays."""
     if not sys.stdin.isatty():
         raise Stop(f"no key for {profile} yet: run this once in a terminal, it opens a browser page to sign in")
     print(f"config-db: a browser page opens. Sign in to the Supabase account of {profile}, then type here the code it shows. If that account lives in "
@@ -70,9 +70,13 @@ def sign_in(profile):
         env.pop("SUPABASE_ACCESS_TOKEN", None)
         subprocess.run([supabase(), "login", "--agent", "no", "--name", f"{NAME}-{profile}-{os.uname().nodename.split('.')[0]}"], env=env)
         try:
-            word = (Path(tmp) / "access-token").read_text(encoding="utf-8").strip()
+            return (Path(tmp) / "access-token").read_text(encoding="utf-8").strip()
         except OSError:
             raise Stop("the sign-in gave no key: run this again")
+
+
+def sign_in(profile):
+    word = browser_key(profile)
     keep_key(profile, word)
     return word
 
@@ -117,18 +121,21 @@ def alone(word, org):
                    "(project settings, Transfer project)")
 
 
-def new_project(word, profile, org, region):
-    """In an organization of its own, never in one that is there for work: a company's organization shows it to every member."""
-    orgs = [o for o in api(word, "GET", "/v1/organizations") if (org or org_name(profile)) in (o["slug"], o["name"])]
+def new_project(word, profile, org, region, agents="", name=""):
+    """In an organization of its own, never in one that is there for work: a company's organization shows it to every member.
+    `agents` names the one that holds the databases of agents that run elsewhere, which may have other members, and `name` the project."""
+    title, name = agents or org_name(profile), name or f"{NAME}-{profile}"
+    orgs = [o for o in api(word, "GET", "/v1/organizations") if (org or title) in (o["slug"], o["name"])]
     if org and not orgs:
         raise Stop(f"this account has no organization {org}")
-    home = orgs[0] if orgs else api(word, "POST", "/v1/organizations", {"name": org_name(profile)})
-    alone(word, home["slug"])
+    home = orgs[0] if orgs else api(word, "POST", "/v1/organizations", {"name": title})
+    if not agents:
+        alone(word, home["slug"])
     if api(word, "GET", f"/v1/organizations/{home['slug']}").get("plan") != "free":
         raise Stop(f"a project in {home['name']} costs money each month: name a free organization with --org, or make the project "
                    "yourself and name it with --project")
-    print(f"config-db: making the project {NAME}-{profile} in {home['name']}, about 2 minutes", flush=True)
-    return api(word, "POST", "/v1/projects", {"name": f"{NAME}-{profile}", "organization_slug": home["slug"], "db_pass": secrets.token_urlsafe(32),
+    print(f"config-db: making the project {name} in {home['name']}, about 2 minutes", flush=True)
+    return api(word, "POST", "/v1/projects", {"name": name, "organization_slug": home["slug"], "db_pass": secrets.token_urlsafe(32),
                                              "region_selection": {"type": "specific", "code": region}})
 
 
