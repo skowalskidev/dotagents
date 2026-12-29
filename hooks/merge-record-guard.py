@@ -27,7 +27,7 @@ on a wait for another pull request to merge first; it never denies. So does main
 before his logged merge word (bin/refresh_merges.py `early`).
 
 `ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
-`$` is refused: write it out. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
+`$` is refused: write it out, as is one git cannot name the folder's origin for in ORIGIN seconds. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
 A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off: the
 answer is a decision then too, with a row `merge-record-late`. A write waits WAIT seconds in all for another program's lock,
@@ -50,6 +50,7 @@ HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
 LIMIT, LAST = 10, 12  # seconds: all reads outside this program together, and the answer whatever hangs; the guard is stopped at 15
 WAIT, AFTER = 2, 1  # seconds all writes together wait for another program's lock, and what writing a row may take after LAST
+ORIGIN = 2  # seconds git has to say which repository a folder is
 MAYBE = re.compile(r"\bmerges?\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
 API_MERGE = re.compile(r"(?:^|/)repos/(.+?)/pulls/([^/\s]+)/merge/?$")
 API_BRANCH = re.compile(r"(?:^|/)repos/(.+?)/merges/?$")
@@ -244,15 +245,32 @@ def feature_gap(found, merge):
     return ""
 
 
+def origin_of(folder):
+    """owner/name of the folder's origin on GitHub, "" for a folder that has none, None when git does not say (too slow, an error):
+    "none" would read as "nobody follows it", and the merge would pass."""
+    import monitoring_only
+    import subprocess
+    try:
+        got = subprocess.run(["git", "-C", str(folder), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=ORIGIN,
+                             env={**os.environ, "LC_ALL": "C"})
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if got.returncode == 0:
+        return monitoring_only.repo_slug(got.stdout)
+    return "" if "No such remote" in got.stderr or "not a git repository" in got.stderr else None
+
+
 def named(merge, found, broken):
     """(repository, number, commit) of a merge this guard judges, or the text that ends it here: "" for one nobody follows."""
     import merge_record
-    import monitoring_only
     repo, pr, head = merge["repo"], merge["pr"], merge["head"]
     here = merge["cwd"] is not None
-    repo = repo or ("" if merge.get("any") or not here else monitoring_only.origin_slug(merge["cwd"]))
-    write_out = ("the command hides which pull request this is, so no check can be read for it. Write the number and repository out: "
-                 "`gh pr merge <number> -R <owner/name> --match-head-commit <full commit>`")
+    how = "Write the number and repository out: `gh pr merge <number> -R <owner/name> --match-head-commit <full commit>`"
+    write_out = "the command hides which pull request this is, so no check can be read for it. " + how
+    if not repo and here and not merge.get("any"):
+        repo = origin_of(merge["cwd"])
+        if repo is None:
+            return "git did not say which repository this folder belongs to, so no check can be read for it. " + how
     if not merge.get("any") and (UNKNOWN.search(repo) or not repo and not here):
         return write_out
     mine = merge_record.about(found, repo, pr, head) if head else []
