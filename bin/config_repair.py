@@ -387,7 +387,7 @@ def start_agent(prompt, folder, login=None):
 AGENT_GIB = 2
 
 
-def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None):
+def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None, first=0):
     """True at the first reading of this machine that has room, when a look is due. It holds no lock and has read nothing yet, so the pass
     after it judges everything afresh and the hourly pass is never shut out. The next look is written first: one look waits at a time, and
     one that dies loses no other. An hourly pass meanwhile has taken over."""
@@ -398,6 +398,8 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None):
     until = asked.get("until", 0)
     mine = {"at": now() + (LOOK_S if now() + LOOK_S < until else DAY), "until": until}
     write("again.json", mine)
+    if first:  # only now: while the file says "due", a supervisor's pass starts a second look
+        sleep(first)
     ends = clock() + QUIET_S if ends is None else ends
     while True:
         if clock() >= ends:  # one look, however often its claim is refused
@@ -708,8 +710,7 @@ def main(argv=None):
                     print(work(a.dry_run, again=a.again))
                 if not (looks and again_due()):
                     return 0
-                time.sleep(READ_S)
-                if not quiet_look(ends=ends):
+                if not quiet_look(ends=ends, first=READ_S):
                     return 0
         elif a.word == "trial":
             if a.what == "start" and not a.file:

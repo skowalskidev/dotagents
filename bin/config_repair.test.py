@@ -320,9 +320,10 @@ class Queue(Case):
         import config_rooms
         cr.write("begun", T0 - 30 * cr.DAY)
         cr.fault("a", "mac: b")
-        clock, full = [0], {"why": "available RAM 5.0 GiB", "machine_only": True}
+        clock, due, full = [0], [], {"why": "available RAM 5.0 GiB", "machine_only": True}
 
         def sleep(s):
+            due.append(cr.again_due())
             clock[0] += s
             self.at(T0 + clock[0])
 
@@ -343,7 +344,8 @@ class Queue(Case):
                 cr.main(["work", "--again"])
             return claims
         self.assertEqual((look(*[full] * 99)[-1], len(self.started)), (460, 0), "it ends after eight minutes")
-        self.assertEqual(cr.read("again.json", {})["at"], T0 + 480 + 600)
+        self.assertEqual(cr.read("again.json", {})["at"], T0 + 460 + 600)
+        self.assertNotIn(True, due, "no second look starts in a pause of the first")
         self.assertEqual((look({"why": "the login is at 95 %", "machine_only": False}), cr.read("again.json", {})["at"]), ([0], T0 + 600), "no other no is asked again at once")
         self.assertEqual((look(full, full), len(self.started), cr.again_due()), ([0, 20, 40], 1, False))
 

@@ -148,6 +148,10 @@ class Take(unittest.TestCase):
             got.append((code, answer["task"]["title"]))
         self.assertEqual(got, [(0, "t1"), (0, "t2")])
         self.fresh()
+        self.machine.update(free=False, why="load is high")
+        self.assertEqual(rooms.take("claude"), (3, {"ok": True, "task": None, "why": "load is high", "machine_only": True}))
+        self.machine.update(free=True, why="")
+        self.fresh()
         self.login.update(free=False, why="seven_day is at 99 %")
         self.assertEqual(rooms.take("claude"), (3, {"ok": True, "task": None, "why": "seven_day is at 99 %", "machine_only": False}))
         self.assertEqual(self.faults.must(self.run_sql, "select places, taken, free, why from config.room_now where name = 'login/abc'"),
