@@ -428,8 +428,9 @@ def update(profile):
         return True
 
 
-def poke():
-    """Starts `update` in the background after a config update brought SQL files. What it said stands in update.log."""
+def poke(root=None):
+    """Starts `update` of the checkout at `root` (this one) in the background after a config update brought SQL files. What it said stands in update.log."""
+    root = Path(root or cs.ROOT).resolve()  # a lander runs from a worktree that is removed a moment later
     with open(db.private(db.files(), "log") / "update.log", "w") as log:
         subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "update"], cwd=cs.ROOT,  # for every profile, whichever folder started it
                          env={k: v for k, v in os.environ.items() if k != "CLAUDE_PROJECT_DIR"}, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)

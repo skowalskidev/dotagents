@@ -27,6 +27,7 @@ pattern).
   settings_split.py stop-cleanup MACHINE      no cleanup there any more; run it before its registry row says runs none
   settings_split.py send-settings              send the private project settings to each machine that lacks the newest
   settings_split.py remotes                    fast-forward ~/.agents on every registered remote machine
+  settings_split.py sql-waits SHA [--repo R]   start the SQL files that came in since SHA (the home machine only)
                                                (bin/machine_allocator.py registry) over ssh and repair its
                                                links; one line per machine (the lander runs it)
 
@@ -138,7 +139,7 @@ def activate(repo=REPO, links_done=False):
     if git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip():
         return (f"{repo} has uncommitted tracked changes; fix: settings_split.py session-start, or "
                 f"git -C {repo} diff to see them")
-    behind = git(repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() or "0"
+    behind, was = git(repo, "rev-list", "--count", "HEAD..@{upstream}").stdout.strip() or "0", head.strip()
     if behind != "0":
         ff = git(repo, "merge", "--ff-only", "--quiet", "@{upstream}")
         if ff.returncode:
@@ -149,6 +150,12 @@ def activate(repo=REPO, links_done=False):
                 return (f"{repo} has {own} commit(s) of its own and {behind} new one(s) wait on origin; "
                         f"fix: git -C {repo} merge origin/main, then push yours")
             return f"fast-forward of {repo} failed: {ff.stderr.strip()}"
+        # Every way new commits arrive passes here: a landing activates at once, so a session start after it sees nothing new.
+        try:
+            if waiting := database_waits(repo, was):
+                print(waiting)
+        except Exception as why:  # side work: the update itself is in, and the nightly job runs what was missed
+            print(f"config database: the new SQL files were not started: {type(why).__name__}: {why}", file=sys.stderr)
     link = repo / "bin" / "agents-link.sh"
     if link.exists() and not (links_done and behind == "0"):
         r = subprocess.run(["bash", str(link), "repair"], capture_output=True, text=True,
@@ -205,7 +212,7 @@ def database_waits(repo, was, folder=None):
     said = f"config database: this update brought {len(files)} changed SQL file(s); "
     if not config_home.is_home()[0]:
         return said + "the home machine runs them"
-    config_db_setup.poke()
+    config_db_setup.poke(repo)
     return said + "they run now in the background, `python3 ~/.agents/bin/config_db_setup.py check` shows the result"
 
 
@@ -247,6 +254,7 @@ def remotes(run=subprocess.run):
     catalogs = json.dumps(documents)
     script = ("rm -f ~/.config/agents/ruled-out; cd ~/.agents && b=$(git rev-parse --short HEAD) && git pull --ff-only -q && "
               "bash bin/agents-link.sh repair >/dev/null 2>&1 && "
+              "{ python3 bin/settings_split.py sql-waits \"$b\" >/dev/null 2>&1 || true; } && "  # a pull is no activation: the home machine may be this one
               "python3 bin/connector_registry.py catalog-import >/dev/null && echo \"$b -> $(git rev-parse --short HEAD)\"")
     out = []
     for m in machines:
@@ -318,12 +326,15 @@ def stop_cleanup(name, run=subprocess.run):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("action", choices=("session-start", "catch-up", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup"))
-    ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell")
+    ap.add_argument("action", choices=("session-start", "catch-up", "fetch", "activate", "version", "remotes", "send-settings", "stop-cleanup", "sql-waits"))
+    ap.add_argument("machine", nargs="?", default="", help="stop-cleanup: the machine to tell; sql-waits: the commit this checkout had before")
     ap.add_argument("--repo", default=str(REPO))
     ap.add_argument("--no-fetch", action="store_true", help="session-start without the fetch (the caller runs `fetch` in the background)")
     ap.add_argument("--links-done", action="store_true", help="session-start right after agents-link.sh repair: repair again only when commits came in")
     a = ap.parse_args(argv)
+    if a.action == "sql-waits":
+        print(database_waits(a.repo, a.machine))
+        return 0
     if a.action == "version":
         print(version(a.repo))
         return 0
@@ -356,7 +367,7 @@ def main(argv):
     if a.action == "fetch":
         fetch_if_due(a.repo)
         return 0
-    before, was = version(a.repo), git(a.repo, "rev-parse", "HEAD").stdout.strip()
+    before = version(a.repo)
     if not a.no_fetch:
         fetch_if_due(a.repo)
     # split reports a changed committed key as a blocker; activate brings one that already landed.
@@ -373,8 +384,6 @@ def main(argv):
     after = version(a.repo)
     print(before if after == before else f"{before} -> {after}")
     note_behind(a.repo, "start")
-    if waiting := database_waits(a.repo, was):
-        print(waiting)
     if waiting := from_upstream(a.repo):
         print(waiting)
     behind = [m["name"] for m in machines_behind_on_settings()]

@@ -134,12 +134,36 @@ def test_new_sql_files_run_by_themselves_only_where_there_is_a_database():
         (connection / "pg_service.conf").write_text("")
         import config_db_setup, config_home
         poked = []
-        with mock.patch.object(config_db_setup, "poke", lambda: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (False, "a test")):
+        with mock.patch.object(config_db_setup, "poke", lambda root: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (False, "a test")):
             check("the home machine runs them" in ss.database_waits(repo, shas[0], connection) and not poked, "a server leaves them to the home machine")
-        with mock.patch.object(config_db_setup, "poke", lambda: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (True, "a test")):
+        with mock.patch.object(config_db_setup, "poke", lambda root: poked.append(1)), mock.patch.object(config_home, "is_home", lambda: (True, "a test")):
             check("1 changed SQL file(s); they run now" in ss.database_waits(repo, shas[0], connection), "new SQL files run by themselves")
             check(ss.database_waits(repo, shas[2], connection) == "" and poked == [1], "nothing new, nothing run")
 
+
+def test_a_landing_that_brings_an_sql_file_starts_it():
+    """29 Dec 2026: a landing activates at once, so no session start after it saw the new file and nothing ran it."""
+    with tempfile.TemporaryDirectory() as d:
+        d = Path(d)
+        origin, live, other, connection = d / "origin.git", d / "live", d / "other", d / "config-db"
+        name = ("git", "-c", "user.email=t@example.invalid", "-c", "user.name=t")
+        connection.mkdir(); (connection / "pg_service.conf").write_text("")
+        sh(d, "git", "init", "-q", "--bare", "-b", "main", str(origin))
+        sh(d, "git", "clone", "-q", str(origin), str(other))
+        (other / "a.txt").write_text("x\n"); sh(other, "git", "add", "-A"); sh(other, *name, "commit", "-qm", "seed"); sh(other, "git", "push", "-q", "origin", "HEAD:main")
+        sh(d, "git", "clone", "-q", str(origin), str(live))
+        (other / "supabase/migrations").mkdir(parents=True); (other / "supabase/migrations/0009_new.sql").write_text("x\n")
+        sh(other, "git", "add", "-A"); sh(other, *name, "commit", "-qm", "sql"); sh(other, "git", "push", "-q", "origin", "HEAD:main")
+        sh(live, "git", "fetch", "-q")
+        import config_db_setup, config_home
+        poked = []
+        with mock.patch.dict(os.environ, {"CONFIG_DB_HOME": str(connection)}), mock.patch.object(config_db_setup, "poke", lambda root: poked.append(Path(root))), \
+                mock.patch.object(config_home, "is_home", lambda: (True, "a test")):
+            check(ss.activate(live) == "" and poked == [live], f"the activation of a landing runs its SQL files: {poked}")
+            check(ss.activate(live) == "" and len(poked) == 1, "an activation with nothing new runs nothing")
+
+
+test_a_landing_that_brings_an_sql_file_starts_it()
 
 test_new_sql_files_run_by_themselves_only_where_there_is_a_database()
 
