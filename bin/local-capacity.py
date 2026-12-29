@@ -121,6 +121,12 @@ class GateError(Exception):
 class Busy(GateError):
     """Deferred, exit 75. `kind` names a cap refusal and `first` what runs before it, for the log row."""
     kind = first = None
+    wait_kind = None
+
+    def waiting(self, kind):
+        """Carry the already-read blocker to the final result; no probe or per-attempt row."""
+        self.wait_kind = kind
+        return self
 
 
 def cap_busy(kind, message, first=""):
@@ -2573,7 +2579,7 @@ def legacy_bridge(root, owner=None):
                     skipped = True
                     continue
                 own = own_live_lease(root, owner) if owner is not None else None
-                raise Busy(own_lease_text(root, own) if own else legacy_holder_text(name)) from exc
+                raise Busy(own_lease_text(root, own) if own else legacy_holder_text(name)).waiting('own' if own else 'slot') from exc
             except OSError as exc:
                 raise GateError("legacy native lock cannot be checked: %s" % exc) from exc
         yield tuple(fds), skipped
@@ -2650,6 +2656,7 @@ def acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=False
         if notice:
             longer = type(exc)("%s; %s" % (exc, notice))
             longer.kind, longer.first = exc.kind, exc.first
+            longer.wait_kind = exc.wait_kind
             raise longer from exc
         raise
     notice = displaced_priority_notice(root, owner)
@@ -2734,26 +2741,27 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                 _, holder = find_lease(root, lambda item: secrets.compare_digest(item["token"], allowance_held))
                 holder_desc = holder_text(root, holder) if holder else "an ended run"
             raise Busy(deferral_text(priority_reason or reason, priority, is_priority, child_pending,
-                                     holder_desc, requested_owner, ownership_unknown=scope is None))
+                                     holder_desc, requested_owner, ownership_unknown=scope is None)).waiting('host')
         if admission is not None:
             admission.update(owner=owner, priority_allowance=priority_allowance,
                              priority_binding=priority_binding(priority) if is_priority else None)
         mine_slot, mine = next(((name, lease) for name, lease in zip(SLOTS, states)
                                 if lease and lease["owner"] == owner), (None, None))
         if mine:
-            raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine)))
+            raise Busy(own_lease_text(root, mine, orphan_release_hint(root, mine_slot, mine))).waiting('own')
         why = simulator_memory_reason(memory) if simulator else None
         if why:
-            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once memory recovers" % why)
+            raise cap_busy("simulator-memory", "simulator deferred: %s; it starts once memory recovers" % why).waiting('host')
         if not is_priority:
             why = simulator_waits(sample[1], sample[2], [holder_text(root, lease) for lease in held if not lease["simulator"]]) if simulator else None
             if why:
                 raise Busy("simulator deferred: %s. Test pages in the phone-size browser meanwhile; `native_reach.py` says "
-                           "whether this change needs a simulator at all" % why)
+                           "whether this change needs a simulator at all" % why).waiting(
+                               'slot' if any(not lease["simulator"] for lease in held) else 'host')
             walk = next(((name, lease) for name, lease in zip(SLOTS, states) if lease and lease["simulator"]), None)
             if walk and not simulator:
                 raise Busy("heavy step deferred: a simulator run has this machine to itself (%s); place this step on another "
-                           "machine or wait for its end" % waiting_holder_text(root, *walk))
+                           "machine or wait for its end" % waiting_holder_text(root, *walk)).waiting('slot')
         if second_slot_only and not states[0]:
             raise Busy("the run holding the legacy native lock finished while this one waited; retry once")
         legacy_lanes = len(bridge_paths(root)) + int((legacy_slot_dir() / "slot.d").exists())
@@ -2766,11 +2774,11 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         running = "; ".join(waiting_holder_text(root, name, lease) for name, lease in zip(SLOTS, states) if lease)
         if len(held) >= cap < HEAVY_SLOTS:
             raise cap_busy("heavy-cap", "%d of %d heavy steps run on this machine (%s): %s; keep editing or wait for one "
-                           "to finish" % (len(held), cap, cap_why, running), running)
+                           "to finish" % (len(held), cap, cap_why, running), running).waiting('slot')
         if not free:
             raise cap_busy("heavy-cap", "%s: %s; keep editing or inspect and release an exact token" %
                            ("compute slots busy (one native lane reserved)" if reserve_native else
-                            "all %d heavy slots busy" % HEAVY_SLOTS, running), running)
+                            "all %d heavy slots busy" % HEAVY_SLOTS, running), running).waiting('slot')
         if (priority and not is_priority and not any(item["owner"] == priority["owner"] for item in held)
                 and min(len(free), cap - len(held)) <= 1 < cap):  # one place alone is never kept empty
             raise Busy("last heavy slot reserved: priority owner is %s" % priority_text(priority))
@@ -3536,6 +3544,16 @@ def keep_leftovers(root, token):
         print("capacity hold record could not be updated: %s" % exc, file=sys.stderr)
 
 
+def wait_breakdown(metrics, waited):
+    """Seconds from the existing clock and blocker snapshot; unclassified overhead stays explicit."""
+    sleeps = metrics.get('wait_sleeps', {})
+    measured = metrics.get('sampling_seconds', 0) + sum(sleeps.values())
+    return dict(attempts=metrics.get('attempts', 0), sampling_seconds=round(metrics.get('sampling_seconds', 0), 3),
+                host_seconds=round(sleeps.get('host', 0), 3), slot_seconds=round(sleeps.get('slot', 0), 3),
+                own_step_seconds=round(sleeps.get('own', 0), 3), other_seconds=round(sleeps.get('other', 0), 3),
+                startup_seconds=round(max(0, waited-measured), 3))
+
+
 def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=WAIT_SECONDS, pause_safe=False,
                 resource="native", why=None):
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
@@ -3555,7 +3573,12 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 if starter_gone(metrics["starter"]):
                     print("the program that started this run has ended; it no longer waits", file=sys.stderr)
                     return 128 + signal.SIGTERM
-                sample = sample_host()  # before the legacy lock: a refused attempt holds it only briefly
+                began = time.monotonic()
+                metrics['attempts'] = metrics.get('attempts', 0) + 1
+                try:
+                    sample = sample_host()  # before the legacy lock: a refused attempt holds it only briefly
+                finally:
+                    metrics['sampling_seconds'] = metrics.get('sampling_seconds', 0) + time.monotonic() - began
                 metrics["sample"] = sample
                 bridge = nullcontext(((), False)) if resource == "compute" else legacy_bridge(root, owner)
                 with bridge as (legacy_fds, bridge_skipped):
@@ -3585,11 +3608,16 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                 print("capacity waiting: %s" % exc, file=sys.stderr)
                 asked = time.monotonic()
                 time.sleep(min(RETRY_SECONDS, remaining))
+                slept = time.monotonic() - asked
+                cause = exc.wait_kind or ('host' if isinstance(exc, ProbeFailed) or HOST_REFUSAL.search(str(exc)) else 'other')
+                sleeps = metrics.setdefault('wait_sleeps', {})
+                sleeps[cause] = sleeps.get(cause, 0) + slept
                 if HOST_REFUSAL.search(str(exc)):  # waiting behind another run is the queue at work, not the machine saying no
-                    metrics["refused"] = metrics.get("refused", 0) + time.monotonic() - asked
+                    metrics["refused"] = metrics.get("refused", 0) + slept
         try:
             telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command, owner), **(why or {}),
                       lease_lost=int(metrics.get("lost", False)), wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
+                      wait_breakdown=wait_breakdown(metrics, metrics.get('wait', 0)),
                       hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
@@ -3598,8 +3626,10 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         return code
     except Busy as exc:
         try:
+            waited = metrics.get('wait', time.monotonic() - metrics['requested'])
             telemetry(root, event="deferred", owner=owner, result=BUSY,
-                      wait_seconds=round(time.monotonic() - metrics["requested"], 3), reason=str(exc)[:120],
+                      wait_seconds=round(waited, 3), reason=str(exc)[:120],
+                      wait_breakdown=wait_breakdown(metrics, waited),
                       **refusal_reading(metrics.get("sample")))
         except GateError:
             pass

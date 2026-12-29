@@ -377,8 +377,9 @@ class GateTests(unittest.TestCase):
 
     def test_a_simulator_waits_for_other_work_the_load_and_a_macos_update(self):
         token = gate.acquire(self.root, "suite", os.getpid(), None)
-        with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py"):
+        with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py") as behind:
             gate.acquire(self.root, "walk", os.getpid(), SIM)
+        self.assertEqual(behind.exception.wait_kind, 'slot')
         gate.release(self.root, token)
         with mock.patch.object(gate, "load_counts_io", return_value=True), \
                 self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
@@ -571,6 +572,61 @@ class GateTests(unittest.TestCase):
         result = [json.loads(line) for line in (self.root / "telemetry.jsonl").read_text().splitlines()][-1]
         self.assertGreaterEqual(result["wait_seconds"], 0.05)
         self.assertEqual(result["refused_seconds"], 0)
+
+    def test_one_result_splits_wait_without_more_probes_or_attempt_rows(self):
+        clock = [100.0]
+        blockers = []
+        for kind in ('host', 'slot', 'own', 'other'):
+            busy = gate.Busy('fixture is held')
+            busy.wait_kind = kind
+            blockers.append(busy)
+        attempts = [0]
+        def sample():
+            clock[0] += 1
+            return (90, 0, 8, None)
+        def run(root, owner, simulator, command, maximum, metrics, *args):
+            attempts[0] += 1
+            clock[0] += .25
+            if blockers:
+                raise blockers.pop(0)
+            metrics['start'] = clock[0]
+            metrics['wait'] = clock[0] - metrics['requested']
+            return 0
+        with mock.patch.object(gate.time, 'monotonic', side_effect=lambda: clock[0]), \
+             mock.patch.object(gate.time, 'sleep', side_effect=lambda n: clock.__setitem__(0, clock[0]+n)), \
+             mock.patch.object(gate, 'sample_host', side_effect=sample) as probe, \
+             mock.patch.object(gate, '_run_command', side_effect=run), \
+             mock.patch.object(gate, 'run_estimate', return_value={'place': 0}) as estimate:
+            self.assertEqual(gate.run_command(self.root, 'first', None, ['unused']), 0)
+        rows = [json.loads(line) for line in (self.root/'telemetry.jsonl').read_text().splitlines()]
+        self.assertEqual(len(rows), 1, 'the existing result row is the only telemetry write')
+        self.assertEqual(probe.call_count, attempts[0], 'one existing host probe per attempt')
+        estimate.assert_called_once()
+        split = rows[0]['wait_breakdown']
+        self.assertEqual(split, dict(attempts=5, sampling_seconds=5.0, host_seconds=10.0,
+                                    slot_seconds=10.0, own_step_seconds=10.0, other_seconds=10.0,
+                                    startup_seconds=1.25))
+        self.assertEqual(rows[0]['wait_seconds'], 46.25)
+        self.assertEqual(rows[0]['refused_seconds'], 0, 'the existing host-refusal field keeps its original rule')
+
+    def test_held_slot_and_own_step_keep_the_existing_lease_format(self):
+        with mock.patch.object(gate, 'simulator_pressure', return_value=(0, 4)):
+            first = gate.acquire(self.root, 'earlier', os.getpid(), None)
+            with self.assertRaises(gate.Busy) as own:
+                gate.acquire(self.root, 'earlier', os.getpid(), None)
+            self.assertEqual(own.exception.wait_kind, 'own')
+            with self.assertRaises(gate.Busy) as held:
+                gate.acquire(self.root, 'first', os.getpid(), None)
+            self.assertEqual(held.exception.wait_kind, 'slot')
+            gate.release(self.root, first)
+
+    def test_a_new_lease_carries_only_the_fields_every_older_copy_accepts(self):
+        token = gate.acquire(self.root, 'writer', os.getpid(), None)
+        self.assertEqual(set(json.loads((self.root/gate.LEASE_SLOT).read_text())),
+                         {'owner', 'pid', 'pid_start', 'simulator', 'token', 'created', 'child', 'stages'})
+        hold, _ = gate.read_hold(self.root, token)
+        self.assertEqual(set(hold), {'pid_ns', 'held'})
+        gate.release(self.root, token)
 
     def test_a_pressure_defer_reclaims_an_abandoned_stack_once(self):
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 10.0), (60, 1, 8, 0.0)])
@@ -2959,8 +3015,9 @@ class MacHeavyCapTests(unittest.TestCase):
                     self.assertRegex(gate.simulator_memory_reason(memory), "swap")
                     with mock.patch.object(gate, "host_reading", return_value=("GO", None)), \
                             mock.patch.object(gate, "priority_scope", return_value=owner == "primary"), \
-                            self.assertRaisesRegex(gate.Busy, "simulator deferred: swap"):
+                            self.assertRaisesRegex(gate.Busy, "simulator deferred: swap") as short:
                         gate.acquire(self.root, owner, os.getpid(), SIM)
+                    self.assertEqual(short.exception.wait_kind, 'host')  # the row names memory as the machine's refusal
         # pressure normal, but available memory under the floor
         self.assertRegex(gate.simulator_memory_reason(dict(self.OLD_PAGES, mem_available_gib=3.9)), "3.9 GiB")
 
