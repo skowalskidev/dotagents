@@ -185,6 +185,7 @@ class Queue(Case):
             with self.assertRaises(RuntimeError):
                 cr.work(start=dies)
         self.assertEqual((seen, cr.used_room(login="other")), ([5.0], 5.0), "held before the start, so a killed run has counted")
+        self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"], "and its task is given back")
         self.assertIn("5.0 %", cr.reserve("other", "/other", "learning", "run", week(20.0))[0], "the last share starts once")
         self.assertEqual(cr.used_room(login="mine"), 0, "the own login is counted as before")
         self.assertEqual(cr.taken(week(10), week(12), 4.0), (2.0, {}))
@@ -214,6 +215,22 @@ class Queue(Case):
             with self.assertRaises(OSError):
                 cr.work(start=self.agent("repaired"))
         self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
+
+    def test_an_agent_that_cannot_start_gives_the_share_and_the_task_back(self):
+        import boundaries
+        cr.write("begun", T0 - 30 * cr.DAY)
+        self.logins = [("mine", ""), ("other", "/other")]
+        meters = {"": ("7d is at 95 %", 95), "/other": ("", 20.0)}
+
+        def missing(prompt, folder, login=None):
+            raise FileNotFoundError("no claude")
+        with mock.patch.object(cr, "meter", side_effect=lambda folder=None, fresh=None: meters[folder or ""]), \
+                mock.patch.object(boundaries, "names_other", return_value=False):
+            cr.fault("a", "mac: b")
+            with self.assertRaises(FileNotFoundError):
+                cr.work(start=missing)
+        self.assertEqual(([r["what"] for r in cr.runs(7) if "hold" in r], cr.used_room(login="other")), (["hold", "released"], 0))
+        self.assertEqual([t["status"] for t in self.base.tasks.values()], ["open"])
 
     def test_a_week_nobody_used_yet_reads_as_zero(self):
         import quota_resume

@@ -471,12 +471,18 @@ def work(dry=False, start=start_agent, again=False):
         return f"{len(waiting)} faults wait: {got.get('why') or got}"
     next_look(0)
     task = got["task"]
-    folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
-    folder.mkdir(parents=True, mode=0o700)
-    prompt, result = folder / "prompt.md", folder / "result.json"
-    prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
-    before = meter(home)[1] or 0
-    start(prompt, folder, home)
+    try:
+        folder = state() / "runs" / f"{time.strftime('%Y%m%dT%H%M%S')}-{slug(task['title'])[:40]}-{task['attempt']}"
+        folder.mkdir(parents=True, mode=0o700)
+        prompt, result = folder / "prompt.md", folder / "result.json"
+        prompt.write_text(PROMPT.format(key=task["title"], hours=age_h(task["created_at"]), attempt=task["attempt"], tries=TRIES, text=task["body"], slug=slug(task["title"])[:40], result=result))
+        before = meter(home)[1] or 0
+        start(prompt, folder, home)
+    except Exception as exc:
+        if isinstance(exc, OSError):  # the agent never ran; after any other end it may have used the share, which stays held
+            release()
+        ask("do", "task_release", id=task["id"], attempt=str(task["attempt"]), not_before=stamp(now() + 2 * 3600))
+        raise
     said = {}
     with contextlib.suppress(OSError, ValueError):
         said = json.loads(result.read_text(encoding="utf-8"))
