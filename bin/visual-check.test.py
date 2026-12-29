@@ -120,7 +120,13 @@ def phone_checks(root):
         # 2 wherever an engine was asked for. A page before that is no file ends the run with 1 before any engine is.
         return {"a missing engine is no pass": all(r.returncode == (1 if name == "no page before" else 2) for name, r in got.items())}
     rows = lambda name: [line for line in got[name].stdout.splitlines() if line.startswith(("| webkit", "| chromium"))]  # noqa: E731
-    every = lambda name, *said: got[name].returncode == 1 and len(rows(name)) == 12 and all(s in line for line in rows(name) for s in said)  # noqa: E731
+    def every(name, *said):
+        """Every phone's row says it; a miss prints what was read instead, so that a red run on another machine explains itself."""
+        missed = [f"without {s!r}: {line[:400]}" for line in rows(name) for s in said if s not in line]
+        if got[name].returncode != 1 or len(rows(name)) != 12 or missed:
+            print(f"READ {name}: rc {got[name].returncode}, {len(rows(name))} of 12 rows; " + "; ".join(missed[:3]) + got[name].stderr.strip()[-300:])
+            return False
+        return True
     last = lambda name: got[name].stdout.strip().splitlines()[-1]  # noqa: E731
     # The same check inside a project's own test: its rows give the same verdicts, and half a run is none.
     helper = run("--phone-helper", str(root / "phone.mjs"), cwd=str(root))
