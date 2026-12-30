@@ -1721,7 +1721,7 @@ def waiting_words(state: dict) -> dict:
 
 
 WORDS_TRIES, WORDS_AGAIN_S, WORDS_S = 3, 240, 30  # further readings of a wait, the least time between two, and how long one may take
-WORDS_SLOW_S, WORDS_MOST = 1800, 6  # between two further readings of a doubt behind an order, once the chat has its line, and after how many he is asked
+WORDS_SLOW_S, WORDS_MOST = 1800, 6  # between two further readings of words behind an order, once the chat has its line, and after how many he is asked
 
 
 def answered(got: dict) -> bool:
@@ -1747,7 +1747,6 @@ def read_again(root: Path) -> bool:
             numbers, standing = waiting_words(state).get(e["id"]), {d["pr"]: d.get("repo") for d in state.values() if d.get("words") == e["id"]}
             tried = [r["ts"] for r in rows if r["t"] == "words-try" and r["id"] == e["id"]]
             back = bool(e["data"].get("ordered"))  # words behind orders of his
-            doubt = back and may_stop(e["typed"])
             if e["id"] in ended or not numbers or (_instant(now()) - _instant((tried or [e["ts"]])[-1])).total_seconds() < (WORDS_AGAIN_S if len(tried) < WORDS_TRIES else WORDS_SLOW_S):
                 continue
             if back and all(_gh_pr(root, n, standing.get(n)).get("state") in ("MERGED", "CLOSED") for n in numbers):
@@ -1760,20 +1759,14 @@ def read_again(root: Path) -> bool:
             orchestrator_log.signal("words-read-again", answered=int(answered(got)), nth=len(tried) + 1)
             if not answered(got):
                 nth = len(tried) + 1
-                if nth < (WORDS_MOST if doubt else WORDS_TRIES):
-                    if doubt and nth == WORDS_TRIES:
+                if nth < (WORDS_MOST if back else WORDS_TRIES):
+                    if back and nth == WORDS_TRIES:
                         held_until_read(root, e["session"], numbers, e["typed"])
                     append(root, {"t": "words-try", "id": e["id"]})
                     continue
-                if doubt:  # it stays held, and he is asked
+                if back:  # it stays held, and he is asked
                     append(root, {"t": "words-end", "id": e["id"]})
                     held_until_read(root, e["session"], numbers, e["typed"], over=True)
-                    continue
-                if back:  # no word in it can stop a merge ("how's the build?"): his order goes on
-                    append(root, {"t": "words-read", "id": e["id"]})
-                    stop_note(root, e["session"], f'GOES ON: no model could read his words "{" ".join(e["typed"].split())[:300]}" in {nth} tries, and no word in them stops a merge, so '
-                                                  f'#{", #".join(numbers)} is ordered as before. Read them yourself: if they doubt it, hold it and ask him.')
-                    changed = True
                     continue
                 got = {"data": {"numbers": []}}
             elif typed() != (later, stopped):
@@ -2875,7 +2868,7 @@ def held_until_read(root: Path, session: str, numbers: list, words: str, unclear
         "the model could not tell whether they take the merge back. Read them yourself; if they leave it open, ask him with one question. "
         f'Only his new "merge #{numbers[0]}" orders it.' if unclear else
         f"no model answered in {WORDS_MOST} tries, and it is not asked again. Read them yourself; if they leave it open, ask him with one question. "
-        f'His "go" in this chat or a new "merge #{numbers[0]}" orders it.' if over else
+        f'A new "merge #{numbers[0]}" of his orders it.' if over else
         "no model answered yet whether they take the merge back. It is asked again by itself, and its reading ends this hold or makes it his. "
         f'A new "merge #{numbers[0]}" of his ends it too.'))
 

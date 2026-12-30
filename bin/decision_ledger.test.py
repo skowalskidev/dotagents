@@ -2069,15 +2069,23 @@ def test_the_asking_about_a_wait_ends(dl):
             chat.asked.clear()
             chat.wait(60)
             check(chat.asked == [], f"asked {len(chat.asked)} times about a pull request that is {state}")
-    with typed_chat(dl) as chat:  # no word in it stops a merge: the order waits a quarter of an hour at most
+    with typed_chat(dl) as chat:  # words that stop nothing wait too, until they are read or he is asked
         chat.say("merge 101")
         chat.model = None
         chat.say("how's the build?")
-        check(chat.free() == [], "words nobody has read do not hold the order")
+        chat.wait(100)
+        check(chat.free() == [] and not any("not asked again" in line for line in chat.notes()), "he is asked before the sixth try")
         chat.wait(10)
-        check(chat.free() == [], "the wait ended before the third try")
+        check(chat.free() == [] and any("not asked again" in line for line in chat.notes()), f"after 1 h 50 min he is not asked: {chat.notes()}")
+        chat.say("merge 101")
+        check(chat.free() == ["101"], "his new order does not end it")
+    with typed_chat(dl) as chat:
+        chat.say("merge 101")
+        chat.model = None
+        chat.say("how's the build?")
+        chat.model = {}
         chat.wait(5)
-        check(chat.free() == ["101"] and any("GOES ON" in line and "build" in line for line in chat.notes()), f"after 15 min: free {chat.free()}, {chat.notes()}")
+        check(chat.free() == ["101"], "read five minutes later, and the order still waits")
 
 
 def test_words_read_late_never_beat_his_newer_ones(dl):
