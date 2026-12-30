@@ -167,12 +167,13 @@ ladder step ie technique which you jist accomplished so next teim it's seameless
 
 Connectors load when a session starts, so after a `/login` an open chat keeps the old connector id (Slack: 404
 `Server not found`) while a new process gets the right one. `resolve` prints that step as `<route>-fresh` right after
-the first claude.ai connector route of a provider that may be tried, and a 404 or "not connected" from a `mcp__claude_ai_*` tool prints it unasked.
+the first claude.ai connector route of a provider that may be tried, for a read, and "not connected" / "Server not
+found" from a `mcp__claude_ai_*` read tool prints it unasked (a 404 for a missing item does not).
 DO run it before any `/mcp` or `/login` ask, and record its outcome under the `-fresh` name.
-- Read: `connector_fresh.py read <provider>/<route> --task-file F`. Read tools only, every write denied by name, the
-  login of the session's own profile. Another service names its read tools with `--tool`.
-- Send: run the printed `claude -p` command yourself, only with Simon's yes for that exact text, after
-  `reply_watch.py before-send`; look for a copy first, send once, print the permalink, then `reply_watch.py sent`.
+- Run `connector_fresh.py read <provider>/<route> --task-file F`. It allows only the read tools listed by full name
+  (`READ_TOOLS`), loads no settings, and takes only a login that the session's own profile lists; a login that cannot
+  be read is refused.
+- It never sends. A send goes on over the other routes of the ladder, each with Simon's yes for that exact text.
 TEST: `bin/connector_fresh.test.py` and `bin/connector_registry.test.py`; a chat with a dead connector reads a
 channel with no question to him.
 

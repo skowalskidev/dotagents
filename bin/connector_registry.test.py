@@ -129,9 +129,8 @@ class RegistryTests(unittest.TestCase):
         self.assertNotIn('send_message', recipe)
         send = self.chat_ladder([{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'}],
                                 account='a@work.test', capability='slack.send')
-        text = ' '.join(send[1]['recipe'])
-        for part in ('claude -p', 'slack_send_message', 'yes for this exact text', 'permalink'):
-            self.assertIn(part, text)
+        self.assertEqual([r['route'] for r in send], ['claude-ai'], 'a fresh start only reads')
+        self.assertNotIn('claude -p', str([r['recipe'] for r in send]))
 
     def test_a_dead_connector_keeps_its_fresh_start_next_in_line(self):
         self.provider('work', 'slack', [{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'},
@@ -164,6 +163,8 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(sorted(health), ['slack/claude-ai-fresh', 'slack/codex-app'])
         self.assertEqual(reg.route_words(['record', 'slack/codex-app', 'fail']), ['record', 'slack', 'codex-app', 'fail'])
         self.assertEqual(reg.route_words(['record', 'slack', 'slack/codex-app', 'ok']), ['record', 'slack', 'codex-app', 'ok'])
+        for words in (['record', '--cwd=/a/b', 'slack', 'codex-app', 'ok'], ['record', 'slack', '--cwd=/a/b', 'codex-app', 'ok']):
+            self.assertEqual(reg.route_words(words), words, 'an option is no route name')
         with self.assertRaises(reg.RegistryError):
             reg.record('slack', 'codex-app-fresh', 'ok', self.cwd, **kwargs)
 
