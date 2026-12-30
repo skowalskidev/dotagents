@@ -58,6 +58,64 @@ PHONE_PAGE = PHONE_HEAD + INK + """<button class=x aria-label=Close>x</button><h
 
 SR_ONLY = "position:absolute;width:1px;height:1px;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap"
 
+# Snow as pages draw it: a canvas in a box of its own over everything, lets taps through, clear but for its flakes. One flake lies on the middle of what it covers.
+SNOW = ("<div style='position:absolute;inset:0;pointer-events:none;z-index:5'><canvas class=snow width=600 height=2400 style='position:absolute;inset:0;width:100%;height:100%;pointer-events:none'></canvas></div>"
+        "<script>for (const c of document.querySelectorAll('.snow')) { const g = c.getContext('2d'); g.fillStyle = '#fff'; g.beginPath(); g.arc(300, 1200, 12, 0, 7); g.fill(); }</script>")
+# Each control of the two pages below stands in a box of its own, with one thing over it.
+HELD = """<script>
+const on = (id) => document.getElementById(id), full = (id, how) => { const c = on(id), g = c.getContext('2d'); g.fillStyle = '#c33'; how(g, c); };
+// The check itself marks a control before its tap and reads the mark after it: these pages wait for that moment, not for a clock.
+const mark = (id, before, after) => { let v; Object.defineProperty(on(id), '__held', { configurable: true, get() { if (after) after(); return v; }, set(x) { v = x; if (before) before(); } }); };
+const busy = (ms) => setTimeout(() => { const end = performance.now() + ms; while (performance.now() < end); }, 5);
+const gl = (id, keep) => { const c = on(id), g = c.getContext('webgl', { preserveDrawingBuffer: keep }); if (!g) { if (!keep) c.width = 0; return; } g.clearColor(1, 0, 0, keep ? 0 : 1); g.clear(g.COLOR_BUFFER_BIT); };
+</script>"""
+
+
+def over(name, thing, key=""):
+    return f"<div style='position:relative;height:44px;margin:0 16px 12px'><button id='{key}' style='width:200px'>{name}</button>{thing}</div>"
+
+
+def drawing(key, size="width=100 height=22", style=""):
+    return f"<canvas id={key} {size} style='position:absolute;left:0;top:0;width:200px;height:44px;pointer-events:none;{style}'></canvas>"
+
+
+def chat(first, top):
+    """A box that scrolls by itself, with a name that floats over its top edge and is no part of it."""
+    return (f"<div style='position:relative;height:150px;margin:16px'><div class=log style='height:150px;overflow-y:auto'><p style='margin:0'>{first}</p>"
+            + "".join(f"<p style='margin:0 0 12px'>{first} {i}</p>" for i in range(12)) + f"</div><div style='position:absolute;top:0;left:0'><b>Name of {first}</b></div></div>"
+            f"<script>document.currentScript.previousElementSibling.firstChild.scrollTop = {top}</script>")
+
+
+def newest_first(scroll):
+    """A chat that opens at its newest line, as column-reverse builds it: its scroll position counts down from 0."""
+    return ("<div style='position:relative;height:136px;margin:16px'><div style='height:136px;overflow-y:auto;display:flex;flex-direction:column-reverse'>"
+            + "".join(f"<p style='flex:none;height:22px;line-height:22px;margin:0 0 12px'>Line back {i}</p>" for i in range(12)) + "</div><div style='position:absolute;top:0;left:0'><b>Name of back</b></div></div>"
+            f"<script>document.currentScript.previousElementSibling.firstChild.scrollTop = {scroll}</script>")
+
+
+FLAKES = "for (let i = 0; i < 16; i++) { g.beginPath(); g.arc(8 + i * 12, 6 + i * 13 % 33, 3, 0, 7); g.fill(); }"   # 5 percent of the button under it
+# A page whose whole app is one scroll box: words lie on its heading and in the middle of its list from the moment it opens.
+APP = (PHONE_HEAD + "<div style='position:relative;height:100vh'><div style='height:100%;overflow:auto'>" + INK * 2 + "<h1 style='font-size:18px;margin:20px 16px'>Your plan renews at 49 dollars</h1><button style='margin:16px'>Pay</button>"
+       + "".join(f"<p style='margin:0 16px;line-height:24px'>Entry number {i}</p>" for i in range(60)) + "</div>"
+       "<div style='position:absolute;left:20px;top:262px'>Free for a week</div><div style='position:absolute;left:20px;top:430px'>Only 9 dollars</div></div>")
+# A person can tap and read everything here.
+CALM = (PHONE_HEAD + INK + HELD + over("Snowed", SNOW) + over("Beside", drawing("beside", "width=20 height=44", "object-fit:contain;object-position:100% 50%"))
+        + over("Passing", drawing("passing"), "p") + over("Kept", drawing("kept")) + over("Slow", "", "s") + chat("Hello", 22) + newest_first(0) + over("Dense", drawing("dense", "width=200 height=44"))
+        + "<script>full('dense', (g) => { " + FLAKES + " }); full('beside', (g) => g.fillRect(0, 0, 20, 44)); full('passing', (g, c) => { g.fillRect(0, 0, 100, 22); mark('p', null, () => setTimeout(() => g.clearRect(0, 0, 100, 22), 60)); });"
+          "gl('kept', true); mark('s', () => busy(1900));</script>")
+# Here each thing stands in a person's way, next to its harmless twin above.
+HURT = (PHONE_HEAD + INK + HELD + over("Painted", drawing("painted")) + over("Fitted", drawing("fitted", "width=20 height=44", "object-fit:cover")) + over("Moving", drawing("moving"))
+        + over("Unread", drawing("unread")) + over("Sizeless", drawing("sizeless", "width=0 height=0")) + over("Boxed", "<div style='position:absolute;inset:0;background:#c33;pointer-events:none'></div>" + SNOW)
+        + over("Pictured", "<img alt='' style='position:absolute;inset:0;width:200px;height:44px;pointer-events:none' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>\">")
+        + over("Dead", "", "d") + chat("Stuck", 0) + newest_first(-9999) + over("Patched", drawing("patched", "width=200 height=44"))
+        + "<div style='position:relative;height:30px;margin:16px'><b style='position:absolute;left:0;top:0'>Under words</b>" + drawing("between", style="pointer-events:auto") + "<b style='position:absolute;left:4px;top:2px'>Upper words</b></div>"
+        # words that lie over the whole of a box that scrolls: there is no free place in it
+        + "<div style='position:relative;height:90px;margin:16px'><div style='height:90px;overflow:auto'>" + "".join(f"<p style='margin:0'>Row number {i}</p>" for i in range(20))
+        + "</div><div style='position:absolute;top:0;left:0'>" + "".join(f"<p style='margin:0'>Veil number {i}</p>" for i in range(4)) + "</div></div>"
+        + "<script>full('patched', (g) => g.fillRect(45, 0, 110, 44)); full('painted', (g) => g.fillRect(0, 0, 100, 22)); full('fitted', (g) => g.fillRect(0, 20, 20, 4)); gl('unread', false); mark('d', () => busy(4600));"
+          # half of it is painted at any moment, never the same half for long
+          "full('moving', (g) => { let at = 0; const draw = () => { g.clearRect(0, 0, 100, 22); g.fillRect(at % 2 ? 0 : 45, 0, 55, 22); at++; }; draw(); setInterval(draw, 90); }); full('between', () => {});</script>")
+
 
 def phone_checks(root):
     """--phones: each fault a picture misses is named in both engines, a healthy page passes, and a shift against the page before is named."""
@@ -80,7 +138,7 @@ def phone_checks(root):
                               .replace("bottom:0;height:50px", "bottom:0;height:200px").replace('<div style="height:60px"></div>', '<div style="height:240px"></div>'),
              "dialog": PHONE_PAGE + '<div role=dialog aria-modal=true style="position:fixed;inset:0;background:#fff;z-index:9"><button style="margin:80px">Yes</button></div>',
              "panel": PHONE_PAGE.replace('<p style="margin:16px">', '<div style="position:relative;height:0;z-index:3"><div style="position:absolute;left:0;right:0;top:-50px;height:44px;background:#fff">'
-                                         'Panel words over it</div></div><p style="margin:16px">'),
+                                         'Panel words over it</div></div><p style="margin:16px">') + SNOW,
              # Healthy as people build them: parked skip links, a closed drawer and fold, a box drawn over its field, words for screen readers, big and small in one price.
              "usual": PHONE_PAGE.replace("bottom:0;height:50px", "bottom:0;z-index:1;height:50px").replace("<h1 ", "<a href='#m' style='position:absolute;left:-9999px'>Skip</a><a href='#m' style='position:absolute;top:0;left:8px;transform:translateY(-120%)'>Skip</a><h1 ", 1)
              + "<nav style='position:fixed;top:0;bottom:0;right:0;width:240px;transform:translateX(100%);background:#fff'><a href='#1'>Home</a></nav>"
@@ -101,6 +159,7 @@ def phone_checks(root):
              # a sheet with its own scroll, scrolled halfway: its X is above and its pay button, centred by a transform, below; both scroll in and both are covered
              "sheet": PHONE_HEAD + "<div style='position:fixed;inset:0;overflow:auto' id=s><div style='position:relative;height:60px'><button aria-label=Close>x</button><div style='position:absolute;inset:0;background:#c33'></div></div>" + INK
              + "<div style='height:1500px'></div><div style='position:relative;height:90px'><button style='position:absolute;left:50%;transform:translateX(-50%)'>Pay</button><div style='position:absolute;inset:0;background:#c33'></div></div></div><script>s.scrollTop=300</script>",
+             "app": APP, "calm": CALM, "hurt": HURT,
              "empty": PHONE_HEAD + INK + "<p>Nothing to tap</p>"}
     pages["text twice"] = pages["text"].replace("<h2 ", '<div style="margin:16px;height:20px;width:90px;overflow:hidden;white-space:nowrap">Everything in one long line</div><h2 ', 1)
     for name, html in pages.items():
@@ -112,7 +171,7 @@ def phone_checks(root):
                  "star only": [page("shifted"), "--against", page("good"), "--moved", "*=taller headline"], "repair": [page("good"), "--against", page("covered")],
                  "old words": [page("text twice"), "--against", page("text twice"), "--tap-skip", "button=not of this case"], "one more": [page("text twice"), "--against", page("text"), "--moved", "*=longer", "--tap-skip", "button=not of this case"], "no page before": [page("good"), "--against", str(root / "nowhere.html")],
                  "skipped": [page("locked"), "--tap-skip", "button=swiped"]})
-    del jobs["shifted"], jobs["text twice"]
+    del jobs["shifted"], jobs["text twice"], jobs["calm"], jobs["hurt"]   # the last two are read by a project's own test, below
     with ThreadPoolExecutor(3) as pool:
         got = dict(zip(jobs, pool.map(lambda kv: run(*kv[1], "--out", str(root / ("o-" + kv[0].replace(" ", "-"))), "--phones", cwd=str(root)), jobs.items())))
     if any("webkit did not launch" in r.stderr for r in got.values()):
@@ -132,9 +191,9 @@ def phone_checks(root):
     helper = run("--phone-helper", str(root / "phone.mjs"), cwd=str(root))
     (root / "spec.mjs").write_text("""import { createRequire } from "node:module"; import { writeFileSync } from "node:fs"; import { checkPhone, PHONES } from "./phone.mjs";
 const pw = createRequire(import.meta.url)(process.argv[2]);
-await Promise.all(["good", "covered"].map(async (name) => { const rows = [];
+await Promise.all(["good", "covered", "calm", "hurt"].map(async (name) => { const rows = [];
   for (const engine of ["chromium", "webkit"]) { const b = await pw[engine].launch(), page = await (await b.newContext({ isMobile: true, hasTouch: true })).newPage();
-    for (const [width, height] of PHONES) { await page.setViewportSize({ width, height }); await page.goto("file://" + process.argv[3] + "/" + name + ".html"); rows.push(await checkPhone(page)); }
+    for (const [width, height] of /good|covered/.test(name) ? PHONES : PHONES.slice(0, 1)) { await page.setViewportSize({ width, height }); await page.goto("file://" + process.argv[3] + "/" + name + ".html"); rows.push(await checkPhone(page)); }
     await b.close(); }
   writeFileSync(process.argv[3] + "/" + name + ".json", JSON.stringify(rows)); }));""")
     found, _ = node_playwright.find()
@@ -142,14 +201,41 @@ await Promise.all(["good", "covered"].map(async (name) => { const rows = [];
     half = json.loads((root / "good.json").read_text())[:6] if ran.returncode == 0 else []
     (root / "half.json").write_text(json.dumps(half))
     of_spec = {n: run(str(root / (n + ".json")), "--phones", "--out", str(root / ("s-" + n)), cwd=str(root)) for n in ("good", "covered", "half")}
+    own = {n: json.loads((root / (n + ".json")).read_text()) if ran.returncode == 0 else [] for n in ("calm", "hurt")}
+
+    def told(name, *said, field="problems"):
+        """Both engines' rows of a project's own test say each of these."""
+        missed = [f"{r['engine']} without {s!r}: {r[field]}" for r in own[name] for s in said if not any(s in x for x in r[field])]
+        if missed or len(own[name]) != 2:
+            print(f"READ {name}: " + "; ".join(missed)[:1500] + ran.stderr.strip()[-300:])
+        return len(own[name]) == 2 and not missed
+
+    def silent(*words):
+        said = [f"{r['engine']}: {x}" for r in own["calm"] for x in r["problems"] if any(w in x for w in words)]
+        if said:
+            print("READ calm: " + "; ".join(said)[:1500])
+        return len(own["calm"]) == 2 and not said
+    blocked = lambda name: f'"{name}" cannot be tapped: covered at '  # noqa: E731
     logged = [json.loads(line) for line in (root / "checks.jsonl").read_text().splitlines()]
     return {
         "a project's own test gives the same verdicts": helper.returncode == 0 and ran.returncode == 0 and of_spec["good"].returncode == 0
         and of_spec["good"].stdout.strip().splitlines()[-1] == last("good") and of_spec["covered"].stdout.count('"Close" cannot be tapped') == 12,
+        "a clear canvas, one flake, a passing drawing and a picture beside a control are no fault": silent('"Snowed"', '"Beside"', '"Passing"', '"Kept"'),
+        "a canvas painted over a control is found, still, fitted or moving": told("hurt", *map(blocked, ("Painted", "Fitted", "Moving"))),
+        "a drawn patch between the five points is found, dense snow is no fault": told("hurt", '"Patched" cannot be tapped: 5') and silent('"Dense"'),
+        "words on a heading and over a list of an app that is one scroll box are found": every("app", 'text on top of text: "Your plan renews at 49 dollars" and "Free for a week"', 'and "Only 9 dollars"'),
+        "a canvas that cannot be read counts as painted": told("hurt", *map(blocked, ("Unread", "Sizeless"))),
+        "a solid box under a clear canvas and a picture are found": told("hurt", *map(blocked, ("Boxed", "Pictured"))),
+        "words that scroll out from under a name outside their box are no fault": silent("text on top of text"),
+        "words no scrolling frees are found": told("hurt", 'text on top of text: "Stuck" and "Name of Stuck"', 'text on top of text: "Row number 1" and "Veil number 1"', '"Line back 11" and "Name of back"'),
+        "words on words with a clear canvas between them are found": told("hurt", 'text on top of text: "Under words" and "Upper words"'),
+        "a tap that comes late passes and is noted": silent('"Slow"') and told("calm", '"Slow" was slow: it took a tap at the second try', field="notes"),
+        "a control that never answers is found": told("hurt", '"Dead" cannot be tapped: elementHandle.click: Timeout'),
+        "nothing else is said of either page": silent("") and all(len(r["problems"]) == 16 for r in own["hurt"]),
         "a run in one engine is no check": of_spec["half"].returncode == 2 and "lacks webkit 320x568" in of_spec["half"].stderr,
         "a healthy phone page passes in both engines at six sizes": got["good"].returncode == 0 and len(rows("good")) == 12 and all(line.endswith("| PASS |") for line in rows("good")),
         "its last line is the one the PR carries": last("good").startswith("Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 1 states; 60 taps; 0 of 12 rows failing; moved: not compared"),
-        "a bar, a smooth scroll, a dialog and a panel over other things are no fault": [got[n].returncode for n in ("bar", "smooth", "dialog", "panel")] == [0] * 4,
+        "a bar, a smooth scroll, a dialog, a panel and snow over other things are no fault": [got[n].returncode for n in ("bar", "smooth", "dialog", "panel")] == [0] * 4,
         "parked, folded and drawn-over controls and one price in two sizes are no fault": got["usual"].returncode == 0,
         "what is closed or parked is named": "Not tapped, closed or parked off the screen: Help, Home, Read more, Skip" in got["usual"].stdout,
         "a covered X and pay button of a sheet that scrolls by itself are found": every("sheet", '"Close" cannot be tapped: covered', '"Pay" cannot be tapped: covered'),
