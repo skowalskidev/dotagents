@@ -191,8 +191,9 @@ earliest pending reset plus 2 minutes:
 - macOS: a one-shot LaunchAgent `com.agents.quota-resume` (calendar time plus RunAtLoad, so a sleep
   or power-off is caught at wake or login). It removes itself after the last resume. It runs
   `resume --fanout`, which also runs `resume` on every connected Herdr machine.
-- Linux: a `systemd-run --user --on-calendar` transient timer, gone once fired; user linger keeps it
-  running logged out. The Mac fan-out covers a reboot in between.
+- Linux: a systemd user timer in a file with `Persistent=true`, so a reboot keeps it and a reset missed while the box was
+  off runs at boot. It goes with the last resume; user linger keeps it running logged out.
+A lead that is idle when its login reaches the stop has no tool call or prompt to save itself at, so `save-leads` saves it.
 `resume` takes a lock and resumes each due checkpoint exactly once: skipped when Claude Code's own
 in-session auto-continue already took it (transcript written after the reset;
 [wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode.md)), `hc send

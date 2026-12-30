@@ -748,6 +748,58 @@ def test_the_stop_names_the_number_of_the_plan_it_speaks_of():
         check('codex at 96% (threshold 95%)' in qr.stop_text(qr.soft_stop('codex', meter(96)), 'codex'), 'its own number stands in the text')
 
 
+def test_an_idle_lead_gets_its_saved_restart():
+    """A chat saved itself only at a tool call or a prompt after the stop: an idle lead had neither and stayed down after the reset."""
+    import agent_roles
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    (e.tmp / 'projects' / 'p').mkdir(parents=True)
+    for chat in ('lead', 'top', 'worker', 'before'):
+        (e.tmp / 'projects' / 'p' / (chat + '.jsonl')).write_text(json.dumps({'cwd': '/gone'}) + '\n' + json.dumps({'type': 'user', 'cwd': str(e.repo)}) + '\n')
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_CLAUDE_PROJECTS=str(e.tmp / 'projects'),
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'none.json'))
+    seats = {'tops': {'t1'}, 'subs': {'t2': {}}, 'terms': {}}
+    waiting = lambda: {c['session']: (c['terminal'], c['cwd'], c['resets_at']) for c in qr.checkpoints() if c['status'] == 'pending'}
+    with patch.dict(os.environ, env), patch.object(agent_roles, 'seats', return_value=seats):
+        for pct, want in ((94.0, {}), (95.0, {'top': ('t1', str(e.repo), RESET), 'lead': ('t2', str(e.repo), RESET)})):
+            for terminal, chat in (('t2', 'before'), ('t1', 'top'), ('t2', 'lead'), ('t3', 'worker')):
+                with patch.dict(os.environ, HC_TERMINAL_ID=terminal, QUOTA_NOW=str(T0 - 60 if chat == 'before' else T0)):
+                    qr.record_reading('', {'five_hour': dict(pct=pct, resets_at=RESET)}, chat)
+            qr.main(['save-leads'])
+            check(waiting() == want, 'saved at %d%%: %s' % (pct, waiting()))
+        row = next(c for c in qr.checkpoints() if c['session'] == 'lead')
+        qr.save_checkpoint(dict(row, next='its own return point'))
+        qr.main(['save-leads'])
+        check(next(c for c in qr.checkpoints() if c['session'] == 'lead')['next'] == 'its own return point', 'one that is saved stays as it is')
+        check((qr.read_json(qr.state() / 'timer.json') or {}).get('due') == RESET + qr.GRACE, 'the timer is set')
+    with patch.dict(os.environ, env), patch.object(qr, 'no_scheduler', return_value=False), patch.object(qr.subprocess, 'Popen') as started:
+        qr.leads_in_background('')
+        qr.leads_in_background('')
+        check(started.call_count == 1 and started.call_args[0][0][-1] == 'save-leads', 'a status line starts it once and does not wait')
+
+
+def test_the_linux_timer_is_there_after_a_reboot():
+    """30 Dec 2026: a server restarted, its in-memory timer was gone and the saved chats waited."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        units, calls = Path(temp) / 'units', []
+        env = dict(AGENT_HOME=temp, QUOTA_NOW=str(T0), AGENT_SYSTEMD_USER_DIR=str(units))
+        with patch.dict(os.environ, env), patch.object(qr, 'no_scheduler', return_value=False), patch.object(qr.sys, 'platform', 'linux'), \
+                patch.object(qr.shutil, 'which', return_value='/usr/bin/systemctl'), \
+                patch.object(qr.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd[2:])):
+            qr.save_checkpoint(dict(id='a', status='pending', machine=qr.machine(), resets_at=RESET))
+            qr.arm()
+            timer, service = ((units / (qr.UNIT + end)).read_text() for end in ('.timer', '.service'))
+            stamp = dt.datetime.fromtimestamp(RESET + qr.GRACE, dt.timezone.utc).strftime('OnCalendar=%Y-%m-%d %H:%M:%S UTC')
+            check(stamp in timer and 'Persistent=true' in timer and 'WantedBy=timers.target' in timer and 'resume --timer' in service, timer + service)
+            check(calls == [['stop', qr.UNIT + '.timer'], ['daemon-reload'], ['enable', '--now', qr.UNIT + '.timer']], 'started in order: %s' % calls)
+            qr.save_checkpoint(dict(id='a', status='resumed', machine=qr.machine(), resets_at=RESET))
+            qr.arm()
+            check(not list(units.iterdir()) and ['disable', '--now', qr.UNIT + '.timer'] in calls, 'after the last chat nothing is left: %s' % calls)
+
+
 def test_a_sure_reading_says_how_far_the_number_in_use_was_off():
     """The number in use is measured against each sure reading; an old or unknown one gives no row, never a pass."""
     from unittest.mock import patch
@@ -1139,7 +1191,8 @@ def main():
                test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
                test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
-               test_the_stop_names_the_number_of_the_plan_it_speaks_of,
+               test_the_stop_names_the_number_of_the_plan_it_speaks_of, test_an_idle_lead_gets_its_saved_restart,
+               test_the_linux_timer_is_there_after_a_reboot,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

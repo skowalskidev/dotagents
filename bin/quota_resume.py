@@ -38,6 +38,7 @@ Commands:
   hook                             PreToolUse | PostToolUse | UserPromptSubmit | StopFailure | SessionStart
   checkpoint [--next TEXT] [--session ID] [--runtime claude|codex] [--resets-at EPOCH] [--cwd DIR]
                                    record the return point and arm the timer (refuses a dirty tracked tree)
+  save-leads                       at this login's stop: a restart for every live lead that has none (starts by itself)
   arm | disarm                     (re)write or remove this machine's one-shot timer
   resume [--dry-run] [--fanout] [--timer]   (AGENT_QUOTA_DRY_RUN=1 in the arming env makes the timer a rehearsal)
   status | report                  readings, checkpoints, timer; one line per machine from the last resume
@@ -327,12 +328,13 @@ CREDIT_GUARD = 98.0   # Codex draws purchased credits past its included limit (l
 
 
 def rebalance() -> None:
-    """Take a new login into the balance and flip workerProviderOrder when the decided order changed (bin/subscription_balance.py);
-    quiet, fails open."""
+    """Take a new login into the balance, save the idle leads of one at its stop, flip workerProviderOrder when the decided order
+    changed (bin/subscription_balance.py); quiet, fails open."""
     try:
         import subscription_balance  # noqa: PLC0415
         if subscription_balance.load_subs():
             subscription_balance.join_here()
+            leads_in_background()
             import contextlib, io  # noqa: E401, PLC0415
             with contextlib.redirect_stdout(io.StringIO()):
                 subscription_balance.cmd_apply(argparse.Namespace(dry_run=False, local=False))
@@ -990,6 +992,55 @@ def cmd_checkpoint(args) -> int:
     return 0
 
 
+def leads_in_background(folder: str | None = None) -> None:
+    """At a login's stop, look for leads without a saved restart: a chat saves itself only at its next tool call or prompt, and an idle
+    lead has neither. Reading the terminals takes seconds, so no status line or prompt waits for it."""
+    folder = login_folder() if folder is None else folder
+    if no_scheduler() or not soft_stop('claude', folder=folder, model=''):
+        return
+    stamp = state() / folder_name('leads-looked-at', folder)
+    if stamp.exists() and now() - stamp.stat().st_mtime < METER_MAX_AGE:
+        return
+    stamp.touch()
+    env = {k: v for k, v in child_env().items() if k not in ('CLAUDE_CONFIG_DIR', 'AGENT_DELEGATED_WORKER', 'AGENT_WORKER_LAUNCH_ID')}
+    log = open(state() / 'resume.log', 'a')
+    subprocess.Popen([sys.executable, str(HERE), 'save-leads'], stdout=log, stderr=log, start_new_session=True, cwd=str(state()),
+                     env=dict(env, **({'CLAUDE_CONFIG_DIR': folder} if folder else {})))
+
+
+def folder_of(transcript) -> str:
+    """The folder a chat last worked in, '' when its record does not say."""
+    try:
+        with open(transcript, 'rb') as fh:
+            fh.seek(max(0, os.path.getsize(transcript) - 1_000_000))
+            found = re.findall(rb'"cwd":\s*("(?:[^"\\]|\\.)*")', fh.read())
+        return json.loads(found[-1]) if found else ''
+    except (OSError, TypeError, ValueError):
+        return ''
+
+
+def cmd_save_leads(_args) -> int:
+    """Save every live lead on this login that has no restart yet, once the login stands at its stop."""
+    import agent_roles  # noqa: PLC0415
+    seats = agent_roles.seats('') or {}
+    chats = {}
+    for session, row in sorted(((read_json(reading_file(login_folder()), {}) or {}).get('sessions') or {}).items(), key=lambda kv: kv[1].get('at', 0)):
+        chats[row.get('terminal')] = (session, row.get('model') or '')   # the newest chat of a terminal is the one in it
+    saved = []
+    for terminal in sorted({*seats.get('tops', ()), *seats.get('subs', ())} & set(chats)):
+        session, model = chats[terminal]
+        hit = soft_stop('claude', model=model)
+        cwd = folder_of(transcript_for(session, login_folder()))
+        if hit and os.path.isdir(cwd) and not has_checkpoint(session, hit[2]):
+            save_checkpoint(make_checkpoint(session=session, runtime='claude', cwd=cwd, resets_at=hit[2], window=hit[0], reason='idle-lead',
+                                            next_step=None, terminal=terminal))
+            saved.append(terminal)
+    if saved:
+        arm()
+    print('saved a restart for %d lead(s): %s' % (len(saved), ', '.join(saved) or 'each has one or its login has room'))
+    return 0
+
+
 def parse_reset(message: str):
     """Epoch of 'resets 3:45pm' / 'resets Mon 12:00am' in a limit message, else None (local time)."""
     match = re.search(r'resets\s+(?:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\w*\s+)?(\d{1,2})(?::(\d{2}))?\s*([ap]m)',
@@ -1073,6 +1124,24 @@ def no_scheduler() -> bool:
     return os.environ.get('AGENT_QUOTA_NO_SCHEDULER') == '1'
 
 
+def unit_dir() -> Path:
+    return Path(os.environ.get('AGENT_SYSTEMD_USER_DIR') or Path.home() / '.config' / 'systemd' / 'user')
+
+
+def unit_texts(due: float) -> dict:
+    """The Linux timer as files: a `systemd-run` one lives in memory, and a reboot took it while saved chats waited (30 Dec 2026)."""
+    stamp = dt.datetime.fromtimestamp(due, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+    path = ':'.join([str(Path.home() / '.local/bin'), '/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+    return {UNIT + '.service': '[Unit]\nDescription=Resume the chats saved at a usage limit\n\n[Service]\nType=oneshot\nKillMode=process\n'
+                               'Environment="PATH=%s" "AGENT_HOME=%s"\nExecStart="%s" "%s" resume --timer\n' % (path, home(), sys.executable, HERE),
+            UNIT + '.timer': '[Unit]\nDescription=One start after the usage limit resets\n\n[Timer]\nOnCalendar=%s\nAccuracySec=30s\n'
+                             'Persistent=true\n\n[Install]\nWantedBy=timers.target\n' % stamp}
+
+
+def systemctl(*args) -> None:
+    subprocess.run(['systemctl', '--user', *args], capture_output=True)
+
+
 def arm() -> float:
     """Point this machine's one timer at the earliest pending reset (+GRACE). Returns that epoch, or 0."""
     pending = [max(c['resets_at'] + GRACE, c.get('retry_at') or 0) for c in checkpoints()
@@ -1082,7 +1151,7 @@ def arm() -> float:
         return 0
     due = max(min(pending), now() + 60)
     timer = {'due': int(due), 'machine': machine(), 'armed_at': int(now()),
-             'mechanism': 'launchd one-shot ' + LABEL if sys.platform == 'darwin' else 'systemd-run --user ' + UNIT}
+             'mechanism': 'launchd one-shot ' + LABEL if sys.platform == 'darwin' else 'systemd user timer ' + UNIT}
     write_json(state() / 'timer.json', timer)
     if no_scheduler():
         return due
@@ -1096,13 +1165,13 @@ def arm() -> float:
         else:
             subprocess.run(['launchctl', 'bootout', '%s/%s' % (dom, LABEL)], capture_output=True)
             subprocess.run(['launchctl', 'bootstrap', dom, str(plist_path())], capture_output=True)
-    elif shutil.which('systemd-run'):
-        subprocess.run(['systemctl', '--user', 'stop', UNIT + '.timer'], capture_output=True)
-        subprocess.run(['systemctl', '--user', 'reset-failed', UNIT + '.service', UNIT + '.timer'], capture_output=True)
-        stamp = dt.datetime.fromtimestamp(due, dt.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
-        subprocess.run(['systemd-run', '--user', '--unit', UNIT, '--on-calendar', stamp,
-                        '--timer-property=AccuracySec=30s', '--collect', sys.executable, str(HERE), 'resume', '--timer'],
-                       capture_output=True)
+    elif shutil.which('systemctl'):
+        systemctl('stop', UNIT + '.timer')
+        unit_dir().mkdir(parents=True, exist_ok=True)
+        for name, text in unit_texts(due).items():
+            atomic_file.write_text(unit_dir() / name, text)
+        systemctl('daemon-reload')
+        systemctl('enable', '--now', UNIT + '.timer')
     return due
 
 
@@ -1118,7 +1187,10 @@ def disarm() -> None:
         else:
             subprocess.run(['launchctl', 'bootout', target], capture_output=True)
     elif shutil.which('systemctl'):
-        subprocess.run(['systemctl', '--user', 'stop', UNIT + '.timer'], capture_output=True)
+        systemctl('disable', '--now', UNIT + '.timer')
+        for name in (UNIT + '.timer', UNIT + '.service'):
+            (unit_dir() / name).unlink(missing_ok=True)
+        systemctl('daemon-reload')
 
 
 # ------------------------------------------------------------------ resume
@@ -1565,6 +1637,7 @@ def main(argv=None) -> int:
     p.add_argument('--allow-dirty', action='store_true')
     p.set_defaults(fn=cmd_checkpoint)
     sub.add_parser('arm').set_defaults(fn=lambda a: print('armed for %s' % clock(arm())) or 0)
+    sub.add_parser('save-leads').set_defaults(fn=cmd_save_leads)
     sub.add_parser('disarm').set_defaults(fn=lambda a: disarm() or 0)
     p = sub.add_parser('resume')
     p.add_argument('--dry-run', action='store_true')
