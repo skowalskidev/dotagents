@@ -4286,6 +4286,18 @@ def reported_rows(root, boundary):
     return named
 
 
+def asks_of(home):
+    """The ids in the list of asks of this project, None when it can't be read whole."""
+    import record_sync
+    try:
+        record_sync.lines(home, 'obligations')   # says so when the database was never read here
+        return {row.get('id') for _, row in record_sync.load(home, 'obligations')}
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):
+        return None
+
+
 def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
     """(rows, notes): retire each row whose source is confirmed finished, and requeue each running row whose worker
     is confirmed gone while its source is still open. prs is the open list just read, or None; items are this
@@ -4318,12 +4330,13 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
 
     def ended_in_its_list(row, ident):
         """How the ask ended in the one list that holds it, which can be another project's than the row's folder. An ask in no
-        list, in two or in one that can't be read changes nothing."""
+        list or in two changes nothing, and neither does any while a list can't be read: it can hold the ask too."""
         if not ob_row(row) or not mine(row) and (row_project(row) or row.get('cwd') or row.get('project_root')):
             return None
         if not lists:
-            lists.update({home: (obligations.settled(home)[0], {o.get('id') for o in obligations.store_rows(home)})
-                          for home in obligations.store_roots()})
+            lists.update({home: (obligations.settled(home)[0], asks_of(home)) for home in obligations.store_roots()})
+        if any(ids is None for _, ids in lists.values()):
+            return None
         holding = [done for done, ids in lists.values() if ident in ids]
         return holding[0].get(ident) if len(holding) == 1 else None
 
