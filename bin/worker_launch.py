@@ -1159,10 +1159,17 @@ def sync_worker_catalog(on, boundary, run):
 REPORT_STEP = '\n\nWhere you report: '
 
 
-def report_step(parent, run):
+def report_step(parent, run, to=None):
     """Where a worker of an area lead or of the Orchestrator reports, as the last line of its brief: its parent's own
-    terminal. A finding that changes the plan, a risk or a parent that doesn't answer goes to the Orchestrator too."""
+    terminal. A finding that changes the plan, a risk or a parent that doesn't answer goes to the Orchestrator too.
+    `to` (work_queue.report_to) names who hears from a worker the queue starts by itself, which can be another than its parent."""
     import agent_roles
+    if to:
+        who = f'the lead of area {to["area"]}' if to['area'] else 'the Orchestrator'
+        return (REPORT_STEP + f'{who}, with `hc send {to["address"]}` (from a server, the full `parent` address that `hc get` '
+                f'shows, with `{to["address"]}` as its last part). The queue started you by itself, so your parent can be another '
+                'terminal. A finding that changes the plan, a risk, or no answer in 10 minutes also goes to the Orchestrator '
+                '(`agent_roles.py send orchestrator`). Never to Simon.')
     live = agent_roles.seats(run=run) if os.environ.get('HC_TERMINAL_ID') else None
     me = (live or {}).get('me') or {}
     if me.get('role') not in ('orchestrator', agent_roles.SUB):
@@ -1514,7 +1521,7 @@ def launch_worker(args, run, sleep, placement, before_start):
     if ssh_on and config_draft(args) and CONFIG_STEP not in args.brief:
         args.brief += CONFIG_STEP
     if REPORT_STEP not in args.brief:
-        args.brief += report_step(args.parent, run)
+        args.brief += report_step(args.parent, run, getattr(args, 'report_to', None))
     args.brief = connector_brief(args, boundary, profile)
     if not os.environ.get('WORKER_SUCCEEDS'):
         # hc keeps a name unique per machine only, so a second launch could start a twin on another one.
@@ -1714,8 +1721,12 @@ def queue_when_full(args, result, brief, claimed=None):
     """Accept BUSY as queued only after the launch verified its source identity. Refusals are never queued."""
     if getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
         return None
+    import agent_roles
     import work_queue
-    asked = dict(asked_by=os.environ.get('HC_TERMINAL_ID'), not_started=str(result.get('error') or 'capacity busy')[:300],
+    caller = os.environ.get('HC_TERMINAL_ID')
+    live = agent_roles.seats() if caller else None
+    lead = live['subs'].get(agent_roles.area_of(caller, live)) if live else None   # its area, while it lives: a later lead gets the report
+    asked = dict(asked_by=caller, asked_area=(lead or {}).get('area', ''), not_started=str(result.get('error') or 'capacity busy')[:300],
                  past_queue=getattr(args, 'past_queue', None), **result.pop('pin', {}))
     if claimed:
         return dict(label=claimed, state=work_queue.mark_asked(claimed, asked), created=False)

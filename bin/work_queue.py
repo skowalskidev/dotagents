@@ -2882,6 +2882,29 @@ def queue_reminder(rows):
             'human-only holds.')
 
 
+def home_row(r, owner):
+    """A queue row as agent_roles.home reads it."""
+    return dict(source='queue', owner=owner or '', pr=(named_prs(r.get('label')) or [''])[0], item=r.get('label') or '',
+                next=r.get('on') or '', scope='config' if r.get('discovery_hold') == CONFIG_HOLD else '')
+
+
+def report_to(row, rows, live, profile, parent):
+    """{address, area} of who hears from a worker the queue starts by itself: the lead that asked for the row, else the live lead
+    of its area, else the Orchestrator (`area` empty); None when there is none of them. The parent stays the verified one."""
+    import agent_roles
+    asked, top = row.get('asked_by') or '', parent and dict(address=parent, area='')
+    if not live:
+        return top
+    if asked in live['tops']:
+        return top or dict(address=asked, area='')
+    lead = asked if (live['subs'].get(asked) or {}).get('profile') == profile else ''
+    if not lead:
+        prs = agent_roles.pr_areas([home_row(r, r.get('worker') or r.get('owner')) for r in rows], live)
+        lead = agent_roles.home(dict(home_row(row, asked), area=row.get('asked_area')), live, profile, prs)[0]
+    held = live['subs'].get(lead) or {}
+    return dict(address=lead, area=held['area']) if held and held['profile'] == profile else top
+
+
 def handed_queue(rows):
     """(the queue rows this session is handed, its seat): bin/agent_roles.py handed decides, as for every other row. A worker
     without a seat is handed none: the queue is not its to work, and its writes are refused (2026-12-24: five workers tried)."""
@@ -2893,9 +2916,7 @@ def handed_queue(rows):
     shaped = []
     for i, r in enumerate(rows):
         bound = r.get('worker') or (r.get('owner') if agent_roles.area_of(r.get('owner'), live) else '')
-        shaped.append(dict(i=i, source='queue', owner=bound or '', pr=(named_prs(r.get('label')) or [''])[0],
-                           item=r.get('label') or '', next=r.get('on') or '',
-                           scope='config' if r.get('discovery_hold') == CONFIG_HOLD else ''))
+        shaped.append(dict(home_row(r, bound), i=i))
     return [dict(rows[x['i']], up=x['up']) if x.get('up') else rows[x['i']]
             for x in agent_roles.handed(shaped, live)], live
 
@@ -3067,7 +3088,7 @@ def cmd_started(args):
         name = machine_of(args.worker, machines)
         actual = alloc.machine_alias({'machines': list(machines.values())}, name)
         r.update(worker=args.worker, state='running', to=(actual or {}).get('name', name))
-        r.pop('asked_by', None)
+        no_late_message(r)
         if r.get('decision_id'):
             with alloc.migration_log(history=False) as (_, append):
                 append(dict(t='queue-started', decision_id=r['decision_id'], at=alloc.now(),
@@ -3418,6 +3439,9 @@ def prepare_launch(args):
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
                     predicted_load_after=alloc.predicted_loads(list(machines.values()), loads, p['name']),
                     path=getattr(args, 'path', None), reason=start_reason(row, p['name'], result) + '; ' + value, **evidence))
+    told = report_to(row, rows, getattr(args, 'live', None), boundaries.profile_of(expected, near), parent) if parent or by_itself and row.get('asked_by') else None
+    if told:
+        row['reports_to'] = told['address']
     write(rows)
     import worker_launch
     agent = result['agent']
@@ -3440,6 +3464,7 @@ def prepare_launch(args):
             p for p in listed if p != picked and provider_hold(worker_launch.AGENT_KIND[p])]
     launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
                                           load_before=alloc.load_snapshot(loads), refused=result.get('refused', {}), busy=result.get('busy', {}), **evidence)
+    launch_args.report_to = told
     if parent:
         launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:
@@ -3500,6 +3525,9 @@ def cmd_launch(args):
     with launch_lock(args.claim):
         if not hasattr(args, 'terms'):
             args.terms = agent_terminals(timeout=10, every_label=True, unread=None)   # read before the queue lock: hc ls can take seconds
+        if not hasattr(args, 'live') and (getattr(args, 'path', None) or os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1'):
+            import agent_roles
+            args.live = agent_roles.seats(timeout=5)   # and so are the leads, for who hears from the worker
         with queue_lock():
             prepared = prepare_launch(args)
         if isinstance(prepared, int):
@@ -3578,7 +3606,7 @@ def release_claim(rows, row, reason):
 def clear_claim(row):
     row.update(state='queued', worker=None)
     for key in ('decision_id', 'started_at', 'to', 'launch_attempted', 'event_headroom', 'hand_claim', 'gone_since',
-                'bound_at', 'bound_by'):
+                'bound_at', 'bound_by', 'reports_to'):
         row.pop(key, None)
 
 
@@ -3909,7 +3937,7 @@ def bind_row(row, address, why, ts=None, machines=None):
     name = machine_of(address, machines)
     actual = alloc.machine_alias({'machines': list(machines.values())}, name)
     row.pop('hand_claim', None)
-    row.pop('asked_by', None)   # it has a worker: nothing is left to tell its caller
+    no_late_message(row)
     if str(row.get('discovery_hold')).startswith(MAYBE_STARTED):
         row.pop('discovery_hold')   # the worker was found
     row.update(state='running', worker=address, to=(actual or {}).get('name', name), bound_at=now_ts() if ts is None else ts,
@@ -3956,12 +3984,19 @@ def passes_pause(row):
     return asked_by_name(row) or row_pr(row) in excepted()
 
 
+def no_late_message(row):
+    """It has a worker, or may have one: "not started" would be false. Its caller stays on the row, for the report."""
+    row.pop('asked_at', None)
+    row.pop('told_late', None)
+
+
 def _mark(row, job):
     if row.get('asked_by') != job.get('asked_by'):
-        row.pop('told_late', None)
-        row.pop('asked_at', None)
+        no_late_message(row)
+        row.pop('asked_area', None)
     row.setdefault('asked_at', now_ts())
-    row.update(auto_launch=True, asked_by=job.get('asked_by'), not_started=job.get('not_started'))
+    row.update(auto_launch=True, asked_by=job.get('asked_by'), asked_area=job.get('asked_area') or row.get('asked_area') or '',
+               not_started=job.get('not_started'))
     if job.get('agent_why'):
         row.update(agent=job['agent'], agent_why=job['agent_why'])
     if job.get('past_queue'):
@@ -4097,7 +4132,7 @@ def finish_hand_launch(token, address, maybe=None):
             r.pop('started_at', None)
             if maybe:
                 r['discovery_hold'] = str(maybe)[:300]
-                r.pop('asked_by', None)   # its caller has the error; "not started" would be false
+                no_late_message(r)   # its caller has the error; "not started" would be false
         write(rows)
         return r['label']
 

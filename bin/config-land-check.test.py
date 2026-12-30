@@ -1499,6 +1499,27 @@ def test_an_agent_cannot_land_a_looser_guard_past_the_queue():
         check(gate.called and "went past" not in said and said != "landed", f"the direct way did not stop at the gate: {said}")
 
 
+def test_a_pass_covers_a_shorter_file_list_on_its_own_tree_only():
+    """30 Dec 2026: main moved during a check and was already inside the branch: the same tree with a shorter list ran 10 minutes again."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        wt = str(repo.worktree("subset", "s.txt"))
+        tree, other = "a" * 40, "b" * 40
+        mod.record_affected_pass(wt, tree, ["c.py", "a.py", "b.py"])
+        late = time.time() + mod.SUITE_PASS_MAX_AGE_S + 60
+        for files, at, now, want, why in (
+                (["b.py", "a.py", "c.py"], tree, None, True, "its own list"), (["a.py", "c.py"], tree, None, True, "a part of it"),
+                (["a.py"], other, None, False, "another tree"), (["a.py", "d.py"], tree, None, False, "a file it never had"),
+                (["a.py", "b.py", "c.py", "d.py"], tree, None, False, "a longer list"), (["a.py"], tree, late, False, "an old pass"),
+                ([], tree, None, False, "no list, which means the whole suite")):
+            check(bool(mod.affected_pass(wt, at, files, now=now)) == want, f"subset: {why}: expected {want}")
+        path = Path(mod.common_dir(wt), mod.AFFECTED_PASS)
+        for held in ({}, {"files": None}, {"files": "a.py b.py"}, {"files": {"a.py": 1}}, {"files": []}):
+            path.write_text(json.dumps({"passes": [dict(tree=tree, key=mod._pass_key(["a.py", "b.py"]), epoch=time.time(), **held)]}))
+            check(not mod.affected_pass(wt, tree, ["a.py"]), f"subset: an entry without a readable list covered a part: {held}")
+            check(mod.affected_pass(wt, tree, ["a.py", "b.py"]), f"subset: an entry of before lost its own list: {held}")
+
+
 def test_a_branch_checked_before_queuing_is_not_checked_again():
     """--check records the affected pass; the landing reuses it for that exact tree and runs the criteria again on
     the merged tree whenever main moved, in the branch's own files or elsewhere."""
@@ -2929,7 +2950,8 @@ def main():
              test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
-             test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
+             test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_pass_covers_a_shorter_file_list_on_its_own_tree_only,
+             test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,

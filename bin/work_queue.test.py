@@ -1286,9 +1286,10 @@ class ProactiveReconciliation(unittest.TestCase):
         """One real reconcile event against this queue with a fake native start: (result, addresses started)."""
         import argparse
         from contextlib import ExitStack
-        started = []
+        started, self.asked_for = [], []
         def start(request, *, placement, before_start, parent_scope=None):
             before_start()
+            self.asked_for.append(request)
             started.append('box/t%d' % (90 + len(started)))
             return 0, {'address': started[-1]}
         with ExitStack() as stack:
@@ -1310,6 +1311,37 @@ class ProactiveReconciliation(unittest.TestCase):
             result = wq.reconcile_event(argparse.Namespace(root=self.row['cwd'], session='s', event_id=event,
                                                            drain_capacity=True, json=True))
         return result, started
+
+    def test_a_worker_the_clock_starts_reports_to_who_asked_for_its_row(self):
+        """30 Dec 2026: a lead's row was started by the clock on a server; the Orchestrator stood as its parent and no line named the lead."""
+        import boundaries
+        mine = boundaries.profile_of('git@example.test:team/test.git', self.row['cwd'])
+        def seat(address, parent, state='live', **labels):
+            return dict(address=address, parent=parent, name='', state=state, agent='codex', labels=labels)
+        def lead(address, area, profile=mine, state='live'):
+            return seat(address, 't1', state, role='sub-orchestrator', scope='project', profile=profile, area=area)
+        top = seat('t1', None, role='orchestrator', profile=mine)
+        checks, search, gone = lead('t10', 'pr-checks'), lead('t20', 'search'), lead('t20', 'search', state='exited')
+        cases = [
+            ('the lead that asked', dict(asked_by='t20'), [top, checks, search], ('t20', 'search')),
+            ('a worker of a lead asked', dict(asked_by='t21'), [top, checks, search, seat('t21', 't20')], ('t20', 'search')),
+            ('the lead is gone, its area has a new one', dict(asked_by='t20', asked_area='search'), [top, checks, gone, lead('t30', 'search')], ('t30', 'search')),
+            ('the lead and its area are gone', dict(asked_by='t20', asked_area='search'), [top, checks, gone], ('t1', '')),
+            ('a lead of another profile', dict(asked_by='t20'), [top, lead('t20', 'search', profile='elsewhere')], ('t1', '')),
+            ('nobody asked, the standing area is live', {}, [top, checks, search], ('t10', 'pr-checks')),
+            ('the Orchestrator asked', dict(asked_by='t1'), [top, checks], ('t1', '')),
+            ('nobody could read the terminals', dict(asked_by='t20'), None, ('t1', ''))]
+        for n, (why, asked, fleet, want) in enumerate(cases):
+            wq.write([dict(self.row, state='queued', worker=None, decision_id=None, label='clock row %d' % n, auto_launch=True, machine=None, asked_at=1, told_late=1, **asked)])
+            with patch.dict(os.environ, AGENT_SEATS='not json' if fleet is None else json.dumps(fleet)):
+                result, started = self.start_by_itself('seat%d' % n, clock=True)
+            self.assertEqual(started, ['box/t90'], (why, result))
+            request, kept = self.asked_for[0], wq.alloc.read_parked()[0]
+            self.assertEqual(request.parent, 't1', why + ': the verified parent stays')
+            self.assertEqual((request.report_to['address'], request.report_to['area']), want, why)
+            self.assertEqual(kept['reports_to'], want[0], why)
+            self.assertEqual(kept.get('asked_by'), asked.get('asked_by'), why + ': the row lost its caller')
+            self.assertFalse({'asked_at', 'told_late'} & set(kept), why + ': a late message would still be owed')
 
     def draft_start(self, question='', paused=None, event='e1', **pr):
         """Does the clock start a worker on a draft PR, given the Orchestrator's question list and an ended session?"""
@@ -3734,9 +3766,14 @@ class MaybeStartedClaim(unittest.TestCase):
         wq.finish_hand_launch(token, None, 'maybe started, do not launch again: look at box first')
         row = wq.alloc.read_parked()[0]
         self.assertEqual((row['state'], row.get('discovery_hold', '')[:13], row.get('asked_by')),
-                         ('queued', 'maybe started', None))
+                         ('queued', 'maybe started', 't5'))
+        with patch.object(wq.alloc, 'run_hc') as sent:
+            wq.tell_late()
+        sent.assert_not_called()   # its caller has the error; "not started" would be false
+        row.update(asked_at=0, told_late=1)
         wq.bind_row(row, 't9', 'found by name')
         self.assertNotIn('discovery_hold', row)
+        self.assertEqual((row['asked_by'], row.get('asked_at'), row.get('told_late')), ('t5', None, None))
 
 
 class NamedLaunchBehindAPause(unittest.TestCase):
@@ -3799,7 +3836,13 @@ class NamedLaunchBehindAPause(unittest.TestCase):
         self.assertEqual(started, ['named-fix'], result)
         self.assertEqual({r['label']: r['state'] for r in wq.alloc.read_parked()},
                          {'ordinary row': 'queued', 'named-fix': 'running'})
-        self.assertNotIn('asked_by', wq.alloc.read_parked()[1])   # started: no late message is owed
+        named = wq.alloc.read_parked()[1]
+        self.assertEqual((named.get('asked_by'), named.get('asked_at')), ('t5', None))   # its caller is kept, no late message is owed
+        with patch.object(wq.alloc, 'run_hc') as sent, patch.object(wq, 'now_ts', return_value=wq.now_ts() + 86400):
+            wq.write([dict(r, state='queued', worker=None) if r['label'] == 'named-fix' else r for r in wq.alloc.read_parked()])
+            wq.tell_late()   # it ran once and came back to the queue: "NOT STARTED" would be false
+        sent.assert_not_called()
+        wq.write([dict(r, state='running') if r['label'] == 'named-fix' else r for r in wq.alloc.read_parked()])
         result, started = self.reconcile('e2')
         self.assertEqual(started, [], result)
         self.assertIn('the clock repair', result['held'])
@@ -3851,11 +3894,15 @@ class NamedLaunchBehindAPause(unittest.TestCase):
 
     def test_asking_again_by_name_marks_a_waiting_row_and_no_other(self):
         wq.write([row('old row'), dict(row('held row', state='waiting-human'), worker='mac/t2')])
-        wq.mark_asked('old row', {'asked_by': 't9', 'not_started': 'all full'})
+        wq.mark_asked('old row', {'asked_by': 't9', 'asked_area': 'search', 'not_started': 'all full'})
+        wq.mark_asked('old row', {'asked_by': 't9', 'asked_area': '', 'not_started': 'all full'})   # a read that failed takes no area away
         wq.mark_asked('held row', {'asked_by': 't9'})
         self.assertEqual(wq.mark_asked('gone row', {}), 'queued')
         rows = {r['label']: r for r in wq.alloc.read_parked()}
         self.assertEqual((wq.asked_by_name(rows['old row']), rows['old row']['asked_by']), (True, 't9'))
+        self.assertEqual(rows['old row']['asked_area'], 'search')
+        wq.mark_asked('old row', {'asked_by': 't7', 'asked_area': ''})
+        self.assertFalse(wq.alloc.read_parked()[0]['asked_area'], 'another caller kept the area of the one before')
         self.assertFalse(wq.asked_by_name(rows['held row']))
 
 
