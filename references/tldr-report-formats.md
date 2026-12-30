@@ -199,8 +199,9 @@ Another agent reported while he was away. The long one:
 Your list from earlier hasn't changed. The one with a deadline is `merge 104`, by noon tomorrow.
 ```
 
-The short one is no reply at all: the closed items and the program's fault go in the plan, and `merge 104` was already asked. His next
-message gets `Your part: type merge 104 by noon tomorrow`, above the answer to what he wrote.
+The short one is one line, for the fault that is new: `The to-do program can't close a finished item. The config lead has it.` The closed
+items go in the plan, and `merge 104` was already asked. His next message gets `Your part: type merge 104 by noon tomorrow`, above the
+answer to what he wrote.
 
 ## Priority line
 
@@ -210,7 +211,7 @@ The pointer lives in `rules/communication.md` § Answer first. This section hold
 TEST. The priority classes are `references/parallelization.md` § Place tasks across machines.
 
 **DO open every reply to Simon with one `Priority:` line per open high-priority item while any is
-open, above the `Action needed` line and before anything else, even when he is busy with a side task
+open (a turn he did not start takes none: § Background-event turns), above the `Action needed` line and before anything else, even when he is busy with a side task
 and the reply answers that side task.** The line holds the item and its state only: the blocker and
 who clears it, or the exact merge words. Keep the plan's high-priority rows as the priority ledger and
 build each line from a fresh read of their workers and PRs, never from memory.
@@ -227,7 +228,7 @@ Action needed: reply merge 812, then approve the sign-in prompt
 - A ready priority item also fills the `Action needed` line ahead of any side-task step.
 - Drop the line the moment the item merges, closes or Simon lowers its priority.
 
-TEST: while a high-priority row is open in the plan, line 1 of every reply to Simon starts with
+TEST: while a high-priority row is open in the plan, line 1 of every reply to Simon (such a turn aside) starts with
 `Priority:`; a priority worker's ready report reaches line 1 in the very next message (the fix for a
 priority PR that sat merge-ready, its worker asking for `merge #N`, while replies led with a
 low-priority credential walkthrough until Simon said the priorities were not being prioritised).
@@ -786,11 +787,13 @@ entry the diff changed (the fix for a hand-back that left the paywall question f
 An agent's or another session's message, a timer or monitor, a task notification and a Stop-hook feedback turn start a turn Simon did
 not write. He isn't waiting on it, and every text he didn't ask for is one more to scroll past when he looks. Send nothing, or one line
 naming the new fact, an outcome such as a verdict or a merge included. What he needs when he is back goes in the plan and ledger, and the
-answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, and a
-step only he can take. An alarm (money lost, something removed or broken) goes with its second reading, else it says
-`one reading, being checked`: three taken back within minutes had reached him on a worker's first reading. Whole, as on his own turn: the result of work his message started (§ Answer the prompt). A Stop-hook reconcile turn
-records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry the same
-`Your call` block (the fix for 7 copies of one merge ask sent on idle agent pings and monitor expiries); `bin/noticed.py` counts the
+answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, a
+step only he can take and a promised time that moved. An alarm (money lost, something removed or broken) goes with its second reading,
+else it says `one reading, being checked`: three taken back within minutes had reached him on a worker's first reading. Whole, as on
+his own turn: a result he still waits for (§ Answer the prompt). An agent's message that lands in the middle of his turn changes nothing
+he is owed: his message still gets its answer. Such a turn takes no `Priority:` line, `PR status` block or `Needs you` list. A Stop-hook
+reconcile turn records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry
+the same `Your call` block (the fix for 7 copies of one merge ask sent on idle agent pings and monitor expiries); `bin/noticed.py` counts the
 replies and words of these turns each night.
 
 ## Moved from `rules/communication.md` § Answer first
@@ -887,8 +890,8 @@ and "open the pdf for me").
 Simon's words, 2026-12-14: "ok what's waiting on me to merge".
 
 **DO answer “what is waiting on me” with one derived `Needs you`
-list.** Append the current list at the end of every orchestrator reply that changes it, including
-removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
+list.** Append the current list at the end of every orchestrator reply that changes it (not on a turn he did not start: § Background-event
+turns), including removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
 “all PRs”, “full inventory”, “all workers” and an individual PR request on their existing routes below.
 For routine replies this replaces the broad overview and duplicate PR status block; substantive outcomes
 can precede it. A removal to zero renders `Needs you: nothing ready for your action` only with complete
@@ -1117,8 +1120,8 @@ TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready
 while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
 **DO use § Needs you for changed reply endings and § PR inventory for generic status and explicit all-PR requests.
-For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
-`PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
+For other hand-backs, end every reply to Simon (not a turn he did not start: § Background-event turns) in a session that
+opened, pushed, reviewed or merged a PR with one `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
 short title.** Simon then never has to ask which PRs are merged, merging or waiting on him. Groups, in
 this order; omit an empty one:
 - `Merged`: merged this session; the short merge sha and whether the deploy was verified.

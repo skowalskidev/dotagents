@@ -29,10 +29,15 @@ CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short 
            "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole. " + PICK)
 # The turn an agent's or a job's message woke. His own line there asked for a report on every wake: on 30 Dec one chat closed 166
 # such turns, about 18,800 words, while he slept. The reader is still him, so every check on the text stays.
-AGENT_CONTEXT = ("REPLY SHAPE (a turn he did not start; person or unknown reader only): he is not waiting, so send him nothing, or one "
-                 "line naming the new fact. What he needs when he is back goes in the plan, and the answer to his next message carries "
-                 "it once. A new failure, block, risk or cost, and a step only he can take, get one line each now; an alarm read only once "
-                 "says `one reading, being checked`. The result of work his message started, and full text he asked for, stay whole. " + PICK)
+# It can land in the middle of his own turn, so it speaks of this message and leaves what he is owed standing.
+AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader only): his unanswered one still gets its answer. Else "
+                 "he is not waiting, so send him nothing, or one line naming the new fact. What he needs when he is back goes in the "
+                 "plan, and the answer to his next message carries it once. A new failure, block, risk or cost, a step only he can "
+                 "take and a promised time that moved get one line each now; an alarm read only once says `one reading, being checked`. A "
+                 "result he still waits for, and full text he asked for, stay whole. " + PICK)
+# His order as an agent hands it on: still his typed words, so it keeps his line.
+HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)|\bSimon (?:\([^)\n]{0,60})?typed\b", re.I)
+ROLE_OPENER = re.compile(r"\A\W*(?:orchestrator|reviewer)\s*[,:](?![^\n]*\bfrom\b[^\n]*\bt\d)", re.I)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
@@ -70,7 +75,12 @@ def from_agent(prompt):
     if not (AGENT_OPENER.match(inner) or tm.AGENT_NAME_RE.match(inner)):
         return False
     # A wrapped message with words after its closing tag carries something he wrote.
-    return not text.startswith("<") or not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+    if text.startswith("<"):
+        return not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+    # Without a wrapper nothing shows where the sender stops: lines under a "[from …]" head may be his, and so may one line
+    # that only opens with a role's name ("Orchestrator: what's waiting on me?").
+    one_line = "\n" not in text
+    return not (text.startswith("[from ") and not one_line or ROLE_OPENER.match(text) and one_line)
 
 
 def context_for(prompt, payload=None):
@@ -78,7 +88,7 @@ def context_for(prompt, payload=None):
     # Words alone never establish that a supervisor's brief was typed by a person.
     if reader(payload=payload) == 'agent':
         return ''
-    return AGENT_CONTEXT if from_agent(prompt) else CONTEXT
+    return AGENT_CONTEXT if from_agent(prompt) and not HIS_ORDER.search(prompt) else CONTEXT
 
 
 def _woke(entry):
@@ -113,9 +123,10 @@ def _woke(entry):
     return "his" if tm.typed_origin(origin) else "agent"
 
 
-def closings(stream):
+def closings(stream, idents=None):
     """[(iso, kind, words)] for every closing message in one Claude transcript, kind by what woke its turn:
-    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart)."""
+    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart).
+    idents: a list to fill with each one's message id, which a forked chat copies along."""
     from transcript_index import content_text
     out, woke, ids, launched = [], [], [], False
     for raw in stream:
@@ -152,6 +163,8 @@ def closings(stream):
         if got:
             prompt = (e.get("attachment") or {}).get("prompt") or message.get("content")
             woke.append((got, content_text(prompt)))
+    if idents is not None:
+        idents.extend(ident for ident, *_ in ids)
     return out
 
 
@@ -169,20 +182,25 @@ def per_day(rows):
 
 
 def recent_closings(days, now=None, chat="", his_chats=False):
-    """(chats read, their closing messages of the last `days`), Claude chats on this machine.
-    his_chats: only of chats where one of them answered him, so a worker's chat nobody opens adds nothing."""
+    """(chats read, their closing messages of the last `days`), Claude chats on this machine, each message once.
+    his_chats: only of chats that ever answered him, so a worker's chat nobody opens adds nothing."""
     cut = (now or time.time()) - days * 86400
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
     files = [p for p in (Path.home() / ".claude/projects").glob("*/" + chat + "*.jsonl") if p.stat().st_mtime >= cut]
-    rows = []
+    rows, seen = [], set()
     for path in files:
+        idents = []
         try:
             with open(path, encoding="utf-8", errors="replace") as stream:
-                found = [row for row in closings(stream) if row[0] >= since]
-            if not his_chats or any(kind in ("answer", "asked in full") for _, kind, _ in found):
-                rows += found
+                found = closings(stream, idents)
         except OSError:
             continue
+        if his_chats and not any(kind in ("answer", "asked in full") for _, kind, _ in found):
+            continue
+        for ident, row in zip(idents, found):
+            if row[0] >= since and not (ident and ident in seen):
+                seen.add(ident)
+                rows.append(row)
     return len(files), rows
 
 
