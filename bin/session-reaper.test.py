@@ -623,6 +623,7 @@ closed2 = add(".shut-pr", "closed-two")
 closed2_tip = commit_in(closed2, "c2.txt")
 closed_unposted = media(closed2 / ".context" / "unposted.png")
 ENV["AGENT_SESSION_REAPER_PR_BODIES"] = str(tmp / "bodies.json")
+ENV["WORKER_LIVENESS_STATE"] = str(tmp / "worker-liveness")  # a text no chat could be found for is kept there
 gone_pid = subprocess.Popen(["true"])
 gone_pid.wait()
 lock_dead = add(".lock-dead", "lock-dead")
