@@ -1976,6 +1976,8 @@ def no_room(reading, machine=None):
     at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
     must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
     if machine and alloc.on_mac(machine) and reading:
+        if reading.get('memory_pressure_level') is None:
+            return 'its memory level cannot be read'
         return alloc.next_start_reason(reading.get('young_unseen'), reading)
     loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
     if not loads:

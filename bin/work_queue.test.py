@@ -39,7 +39,7 @@ for m in MACHINES.values():
     m['audit']['hardware'] = {'cores': 8, 'ram_gib': 32}
 LOAD = {'load_per_core': .1, 'cpu_idle_percent': 90, 'mem_available_gib': 24,
         'agents': 0, 'swap_io_mib_s': 0, 'ram_gib': 32, 'cores': 8}
-(_T / 'load.json').write_text(json.dumps({'mac': {'load': dict(LOAD, load_per_core=.4)},
+(_T / 'load.json').write_text(json.dumps({'mac': {'load': dict(LOAD, load_per_core=.4, memory_pressure_level=1)},
                                           'box': {'load': LOAD}}))
 os.environ.update(AGENT_ALLOCATOR_PROBE_FIXTURE=str(_T / 'load.json'),
                   AGENT_SUBSCRIPTIONS_FILE=str(_T / 'subs.json'), AGENT_ORCHESTRATOR_LOG=str(_T / 'events.jsonl'))
@@ -1518,6 +1518,7 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertTrue(wq.no_room(busy, BOX), 'a Linux server keeps its load line')
         self.assertIn('critical', wq.no_room(dict(busy, memory_pressure_level=4), MAC))
         self.assertIn('not seen at work', wq.no_room(dict(busy, young_unseen=1), MAC))
+        self.assertIn('cannot be read', wq.no_room(dict(load_per_core=.1), MAC), 'a reading without the level is no room')
         self.assertTrue(wq.no_room(None, MAC), 'an unread machine, or one that shut itself, counts as no room')
         root = self.row['cwd']
         loaded = dict(LOAD, load_per_core=2.7, load5_per_core=2.7, cpu_idle_percent=60, memory_pressure_level=1)
