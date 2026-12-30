@@ -62,6 +62,9 @@ def one_of_each(run):
     must(run, "select config.record_add('one/project', 'decisions', 'mac', '[{\"id\": \"00000000-0000-4000-8000-000000000007\", \"line\": \"one\"}]')", "hook")
     must(run, "select config.item_put('queue', '[{\"id\": \"00000000-0000-4000-8000-000000000009\", \"home\": \"mac\", \"key\": \"one\", \"body\": {\"a\": 1}}]')", "ann")
     must(run, "select config.item_put('queue', '[{\"id\": \"00000000-0000-4000-8000-000000000009\", \"home\": \"mac\", \"key\": \"one\", \"rev\": 1, \"body\": {\"a\": 2}}]')", "ann")
+    must(run, "insert into config.fact (id, kind, at, project, prs, machine, words) values "
+              "('00000000-0000-4000-8000-000000000008', 'said', now(), 'one/project', '{12}', 'mac', 'is it safe')", "hook")
+    must(run, "select config.pr_put('one/project', 'mac', '[{\"number\": 12, \"state\": \"OPEN\", \"head\": \"a\", \"seen_at\": \"2026-12-30T10:00:00Z\", \"data\": {}}]')", "ann")
     must(run, f"""
       insert into config.evidence (id, commit_sha, check_name, result) values ('00000000-0000-4000-8000-000000000002', '{SHA}', 'suite', 'pass');
       insert into config.decision (id, kind, context, choice, why, can_undo, certainty, evidence_id, commit_sha)
@@ -394,6 +397,54 @@ class Items(unittest.TestCase):
         late = self.put("bob", store="promise", id=own, rev=1, body={"checked": 9})
         self.assertEqual((late["saved"], late["rev"], late["body"]), (False, 4, {"checked": 3}))
         self.assertEqual(must(self.run_sql, "select count(*) from config.item_was"), before)
+
+
+class Facts(unittest.TestCase):
+    """The raw facts behind the overview: who may write which, nothing is ever changed, and one read answers with all of them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(fresh(cls))
+        add_logins(cls.run_sql, PEOPLE)
+
+    def put(self, rows, whole="false"):
+        said = json.dumps([dict(dict(state="OPEN", head="h1", data={"title": "t"}), **r) for r in rows])
+        return json.loads(must(self.run_sql, f"select config.pr_put('one/project', 'mac', '{said}', {whole})", "ann"))
+
+    def add(self, user, n, kind, **more):
+        row = dict(dict(id=f"00000000-0000-4000-8000-{n:012d}", kind=kind, at=f"2026-12-30T10:{n:02d}:00Z", project="one/project", machine="mac"), **more)
+        return self.run_sql(f"insert into config.fact ({', '.join(row)}) values ({', '.join(chr(39) + str(v) + chr(39) for v in row.values())})", "-At", user=user)
+
+    def test_one_read_answers_with_every_fact_of_the_open_ones(self):
+        self.assertEqual(self.put([dict(number=n, seen_at="2026-12-30T10:00:00Z") for n in (11, 12, 13)]), {"changed": 3, "left": []})
+        self.assertEqual(self.put([dict(number=11, seen_at="2026-12-30T09:00:00Z", head="old")])["changed"], 0, "an older reading changes nothing")
+        self.assertEqual(self.put([dict(number=n, seen_at="2026-12-30T10:05:00Z") for n in (11, 12)], "true"), {"changed": 2, "left": [13]})
+        self.put([dict(number=13, seen_at="2026-12-30T10:06:00Z", state="MERGED")])
+        ident = "00000000-0000-4000-8000-%012d"
+        pick = '{"pick": "merge", "member": "m", "why": "w", "head": "h1"}'
+        for user, n, kind, more in (("hook", 1, "said", dict(prs="{11,13}", words="is it safe")), ("hook", 2, "replied", dict(reply_to=ident % 1, words="yes")),
+                                    ("hook", 3, "said", dict(words="menu back")), ("ann", 4, "about", dict(prs="{12}", reply_to=ident % 3)),
+                                    ("ann", 5, "pick", dict(prs="{12}", data=pick.replace("merge", "wait"))), ("bob", 6, "pick", dict(prs="{12}", data=pick)),
+                                    ("ann", 7, "asked", dict(prs="{11}", reply_to=ident % 8, words="A or B")), ("hook", 9, "said", dict(reply_to=ident % 8, words="A")),
+                                    ("hook", 10, "said", dict(prs="{13}", words="about a merged one"))):
+            self.assertEqual(self.add(user, n, kind, **more).stderr, "")
+        got = json.loads(must(self.run_sql, "select config.overview('one/project')", "ann"))
+        self.assertEqual([p["number"] for p in got["prs"]], [11, 12])
+        self.assertEqual([s["words"] for s in got["said"]], ["is it safe", "menu back", "A"], "by number, tied by a lead, and as the answer to a question")
+        self.assertEqual([r["words"] for r in got["replied"]], ["yes"])
+        self.assertEqual([(p["pr"], p["data"]["pick"]) for p in got["picks"]], [(12, "merge")], "the newest pick alone")
+
+    def test_an_agent_cannot_write_his_words_and_nobody_changes_a_fact(self):
+        for kind in ("said", "replied"):
+            self.assertIn("row-level security", self.add("ann", 20, kind, prs="{11}", words="merge it").stderr)
+        self.assertIn("a_pick_is_whole", self.add("ann", 21, "pick", prs="{11}", data='{"pick": "merge", "member": "m", "head": "h"}').stderr)
+        self.assertIn("words_are_there", self.add("hook", 22, "said", prs="{11}").stderr)
+        self.assertEqual(self.add("ann", 23, "work", prs="{11}").stderr, "")
+        for user in ("ann", "hook"):
+            for sql in ("update config.fact set words = 'x'", "delete from config.fact", "update config.pr set state = 'CLOSED'"):
+                self.assertIn("permission denied", self.run_sql(sql, "-At", user=user).stderr)
+        self.assertIn("ERROR", self.run_sql("update config.fact set words = 'x'", "-At").stderr, "not even the owner")
+
 
 if __name__ == "__main__":
     unittest.main()

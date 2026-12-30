@@ -1,7 +1,22 @@
 ---
 name: orchestrator-status
-description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; talks only to Simon, the Sub-orchestrators and the Reviewer, hands each task to the area that holds it, tracks every workstream in the one plan, and reports every authored open PR on status, by effect, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status. Also use for "bring up the questions and answers", the q&as I asked, or PRs still unmerged.
+description: Hold the orchestrator role over all of Simon's Herdr sessions, local and remote. Stays at the top level and never implements; talks only to Simon, the Sub-orchestrators and the Reviewer, hands each task to the area that holds it, tracks every workstream in the one plan, and shows every authored open PR on status with what to merge, what each waits for and a line to paste, and ends changed replies with the derived Needs you list; explicit full-session requests get the grouped overview. Workers keep their own leases and wait below it. Records queue waits and idle time per machine so placement tunes itself. Use for "show the Needs you list ready after my feedback", "be the orchestrator", "orchestrate my sessions", "what is waiting on me", "what are all my sessions doing", "give me the overview of everything", "assign these to the right machines", "resume the paused queue after the priorities are ready", or /sk:orchestrator-status. Also use for "bring up the questions and answers", the q&as I asked, or PRs still unmerged.
 ---
+
+# Every open pull request, in one answer
+
+Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Simon, a status or a question about his open PRs:
+
+1. Run `python3 ~/.agents/bin/overview.py` in the project's folder. It takes about a second and opens no chat.
+2. Make its print your reply, whole and unchanged: every open PR once, under merge, wait, your choice or close, the line to paste, the page.
+   Above it only what he asked besides, in a line or two. Below it each open question to him that has no PR, with its reply words
+   (the rows of `python3 ~/.agents/bin/obligations.py open` that `simon` owns; Simon, 2026-12-28: "the needs you section should not only
+   have things which have PRs"). DON'T rebuild, shorten or regroup it, and never write a PR list by hand.
+3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
+   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15]`
+   (`his` takes `--ask` and one `--option "<reply words> = <effect>"` each; `overview.py -h`). A new commit makes a pick old: pick again.
+
+TEST: the reply of a status turn is the print of that turn's run, and each open PR of his stands in it once.
 
 # Be the orchestrator
 
@@ -75,24 +90,15 @@ answering a test or review question holds no test steps and issues the hand-off,
    Prep done, screenshots running, a fix pushed, CI green or a worker's own report alone get no message.
    TEST: a worker progress message with no ready item and no ask produces no message to Simon.
    A ready high-priority item outranks everything: it leads your very next message.
-4. **Answer** with `references/tldr-report-formats.md` § Priority line first while a high-priority item
-   is open, even on a side-task step, then § PR inventory for generic status and § Needs you for changed reply endings.
-   Apply § Links to every mention in the final prose, including decision bullets and grouped IDs.
-   DO open every status answer with the three printed tables (Needs you, Being worked on, Merges by itself): `references/tldr-report-formats.md` § PR inventory.
-   DO route "bring up the questions and answers", "q&as", "my q and as" and "all the questions and answers to still unmerged prs" here.
-   TEST: every authored open PR appears once in one of them, by expected effect on buyers, highest first, with every message he typed on it, whole, and its answer; saved views show their age.
-   DO, when a row says "being checked again" or "being refreshed", run the same command once more in the background after its refresh and send only the rows that changed.
-   Run `python3 ~/.agents/bin/pr_status.py --orchestrator --root <checkout>` this turn and render its rows as printed:
-   each PR's Conclusion line first, then its Q&A from every session transcript, decision and PR comment,
-   findings, changes and Ready to merge verdict. Never hand-write a PR status list; render the inventory read this turn. Stop does not enforce that writing rule.
-   Give every item waiting on Simon's choice, in its row AND in the end block, one question of 8+ words saying
-   what the choice is about, each option with its consequence, the recommendation and the exact reply words
-   (a bare label such as "countdown choice" names no decision). A feature PR's merge option ships
-   it live with the watcher on; never offer or recommend "merge switched off, decide later" (`references/git-pr-deploy.md` § Ship live by default). Simon, 2026-12-17: "anything that is
-   waiting on my choices ... should have at the bottom an actionable question".
-   Record completed feedback on the existing obligation before rendering; refresh current source facts
-   outside the Stop path. Explicit full progress, full PR inventory and all-session requests retain
-   § Status table, § PR inventory and § Orchestrator overview respectively.
+4. **Answer.** A status, "bring up the questions and answers", "my q and as" or "what can I merge": § The overview below. Other replies:
+   `references/tldr-report-formats.md` § Priority line first while a high-priority item is open, even on a side-task step, and § Needs you
+   for changed reply endings, with § Links on every mention.
+   DO give every item that waits on Simon's choice one question of 8+ words saying what the choice is about, each option with its
+   consequence, the recommendation and the exact reply words (a bare label such as "countdown choice" names no decision). A feature PR's
+   merge option ships it live with the watcher on; never offer or recommend "merge switched off, decide later"
+   (`references/git-pr-deploy.md` § Ship live by default). Simon, 2026-12-17: "anything that is waiting on my choices ... should have at
+   the bottom an actionable question".
+   Explicit full progress and all-session requests keep § Status table and § Orchestrator overview.
    A low-priority walkthrough Simon runs with you goes one short step per reply and waits while a
    priority item needs your action. Simon, 2026-12-09: "i think you're not prioritising the priorities
    since we're still waiting to get those merged".
@@ -134,6 +140,6 @@ repair the placement defect it shows (idle machines beside waiting tasks) in `bi
 through `/sk:agent-config-update`, ranked by `KPIS.md`. Read `kpi.py units` → `orchestratorDays` there too and
 repair any count above 0.
 
-TEST: zero product-code edits by this session; every live space appears in the overview; every
+TEST: zero product-code edits by this session; every live space appears in the all-session overview; every
 dispatched task has a plan row with its machine, space and `place` answer; every brief opens with
 Simon's words verbatim and marks the orchestrator's interpretation `My reading:`.

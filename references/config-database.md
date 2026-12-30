@@ -232,6 +232,19 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
   usage limit, the record that a session was learned from (the nightly run fetches those). Which work runs where is in the database: `task`, `turn`, `room`.
 - The notes of a work repository go to the database of the work profile, never to another one. Its key and secret filter is the same as for every item.
 
+## The open pull requests and what was said about them
+
+Two raw tables, one read. `config.pr` holds what GitHub said, one row each, overwritten by a newer reading (`pr_put`). `config.fact` holds what
+people and agents said or did, one row when it happens, never changed: `said` (what he typed), `replied` (the answer he got), `asked`, `pick`
+(a lead's recommendation for one commit), `about` (ties a message to a pull request he did not number), `work`. No row says open, late or
+waiting: `bin/overview.py` works that out each time from `config.overview(<owner/name>)`.
+
+- `said` and `replied` go in through the login `hook` alone; the row rules refuse them from an agent's login.
+- The queue's own GitHub read writes `config.pr` in the background after each good one. A pull request that left the list is read once more.
+- A message that looks like it holds a key, or names another profile's work, stays on its machine: the row says so instead.
+- `bin/overview_fill.py` moves what stood in the chats, once on each machine, and can run again: every fact has the same id each time. Until the
+  hook writes `said` and `replied`, words typed after it are missing.
+
 ## What the config writes about itself
 
 `bin/config_feed.py` keeps each of these for the next sender, so nobody waits:
