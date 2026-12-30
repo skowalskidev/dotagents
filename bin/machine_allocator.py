@@ -1930,8 +1930,8 @@ def processor_taken(machine, load, task, held):
     level, names = LEVEL_ORDER[task.get('priority') or 'normal'], load.get('active_worker_names') or ()
     lower = {(r.get('task') or {}).get('worker_name') for r in held if r['name'] == machine['name']
              and LEVEL_ORDER.get((r.get('task') or {}).get('priority') or 'normal', 1) > level} & set(names)
-    cores = machine['audit']['hardware']['cores'] * (room(load).get('share') or 1.0)
-    taken = cores * share * (1 - len(lower) / max(working, len(lower), 1))
+    whole = machine['audit']['hardware']['cores']  # the share is measured on all of it, also where we may use only a part
+    cores, taken = whole * (room(load).get('share') or 1.0), whole * share * (1 - len(lower) / max(working, len(lower), 1))
     if taken + (young + 1) * SLOT_CORES <= cores:
         return None
     return 'its processor is taken: work there took %.1f of %.1f cores%s; this starts by itself when one is free' % (

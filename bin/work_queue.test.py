@@ -644,6 +644,10 @@ class ProcessorTaken(unittest.TestCase):
         held = [{'name': 'box', 'task': {'worker_name': name, 'priority': 'low'}} for name in ('b', 'c', 'gone')]
         self.assertIsNone(wq.alloc.processor_taken(box, load, {'priority': 'normal'}, held), 'two of the three do lower work')
         self.assertIn('took 3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
+        # 31 Dec 05:44: a server that may use half of itself was full at 35 % of the whole, and one more would have started.
+        half = {'cpu_taken_share': .35, 'active_workers': 9, 'room': {'share': .5}}
+        self.assertIn('took 1.4 of 2.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
+        self.assertIsNone(wq.alloc.processor_taken(box, dict(half, room={'share': 1.0}), {'priority': 'normal'}, []))
 
 
 class FleetDispatch(unittest.TestCase):
