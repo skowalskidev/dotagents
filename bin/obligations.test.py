@@ -947,6 +947,21 @@ check("[Settings screen](https://github.com/o/r/pull/101)" in table, "a task lin
 check(lines[-1].startswith("+2 more"), f"rows past --max collapse to +N more: {lines[-1]}")
 check(ob.render_status([]) == "No pending tasks.", "empty state")
 
+# One message of his is one line, its parts under it, in `open` and in `status`, the oldest first and counted as one.
+said = dict(at=1798700000)
+PARTS = [dict(id=f"work-ask-m1-{n}", source="request", item=f"part {n}", next="do it", owner="t9", status=status, age_min=50 - n,
+              part=n, source_message=said) for n, status in ((1, "waiting"), (2, "overdue"))]
+later = dict(id="work-ask-m2", source="request", item="a later message", next="do it", owner="t9", status="overdue", age_min=5,
+             source_message=dict(at=1798800000))
+alone = dict(id="h9", source="handoff", item="a report", next="read it", owner="t1", status="overdue", age_min=1)
+text = ob.render([alone, later] + PARTS, 0).splitlines()
+check(text[0].startswith("Messages of his with open work: 2, the oldest of ") and "2 open rows of it" in text[2]
+      and [line.strip()[:14] for line in text[1:]] == ["OVERDUE (this ", "His message of", "[work-ask-m1-1", "[work-ask-m1-2", "[work-ask-m2] ", "[h9] a report "]
+      and text[3].endswith("| waiting") and "| overdue" not in text[4], f"parts stand under their message, the oldest message first: {text}")
+table = ob.render_status(ob.status_rows({}, PARTS + [alone]), 1).splitlines()
+check(table[0].startswith("Messages of his with open work: 1,") and "His message of" in table[4] and ["↳ part" in line for line in table[5:7]] == [True, True]
+      and table[-1] == "+1 more pending tasks.", f"the table cuts between messages, never inside one: {table}")
+
 # Replay 2026-12-10: a #1923 walk link ready at 00:10 reached Simon ~40 min later, a #2032 timing verdict ~2 h later.
 # A READY or BLOCKED worker report is relayed in the very next reply; the Stop hook blocks once when it is not.
 rr = Path(tempfile.mkdtemp())

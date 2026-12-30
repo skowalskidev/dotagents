@@ -6165,16 +6165,55 @@ def prompt_context(payload):
     return ""
 
 
+def by_message(rows):
+    """The listed rows, those of one message of his together where the first of them stands: [[row, ...], ...]."""
+    groups = {}
+    for row in rows:
+        ident = row['id']
+        key = ident.rpartition('-')[0] if row.get('part') else ident
+        groups.setdefault(key, []).append(row)
+    return list(groups.values())
+
+
+def said_at(group):
+    """When he typed the message these rows belong to; None for rows that are no message of his."""
+    return next((r['source_message']['at'] for r in group if r.get('source_message')), None)
+
+
+def messages_line(groups):
+    """[how many messages of his hold open work, and the oldest one] as one line, or [] with none."""
+    said = [at for at in map(said_at, groups) if at is not None]
+    return [f"Messages of his with open work: {len(said)}, the oldest of {time.strftime('%d %b %H:%M', time.localtime(min(said)))}."] if said else []
+
+
+def message_line(group):
+    """The one line that stands for a message of his above its open parts."""
+    at = said_at(group)
+    return f"His message{time.strftime(' of %d %b %H:%M', time.localtime(at)) if at else ''}, {len(group)} open rows of it"
+
+
 def render(rows, old):
     groups = [("overdue", "OVERDUE (this session's, act first)"), ("waiting", "Waiting on an event (this session)"),
               ("worker", "Workers"), ("blocked", "Blocked"), ("simon", "Needs Simon")]
-    out = []
+    urgent = ('overdue', 'simon', 'blocked', 'worker', 'waiting')  # a message stands once, where its most urgent part does
+    grouped = by_message(rows)
+    placed = [(min((r["status"] for r in g), key=urgent.index), g) for g in grouped]
+
+    def line(r, under):
+        return (f"[{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
+                + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") and not r.get("no_words") else "")
+                + (f" | {r['status']}" if under and r['status'] != under else ""))
+    out = messages_line(grouped)
     for key_, title in groups:
-        got = [r for r in rows if r["status"] == key_]
+        # His messages first, the oldest first; everything else keeps its order.
+        got = sorted((g for status_, g in placed if status_ == key_), key=lambda g: (said_at(g) is None, said_at(g) or 0))
         if got:
             out.append(f"{title}:")
-            out += [f"  [{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
-                    + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") and not r.get("no_words") else "") for r in got]
+            for g in got:
+                if len(g) == 1:
+                    out.append("  " + line(g[0], None))
+                else:
+                    out += [f"  {message_line(g)}:"] + ["    " + line(r, key_) for r in g]
     if old:
         out.append(f"({old} older ledger thread(s) untouched over {WINDOW_H} h: `obligations.py open --all`)")
     return "\n".join(out) or "no open obligations"
@@ -6320,7 +6359,8 @@ def status_rows(plan_state, obligations, terminals=None, repo=""):
                      "priority": _priority(o.get("priority"), o["item"] + (" blocks merge" if o["source"] == "decision" else "")),
                      "link": f"{repo}/pull/{pr}" if pr and repo else "", "done": 0, "total": 0,
                      "state": (o["status"].upper() + ": " if o["status"] in ("overdue", "blocked") else "") + (o.get("next") or ""),
-                     "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0)})
+                     "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0),
+                     **{k: o[k] for k in ("part", "source_message") if k in o}})
     rank = {p: i for i, p in enumerate(_allocator().PRIORITIES)}
     return sorted(rows, key=lambda r: (rank.get(r["priority"], 2), -r["age_min"]))
 
@@ -6354,13 +6394,18 @@ def human_status_step(row):
 def render_status(rows, limit=STATUS_MAX):
     if not rows:
         return "No pending tasks."
-    out = ["| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", "|---|---|---|---|---|---|"]
-    for r in rows[:limit]:
-        task = f"[{_cell(r['item'], 50)}]({r['link']})" if r["link"] else _cell(r["item"], 50)
-        out.append(f"| {r['priority']} | {task} | {bar(r['done'], r['total'])} | {_cell(human_status_step(r))} | "
-                   f"{_cell(r['owner'], 24)} | {'yes' if r['simon'] else 'no'} |")
-    if len(rows) > limit:
-        out.append(f"\n+{len(rows) - limit} more pending tasks.")
+    groups = by_message(rows)  # the limit counts his messages, never cuts one in half
+    out = messages_line(groups) + ([""] if messages_line(groups) else [])
+    out += ["| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", "|---|---|---|---|---|---|"]
+    for group in groups[:limit]:
+        if len(group) > 1:
+            out.append(f"| {group[0]['priority']} | {message_line(group)} |  |  |  | {'yes' if any(r['simon'] for r in group) else 'no'} |")
+        for r in group:
+            task = f"[{_cell(r['item'], 50)}]({r['link']})" if r["link"] else _cell(r["item"], 50)
+            out.append(f"| {r['priority'] if len(group) == 1 else ''} | {'↳ ' if len(group) > 1 else ''}{task} | {bar(r['done'], r['total'])} | "
+                       f"{_cell(human_status_step(r))} | {_cell(r['owner'], 24)} | {'yes' if r['simon'] else 'no'} |")
+    if len(groups) > limit:
+        out.append(f"\n+{len(groups) - limit} more pending tasks.")
     return "\n".join(out)
 
 
