@@ -4706,7 +4706,7 @@ def typed_there(path, words, at):
 
 def typed_after(receipt, at):
     """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
-    again and a bare merge order of other pull requests."""
+    again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests."""
     path, words = receipt["transcript_path"], receipt["prompt"]
     rows = _typed_rows(path)
     own = _own_row(rows, path, words, at)
@@ -4720,7 +4720,8 @@ def typed_after(receipt, at):
         except (OSError, ValueError, IndexError, AttributeError):
             continue
     flat, named = " ".join(words.lower().split()), set(re.findall(r"\d+", words))
-    return any(text and text != flat and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
+    return any(text and text != flat and not _LINKS_ONLY.fullmatch(text)
+               and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
                for text in (" ".join(t.lower().split()) for t in later))
 
 

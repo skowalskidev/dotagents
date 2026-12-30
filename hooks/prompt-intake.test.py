@@ -384,6 +384,19 @@ class TypedNeverLost(unittest.TestCase):
                        "print(d.unproven_rows(d.signed_rows(Path(%r), ('unproven',)))[0][1])" % str(self.project))
         self.assertIn("Not an order yet: it was read back after he typed more in that chat", said)
 
+    def pairs(self, newest, sid="s1"):
+        """What the next hook's catch-up logs from the chat (bin/decision_ledger.py pair_orders)."""
+        self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
+                "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
+                "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload(newest, sid))))
+
+    def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
+        self.lost("merge when ready v")
+        self.says(self.LINK + "101")
+        self.next_pass()
+        self.pairs(self.LINK + "101")
+        self.assertEqual((self.orders(), [r for r in self.refused() if r.get("held")]), (["101"], []))
+
     def test_an_order_read_back_after_five_minutes_goes_past_the_lead(self):
         self.lost("merge 101", at=time.time() - 400)
         self.next_pass()
