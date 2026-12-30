@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Match a task-bearing prompt to the installed skills that must run for it, and check a transcript ran them.
+"""Match a task-bearing prompt to the installed skills that fit it, and count over a transcript how often they ran.
 
-  skill_match.py prompt [--worker]   reads the prompt on stdin; prints the REQUIRED skills line, or nothing
-  skill_match.py check <transcript>  one line per matched skill the LAST request neither ran nor declined; exit 1
+  skill_match.py prompt [--worker]   reads the prompt on stdin; prints the hint "These skills fit: ...", or nothing
+  skill_match.py check <transcript>  one line per matched skill the LAST request did not run, for a look by hand; exit 1
   skill_match.py adherence <transcript>   JSON {"matched": n, "honored": n} over every request in the session
 
 A match comes from three cheap sources, no model call:
@@ -13,7 +13,7 @@ A match comes from three cheap sources, no model call:
    screenshots and recordings were never taken, 3 Dec 2026), e.g. a "port to <platform>" ask routes to
    references/planning-and-tracking.md § Port parity.
 A match is honoured by a run of it (a Skill call, or a read of its SKILL.md on either host: bin/skill_event.py), a worker brief naming it (Agent, Task, or a launcher in Bash),
-its signal's evidence command, or a one-line decline in the reply: `Not using /sk:<name>: <reason>`.
+its signal's evidence command, or, in chats before 30 Dec 2026, a one-line decline (`Not using /sk:<name>: <reason>`). No program asks for one now.
 A question-only request (no edit, shell, worker or skill call after it) is never flagged.
 """
 import functools
@@ -195,15 +195,10 @@ def match(prompt, catalog=None):
     return found
 
 
-def required_line(prompt, worker=False):
+def fit_line(prompt):
+    """A hint: which skills fit and why. The agent decides; nothing asks for a receipt (30 Dec 2026)."""
     found = match(prompt)
-    if not found:
-        return ""
-    who = "this brief" if worker else "this prompt"
-    items = "; ".join("/" + m["skill"] + " (" + m["why"] + ")" for m in found)
-    return ("SKILLS REQUIRED for " + who + ": " + items + ". Invoke each before acting (Skill tool, or name it in a "
-            "worker's brief), or record a tool-side decision: python3 ~/.agents/bin/skill_event.py decline <skill> '<reason>'. "
-            "Keep routing decisions out of the chat reply; bin/routing_check.py checks at Stop.")
+    return "These skills fit: " + "; ".join("/" + m["skill"] + " (" + m["why"] + ")" for m in found) + "." if found else ""
 
 
 def look_line(prompt):
@@ -379,8 +374,7 @@ def check(path, typed=None):
     if not reqs:
         return []
     last = len(reqs) - 1
-    out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + "); invoke it or record "
-           "python3 ~/.agents/bin/skill_event.py decline " + m["skill"] + " '<reason>' in tool context" for i, m, ok in rows if i == last and not ok]
+    out = ["skill not run: /" + m["skill"] + " matched the last request (" + m["why"] + ")" for i, m, ok in rows if i == last and not ok]
     return out
 
 
@@ -408,7 +402,7 @@ def main(argv=None):
         return 2
     if argv[0] == "prompt":
         prompt = sys.stdin.read()
-        line = required_line(prompt, worker="--worker" in argv)
+        line = fit_line(prompt)
         began = time.monotonic()
         hint = look_line(prompt)
         for each in filter(None, (line, hint)):

@@ -39,11 +39,8 @@ port_report() {
   printf '%s\n' "NOTE: local dev ports are claimed by Claude session(s) on this machine. This session is '${me}'.
 ${out}
 
-Before binding ANY port: ~/.agents/bin/port-registry.sh claim <port> --for \"<what>\" (exit 3 = held by
-another live session). If it is held by someone else, tell the user who holds it and what for, run
-\`port-registry.sh wait <port>\`, and wait — do not pick a different port silently and do not kill
-their server. Release with \`port-registry.sh release\` the moment you kill your own process; that is
-what tells the waiting session it can go. Protocol: ~/.agents/references/dev-server-hygiene.md"
+Claim a port first (~/.agents/bin/port-registry.sh claim <port> --for \"<what>\", \`release\` when yours ends); never kill a
+holder's process. Protocol: ~/.agents/references/dev-server-hygiene.md"
 }
 
 # A native project two levels down still counts: the app often sits in ios/ or android/.
@@ -117,15 +114,8 @@ Protocol: ~/.agents/references/remote-machine-setup.md § Host platform"
   printf '%s\n' "NOTE: heavy builds and simulators are shared by every local session on this machine${stale}.
 ${out}
 
-Before ANY native build, native test run or simulator boot:
-~/.agents/bin/native-slot.sh run --for \"<what>\" [--udid <id>] -- <command>
-Exit 75 means the heavy step was deferred and the command did not start. Boot, use and shut down each
-simulator inside that \`run --udid <udid>\` (a \`claim-sim <udid>\` only directly before it); a claim with
-no run holds the one-simulator cap with no lease and blocks every session.
-Never kill another session's build or shut down its simulator while its owner has a live session.
-A \`watchdog:\` or \`idle stack\` line names its owner and the exact stop command; act on your own only,
-except a printed \`reclaim-sim\` command, which marks an ended owner.
-Protocol: ~/.agents/references/dev-server-hygiene.md § Machine-wide capacity"
+Claim a slot first (~/.agents/bin/native-slot.sh run --for \"<what>\" [--udid <id>] -- <command>; exit 75 = not started);
+never kill a holder's process. Protocol: ~/.agents/references/dev-server-hygiene.md § Machine-wide capacity"
 }
 
 run_sweep() {

@@ -491,6 +491,23 @@ def messages_in(words):
     return {w.strip() for w in (words, *re.findall(r'<hc from=[^>]*>(.*?)</hc>', words, re.S))}
 
 
+def login_folders():
+    """Every profile's own Claude login folder on this machine: a chat on one keeps its records there, not in ~/.claude."""
+    try:
+        import boundaries
+        return [Path(home).expanduser() for home in boundaries.claude_homes()]
+    except (Exception, SystemExit):  # an identity that cannot be read leaves the default folder
+        return []
+
+
+def chat_file(session):
+    """The transcript of this Claude session on any login, or None; WORKER_LIVENESS_PROJECTS names the only folder."""
+    folders = [projects_dir()]
+    if not os.environ.get("WORKER_LIVENESS_PROJECTS"):
+        folders += [home / "projects" for home in login_folders()]
+    return next((path for folder in folders for path in folder.glob("*/" + session + ".jsonl")), None) if session else None
+
+
 def taken(address, text, since, session=None):
     """Does the receiver's own transcript show that it took this text at or after `since`? Its turn number moves only when it comes to rest,
     and one background job keeps it from that: summaries it had read within two minutes counted as lost for nine hours (29 Dec 2026).
@@ -499,8 +516,8 @@ def taken(address, text, since, session=None):
         return False
     if session is None:
         import merge_record
-        session = merge_record.terminal_session(address)
-    path = next(projects_dir().glob('*/' + session + '.jsonl'), None) if session else None
+        session = merge_record.terminal_session(address, [home / "sessions" for home in login_folders()])
+    path = chat_file(session)
     try:
         with open(path, 'rb') if path else open(os.devnull, 'rb') as f:
             size = f.seek(0, os.SEEK_END)
@@ -555,7 +572,7 @@ def dispatch(address, text, typed=False, **kwargs):
     import machine_allocator as alloc
     held = '' if pending or kwargs.get('already_sent') else alloc.restart_holds([address])
     if held:
-        return {'delivered': False, 'refused': True, 'address': address, 'next': held}
+        return {'delivered': False, 'refused': True, 'held': True, 'address': address, 'next': held}
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
     guard = nullcontext(True) if pending else alloc.start_order_guard(
@@ -751,9 +768,9 @@ def lost_rows(data):
     return data if isinstance(data, list) else [data] if isinstance(data, dict) else []
 
 
-def keep_texts(sender, texts):
+def keep_texts(sender, texts, drop=()):
     """Keep messages that did not get through, [{to, text, at}], whole, in the sender's own file. bin/session-reaper.py relay_lost hands
-    each one over once. Returns the file."""
+    each one over once. `drop` takes those of the same send out again. Returns the file."""
     import atomic_file
     path = lost_dir() / (re.sub(r'[^\w-]', '_', sender) + '.json')
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -765,6 +782,7 @@ def keep_texts(sender, texts):
             rows = []
         rows = [r for r in rows if time.time() - r.get('at', 0) < LOST_KEEP_S]
         rows += [r for r in (dict(t, **{'from': sender}) for t in texts) if r not in rows]
+        rows = [r for r in rows if r not in [dict(t, **{'from': sender}) for t in drop]]
         atomic_file.write_text(path, json.dumps(rows, ensure_ascii=False), mode=0o600, encoding='utf-8')
     return path
 
@@ -817,9 +835,9 @@ def hand_over_now(start=subprocess.Popen):
         pass
 
 
-def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
-    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. Returns what the sender is told: without
-    the mark only this machine's own look finds them, and a server has none."""
+def keep_marked(me, texts, run=subprocess.run, start=subprocess.Popen, or_none=False):
+    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. False without the mark: then only this
+    machine's own look finds them, and a server has none. With `or_none` they are taken out again then, and nothing is started."""
     path = keep_texts(me or PROGRAM, texts)
     try:
         import machine_allocator
@@ -827,9 +845,24 @@ def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
                                                        text=True, timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         marked = False
+    if or_none and not marked:
+        keep_texts(me or PROGRAM, (), drop=texts)
+        return False
     hand_over_now(start)
+    return marked
+
+
+def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
+    """keep_marked, and what the sender is told."""
+    marked = keep_marked(me, texts, run, start)
     return ("It is saved and goes out by itself: to that terminal once it takes input, else to whoever leads now. Don't send it again."
             if marked else 'It is saved, but its terminal could not be marked for the home machine.')
+
+
+def keep_sent(sent):
+    """Texts a restart held back go out by themselves once their terminal is back; nobody has to send them again."""
+    now = time.time()
+    return keep_and_hand_over(os.environ.get('HC_TERMINAL_ID'), [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(sent)])
 
 
 def lost_report(payload, run=subprocess.run, get=None, start=subprocess.Popen):
@@ -913,7 +946,7 @@ def send_hook(payload):
         import machine_allocator
         held = next((why for to, _ in sent for why in [machine_allocator.restart_holds([to])] if why), '')
         if held:
-            return held + ' Nothing of this command ran.'
+            return held + ' Nothing of this command ran. ' + keep_sent(sent)
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
         count_sends(sent)
     return observed(payload, command)
@@ -950,7 +983,7 @@ def observed(payload, command):
     if payload.get('hook_event_name') == 'PreToolUse':
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
-        return '\n'.join(report_flags(text))
+        return ''
     try:
         before = json.loads(path.read_text()).get('before')
         path.unlink()
@@ -980,10 +1013,7 @@ def line(r: dict) -> str:
     return out
 
 
-TAKEOVER = ("Take each STALLED worker over in this turn: read its checkout (git status, git diff, its last "
-            "command), finish the work, run its checks, commit; or, when a background job of its own is still "
-            "running, name that job and its ETA. Never report a STALLED worker as running "
-            "(references/parallelization.md § Verify a worker is alive before you call it running).")
+TAKEOVER = "check before you call it running (references/parallelization.md § Verify a worker is alive before you call it running)."
 
 
 def cmd_check(args) -> int:
@@ -1007,7 +1037,7 @@ def cmd_check(args) -> int:
         for r in rows:
             print(line(r))
         if any(r["verdict"] == "STALLED" for r in rows):
-            print(TAKEOVER)
+            print('Silent: ' + TAKEOVER)
     return 1 if any(r["verdict"] == "STALLED" for r in rows) else 0
 
 
@@ -1063,7 +1093,7 @@ def cmd_hook() -> int:
     recent = [p for p in d.glob("agent-*.jsonl") if p.stat().st_mtime >= horizon]
     stalled = [r for r in (inspect(p, QUIET_MIN, now) for p in recent) if r["verdict"] == "STALLED"]
     import obligations
-    findings = [(r["agent"], f"Delegated worker agent-{r['agent']} stopped without hand-back; last entry {r['last_at']}. " + TAKEOVER)
+    findings = [(r["agent"], f"agent-{r['agent']} silent since {r['last_at'][:16]}Z, no hand-back, checkout {r['cwd'] or 'unknown'}: " + TAKEOVER)
                 for r in stalled]
     text = obligations.quiet_context(obligations._root(payload.get("cwd")), session, "worker-liveness", findings)
     if text:
@@ -1095,6 +1125,8 @@ def main(argv: list) -> int:
         return 0
     if argv[:1] == ["send"] and len(argv) == 3:
         result = dispatch(argv[1], argv[2], typed=True)
+        if result.get('held'):
+            result['next'] += ' ' + keep_sent([(argv[1], argv[2])])
         print(json.dumps(result))
         return 0 if result["delivered"] else 1
     ap = argparse.ArgumentParser(prog="worker_liveness.py", description=__doc__.split("\n\n")[0])

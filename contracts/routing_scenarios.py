@@ -509,7 +509,8 @@ HOOK_ROUTING: list[dict] = [
     # Content and actual-ask checks still refuse their own opposite cases.
     # (references/tldr-report-formats.md § Message for someone else).
     *({"event": "PreToolUse", "tool": tool,
-       "expect": ["work-resource-guard.sh", "outbound-message-guard.py"],
+       "expect": ["work-resource-guard.sh", "outbound-message-guard.py",
+                  *(["reply_watch.py"] if tool.endswith("slack_send_message") else [])],  # it reads once more, and only stops
        "tool_input": tool_input, "decides": {"outbound-message-guard.py": decision}}
       for tool, tool_input, decision in (
           ("mcp__claude_ai_Slack__slack_send_message",
@@ -556,12 +557,12 @@ HOOK_ROUTING: list[dict] = [
     {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
-                "worker_liveness.py", "routing_check.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py",
+                "worker_liveness.py"]},
     # Infrastructure wake wording retains the same prompt hook route as worker reports.
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
-                "worker_liveness.py", "routing_check.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py",
+                "worker_liveness.py"]},
     # Only current-turn human-answer checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
@@ -631,22 +632,13 @@ for case in HOOK_ROUTING:
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] == 'Bash' and 'outbound-message-guard.py' not in case['expect']:
         case['expect'].append('outbound-message-guard.py')
-# Dependency wait advice runs on native and Claude worker-dispatch channels without denying the tool.
+# A Codex shell call is held at a merge like a Bash call; a worker brief is not read.
 HOOK_ROUTING += [
-    {"event": "PreToolUse", "tool": tool,
-     "expect": (["quota_resume.py"]
-                if tool in ("Agent", "Task") else []) + ["merge-record-guard.py"],
-     "tool_input": ({"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'} if tool == "exec_command"
-                    else {"message" if tool == "spawn_agent" else "prompt":
-                          "Dependency #42 is queued. Wait for #42 to merge, then adapt."}),
-     "decides": {"merge-record-guard.py": "allow"}}
-    for tool in ("Agent", "Task", "spawn_agent", "exec_command")
+    {"event": "PreToolUse", "tool": "exec_command", "expect": ["merge-record-guard.py"],
+     "tool_input": {"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'}, "decides": {"merge-record-guard.py": "allow"}},
+    {"event": "PreToolUse", "tool": "Task", "expect": ["quota_resume.py"]},
+    {"event": "PreToolUse", "tool": "spawn_agent", "expect": []},
 ]
-
-for case in HOOK_ROUTING:
-    if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
-        if 'merge-record-guard.py' not in case['expect']:
-            case['expect'].append('merge-record-guard.py')
 
 # Connector results share the ladder; Stop retains only silent refusal-receipt replay.
 for case in HOOK_ROUTING:

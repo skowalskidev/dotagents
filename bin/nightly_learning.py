@@ -12,7 +12,7 @@ RunAtLoad. launchd starts a calendar job missed during sleep at the next wake, c
 into one run (man launchd.plist); RunAtLoad gives a powered-off night its run at the next login. The
 `run` gate makes a second start the same day a no-op. The bookmark, not the scheduler, carries the
 backlog, so one run covers any number of missed nights. Simon authorized this one persistent job in the
-words above; rules/self-healing-config.md § Nightly learning records it.
+words above; references/session-performance.md § Nightly learning records it.
 
 BOOKMARK: state/learning-bookmark.json holds, per evidence source, a watermark (`through`, the mtime of
 the newest item below which everything is finished) plus `done`, the items finished above it out of order

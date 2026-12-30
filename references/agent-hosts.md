@@ -435,7 +435,7 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
 - **It comes back as it was:** the model, effort, permission mode and added folders it has at that moment, read from its
   transcript; never a wider mode. `Resume this conversation?` after a relaunch is named, never answered.
 - **Nothing reaches its shell:** while a restart holds a terminal there, `hc send` through `machine_allocator.run_hc`, the Bash
-  hook and dispatch wait 45 s, then refuse (exit 75): zsh would run the words.
+  hook and dispatch wait 45 s and then keep the text (zsh would run the words); it goes out by itself once the terminal is back.
 - **One left at its shell is finished first,** at every pass and at the five-minute tick (`scheduled_tasks.py fleet-watch`),
   whatever its age and whatever pauses the rest (a landing, the hold file, the soft stop, `--off`); only a sleep order holds
   it. Its failure goes to another live lead.

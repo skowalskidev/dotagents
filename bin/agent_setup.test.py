@@ -1364,12 +1364,6 @@ class WorkerPageFailureTests(unittest.TestCase):
             transcript.write_text(''.join(json.dumps(row)+'\n' for row in rows))
             self.assertEqual(reply_shape.finals(transcript, '2026-12-01'), [])
             self.assertFalse(reply_shape.latest_prompt(transcript)[1])
-            spec = importlib.util.spec_from_file_location('worker_page_view_guard', SOURCE.parent/'hooks/view-focus-guard.py')
-            guard = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(guard)
-            import ask_binding
-            with patch.object(ask_binding, 'prompts', return_value=[{'text':'earlier human prompt','ts':1}, {'text':brief,'ts':2}]):
-                self.assertEqual(guard.last_typed(transcript, now=2), '')
 
     def test_launch_digest_identifies_brief_before_receipt_exists(self):
         import hashlib

@@ -26,8 +26,7 @@ EXPECTED = {
     "machine_allocator.py", "task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py",
     "obligations.py", "stop_blocks.py", "work_queue.py", "supervisor.py", "repo_freshness.py",
     "agent_roles.py", "quota_resume.py",
-    "merge-record-guard.py",
-    "worker_liveness.py", "routing_check.py",
+    "worker_liveness.py",
 }
 MIB = 1024 * 1024
 

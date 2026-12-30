@@ -32,7 +32,7 @@ is green:
 
 What waited, and a machine that was away, is tried again by itself at a later turn of the Orchestrator. The session's lead
 gets one line: at once for what only Simon or the session can clear, after a day for the rest. A session is restarted by
-itself at most once in 6 hours. While one stands at its shell, messages to it wait and are then refused.
+itself at most once in 6 hours. While one stands at its shell, messages to it are kept and go out by themselves once it is back.
 
 - **See it:** `python3 ~/.agents/bin/machine_allocator.py status` prints `needs-restart=<n>` per machine with the reasons (goal
   0). `python3 ~/.agents/bin/session_rotate.py by-itself --dry-run` lists every session; the last pass is

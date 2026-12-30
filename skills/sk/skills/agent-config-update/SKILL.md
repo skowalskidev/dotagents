@@ -260,15 +260,14 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 - **Strip the task-specific nouns, keep the mechanism.** Remove the particular product, client, file, or
   domain; state the principle that holds across them. "On the coffee ad you invented a storefront for an
   online business" → "never fabricate physical premises for a business that has none."
-- **Keep ONE concrete example**: `references/config-writing-standard.md` § The shape of every instruction.
+- **Keep ONE concrete example**: `references/config-writing-standard.md` § The shape of an instruction in a reference or skill.
 - **Phrase it as a positive, first-time instruction.** "Do X" beats "don't do Y" — a positive material
   instruction is followed more reliably than a prohibition. Write it so Claude does the right thing
   proactively on the next run, not so it recognizes the mistake after making it.
 - **Write every line to `~/.agents/references/config-writing-standard.md`.** It is the one standard for
-  rules, references and skills: DO-led, a DON'T only where the wrong way is the
-  default, the three things a rule must state, the vague words, and the mission. Read it
-  before writing.
-- **Write it as a checkable instruction**: `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
+  rules, references and skills; read it before writing. A line in `rules/`, `CLAUDE.md` or the output style gives the goal and why, once
+  (its § The always-loaded rules say the goal and why); the checkable detail below is for the reference it points at.
+- **Write it as a checkable instruction**: `references/config-writing-standard.md` § The three things a reference rule states. If you cannot name the
   test, you have not found the rule yet.
 
   These are rules:
@@ -359,8 +358,7 @@ change reaches sync in the same run instead of waiting for a generic approval qu
   grow otherwise. EXAMPLE: `merges: the two lines on waiting in process.md`.
 - **Do not bloat.** If an addition only repeats an existing line, drop the addition rather than
   stacking both. A skill that doubles in size per correction stops being usable.
-- **DO make room under the `rules/` byte budget by MOVING deep how-to into its `references/` owner and
-  leaving a one-line pointer.** Existing instructions, examples and tests: `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
+- **DO keep `rules/` short: deep how-to stands in its `references/` owner, the rule holds the goal, the reason and the pointer.** Existing instructions, examples and tests: `references/config-writing-standard.md` § Keep the existing words and add to them. List every removed `rules/` sentence with its new
   home in the diff review. Moved-line preservation test: `references/config-writing-standard.md` § Keep the existing words and add to them.
 - **DO extract a mechanic a NEW skill shares with an existing part**: `references/config-writing-standard.md` § Reference a config part; never re-explain it.
   **DON'T leave a pointer that names a sibling's step by NUMBER** ("its Steps 1-4"): it drifts the moment

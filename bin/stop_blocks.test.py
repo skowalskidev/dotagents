@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Native held-turn records remain; only unanswered input is an active Stop rule."""
+"""Native held-turn records remain; the last retired rule is still read in older chats."""
 import json
 import io
 import os
@@ -149,7 +149,7 @@ class NativeStopCounts(unittest.TestCase):
                 got.append(row and row['day'])
         self.assertEqual(got,['2026-12-29','2026-12-31',None,None])
 
-    def test_only_the_unanswered_input_rule_remains_active(self):
+    def test_only_the_last_retired_rule_is_still_read(self):
         self.assertEqual([row[0] for row in sb.RULES], ['unanswered-human-input'])
         self.assertIsNone(sb.rule_of('Missing: what you need to do'))
         self.assertIsNone(sb.rule_of('Verify before answering'))

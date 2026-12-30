@@ -160,7 +160,7 @@ CRITERIA: list[tuple[str, str]] = [
      "calling hook's settings timeout covers the helper's."),
     ("reply-watch-owns-sent-asks", "A Slack ask sent as Simon opens a t1 reply watch, a Slack read surfaces the reply in the same turn, and only a harness-observed word-for-word pick of an option Simon typed counts as his word."),
     ("outbound-message-guard-caps-messages-to-others",
-     "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
+     "A relayed Slack or headless send that names no ask of Simon's is held, a Slack or Gmail text with words he never uses, a broken table or a broken action block is refused, length and shape get a note, and a read or a canvas passes."),
     ("worker-reports-verify-human-readiness",
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
@@ -455,7 +455,7 @@ CRITERIA: list[tuple[str, str]] = [
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
      "supports explicit replay while bin/kpi.py measures corrected answers and unneeded steps; Stop adds no second reply."),
-    ("stop-needs-only-human-answer", "An answered Stop is silent and records remain; only an unanswered native human input holds it."),
+    ("stop-needs-only-human-answer", "Every Stop is silent and its records remain."),
     ("stop-blocks-are-scored-and-repaired",
      "A Stop check that keeps holding good replies is found and queued for repair without Simon pasting it"),
     ("replies-put-simons-part-first",
@@ -514,7 +514,7 @@ CRITERIA: list[tuple[str, str]] = [
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
      "addresses Simon (bin/agent_roles.test.py)."),
     ("refresh-merges-replay-stack-churn",
-     "A PR takes main at final merge prep or integrates a named stacked dependency. The churn check at "
+     "A PR takes main when its build is finished and at final merge prep, or integrates a named stacked dependency. The churn check at "
      "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
      "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
      "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
@@ -1202,13 +1202,12 @@ def check_intake_needs_no_answer_tool() -> None:
                     check(event == "UserPromptSubmit" and command.endswith(" submit"),
                           "Intake still requires a tool or answer callback.")
     out = intake("submit", {"session_id": "contract-no-question", "prompt": "build the panel"})
-    check("No generic confirmation" in out, "A host without AskUserQuestion cannot proceed.")
+    check("TASK ROUTING" in out and "permissionDecision" not in out, "A host without AskUserQuestion cannot proceed.")
 
 
 def check_intake_respects_standing_authorization() -> None:
     out = intake("submit", {"session_id": "contract-standing", "prompt": "Fix the panel while I sleep. Do not ask me again."})
-    check("Use existing explicit or standing authorization" in out and 'permissionDecision' not in out,
-          "Intake lost standing authorization.")
+    check("TASK ROUTING" in out and "permissionDecision" not in out, "Intake asks for a yes he already gave.")
     check(len(list((INTAKE_WORK_DIR / ".context").glob("*-plan.md"))) == 1,
           "Unattended intake lost the session record.")
 
@@ -1462,10 +1461,8 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         e["CLAUDE_PROJECT_DIR"] = str(project)
         r = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                            text=True, capture_output=True, cwd=project, env=e)
-        check("native-slot.sh run" in r.stdout,
-              "A session opening in a native project was not told the native-slot protocol.")
-        check("Exit 75" in r.stdout and "Machine-wide capacity" in r.stdout,
-              "The native project was told the old waiting or exit-3 protocol.")
+        check("native-slot.sh run" in r.stdout and "exit 75" in r.stdout and "Machine-wide capacity" in r.stdout,
+              "A session opening in a native project was not told how to claim a slot.")
         e.update(CLAUDE_PROJECT_DIR=str(web), FAKE_NATIVE_STATE="held")
         held = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                               text=True, capture_output=True, cwd=web, env=e)
@@ -2867,8 +2864,9 @@ def check_reply_watch_owns_sent_asks() -> None:
     for tool in ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_read_channel",
                  "mcp__claude_ai_Slack__slack_read_thread"):
         check(any(m and re.fullmatch(m, tool) for m in wired), f"settings.json must wire bin/reply_watch.py hook for {tool}.")
-    result = run(["python3", str(ROOT / "bin/reply_watch.test.py")])
-    check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
+    for name in ("bin/reply_watch.test.py", "bin/reply_watch_live.test.py"):
+        result = run(["python3", str(ROOT / name)])
+        check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
 def check_worker_reports_verify_human_readiness() -> None:
@@ -2984,8 +2982,7 @@ def check_automatic_config_repair_lifecycle() -> None:
         git('update-ref', 'refs/remotes/origin/main', 'HEAD')
         (repo / '.git/.last-config-fetch').touch()
         clean = context()
-        check('rules/self-healing-config.md' in clean and 'manual skill invocation' in clean,
-              'Clean sessions do not receive the automatic repair lifecycle')
+        check('own-config repairs are yours to land' in clean, 'Clean sessions do not hear who lands a config repair')
         check('OUT OF SYNC' not in clean, 'Clean config incorrectly reported dirty')
         worker = subprocess.run(['bash', str(hook)], env={**env, 'AGENT_DELEGATED_WORKER': '1'},
                                 capture_output=True, text=True, timeout=10)
@@ -2999,8 +2996,7 @@ def check_automatic_config_repair_lifecycle() -> None:
         (repo / 'note.txt').write_text('unrelated WIP\n')
         before = git('status', '--porcelain'), git('show-ref'), (repo / 'note.txt').read_text()
         pending = context()
-        check('config-update/fixture' in pending and 'owner' in pending,
-              'Pending repair lacks ownership reconciliation')
+        check('config-update/fixture' in pending, 'Pending repair not named')
         check('OUT OF SYNC' in pending, 'Dirty config not reported')
         check(before == (git('status', '--porcelain'), git('show-ref'), (repo / 'note.txt').read_text()),
               'SessionStart mutated work or refs instead of reporting')
@@ -3061,9 +3057,7 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
     media = (ROOT / 'skills/sk/skills/ship-screenshot-changes/SKILL.md').read_text()
     check('never prune a namespace' in media and 'recorded refs' in media,
           'Image-ref cleanup lost exact creation inventory')
-    check('created or adopted by this task' in process and 'not a' in process
-          and 'repo-wide purge' in process and 'zero owned refs or paths' in process,
-          'Task closure lost owned-scope or disposition accounting')
+    check('touch only your own' in process, 'Task closure lost its owned scope')
     check('left untouched and unlisted' not in cleanup,
           'Cleanup hides unresolved unique branches again')
     check(all(text in cleanup for text in ('every BRANCH-ONLY local head',
@@ -3087,9 +3081,6 @@ def check_branch_cleanup_closes_owned_inventory() -> None:
           'OWN opt-in question',
           'repo-wide remote purge')),
           'Closure weakened protected refs, live work or remote-write safeguards')
-    check(all(text in ' '.join(process.split()) for text in ('local-ref, remote-ref and workspace dispositions',
-          'Remote deletion alone never completes cleanup', 'task-owned ref-only closure')),
-          'Task hand-back still permits remote-only success or blanket current-ref retention')
     check(all(text in cleanup for text in ('in any repository', 'separate disposition',
           'including already absent', 'remote auto-deletion never proves a local ref disappeared',
           'sole exception for the current local branch', "never another session's attached ref")),
@@ -3242,7 +3233,7 @@ def check_repository_safety_parts_pass_their_own_tests() -> None:
 
 
 def check_routing_and_learning_parts_pass_their_own_tests() -> None:
-    for name in ("bin/routing_check.test.py", "bin/skill_match.test.py", "bin/learning_durability.test.py",
+    for name in ("bin/skill_match.test.py", "bin/learning_durability.test.py",
                  "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py",
                  "bin/draft_mode.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
@@ -3983,7 +3974,7 @@ def check_observable_builds_and_maintained_mainstream_evidence():
     result = run([sys.executable,str(ROOT/'bin/machine_allocator.test.py'),'FleetEventHooks'])
     check(result.returncode==0,'background observation isolation regression: '+result.stdout+result.stderr)
     for path, words in (
-        ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy')),
+        ('rules/engineering-standards.md',('KPIS.md','real use')),
         ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),
         ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('Evidence from plan through real use','Missing evidence')),
         ('bin/pr-landing-gate.py',('product_gate',)),

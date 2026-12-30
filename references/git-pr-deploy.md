@@ -106,8 +106,8 @@ DO use the batch's final verification evidence before the completion commit (`ru
   change task, whose stages 9-10 push, open and ready the PR), which I authorized by invoking it or by
   asking for the change. And DON'T talk about PRs to
   me — no ready-flip prompts, held-for-you PR next-steps, or reviewer nudges — unless I ask about the PR;
-  I run PR ops on my own cadence or tell you to. Merge is separately gated below (never without an
-  explicit ask). TEST: a hand-back reports what was built and stops, carrying no PR next-step,
+  I run PR ops on my own cadence or tell you to. Merge has its own section below (§ Stated merges:
+  your own PR at its bar; everything else waits for his word). TEST: a hand-back reports what was built and stops, carrying no PR next-step,
   ready-flip prompt, or reviewer ask I didn't request.
 - **Keep a review branch's remote current — push each finished commit to the same remote branch.**
   Applies when `git rev-parse --abbrev-ref @{u}` names a branch that backs an open PR (`gh pr view
@@ -227,26 +227,26 @@ fetch is the check, never a new pin.
 TEST: a force push whose lease value came from `ls-remote` or fetch output in the same step, or one that
 drops a commit authored by another session, broke the rule.
 
-## CI runs once, at merge prep
+## CI runs on the finished build
 
-**DO keep a work PR in draft, with its CI off, through development and every review round.** Push
-each finished commit to the draft branch for review as `rules/process.md` already directs. Mark it
-ready (`gh pr ready <n>`), which starts CI, at final merge prep under Simon’s merge order or the named finish-line flow. The base is merged in, a Deep change has finished `references/testing-strategy.md`
-§ Deep-tier discovery rounds, and the gate list passed locally in one pass on the head being marked
-(`references/testing-strategy.md` § Defects first). The same local pass on the final head precedes
-a merge-queue enqueue, a `gh pr merge` and a deploy.
-For whole test, type and build rows the pull request's own run on GitHub is that pass
-(`references/testing-strategy.md` § Defects first). Source: 25 Dec 2026, the same tests ran on both sides.
-**DON'T fix CI or mark a PR ready mid-development to see what CI says.** CI fixes belong to merge prep.
-TEST: a PR's first CI run starts at merge prep, on a head carrying a full local gate-list pass (or,
-for a base-merge-only head, the scoped pass of `references/testing-strategy.md` § Defects first).
+The goal: Simon is shown a tested thing, and no run is paid for that proves nothing new.
+
+- **During the build** the PR stays a draft. Push each finished commit for review (`rules/process.md`); start no run just to see what CI says.
+- **The build is finished** when every review and fix round is done, a Deep change's discovery rounds included
+  (`references/testing-strategy.md` § Deep-tier discovery rounds). Then main goes in once, the gate list passes locally in one pass on that
+  head (same file, § Defects first), and its last commit gets one full GitHub run: the repo's own run for a draft, and `gh pr ready <n>` only where a draft has none. For whole test, type and build rows that run is
+  the pass (25 Dec 2026: the same tests ran on both sides). A red run is repaired and run again; so is a fix that a review
+  asks for later, with main in it where the run refuses an older one. **Ready and green from this run is not his word: a product PR waits for his `merge #N`.**
+- **While it waits for him, green,** main isn't joined in and nothing runs to keep it fresh. His words, 2026-12-27: "told you not to keep up
+  to date because that happens at merge time".
+- **After his merge word** main goes in once more, with its run: that is merge prep. The local pass on that head (scoped when only main came
+  in) precedes a merge-queue enqueue, a `gh pr merge` and a deploy.
+
 A repo with no CI workflow has no CI to start: its recorded local gate list on the final head stands in
 (`references/testing-strategy.md` § Defects first, `note gatelist`).
-**DO leave the branch as it is when `hooks/merge-record-guard.py` says "Too early":** main was joined into an open PR, or its CI
-started, with no logged merge word of Simon's for it. A repair he asked for on that PR goes on. It tells, it never refuses.
-Simon's words, 2026-12-27, for references/git-pr-deploy.md: "told you not to keep up to date because that happens at merge time".
+TEST: the PR he is shown is green on its last commit, and no join or run lies between that run and his merge word.
 
-DO distinguish merge prep from completed validation: a draft's green PR-metadata job never proves
+DO distinguish a started run from completed validation: a draft's green PR-metadata job never proves
 its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validation jobs with
 `--require "<workflow> / <job>"`; each must finish SUCCESS. Nonapplicable skipped jobs can remain.
 The default rejects known PR-metadata-only and all-skipped/neutral results; arbitrary job names
@@ -280,15 +280,15 @@ TEST: each red CI run is followed by one push that fixes every job it failed, ma
 gate-list pass (the fix for a first CI run that failed on a secret-scan false positive on a test
 fixture token and an i18n coverage gate the base had added, both with local commands).
 
-**DO merge the base into an open PR once, at merge prep, after every review and fix round has
-converged** (zero BLOCKING findings and the stage evidence written), then renumber its migrations and
+**DO merge the base into an open PR once when its build is finished, after every review and fix round has
+converged** (zero BLOCKING findings and the stage evidence written), and once more after his merge word. Each time renumber its migrations and
 run CI and the stage receipts on that one head. A base that moves mid-review is no reason to merge:
 each merge is a new head, so it resets every stage receipt and the CI run, and the next base move
-makes it stale again. Apply a needed stacked dependency through its named parent head. A conflict in the PR’s own files does not start merge prep. Until merge prep, check the assembly with a trial merge that
+makes it stale again. Apply a needed stacked dependency through its named parent head. A conflict in the PR’s own files is no reason either. Outside these two merges, check the assembly with a trial merge that
 writes nothing (`git merge-tree --write-tree --name-only origin/<default> HEAD`); a BEHIND merge state,
 a SessionStart "N behind" note or a migration number below the base's newest is never a reason to
-merge (renumber migrations only in the merge-prep merge).
-NUMBER: one base merge per PR per merge prep. After one completed remerge pass over a migration
+merge (renumber migrations only in one of the two merges).
+NUMBER: one base merge per PR per merge prep. The finished build has had its own. After one completed remerge pass over a migration
 batch, hand back "merge in order now" with the PR order and the heads checked. Hold further remerge
 passes until Simon merges that batch or explicitly requests another pass. A new main migration alone
 never restarts the batch, even when its ordering manifest conflicts again; report that changed fact
@@ -305,7 +305,8 @@ PR whose own diff had not changed).
 Simon's words, 2026-12-10: "there is a disgusting amount of update merges for no good reason, I think. And I think it's just
 redundant".
 
-**DO merge main once at the final preparation step for Simon’s merge order or the named finish-line flow.**
+**DO merge main into the finished build once (§ CI runs on the finished build), and once more at the final preparation step for
+Simon’s merge order or the named finish-line flow.**
 For stacked work, integrate the named parent head when the child requires it. DIRTY, BEHIND and a failed
 Select work check reporting only “main is not an ancestor” start no refresh, refill or worker nudge.
 Keep “needs main merge at merge time” in status. Inspect unknown failures without merging main;
@@ -377,7 +378,7 @@ Applies once a push is authorized (Simon asked, or a `sk:ship-*` flow that pushe
 --sha <pushed sha> --require <job>`**, in the background with its default 50-minute timeout. Expect
 exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a required job with no
 `needs:` that starts at push time (e.g. `preflight`), so a fast side workflow cannot pass the wait early.
-**DO act on its exit code before anything else:** 3 (`CONFLICTING`) records “needs main merge at merge time”; under final merge prep, merge the base once and verify the new head;
+**DO act on its exit code before anything else:** 3 (`CONFLICTING`) records “needs main merge at merge time”; for a finished build or under final merge prep, merge the base once and verify the new head;
 4 (no run for the sha in 10 minutes) means read the printed merge state and the workflow triggers;
 1 means read every failed job's log at once (§ above); 5 means wait on the new head.
 **DON'T write an ad-hoc `gh pr checks` or `gh run list` loop, and DON'T `gh run rerun`, `gh run cancel`
@@ -531,6 +532,7 @@ change; `bin/obligations.test.py` product_plan_waiver_contract.
 
 Simon, 2026-12-02: "maybe instead of asking me, just state which ones you're merging and merge them, so
 I just see the thing you're doing and intervene only if I want".
+His later word, 2026-12-30: a product PR waits for his `merge #N`; monitoring-only changes keep their own section. So this holds for the rest:
 DO merge a PR the session itself shipped or finished once it is at its bar (ready, CI green on the head,
 the ship gate passed, no regression, recommended merge): write "Merging #N (title) now" in the message,
 then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`. No merge ask,

@@ -1017,8 +1017,7 @@ def restart_door(target: str, bound=None) -> str:
         if not (row.get('step') in (*LEFT_AT_SHELL, 'compacted') and foreground_is_shell(now) and now.get('created_ms') == row.get('birth')):
             return ''
         if time.time() >= deadline:
-            return ('NOT SENT: %s is being restarted and stands at its shell, where your text would run as a command; send it '
-                    'again in a few minutes' % address)
+            return 'NOT SENT: %s is being restarted and stands at its shell, where your text would run as a command.' % address
         time.sleep(min(1.0, max(0.0, deadline - time.time())))
 
 

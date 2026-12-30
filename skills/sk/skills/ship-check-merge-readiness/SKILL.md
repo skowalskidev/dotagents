@@ -1,6 +1,6 @@
 ---
 name: ship-check-merge-readiness
-description: Check that a PR (and its stack + every open PR it needs/influences) will merge onto CURRENT master and work together as one assembled end state — trial-merge onto up-to-date master during review and merge it in once at merge prep, close every in-scope gap so it lands harmoniously, and for anything owned by ANOTHER PR/person, keep it in that owner's scope (a ticket + a comment + an explicit BLOCKING line in this PR's Deploy TLDR) rather than doing it unilaterally. Use for "is this ready to merge", "make these land together with master", "check merge readiness", "assemble the open PRs", "is it ready to ship to prod as-is", or before flipping a stacked PR to ready.
+description: Check that a PR (and its stack + every open PR it needs/influences) will merge onto CURRENT master and work together as one assembled end state — trial-merge onto up-to-date master during review and merge it in once the build is finished and again after his merge word, close every in-scope gap so it lands harmoniously, and for anything owned by ANOTHER PR/person, keep it in that owner's scope (a ticket + a comment + an explicit BLOCKING line in this PR's Deploy TLDR) rather than doing it unilaterally. Use for "is this ready to merge", "make these land together with master", "check merge readiness", "assemble the open PRs", "is it ready to ship to prod as-is", or before flipping a stacked PR to ready.
 ---
 
 # Check merge readiness — assemble onto current master, own only your scope
@@ -32,14 +32,14 @@ and flagged as blocking.**
   branch, and the same query showed a stored column rewritten by hand.) TEST: every value production
   holds in a column the PR branches on is named in the PR's code or its tests.
 
-## Step 2 — Draft the PR, trial-merge onto current master, merge it in once at merge prep
+## Step 2 — Draft the PR, trial-merge onto current master, merge it in when the build is finished
 
 - **DO check the assembly WITHOUT writing it during build, review and fix rounds:**
   `git merge-tree --write-tree --name-only origin/<default> HEAD` (conflicts listed, nothing
   committed), plus the migration-order and object checks below run against `origin/<default>`'s
   migrations. Record the verdict (clean / conflicts in files X) in the plan and the PR's Deploy TLDR.
-  **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** the one
-  real base merge happens at merge prep, per `references/git-pr-deploy.md` § CI runs once, at merge prep
+  **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** a real
+  base merge happens when the build is finished and once more after his merge word, per `references/git-pr-deploy.md` § CI runs on the finished build
   and § Refresh a PR branch only for a reason (`bin/refresh_merges.py check` before each merge).
   TEST: between two review rounds the branch gains no base-merge commit solely because main moved (the fix for a PR whose base was merged in seven
   times in one day, each forcing a migration renumber and a rerun of every stage and CI while the PR's
@@ -51,8 +51,8 @@ and flagged as blocking.**
   that unmistakable and stops a reviewer approving a half-updated diff. It goes back to ready only in
   Step 5, once the assembly holds and every blocking dependency is tracked. If it was already draft,
   leave it and note so.
-- Before final merge prep, integrate only the named required parent head into its dependent branch.
-  At final merge prep, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
+- During the build, integrate only the named required parent head into its dependent branch.
+  At each of those two points, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
   § Force-pushing a shared PR branch). Tag restore points first; a half-finished merge is the worst mid-state. When a later fix lands on a BASE branch, restacking
   the branches above it is clean if the edits sit on different lines — verify the merge kept BOTH
   intents (the base fix and each upper branch's own changes).
@@ -156,9 +156,9 @@ land, in what order, and what would have broken otherwise.
   gate.** TEST: a hand-back saying ready cites a landing-gate result on the head it names (the fix for a
   merge-ready ask answered from this skill and CI alone, where the harness then found six defects).
 - Report: is-it-ready per PR, the assembled deploy order, every cross-owner ticket filed with its
-  blocking flag, and anything still open that only the human can settle. Flip to ready only at merge
-  prep, when the assembly holds and every blocking dependency is tracked
-  (`references/git-pr-deploy.md` § CI runs once, at merge prep).
+  blocking flag, and anything still open that only the human can settle. Flip to ready only when the build
+  is finished, the assembly holds and every blocking dependency is tracked
+  (`references/git-pr-deploy.md` § CI runs on the finished build).
 - **Four execution traps quietly break the proof — check each.** (1) A PR stacked on a non-default
   branch has its heavy CI jobs SKIPPED (only the PR targeting the default branch runs the full suite);
   skipped ≠ passed, so retarget it to the default branch and mark it ready at once, never wait for the

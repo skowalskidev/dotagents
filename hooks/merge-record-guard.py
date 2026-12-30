@@ -22,10 +22,6 @@ It replaces the check of a worker's "ready: merge #N" message (10 Dec 2026), whi
 a BLOCKED record, a PASS below the branch's tier, no record because CI was red, no commit named, are held at the merge now.
 WHY: 25 Dec 2026, 27 of 34 merges carried no check on the merged commit; no guard of a command asked for one.
 
-PreToolUse (Bash, Agent, Task and Codex's own names) and the prompt (`merge-record-guard.py context`) also carry quiet advice
-on a wait for another pull request to merge first; it never denies. So does main joined into an open pull request, or its CI started,
-before his logged merge word (bin/refresh_merges.py `early`).
-
 `ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
 `$` is refused: write it out, as is one git cannot name the folder's origin for in ORIGIN seconds. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
@@ -62,28 +58,6 @@ PULL_URL = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
 SHA = re.compile(r"(?<![0-9a-f])[0-9a-f]{40}(?![0-9a-f])")
 TAKES_VALUE = {"-R", "--repo", "--match-head-commit", "-b", "--body", "-F", "--body-file", "-t", "--subject", "-A", "--author-email"}
 SSH_VALUE, HC_VALUE = set("BbcDEeFIiJLlmOoPpQRSWw"), {"--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}
-
-
-def hc_texts(command: str) -> list:
-    """The TEXT argument of every `hc send` in the command, as the shell would pass it."""
-    try:
-        words = shlex.split(command, posix=True)
-    except ValueError:
-        return []
-    texts = []
-    for i, w in enumerate(words[:-1]):
-        if (w == "hc" or w.endswith("/hc")) and words[i + 1] == "send":
-            args, j = [], i + 2
-            while j < len(words) and words[j] not in ("&&", "||", ";", "|"):
-                if words[j] in ("--if", "--timeout"):
-                    j += 2
-                    continue
-                if not words[j].startswith("--"):
-                    args.append(words[j])
-                j += 1
-            if len(args) >= 2:
-                texts.append(" ".join(args[1:]))
-    return texts
 
 
 def slug(value):
@@ -184,9 +158,9 @@ def carried(P, words, cwd):
     return None, cwd
 
 
-def merges(P, cmds, cwd, command="", depth=0, find=None):
+def merges(P, cmds, cwd, command="", depth=0):
     """Every merge the command would run, with the folder it runs in (None on another machine). Text that only mentions one is no
-    command. `find(words, cwd)` looks for something else than a merge in the same commands."""
+    command."""
     out = []
     for cmd in cmds:
         texts = cmd.texts()
@@ -197,26 +171,15 @@ def merges(P, cmds, cwd, command="", depth=0, find=None):
         base = os.path.basename(words[0]) if words else ""
         if base == "cd" and len(words) > 1 and cwd is not None:
             cwd = os.path.normpath(os.path.join(cwd, os.path.expanduser(words[1])))
-        found = find(words, cwd) if find else gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words, cwd, command) if base in ("gh", "curl") else None
+        found = gh_merge(words) if base == "gh" and "api" not in words[1:2] else api_merge(words, cwd, command) if base in ("gh", "curl") else None
         if found:
             named = next((t[len("GH_REPO="):] for t in texts if t.startswith("GH_REPO=")), "")
             out.append({"cwd": cwd, **found, "repo": found["repo"] or slug(named)})
         body = P.shell_body(words)
         inner, there = carried(P, words, cwd)
         for group, where in ([(P.parse(body), cwd)] if body else []) + ([(inner, there)] if inner else []) + [(g, cwd) for g in cmd.substs]:
-            out += merges(P, group, where, command, depth + 1, find) if depth < 6 else []
+            out += merges(P, group, where, command, depth + 1) if depth < 6 else []
     return out
-
-
-def too_early(command, cwd):
-    """One line for each open pull request this command takes main into, or starts the CI of, before his merge word. Advice only."""
-    if not re.search(r"\bgit\b|\bgh\b", command) or not re.search(r"\b(?:main|master)\b|update-branch|\bready\b|\bworkflow\b", command):
-        return []
-    sys.path.insert(0, str(BIN))
-    import refresh_merges
-    P = load("secret_echo_guard", HERE / "secret-echo-guard.py")
-    todo = merges(P, P.parse(command), cwd, command, find=refresh_merges.started)
-    return list(dict.fromkeys(filter(None, map(refresh_merges.early, todo[:2]))))
 
 
 def load(name, path):
@@ -355,9 +318,9 @@ def both(first, also):
     return "", {**also[1], "note": list(dict.fromkeys(also[1]["note"] + first[1]["note"])), "alert": "; ".join(dict.fromkeys(alerts))}, None
 
 
-def held(command, cwd, notes=None, said=None, early=lambda: None):
+def held(command, cwd, notes=None, said=None):
     """The reasons this command may not merge yet. `notes` takes what his order carries past the merge, and `said` the reasons as
-    soon as they stand, before anything is written down. `early`: what else has to be read before the database is asked."""
+    soon as they stand, before anything is written down."""
     notes = [] if notes is None else notes
     if not MAYBE.search(command) or not re.search(r"\bgh\b|\bcurl\b", command):
         return []
@@ -396,7 +359,6 @@ def held(command, cwd, notes=None, said=None, early=lambda: None):
             pool.shutdown(wait=False, cancel_futures=True)
     asked_it = look and not any(w for w, _, _ in answers)
     if asked_it:
-        early()
         answers = beside(merge_record, look, todo, asked, answers, unread, until, notes)
     why, carried_on, kept = [w for w, _, _ in answers if w], [c for _, c, _ in answers if c and "order" in c], [k for _, _, k in answers if k]
     notes += [f"#{c['pr']} passes by the record of this machine{merge_record.not_read(c['passed'])}" for _, c, _ in answers if c and "passed" in c]
@@ -522,21 +484,6 @@ def impatient(command):
     return orchestrator_log
 
 
-def dependency_wait_advice(text: str) -> str:
-    """Advisory only: local text cannot prove live approval or queue status."""
-    pattern = r"\bwait(?:ing)?\s+(?:for|on)\s+#(\d+)\s+to\s+(?:merge|land)\b"
-    found = sorted({m.group(1) for m in re.finditer(pattern, text, re.I)
-                    if not re.search(r"(?:never|don't|don’t|do not)\s+$", text[:m.start()], re.I)})
-    if not found:
-        return ""
-    prs = ", ".join("#" + n for n in found)
-    return (f"Dependency wait advisory ({prs}): check the dependency's current approval/queue status. "
-            "If approved or queued, merge its head and main into the dependent branch now, adapt, test "
-            "and push; enqueue in dependency order under existing merge authority. Re-merge a changed "
-            "dependency head. Only wait for an undecided design, naming its unresolved decision "
-            "(references/git-pr-deploy.md § Stacked PRs verify in parallel).")
-
-
 def answer(event, **said):
     print(json.dumps({"hookSpecificOutput": {"hookEventName": event, **said}}))
 
@@ -564,32 +511,22 @@ def hook() -> int:
         command = str(data.get("command") or data.get("cmd") or "")
     except Exception:
         return 0
-    texts, notes = [], []
+    notes, late = [], False
     if tool in {"Bash", "exec_command"}:
-        cwd, said, late = str(payload.get("cwd") or os.getcwd()), [], False
+        cwd, said = str(payload.get("cwd") or os.getcwd()), []
         log = impatient(command)
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
-        read = []
-
-        def early():
-            if not read:
-                notes.extend(too_early(command, cwd))
-                read.append(True)
         try:
             for left in reversed(range(TRIES)):
                 HUNG.clear()
                 try:
-                    why = held(command, cwd, notes, said, early)
-                    if not why and not read:
-                        said[:] = []
-                        early()
+                    why = held(command, cwd, notes, said)
                     break
                 except Late:
                     if said or not left:
                         raise
                     late = True  # what hung may still run beside the next try
                     notes.clear()
-                    read.clear()
                     signal.setitimer(signal.ITIMER_REAL, LAST)
             late = late or bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
@@ -618,49 +555,10 @@ def hook() -> int:
         if why:
             answer("PreToolUse", permissionDecision="deny", permissionDecisionReason="Merge held. " + "\n".join(why) + ".")
             return done(late)
-        texts = hc_texts(command) if "hc" in command else []
-    elif tool in {"Agent", "Task", "spawn_agent"}:
-        texts = [str(data.get("prompt") or data.get("message") or "")]
-    advice = "\n".join(notes + [dependency_wait_advice("\n".join(texts))]).strip()
-    if advice:
-        answer("PreToolUse", additionalContext=advice)
-    return done(tool in {"Bash", "exec_command"} and late)
-
-
-def last_assistant_text(path: str) -> str:
-    """The text of the transcript's last main-chain assistant message, or "", read from the file's end through
-    bin/transcript_index.py (references/session-performance.md § Transcript index: no whole-transcript read in a
-    hook; a 136 MB transcript took 15.6 s at Stop)."""
-    if not path:
-        return ""
-    try:
-        spec = importlib.util.spec_from_file_location("_transcript_index", HERE.parent / "bin" / "transcript_index.py")
-        mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        return mod.last_assistant_text(path, "\n")
-    except Exception:
-        return ""
-
-
-def context() -> int:
-    try:
-        payload = json.load(sys.stdin)
-    except (ValueError, OSError):
-        return 0
-    if (not isinstance(payload, dict) or payload.get("hook_event_name") not in ("UserPromptSubmit", "SessionStart")
-            or os.environ.get("AGENT_DELEGATED_WORKER") == "1"):
-        return 0
-    previous = (str(payload.get("last_assistant_message") or "")
-                or last_assistant_text(str(payload.get("transcript_path") or "")))
-    advice = dependency_wait_advice(previous)
-    sys.path.insert(0, str(BIN))
-    import obligations
-    text = obligations.quiet_context(obligations._root(payload.get("cwd")),
-        str(payload.get("session_id") or ""), "dependency-wait", [advice] if advice else [])
-    if text:
-        answer(payload["hook_event_name"], additionalContext=text)
-    return 0
+        if notes:
+            answer("PreToolUse", additionalContext="\n".join(notes))
+    return done(late)
 
 
 if __name__ == "__main__":
-    sys.exit(context() if sys.argv[1:2] == ["context"] else hook())
+    sys.exit(hook())

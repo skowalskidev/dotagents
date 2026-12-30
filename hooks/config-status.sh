@@ -63,8 +63,7 @@ activate_read() {
   out="$(bash "$REPO/bin/agents-link.sh" repair 2>&1)"
   [ -n "$out" ] && printf 'LINKS REPAIRED (bin/agents-link.sh):\n%s\n\n' "$out"
   out="$(python3 "$REPO/bin/settings_split.py" session-start --no-fetch --links-done --repo "$REPO" 2>&1)"
-  [ -n "$out" ] && printf '%s\n' "CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line is fixed first, before any other config work,
-by this session: rules/config-repo.md):
+  [ -n "$out" ] && printf '%s\n' "CONFIG ACTIVATION (bin/settings_split.py; a BLOCKER line keeps every landing off this machine):
 $out"
 }
 # Under the budget too: in line these two took 3.3 s on a quiet machine, and on a busy one they passed the 10 s cap by
@@ -139,7 +138,7 @@ out_of_sync=0
 { [ -n "$status" ] || [ "${ahead:-0}" -gt 0 ] || [ "${behind:-0}" -gt 0 ]; } && out_of_sync=1
 
 # Even a clean checkout needs the automatic session lifecycle; this hook does not perform repairs.
-msg="CONFIG SELF-REPAIR: apply rules/self-healing-config.md at the session's end, in the end-of-session learning, without a manual skill invocation; never during a task: route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md). Then repair evidence-backed own-config issues, validate, sync and clean up under standing authorization. Reconcile ownership before resuming pending work; preserve unrelated WIP and report concrete blockers. Do not ask again to commit or merge an in-scope repair."
+msg="CONFIG STATE: own-config repairs are yours to land, at session end (rules/self-healing-config.md)."
 # Claude Code keeps only the first 2,000 characters of a hook text over 10,000 (code.claude.com/docs/en/hooks) and
 # saves the rest to a file. 50 unlanded branches pass that alone, so this block goes last, after every alert.
 repo=""
@@ -151,36 +150,32 @@ ${status}"
   [ "${ahead:-0}" -gt 0 ] && repo="${repo}
 ${ahead} local commit(s) not yet pushed."
   [ "${behind:-0}" -gt 0 ] && repo="${repo}
-${behind} commit(s) on GitHub not activated — inspect ownership and checkout state before safe activation"
-  repo="${repo}
-Resume owned authorized repairs via /sk:agent-config-sync after validation and secret scanning. Never stage unrelated changes."
+${behind} commit(s) on GitHub not activated here."
 fi
 if [ -n "$pending" ]; then
   [ -n "$repo" ] && repo="${repo}
 
 "
   repo="${repo}NOTE: config change(s) drafted by /sk:agent-config-update are NOT on main yet:
-${pending}
-Land each LANDABLE one below now, at this turn boundary, oldest first and one at a time (references/git-pr-deploy.md § Land each finished unit on its own); preserve active, superseded or blocked work until its disposition is established. Do not present a generic land-or-drop question."
+${pending}"
   landable="$(last_read landable only_pending)"
   [ -n "$landable" ] && repo="${repo}
 
 LANDABLE (finished: last commit over 10 min old, clean worktree, no lander or process working in it):
 ${landable}
-Land each: \`/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <worktree> --diff\`, read it, then \`python3 ~/.agents/bin/config_land_queue.py --root <worktree> enqueue --reviewed <sha256>\` and move on: the one marshal lands it."
+How: references/git-pr-deploy.md § Land each finished unit on its own."
   waiting="$(last_read waiting only_pending)"
   [ -n "$waiting" ] && repo="${repo}
 
 WARNING: LANDING LAG (finished config branches waiting over 1 h; KPIS.md SLO: landed within 30 min):
 ${waiting}
-\`python3 ~/.agents/bin/config_land_queue.py status\` shows the marshal. Not queued: review its --diff and enqueue it. Queued with no marshal running: \`python3 ~/.agents/bin/config_land_queue.py kick\`. Blocked: fix the named failure in its worktree, then enqueue again."
+\`python3 ~/.agents/bin/config_land_queue.py status\` names what holds each."
   adopt="$(last_read adoptable only_pending)"
   if [ -n "$adopt" ]; then
     repo="${repo}
 
-ADOPTABLE (no live owner, idle past the adoption window; adopting is standing self-healing authority):
-${adopt}
-At the first turn boundary of the next config-touching session: \`python3 ~/.agents/bin/config_branches.py adopt <branch>\`, merge origin/main into it (never rebase), keep both sides' intent, then land it with bin/config-land-check.py. If a landed change already replaces it, run \`config_branches.py supersede <branch> \"<evidence>\"\`. Never drop it silently."
+ADOPTABLE (no live owner, idle past the adoption window; \`python3 ~/.agents/bin/config_branches.py adopt <branch>\` makes one yours):
+${adopt}"
   fi
 fi
 look_status="$(last_read look)"

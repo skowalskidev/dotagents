@@ -60,7 +60,7 @@ line followed by the question, `a)`/`b)`/`c)` lines, the recommendation and the 
 
 DO start agent-doable work within existing authorization immediately. Keep `Action needed` for steps
 only Simon can perform; never park a follow-up queue, cleanup, verification or authorized learning behind
-"say run X". TEST: `bin/obligations.py closing_asks` flags these start offers and preserves human-only gates.
+"say run X".
 
 DO read the open-item query yourself and render pending steps directly, one line per item, grouped
 by PR. Never ask Simon to run a listing, shell command or merge loop. Run agent-doable commands;
@@ -229,11 +229,10 @@ one line that the research is running and its ETA, and keep its topic out of the
 TEST: zero replies before the research returns carry a verdict, recommendation or plan for that topic
 (the fix for an "early read" and partial plan sent while the research he asked for was still running).
 
-**DO end the final reply to a check ask** ("ensure everything works", "see if X happened", "is it ok")
-**with one bold verdict line, at most 20 words: `**Yay, all good:** <evidence>` or `**Nay: <what is
-broken>.** <next step>`.** Keep the body above it TLDR: at most 3 one-line bullets. Put an unchecked
+**DO give a check ask** ("ensure everything works", "see if X happened", "is it ok") **one clear yes or no with its evidence and, on a no,
+the next step,** e.g. `**Yay, all good:** <evidence>` or `**Nay: <what is broken>.** <next step>`. Put an unchecked
 scope inside the verdict ("Yay for web; iPhone not walked"), never as a hedge bullet that withholds it.
-TEST: the last line of a check ask's final reply starts with `**Yay` or `**Nay` (the fix for a
+TEST: he can read off yes or no without asking again (the fix for a
 post-merge check whose hand-back spread "yes for web", "not checked" and status over 4 bullets, so
 Simon had to ask "all good or not, yay or nay").
 
@@ -281,7 +280,7 @@ hosted app screen that never said whether its sibling PR's native part needed a 
 
 ## Message for someone else
 
-The rule and its number live in `rules/communication.md` § Answer first. This section holds the shape,
+The rule lives in `rules/communication.md` § A message to someone else. This section holds the number, the shape,
 the pre-send check and the override. It covers every message read by anyone but Simon: a Slack/DM or
 email to a teammate, a PR or ticket comment, and a draft Simon sends as himself.
 
@@ -345,8 +344,8 @@ line (that shape is for Simon), recap, or close with "let me know if you have qu
 detail in one clause ("details on request") only when it exists.
 NUMBER: at most 5 non-blank lines and 100 words, a one-line greeting, a short sign-off and a fenced
 agent prompt excluded;
-at most 20 words a line. The guard denies a line over 25 words (a URL-only line exempt) and 3+ lines
-with no bullet.
+about 20 words a line. These are what reads well on a phone, a guide and no gate: no program refuses or shortens a message for its length
+or its shape.
 TEST: count each line's words and the facts per line before sending (the fix for a 99-word teammate
 DM of 3 lines at 21 to 46 words, figures in parentheses, that passed the 100-word cap).
 
@@ -405,29 +404,22 @@ and again before sending it by any route the hook cannot see (a `codex-app` run,
 Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
 DO send a test of an outbound message only to Simon's own self-DM (`selfSlackDm` in `identity.local.json`), never
 to anyone else. Simon, 2026-12-03: "if you need to test you can use my simon dm ie self".
-Human length and shape checks are advisory; they never refuse, truncate or split the text.
-The outbound guard refuses only content or provenance problems; shared channels count as human.
-Requested full content uses the common human exceptions without a length quota. Main's separate
-typed content allowance keeps its original state: one text per qualifying typed send request,
-identical retries allowed. An exact shown draft on his typed send word takes precedence over voice
-and table problems; action-block and actual-ask provenance checks stay above it. No agent-written
-file or marker grants that allowance. Agent messages need no allowance at all.
+Length and shape get a note; no program refuses, cuts or splits a text for them. On a Slack or Gmail send the hook does refuse
+words he never uses (§ His voice), a broken table and an action block with a step missing, and it holds a relayed or
+headless send that names no ask of Simon's (`references/parallelization.md` § Agent roles). Shared channels count as human.
+An exact draft he saw passes on his typed send word, whatever its words or table. No file or marker an agent writes grants that.
 Simon's own ask to send or reply is the approval: send it after the check and report the exact text
 with its link; show a draft first only when he asks to see it or did not name the recipient
 (`references/connectors-setup.md` § Official account connectors and completion messages).
-DO run the check in the same turn as drafting, before any draft is shown: show Simon only a draft that
-already prints `ok`, so the text he approves is exactly the text that can be sent. An Orchestrator relaying
-a worker's draft checks it before relaying it. If a draft over the cap was shown and he answers "send"
-anyway, his word approves that exact text: send it unchanged; the guard allows a shown draft after his
-typed "send". DON'T shorten an approved draft after his word; the changed text is one he never saw.
-Evidence (2026-12-03): a 9-line Slack draft was shown unchecked; after "send" the guard refused it, the
-shortened version was refused as unapproved, and Simon posted it himself.
-TEST: a 9-line draft is cut to at most 5 lines before it is shown; an approved draft goes out unchanged.
+DO run the check in the same turn as drafting, before any draft is shown, so the text he approves is the text that can go
+out. An Orchestrator relaying a worker's draft checks it before relaying it. Once he answers "send", send that exact text
+unchanged, long or not. DON'T shorten an approved draft after his word; the changed text is one he never saw.
+Evidence (2026-12-03): a 9-line Slack draft was refused after his "send", its shortened version was refused as unapproved,
+and Simon posted it himself.
+TEST: a long draft is cut before it is shown; an approved draft goes out unchanged.
 WHY: a teammate reads the notification preview and the first lines; a long message from Simon reads
 as a long instruction from him.
-TEST: every message to someone else has at most 5 lines and 100 words outside a fenced block, with an ask or verdict on line 1, or traces to
-a prompt Simon typed asking for the length (2026-12-10: "add my plan ... give him a prompt to paste" was
-denied until he acted again; the guard now reads his typed prompt itself).
+TEST: every message to someone else opens with the ask or verdict and holds only what the reader needs, or the full text Simon asked for.
 
 ## Feature and PR answer
 
@@ -472,7 +464,7 @@ blank-line style alone never does. An unavailable renderer is unverified, never 
 TEST: the indented chat/Folding in example fails, while a PR whose GitHub HTML renders its table
 passes even with adjacent prose (the #1967 false-positive control).
 
-The pointer lives in `rules/communication.md` § Answer first. This section owns the shape of any table
+The pointer lives in `rules/communication.md` § A message to someone else. This section owns the shape of any table
 that goes to Slack, a chat or an email, and of any figures table shown to Simon.
 
 DO render a table sent to Slack, a chat or an email as a friendly table IMAGE, never a markdown table
@@ -772,9 +764,8 @@ no-repeat TEST: 7 repeats of one block on idle notifications.
 Two assistant messages with no Simon message between never carry the same block; line 1 answers him or
 is `Your part: …` or `Nothing needed from you` (`Action needed: …` and `No action needed` count too); a body naming a pending item on Simon ("say merge", "your
 retest", "your call", "after your") under `Nothing needed from you` fails; each pending ask is a numbered
-step (a merge ask: its `Needs your ok` line, § PR status block); at most 5 one-line bullets and 5 steps of at most 20 words; a message for someone else has at
-most 5 lines, line 1 an ask or verdict; each `?`, "should we" or "correct me" in the prompt is
-answered above any status; a check ask's final reply ends with a `**Yay`/`**Nay` line; in a
+step (a merge ask: its `Needs your ok` line, § PR status block); a message for someone else opens with the ask or verdict; each `?`, "should we" or "correct me" in the prompt is
+answered above any status; a check ask's final reply has a clear yes or no; in a
 native-app repo each merge or deploy ask holds its app build line (§ App build line). No closing
 question offers to pause or hand back authorized work ("now, or hold?", "or would you rather do it
 yourself?"); the asks that stay are a production write, a paid call, a send, a destructive step,
@@ -784,14 +775,14 @@ session's own ledger or work, unless Simon asked about the other session (the fi
 that listed two other sessions' PR conflicts as Simon's actions).
 A message to Simon names each item by the thing itself (the feature, setting, file or check), never by
 an internal plan label he has not seen in this chat (a phase or step code, an item or criterion
-number); a label he typed or was shown is fine (`rules/communication.md` § Five rules for anything you write, "name the real thing"; the fix
+number); a label he typed or was shown is fine (`rules/communication.md` § For anything you write; the fix
 for a hand-back whose only noun was a phase code, which Simon could not follow).
 
 ## Close-session TEST (moved from `rules/communication.md`)
 
 A session with an item that needs Simon ends on that item and asks for the learning go; one with
 nothing for him runs the end-of-session learning unasked (`rules/communication.md` § Close the session),
-and the archive line follows only a recorded `session learning: done|skipped` note. A finished session's
+and the archive line follows it. A finished session's
 last message has the archive line, at most 2 optional follow-ups, and no
 "the next X will confirm", "worth watching" or "keep an eye on" item. No line, or the line with work
 running, an unmerged session PR or an item unverdicted, fails; so does "merged" reported as done
@@ -806,7 +797,7 @@ tool calls that create tickets, so a ledger scan would miss them.
 
 Also moved from the close-session rule: stop once CI is green, deployed and a smoke on what can be
 reached passed; ask no new question at hand-back unless only Simon can decide it and it blocks the
-outcome. The five writing rules govern messages whose reader is a person.
+outcome. The rules for anything you write govern messages whose reader is a person.
 
 ## Loose term (moved from `rules/communication.md`)
 
@@ -911,7 +902,7 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 Simon's words, 2026-12-10: "i want a progress bar table of all pending tasks and i want this to be the default progress check
 and ordered by priority".
 
-The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
+This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
 **DO use § PR inventory for generic orchestrator status and explicit all-PR inventories.**
@@ -1070,7 +1061,7 @@ line holds the words to type.
 
 ## PR status block
 
-The pointer lives in `rules/communication.md` § Five rules. This section holds the rule, shape and TEST.
+The pointer lives in `rules/communication.md` § For anything you write. This section holds the rule, shape and TEST.
 
 **DO report a PR's substantive state:** done/ready with ship gate and CI passed, needs Simon's exact
 decision, being built with what remains, or blocked with the real reason and owner. Bringing main in
@@ -1128,3 +1119,28 @@ rule behind it — not the example's specifics.**
 **DON'T build the example verbatim, and DON'T ask him to confirm its specifics.**
 TEST: a reply that treats a value from his example as a literal requirement, or asks him to confirm
 one, broke the rule.
+
+## Words that read as AI-written
+
+The rule and its reason: `rules/copy-quality.md`. This is the list it points to, for a last look over a text, not a filter: judge the sentence.
+
+**Banned constructions:**
+- `It's not just X, it's Y` / `Not only X, but Y` / `No X. No Y. Just Z.` — fake insight.
+- Question openers: "Are you tired of…", "Have you ever…", "Ever wondered…".
+- Hedging throat-clearing: "It's worth noting that", "At its core", "In today's fast-paced world",
+  "Let's dive in", "In the realm of".
+- Filler transitions: moreover, furthermore, additionally.
+- Engagement bait: "tag a friend", "comment below", "don't miss out".
+- Empty summary paragraphs that restate what was just said.
+
+**Banned vocabulary** (inflated verbs / dramatic nouns / consultant-speak): delve, leverage, utilize,
+streamline, unleash, robust, harness, unlock, empower, elevate, scalable, holistic, revolutionize,
+transformative, game-changer, synergy, cutting-edge, innovative, seamless, paradigm, tapestry, realm,
+foster, pivotal, underscore, crucially, meticulously, embark, beacon, testament, navigate, journey,
+supercharge, effortless, world-class, best-in-class, state-of-the-art, professional (as a filler
+adjective — "professional-looking"), boost, ROI/return on ad spend, solution (as a product noun).
+
+**A personal project already encodes this** in a dedicated prompt-format module (`BANNED_WORDS`,
+`BANNED_PHRASES`, `BANNED_PATTERNS`) because it enforces it on every generation. When working in
+that repo, treat those constants as the source of truth and keep this list in sync with them. If a
+project has its own ban list, that list wins.

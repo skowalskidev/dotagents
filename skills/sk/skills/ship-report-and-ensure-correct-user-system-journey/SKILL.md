@@ -104,7 +104,7 @@ requirement; a plan or ticket that dropped a clause is the defect, not the claus
 clause ("should X?", "maybe X?", "what about X?") gets Met only with Simon's own words deciding it, or
 the build he asked about; an agent's answer leaves it Open for Simon
 (`references/workflow-loops.md` § Continuous request reconciliation). A pasted example, brainstorm or quote stays context
-(`rules/communication.md` § A pasted example shows intent), and a clause he later declined is
+(`rules/communication.md` § For anything you write), and a clause he later declined is
 Deliberately dropped citing his Decisions line.
 
 **The invented-criteria guard holds for every criterion the agent DERIVED.** An interpretation that

@@ -73,9 +73,8 @@ def worker_context(environment=None, root=None):
     if env.get('AGENT_DELEGATED_WORKER') != '1':
         return ''
     page = worker_page(root)
-    notice = ('DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan, '
-              'dashboard and intent ledger. Do not create, edit, update or reconcile any of them; '
-              'return your result in your final message.')
+    notice = ('DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan; leave it and the intent '
+              'ledger alone. Tell it at once anything that changes the plan, and return your result in your last message.')
     try:
         safeguard = page.split('## File operations\n', 1)[1].lstrip().split('\n\n', 1)[0]
         if not safeguard.strip():
@@ -499,7 +498,7 @@ def cross_provider_allowed(provider):
 def require_provider(provider, read_only=False):
     """Fail closed on a cross-provider launch; a read-only judge is the one role that passes.
 
-    rules/process.md § Independent judges allows one judge per provider. AGENT_ROLE=judge grants that
+    references/research.md § Independent judges allows one judge per provider. AGENT_ROLE=judge grants that
     and nothing more: it is honoured only for a read-only sandbox launch, so a worker or reviewer that
     can write still needs the explicit AGENT_ALLOW_CROSS_PROVIDER=1 override.
     """

@@ -16,7 +16,7 @@ try: print(str(json.load(sys.stdin).get("session_id") or ""))
 except (ValueError,TypeError,AttributeError): pass' 2>/dev/null | tr -cd '[:alnum:]._-')"
   [ -n "$_wsid" ] && /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/session_learning.py" record "$_wsid" \
     --verdict empty --source "delegated worker: its prompts are a supervisor's brief" >/dev/null 2>&1
-  # The brief gets the same skill match as Simon's prompts (bin/skill_match.py), so a worker runs the skills too.
+  # The brief gets the same skill match as Simon's prompts (bin/skill_match.py), so a worker sees the skills too.
   _wprompt="$(printf '%s' "$_winput" | /usr/bin/python3 -c 'import json,sys
 try: print(str(json.load(sys.stdin).get("prompt") or ""))
 except (ValueError,TypeError,AttributeError): pass' 2>/dev/null)"
@@ -25,7 +25,7 @@ except (ValueError,TypeError,AttributeError): pass' 2>/dev/null)"
   _wdraft="$(printf '%s' "$_wprompt" | /usr/bin/python3 "${AGENT_HOME:-$HOME/.agents}/bin/draft_mode.py" prompt --worker 2>/dev/null)"
   [ -n "$_wdraft" ] && _wskills="$_wdraft${_wskills:+
 $_wskills}"
-  printf '%s' "DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan and intent ledger. Do not create, edit, update or reconcile any of them; return your result in your final message. Do what maximises the KPIs as a whole (KPIS.md): Simon's standing order, said or not.${_wskills:+
+  printf '%s' "DELEGATED WORKER (AGENT_DELEGATED_WORKER=1): your supervisor owns the session plan; leave it and the intent ledger alone. Tell it at once anything that changes the plan, and return your result in your last message.${_wskills:+
 $_wskills}" | /usr/bin/python3 -c 'import json,sys; print(json.dumps({"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":sys.stdin.read()}}))'
   exit 0
 fi
@@ -91,11 +91,10 @@ if [ -f "$CFG_ROOT/bin/workflow-dashboard.py" ]; then
     DASHBOARD_CONTEXT="The plan could not be opened: $INIT_OUTPUT"
   fi
 fi
+# The method stands in the rules and references; this line is the record's address and one reminder.
 CONTEXT="TASK ROUTING
-$DASHBOARD_CONTEXT
-Apply rules/living-plan.md: initialize the task in this record or reconcile new requests into its existing work. Route it as /sk:meta-dotagents-copilot-start-here-for-any-task does: its references/skill-stack.md row, each named skill checked as installed, and the routed skill invoked before the first edit (a config change: /sk:agent-config-update; bin/routing_check.py flags a config edit made without it at Stop). Do what maximises the KPIs as a whole (KPIS.md): Simon's standing order, said or not. Size the task first (KPIS.md: quality first, then speed; references/testing-strategy.md § Quick path). QUICK PATH, the default for a Light change (one surface, under 200 product lines, no Deep trigger), a Light-sized follow-up on delivered work, a question or a status ask: do it in this turn with no spine skill and no build or verify subagent, run the affected test and the project's gate list once on the final edit, commit (push when it backs a PR, then the Light gate), reconcile one verdict per ask and hand back in a few lines; a visible change still gets its before/after. A skill Simon names in his message (/sk:<name>) runs that turn whatever the size. For Standard or Deep work, or a new feature or project, run /sk:work-full-detailed-workflow as the spine, with the matching installed skill from references/skill-stack.md as a stage inside it; its final stage runs /sk:ship-full-detailed-workflow on every PR the work opened or pushed. Escalate from the quick path the moment a Standard or Deep trigger appears. Use existing explicit or standing authorization and continue the authorized work. Ask only for unresolved consequential choices, missing access, production writes or paid calls. No generic confirmation or AskUserQuestion callback is required. Keep engine=current and gauntlet=false unless another mode was requested."
-# Skills this prompt requires (bin/skill_match.py: named skills, description triggers, known-skipped shapes);
-# bin/routing_check.py holds the Stop until each ran or was declined in one line.
+$DASHBOARD_CONTEXT Size the task and use the skill that fits."
+# The skills that fit this prompt (bin/skill_match.py: named skills, description triggers, known-skipped shapes), a hint.
 SKILL_LINE="$(printf '%s' "$STRIPPED" | /usr/bin/python3 "$CFG_ROOT/bin/skill_match.py" prompt 2>/dev/null)"
 [ -n "$SKILL_LINE" ] && CONTEXT="$SKILL_LINE
 $CONTEXT"

@@ -623,7 +623,8 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
             items.sort(key=lambda r: past_date(r, now))
             text, ids, at = list_text(items, now, scrub), [r['id'] for r in items], now
         try:
-            got = send(root or home, text, *([target] if target else []))
+            to = obligations.CONFIG_LEAD if target == obligations.CONFIG_CONTACT else target  # results are for the lead alone
+            got = send(root or home, text, *([to] if to else []))
         except SystemExit:  # typed and no receipt found (agent_roles.send): looked up once more, then it counts as told
             got = False if last and last.get('unconfirmed') == text else 'pending'
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):

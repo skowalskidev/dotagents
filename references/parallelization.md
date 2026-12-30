@@ -1624,6 +1624,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
+    Its PR is found by name, branch, link and the commits its worktrees made; one it only checked out is named as read. What could not be read (the PR list, a worktree, its background
+    jobs) is no "none": the worker stays and the pass says why.
   - **The cadence:** every `machine_allocator.py rebalance --event wake` and `work_queue.py check --apply` starts one
     detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or on a remote
     `hc exec --on` starts the oneshot service of its installed cleanup timer, since `hc exec` ends a `nohup` child
@@ -2023,7 +2025,7 @@ TEST: a new agent file names the count of cases a rule could not decide; without
 - Default to fanning work out across parallel agents whenever it's safe and speeds things up — wherever the pieces are genuinely independent (disjoint files, no shared state, no same-account/CLI clashes).
 - Parallelize across BOTH tasks and stages, not just many agents on one stage — run independent tasks and independent pipeline stages concurrently wherever they don't clash on shared state.
 - Don't go overboard and cause clashes, and don't parallelize for its own sake.
-- Route a request that lands mid-task per `rules/process.md` § "A message that arrives mid-run is a QUEUED task, not an interrupt".
+- Route a request that lands mid-task per `rules/process.md` § Track every task to completion.
 - Orchestrate agents so they don't clash on shared state — e.g. not all mutating the same account/CLI/shared file at once.
 - **Gate every fan-out on the machine's free capacity.** Before dispatching parallel agents or a
   workflow, run `python3 ~/.agents/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
@@ -2311,8 +2313,8 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   DON'T write “wait for #N to merge” in a brief or hand-back for available dependency code; only an
   undecided design waits, with its unresolved decision named. TEST: zero approved-dependency landing
   waits; every such brief directs integration, adaptation, tests and push before queue landing.
-- **DO carry `references/git-pr-deploy.md`'s one-base-merge rule into every ship or fix worker's brief:**
-  the worker merges main once at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
+- **DO carry `references/git-pr-deploy.md` § CI runs on the finished build into every ship or fix worker's brief:**
+  the worker merges main once into the finished build and once more at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
   A DIRTY/BEHIND PR or a Select work failure proved to be only base drift never creates an assignment or STALLED nudge.
   **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
@@ -2622,7 +2624,7 @@ launch line, head pinning and blocking bar) with the fix commit's range only, to
 to label each finding BLOCKING or NON-BLOCKING by that section's bar, then high, medium or low.
 A fix round is a new diff that no one has read yet.
 NUMBER: run that review once on the converged head, fix every finding in one batch, then confirm the
-delta (`references/research.md` § Judge cadence, at most 2 delta passes); stop at zero BLOCKING high or medium findings; a NON-BLOCKING one (base
+delta (`references/research.md` § Judge cadence); stop at zero BLOCKING high or medium findings; a NON-BLOCKING one (base
 behaviour, or no realistic trigger) goes to the PR's residual-risk line or a follow-up ticket, never
 into another fix round. That section's two-round stop rule still ends a repeated finding, named as
 residual risk in the PR.
@@ -2682,3 +2684,5 @@ waited for three windows a day, and one correction reached the Orchestrator 15 h
 A label from `messages.kinds` helps the count and proves nothing. Several small results in one message cost the reader one turn.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
+On a server, which has no Herdr app, `agent_roles.py send orchestrator` reaches the Orchestrator above the caller. Else it prints `KEPT`
+(the home machine hands it to that role only) or `NOT SENT` (then put it in the final message). TEST: `bin/agent_roles.test.py`.

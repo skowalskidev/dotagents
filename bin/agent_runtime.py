@@ -933,10 +933,9 @@ def policy_context(cwd):
         return 'Project instruction policy: default; repository instructions load normally.'
     if manifest.get('homeOverride'):
         path = str(path) + ' (set by the home machine; the file here says otherwise)'
-    return ('Project instruction policy: ignoreProjectInstructions=true from ' + str(path) +
-            ' (project ' + manifest.get('project', '?') + ')' +
-            '. Read ' + str(ROOT / 'references/project-instructions.md') +
-            ' before using repository documentation; preserve personal ~/.agents instructions.')
+    return ('Project instructions are ignored here: ignoreProjectInstructions=true in ' + str(path) +
+            ' (project ' + manifest.get('project', '?') + '). What that covers: ' +
+            str(ROOT / 'references/project-instructions.md') + '.')
 
 
 def command_checkout(cwd, workdir, command):

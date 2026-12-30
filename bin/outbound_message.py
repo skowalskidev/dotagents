@@ -14,7 +14,7 @@ import re
 import sys
 from pathlib import Path
 
-MAX_LINES = 5  # mirrors rules/communication.md § Answer first
+MAX_LINES = 5  # the number in references/tldr-report-formats.md § Message for someone else
 MAX_WORDS = 100  # 5 lines of at most 20 words
 MAX_LINE_WORDS = 25  # the rule says 20 per line; 5 words of slack before a deny
 BULLETS_FROM_LINES = 3  # line 1 plus two or more facts: the facts go on bullets
