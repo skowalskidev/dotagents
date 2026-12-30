@@ -124,7 +124,11 @@ def replied(env: dict, text: str, reply: str) -> str:
     path = TMP / "answered.jsonl"
     path.write_text(json.dumps({"type": "assistant", "message": {"role": "assistant", "stop_reason": "end_turn",
                                                                 "content": [{"type": "text", "text": reply}]}}) + "\n")
-    return hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1", "transcript_path": str(path)})
+    out = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": text, "session_id": "s1", "transcript_path": str(path)})
+    with path.open("a") as chat:  # the chat gets his row after the hook
+        chat.write(json.dumps({"type": "user", "sessionId": "s1", "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "promptSource": "typed",
+                               "origin": {"kind": "human"}, "message": {"role": "user", "content": text}}, separators=(",", ":")) + "\n")
+    return out
 
 
 def decision(action, quote, target="", text="", exclude=(), condition="when_done", supersedes=()):
@@ -1626,7 +1630,10 @@ def test_a_wait_reaches_every_machine_and_is_read_again(dl):
             for n in before.split():
                 dl.append(root, dict(t="decision", id="m" + n, action="merge", target=n, quote="merge #" + n, ts=dl.now(), session="s1"))
             dl.sync(root)
-            dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=text))
+            chat = root / "s1.jsonl"
+            chat.write_text(json.dumps(dict(type="user", sessionId="s1", timestamp=dl.now(), promptSource="typed", origin=dict(kind="human"), message=dict(role="user", content=text)),
+                                       separators=(",", ":")) + "\n")
+            dl.capture_intake(root, dict(session_id="s1", transcript_path=str(chat), prompt=text))
             dl.drain_intakes(root, [])
             dl.sync(root)  # the box sleeps
             machines.return_value = ["box"]
@@ -1658,6 +1665,77 @@ def test_a_wait_reaches_every_machine_and_is_read_again(dl):
     check("being read" in seen[1][1] and seen[1][3] == 0, f"told before the last try: {seen[1]}")
     seen, _, last = run([both], between="merge #102")
     check(last["102"][0][0] == "merge" and seen[1][1] == "", f"an old hold came back over his new order: {last}")
+
+
+def test_his_later_word_wins_over_a_late_answer(dl):
+    """30 Dec 2026: "merge #101 dont wait for me" got no answer, he typed "don't merge anything", and the late answer still ordered #101.
+    The words kept as `unextracted` did the same, with the time of the reading instead of the typing."""
+    from unittest.mock import patch
+    import datetime as dt
+    import monitoring_only
+    prs = [dict(number="101", title="t", branch="b", head="h")]
+    asks = "#101 is green and ready. Shall I merge #101?"
+    mixed, answering = "merge #101 dont wait for me", "ok so do that ie automerge it"
+    down = {}, True
+    def answer(verdict="order"):
+        return {"ok": True, "data": {"decisions": [dict(action="merge", target="101", target_text="", quote=answering, condition="now", exclude=[], supersedes=[])],
+                                     "numbers": [dict(n="101", verdict=verdict, words="merge #101")]}}, False
+    def run(first, stop, when, session="s1", verdict="order"):
+        """(is #101 ordered, may the guard merge it, lines and questions for him, what the model was shown) after the late answer."""
+        clock, shown = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)], []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
+                patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
+                patch.object(dl, "prior_reply", return_value=asks), patch.object(dl, "_extract", return_value=down) as model:
+            root = Path(tmp)
+            def types(text, sid="s1", drain=True):
+                clock[0] += dt.timedelta(seconds=5)
+                chat = root / (sid + ".jsonl")
+                with chat.open("a") as out:
+                    out.write(json.dumps(dict(type="user", uuid=dl.uuid.uuid4().hex, sessionId=sid, timestamp=clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"), cwd=tmp, entrypoint="cli",
+                                              promptSource="typed", origin=dict(kind="human"), message=dict(role="user", content=text)), separators=(",", ":")) + "\n")
+                dl.capture_intake(root, dict(session_id=sid, transcript_path=str(chat), prompt=text))
+                if drain:
+                    dl.drain_intakes(root, prs)
+            again = (lambda: dl.read_again(root)) if first == mixed else (lambda: dl.retry_unextracted(root))
+            types(first)
+            if stop and when in ("drained", "waiting"):
+                types(stop, session, when == "drained")
+            clock[0] += dt.timedelta(minutes=5)
+            def reads(data, timeout=0):
+                shown.append(data.get("later"))
+                if stop and when == "meanwhile" and len(shown) == 1:
+                    types(stop, session, False)
+                if when == "two passes":
+                    check(again() is False, "a second pass read the same words at once")
+                return answer(verdict)
+            model.side_effect = reads
+            again()
+            if when == "meanwhile":
+                again()
+            model.side_effect, model.return_value = None, down
+            if stop and when == "after":
+                types(stop, session)
+            dl.drain_intakes(root, prs)
+            ordered = any(d["pr"] == "101" and d["action"] == "merge" and d["status"] == "pending" for d in dl.replay(root).values())
+            told = sum("NO ORDER recorded" in e.get("line", "") or bool(e.get("held")) for e in dl.signed_rows(root, ("stop-note", "unproven")))
+            return ordered, ordered and not dl.his_stop([root], "o/shop", "101"), told, shown
+    everything = ["don't merge anything", "stop all merges", "hold all"]
+    known = everything + ["hold it", "stop", "cancel that", "dont merge it"]
+    for first in (mixed, answering):
+        for stop in known + ["never mind", "no", "close #101", "no not 101", "cancel that, i changed my mind"]:
+            for when in ("drained", "waiting", "meanwhile"):
+                ordered, free, told, _ = run(first, stop, when)
+                check(not ordered and not free and told == 1, f'"{first}", then "{stop}" ({when}): ordered {ordered}, free {free}, {told} lines')
+        for stop in known:
+            check(not run(first, stop, "after")[1], f'"{stop}" typed after the late answer does not hold')
+        for stop in everything:
+            check(not run(first, stop, "drained", session="s2")[1] and not run(first, stop, "waiting", session="s2")[1], f'"{stop}" of another chat does not hold "{first}"')
+        for stop, when in ((None, ""), ("how's the build?", "drained"), ("how's the build?", "meanwhile"), ("add the export button", "waiting"), ("hold it", "other")):
+            got = run(first, stop, when, session="s2" if when == "other" else "s1")
+            check(got[1] and got[2] == 0, f'"{first}", then "{stop}" ({when}): a good order was lost: {got}')
+        check("how's the build?" in (run(first, "how's the build?", "drained")[3][0] or ()), "the model does not see what he typed after it")
+    check(not run(mixed, "stop", "drained", verdict="hold")[0], "a late hold was dropped")
+    check(run(mixed, None, "two passes")[1], "two passes at once lost the order")
 
 
 def rules_answer(dl):
@@ -3700,6 +3778,7 @@ def main() -> int:
     test_each_number_takes_the_word_beside_it(dl)
     test_words_nobody_could_read_are_no_hold_of_his(dl)
     test_a_wait_reaches_every_machine_and_is_read_again(dl)
+    test_his_later_word_wins_over_a_late_answer(dl)
     rules_answer(dl)
     test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)

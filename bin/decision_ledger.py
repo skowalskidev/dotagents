@@ -1709,7 +1709,7 @@ def answered(got: dict) -> bool:
 
 def read_again(root: Path) -> bool:
     """Ask the model again about the words of a standing wait. Its answer is recorded as if it had come the first time, for the
-    numbers he has said nothing newer about; after the last try they stay held and the chat gets one line. True when a wait ended or changed."""
+    numbers he has said nothing newer about (said_since); after the last try they stay held and the chat gets one line. True when a wait ended or changed."""
     global _intake_batch
     changed = False
     if not waiting_words(replay(root)):
@@ -1725,7 +1725,9 @@ def read_again(root: Path) -> bool:
             tried = [r["ts"] for r in rows if r["t"] == "words-try" and r["id"] == e["id"]]
             if not numbers or (_instant(now()) - _instant((tried or [e["ts"]])[-1])).total_seconds() < WORDS_AGAIN_S:
                 continue
-            got, _ = _extract(e["data"], timeout=WORDS_S)
+            typed = lambda: said_since(root, e["typed"], e["session"], e["chat"], e["ts"], numbers)  # noqa: E731
+            later, stopped = typed()
+            got, _ = _extract({**e["data"], **({"later": later[-10:]} if later else {})}, timeout=WORDS_S)
             import orchestrator_log
             orchestrator_log.signal("words-read-again", answered=int(answered(got)), nth=len(tried) + 1)
             if not answered(got):
@@ -1733,6 +1735,11 @@ def read_again(root: Path) -> bool:
                     append(root, {"t": "words-try", "id": e["id"]})
                     continue
                 got = {"data": {"numbers": []}}
+            elif typed() != (later, stopped):
+                continue  # he typed while the model read: asked again with it at the next look
+            elif stopped:  # it may still hold, and what it would order is his question
+                got = {"data": {k: [r for r in got["data"].get(k) or [] if isinstance(r, dict) and r.get(said) in ("hold", "cancel")]
+                                for k, said in (("numbers", "verdict"), ("decisions", "action"))}}
             before, _intake_batch = _prev_had_merge(root), {"root": root, "ts": e["ts"], "rows": []}
             try:
                 append(root, {"t": "words-read", "id": e["id"]})
@@ -2658,7 +2665,7 @@ def no_order(root: Path, session: str, numbers: list, words: str) -> None:
     words = " ".join(words.split())[:300]
     if numbers and not any(words in str(e.get("line")) for e in signed_rows(root, ("stop-note",))):
         stop_note(root, session, f'NO ORDER recorded for #{", #".join(numbers)} on his words "{words}". Read them yourself; '
-                                 "if they leave open what he wants merged, ask him with one question.")
+                                 f'if they leave open what he wants merged, ask him with one question. Only his new "merge #{numbers[0]}" orders it.')
 
 
 def bare_orders(prompt: str) -> set:
@@ -4069,7 +4076,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
     ours = [(n, whole_words) for n in unread if n not in stopped]  # nobody read whether he holds these: a wait, never told as his
     wait = {"asked": True} if ours and clear else {"words": uuid.uuid4().hex[:8]} if ours else {}
     if "words" in wait:  # kept whole for read_again, with no transcript: a reply that has quoted him since would pass for their source
-        append(root, {"t": "unread-words", "id": wait["words"], "session": session, "data": data, "payload": {
+        append(root, {"t": "unread-words", "id": wait["words"], "session": session, "data": data, "typed": whole, "chat": str(payload.get("transcript_path") or ""), "payload": {
             k: payload[k] for k in ("session_id", "prior_reply", "binding_reply") if k in payload} | {"prompt": said_whole}})
     aside += ours
     held += [row for row in aside if row not in held]  # after the orders of the same message: a hold always wins
@@ -4107,6 +4114,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
         # again at the next hook event (retry_unextracted), so a timeout never drops his order (2026-12-09: "ok so
         # do that ie automerge" for #2043 was never logged, and the merge was refused for hours).
         append(root, {"t": "unextracted", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
+                      "typed": whole, "chat": str(payload.get("transcript_path") or ""),
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
                       "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge,
                       "previous_assistant": binding_reply})
@@ -4163,12 +4171,19 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
             open_.pop(e.get("id"), None)
         elif e.get("t") == "extract_try":
             tries[e.get("id")] = tries.get(e.get("id"), 0) + 1
+    global _intake_batch
     lost, started = [], time.monotonic()
     for i, e in reversed(list(open_.items())):
         if time.monotonic() - started > budget_s:
             break
         data = e.get("data") or {}
-        got, failed = _extract(data, timeout=max(0,budget_s-(time.monotonic()-started)))
+        message, session = str(data.get("message") or ""), str(e.get("session") or "")
+        def typed():
+            return said_since(root, e.get("typed") or message, session, str(e.get("chat") or ""), e.get("ts"), re.findall(r"\d+", message))
+        later, stopped = typed()
+        got, failed = _extract({**data, **({"later": later[-10:]} if later else {})}, timeout=max(0,budget_s-(time.monotonic()-started)))
+        if not failed and typed() != (later, stopped):
+            continue  # he typed while the model read: asked again with it at the next hook event
         if failed:
             append(root, {"t": "extract_try", "id": i})
             if tries.get(i, 0) + 1 >= UNEXTRACTED_TRIES:
@@ -4176,11 +4191,22 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
                               "message":str(data.get("message") or "")[:200]})
                 lost.append(str(data.get("message") or "")[:200])
             continue
-        _log_extracted(root, str(e.get("session") or ""), str(data.get("message") or ""), got,
-                       [{"number": p.get("number"), "head": ""} for p in data.get("open_prs") or []],
-                       set(e.get("explicit") or []), bool(e.get("prev_merge")), bool(e.get("asked_merge")),
-                       previous_assistant=str(e.get("previous_assistant") or ""))
-        append(root, {"t": "extracted", "id": i})
+        at, _intake_batch = _instant(str(e.get("ts"))), {"root": root, "ts": e.get("ts"), "rows": []}
+        try:
+            _log_extracted(root, session, message, got,
+                           [{"number": p.get("number"), "head": ""} for p in data.get("open_prs") or []],
+                           set(e.get("explicit") or []), bool(e.get("prev_merge")), bool(e.get("asked_merge")),
+                           previous_assistant=str(e.get("previous_assistant") or ""))
+            written = _intake_batch["rows"]
+        finally:
+            _intake_batch = None
+        with store_lock(root):
+            newer = {d["pr"] for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing" and (t := _instant(str(d.get("ts") or ""))) and at and t > at}
+            orders = [r for r in written if r.get("t") == "decision" and r["action"] in ("merge", "approve") and (stopped or r["target"] in newer)]
+            asks = [r for r in orders if r["target"] not in newer]
+            _append_many_locked(root, [r for r in written if r not in orders] + [{"t": "extracted", "id": i}] + ([{
+                "t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": session, "ts": e.get("ts"), "quote": " ".join(message.split())[:300],
+                "reason": "the model read it only after he typed more"}] if asks else []))
     return lost
 
 
@@ -4951,7 +4977,7 @@ def typed_there(path, words, at):
 
 
 def typed_after(receipt, at, newest=""):
-    """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
+    """What he typed in that chat after this message that touches it or could: everything does, but the same words
     again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests.
     `newest`: the prompt of the hook that asks, whose row the chat may not have yet. It counts unless it is the order itself.
     What he dictates arrives as a paste and counts like what he types (bin/ask_audit.py his_words)."""
@@ -4985,9 +5011,31 @@ def typed_after(receipt, at, newest=""):
         except (OSError, ValueError, IndexError, AttributeError):
             continue
     named = set(re.findall(r"\d+", words))
-    return any(text and text not in itself and not _LINKS_ONLY.fullmatch(text)
-               and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
-               for text in map(flat, later))
+    return list(dict.fromkeys(text for text in map(flat, later) if text and text not in itself and not _LINKS_ONLY.fullmatch(text)
+                              and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))))
+
+
+def said_since(root, words, session, path, ts, numbers=()):
+    """(what he typed in that chat after these words, may it stop them), for an answer of the model that comes late: his later word
+    wins, by the time he typed it. A stop word in any later message, one that names a number of theirs, a stop on every merge from
+    any chat, or a chat that cannot be read: the late answer orders nothing. The rest is shown to the model."""
+    at = _instant(str(ts))
+    if not at or not _typed_rows(path):
+        return [], True
+    later = typed_after({"transcript_path": path, "prompt": words, "session_id": session}, at.timestamp())
+    stopped = any(d.get("every") and not d.get("lifted") and not d.get("program") and (t := _instant(str(d.get("ts") or ""))) and t > at
+                  for d in replay(root).values() if d["action"] in ("hold", "cancel"))
+    for file in sorted((root / ".context" / "decision-intake").glob("*.json")):  # typed, and not drained yet
+        try:
+            receipt = json.loads(file.read_text())
+            text, t = typed_only(str(receipt.get("prompt") or "")), _instant(receipt["ts"])
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if t and t > at and text:
+            stopped = stopped or stop_word(text) == "all"
+            if receipt.get("session_id") == session and " ".join(text.lower().split()) not in later:
+                later.append(" ".join(text.lower().split()))
+    return later, stopped or any(may_stop(text) or set(numbers) & set(re.findall(r"\d+", text)) for text in later)
 
 
 def take_left(payload):
@@ -5030,6 +5078,11 @@ def read_late(root, receipt, rows):
     held, kept = False, []
     for r in rows:
         kind, gives = r.get("t"), r.get("t") == "decision" and r.get("action") != "hold"
+        if (late or unseen) and (kind == "unread-words" or r.get("kind") == "unread"):  # no later answer may order from these words
+            held = True
+            if kind == "decision" and may_stop(receipt["prompt"]) and r.get("target") not in answered:
+                kept.append({k: v for k, v in r.items() if k != "words"} | {"asked": True})
+            continue
         if late and (gives or kind in ("lift", "rearm", "unextracted")):
             held = True
             continue

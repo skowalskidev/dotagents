@@ -280,8 +280,12 @@ def needed_part(kind: str, data) -> str:
     return NEEDED_PART.get(kind) or ("numbers" if kind == "decision-extract" and data.get("numbers") else "")
 
 
+LATER = ("\n\nDATA.later is what he typed after the message. When it takes back, stops or doubts a merge of the message, that merge is no "
+         "decision and its number's verdict is hold. Words about other work change nothing.")
+
+
 def _call_model(kind: str, data, timeout: float) -> dict:
-    user = KINDS[kind] + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
+    user = KINDS[kind] + (LATER if kind == "decision-extract" and data.get("later") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
     if part := needed_part(kind, data):  # said last: about one answer in four left it out (30 Dec 2026)
         user += f'\n\nReply with {{"ok": ..., "reason": ..., "data": {{... "{part}": ...}}}}. "data" is required and must hold "{part}".'
     argv = ["claude", "-p", "--safe-mode", "--model", MODEL, "--effort", "low", "--tools", "",
