@@ -251,11 +251,8 @@ DON'T walk a policy change one step per full run (the fix for an 863-case guard 
 one session, 4-7 min each, while its policy moved one step at a time).
 DON'T rerun a suite that already passed on the same tree: `bin/config-land-check.py` reuses the
 contract suite's pass recorded for that `HEAD^{tree}`.
-NUMBER: at most 2 full runs of a suite per change batch. A third needs a stated new cause written next
-to it: a merge from main that touched the suite's files, a finding outside the batch, or a timeout
-under load.
-TEST: the transcript shows at most 2 full runs of each suite per batch, and every third run names its
-cause.
+Two full runs are the usual case. Run it again when something its answer depends on changed (a merge from main that touched the
+suite's files, a finding outside the batch, a flaky or changed environment), and stop when another pass would not change what ships.
 
 Sources (each opened 2026-11-25): pytest `-x` stops after the first failure only when asked
 (https://docs.pytest.org/en/stable/how-to/failures.html); `--lf` reruns only the last failures

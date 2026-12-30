@@ -2,9 +2,17 @@
 
 The one standard for `rules/*.md`, `references/*.md` and every `SKILL.md`.
 
+## The always-loaded rules say the goal and why
+
+For `rules/*.md`, `CLAUDE.md` and the output style, since 30 Dec 2026: the reader is an agent that thinks. Each point gives the goal and the
+reason in a line or two, once, in Simon's language, and leaves the case to the agent. The steps, shapes, examples, numbers and tests of the sections below
+belong in the reference the point names. A fixed number, order of steps or word list replaces thinking, so it goes there as a guide or it goes.
+A hard stop is the exception: where a sentence is the stop (`CLAUDE.md` names them), it stays word for word. A new rule or guard is the last
+choice (`KPIS.md` § Guards).
+
 Read it before writing or editing any of them. No program checks the wording; the second reader of the landing does.
 
-## The shape of every instruction
+## The shape of an instruction in a reference or skill
 
 **DO write the instruction as a DO line.** Open with an imperative verb. Name the real thing — the
 command, the flag, the file, the number.
@@ -44,8 +52,8 @@ Simon, 2026-12-23: "don't water down the config but it should be allowed to be c
 to the existing text and reword only if the change ie rewording is needed but default to building on top of it to prevent
 regresssions". And: "once again keep original verbatim and add to it".
 
-**DO keep every existing line of a rule, reference, skill or goal word for word and add the new text to it.** That is the
-default for every change, a repair and a simplification included.
+**DO keep every existing line of a hard stop, reference, skill or goal word for word and add the new text to it.** That is the
+default for every change, a repair and a simplification included. A rule outside the hard stops may be said shorter when no wish of his is lost.
 **DO change or remove a line only when it is `wrong`, `contradicts` something newer from Simon, or is `repeated`,** and say why in
 the commit text; the reader of the landing reads the removed lines beside it.
 **DO take a guard or a rule text out with one line of reason and no more** (`KPIS.md` § Guards, 30 Dec 2026).
@@ -65,12 +73,8 @@ EXAMPLE: a table headed "Yesterday's text, unchanged | Added below it (in short)
 The next one, "Before, word for word | Added, in full", showed them.
 TEST: every cell under "old" or "new" stands word for word in the old or the new file.
 
-DON'T delete or trim an existing instruction, example or TEST to fit:
-  that silently weakens a rule nobody asked to change.
-Here, “to fit” means to fit the `rules/` byte budget.
-
-TEST: each line removed from `rules/` reappears in a reference the rule
-  points at (the fix for a draft that cut existing examples from a rule file to fit a new section).
+DON'T delete an instruction, example or TEST only to make room: what a rule no longer says stands in the reference it points at, or its
+  removal has a reason (the fix for a draft that cut existing examples to fit a new section).
 
 DO keep existing examples word for word too.
 DON'T shorten Simon’s own words.
@@ -81,12 +85,12 @@ The reader of the landing reads the removed lines.
 Simon, 2026-12-24: "in the config as it updates and It should follow this format. So it contains the language, like the do's,
 don't, the tests, the examples, et cetera, and the raw words that I have so that the whole convig works in this framework."
 
-**DO write every new or changed rule in this order:** the rule, `Simon's words:` with the date, DO, DON'T, EXAMPLE, TEST, then the pointer to the full rule.
+**DO write every new or changed rule in a reference in this order:** the rule, `Simon's words:` with the date, DO, DON'T, EXAMPLE, TEST, then the pointer to the full rule.
 **DO copy his words exactly, typing mistakes included, from the message he typed or spoke.** DON'T quote from a summary or from memory, and DON'T invent a quote: a rule that came from evidence names that evidence instead.
 **DO use text only.** Describe in words what matters in a picture, video, sound or file he points at. DON'T commit the picture, video or sound.
 **DO replace each sensitive part with a generic word in square brackets, even when he said it himself,** and keep every other word: names of people, products, projects, customers and accounts, amounts, links, unreleased plans, anything secret.
 **DO have the security check read every quote before it lands:** the scan refuses known private names and secrets, and a second reader looks for what a scan can't know. In doubt, make it generic.
-**DO keep the quote in the reference file that holds the full rule** when the short rule sits in `rules/`, because those files load in every session and are full.
+**DO keep the quote in the reference file that holds the full rule** when the short rule sits in `rules/`, because those files load in every session.
 **DO name the origin of a new or changed rule in the commit that writes it:** what he typed and when, or the research page, the
 measured defect or the rule it repeats when it did not come from him.
 **DON'T write "his order" as a source.** Quote him.
@@ -135,7 +139,7 @@ DO keep the full rule in one place, and point to it from every other place that 
 DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.
 TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
 
-## The three things a rule must state
+## The three things a reference rule states
 
 **DO state all three, in this order: the DEFAULT to apply, the NUMBER or threshold, the TEST that
 catches a violation.**

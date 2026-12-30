@@ -1528,8 +1528,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   `space.new` and `tab.new` (Herdr shows a new one at once by default) and `-g` to macOS `open`. Herdr itself plays
   a sound and posts a toast when an agent needs him or finishes out of his sight, and goes there only when he clicks
   ([`sounds`](https://herdr.dev/docs/), on in `dotfiles/herdr-app/settings.json`); the reply names the tab.
-  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; `hooks/view-focus-guard.py` denies the
-  rest (the fix for a view that jumped on every Orchestrator and Reviewer hand-off while he typed, 2026-12-22).
+  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; no program refuses it, he may be typing is the reason (the fix for a view that jumped on every Orchestrator and Reviewer hand-off while he typed, 2026-12-22).
 - **DO read `herdr-app ls` first and reuse the space already holding the task**, matched by its PR
   number, branch or task name, never by folder alone (every worker in one checkout shares a folder):
   `hc send <terminal>` into it, or `herdr-app do space.rename` when its task changed. Create a new space
@@ -2020,7 +2019,7 @@ TEST: a new agent file names the count of cases a rule could not decide; without
 - Default to fanning work out across parallel agents whenever it's safe and speeds things up — wherever the pieces are genuinely independent (disjoint files, no shared state, no same-account/CLI clashes).
 - Parallelize across BOTH tasks and stages, not just many agents on one stage — run independent tasks and independent pipeline stages concurrently wherever they don't clash on shared state.
 - Don't go overboard and cause clashes, and don't parallelize for its own sake.
-- Route a request that lands mid-task per `rules/process.md` § "A message that arrives mid-run is a QUEUED task, not an interrupt".
+- Route a request that lands mid-task per `rules/process.md` § Track every task to completion.
 - Orchestrate agents so they don't clash on shared state — e.g. not all mutating the same account/CLI/shared file at once.
 - **Gate every fan-out on the machine's free capacity.** Before dispatching parallel agents or a
   workflow, run `python3 ~/.agents/bin/local-capacity.py cpu`. On `DEFER` (exit 75), run the slices
@@ -2619,7 +2618,7 @@ launch line, head pinning and blocking bar) with the fix commit's range only, to
 to label each finding BLOCKING or NON-BLOCKING by that section's bar, then high, medium or low.
 A fix round is a new diff that no one has read yet.
 NUMBER: run that review once on the converged head, fix every finding in one batch, then confirm the
-delta (`references/research.md` § Judge cadence, at most 2 delta passes); stop at zero BLOCKING high or medium findings; a NON-BLOCKING one (base
+delta (`references/research.md` § Judge cadence); stop at zero BLOCKING high or medium findings; a NON-BLOCKING one (base
 behaviour, or no realistic trigger) goes to the PR's residual-risk line or a follow-up ticket, never
 into another fix round. That section's two-round stop rule still ends a repeated finding, named as
 residual risk in the PR.

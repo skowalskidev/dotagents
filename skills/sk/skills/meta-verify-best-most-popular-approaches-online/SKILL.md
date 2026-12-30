@@ -52,7 +52,7 @@ TEST: no verdict rests on fewer than 2 independent verified rows, and every coun
 link.
 
 ## 6 · Hand back, then return to the task
-DO hand back, in order: the verdict in one line (a check ask ends with `Yay: …` or `Nay: …`), the
+DO hand back, in order: the verdict in one line (a check ask gets a clear yes or no), the
 table with numbered links, the recommended option, what evidence would change it, and the
 `UNVERIFIED` rows.
 DO show a visible UI choice as a before/after screenshot in the same reply; fast path
