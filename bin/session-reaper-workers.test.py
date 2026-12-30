@@ -21,6 +21,8 @@ spec.loader.exec_module(r)
 _KEPT = tempfile.TemporaryDirectory()  # no hand-over of a test reads the texts this machine really keeps
 os.environ.update(WORKER_LIVENESS_STATE=_KEPT.name + "/live", AGENT_DOOR_STATE=_KEPT.name + "/door", AGENT_ORCHESTRATOR_LOG=_KEPT.name + "/log.jsonl")
 r.STATE = Path(_KEPT.name) / "reaper"
+import config_home  # noqa: E402
+config_home.others = dict  # no test here asks a real machine
 
 
 # 25 Dec 2026: a wake pass in a test found a real terminal, sent its Orchestrator a message and changed its label. No call of a

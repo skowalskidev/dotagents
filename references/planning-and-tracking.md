@@ -415,7 +415,10 @@ unread until Simon notices (18-19 Dec: seven DMs, the last 'reply "merge receipt
   background `reply_watch.py live` per profile reads the live conversations in lean Claude runs, six to a run (small model,
   no settings, two read tools, only on a login of that profile), asking only for messages after the last one handed over,
   however long ago: 45 s after our message, then every 150 s, every 5 minutes after 10 quiet, every 15 after 45. The
-  five-minute fleet watch and every prompt start a missing reader. A direct message is read with the threads under our
+  five-minute fleet watch and every prompt start a missing reader. That watch runs on the home machine alone, so it also starts one look
+  on each other machine (`reply_watch.py far`): a send there over `hc exec` leaves no reader behind. What such a look cannot hand over is
+  kept there and goes out from home at once, `show` at home asks those machines too, and one that gives no answer for 15 minutes is told
+  like dead reads. A conversation belongs to its folder's profile, and in a folder of no certain profile to the login that sent it. A direct message is read with the threads under our
   messages of those days and under each message a read shows with replies, 8 threads a look, the longest unread first. A
   read with more pages is read page by page, up to 500 messages, and past that a line says so with the link. Code decides what is new, and a stamp counts only from Slack's own tool result; a wrong or future stamp or an
   empty answer is a failed read. A line starting `[from reply-watch]` reaches the same chat in its terminal, idle too

@@ -99,6 +99,7 @@ LIVE_CALLS = 14              # and read calls in one run, unless one conversatio
 LIVE_PAGES = 5               # runs one look spends on a read that has more pages: 500 messages of one conversation
 THREADS_PER_LOOK = 8         # threads of a direct message read in one look, the longest unread first
 THREADS_BEFORE_SEND = 3      # and the newest ones the read before a send covers, within its SEND_CHECK_S
+LIVE_ONCE_S = 150       # a look that home starts every five minutes also reads what is due before the next one is halfway here
 LIVE_TICK_S = 15        # how often a waiting reader looks for a new message of ours
 SEND_CHECK_S = 20       # the read before a send, in all; settings.json gives its hook 40 s
 FUTURE_S = 120          # a Slack stamp further ahead of our clock than this is a wrong one
@@ -640,6 +641,14 @@ def spawn_poll(root, sid, cwd):
 # ---------------------------------------------------------------------------- live conversations
 
 def profile_of(cwd):
+    """The profile a conversation belongs to: the folder's, and where a folder names none for certain (a home folder) the one
+    whose login is at hand, since that login sent it."""
+    import quota_resume
+    if not connector_fresh.boundaries.folder_profile(cwd):
+        who = quota_resume.login_address().lower()
+        own = [name for name, profile in connector_fresh._profiles().items() if who in profile["emails"]]
+        if len(own) == 1:
+            return own[0]
     return connector_fresh.profile_of(cwd) or "default"
 
 
@@ -844,17 +853,22 @@ def _may_spawn(kind):
 
 
 def spawn_live(profile, cwd):
-    """One detached reader per profile, only when none holds the lock; it ends by itself when nothing is live."""
+    """One detached reader per profile; it ends by itself when nothing is live."""
+    return start(f"reply-watch-reader-{profile}", "live", "--profile", profile, "--cwd", str(cwd))
+
+
+def start(name, *argv):
+    """This program in the background with ARGV, only when none holds the lock NAME."""
     if not _may_spawn("live"):
         return False
-    with (_state() / f"reply-watch-reader-{profile}.lock").open("a") as lock:
+    with (_state() / f"{name}.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return False
         fcntl.flock(lock, fcntl.LOCK_UN)
     log = (_state() / "reply-watch-poll.log").open("a", encoding="utf-8")
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "live", "--profile", profile, "--cwd", str(cwd)],
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), *argv],
                      stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     return True
 
@@ -952,7 +966,7 @@ def send_line(to, line, *, profile, cwd, sid=""):
         import agent_roles
         import worker_liveness
         if not to:
-            return agent_roles.send(agent_roles.load(), "orchestrator", cwd, line, target_profile=profile, wake=False)[0] == 0
+            return agent_roles.send(agent_roles.load(), "orchestrator", cwd, line, target_profile=profile, wake=False)[0] in (0, agent_roles.KEPT)
         item = worker_liveness.hc_json(["get", to], timeout=3)
         status = item.get("status")
         app = item.get("agent") or (status.get("app") if isinstance(status, dict) else None)
@@ -983,7 +997,8 @@ def send_line(to, line, *, profile, cwd, sid=""):
 
 
 def deliver(profile, entry, line, sender):
-    """True when the chat that talks has the line, else the profile's Orchestrator, else a new watch row. None while it
+    """True when the chat that talks has the line, else the profile's Orchestrator (at once, or by the home machine that
+    hands a kept line over), else a new watch row. None while it
     waits in the talking chat's queue, False when nothing took it. The line holds no teammate's words."""
     cwd = entry.get("cwd") or str(HERE.parent)
     if entry.get("terminal"):
@@ -1130,19 +1145,19 @@ def _advance(e, upto):
             e["threads"][root]["seen"] = max(e["threads"][root]["seen"], ts, key=float)
 
 
-def _health(profile, worked, why, brought, cwd, sender):
+def _health(profile, worked, why, brought, cwd, sender, at=""):
     """One line for the whole profile when no read has worked for LIVE_DEAF_S, again each day it lasts, and one when
-    reads work again. WORKED: whether any read of this round came."""
-    path = _state() / f"reply-watch-health-{profile}.json"
+    reads work again. WORKED: whether any read of this round came. AT "@machine": of the looks on that machine."""
+    path = _state() / f"reply-watch-health-{profile}{at}.json"
     try:
         h = json.loads(path.read_text())
     except (OSError, ValueError):
         h = {}
     now = _now()
     if worked:
+        gap = "" if brought is None else f" The gap brought new teammate messages in {brought} conversation(s)."
         if h.get("told") and not sender("", f"[from reply-watch] Slack reads work again for profile {profile} at {clock(now)}; "
-                                        f"none had worked since {clock(h.get('ok') or h['since'])}. The gap brought new teammate "
-                                        f"messages in {brought} conversation(s).", profile=profile, cwd=cwd, sid=""):
+                                        f"none had worked since {clock(h.get('ok') or h['since'])}.{gap}", profile=profile, cwd=cwd, sid=""):
             return
         h = {"ok": now}
     else:
@@ -1251,8 +1266,8 @@ def _wait(profile, sleep):
             return
 
 
-def live(profile, sender, sleep=time.sleep):
-    """THE reader of a profile: every live conversation, each at its pace, until `end` has taken the last one."""
+def live(profile, sender, sleep=time.sleep, once=False):
+    """THE reader of a profile: every live conversation, each at its pace, until `end` has taken the last one. ONCE: one look."""
     lock = (_state() / f"reply-watch-reader-{profile}.lock").open("a")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1262,7 +1277,8 @@ def live(profile, sender, sleep=time.sleep):
     try:
         code = Path(__file__).stat().st_mtime
         forget_old_words(profile)
-        sleep(LIVE_FIRST_S)
+        if not once:
+            sleep(LIVE_FIRST_S)
         while True:
             if Path(__file__).stat().st_mtime != code:  # it runs for days: the next wake starts the changed program
                 return "the program changed"
@@ -1270,20 +1286,97 @@ def live(profile, sender, sleep=time.sleep):
                 if not entries:  # released under the list's lock, so a send right now starts the next reader
                     fcntl.flock(lock, fcntl.LOCK_UN)
                     return "nothing is live"
-                due = [(k, dict(e)) for k, e in entries.items() if _due_at(e) <= _now() + LIVE_TICK_S]
+                due = [(k, dict(e)) for k, e in entries.items() if _due_at(e) <= _now() + (LIVE_ONCE_S if once else LIVE_TICK_S)]
             _look(profile, due, sender)
+            if once:
+                return "one look"
             _wait(profile, sleep)
     finally:
         lock.close()
 
 
+def listening():
+    """{profile: its live conversations}, without the profiles that have none."""
+    names = [path.stem.removeprefix("reply-watch-live-") for path in _state().glob("reply-watch-live-*.json")]
+    return {name: entries for name in names if (entries := live_entries(name))}
+
+
 def wake():
     """A reader for every profile that listens and has none: after a restart, an ended process or a changed program."""
-    for path in _state().glob("reply-watch-live-*.json"):
-        profile = path.stem.removeprefix("reply-watch-live-")
-        entries = live_entries(profile)
-        if entries:
-            spawn_live(profile, max(entries.values(), key=lambda e: e["last"])["cwd"])
+    for profile, entries in listening().items():
+        spawn_live(profile, max(entries.values(), key=lambda e: e["last"])["cwd"])
+
+
+def refile():
+    """Until 31 Dec 2026 a send from a home folder was filed under the owner's profile, whichever login had sent it. Where this
+    machine has no login of the owner's, nothing could read it: it moves to the profile it belongs to, unread messages and all."""
+    old = connector_fresh.boundaries.owner()
+    try:
+        connector_fresh.login_env(old)
+        return
+    except ValueError:
+        pass
+    with _live(old) as entries:
+        for key, e in list(entries.items()):
+            to = profile_of(e["cwd"])
+            if to != old:
+                with _live(to) as right:
+                    now = right.get(key, e)
+                    right[key] = {**e, **now, "seen": min(e["seen"], now["seen"], key=float), "sent": sorted({*e["sent"], *now["sent"]})}
+                    if _words(old, live_id(key)).exists() and not _words(to, live_id(key)).exists():
+                        _words(old, live_id(key)).replace(_words(to, live_id(key)))
+                del entries[key]
+
+
+def _there(machine, *argv, seconds=30, sid=""):
+    """This program on another machine: (exit code, what it printed), -1 when it gave no answer. SID: the chat that asks."""
+    import machine_allocator
+    given = ["--env", f"CLAUDE_CODE_SESSION_ID={sid}"] if sid else []
+    try:
+        run = machine_allocator.run_hc(["hc", "exec", "--on", machine, "--timeout", str(seconds), *given, "--", "python3",
+                                        ".agents/bin/reply_watch.py", *argv], capture_output=True, text=True, timeout=seconds + 10)
+    except (OSError, subprocess.SubprocessError):
+        return -1, ""
+    return run.returncode, run.stdout
+
+
+def far(sender):
+    """One look on each other machine, started here: `hc exec` ends whatever a run there started, a send's detached reader too, and
+    the five-minute watch runs on the home machine alone (31 Dec 2026: eight hours without a read, and nobody was told). A line that
+    look could not hand over is kept there and goes out at once. A machine that listens and gives no answer is told like dead reads."""
+    with (_state() / "reply-watch-far.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        import config_home
+        import worker_liveness
+        for machine, why in config_home.others().items():
+            code, out = (-1, "") if why else _there(machine, "live", "--once", seconds=600)
+            known = {path.stem.removeprefix("reply-watch-health-").partition("@")[0]: path
+                     for path in _state().glob(f"reply-watch-health-*@{machine}.json")}
+            names = set(out.split()) & set(connector_fresh._profiles()) if code == 0 else set(known)
+            for profile in names:
+                _health(profile, code == 0, f"{machine}: {why or 'no answer'}", None, str(HERE.parent), sender, f"@{machine}")
+            for profile in set(known) - names:  # nothing is listened to there any more
+                known[profile].unlink(missing_ok=True)
+        worker_liveness.hand_over_now()
+
+
+def show_all(profile, ident):
+    """`show` here and on every other machine the home machine reaches: the words stand where they were read."""
+    import config_home
+    me, code = _own_session(), show(profile, ident)
+    for machine, why in config_home.others().items():
+        got, out = (-1, "") if why else _there(machine, "show", ident, "--profile", profile, sid="" if nested_run(me) else me)
+        if got == 0:
+            print(out, end="")
+            code = 0
+        elif got != 1:
+            print(f"{machine} gave no answer ({why or 'try again'}): words kept there are not shown")
+    if code:
+        print(f"no words of profile {profile} kept under this id: read the conversation on Slack")
+    return code
 
 
 def end(profile, which):
@@ -1527,7 +1620,6 @@ def show(profile, ident):
     another chat's read never keeps the talking one from being told. A nested run may read and marks nothing."""
     rows = words(profile, ident) if re.fullmatch(r"lv[0-9a-f]{6}", ident) else []
     if not rows:
-        print(f"no words of profile {profile} kept under this id: read the conversation on Slack")
         return 1
     rows.sort(key=lambda m: float(m["ts"]))
     me, marks = _own_session(), _marks(profile, ident)
@@ -1589,7 +1681,9 @@ def main(argv):
     sub.add_parser("hook")
     lv = sub.add_parser("live")
     lv.add_argument("--profile", default="")
+    lv.add_argument("--once", action="store_true", help="one look for every profile that listens here; prints their names")
     lv.add_argument("--cwd", default=os.getcwd())
+    sub.add_parser("far", help="on the home machine: one look on every other machine")
     ls_ = sub.add_parser("listen")
     ls_.add_argument("links", nargs="*")
     ls_.add_argument("--cwd", default=os.getcwd())
@@ -1599,6 +1693,7 @@ def main(argv):
     en.add_argument("--cwd", default=os.getcwd())
     sh = sub.add_parser("show")
     sh.add_argument("id")
+    sh.add_argument("--profile", default="", help="only what this machine holds of that profile")
     sh.add_argument("--cwd", default=os.getcwd())
     bs = sub.add_parser("before-send")
     bs.add_argument("link", nargs="?", default="", help="a permalink in the conversation, or --channel")
@@ -1614,11 +1709,20 @@ def main(argv):
         if out:
             print(out)
         return 0
+    if a.cmd == "far":
+        far(send_line)
+        return 0
+    if a.cmd == "live" and a.once:
+        refile()
+        for profile in listening():
+            print(profile, flush=True)
+            live(profile, send_line, once=True)
+        return 0
     if a.cmd == "live":
         print(live(a.profile or profile_of(a.cwd), send_line))
         return 0
     if a.cmd == "show":
-        return show(profile_of(a.cwd), a.id)
+        return show(a.profile, a.id) if a.profile else show_all(profile_of(a.cwd), a.id)
     if a.cmd == "listen":
         keys = listen(a.cwd, a.links)
         print("\n".join([f"listening: {live_id(k)} Slack {k}" for k in keys] or ["nothing of the last 7 days to listen to"]))

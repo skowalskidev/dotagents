@@ -795,7 +795,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
     answer["send"] = {"delivered": True}
     code, line, kept = send(**{"home/t1": dict(boss, status={"app": "claude-code", "state": "blocked"})})
     check(code == 3 and kept == [("home/t1", *row)] and not sent, f"an open dialog: {code} {line} {kept}")
-    check(send(me="", **{"home/t2": {}})[::2] == (4, []) and "NOT SENT" in send(me="")[1], "without a terminal nobody would find a kept text, so none is promised")
+    check(send(me="", **{"home/t2": {}})[::2] == (ar.KEPT, [("orchestrator", *row)]) and not labels, "a text no terminal sent is kept where the home machine reads it")
     answer["label"] = 1
     code, line, kept = send(**{"home/t2": {}})
     check(code == 4 and line.startswith("NOT SENT") and "final message" in line, f"a text the home machine cannot see is promised: {code} {line}")
@@ -847,9 +847,8 @@ def test_a_message_from_a_server_reaches_the_config_lead_or_is_kept():
     check(code == ar.KEPT and kept == [row("home/t8")], f"a send that fails: {code} {line} {kept}")
     code, line, kept = send(above="home/t8", **{"home/t8": dict(lead, status={"app": "claude-code", "state": "blocked"})})
     check(code == 3 and kept == [row("home/t8")] and not sent, f"an open dialog: {code} {line} {kept}")
-    for name, given in (("no terminal", dict(me="")), ("a terminal that cannot be marked", dict(marks=1))):
-        code, line, kept = send(**given)
-        check(code == 4 and line.startswith("NOT SENT") and "final message" in line and "again later" not in line and not kept, f"{name}: {code} {line} {kept}")
+    code, line, kept = send(marks=1)
+    check(code == 4 and line.startswith("NOT SENT") and "final message" in line and "again later" not in line and not kept, f"a terminal that cannot be marked: {code} {line} {kept}")
 
 
 def test_the_command_from_a_workers_shell_on_a_server():
