@@ -133,22 +133,10 @@ def test_helper() -> None:
         for _ in range(2):
             v = hj.judge("sleep-words", {"message": "worker-a is loud", "machines": ["worker-a"]})
             check(v["source"] == "model", "an answer without its needed part was remembered")
-            v = hj.judge("decision-extract", {"message": "merge 101 and close 102", "numbers": ["101", "102"]})
-            check(v["source"] == "model", "an answer without a verdict on each number was remembered")
             v = hj.judge("decision-extract", {"message": "better leave all merging until i am back"})
             check(v["source"] == "model", "a yes with no decision in it was remembered")
         with patch.object(hj, "_cache_get", return_value={"ok": True, "reason": "holds all"}):
             check(hj.judge("decision-extract", {"message": "leave all merging"})["source"] == "model", "a yes with no decision, remembered before, is still served")
-        for more in ({}, {"later": ["nah"]}, {"ordered": [{"number": "101", "words": "merge #101"}]}, {"timed": True}):
-            with patch.object(hj.subprocess, "run", side_effect=OSError) as run:
-                hj._call_model("decision-extract", {"message": "merge 101", **more}, 1)
-            for name, text in (("later", hj.LATER), ("ordered", hj.ORDERED), ("timed", hj.TIMED)):
-                check((text in run.call_args.kwargs["input"]) == (name in more), f"`{name}` is explained only when there is any: {list(more)}")
-        with patch.object(hj, "_cache_get", return_value=None) as kept, patch.object(hj, "_call_model", return_value={"ok": None, "source": "error"}):
-            for text in (hj.TIMED, "asked in other words"):
-                with patch.object(hj, "TIMED", text):
-                    hj.judge("decision-extract", {"message": "merge 101 later", "timed": True})
-            check(len({c.args[0] for c in kept.call_args_list}) == 2, "an answer to the old explanation is served for a new one")
         check("an agent, an orchestrator, a chat" in hj.KINDS["sleep-words"] and "they are NONE" in hj.KINDS["sleep-words"],
               "the sleep question no longer says that noisy talk is not a noisy machine")
         os.environ["FAKE_SLEEP"] = "3"

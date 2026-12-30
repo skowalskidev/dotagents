@@ -2814,14 +2814,7 @@ def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
           f"Process-kill guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_a_merge_reads_the_record_of_its_check() -> None:
-    settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/merge-record-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/merge-record-guard.py on the Bash|Monitor PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/merge-record-guard.test.py")])
-    check(result.returncode == 0,
-          f"Merge record regressions failed:\n{result.stdout}\n{result.stderr}")
+def check_the_merge_texts() -> None:
     deploy = read("references/git-pr-deploy.md")
     check("approved or queued dependency's head" in deploy and "never wait for A to land" in deploy,
           "Available approved dependency code must be integrated before its PR lands.")

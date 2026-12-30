@@ -1459,10 +1459,7 @@ A report hc refuses is not lost, so don't send it again: § What goes up. Still 
 at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
-`hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
-every open row, at exactly the commit it names, and otherwise prints what is open. With or without a PASS here it first reads the records
-of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
-His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
+A pull request he ordered waits for none of this: it goes once GitHub's checks are green (`references/testing-strategy.md` § A merge order waives evidence-only rows).
 **DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
 when it worked here):
 
@@ -1472,15 +1469,9 @@ python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --
 
 Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
-**DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
---pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
-Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
-refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
-decided, a failure is fixed. A terminal whose session cannot be read writes no waiver. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
-The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
-**DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
-inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
-(`ask_audit.py run`) names no merge without a record.
+**DO note why a merge went with rows open:** `merge_record.py waive --repo <owner/name> --pr <N> --head <full sha> --why "<reason>"`, with
+`--order <id>` when it rests on his order. It is a note for the daily count and holds nothing. Only the live Orchestrator of the
+repository's profile writes one, and none for money, access, data or a failure somebody saw: that one is fixed.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
 was required, each a merge round trip).

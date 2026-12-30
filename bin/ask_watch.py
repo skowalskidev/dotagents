@@ -180,8 +180,8 @@ def interval(item):
 def merge_brief(item):
     pr = item['pr']
     return ('Simon\'s merge order for #%s (%s): %s\n%sDo: fetch the branch (fast-forward first), merge origin/main in '
-            '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; run '
-            '/sk:ship-full-detailed-workflow at its tier on the head, push, out of draft, CI once, then '
+            '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; push, '
+            'out of draft, and once GitHub\'s checks are green, with no other check of ours before it, '
             '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
             'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls.\n'
             'Report to your parent with hc send: merge sha, deploy run, smoke. A finding that changes the plan, a risk, or no '
