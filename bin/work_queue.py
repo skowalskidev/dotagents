@@ -4909,15 +4909,23 @@ def order_lines(rows, terms, root):
 def cmd_check(args):
     stop = paused()
     asked = args.apply
-    if stop:  # look, change nothing: --apply would add, reopen and start rows behind the pause
+    if stop:  # a look: --apply would add, reopen and start rows behind the pause
         args.apply = False
-        print('PAUSED: the queue is ' + stop + '. Nothing in the queue was changed or started.', file=sys.stderr if args.json else sys.stdout)
+        print('PAUSED: the queue is ' + stop + '. Nothing is started' + (', only rows whose ask is closed leave.' if asked else ' or changed.'), file=sys.stderr if args.json else sys.stdout)
     rows, workers = alloc.read_parked(), read_workers()
     work = None
     import obligations
     import worker_launch
     root = Path(args.root).resolve() if args.root else obligations._root(None)
     items, _ = obligations.collect(root, obligations._ledger_text(root), '')
+    left = []
+    if stop and asked:   # judged on copies, so that no hold or claim of the paused queue changes
+        looked = [(copy.deepcopy(r), r) for r in rows if ob_row(r)]
+        kept, left = settle_rows([c for c, _ in looked], root, {}, None, {str(o['id']): dict(o, smoke_failed=False) for o in items}, now_ts())
+        gone = {id(r) for c, r in looked if not any(c is k for k in kept)}
+        if gone:
+            rows = [r for r in rows if id(r) not in gone]
+            write(rows)
     prs = open_prs(root)
     waits = hold_waiting(rows, root, prs)
     holds = finish_line_holds(root,prs,items,waits)
@@ -4942,7 +4950,7 @@ def cmd_check(args):
     rows, settled = settle_rows(rows if args.apply else copy.deepcopy(rows), root, {} if hold else hc_state,
                                 None if prs_unread(root) else prs, {str(o['id']): o for o in items}, now_ts(),
                                 record=args.apply)
-    bound += settled if args.apply else [('after the pause: ' if paused() else 'check --apply will do this: ') + line for line in settled]
+    bound += left + settled if args.apply else left + [('after the pause: ' if paused() else 'check --apply will do this: ') + line for line in settled]
     if args.apply:
         rows, restarts = restart_from_lost_machines(rows, root, hc_state, None if prs_unread(root) else prs, terms, now_ts())
         bound += restarts

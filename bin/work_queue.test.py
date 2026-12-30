@@ -115,6 +115,21 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_closed_ask_takes_its_row_along_in_a_pause_and_nothing_else_moves(self):
+        """30 Dec 2026: a pause stops starts, but it also kept the rows of asks closed long ago."""
+        base = dict(at=1, cwd=str(_T))
+        rows = [dict(row('ob shut'), **base), dict(row('ob open'), **base), dict(row('merge-100'), **base),
+                dict(row('ob shut', state='running'), **base, worker='box/t1', to='box', started_at=1), dict(row('ob shut'), at=1, cwd='/p/third')]
+        with patch('obligations.collect', return_value=([], None)), patch('obligations.pr_states', return_value={'100': 'MERGED'}), \
+                patch('obligations.settled', return_value=({'shut': 'obligation closed'}, {})), patch.object(wq, 'open_prs', return_value=[]), \
+                patch('worker_liveness.hc_json', return_value={}), patch.object(wq.alloc, 'kick_cleanup'):
+            wq.write(rows)
+            self.assertEqual(self.run_cmd('pause', 'he looks at the list', '--hours', '1')[0], 0)
+            self.run_cmd('check', '--root', str(_T))
+            self.assertEqual(wq.alloc.read_parked(), rows)      # a plain look changes nothing
+            self.assertIn('1 finished row(s) retired', self.run_cmd('check', '--apply', '--root', str(_T))[1])
+            self.assertEqual(wq.alloc.read_parked(), rows[1:])  # no hold, claim or merged row is touched
+
     def test_a_pause_is_his_only_on_his_own_words(self):
         """28 Dec 2026: an agent's "nothing else runs" left two servers idle; the alarm for that stays quiet for his order alone."""
         self.run_cmd('pause', 'the walkthrough first')
