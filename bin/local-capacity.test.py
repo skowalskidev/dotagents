@@ -4265,6 +4265,11 @@ class RoomTests(unittest.TestCase):
         self.assertEqual(finish_time.need("build", log, finish_time.step_of(["--", "npm", "run", "build"], "/w/one")), (1.2, 1.5))
         for other in (finish_time.step_of(["npm", "run", "build"], "/w/two"), finish_time.step_of(["npm", "run", "build", "--all"], "/w/one"), None):
             self.assertEqual(finish_time.need("build", log, other), finish_time.FIRST_NEED["other"], "another command's runs set what it reserves")
+        shared, tree = self.root / "repo", self.root / "worktree"
+        (shared / ".git/worktrees/one").mkdir(parents=True), (shared / "web").mkdir(), (tree / "web").mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {shared}/.git/worktrees/one\n")
+        self.assertEqual(finish_time.step_of(["npm"], tree / "web"), finish_time.step_of(["npm"], shared / "web"), "a new worktree starts from nothing")
+        self.assertNotEqual(finish_time.step_of(["npm"], tree), finish_time.step_of(["npm"], tree / "web"))
 
     def test_three_builds_within_seconds_after_three_tiny_runs_start_one_after_the_other(self):
         """31 Dec 2026: three steps that only waited had taught the Mac that a step needs 0.16 GiB, so three heavy ones would have started together."""

@@ -38,10 +38,24 @@ def kind_of(command):
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
 
 
+def place_of(cwd):
+    """The folder a step runs in, the same in every worktree of a repository: the shared git folder and the path below the top. Each pull
+    request here gets a new worktree, so by its folder alone no step would ever reach three runs."""
+    here = Path(cwd).resolve()
+    for top in (here, *here.parents):
+        mark = top / '.git'
+        try:
+            shared = mark if mark.is_dir() else (top / mark.read_text().partition(':')[2].strip()).resolve().parents[1]
+        except (OSError, IndexError):
+            continue
+        return [str(shared), str(here.relative_to(top))]
+    return [str(here), '']
+
+
 def step_of(command, cwd):
-    """The mark of this very command in this folder, by which its own past runs are found. The command can't be read from it."""
+    """The mark of this very command in this place, by which its own past runs are found. The command can't be read from it."""
     words = [str(part) for part in command]
-    return hashlib.sha256(json.dumps([str(cwd), words[words[:1] == ['--']:]]).encode()).hexdigest()[:12]
+    return hashlib.sha256(json.dumps([place_of(cwd), words[words[:1] == ['--']:]]).encode()).hexdigest()[:12]
 
 
 # A code file "x.sqlcheck.ts" is one test; "tsconfig.typecheck.json" and whatever follows -c or -p set up a whole run.
