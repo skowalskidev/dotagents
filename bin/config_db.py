@@ -430,22 +430,9 @@ def services():
     return parser
 
 
-def quiet_window(at):
-    """(seconds to wait before a send may start, seconds from then until the next pause). A send may take ANSWER_S, so it
-    stops that much before the production quiet window."""
-    from data_broker import QUIET
-    first, after = QUIET[0] * 60 - ANSWER_S, (QUIET[1] + 1) * 60
-    into = at % 3600
-    wait = after - into if first <= into < after else 0
-    return wait, (first - (into + wait)) % 3600
-
-
 def drain(limit_s=DRAIN_S):
     """Empties every list of every profile set up on this machine, for limit_s at most. {profile: writes sent}."""
-    while wait := quiet_window(time.time())[0]:  # asked again after each nap: a Mac that slept wakes at any minute
-        time.sleep(min(wait, 60))
-    start = time.time()
-    until = start + min(limit_s, quiet_window(start)[1])
+    until = time.time() + limit_s
     turns, sent = [(profile, place) for place in LISTS for profile in services().sections()], {}
     while turns and time.time() < until:
         profile, place = turns.pop(0)

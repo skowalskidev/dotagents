@@ -42,9 +42,25 @@ def typed(text, age=5):
 
 def test_which_window_he_sees_is_no_longer_refused():
     # 30 Dec 2026: the reason stands in rules/communication.md; only typing into an open question is stopped here.
-    for command in ("herdr-app do app.quit", "herdr-app do space.select '{}'", "herdr-app do agent.focus --terminal t1", "open a.pdf", "gh pr view 12 --web",
+    for command in ("herdr-app do space.select '{}'", "herdr-app do agent.focus --terminal t1", "open a.pdf", "gh pr view 12 --web",
                     "python3 ~/.agents/bin/claude_login.py open --show", "osascript -e 'tell application \"Safari\" to activate'"):
         check(g.typed_calls(command) == [], "passes: " + command)
+
+
+def test_ending_the_app_stays_refused():
+    # Other sessions work in it, whatever window he looks at.
+    def answer(command):
+        p = subprocess.run([sys.executable, str(GUARD)], capture_output=True, text=True, input=json.dumps(
+            {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "/"}), env={**os.environ, "AGENT_ORCHESTRATOR_LOG": f"{_KEPT.name}/events.jsonl"})
+        return p.stdout
+    for command in ("herdr-app do app.quit", "herdr-app do app.restart", "herdr-app do app.reset", "herdr-app do window.close",
+                    "cd /tmp && herdr-app do '{\"command\": \"app.quit\"}'", "bash -c 'herdr-app do app.quit'", "ssh mac herdr-app do app.quit",
+                    "hc exec --on mac -- herdr-app do app.restart", "HERDR_APP_HOME=~/.config/herdr-app herdr-app do app.quit",
+                    "python3 -c \"import subprocess; subprocess.run(['herdr-app', 'do', 'app.quit'])\""):
+        check(g.ENDS_WORK in answer(command), "ending it refused: " + command)
+    for command in ("HERDR_APP_HOME=/tmp/throwaway herdr-app do app.quit", "export HERDR_APP_HOME=/tmp/throwaway && herdr-app do app.quit",
+                    "echo 'herdr-app do app.quit'", "herdr-app do space.close '{\"id\":\"x\"}'"):
+        check(not answer(command), "passes: " + command)
 
 
 def test_no_program_moves_his_view():
@@ -162,6 +178,7 @@ def test_nothing_is_typed_where_a_question_is_open():
 
 
 test_which_window_he_sees_is_no_longer_refused()
+test_ending_the_app_stays_refused()
 test_nothing_is_typed_where_a_question_is_open()
 test_no_program_moves_his_view()
 test_a_broken_guard_never_stops_a_command()

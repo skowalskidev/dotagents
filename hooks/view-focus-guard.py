@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """
-Deny a shell command that types into another terminal while a question or a permission dialog is open there.
-Harm it stops: an agent answers a question or gives a permission in Simon's name.
+Deny a shell command that types into another terminal while a question or a permission dialog is open there, and one
+that quits, restarts or resets Herdr or closes its window.
+Harm it stops: an agent answers a question or gives a permission in Simon's name, or ends the work of other sessions.
 
 Claude Code counts a key press on an open question as the person's own answer (29 Dec 2026: an agent's `hc keys`
 answered one, and the answer read like his). So, with no exception and whatever his last message says: `hc keys`,
@@ -14,6 +15,7 @@ Not covered: `hc connect`, a command built in a variable or piped or `<<<`-fed i
 after this check ran.
 
 Which window he looks at is no longer refused here: rules/communication.md gives the reason, he may be typing.
+A throwaway window (HERDR_APP_HOME set in the command to another folder) may be ended: it is not his.
 Text that only names a command passes, and so does a payload nobody can read. The refusal itself fails CLOSED: a command
 that types and can't be judged is refused.
 """
@@ -32,6 +34,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "bin"))
 QUICK = re.compile(r"herdr-app|\bhc\b|\bherdr\b|\.(?:py|sh|mjs|js)\b")
 KEY_VERBS = {"keys", "interrupt", "attach"}
+ENDS = {"app.quit", "app.restart", "app.reset", "window.close"}
+ENDED = "\x00ends"  # in place of a terminal: this one ends Herdr or his window
 APP_TYPES = r"terminal\.(?:send_key|paste_image|paste)"  # what herdr-app types into a terminal
 TYPES = re.compile(r"\bhc\b[^\n;&|]*\b(?:keys|interrupt|attach)\b|\bhc\b[^\n;&|]*\bsend\b[^\n;&|]*--force|"  # for a line
                    r"\bherdr-app\b[^\n;&|]*" + APP_TYPES)                                               # nobody could read
@@ -44,11 +48,13 @@ TYPES_IN_CODE = re.compile(r"""['"](?:[^'"\s]*/)?hc['"]\s*,\s*['"](?:keys|interr
                            + CALL + r"""(?:[^'"\n]*/)?herdr-app\b[^\n]*""" + APP_TYPES + "|"
                            r"""\bherdr\.(?:send|call)\([^)\n]*(?:--force|['"](?:keys|interrupt|attach)['"])|"""
                            r"""['"](?:[^'"\s]*/)?hc['"]\s*,\s*['"]send['"][^\]\n]*--force""")
+ENDS_IN_CODE = re.compile(CALL + r"""(?:[^'"\s]*/)?herdr-app['"]?[\s,]+\[?['"]?do['"]?[\s,]+['"]?(?:""" + "|".join(sorted(map(re.escape, ENDS))) + r")\b")
 HC_VALUE = {"--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}  # options of `hc run|exec` that take a word
 STDIN_BODY = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n(.*?)^\s*\2\s*$", re.S | re.M)
 SHELLS = ("bash", "sh", "zsh")
 # What an agent's process is called: `claude`, the launcher `claude-launch.py`, the native `claude/versions/<n>`.
 AGENT = re.compile(r"(?:^|/)(?:claude|codex)(?:[-.][\w.-]*)?$|/claude/versions/")
+ENDS_WORK = "this ends Herdr or closes his window, and other sessions work in it. Leave it to him."
 OPEN_THERE = "a question for him is open there; only he answers it. Write to the agent's parent instead."
 CODE = {"python", "python3", "node", "deno", "bun", "ruby", "perl"}
 
@@ -138,6 +144,7 @@ def typed_calls(command, cwd="", depth=0, parser=None):
     if depth > 4 or not QUICK.search(command):
         return []
     P = parser or _parser()
+    away = ""  # an exported HERDR_APP_HOME
     out, todo = [], [P.parse(command)]
     while todo:
         for cmd in todo.pop():
@@ -150,6 +157,8 @@ def typed_calls(command, cwd="", depth=0, parser=None):
                 continue
             if words[0] == "cd" and len(words) > 1:
                 cwd = os.path.join(cwd or ".", os.path.expanduser(words[1]))
+            elif words[0] == "export":
+                away = next((w.partition("=")[2] for w in words if w.startswith("HERDR_APP_HOME=")), away)
             elif words[0] == "find":
                 words = next((words[i + 1:] for i, w in enumerate(words) if w in ("-exec", "-execdir", "-ok")), words)
             base, args = os.path.basename(words[0]), words[1:]
@@ -175,7 +184,9 @@ def typed_calls(command, cwd="", depth=0, parser=None):
                         k += 2 if re.fullmatch(r"-[bcDEeFIiJLlmOopQRSWw]", args[k]) else 1
                     inner = " ".join(args[k + 1:])
                 for target in typed_calls(inner, cwd, depth + 1, P):
-                    if base == "ssh":  # a terminal of a machine that hc may know by another name: unread
+                    if target == ENDED:
+                        pass
+                    elif base == "ssh":  # a terminal of a machine that hc may know by another name: unread
                         target = ""
                     elif machine and target and "/" not in target:
                         target = f"{machine}/{target}"
@@ -191,6 +202,10 @@ def typed_calls(command, cwd="", depth=0, parser=None):
                     inner_opts = opts.get("args") if isinstance(opts.get("args"), dict) else opts
                     out.append(str(inner_opts.get("terminal") or "") if verb == "terminal.send_key" else "")
                     continue
+                home = next((w.partition("=")[2] for w in raw if w.startswith("HERDR_APP_HOME=")), away)
+                if verb in ENDS and (not home or os.path.realpath(os.path.expanduser(home)) == os.path.realpath(
+                        os.path.expanduser("~/.config/herdr-app"))):
+                    out.append(ENDED)
             out += _code(base, args, raw, command, cwd, depth, P)
     return out
 
@@ -248,6 +263,8 @@ def _code(base, args, raw, command, cwd, depth, P):
             text = _python_calls(text, text is command)
         if TYPES_IN_CODE.search(text):  # which terminal it means can't be read from code
             out.append("")
+        if ENDS_IN_CODE.search(text):
+            out.append(ENDED)
         if text is not command and (base in ("bash", "sh", "zsh", "source", ".") or path.endswith(".sh")
                                     or re.match(r"#!.*\b(?:ba|z)?sh\b", text)):
             out += typed_calls(text, cwd, depth + 1, P)
@@ -264,13 +281,15 @@ def main():
             typed = typed_calls(command, payload.get("cwd") or "")
         except Exception:  # noqa: BLE001 - a line that types and can't be read is refused, anything else passes
             typed = [""] if TYPES.search(command) else []
+        ends = ENDED in typed
+        typed = [t for t in typed if t != ENDED]
         refused = any(map(closed_to_keys, typed))  # stops at the first, so a hung hc can't outlast the hook's limit
         if typed:
             import orchestrator_log
             orchestrator_log.signal("typed-call", refused=refused)
-        if refused:
+        if ends or refused:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                     "permissionDecisionReason": OPEN_THERE + keep_sends(command, payload.get("cwd") or "", typed)}}))
+                                                     "permissionDecisionReason": ENDS_WORK if not refused else OPEN_THERE + keep_sends(command, payload.get("cwd") or "", typed)}}))
     except Exception:  # noqa: BLE001 - fail open
         pass
     return 0
