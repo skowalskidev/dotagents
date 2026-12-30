@@ -108,7 +108,7 @@ KINDS = {
         "follows: emit a merge decision with the clarified target_text and exclude. 'when you're done merge' is "
         "condition when_done. 'hold'/'wait' with a time or accuracy qualifier ('hold on, take the time you need', "
         "'wait, do it properly') or inside a finish-line ask is NOT a hold decision: emit none for it. When DATA.numbers is "
-        "given, the message both orders and stops: then ok=true, and data also has \"numbers\": [{\"n\": \"<one of them>\", "
+        "given, the message orders a merge and may stop, put off or leave out part of it: then ok=true, and data also has \"numbers\": [{\"n\": \"<one of them>\", "
         "\"verdict\": \"order\"|\"condition\"|\"hold\"|\"none\", \"words\": \"<the exact words of the message that decide it>\"}], one "
         "for every number. order = he wants this pull request merged. condition = merged once something he names holds (when "
         "green, after he looked). hold = he stops it, puts it off, closes it, excludes it, says it is not ready or takes its "
