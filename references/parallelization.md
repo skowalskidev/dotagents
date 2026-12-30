@@ -398,22 +398,18 @@ regressions replay a worker at five times its core count beside a cool capable w
     --worker <hc address> --machine <m> --priority high [--cwd <checkout>]` for each worker on it. A machine's load holds no
     step of a lower priority: it shares its processor itself (the fix for work Simon waited for that stood behind a load line
     three times on 29 and 30 Dec 2026 while the machine had room). TEST (`PriorityHeavyHolds`): a machine at any load gets no hold.
-  - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
+  - **DO write what he names first down at once: `priorities.py order "<his words>"`.** `hold-sync` puts the first three pull requests on
     every awake machine. It stops nobody: other heavy steps there run at a lower process priority
     (`local-capacity.py step_nice`), so a busy processor serves its steps first and an idle one all of them. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
     item's branch or head, or its terminal or `--owner` is a worker the hold names for it; a number in free text never
-    counts. On any machine
-    `work_queue.py order` names what goes first there. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
+    counts. One without a number is never first by itself.
     Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis" (`KPIS.md` 3 and 7). This is
     cost of delay over the work left, [WSJF](https://framework.scaledagile.com/wsjf).
   - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
     joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
     `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
     TEST (`Timetable`, `NoMachineLimits`): an order stops no other step; "about 13:00" for 13 minutes of work is refused.
-  - **DO give every open item its number: `work_queue.py value` lists them all, `value <PR> <+n or -n> --why "<source>"` writes an estimate,**
-    `none` says no sales effect, and `value <step> <n> --step --why "<source>"` writes how many people pass a step in a week. The unit is
-    buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
-    a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
+  - **DO give every open item its number on the list (`/sk:plan-set-priorities` 1).** A reach is shown as a reach, never as a gain.
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
   - **DON'T run on our machines what GitHub can run.** The heavy-step door says so for whole test, type and build runs that a
     workflow does for the pull request anyway, one run per finished push, and the step goes on: a red one there is worth a run here. His daily
@@ -868,12 +864,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO hand out the machines in the order of `/sk:plan-set-priorities`,** the one list he confirms: number 1 gets all it can really use, in
   parallel parts, what is left over goes to 2, then 3. A lower one starts when all above wait for something no machine speeds up, or can't use the free room.
   It is an order, so no cap, no refusal and no idle machine comes from it. Source: his words of 30 Dec 2026, in the skill.
-- **DO let the queue decide what goes first, by value:** effect on buyers, time pressure and risk, over the work left (WSJF,
-  https://framework.scaledagile.com/wsjf/). A production break or money fault (level `live`) stands first, then the lead agent's written
-  order, then the score; waiting raises a row, so none starves. The effect is the `Effect:` number of the PR (status table's order);
-  without one the row reads "no number" and stays small. `work_queue.py check` prints `IN WORK`, `ORDER` and `NEXT BY VALUE` with the
-  reason per row. DO write an order for named PRs with `work_queue.py order <pr> <pr> --reason "<why>"` (lead agent only, ends after 24 h,
-  `--clear` lifts it).
+- **The queue starts by that list:** a production break or money fault (level `live`) first, then place 1, 2, 3, then the rows it doesn't know, by value.
+  A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
+  the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
+  reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it. `IN WORK` and each
   start's log row show the number. In work = an open PR whose live worker is
@@ -1058,7 +1052,7 @@ The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agen
   it with the command): place and load, order of work, pauses, workers, merges, reviews, config, production readings.
 - **DO send the goal and his words; the owner decides how.** DON'T write the solution for it: which machine stays empty, who stops,
   what starts first.
-  EXAMPLE: he says "these two first". Run `work_queue.py order <PR> <PR> --reason "<his words>"`; the rest keeps running where a slot is free.
+  EXAMPLE: he says "these two first". Run `priorities.py order "#<PR> 1; #<PR> 2"`; the rest keeps running where a slot is free.
   DON'T send three leads "nothing else runs, on any machine" (the fix for two servers that stood idle for 20 minutes).
 - **DO object when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up, the owner decides
   and says why. A new fact reopens it at any time.

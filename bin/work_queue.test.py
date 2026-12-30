@@ -2433,6 +2433,35 @@ class SourceSettlesRow(unittest.TestCase):
         with patch.object(wq, 'finish_line_holds', return_value={}), patch.object(wq, 'now_ts', return_value=self.NOW):
             self.assertEqual([label for label, _ in wq.open_work(self.row['cwd'], prs=[], obligation_rows=items)], ['ob planned', 'ob order'])
 
+    def test_his_one_list_orders_the_queue_and_names_the_first_three(self):
+        ts, known = 1000, {'a/b': {'at': 1000, 'folder': 'b', 'prs': {n: dict(title='x', headRefName='h' + n) for n in ('11', '12', '13')}}}
+        rows = [dict(row(label), cwd='/w/b') for label in ('#11 x', 'not listed', 'menu', '#12 y', 'broken')]
+        rows[-1].update(priority='live')
+        rows[1]['brief'] = 'Start only after #12 is merged. Then build it'
+        places = {'a/b': {'menu': 1, '#12': 2, '#13': 3, '#11': 4}, 'c/d': {'#11': 0}}
+        with patch.object(wq, 'listed_places', return_value=places), patch.object(wq, 'lead_order', return_value=dict(repo='a/b', prs=['11'], root=None)):
+            ordered = wq.by_value(rows, ts, known)
+            self.assertEqual([r['label'] for r, _, _ in ordered], ['broken', 'menu', '#12 y', '#11 x', 'not listed'])
+            self.assertIn('number 1 of all open work', ordered[1][2])
+            with patch.object(wq.alloc, 'read_parked', return_value=[]):
+                self.assertEqual([x['pr'] for x in wq.first_items(ts, known)], ['12', '13', '11'])
+        for brief, own in ((rows[1]['brief'], ''), ('Row 1 first (base #12), then row 2', ''), ('Finish #12: its last check', '12')):
+            self.assertEqual(wq.job_pr(dict(rows[1], brief=brief), known), own, brief)
+
+    def test_the_first_of_the_list_that_can_start_does_and_none_waits_for_the_ones_above(self):
+        rows = [dict(row(label), cwd='/w/b') for label in ('last', 'Repair prerequisites for #12', 'waits', 'unknown', 'second')]
+        rows[2]['discovery_hold'] = 'his merge word'
+        places, known = {'a/b': {'waits': 1, 'second': 2, '#12': 3, 'last': 4}}, {'a/b': {'at': 1000, 'folder': 'b', 'prs': {'12': dict(title='x', headRefName='h')}}}
+        began = []
+        with patch.object(wq, 'listed_places', return_value=places), patch.object(wq, 'known_prs', return_value=known), patch.object(wq, 'provider_hold', return_value=None):
+            while True:
+                got, why, rows, _ = wq.take_next(rows, {}, 'box', ts=1000, machines=MACHINES, loads={'mac': dict(LOAD), 'box': dict(LOAD)}, hold=False, reserve=False)
+                if not got:
+                    break
+                began.append(got['label'])
+        self.assertEqual(began, ['second', 'Repair prerequisites for #12', 'last', 'unknown'])
+        self.assertIn('waits: his merge word', why)
+
     def test_an_unclear_text_and_work_on_this_config_start_nobody(self):
         import obligations
         base = dict(state='open', owner='orchestrator', kind='self', status='overdue', next='act on it', since=self.NOW - 60, source='handoff')
