@@ -49,8 +49,10 @@ class Fresh(unittest.TestCase):
                                       'bare': dict(label='Bare', **{'class': 'work'}, match=['BareOrg/'])})
             path = Path(temp) / 'identity.json'
             path.write_text(json.dumps(identity))
-            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(path)):
-                self.assertTrue(fresh.login_env('own', account=lambda folder: 'Me@home.test'))
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(path), CLAUDE_CODE_OAUTH_TOKEN='x', ANTHROPIC_API_KEY='x'):
+                env = fresh.login_env('own', account=lambda folder: 'Me@home.test')
+                self.assertFalse({'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY'} & set(env), 'they outrank the login that was checked')
+                self.assertEqual(env['MCP_CONNECTION_NONBLOCKING'], 'false', 'the run waits for its connectors')
                 for profile, who in (('own', ''), ('own', None), ('own', 'stranger@else.test'), ('bare', 'me@home.test'),
                                      ('', 'me@home.test'), ('nobody', 'me@home.test')):
                     with self.assertRaises(ValueError, msg=(profile, who)):
