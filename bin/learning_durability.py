@@ -182,9 +182,11 @@ def standing() -> list:
         said, at = str(change.get("evidence")), decision_ledger._instant(str(change.get("at") or ""))
         if re.search(r"\b(simon|typed)\b", said, re.I):
             until_then = at and ask_audit.span_end({"type": "hold", "quote": said, "t": at.timestamp()})
-            over = bool(until_then and time.time() > until_then)
-            add("threshold", f"{key} {change.get('to')}: {said}", change.get("at", ""), ends=over, threshold=(key, change.get("from")),
-                why=f"his words name its time, and it is over; back to {change.get('from')}" if over else "stays until he lifts it")
+            unread = key not in machine_allocator.THRESHOLDS
+            over = unread or bool(until_then and time.time() > until_then)
+            add("threshold", f"{key} {change.get('to')}: {said}", change.get("at", ""), ends=over, threshold=(key, None if unread else change.get("from")),
+                why="no limit any more, nothing reads it" if unread else
+                f"the time his words name is over; back to {change.get('from')}" if over else "stays until he lifts it")
     for root in sorted({Path(ledger).parent.parent for ledger in obligations.registered()}):
         if not (root / decision_ledger.STORE).exists():
             continue
@@ -216,7 +218,7 @@ def end_occasions(over_rows: list) -> str:
         if row.get("decision"):
             decision_ledger.append(row["decision"][0], {"t": "cancel", "id": row["decision"][1], "pause_over": True, "reason": "its time is over: " + row["words"][:300]})
         if row.get("threshold"):
-            orchestrator_log.set_threshold(*row["threshold"], "the time it was set for is over", str(thresholds()))
+            orchestrator_log.set_threshold(*row["threshold"], row["why"], str(thresholds()))
     source, kept = subscription_balance.subs_path(), Path.home() / ".local/state/agents/backups"
     kept.mkdir(parents=True, exist_ok=True)
     copy = kept / time.strftime("subscriptions-before-sweep-%d%b-%H%M%S.json")

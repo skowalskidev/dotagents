@@ -1787,9 +1787,6 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 self.assertIn('quota', waits()[1])
             with mock.patch.object(work_queue, 'provider_hold', return_value=True):
                 self.assertEqual(waits(), (3, 'quota: the login it starts on is at its stop'))
-            parked.write_text(json.dumps([dict(ready[0], label='merge-2001')]))
-            with mock.patch.object(work_queue, 'kept_reading', return_value=dict(at=time.time(), let_through_at=0, prs={('r', str(n)): 't1' for n in range(99)})):
-                self.assertIn('pull requests in work', waits()[1], 'the cap of the queue is named')
             anyone = dict(ready[0], label='names no agent')
             anyone.pop('agent')
             parked.write_text(json.dumps([anyone]))

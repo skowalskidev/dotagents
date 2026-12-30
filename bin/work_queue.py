@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dispatch queued work from parked.json by value, under one cap on pull requests in work, on fresh fleet capacity.
+"""Dispatch queued work from parked.json by value on fresh fleet capacity.
 
 next and report claim one row. A paused worker remains on its source. A queued follow-up can reuse
 its reporting owner when placement selects that machine. Fresh launches use worker_launch.py,
@@ -252,10 +252,10 @@ def refusal_changed(label, why):
 REFUSALS_KEPT = 400
 
 
-# --- One order by value, one cap on pull requests in work -----------------------------------------------------------
-# 24 Dec 2026: 70 of 91 rows were `normal`, so age decided; nothing counted the pull requests in work on all machines, and 31
-# of 60 starts since 23 Dec went past the queue by name. The score is WSJF, value and urgency over the work left
-# (https://framework.scaledagile.com/wsjf/); the cap is a WIP limit (https://dora.dev/capabilities/wip-limits/).
+# --- One order by value --------------------------------------------------------------------------------------------
+# 24 Dec 2026: 70 of 91 rows were `normal`, so age decided, and 31 of 60 starts since 23 Dec went past the queue by name. The
+# score is WSJF, value and urgency over the work left (https://framework.scaledagile.com/wsjf/). How many pull requests are in
+# work is counted, never limited: a machine and a plan with room decide a start.
 READING_S = 10 * 60     # a reading of the workers or the pull requests counts for this long
 ORDER_H = 24            # the lead's written order ends by itself
 SEATS = ('orchestrator', 'sub-orchestrator', 'reviewer')
@@ -546,7 +546,8 @@ def value_of(job, known, order, ts, aged=True, values=None):
             why += [words] if words else []
     if level == 'low':
         points, why = 0, why + ['low priority']
-    left = 1 if pr and nearly_merged(pr) else 2 if pr and not pr.get('isDraft') else 3
+    begun = pr or job.get('lost') or job.get('state') == 'paused' and job.get('worker')
+    left = 1 if pr and nearly_merged(pr) else 2 if pr and not pr.get('isDraft') else 3 if begun else 4   # started work before new
     why.append('nearly merged' if left == 1 else 'open' if left == 2 else 'draft' if pr else 'no open PR')
     if waited >= 24 and job.get('at'):
         why.append('waits %d days' % (waited / 24))
@@ -566,10 +567,6 @@ def by_value(rows, ts, known=None):
     """[(row, key, why)], what goes first on top: the one order every start, reminder and status line uses."""
     known, order, values = known_prs() if known is None else known, lead_order(ts), written_values()
     return sorted(((r, *value_of(r, known, order, ts, values=values)) for r in rows), key=lambda item: item[1])
-
-
-def work_cap():
-    return max(1, int(alloc.thresholds()['prs_in_work']))
 
 
 def at_work(term):
@@ -840,6 +837,7 @@ def in_work(terms, rows, ts, root, known, skip=None):
     """({(repository, number): who}, what could not be read) for every open pull request a live worker works on now, on any
     machine, and every start under way. A branch without a pull request yet counts as one: it will be one. Left out: one that
     only waits in GitHub's merge queue, and read-only helpers. `terms` None = the worker list could not be read."""
+    read_folders(terms, ts)
     out, own, places = {}, prs_of(root, known), folders(ts)
     unread = 'the worker list' if terms is None else '' if fresh(own, ts) else 'the pull request list'
     def add(path, number, who):
@@ -881,64 +879,14 @@ def in_work(terms, rows, ts, root, known, skip=None):
     return out, unread
 
 
-def reading_path():
-    return workers_path().with_name('prs-in-work.json')
+def work_line(prs, unread):
+    return '%d pull requests are in work%s%s' % (
+        len(prs), ': ' + ', '.join('%s%s %s' % ('#' * n.isdigit(), n, who) for (_, n), who in prs.items()) if prs else '',
+        ' (%s is unread, so there may be more)' % unread if unread else '')
 
 
-def kept_reading():
-    try:
-        kept = json.loads(reading_path().read_text())
-        return dict(at=float(kept.get('at', 0)), let_through_at=float(kept.get('let_through_at', 0)),
-                    prs={(repo, number): who for repo, number, who in kept.get('prs', [])})
-    except (OSError, ValueError, TypeError, AttributeError):
-        return dict(at=0.0, let_through_at=0.0, prs={})
-
-
-def keep_reading(at, prs, let_through_at):
-    try:
-        atomic_file.write_text(reading_path(), json.dumps(dict(
-            at=at, let_through_at=let_through_at, prs=[[*key, who] for key, who in prs.items()])))
-    except OSError as error:
-        log_line('pull requests in work not kept (%s); the next start reads them again' % type(error).__name__)
-
-
-def work_now(terms, rows, ts, root, known, skip=None):
-    """The pull requests in work for one decision. What cannot be read never counts as free: the last reading of at most ten
-    minutes stands in for it, then `prs` is None and one start may go through per ten minutes."""
-    read_folders(terms, ts)
-    prs, unread = in_work(terms, rows, ts, root, known, skip)
-    kept = kept_reading()
-    if not unread:
-        keep_reading(ts, prs, kept['let_through_at'])
-        return dict(prs=prs, why='', let_through_at=kept['let_through_at'])
-    if ts - kept['at'] <= READING_S:
-        return dict(prs={**kept['prs'], **prs}, let_through_at=kept['let_through_at'],
-                    why='%s is unread, counted %d min ago' % (unread, (ts - kept['at']) // 60))
-    return dict(prs=None, why=unread + ' is unread', let_through_at=kept['let_through_at'])
-
-
-def cap_reader(terms, root):
-    """work_now for the rows as they stand at each start of one pass."""
-    return lambda rows: work_now(terms, rows, now_ts(), str(root or os.getcwd()), known_prs())
-
-
-def let_through(label, why, path):
-    """Note the one start that went on without a reading, so the next one waits and a judge can count it."""
-    kept = kept_reading()
-    keep_reading(kept['at'], kept['prs'], now_ts())
-    alloc.log_rows([dict(t='start-let-through', at=alloc.now(), path=path, label=label, reason=why)])
-
-
-def work_line(work):
-    if work['prs'] is None:
-        return 'pull requests in work: %s, so one start goes through per %d min' % (work['why'], READING_S // 60)
-    return '%d of %d pull requests are in work%s%s' % (
-        len(work['prs']), work_cap(), ': ' + ', '.join('%s%s %s' % ('#' * n.isdigit(), n, who) for (_, n), who in work['prs'].items()) if work['prs'] else '',
-        ' (%s)' % work['why'] if work['why'] else '')
-
-
-def cap_free(job, work, known):
-    """Why the cap never holds this job, or ''."""
+def unranked(job, prs, known):
+    """Why this job takes no turn behind other work, or ''. `prs`: what is in work."""
     if job.get('past_queue') or (job.get('priority') == 'live' and not asked_by_name(job) and not job.get('by_name')):
         return str(job.get('past_queue') or 'live')
     if job.get('lost') or (job.get('state') == 'paused' and job.get('worker')):
@@ -948,38 +896,11 @@ def cap_free(job, work, known):
         return 'the config repository'
     number = job_pr(job, known)
     if number:
-        return 'its pull request is in work already' if (repo_at(path, known), number) in (work['prs'] or {}) else ''
+        return 'its pull request is in work already' if (repo_at(path, known), number) in prs else ''
     return '' if checkouts(job.get('brief'), job.get('cwd')) else 'no pull request and no project branch'
 
 
-def cap_hold(job, work, known, ts):
-    """Why the cap holds this job now, or '' when it may start. It paces what the queue starts that nobody asked for by
-    name: a start by name is never held by a count of ours (Simon 30 Dec 2026), it logs the line and goes."""
-    return '' if job.get('by_name') or asked_by_name(job) else cap_reached(job, work, known, ts)
-
-
-def log_over_cap(job, work, known, ts, path):
-    line = cap_reached(job, work, known, ts)
-    if line:
-        alloc.log_rows([dict(t='start-over-cap', at=alloc.now(), path=path, label=job.get('label'), reason=line[:400])])
-
-
-def cap_reached(job, work, known, ts):
-    """The cap's own line when this job is past it, else ''."""
-    if cap_free(job, work, known):
-        return ''
-    if work['prs'] is None:
-        since = ts - work['let_through_at']
-        return '' if since >= READING_S else '%s, and one start went through %d min ago' % (work['why'], since // 60)
-    return work_line(work) if len(work['prs']) >= work_cap() else ''
-
-
-def log_refused(kind, job, reason, first, path, work):
-    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind=kind, path=path, label=job.get('label'), reason=str(reason)[:400],
-                         first=first, prs_in_work=None if work['prs'] is None else len(work['prs']))])
-
-
-def better_ready(job, rows, machines, ts, known, work, loads=None):
+def better_ready(job, rows, machines, ts, known, loads):
     """(row, why) of the first row of this project that is worth more than the job and can start now, or None. Waiting time
     counts in the queue, not here: in the replay of 23 and 24 Dec 2026 one old row without a number stopped 10 of 22 starts
     by name that were worth the same."""
@@ -992,8 +913,15 @@ def better_ready(job, rows, machines, ts, known, work, loads=None):
              if value_of(r, known, order, ts, aged=False)[0][:3] < key]
     if not above:
         return None
-    row, _, _ = select([r for r, _ in above], machines, fleet_loads(machines, rows, ts) if loads is None else loads, ts, work=work)
+    row, _, _ = select([r for r, _ in above], machines, loads, ts)
     return next(((r, why) for r, why in above if r is row), None)
+
+
+def room_for_both(first, job, machines, loads, ts):
+    """Whether the job still finds a place once `first` has taken the one it would start on. Both are of one project."""
+    taken = select([first], machines, loads, ts)[1]['placements'][0]['name']
+    alloc.charge(loads[taken], machines[taken]['audit']['hardware'])
+    return select([dict(job, boundary=job.get('boundary') or first.get('boundary'))], machines, loads, ts)[0] is not None
 
 
 def past_queue_problem(reason, words, number):
@@ -1010,8 +938,8 @@ def past_queue_problem(reason, words, number):
 
 
 def by_name_gate(job, terms, reason=None, words='', claim=None):
-    """(why this start by name waits or '', the evidence its log row carries, the accepted reason). It goes on under the cap
-    when nothing of more value can start now, or past the queue for one of PAST_QUEUE."""
+    """(why this start by name waits or '', the evidence its log row carries, the accepted reason). It waits only while a row
+    of more value wants the last place there is, and goes past that one too for one of PAST_QUEUE."""
     ts, root = now_ts(), job['cwd']
     rows = alloc.read_parked()
     own = next((r for r in rows if claim and (r.get('hand_claim') or {}).get('token') == claim), None)
@@ -1026,36 +954,33 @@ def by_name_gate(job, terms, reason=None, words='', claim=None):
     accepted = reason if reason and not problem else (own or {}).get('past_queue')
     if accepted:
         job.update(past_queue=accepted, **({'priority': 'live'} if accepted in BREAKS else {}))
-    work = work_now(terms, rows, ts, root, known, job)
+    prs, unread = in_work(terms, rows, ts, root, known, job)
     _, why = value_of(job, known, lead_order(ts), ts)
-    evidence = dict(prs_in_work=None if work['prs'] is None else len(work['prs']), value=why, past_queue=accepted, in_value_order=None)
-    if cap_free(job, work, known):
+    evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=accepted, in_value_order=None)
+    if unranked(job, prs, known):
         return '', evidence, accepted
-    waiting = by_value([r for r in rows if r.get('state', 'queued') == 'queued' and not r.get('discovery_hold')] + [job], ts, known)
-    first = '"%s" (%s)' % (waiting[0][0].get('label'), waiting[0][2])
-    log_over_cap(job, work, known, ts, 'worker_launch')
-    kind, refused = 'order', ''
+    machines, ahead = machines_by_name(), None
     if not quota_hold():
-        ahead = better_ready(job, rows, machines_by_name(), ts, known, work)
-        if ahead:
-            first = '"%s" (%s)' % (ahead[0]['label'], ahead[1])
-            refused = '%s goes first; this one: %s' % (first, why)
-    if refused:
-        refused += '; ' + (problem or 'only a production break, a money fault, his own word or a deadline goes past it (--past-queue)')
-        log_refused(kind, job, refused, first, 'worker_launch', work)
-        return refused, evidence, accepted
-    return '', dict(evidence, in_value_order=True, **({'unread': work['why']} if work['prs'] is None else {})), accepted
+        loads = fleet_loads(machines, rows, ts)
+        ahead = better_ready(job, rows, machines, ts, known, loads)
+    evidence['in_value_order'] = not ahead
+    if not ahead or room_for_both(ahead[0], job, machines, loads, ts):
+        return '', evidence, accepted
+    first = '"%s" (%s)' % (ahead[0]['label'], ahead[1])
+    refused = '%s goes first; this one: %s; %s' % (
+        first, why, problem or 'only a production break, a money fault, his own word or a deadline goes past it (--past-queue)')
+    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind='order', path='worker_launch', label=job.get('label'), reason=refused[:400],
+                         first=first, prs_in_work=evidence['prs_in_work'])])
+    return refused, evidence, accepted
 
 
 def trial_counts():
     """The three measures of the trial, from the event log: starts in value order, pull requests in work at each start, and
     refusals and starts past the queue by kind."""
-    out = dict(starts=0, ordered=0, in_order=0, in_work=Counter(), past_queue=Counter(), refused=Counter(), let_through=0)
-    for r in logged(('"start-refused"', '"start-let-through"', '"prs_in_work"')):
+    out = dict(starts=0, ordered=0, in_order=0, in_work=Counter(), past_queue=Counter(), refused=Counter())
+    for r in logged(('"start-refused"', '"prs_in_work"')):
         if r.get('t') == 'start-refused':
             out['refused'][str(r.get('kind'))] += 1
-        elif r.get('t') == 'start-let-through':
-            out['let_through'] += 1
         elif r.get('t') == 'placement' and r.get('phase') == 'started':
             out['starts'] += 1
             out['ordered'] += r.get('in_value_order') is not None
@@ -1072,7 +997,7 @@ def counts_lines(got):
     return ['starts in value order: %d of %d%s (%d starts, the rest had no pull request to rank)' % (
                 got['in_order'], got['ordered'], ', %d%%' % (100 * got['in_order'] / got['ordered']) if got['ordered'] else '', got['starts']),
             'pull requests in work at a start: ' + listed(got['in_work']),
-            'refused: %s; let through unread: %d; past the queue: %s' % (listed(got['refused']), got['let_through'], listed(got['past_queue']))]
+            'refused: %s; past the queue: %s' % (listed(got['refused']), listed(got['past_queue']))]
 
 
 # ---------- counts per task and per role ----------
@@ -1406,12 +1331,10 @@ def other_agents(pinned, agent):
 
 def waits_for(machines, loads, ts):
     """judge(row) -> (the machines it could start on if they stood empty, what holds the row itself or ''). The same holds as
-    select(); an agent's pause, the quota and the cap on pull requests in work are causes, not reasons to leave the row out."""
+    select(); an agent's pause and the quota are causes, not reasons to leave the row out."""
     from functools import lru_cache
     spent, fleet = lru_cache(maxsize=None)(provider_hold), list(machines.values())
-    kept, known, stopped = kept_reading(), known_prs(), bool(paused())
-    # The queue's own last reading: a sample reads no terminal and writes nothing. An older one names no cause.
-    work = dict(prs=kept['prs'], why='', let_through_at=kept['let_through_at']) if ts - kept['at'] <= READING_S else None
+    stopped = bool(paused())
 
     def judge(row):
         if not alloc.startable(row):
@@ -1427,14 +1350,12 @@ def waits_for(machines, loads, ts):
         if all(spent(a) for a in fits):   # as select() decides: a provider at its stop hands the row to the next
             return names, 'quota: the login it starts on is at its stop'
         open_to = set().union(*(on for a, on in fits.items() if not spent(a)))
-        if work and cap_hold(row, work, known, ts):
-            return open_to, 'the cap of %d pull requests in work, all taken' % work_cap()
         return open_to, ''
     return judge
 
 
-def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None, work=None):
-    """The first row by value that can start now. `work` is work_now(): with it the cap on pull requests in work holds a row."""
+def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
+    """The first row by value that can start now."""
     import worker_launch
     wants_mac = alloc.mac_waits(rows)
     reasons, held, first = [], [], None
@@ -1448,10 +1369,6 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
             task['agent'] = agent = usable[0]
         elif not reason:
             reason = f'{agent} subscription quota holds this row'
-        if not reason and work and (capped := cap_hold(r, work, known, ts)):
-            reason = capped
-            if record and refusal_changed(r['label'], {'cap': capped}):
-                log_refused('cap', r, capped, '"%s" (%s)' % (ordered[0][0]['label'], ordered[0][2]), 'queue', work)
         if reason:
             reasons.append(f'{r["label"]}: {reason}')
             if record:
@@ -1510,8 +1427,8 @@ def session_agent(address):
 
 
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
-              cap=None, agent=None):
-    """Claim the first row that can start. `cap` is a cap_reader: with it the cap on pull requests in work applies.
+              agent=None):
+    """Claim the first row that can start.
     `hold`: None asks quota_hold(), a text is the reason itself. `agent`: what Herdr says `worker` runs on."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
@@ -1530,7 +1447,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         with open(str(path) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return take_next(rows, workers, machine_name, worker, ts, machines,
-                             fleet_loads(machines, rows, ts), False, reserve, candidates, cap, agent)
+                             fleet_loads(machines, rows, ts), False, reserve, candidates, agent)
     if loads is None:
         loads = fleet_loads(machines, rows, ts)
     offered = rows if candidates is None else candidates
@@ -1538,8 +1455,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
         if kind := who and (who == worker and agent or session_agent(who)):
             r['session_agent'] = kind
-    row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None,
-                                    work=cap(rows) if cap else None)
+    row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None)
     import worker_launch
     pinned, why = worker_launch.row_pin(row) if row else (None, '')   # while the session mark is still on it
     for r in offered:
@@ -2829,7 +2745,7 @@ def terminal_detail(address):
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
-             boundary=None, cwd=None, merge_prs=None, ours=None, cap=None):
+             boundary=None, cwd=None, merge_prs=None, ours=None):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
@@ -2860,7 +2776,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in rows):
             break
         if apply:
-            row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold, cap=cap)
+            row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
             if row is None:
                 out.append('HELD: ' + line.removeprefix('held: '))
                 break
@@ -2869,7 +2785,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         else:
             if loads is None:
                 loads = fleet_loads(machines, rows, ts)
-            row, result, why = select(rows, machines, loads, ts, work=cap(rows) if cap else None)
+            row, result, why = select(rows, machines, loads, ts)
             if row is None:
                 out.append('HELD: ' + why.removeprefix('held: '))
                 break
@@ -2883,7 +2799,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if hold or r.get('state', 'queued') not in alloc.FILLABLE:
             continue
         if apply:
-            taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r], cap=cap)
+            taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r])
             out.append(f'MERGE LANE: "{r["label"]}" ' + (f'handed out, act on it now: {line}' if taken else
                                                          'held: ' + line.removeprefix('held: ')))
         elif r.get('discovery_hold'):  # normalize_task refuses it, so the command would start nothing
@@ -3087,11 +3003,11 @@ def hook(payload):
 def cmd_next(args):
     rows, workers = alloc.read_parked(), read_workers()
     pause = paused() if args.dry_run else ''  # a dry run looks past it; the subscription limit still holds
-    cap = cap_reader(agent_terminals(timeout=10, every_label=True, unread=None), None)
-    if pause and excepted() and take_next(copy.deepcopy(rows), copy.deepcopy(workers), args.machine, args.worker, reserve=False, cap=cap)[0]:
+    read_folders(agent_terminals(timeout=10, every_label=True, unread=None), now_ts())   # who holds which branch, for the start that follows
+    if pause and excepted() and take_next(copy.deepcopy(rows), copy.deepcopy(workers), args.machine, args.worker, reserve=False)[0]:
         pause = ''  # a row it lets start is next
     row, line, rows, workers = take_next(rows, workers, args.machine, args.worker, reserve=not args.dry_run,
-                                         hold=(quota_hold(asked=True) and QUOTA_HOLDS) if pause else None, cap=cap)
+                                         hold=(quota_hold(asked=True) and QUOTA_HOLDS) if pause else None)
     if not args.dry_run:
         write(rows, workers)
     if pause:
@@ -3487,15 +3403,8 @@ def prepare_launch(args):
         if wait:
             return release_claim(rows, row, wait)
     root = near
-    known, via = refresh_prs(row, root, ts, 4), getattr(args, 'path', None) or 'launch'
-    others = [r for r in rows if r is not row]
-    work = work_now(getattr(args, 'terms', None), others, ts, root, known, row)
-    if not by_itself:   # somebody typed the claim: that is a start by name
-        log_over_cap(dict(row, state='queued'), work, known, ts, via)
-    capped = by_itself and cap_hold(dict(row, state='queued'), work, known, ts)
-    if capped:
-        log_refused('cap', row, capped, None, via, work)
-        return release_claim(rows, row, capped)
+    known, others = refresh_prs(row, root, ts, 4), [r for r in rows if r is not row]
+    prs, unread = in_work(getattr(args, 'terms', None), others, ts, root, known, row)
     path = alloc.reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
@@ -3526,9 +3435,9 @@ def prepare_launch(args):
     if not result:
         return release_claim(rows, row, '; '.join([reason or 'no machine takes it', *(f'{n}: {why}' for n, why in crowded.items())]))
     result['refused'] = {**result.get('refused', {}), **crowded}
-    ranked, value = not cap_free(row, work, known), value_of(row, known, lead_order(ts), ts)[1]
-    evidence = dict(prs_in_work=None if work['prs'] is None else len(work['prs']), value=value, past_queue=row.get('past_queue'),
-                    in_value_order=not better_ready(row, others, machines, ts, known, work, loads) if ranked else None)
+    ranked, value = not unranked(row, prs, known), value_of(row, known, lead_order(ts), ts)[1]
+    evidence = dict(prs_in_work=None if unread else len(prs), value=value, past_queue=row.get('past_queue'),
+                    in_value_order=not better_ready(row, others, machines, ts, known, loads) if ranked else None)
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'], far=bool(row.get('cwd')) and near != row['cwd'], waited_s=int(ts - (row.get('at') or ts)),
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
@@ -3556,7 +3465,6 @@ def prepare_launch(args):
             p for p in listed if p != picked and provider_hold(worker_launch.AGENT_KIND[p])]
     launch_args.placement_evidence = dict(task={k: row.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority')},
                                           load_before=alloc.load_snapshot(loads), refused=result.get('refused', {}), busy=result.get('busy', {}), **evidence)
-    launch_args.unread = work['why'] if ranked and work['prs'] is None else ''
     if parent:
         launch_args.observer_scope=(str(Path.cwd()),row.get('event_session'))
     if use_root:
@@ -3633,8 +3541,6 @@ def cmd_launch(args):
                 row['launch_attempted'] = True
                 row.pop('gone_since', None)   # the grace period restarts with the launch
                 write(rows)
-                if launch_args.unread:
-                    let_through(row['label'], launch_args.unread, getattr(args, 'path', None) or 'launch')
         refused, place_done = machine_says(launch_args, args.claim)
         try:
             if refused:
@@ -4863,8 +4769,9 @@ def prepare_reconcile(args):
         if not machines:
             write(rows)
             return {'added': added, 'held': 'no registered machine'}
+        read_folders(terms, now_ts())   # who holds which branch, for the start that follows
         chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible,
-                                                  hold=False if stop else None, cap=cap_reader(terms, root))   # quota_hold passed above
+                                                  hold=False if stop else None)   # quota_hold passed above
         if not chosen:
             for row in filter(asked_by_name, eligible):
                 row['not_started'] = str(reason)[:300]
@@ -4990,10 +4897,10 @@ def actionable_keys(lines,rows,machines,workers):
 
 
 def order_lines(rows, terms, root):
-    """The order the queue goes in, why, and what fills the cap, for whoever reads the check."""
+    """The order the queue goes in, why, and what is in work, for whoever reads the check."""
     ts, known = now_ts(), known_prs()
     first = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not r.get('discovery_hold')], ts, known)[:5]
-    out = ['IN WORK: ' + work_line(work_now(terms, rows, ts, str(root), known))]
+    out = ['IN WORK: ' + work_line(*in_work(terms, rows, ts, str(root), known))]
     out += ['ORDER: ' + order_line(lead_order(ts))] if lead_order(ts) else []
     return out + (['NEXT BY VALUE: ' + '; '.join('%s (%s)' % (r['label'], why) for r, _, why in first)] if first else [])
 
@@ -5048,7 +4955,7 @@ def cmd_check(args):
     orders = alloc.merge_orders(root)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
-                                            merge_prs=orders, ours=project_rows(root), cap=cap_reader(seen, root))
+                                            merge_prs=orders, ours=project_rows(root))
     queue_findings += make_room(queue_findings, terms, orders, root)
     found = bound + found + queue_findings + [line for line in [held_line(rows), waits_line(rows)] if line]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are

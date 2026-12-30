@@ -1798,8 +1798,7 @@ def main(argv=None):
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
                    help="the task's class from place; a capped machine's heavy-step hold lets higher classes go first")
     p.add_argument('--past-queue', choices=('production-break', 'money-fault', 'his-word', 'deadline'),
-                   help='why this start may go before work of more value and over the cap on pull requests in work; logged and counted. '
-                        'Not needed when it stands first and a place is free')
+                   help='why this start may go before work of more value when only one place is left; logged and counted')
     p.add_argument('--his-words', default='', help='with --past-queue his-word or --provider: his own typed words, found again in his messages')
     p.add_argument('--provider', choices=('openai', 'anthropic'),
                    help='only with --his-words that name it: else the balance between the subscriptions decides')
@@ -1842,8 +1841,6 @@ def main(argv=None):
     args.by_name = dict(terms=terms, claim=token)
     try:
         rc, result = launch(args)
-        if rc == 0 and (unread := getattr(args, 'value_evidence', {}).get('unread')):
-            work_queue.let_through(args.label or args.name, unread, 'worker_launch')
     finally:
         if token:
             work_queue.finish_hand_launch(token, result.get('address') if rc == 0 else None,

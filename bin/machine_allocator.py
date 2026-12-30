@@ -2168,7 +2168,6 @@ def stretch(machine, load):
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
-              'prs_in_work': 4,  # open pull requests with a worker at work, over all machines (work_queue.py work_cap)
               'worker_full_idle_percent': 5, 'fill_reserve_slots': 1, 'fill_window_min_s': 120,
               'fill_window_max_s': 1800,
               **{k: v for k, v in admission_pacing.DEFAULTS.items() if k != 'backlog_load_per_core'},

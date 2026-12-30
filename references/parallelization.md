@@ -934,15 +934,14 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   without one the row reads "no number" and stays small. `work_queue.py check` prints `IN WORK`, `ORDER` and `NEXT BY VALUE` with the
   reason per row. DO write an order for named PRs with `work_queue.py order <pr> <pr> --reason "<why>"` (lead agent only, ends after 24 h,
   `--clear` lifts it).
-- **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
-  https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
+- **DO finish before you start: of two jobs worth the same that want one place, started work goes first, nearest to done.** A machine and
+  a plan with room decide a start, never a number of PRs; `IN WORK` and each start's log row show it. In work = an open PR whose live worker is
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
-  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap paces the queue's own
-  starts. A start by name logs `start-over-cap` and starts (a count of ours refuses nothing somebody ordered); it waits only while
-  a row of more value can start now, queued with one line that says what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
-  restart, config work and a job without PR or project branch always start.
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. A start by name waits only while
+  a row of more value wants the last place, queued with one line that says what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
+  restart, config work and a job without PR or project branch take no turn.
   DO go past the queue only with `--past-queue production-break|money-fault|his-word|deadline`; `his-word` needs
   `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
   TEST: `work_queue.py starts --counts` shows starts in value order, PRs in work at each start, refusals and starts past the queue by
@@ -961,7 +960,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   pull request it is, never one that mentions it. The command prints the rows it matches now, or none. A new pause replaces the list; `resume` clears it.
   **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU, as the mean of 10 minutes,
   beside queued work it could take sends one message per episode to the Orchestrator and the standing area's lead: the
-  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, the cap on pull requests in work). His own pause, a
+  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota). His own pause, a
   sleeping, ruled-out or unready machine and work that server can never take send none. TEST: `scheduled_tasks.test.py`
   `test_a_calm_server_beside_waiting_work_is_told_once` (28 Dec 2026: two servers at 7% and 1% for half an hour beside named work).
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
