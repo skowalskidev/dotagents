@@ -60,6 +60,7 @@ import copy
 import datetime as dt
 import fcntl
 import hashlib
+import heapq
 import hmac
 import json
 import os
@@ -2592,11 +2593,18 @@ def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
                 for root in beside if root not in roots]
     if number:
         ledgers.append([(None, d) for d in relay_rows(repo, number)])
-    rows = sorted((pair for rows in ledgers for pair in rows), key=lambda pair: _instant(str(pair[1].get("ts") or "")) or first)  # a hold read late stands at its time
+    def moment(pair):  # the record's own order stands inside a ledger; between two the time decides, and a hold wins a tie and a time nobody can read
+        hold = pair[1].get("action") in ("hold", "cancel")
+        return _instant(str(pair[1].get("ts") or "")) or (last_ if hold else first), hold
+    last_ = dt.datetime.max.replace(tzinfo=dt.timezone.utc)
+    rows = list(heapq.merge(*ledgers, key=moment))
+    ordered = max((moment(pair)[0] for pair in rows if pair[1].get("action") == "merge" and number and pair[1].get("pr") == number and pair[1]["status"] != "cancelled"), default=first)
     names = {number, *(old for _, d in rows if d.get("pr") == number for old in d.get("carried_from", []))} if number else set()
     held, origins = None, {}
     for root, d in rows:
         if d.get("action") in ("hold", "cancel") and d.get("status") == "recorded" and d.get("kind") != "standing":
+            if d.get("late") and moment((root, d))[0] < ordered:
+                continue  # read late, and he ordered it after he typed this
             if d.get("program") or d.get("lifted") or d.get("soft") or not (d.get("every") or d.get("pr") in names) or hold_over(d):
                 continue
             if not d.get("every"):  # a number is the number of one repository
