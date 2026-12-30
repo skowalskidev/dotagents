@@ -660,10 +660,6 @@ def reporter_words(prompt):
     return own_words(text)
 
 
-# "the failed test 19" names a step of a walk, it reports no failure; any other failure word in the message still counts
-NAMED_STEP = re.compile(r"\b(?:the |a )?failed (?:test|step|case|scenario|check)\s*#?\d+\b", re.I)
-
-
 def reported_symptom(prompt):
     """High-confidence first-person failure reports; agents register other reports at intake."""
     report = reporter_words(prompt)
@@ -672,7 +668,7 @@ def reported_symptom(prompt):
     return report if re.search(
         r"\b(?:I (?:still |keep )?(?:see|saw|get|got|hit|encountered)|my (?:chat|session|page|screen))\b"
         r"[^.!?\n]{0,150}\b(?:errors?|crash(?:es|ed)?|broken|stuck|fail(?:ed|s)?|blocks?|blank|duplicates?)\b",
-        NAMED_STEP.sub(' ', report), re.I) else ''
+        report, re.I) else ''
 
 
 def capture_symptom(root, sid, owner, report):
@@ -2754,7 +2750,7 @@ def state_of(rows, kept=()):
                 item.update(state='cancelled', cancellation=r, since=r['ts'])
             else:
                 item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'), due=r['ts'] + 3600 * DUE_H['symptom'])
-                for key in ('not_fault', 'quiet_until', 'next_check_at'):  # he reported it again: no date or doubt holds it
+                for key in ('not_fault', 'quiet_until', 'next_check_at', 'put_off'):  # he reported it again: no date or doubt holds it
                     item.pop(key, None)
                 if r.get('offset') is None:
                     item.pop('diagnosis', None)
@@ -2897,6 +2893,7 @@ def state_of(rows, kept=()):
     for item in items.values():
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
+        say_put_off(item)
     return items, overrides
 
 
@@ -2908,14 +2905,25 @@ def fault_wait(o, r):
     if new.get('owner'):
         take_owner(o, r if r.get('owner') else new)
     o.update({k: new[k] for k in ('next', 'due', 'needs_you') if new.get(k)})
+    if new.get('next'):  # a step copied back from a list carries the list's own words about the date
+        o['next'] = re.sub(r'^(?:fault, put off until .+? by [^:]+: )+', '', str(o['next']))
     if r['t'] == 'block':
         wait_dates(o, r)
+        o['put_off_by'] = r.get('put_off_by') or str(r.get('session') or '')[:8] or 'unknown'
     elif new.get('due'):
         o.pop('quiet_until', None)
     o['since'] = r['ts']
     o['next_check_at'] = o.get('quiet_until') or r['ts'] + 3600 * DEFAULT_WITHIN_H
     if o.get('quiet_until'):
         o['due'] = max(o.get('due') or 0, o['quiet_until'])
+
+
+def say_put_off(item):
+    """A date takes a fault off the overdue list, so the row says it in its next step, which every list prints (30 Dec 2026)."""
+    if item.get('source') == 'symptom' and item['state'] == 'open' and item.get('quiet_until'):
+        day = time.strftime('%d %b %Y %H:%M', time.localtime(item['quiet_until']))
+        item['put_off'] = f"fault, put off until {day} by {item.get('put_off_by') or 'unknown'}"
+        item['next'] = f"{item['put_off']}: {item.get('next') or ''}"
 
 
 def not_a_fault(root, ident, session, verdict='', why=''):
@@ -2928,19 +2936,21 @@ def not_a_fault(root, ident, session, verdict='', why=''):
         if not session:
             raise SystemExit('not-fault: name your session with --session')
         asked = item.get('not_fault')
+        chat = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')  # --session is typed, this is not
+        if not chat:
+            raise SystemExit('not-fault: run it from a chat: this shell names none, so nobody could tell the reader from the one who proposed')
         if not verdict:
             import backlog
             reply = backlog.Chats().look(item.get('session') or '', '', item['item'], item.get('recurrence') or item['ts'])[1]
             if not reply:
                 raise SystemExit('not-fault: no reply in its chat on this machine answers these words, so it stays a fault')
             link = reply_link(item['session'], reply[0], reply[1])
-            append_locked(root, dict(t='not-fault', id=ident, by=session, reply=link))
+            append_locked(root, dict(t='not-fault', id=ident, by=session, chat=chat, reply=link))
             return (f"His words: {item['item']}\nThe reply that answered them ({link}):\n{reply[2][:1500]}\n\nNothing is closed. A reader in "
                     f"another session judges: obligations.py not-fault {ident} --verdict yes|no --why \"...\"")
         if not asked:
             raise SystemExit('not-fault: nobody proposed it: run it without --verdict first')
-        own = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')  # a typed --session does not change who runs this
-        if {session, own} & {asked['by'], item.get('session')} or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
+        if not asked.get('chat') or {session, chat} & {asked['by'], asked['chat'], item.get('session')} or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
             raise SystemExit('not-fault: a reader judges it, not the chat that reported it, proposed it or holds it')
         if not why.strip():
             raise SystemExit('not-fault: --why says what was read')
@@ -3732,8 +3742,9 @@ def typed_daily(root, send, now=None):
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
                         and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
         for_him = [r for r in waits if owner_kind(r.get('owner')) == 'simon']
-        if not rows and not asked and not dropped and not waits: return 0
-        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits)
+        faults = [r for r in ours(store_state(root)[0].values()) if r.get('put_off') and r['quiet_until'] >= now]  # all: there are few
+        if not rows and not asked and not dropped and not waits and not faults: return 0
+        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits) + len(faults)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
@@ -3744,6 +3755,8 @@ def typed_daily(root, send, now=None):
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
                             for r in waits[:TYPED_NAMED]]
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
+                         + ([f'Faults put off to a date: {len(faults)}'] if faults else [])
+                         + [f"- {r['id']} | {r['put_off']} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}" for r in faults]
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
                          + ([f'Messages between agents kept for nobody: {nobody}. hc knows neither end; they stay in {worker_liveness.lost_dir()}.'] if nobody else [])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
@@ -8809,6 +8822,8 @@ def main(argv):
                 behind[o['id']] = (o, raw_words.needed(o, items, said))
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
+            if a.cmd == "block" and items.get(i, {}).get("source") == "symptom":  # the list names who put a fault off
+                row["put_off_by"] = os.environ.get("HC_TERMINAL_ID") or (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "")[:8]
             if a.owner or a.cmd == "block" and a.question:
                 row["owner"] = a.owner or "simon"
             if a.cmd == "close" and i.startswith("#") and merge_only(why):

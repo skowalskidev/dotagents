@@ -480,7 +480,7 @@ def test_a_fault_row_takes_a_date_an_owner_and_a_step():
         except SystemExit as stop:
             refused = str(stop)
         check(not refused, f'a date, an owner and a next step are no close: {refused}')
-        check((row()['owner'], row()['next'], row()['state'], bool(row().get('quiet_until'))) == ('t2b', 'decide how a test report closes', 'open', True),
+        check((row()['owner'], row()['next'].rpartition(': ')[2], row()['state'], bool(row().get('quiet_until'))) == ('t2b', 'decide how a test report closes', 'open', True),
               f"the row did not take them: {row()['owner']}, {row()['next']}, {row()['state']}")
         check(listed()['status'] != 'overdue', 'it is still overdue before its new date')
         try:
@@ -504,8 +504,8 @@ def test_a_report_that_was_no_fault_closes_only_on_a_readers_word():
     write = lambda rows: chat.write_text(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows))  # noqa: E731
     ident = 's000000000002'
 
-    def run(who, *more):
-        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': who}), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+    def run(who, *more, chat_id=None):
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': who if chat_id is None else chat_id, 'CODEX_THREAD_ID': ''}), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
             try:
                 ob.main(['not-fault', ident, *more, '--session', who, '--root', str(root)])
             except SystemExit as stop:
@@ -520,6 +520,12 @@ def test_a_report_that_was_no_fault_closes_only_on_a_readers_word():
         write([prompt])
         check(run('closer').startswith('refused') and not row().get('not_fault'), 'no reply answered him, so it stays a fault')
         write([prompt, reply])
+        check(run('a', chat_id='').startswith('refused') and not row().get('not_fault'), 'a made-up name alone proposes nothing')
+        run('fake', chat_id='closer')
+        check(run('judge', '--verdict', 'yes', '--why', 'x', chat_id='closer').startswith('refused') and row()['state'] == 'open',
+              'whoever proposed under another name cannot judge it under a second one')
+        check(run('b', '--verdict', 'yes', '--why', 'x', chat_id='').startswith('refused') and row()['state'] == 'open',
+              'nor with no chat id in the shell')
         check(run('closer', '--verdict', 'yes', '--why', 'x').startswith('refused') and row()['state'] == 'open', 'a verdict needs a proposal first')
         shown = run('closer')
         check(said in shown and 'lock of the phone' in shown and row()['state'] == 'open' and 'not-fault' in row()['next'],
@@ -543,11 +549,40 @@ def test_a_report_that_was_no_fault_closes_only_on_a_readers_word():
         check(row()['state'] == 'open' and not row().get('not_fault'), 'the same report again opens it')
 
 
-def test_a_numbered_failed_test_is_no_report_of_a_fault():
-    check(ob.reported_symptom('done but my screen locked on the failed test 19') == '', 'the name of a test is no failure he saw')
-    for said in ('my screen is stuck on the failed test 19', 'I see an error on failed step 3', 'my page failed again',
-                 'my page shows the failed tests'):
-        check(ob.reported_symptom(said) == said, f'a real fault got lost: {said}')
+def test_a_failed_step_he_sees_files_a_fault():
+    """In doubt it stays a fault; the false ones are closed by `obligations.py not-fault`."""
+    for said in ('my screen shows the failed step 3', 'my page still shows the failed test 19',
+                 'I still get the failed check 2 every time I open it', 'I see the failed test 7 again'):
+        check(ob.reported_symptom(said) == said, f'a fault he sees got lost: {said}')
+
+
+def test_a_fault_put_off_says_so_wherever_it_is_listed():
+    from unittest.mock import patch
+    import contextlib, io, time
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    (root / '.context').mkdir()
+    with patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(root), OBLIGATIONS_LIVE='', OBLIGATIONS_PR_STATES='{}', HC_TERMINAL_ID='t2b'):
+        ob.store_add(root, dict(t='open', id='s000000000003', source='symptom', session='talk', item='my page shows an error', owner='t1a',
+                                required=3, surface='reported surface', next=ob.SYMPTOM_NEXT, pr='', ts=time.time() - 3 * 86400))
+        until = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() + 400 * 86400))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ob.main(['block', 's000000000003', 'look again with the new build', '--until', until, '--root', str(root)])
+        mark = 'fault, put off until ' + time.strftime('%d %b %Y', time.localtime(time.time() + 400 * 86400))
+        rows = [r for r in ob.collect(root, '', '', include_old=True, facts={})[0] if r['id'] == 's000000000003']
+        for name, text in (('open', ob.render(rows, 0)), ('status', ob.render_status([dict(r, priority='1', link='', done=0, total=1, simon=False, state=r['next']) for r in rows]))):
+            check(mark in text and 'by t2b' in text, f'{name} hides the date: {text[-300:]}')
+        sent = []
+        with patch.object(ob, 'live_terminals', return_value=None):
+            ob.typed_daily(root, lambda _root, text, *to: sent.append(text) or True)
+        check(sent and mark in sent[0] and 's000000000003' in sent[0] and 'by t2b' in sent[0], f'the daily list leaves it out: {sent}')
+        ob.store_add(root, dict(t='update', id='s000000000003', changes=dict(next=rows[0]['next'])))
+        check(ob.store_state(root)[0]['s000000000003']['next'].count('put off') == 1, 'a step copied back says it once')
+        sys.path.insert(0, str(Path(ob.__file__).parent))
+        import outcome_verification
+        held = outcome_verification.completion_problem(root, 'talk', 'All done.')
+        check('s000000000003 (fault, put off until' in held, f'the hand-back check hides the date: {held}')
+        ob.store_add(root, dict(t='recurrence', id='s000000000003', evidence='my page shows an error', offset=None))
+        check('put off' not in ob.store_state(root)[0]['s000000000003']['next'], 'he reported it again, so no date holds it')
 
 
 test_a_report_of_a_merged_pull_request_closes_itself()
@@ -558,7 +593,8 @@ test_a_revert_opens_the_report_again()
 test_our_own_rollback_reopens_and_a_revert_older_than_the_report_does_not()
 test_a_fault_row_takes_a_date_an_owner_and_a_step()
 test_a_report_that_was_no_fault_closes_only_on_a_readers_word()
-test_a_numbered_failed_test_is_no_report_of_a_fault()
+test_a_failed_step_he_sees_files_a_fault()
+test_a_fault_put_off_says_so_wherever_it_is_listed()
 test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 
