@@ -932,11 +932,13 @@ class Fleet(unittest.TestCase):
             sent = self.fleet_of(folder, {"t1": dict(address="t1", state="live"), "t3": dict(address="t3", state="finished")})
             wl.keep_texts("t8", [dict(to="t9", text="hello", at=1000, profile="p"), dict(to="t1", text="for a reader hc knows", at=1001, profile="p")])
             wl.keep_texts("t3", [dict(to="t9", text="DONE: by a worker that ended", at=1002, profile="p")])
+            wl.keep_texts("program", [dict(to="t91", text="the landing failed", at=1003, profile="p")])
             got = r.relay_lost(1100)
-            self.assertEqual([(to, text.rsplit("\n\n", 1)[1]) for to, text in sent], [("t17y", "DONE: by a worker that ended"), ("t1", "for a reader hc knows")])
-            self.assertEqual((got["late"], wl.nobody_kept()), ([], 1))
+            self.assertEqual(sorted((to, text.rsplit("\n\n", 1)[1]) for to, text in sent), [("t1", "for a reader hc knows"), ("t17y", "DONE: by a worker that ended"), ("t17y", "the landing failed")])
+            self.assertFalse(any("hc send program" in text for _, text in sent), "nobody can answer a program")
+            self.assertEqual((got["late"], wl.nobody_kept()), ([], ["hello"]))
             self.assertEqual(r.relay_lost(1000 + r.LOST_LATE_S + 60)["late"], [], "it waits for nobody")
-            self.assertEqual(len(sent), 2)
+            self.assertEqual(len(sent), 3)
             self.assertIn('"hello"', (wl.lost_dir() / "t8.json").read_text(), "it stays kept")
 
     def test_a_count_that_cannot_be_written_costs_no_hand_over(self):
