@@ -4493,7 +4493,7 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         on_mini = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=mac_env)
         import plistlib
         started = plistlib.loads(entry.read_bytes()) if entry.exists() else {}
-        user = 'gui/%d' % os.getuid()
+        user = 'gui/fixture'  # the fake `id` above
         check(on_mini.returncode == 0 and started.get('RunAtLoad') is True and started.get('AbandonProcessGroup') is True
               and started.get('ProgramArguments', [''])[-1] == 'exec "$HOME/.local/bin/hc" server start'
               and not {'KeepAlive', 'StartInterval', 'StartCalendarInterval'} & set(started)
