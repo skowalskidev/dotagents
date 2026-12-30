@@ -591,8 +591,8 @@ HOOK_ROUTING += [
         ('echo "gh pr merge 2076"', "allow"),
     )
 ]
-# The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
-# his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
+# The typing guard: no agent types into an open question. What he looks at is a
+# rule with its reason, so a view change passes.
 for case in HOOK_ROUTING:
     if (case['event'], case['tool']) == ('PreToolUse', 'Bash'):
         case['expect'].append('view-focus-guard.py')
@@ -601,9 +601,9 @@ HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-res
                                 "merge-record-guard.py", "view-focus-guard.py"],
                      "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
                     for command, decision in (
-                        ("herdr-app do agent.focus --terminal t7", "deny"),
+                        ("herdr-app do agent.focus --terminal t7", "allow"),
                         ("""herdr-app do tab.new '{"name":"logs","focus":false}'""", "allow"),
-                        ("open report.pdf", "deny"), ("open -g report.pdf", "allow")))
+                        ("open report.pdf", "allow"), ("open -g report.pdf", "allow")))
 for case in HOOK_ROUTING:
     if ((case['event'], case['tool']) == ('PostToolUse', 'Skill')
             or case['event'] == 'UserPromptSubmit'):

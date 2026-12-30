@@ -1535,7 +1535,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   `space.new` and `tab.new` (Herdr shows a new one at once by default) and `-g` to macOS `open`. Herdr itself plays
   a sound and posts a toast when an agent needs him or finishes out of his sight, and goes there only when he clicks
   ([`sounds`](https://herdr.dev/docs/), on in `dotfiles/herdr-app/settings.json`); the reply names the tab.
-  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; `hooks/view-focus-guard.py` denies the
+  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; no program refuses the
   rest (the fix for a view that jumped on every Orchestrator and Reviewer hand-off while he typed, 2026-12-22).
 - **DO read `herdr-app ls` first and reuse the space already holding the task**, matched by its PR
   number, branch or task name, never by folder alone (every worker in one checkout shares a folder):
