@@ -42,7 +42,7 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).
 - Show a visible change as a before/after screenshot in the same reply, unasked: words alone don't let him judge it
   (`/sk:work-ask-reply-in-full-before-after-artifact`).
-- A name you propose, or a word of his that differs from the industry's, comes with the standard term and its source.
+- A name you propose, or a word of his that differs from the industry's, comes once with the standard term and its source.
 - A pasted example shows what he means, not a spec. "Exactly", "to a T", "1:1" or "copy" means an exact replica
   (`references/workflow-loops.md` § Build from a supplied design source).
 

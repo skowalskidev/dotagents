@@ -35,8 +35,12 @@ AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader
                  "plan, and the answer to his next message carries it once. A new failure, block, risk or cost, a step only he can "
                  "take and a promised time that moved get one line each now; an alarm read only once says `one reading, being checked`. A "
                  "result he still waits for, and full text he asked for, stay whole. " + PICK)
-# His order as an agent hands it on: still his typed words, so it keeps his line.
-HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)|\bSimon (?:\([^)\n]{0,60})?typed\b", re.I)
+# His order as an agent hands it on (ask_binding.forward_text's head): still his typed words, so it keeps his line. A report that
+# only says "Simon typed ..." is the agent's.
+HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)"
+                       r"|(?:^|[>\]])[ \t]*FORWARD from [^\n(]{1,80}\(Simon typed\b", re.M)
+# Programs whose notes run over several lines: under these heads no line is his.
+PROGRAM_NOTE = re.compile(r"\[from (?:lost-report|obligation safety net|supervisor queue audit|the plan check)\]")
 ROLE_OPENER = re.compile(r"\A\W*(?:orchestrator|reviewer)\s*[,:](?![^\n]*\bfrom\b[^\n]*\bt\d)", re.I)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
@@ -77,6 +81,8 @@ def from_agent(prompt):
     # A wrapped message with words after its closing tag carries something he wrote.
     if text.startswith("<"):
         return not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+    if PROGRAM_NOTE.match(text):
+        return True
     # Without a wrapper nothing shows where the sender stops: lines under a "[from …]" head may be his, and so may one line
     # that only opens with a role's name ("Orchestrator: what's waiting on me?").
     one_line = "\n" not in text

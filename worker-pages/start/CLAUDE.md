@@ -81,7 +81,7 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
   checked twice: he acts on it (`references/research.md` § Verify before answering).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).
 
-- A name you propose, or a word of his that differs from the industry's, comes with the standard term and its source.
+- A name you propose, or a word of his that differs from the industry's, comes once with the standard term and its source.
 - A pasted example shows what he means, not a spec. "Exactly", "to a T", "1:1" or "copy" means an exact replica
   (`references/workflow-loops.md` § Build from a supplied design source).
 
