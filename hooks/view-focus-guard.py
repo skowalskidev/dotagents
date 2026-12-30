@@ -162,6 +162,22 @@ def closed_to_keys(address):
         return True
 
 
+def keep_sends(command, cwd, typed):
+    """The messages of a refused command to the terminals it would have typed into are kept and go out once the question is closed
+    (bin/session-reaper.py relay_lost). Said in the refusal; "" when there were none or they could not be kept."""
+    try:
+        import agent_sends
+        import worker_liveness
+        now = time.time()
+        texts = [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(agent_sends.sends_in(command, cwd)[0])
+                 if to in typed and text.strip()]
+        if not texts:
+            return ""
+        return " Your message is kept. " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), texts)
+    except Exception:  # noqa: BLE001 - the refusal stands without it
+        return ""
+
+
 def view_changes(command, cwd="", depth=0, parser=None):
     """[(what, the names of the thing it shows, login)] for each part of the command that moves his view, and
     (what, [terminal], KEYS) for each that types into a terminal."""
@@ -386,7 +402,7 @@ def main():
             orchestrator_log.signal("typed-call", refused=refused)
         if refused:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
-                                                     "permissionDecisionReason": OPEN_THERE}}))
+                                                     "permissionDecisionReason": OPEN_THERE + keep_sends(command, payload.get("cwd") or "", typed)}}))
             return 0
         found = [one for one in found if one[2] != KEYS]
         if not found:

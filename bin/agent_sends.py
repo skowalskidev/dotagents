@@ -7,8 +7,8 @@ stores such a message as origin human, typed, exactly like his own, so the text 
 2026 an agent's own scheduled wake-up made three merge orders the same way.
 
 WHAT:
-  1. The label travels with the message. bin/worker_liveness.py refuses an `hc send` from a session hc does not
-     recognise until its text starts with "[from <name>]"; our own scripts add it.
+  1. The label travels with the message. bin/worker_liveness.py puts "[from <name>]" in front of an `hc send` text from
+     a session hc does not recognise, and refuses only a command it can't label for certain; our own scripts add it.
   2. Every send is noted on the machine it leaves (a SHA-256 of the text, its time and recipient, never the text), kept
      KEEP_S. A note matches only a prompt that arrives there within WINDOW_S, so his own later words are his.
   3. not_his() runs before a prompt may order anything. It is an agent's when the text matches a note here or on another

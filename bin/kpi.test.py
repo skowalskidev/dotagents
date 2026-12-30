@@ -826,6 +826,7 @@ def test_orchestrator_day_counts_what_should_stay_with_an_area():
         got = kpi.orchestrator_day(chat, "2026-01-10", roles={"t10"}, tops={"t9"})
         check((got["productionReads"], got["sent"], got["started"], got["received"]) == (1, 1, 0, 1),
               f"one production read, one message to a worker and one from it: {got}")
+        check(got["workerMessages"] == 1, f"a worker that writes to it is no fault: {got}")
         check((got["otherAreaRows"], got["otherAreaRowsDistinct"]) == (2, 1), f"an area's row and queue item: {got}")
         check((got["asksAnswered"], got["linesToAnswerTotal"]) == (1, 4), f"lines and calls before the answer: {got}")
         log = temp / "orchestrator-log.jsonl"

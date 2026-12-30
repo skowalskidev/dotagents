@@ -218,9 +218,38 @@ with patch.dict(os.environ):
     check(not wl.untagged_sender('done', get=lambda c, **_: {} if c[-1] == 't4' else {'reported': True}, to='t4'),
           'a receiver nobody could look up was called unknown')
     with patch.object(wl, 'hc_json', side_effect=lambda c, *a, **k: known(c)):
-        check(wl.send_hook({'hook_event_name': 'PreToolUse', 'tool_input': {'command': "hc send box/t2 'REPORT: done'"}}).startswith(wl.UNTAGGED),
-              'the check before a send did not look at the receiver')
-        check(wl.dispatch('box/t2', 'REPORT: done')['next'].startswith(wl.UNTAGGED), "our own sender did not look at the receiver")
+        import contextlib as _cl
+        import io as _io
+        import agent_sends as _sends
+        import time
+        def hooked(command):
+            out, payload = _io.StringIO(), {'hook_event_name': 'PreToolUse', 'session_id': 'abcdef1234', 'tool_input': {'command': command}}
+            with _cl.redirect_stdout(out), patch('sys.stdin', _io.StringIO(json.dumps(payload))), patch.object(wl, 'count_sends'), \
+                    patch('machine_allocator.restart_holds', return_value=''):
+                wl.main(['delivery-hook'])
+            return json.loads(out.getvalue() or '{}').get('hookSpecificOutput', {})
+        for bare, want in (("hc send box/t2 'REPORT: done'", "hc send box/t2 '[from t1] REPORT: done'"),
+                           ('hc send box/t2 "the plan is wrong" && hc send --force box/t2 "[from w-1] x"',
+                            'hc send box/t2 "[from t1] the plan is wrong" && hc send --force box/t2 "[from w-1] x"'),
+                           ("hc send box/t2 \"$(cat <<'E'\nthe plan is wrong\nE\n)\"", "hc send box/t2 \"[from t1] $(cat <<'E'\nthe plan is wrong\nE\n)\"")):
+            got = hooked(bare)
+            check(got.get('updatedInput', {}).get('command') == want and 'permissionDecision' not in got
+                  and want in got.get('additionalContext', ''), f'an unnamed send does not get its name: {got}')
+        with patch.dict(os.environ, AGENT_HOOK_HOST='codex'):
+            got = hooked("hc send box/t2 'REPORT: from codex'")
+            check(got.get('permissionDecision') == 'deny' and got['permissionDecisionReason'].startswith(wl.UNTAGGED) and 'updatedInput' not in got,
+                  f'Codex drops a rewrite, so an unnamed send would go out bare: {got}')
+        check(_sends.seen(_sends.digests('REPORT: done'), time.time()) and _sends.seen(_sends.digests('[from t1] REPORT: done'), time.time()),
+              'a labelled send is not known as an agent\'s, with and without its label')
+        for unsure in ("hc send box/t2 $WORDS", "echo \"hc send box/t2 'x'\"; hc send box/t2 $(cat f)", "hc send box/t2 '/sk:ship-pr merge #12'"):
+            check(hooked(unsure).get('permissionDecision') == 'deny', f'a send nobody can label went out bare: {unsure}')
+        with patch.object(wl, 'pending_path', return_value=wl.Path('/nonexistent/x')), patch('machine_allocator.restart_holds', side_effect=RuntimeError('past the label')):
+            try:
+                refused = wl.dispatch('box/t2', 'REPORT: done')
+            except RuntimeError:
+                refused = {}
+            check(not refused, f"our own sender still refuses instead of adding the name: {refused}")
+            check(wl.dispatch('box/t2', '/sk:x merge #12')['next'].startswith(wl.UNTAGGED), 'a command got a label that breaks it')
 check(wl.report_flags('ETA in 8 minutes', 'Asia/Bangkok') == [], 'relative duration was flagged')
 check(wl.report_flags('READY at 03:09 +07', 'Asia/Bangkok') == [], 'Simon-zone time was flagged')
 check(wl.report_flags('READY at 03:09 Asia/Bangkok', 'Asia/Bangkok') == [], 'named Simon zone was flagged')
@@ -256,7 +285,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')
     # A worker's refused report is kept and marked on its own terminal (asus/t9c, #1757, 22 Dec 2026).
     refused = 'Exit code 3\n{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal \\"t1\\""}}'
-    parents, ran = {'box/t9': 't1', 't5': 'box/t9'}, []
+    parents, ran, handed = {'box/t9': 't1', 't5': 'box/t9'}, [], []
     def label(argv, **_):
         ran.append(argv)
         return subprocess.CompletedProcess(argv, 0, '', '')
@@ -264,17 +293,21 @@ with tempfile.TemporaryDirectory() as tmp:
         with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.dict(os.environ, HC_TERMINAL_ID=me), \
                 patch.object(wl.subprocess, 'run', side_effect=label), \
                 patch.object(wl, 'hc_json', side_effect=lambda c, *a, **k: {'parent': parents.get(c[-1])}):
-            return wl.lost_report({'hook_event_name': event, 'tool_input': {'command': command}, 'error': error}, run=label)
+            return wl.lost_report({'hook_event_name': event, 'tool_input': {'command': command}, 'error': error}, run=label, start=lambda *a, **_: handed.append(a[0][-1]))
     said = failed("hc send t1 '#1757 done, PASS'")
     kept = Path(tmp) / 'lost-reports' / 'box_t9.json'
     check('REPORT NOT DELIVERED to t1' in said and 'final message' in said, f'a refused report stayed silent: {said}')
-    check(kept.exists() and json.loads(kept.read_text())['text'] == '#1757 done, PASS', 'the refused report was not kept')
+    texts = lambda path: [r['text'] for r in json.loads(path.read_text())]  # noqa: E731
+    check(kept.exists() and texts(kept) == ['#1757 done, PASS'], 'the refused report was not kept')
+    check(handed == ['relay-lost'], f'the hand-over did not start at once: {handed}')
     check(ran == [['hc', 'label', 'box/t9', 'report.lost=1', f'report.file={kept}']], f'the terminal was not marked: {ran}')
-    for why, got in (('its own worker', failed("hc send t5 'go on'")), ('a leader has no parent', failed("hc send t9 'go'", me='t1')),
-                     ('another failure', failed("hc send t1 'x'; false", error='Exit code 1')), ('no send', failed('false')),
-                     ('two sends', failed("hc send t1 'a' ; hc send t2 'b'"))):
+    for why, got in (('its own worker', failed("hc send t5 'go on'")), ('another failure', failed("hc send t1 'x'; false", error='Exit code 1')), ('no send', failed('false'))):
         check(got == '', f'marked as a lost report: {why}')
     check(len(ran) == 1, 'a message that is no lost report marked a terminal')
+    failed("hc send t1 'a' ; hc send t2 'b'")
+    check(texts(kept) == ['#1757 done, PASS', 'a', 'b'], f'of two sends each is kept, and the first report stays: {texts(kept)}')
+    failed("hc send t8 'the walk is wrong'", me='t1')
+    check(texts(kept.with_name('t1.json')) == ['the walk is wrong'], 'a sender with no parent lost its message')
 class Response(BytesIO):
     status = 200
 with patch('urllib.request.urlopen', return_value=Response(b'head-new plane=E')) as request:

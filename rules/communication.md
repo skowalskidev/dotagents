@@ -14,7 +14,7 @@ per question and point he wrote, mid-run ones too, in his order, before status:*
 "you're right" or "correction: …"; **a check ask ("ensure it works", "see if X") ends with one bold
 `Yay: …`/`Nay: …`.** Answer a question-only message before any tool call. `references/tldr-report-formats.md` § Answer the prompt.
 **DO answer a background-event turn with no new outcome, decision or ask with nothing or one line naming
-the new fact; worker progress is none (orchestrator skill).**
+the new fact; worker progress is none for him, but may change the plan (orchestrator skill).**
 **DO label an item waiting on Claude or CI `nothing needed from you`.** DON'T leave a pending ask only in a trailing status list.
 DO keep authorized work out of `Action needed`: `references/tldr-report-formats.md` § Human-facing messages.
 **DO write a message for a person other than Simon, or a draft he sends as himself: line 1 is the ask, or the

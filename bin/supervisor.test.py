@@ -88,7 +88,6 @@ class OverdueRowsAcrossRoots(Base):
         super().setUp()
         import obligations, config_home
         self.ob, self.config_home = obligations, config_home
-        held=mock.patch.object(obligations,'QUIET_LISTS',False);held.start();self.addCleanup(held.stop)  # these cases run at any hour
         self.registry = self.tmp/'obligation-ledgers.txt'
         patcher=mock.patch.object(obligations,'REGISTRY',self.registry);patcher.start();self.addCleanup(patcher.stop)
         self.root=self.tmp/'shop';(self.root/obligations.STORE).parent.mkdir(parents=True)
@@ -142,7 +141,8 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual((len(self.sent),result['due'],result['unknown']),(1,330,330))
         text=self.sent[0][1]
         self.assertIn('330 rows new or changed; 30 of the 330 are asks he typed; 330 with unknown fields',text)
-        self.assertEqual(named(text),[f'request-{i:03}' for i in range(20)]+[f'handoff-{i:03}' for i in range(5)])
+        self.assertEqual(named(text),[f'request-{i:03}' for i in range(20)]+[f'handoff-{i:03}' for i in range(self.ob.ALERT_NAMED)])
+        self.assertIn('290 more are not named here',text)
         self.assertIn('obligations.py open --all --root',text)
         self.assertEqual(self.passing(11001)['overdue_rows']['sent'],0)
         self.passing(11000+self.ob.ALERT_GAP_S)

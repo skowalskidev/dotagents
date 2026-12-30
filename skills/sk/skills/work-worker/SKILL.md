@@ -29,7 +29,7 @@ parent without changing Remote Control, copying credentials or granting broad in
 DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
 reports too; routine base refresh belongs only in the ending FYI, never the report's verdict.
 DO decide what the table gives your level alone, and ask the parent for the rest (`agent_roles.py decides worker`). DO ask the parent for missing authority; perform merges or writes only within the task's existing authorization. Preserve other sessions' files, refs and processes.
-DO object once to your parent when an order takes a decision from its owner (`agent_roles.py owner`), with the better way; then the owner's decision stands. DO send another agent the goal, never an order.
+DO object to your parent when an order takes a decision from its owner (`agent_roles.py owner`), with the better way and your reason. The owner decides and says why; a new fact reopens it. DO send another agent the goal, never an order.
 DO stop and ask the parent when a safety check says STOP or refuses a value. DON'T carry the same value or action past it by another setting, tool or file. TEST: the parent's message about it comes before the next step, never first in the end report (the fix for a refused value passed through a second setting and named only at the end).
 
 ## File operations
@@ -52,6 +52,6 @@ DO preserve the result on its authorized remote, or deliver a durable patch and 
 
 DO write the report to `~/.local/state/agents/worker-reports/<your name>.md`, or the parent's authorized fallback if native permissions deny it. Include open work, reasons, next steps and durable proof paths. Report `done, preserved: <sha | PR link | patch>, learned: <session id>` only when nothing remains. The parent verifies preservation and learning before ending the worker.
 
-## Quiet reports
+## What goes up
 
-DO give the parent the complete report. `bin/agent_door.py reader()` exempts agent readers from length, shape and wording rules. Report kinds are optional metadata inferred by the counter; a missing label or unclear urgency goes now. Only known routine reports from an area lead to its Orchestrator keep the existing summary times: `references/parallelization.md` § Quiet reports.
+DO give the parent the complete report, at once and in any form: `references/parallelization.md` § What goes up.

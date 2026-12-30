@@ -183,8 +183,9 @@ def merge_brief(item):
             '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; run '
             '/sk:ship-full-detailed-workflow at its tier on the head, push, out of draft, CI once, then '
             '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
-            'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls; message nobody but your parent.\n'
-            'Report to t1 with hc send: merge sha, deploy run, smoke. Never address Simon.'
+            'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls.\n'
+            'Report to your parent with hc send: merge sha, deploy run, smoke. A finding that changes the plan, a risk, or no '
+            'answer in 10 minutes also goes to the Orchestrator (`agent_roles.py send orchestrator`). Never address Simon.'
             % (pr, item['id'], item.get('item', ''), 'It is %s. Prove it before the merge.\n' % item['conditional'] if item.get('conditional') else '', pr))
 
 

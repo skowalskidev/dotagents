@@ -145,7 +145,14 @@ class TheDatabaseOnlyHolds(Case):
         said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
         self.assertTrue(took < 3 and at_once and "not read: the config database (Late" in said and "deny" not in said, (said, took))
         said, took, at_once, order = self.hook(2, early=lambda *_: time.sleep(20))
-        self.assertTrue(took < 3 and at_once and "could not be judged in 2 s" in said and order == ["early"], (said, took))
+        self.assertTrue(took < 5 and at_once and "Too slow, not refused: it could not be judged in 2 s, tried 2 times" in said and order == ["early"] * 2, (said, took))
+        tries = []
+        said, took, at_once, order = self.hook(4, early=lambda *_: tries.append(1) or (time.sleep(20) if len(tries) == 1 else []) or [])
+        self.assertTrue(took < 6 and "deny" not in said and order == ["early", "early", "database"], ("a second try that answers in time decides", said, took))
+        self.assertTrue(at_once, "what hung in the first try keeps the program alive after its answer")
+        self.gate("Money: missing")
+        self.assertIn("deny", self.hook(2)[0], "a try that ends still holds what is open")
+        self.gate()
         said, took, _, order = self.hook(4, early=lambda *_: time.sleep(1.5) or ["still said"])
         self.assertTrue(order == ["early"] and "no time left" in said and "still said" in said and "deny" not in said, (said, took))
 
@@ -154,7 +161,7 @@ class TheDatabaseOnlyHolds(Case):
         with patch.object(guard, "verdict", return_value=("", dict(repo=REPO, pr="7", head=H, order="o7", note=[], unread={}, folders=[], alert=""), None)), \
                 patch.object(mr, "leave_note", side_effect=lambda **_: time.sleep(20)):
             said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
-        self.assertTrue(took < 5 and at_once and "could not be judged in 4 s" in said, (said, took))
+        self.assertTrue(took < 9 and at_once and "could not be judged in 4 s" in said, (said, took))
 
     def test_a_result_dated_in_the_future_holds_nothing_for_ever(self):
         self.gate()
@@ -459,6 +466,7 @@ HIS_WORDS = {
         ["don't merge it", "resume merging"], ["don't merge it", "you can merge again"],
     ],
     ("-mmm", "----"): [
+        "hold #7",
         "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
         "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
         "don't merge any PRs yet", "hold merging until I say", ["stop merging", "go"], ["stop merging", "continue"], ["hold everything", "go"],
@@ -474,7 +482,7 @@ HIS_WORDS = {
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
-        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7", "hold #7 until morning",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7 until morning",
         "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
@@ -1861,7 +1869,7 @@ class ALockNobodyLetsGo(Ordered):
         self.assertEqual(said, {})
         self.assertLess(took, 8)
 
-    def test_with_everything_hung_the_answer_comes_within_13_and_a_half_seconds(self):
+    def test_with_everything_hung_the_answer_comes_after_the_second_try(self):
         self.gate("Money: missing", seen=["Money: missing"])
         (self.dir / "machines.json").write_text(json.dumps({"machines": [{"name": "far", "boundary": "shared"}]}))
         locked_for_good(self, mr.path())
@@ -1872,7 +1880,7 @@ class ALockNobodyLetsGo(Ordered):
             began = time.monotonic()
             p = subprocess.run([sys.executable, str(GUARD)], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(self.shop)}),
                                capture_output=True, text=True, timeout=HOST_S)
-            self.assertLess(time.monotonic() - began, 13.5, command)
+            self.assertLess(time.monotonic() - began, 26.5, command)
             self.assertEqual(json.loads(p.stdout)["hookSpecificOutput"]["permissionDecision"], "deny", (command, p.stdout, p.stderr))
 
     def hook(self, **patched):
@@ -1935,7 +1943,7 @@ class ALockNobodyLetsGo(Ordered):
         settings = json.loads((ROOT / "settings.json").read_text())["hooks"]["PreToolUse"]
         limits = [HOST_S, *(h["timeout"] for one in settings for h in one["hooks"] if "merge-record-guard" in h["command"])]
         self.assertEqual(len(limits), 2)
-        self.assertLessEqual(guard.LAST + guard.AFTER, min(limits) - 2, "2 s stay for the start of the program")
+        self.assertLessEqual(guard.LAST * guard.TRIES + guard.AFTER, min(limits) - 2, "2 s stay for the start of the program")
         self.assertLess(guard.WAIT, guard.LAST - guard.LIMIT + 1)
 
 
