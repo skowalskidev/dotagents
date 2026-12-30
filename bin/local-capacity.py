@@ -2554,8 +2554,8 @@ def rooms(root, own=None):
     return out
 
 
-def ask_room(root, kind, owner, gib=None, cores=None):
-    """A run's own record. What it needs comes from measured runs of its kind (finish_time.need). When the same step waited until a
+def ask_room(root, kind, owner, gib=None, cores=None, step=None):
+    """A run's own record. What it needs comes from measured runs of its very command (finish_time.need). When the same step waited until a
     moment ago and gave up or was killed, it takes that place in the line back."""
     import finish_time
     asked, what = time.time(), "%s by %s" % (kind, owner)
@@ -2570,7 +2570,7 @@ def ask_room(root, kind, owner, gib=None, cores=None):
                     break
         except (OSError, ValueError, KeyError):
             continue
-    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl")
+    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl", step)
     return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
                                             "runs": False, "pid": os.getpid(), "what": what}}
 
@@ -3209,7 +3209,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
     share = step_share(root, command, owner, level)  # asked again at every try: "this first" moves a waiting run up
     if "room" not in metrics:
         import finish_time
-        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner)
+        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner, step=finish_time.step_of(command, os.getcwd()))
     metrics["room"]["row"]["rank"] = ROOM_RANK[share[0]]
     admission = {"room": metrics["room"]}
     token = acquire(root, owner, os.getpid(), simulator, child_pending=True, allow_bridge=True,
@@ -3445,7 +3445,7 @@ def run_estimate(root, command, owner=None):
         expected = finish_time.expected_run(command, root / "telemetry.jsonl")
         import machine_allocator
         place = machine_allocator.item_place(machine_allocator.read_hold(), os.getcwd(), **step_words(command, owner))[0]
-        return dict({"kind": finish_time.kind_of(command)}, **({"expected_seconds": expected} if expected else {}),
+        return dict({"kind": finish_time.kind_of(command), "step": finish_time.step_of(command, os.getcwd())}, **({"expected_seconds": expected} if expected else {}),
                     **({"place": place} if place is not None else {}))
     except Exception:  # noqa: BLE001 - an estimate never costs the run its row
         return {}

@@ -4256,13 +4256,39 @@ class RoomTests(unittest.TestCase):
             room["path"].unlink()
             os.close(room["fd"])
 
-    def test_what_a_kind_needs_is_learned(self):
+    def test_what_a_command_needs_is_learned_from_its_own_runs(self):
         import finish_time
-        log = self.root / "telemetry.jsonl"
-        self.assertEqual(finish_time.need("build", log), finish_time.FIRST_NEED["other"])
-        rows = [{"event": "result", "result": 0, "kind": "build", "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
+        log, step = self.root / "telemetry.jsonl", finish_time.step_of(["npm", "run", "build"], "/w/one")
+        self.assertEqual(finish_time.need("build", log, step), finish_time.FIRST_NEED["other"])
+        rows = [{"event": "result", "result": 0, "kind": "build", "step": step, "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
         log.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        self.assertEqual(finish_time.need("build", log), (1.2, 1.5))
+        self.assertEqual(finish_time.need("build", log, finish_time.step_of(["--", "npm", "run", "build"], "/w/one")), (1.2, 1.5))
+        for other in (finish_time.step_of(["npm", "run", "build"], "/w/two"), finish_time.step_of(["npm", "run", "build", "--all"], "/w/one"), None):
+            self.assertEqual(finish_time.need("build", log, other), finish_time.FIRST_NEED["other"], "another command's runs set what it reserves")
+
+    def test_three_builds_within_seconds_after_three_tiny_runs_start_one_after_the_other(self):
+        """31 Dec 2026: three steps that only waited had taught the Mac that a step needs 0.16 GiB, so three heavy ones would have started together."""
+        builds, started, waited, real = [["sh", "-c", "sleep .%d" % n] for n in (1, 2, 3)], [], [], gate.launch_granted
+
+        def launch(command, *rest):
+            started.append(command)
+            for other in builds[1:] if command == builds[0] else ():  # they ask while the first one runs
+                try:
+                    gate.run_command(self.root, "build%s" % other[2][-1], None, other, wait_seconds=0)
+                except gate.Busy as busy:
+                    waited.append(str(busy))
+            return real(command, *rest)
+        with mock.patch.object(gate, "launch_granted", launch), mock.patch.object(gate, "admission_guard"), \
+                mock.patch.object(gate, "room_reading", return_value=({"mem_available_gib": 8.0}, 8.0)), \
+                mock.patch.object(gate, "observe_booted", return_value=[]), mock.patch.object(gate, "log_refusal"), \
+                mock.patch.object(gate, "reclaim_under_pressure", return_value=[]), mock.patch("sys.stderr", new_callable=io.StringIO):
+            with mock.patch.object(gate, "step_use", return_value={"gib": .16, "cores": .02}):
+                self.assertEqual([gate.run_command(self.root, "tiny", None, ["true"]) for _ in range(3)], [0, 0, 0])
+            self.assertEqual(gate.run_command(self.root, "build1", None, builds[0]), 0)
+            self.assertEqual(started[3:], builds[:1], "heavy steps started together")
+            self.assertEqual(len(waited), 2)
+            self.assertIn("it needs 2.5 GiB and 2.0 cores", waited[0])
+            self.assertEqual(gate.run_command(self.root, "build2", None, builds[1]), 0)
 
 
 class HeavyHoldTests(unittest.TestCase):

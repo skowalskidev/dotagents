@@ -258,9 +258,10 @@ DO hold a heavy step only on what the machine can't settle itself (`start_reason
 with under 10 GiB free, since swap grows into it. DON'T add one for load, the number of steps or agents, or swap in use.
 
 DO let every step ask for room first (`take_room`): he throws in any number of tasks and no machine chokes (Simon, 31 Dec 2026: "you
-know not to do all of them at once and get choked up"). A step keeps the memory and cores its kind needs free from the moment it
-starts, because its load shows only later: three heavy starts within seconds took the Mac to load 718. What it needs is measured: nine in
-ten past runs of its kind on that machine (`finish_time.need`), a careful first figure before three runs. It starts when that fits beside
+know not to do all of them at once and get choked up"). A step keeps the memory and cores it needs free from the moment it
+starts, because its load shows only later: three heavy starts within seconds took the Mac to load 718. What it needs is measured: what nine
+in ten past runs of the very same command in that folder stayed under (`finish_time.need`), a careful first figure before three runs.
+Other commands say nothing about it: three small ones had taught the Mac 0.16 GiB for every unknown step. It starts when that fits beside
 what runs and what those before it in the line need, and on the Mac beside 4 GiB and 2 cores kept for him (`HIS_SHARE`). While the
 kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
 The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself for up to
