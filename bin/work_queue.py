@@ -4415,7 +4415,8 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
     if record:
         alloc.log_rows(journal)
     return kept, ([f'SETTLED: {retired} finished row(s) retired, {requeued} row(s) without a live worker requeued'
-                   ] if journal else [])
+                   ] if journal else []) + [f"ended asks of other projects take no row away: the list of asks in {home} can't be read whole"
+                                            for home, (_, ids) in lists.items() if ids is None]
 
 
 def restart_from_lost_machines(rows, root, hc_state, prs, terms, ts):

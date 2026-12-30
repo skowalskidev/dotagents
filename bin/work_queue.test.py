@@ -2295,17 +2295,19 @@ class SourceSettlesRow(unittest.TestCase):
             rows = [dict(row('ob gone'), cwd=str(root)), row('ob gone'), dict(row('ob both'), cwd=str(root)),
                     dict(row('ob open'), cwd=str(root)), dict(row('ob gone'), cwd='/p/third', at=1), row('gone by name')]
 
-            def left():
+            def left(unread=None):
                 with patch('obligations.store_roots', return_value=[here, other]), patch('obligations.pr_states', return_value={}):
-                    return [(r['label'], r.get('cwd')) for r in wq.settle_rows([dict(r) for r in rows], root, self.UP, (), {}, self.NOW)[0]]
+                    kept, notes = wq.settle_rows([dict(r) for r in rows], root, self.UP, (), {}, self.NOW)
+                self.assertEqual([n.split(' in ')[1] for n in notes if 'list of asks' in n], [f"{unread} can't be read whole"] if unread else [])
+                return [(r['label'], r.get('cwd')) for r in kept]
             kept = [(r['label'], r.get('cwd')) for r in rows]
             self.assertEqual(left(), kept[2:])      # in two lists, open, another project's row and a plain name all stay
             whole = (here / obligations.STORE).read_text()
             (here / obligations.STORE).write_text(whole + '{"t": "open", "id": "go')
-            self.assertEqual(left(), kept)          # the ask can stand in the list that can't be read whole
+            self.assertEqual(left(here), kept)      # the ask can stand in the list that can't be read whole
             (here / obligations.STORE).write_text(whole)
             (other / obligations.STORE).write_bytes(b'\xff\xfe not a list')
-            self.assertEqual(left(), kept)          # a list nobody can read deletes nothing
+            self.assertEqual(left(other), kept)     # a list nobody can read deletes nothing, and the check names it
 
     def test_hand_work_naming_a_finished_pr_waits_by_name_and_is_never_deleted(self):
         root = self.row['cwd']
