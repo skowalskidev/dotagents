@@ -49,8 +49,9 @@ when the line says it pushes out one he agreed to. A merge he ordered goes in at
 - Number 1 gets every machine and worker it can really use, cut into parallel parts. What is left over goes to 2, then to 3.
 - A row further down starts when all above it wait for something no machine speeds up, or can't use the room that is free. It is an order: no cap,
   no refusal, no machine idle for it.
-- The leads hand out by it, for the config's own work too. Until the queue reads the list itself, give it the first pull requests of the list:
-  `work_queue.py order <#n> <#n> <#n> --reason "place 1 to 3 of his list"`, again after each change.
+- The queue starts by it on every machine, and the leads hand out by it, for the config's own work too.
+- It runs day and night without his `ok`. Simon, 31 Dec 2026: "so will you keep working till i come back tomorrow? and not wait for me to approve the
+  priorities plan?" A row that needs his merge word is brought to ready, then the next one is taken. Only a merge without his word, money, production and a message to people wait for him.
 - `priorities.py set <name> --done "<what shows it>"` when it is live. A pull request ends by itself when GitHub shows it merged or closed.
 
 ## 5 · Status and evening

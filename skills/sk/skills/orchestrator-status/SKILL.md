@@ -67,7 +67,7 @@ answering a test or review question holds no test steps and issues the hand-off,
 ## The order of the day
 
 DO run `/sk:plan-set-priorities` with his first message of the day, or at 09:00 his time when none came, unasked, and give each new wish of his its
-place at once. The areas work down that one list. TEST: no day has work started before the list of that day was shown.
+place at once. The areas work down that one list day and night, shown or not: his `ok` or a move changes the order from then on, and no work waits for it.
 
 ## Every turn
 
