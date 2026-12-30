@@ -3020,8 +3020,9 @@ def check_automatic_config_repair_lifecycle() -> None:
 
 def check_connector_capability_before_auth() -> None:
     """Catch conflicting auth shortcuts and weakened evidence routes in the owning instructions."""
-    result = run([sys.executable, str(ROOT / 'bin/connector_fallback.test.py')])
-    check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
+    for name in ('bin/connector_fallback.test.py', 'bin/connector_fresh.test.py'):
+        result = run([sys.executable, str(ROOT / name)])
+        check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
 
 
 def check_native_worktrees_keep_external_owned_checkouts() -> None:
