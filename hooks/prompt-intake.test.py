@@ -167,6 +167,31 @@ class TypedNeverLost(unittest.TestCase):
                 break
         self.assertEqual(self.orders(), ["101"])
 
+    def test_a_second_timer_signal_cannot_stick_the_hook(self):
+        """The script's timer signals the group and then the process. The second signal met the first one's wait, and the hook never
+        ended: his prompt stood until the host gave up."""
+        code = '''import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import prompt_hook
+def dispatch(payload):
+    child = subprocess.Popen(["/bin/sleep", "20"], start_new_session=True)
+    prompt_hook.ACTIVE.add(child)
+    reap = child._try_wait
+    def again(flags):  # the second signal, while the first one waits for the child
+        child._try_wait = reap
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+        return reap(flags)
+    child._try_wait = again
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)
+prompt_hook.dispatch = dispatch
+sys.exit(prompt_hook.main(["dispatch"]))
+'''
+        done = subprocess.run(["/usr/bin/python3", "-c", code, str(self.there / "bin")], input="{}", text=True, capture_output=True,
+                              timeout=15, env=self.env)
+        self.assertEqual(done.returncode, 143, done.stderr)
+
     def test_a_hold_is_recovered_the_same_way(self):
         self.lost("don't merge #101")  # with the #: a bare "don't merge 101" is left to the model step, here as when typed
         self.next_pass()

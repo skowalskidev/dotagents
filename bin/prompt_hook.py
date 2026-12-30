@@ -509,8 +509,10 @@ def main(argv):
                 except OSError:
                     pass
                 def stop(_signum, _frame):
+                    # No wait here: the script's second signal would meet the first one's wait and the hook would never end.
                     for process in list(ACTIVE):
-                        _kill(process)
+                        with contextlib.suppress(OSError):
+                            os.killpg(process.pid, signal.SIGKILL)
                     os._exit(128 + signal.SIGTERM)  # hooks/prompt-intake.sh then takes its saved message up itself
                 signal.signal(signal.SIGTERM, stop)
             payload = json.loads(sys.stdin.buffer.read())
