@@ -167,8 +167,8 @@ CRITERIA: list[tuple[str, str]] = [
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
-     "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
-     "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
+     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start "
+     "with the task on it, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
      "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
@@ -2889,13 +2889,13 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
           + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
-    for key in ("'fill_reserve_slots': 1", "'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
+    for key in ("'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
         check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
     check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
           "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
     par = flat("references/parallelization.md")
     for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
-                     "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
+                     "no daemon, the turn boundary is the clock"):
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
     skill = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
