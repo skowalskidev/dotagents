@@ -188,8 +188,6 @@ def standing() -> list:
                 why="no limit any more, nothing reads it" if unread else
                 f"the time his words name is over; back to {change.get('from')}" if over else "stays until he lifts it")
     for root in sorted({Path(ledger).parent.parent for ledger in obligations.registered()}):
-        if not (root / decision_ledger.STORE).exists():
-            continue
         for row in decision_ledger.replay(root).values():
             if row.get("status") in ("recorded", "active", "pending"):
                 over = pause_over(row)
