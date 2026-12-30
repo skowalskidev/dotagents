@@ -145,7 +145,7 @@ case "${{@: -1}}" in
  "bash -s") echo os=linux; echo me=ann; for f in github claude codex first; do [ -e {t}/$f ] && echo $f=yes; done; cat > /dev/null ;;
  *"gh auth login"*) echo "First copy your one-time code: AB12-CD34"; echo "Open https://github.com/login/device in your browser"; read -r x; touch {t}/github ;;
  *"claude auth login"*) echo "visit: https://claude.ai/oauth/authorize?code=true "; printf "Paste code here: "; read -r x; [ "$x" = good ] && touch {t}/claude ;;
- *".agents && claude") printf "Text style? "; read -r x; touch {t}/first ;;
+ *"; claude; "*"git checkout -q -- settings.json") printf "Text style? "; read -r x; touch {t}/first ;;
  *"codex login"*) echo "Open https://auth.openai.com/codex/device "; echo " Code: WXYZ-12345"; read -r x; touch {t}/codex ;;
 esac
 """)

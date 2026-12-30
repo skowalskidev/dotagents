@@ -251,9 +251,10 @@ def github_key(argv, machine, repo, email):
 
 
 def first_start(terminal):
-    """A new user's first chat shows pages that no agent answers (31 Dec 2026: the first job on the shared Mac mini stood at them)."""
+    """A new user's first chat shows pages that no agent answers (31 Dec 2026: the first job on the shared Mac mini stood at them).
+    It writes the picked style into the config's settings.json, and a changed file there stops every config update: a clean one is put back."""
     print("Claude opens here. Press Enter on the text style and on the pages after it, then type /exit.")
-    subprocess.run([*terminal, PATHS + "cd ~/.agents && claude"])
+    subprocess.run([*terminal, PATHS + "cd ~/.agents && was=$(git status --porcelain settings.json); claude; [ -n \"$was\" ] || git checkout -q -- settings.json"])
 
 
 def signin(machine, profile, repo=None):
