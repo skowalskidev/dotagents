@@ -28,6 +28,7 @@
       "hard_stop": "his merge word",
       "type": "command",
       "command": "$HOME/.agents/hooks/merge-record-guard.py",
+      "own_start": "merge|pullrequest|graphql",
       "timeout": 30
     },
     {

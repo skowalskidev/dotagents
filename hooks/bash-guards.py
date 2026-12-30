@@ -13,6 +13,9 @@ guard that is too late lets the command through. Here Python starts once and eac
 - if this runner itself breaks, each guard is started as its own program, the old way: here when only the forking fails,
   by hooks/bash-guards.sh when this file is missing, cannot start or is killed;
 - every reason ends with the name of the guard that gave it;
+- a guard with `own_start` in the catalog is started as a program of its own for a call that holds one of these words. On a Mac one
+  reading of the local time takes 1 ms and more in a forked copy, a thousand times as long as in a started program, and a merge
+  is judged by thousands of them: every merge was "too slow" (30 Dec 2026);
 - `bash-guards.py after` runs the checks after a command the same way, from contracts/bash_after.json. The command has
   run, so there is nothing to decide: combine_after() passes on every text as it was given;
 - Codex stops a command when any guard fails. bin/agent_runtime.py sets AGENT_BASH_GUARDS_STRICT, and then a failed
@@ -105,7 +108,7 @@ def _python(argv: list[str]) -> int:
     return 0
 
 
-def _child(command: str, raw: bytes, out: int, err: int) -> None:
+def _child(command: str, raw: bytes, out: int, err: int, own_start: str = "") -> None:
     """In the forked copy: become the guard, never return."""
     code = 1
     try:
@@ -118,6 +121,9 @@ def _child(command: str, raw: bytes, out: int, err: int) -> None:
         argv = argv_of(command)
         if not _is_python(argv[0]):
             os.execv("/bin/bash", ["bash", "-c", rooted(command)])
+        if own_start and re.search(own_start.encode(), raw, re.I):
+            with contextlib.suppress(OSError):  # no start: the copy judges, slowly
+                os.execv(sys.executable, [sys.executable, *argv])
         sys.stdin = open(0, encoding="utf-8", closefd=False)
         sys.stdout = open(1, "w", encoding="utf-8", closefd=False)
         sys.stderr = open(2, "w", encoding="utf-8", closefd=False)
@@ -170,7 +176,7 @@ def run_forked(handlers: list[dict], raw: bytes) -> list[dict]:
                     signal.setitimer(signal.ITIMER_REAL, handler["timeout"] + 5)
                 else:
                     signal.alarm(0)
-                _child(handler["command"], raw, out.fileno(), err.fileno())
+                _child(handler["command"], raw, out.fileno(), err.fileno(), handler.get("own_start", ""))
             runs.append(dict(part=part(handler["command"]), pid=pid, files=(out, err), limit=handler.get("timeout"),
                              rc=None, ms=None))
     except Exception:

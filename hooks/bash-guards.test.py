@@ -107,6 +107,42 @@ class Runner(unittest.TestCase):
         self.assertTrue(self.runs[0]["out"].startswith('arg {"session_id"'))
         self.assertEqual(self.runs[0]["rc"], 2)
 
+    def test_a_guard_with_words_of_its_own_is_started_for_them_and_judges_the_same(self):
+        """30 Dec 2026: in a forked copy on a Mac each reading of the local time took 1 ms and more, so every merge was "too slow"."""
+        body = ("own = os.path.realpath(sys.orig_argv[1]) == os.path.realpath(__file__)\nassert __name__ == '__main__' and sys.argv[1:] == ['one', 'two words']\n"
+                "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': "
+                "f\"{'own' if own else 'copy'} {json.load(sys.stdin)['tool_input']['command']}\"}}))")
+        guard = {**self.guard("m.py", body, args="one 'two words'"), "own_start": "merge|graphql"}
+
+        def said(command, handler=guard):
+            return self.ask(handler, tool_input={"command": command})["hookSpecificOutput"]["permissionDecisionReason"].split("\n")[0]
+        self.assertEqual(said("ls"), "copy ls", "every other command is spared the start")
+        for command in ("gh pr merge 7", "gh api GraphQL", "echo 'a\nb'; gh pr Merge 7 \u00e9"):
+            self.assertEqual(said(command), f"own {command}".split("\n")[0])
+        self.assertEqual(said("gh pr merge 7", {k: v for k, v in guard.items() if k != "own_start"}), "copy gh pr merge 7")
+        with patch.object(bg.sys, "executable", str(self.dir / "gone")):
+            self.assertEqual(said("gh pr merge 7"), "copy gh pr merge 7", "a start that fails never loses the refusal")
+
+    def test_a_started_guard_past_its_time_is_stopped_with_what_it_started(self):
+        mark = self.dir / "lives"
+        below = f"import time; time.sleep(2); open({str(mark)!r}, 'w')"
+        body = f"import subprocess\nsubprocess.Popen([sys.executable, '-c', {below!r}])\ntime.sleep(60)"
+        began = time.monotonic()
+        self.ask({**self.guard("h.py", body, limit=1), "own_start": "merge"}, tool_input={"command": "gh pr merge 7"})
+        self.assertIsNone(self.runs[0]["rc"])
+        self.assertLess(time.monotonic() - began, 10)
+        time.sleep(2.5)
+        self.assertFalse(mark.exists())
+
+    def test_every_command_the_merge_guard_judges_starts_it(self):
+        spec = importlib.util.spec_from_file_location("merge_guard", HERE / "merge-record-guard.py")
+        merge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(merge)
+        words = next(h["own_start"] for h in bg.catalog() if "merge-record-guard" in h["command"])
+        for text in ("gh pr merge 7", "gh api -X PUT repos/a/b/merges", "enqueuePullRequest", "mergePullRequest", "enablePullRequestAutoMerge", "gh api graphql"):
+            self.assertTrue(merge.MAYBE.search(text) and bg.re.search(words, text, bg.re.I), text)
+        self.assertFalse(bg.re.search(words, "git status && ls", bg.re.I))
+
     def test_guards_do_not_see_each_other(self):
         first = self.guard("first.py", "import json as j; j.dumps = None; os.environ['LEAK'] = '1'; os.chdir('/')")
         second = self.guard("second.py", "time.sleep(.2); print(json.dumps([os.environ.get('LEAK'), os.getcwd()]))")
@@ -457,7 +493,7 @@ class Wiring(unittest.TestCase):
     def test_the_catalog_reads_the_same_for_the_shell_and_starts_with_the_two_boundary_guards(self):
         text = (HERE.parent / "contracts/bash_guards.json").read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")
-        self.assertEqual({tuple(h) for h in bg.catalog()}, {("hard_stop", "type", "command", "timeout")})
+        self.assertEqual({tuple(k for k in h if k != "own_start") for h in bg.catalog()}, {("hard_stop", "type", "command", "timeout")})
         self.assertEqual([bg.part(h["command"]) for h in bg.catalog()[:2]], ["hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py"])
 
     def test_the_whole_hook_refuses_and_passes_from_the_real_catalog(self):
