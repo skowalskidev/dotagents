@@ -155,9 +155,9 @@ class Live(unittest.TestCase):
     def reply(self, at=SENT + 38, text="which branch is it on", channel=DM):
         self.world({f"{channel} {SENT:.6f}": [self.mine(), message(at, text)]})
 
-    def pre_send(self, text="Merging it.", channel=DM):
+    def pre_send(self, text="Merging it.", channel=DM, sid="talking"):
         out = rw.hook({"hook_event_name": "PreToolUse", "tool_name": "mcp__claude_ai_Slack__slack_send_message",
-                       "tool_input": {"channel_id": channel, "message": text}, "cwd": str(self.cwd), "session_id": "talking"})
+                       "tool_input": {"channel_id": channel, "message": text}, "cwd": str(self.cwd), "session_id": sid})
         return json.loads(out)["hookSpecificOutput"] if out else {}
 
     # the runs
@@ -198,6 +198,121 @@ class Live(unittest.TestCase):
         lines = [text for _, text in FAKE.sent[before:]]
         self.assertEqual(len(lines), 2, lines)
         self.assertIn("%.6f" % (SENT + 400), lines[1])
+
+    def terminal_runs(self, session):
+        """The stand-in terminal t5 runs this file's process: give it the session record a chat writes."""
+        sessions = Path.home() / ".claude" / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        record = sessions / f"{os.getpid()}.json"
+        record.write_text(json.dumps({"pid": os.getpid(), "sessionId": session, "entrypoint": "cli"}))
+        self.addCleanup(record.unlink, missing_ok=True)
+
+    def took(self, session, line):
+        """The chat's own transcript shows that it took this line from its queue."""
+        chat = Path.home() / ".claude" / "projects" / "p" / f"{session}.jsonl"
+        chat.parent.mkdir(parents=True, exist_ok=True)
+        with chat.open("a") as f:
+            f.write(json.dumps({"type": "attachment", "timestamp": "2027-01-01T00:00:00Z",
+                                "attachment": {"type": "queued_command", "prompt": line}}) + "\n")
+        self.addCleanup(chat.unlink, missing_ok=True)
+
+    def handed(self, key, *messages):
+        read = [dict(m, uid=m["user"], email="") for m in (self.mine(), *messages)]
+        rw._handle(self.profile(), key, read, "", rw.send_line)
+        return rw.live_entries(self.profile())[key]["seen"]
+
+    def rows(self):
+        root = rw._obligations()._root(str(self.cwd))
+        return [o for o in ob.store_state(root)[0].values() if o.get("source") == "reply-watch"]
+
+    def test_show_marks_only_what_it_printed_and_says_how_many_are_left(self):
+        self.send()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.world({f"{DM} {SENT:.6f}": [self.mine()] + [message(SENT + n, "word-%02d." % n) for n in range(1, 26)]})
+        why = self.pre_send()["permissionDecisionReason"]
+        first = self.show(why, "talking")
+        self.assertIn("word-20.", first)
+        self.assertNotIn("word-21.", first)
+        self.assertIn("5 more", first)
+        self.assertEqual([e["seen"] for e in rw.live_entries(self.profile()).values()], ["%.6f" % (SENT + 20)])
+        self.assertEqual(self.pre_send().get("permissionDecision"), "deny", "five were never shown")
+        second = self.show(why, "talking")
+        self.assertIn("word-25.", second)
+        self.assertNotIn("word-20.", second)
+        self.assertEqual(self.pre_send(), {})
+
+    def test_another_chats_show_frees_its_own_send_only(self):
+        self.send()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.reply(SENT + 80, "wait")
+        why = self.pre_send(sid="other")["permissionDecisionReason"]
+        self.show(why, "other")
+        self.assertEqual(self.pre_send(sid="other"), {})
+        self.assertEqual(self.pre_send().get("permissionDecision"), "deny", "the talking chat has not read it")
+        self.run_reader()
+        self.assertEqual([to for _, to, _ in self.delivered], ["t5"], "and it is still told")
+
+    def test_a_row_already_open_names_the_command_that_shows_every_message(self):
+        for poll_first in (False, True):
+            with self.subTest(poll_first=poll_first):
+                self.setUp()
+                root = rw._obligations()._root(str(self.cwd))
+                rw.add_watch(root, "talking", {"channel": DM, "ts": "%.6f" % SENT, "text": "can you check it?"})
+                self.send()
+                key = next(iter(rw.live_entries(self.profile())))
+                said = [message(SENT + 38, "the one that matters"), message(SENT + 50, "thanks")]
+                if poll_first:  # the 20-minute poll records the newest before the live reader keeps any words
+                    rw.ingest(root, "talking", DM, [dict(m, uid=m["user"], email="") for m in (self.mine(), *said)], cwd=str(self.cwd))
+                self.handed(key, *said)
+                item = rw.view(self.rows()[0], SENT + 60)[1]
+                self.assertIn(f"reply_watch.py show {rw.live_id(key)}", item)
+                self.assertIn("the one that matters", self.show(item, "talking"))
+
+    def test_a_whole_worker_chat_is_checked_and_a_run_inside_a_chat_is_not(self):
+        self.terminal_runs("talking")
+        with patch.dict(os.environ, AGENT_DELEGATED_WORKER="1"):  # worker_launch.py marks a whole chat too
+            self.send()
+            os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+            self.reply(SENT + 80, "wait")
+            said = self.pre_send()
+            self.assertEqual(said.get("permissionDecision"), "deny", said)
+            self.assertIn("nested run", self.pre_send(sid="nested")["additionalContext"])
+        self.show(said["permissionDecisionReason"], "talking", "1")
+        self.assertEqual(self.pre_send(), {}, "its own show counts")
+
+    def test_a_line_waiting_in_a_busy_chat_counts_once_its_transcript_has_it(self):
+        self.terminal_runs("talking")
+        self.addCleanup(self.busy, "done")
+        self.busy("working")
+        self.send()
+        key = next(iter(rw.live_entries(self.profile())))
+        before = len(FAKE.sent)
+        reply = message(SENT + 611, "ok")
+        self.assertEqual(self.handed(key, reply), "%.6f" % SENT, "it only waits there")
+        self.assertEqual(self.rows(), [], "and nobody else is told yet")
+        line = FAKE.sent[before][1]
+        self.took("talking", line)
+        self.assertEqual(self.handed(key, reply), "%.6f" % (SENT + 611))
+        self.assertEqual(len(FAKE.sent), before + 1, "never typed twice")
+
+    def test_a_queued_line_that_is_dropped_or_waits_too_long_goes_to_a_row(self):
+        self.terminal_runs("talking")
+        self.addCleanup(self.busy, "done")
+        for offset, dropped in ((622, True), (633, False)):
+            with self.subTest(dropped=dropped):
+                self.setUp()
+                self.terminal_runs("talking")
+                self.busy("working")
+                self.send()
+                key = next(iter(rw.live_entries(self.profile())))
+                reply = message(SENT + offset, "ok")
+                self.assertEqual(self.handed(key, reply), "%.6f" % SENT)
+                if dropped:  # the chat came to rest and its transcript never had the line
+                    self.busy("done")
+                else:
+                    os.environ["REPLY_WATCH_NOW"] = str(SENT + 90 + 601)
+                self.assertEqual(self.handed(key, reply), "%.6f" % (SENT + offset))
+                self.assertEqual([o["reply"]["text"] for o in self.rows()], ["ok"])
 
     def busy(self, status):
         state = FAKE.state
