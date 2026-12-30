@@ -1714,7 +1714,8 @@ def completion_problem(root, session, said, transcript=''):
     symptoms=[r for r in obligations.store_state(root)[0].values()
               if r.get('source')=='symptom' and r.get('session')==session and r.get('state') not in ('closed','cancelled')]
     if symptoms:
-        return 'Keep the reported symptom open until consecutive real-use observations close it: '+', '.join(r['id'] for r in symptoms)
+        return 'Keep the reported symptom open until consecutive real-use observations close it: '+', '.join(
+            r['id'] + (f" ({r['put_off']})" if r.get('put_off') else '') for r in symptoms)
     missing = settle_dependencies(root, session, missing, said, transcript)
     if not missing:
         return ''

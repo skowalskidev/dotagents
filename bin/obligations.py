@@ -2723,6 +2723,18 @@ def state_of(rows, kept=()):
                 items[r['id']].update(r['parts'])
                 if r['parts'].get('owner'):
                     take_owner(items[r['id']], r['parts'])
+        elif t == 'not-fault' and items.get(r['id'], {}).get('source') == 'symptom':  # not_a_fault(): proposed, then judged by another
+            item = items[r['id']]
+            asked = item.get('not_fault')
+            if not r.get('verdict'):
+                item.update(not_fault=r, since=r['ts'], next=f"A reader judges whether it was a fault: obligations.py not-fault {r['id']} --verdict yes|no --why \"...\"")
+            elif asked and item['state'] == 'open':
+                item.pop('not_fault')
+                if r['verdict'] == 'yes':
+                    item.update(state='closed', since=r['ts'], closed_at=r['ts'], evidence=f"no fault: he wrote \"{item['item'][:200]}\", "
+                                f"answered by {asked['reply']}; {r['by']} judged: {r['why'][:200]}")
+                else:
+                    item.update(since=r['ts'], next=f"{r['by']} judged it a fault: {r['why'][:200]}")
         elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
             item = items[r['id']]
             if t == 'reowner':
@@ -2731,6 +2743,8 @@ def state_of(rows, kept=()):
                 item.update(state='cancelled', cancellation=r, since=r['ts'])
             else:
                 item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'), due=r['ts'] + 3600 * DUE_H['symptom'])
+                for key in ('not_fault', 'quiet_until', 'next_check_at', 'put_off'):  # he reported it again: no date or doubt holds it
+                    item.pop(key, None)
                 if r.get('offset') is None:
                     item.pop('diagnosis', None)
         elif t in ('diagnose', 'observe'):
@@ -2819,6 +2833,8 @@ def state_of(rows, kept=()):
                 if o.get('source') in ('symptom','product'):
                     if o['source']=='product' and t=='block' and r.get('owner'):
                         take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
+                    elif o['source']=='symptom' and t in ('block', 'update') and o['state'] == 'open':
+                        fault_wait(o, r)
                     continue
                 if t == 'block' and (o['state'] == 'superseded' or o['state'] == 'withdrawn' and 'a program sent it' in str(o.get('reason'))):
                     continue  # A waiting-state note cannot revive an older delivery report, nor a program's prompt that was never his ask.
@@ -2845,7 +2861,7 @@ def state_of(rows, kept=()):
                 o["state"] = ("withdrawn" if WITHDRAWN.match(r.get("evidence") or "") else "closed") if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
                 o['no_proof'] = t == 'close' and bool(r.get('no_proof'))
-                if t == 'close': o['evidence'], o['shows'] = r.get('evidence') or '', r.get('shows') or ''
+                if t == 'close': o['evidence'], o['shows'], o['closed_at'] = r.get('evidence') or '', r.get('shows') or '', r['ts']
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
                 wait_dates(o, r)
                 if t=='block':
@@ -2870,7 +2886,69 @@ def state_of(rows, kept=()):
     for item in items.values():
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
+        say_put_off(item)
     return items, overrides
+
+
+def fault_wait(o, r):
+    """A date, an owner and a next step are no close: a fault row takes them like any other. Its state still follows what is observed."""
+    new = r.get('changes', {}) if r['t'] == 'update' else {'next': r.get('evidence') or r.get('reason'), 'due': r.get('due'), 'owner': r.get('owner')}
+    if owner_kind(new.get('owner')) == 'simon' != owner_kind(o.get('owner')):
+        o['held_by'] = o.get('owner')
+    if new.get('owner'):
+        take_owner(o, r if r.get('owner') else new)
+    o.update({k: new[k] for k in ('next', 'due', 'needs_you') if new.get(k)})
+    if new.get('next'):  # a step copied back from a list carries the list's own words about the date
+        o['next'] = re.sub(r'^(?:fault, put off until .+? by [^:]+: )+', '', str(o['next']))
+    if r['t'] == 'block':
+        wait_dates(o, r)
+        o['put_off_by'] = r.get('put_off_by') or str(r.get('session') or '')[:8] or 'unknown'
+    elif new.get('due'):
+        o.pop('quiet_until', None)
+    o['since'] = r['ts']
+    o['next_check_at'] = o.get('quiet_until') or r['ts'] + 3600 * DEFAULT_WITHIN_H
+    if o.get('quiet_until'):
+        o['due'] = max(o.get('due') or 0, o['quiet_until'])
+
+
+def say_put_off(item):
+    """A date takes a fault off the overdue list, so the row says it in its next step, which every list prints (30 Dec 2026)."""
+    if item.get('source') == 'symptom' and item['state'] == 'open' and item.get('quiet_until'):
+        day = time.strftime('%d %b %Y %H:%M', time.localtime(item['quiet_until']))
+        item['put_off'] = f"fault, put off until {day} by {item.get('put_off_by') or 'unknown'}"
+        item['next'] = f"{item['put_off']}: {item.get('next') or ''}"
+
+
+def not_a_fault(root, ident, session, verdict='', why=''):
+    """The second honest way a fault row closes: it was never a fault. The one who wants it closed proposes it, and the code reads his
+    words and the reply that answered them from the chat, so that neither can be made up. A reader of another session judges."""
+    with store_lock(root):
+        item = store_state(root)[0].get(ident, {})
+        if item.get('source') != 'symptom' or item['state'] != 'open':
+            raise SystemExit('not-fault: expected an open fault row')
+        if not session:
+            raise SystemExit('not-fault: name your session with --session')
+        asked = item.get('not_fault')
+        chat = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')  # --session is typed, this is not
+        if not chat:
+            raise SystemExit('not-fault: run it from a chat: this shell names none, so nobody could tell the reader from the one who proposed')
+        if not verdict:
+            import backlog
+            reply = backlog.Chats().look(item.get('session') or '', '', item['item'], item.get('recurrence') or item['ts'])[1]
+            if not reply:
+                raise SystemExit('not-fault: no reply in its chat on this machine answers these words, so it stays a fault')
+            link = reply_link(item['session'], reply[0], reply[1])
+            append_locked(root, dict(t='not-fault', id=ident, by=session, chat=chat, reply=link))
+            return (f"His words: {item['item']}\nThe reply that answered them ({link}):\n{reply[2][:1500]}\n\nNothing is closed. A reader in "
+                    f"another session judges: obligations.py not-fault {ident} --verdict yes|no --why \"...\"")
+        if not asked:
+            raise SystemExit('not-fault: nobody proposed it: run it without --verdict first')
+        if not asked.get('chat') or {session, chat} & {asked['by'], asked['chat'], item.get('session')} or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
+            raise SystemExit('not-fault: a reader judges it, not the chat that reported it, proposed it or holds it')
+        if not why.strip():
+            raise SystemExit('not-fault: --why says what was read')
+        append_locked(root, dict(t='not-fault', id=ident, by=session, verdict=verdict, why=why.strip()))
+    return f"{ident}: " + ('closed, no fault' if verdict == 'yes' else 'stays a fault')
 
 
 def take_owner(item, r):
@@ -2985,7 +3063,7 @@ def pr_turns(root, numbers, reverts=None):
 def _pr_facts(root, numbers, authors=False, reverts=None):
     """{number: [state, closedAt, author, merge commit, updatedAt]} of every number that was answered; the state of a number that is
     no PR is ''. A merged one is final: it is read once. An answer cached before the author was kept is read again only for authors.
-    `reverts`: a dict to fill from the same call, {number: the merged pull request that reverted it}."""
+    `reverts`: a dict to fill from the same call, {number: (the merged pull request that reverted it, when it merged)}."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
         return {n: [*(f if isinstance(f, list) else [f]), "", "", "", ""][:5] for n, f in json.loads(stub or "{}").items()}
@@ -3010,7 +3088,7 @@ def _pr_facts(root, numbers, authors=False, reverts=None):
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
                 [f"p{n}:pullRequest(number:{n}){{state closedAt updatedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:PR_READ]]
-                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body}}"]
+                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body mergedAt}}"]
                    if reverts is not None else [])))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
@@ -3025,11 +3103,11 @@ def _pr_facts(root, numbers, authors=False, reverts=None):
                               "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or "",
                               (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("updatedAt") or ""]
                     cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
-            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button: 'Revert "..."', "Reverts owner/repo#12"
+            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button, and our own guarded_rollback.py
                 if str(pr.get("title") or "").startswith("Revert"):
-                    for where, n in re.findall(r"(?i)\breverts (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
+                    for where, n in re.findall(r"(?i)\b(?:reverts|guarded rollback of) (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
                         if not where or where.casefold() == f"{m.group(1)}/{m.group(2)}".casefold():
-                            reverts[n] = str(pr.get("number"))
+                            reverts[n] = str(pr.get("number")), _local(pr.get("mergedAt")) or 0
         except Exception:
             pass
         try:
@@ -3203,7 +3281,7 @@ def settle_reports(root, now=None, terms=None):
     for row in ours(store_state(root)[0].values()):
         proof = str(row.get('evidence') or '')
         if (row['state'] == 'closed' and row.get('source') == 'handoff' and proof.startswith('settled by its pull request')
-                and not row.get('reverted') and now - (row.get('since') or 0) < REVERT_WATCH_S):
+                and not row.get('reverted') and now - (row.get('closed_at') or row.get('since') or 0) < REVERT_WATCH_S):
             for number in re.findall(r'#(\d+) merged', proof):
                 watched.setdefault(number, []).append(row)
         if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond')
@@ -3242,9 +3320,11 @@ def settle_reports(root, now=None, terms=None):
         return closed
     numbers, reverts = set().union(set(), *named.values()), {} if watched else None
     facts = pr_turns(root, numbers, reverts)
-    for number, by in (reverts or {}).items():
+    for number, (by, at) in (reverts or {}).items():
         for row in watched.get(number, []):
-            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row['since']), blocking=False)
+            if at <= row['ts']:
+                continue  # merged before the report was written: it speaks of what came after
+            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row.get('closed_at') or row['since']), blocking=False)
             store_add(root, dict(t='update', ts=now, id=row['id'], evidence='', changes=dict(
                 reverted=True, next=f'#{by} reverted #{number}, which this report was closed on: say what is open again')), blocking=False)
     ends, ordered = pr_ends(root, numbers, facts), {str(d['pr']) for d in _decisions(root)}
@@ -3665,8 +3745,9 @@ def typed_daily(root, send, now=None):
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
                         and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
         for_him = [r for r in waits if owner_kind(r.get('owner')) == 'simon']
-        if not rows and not asked and not dropped and not waits: return 0
-        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits)
+        faults = [r for r in ours(store_state(root)[0].values()) if r.get('put_off') and r['quiet_until'] >= now]  # all: there are few
+        if not rows and not asked and not dropped and not waits and not faults: return 0
+        at, count = now, len(rows) + len(asked) + len(dropped) + len(waits) + len(faults)
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
@@ -3677,6 +3758,8 @@ def typed_daily(root, send, now=None):
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
                             for r in waits[:TYPED_NAMED]]
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
+                         + ([f'Faults put off to a date: {len(faults)}'] if faults else [])
+                         + [f"- {r['id']} | {r['put_off']} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}" for r in faults]
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
                          + ([f'Messages between agents kept for nobody: {len(nobody)}. hc knows neither end; they stay in {worker_liveness.lost_dir()}. They begin:{first}'] if nobody else [])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
@@ -8214,6 +8297,12 @@ def main(argv):
     held = sub.add_parser("product-hold", help="what holds a revert of this merged PR, read now")
     held.add_argument("pr",type=int)
     held.add_argument("--root")
+    nf = sub.add_parser("not-fault", help="a fault row that was no fault: propose it, then a reader in another session judges")
+    nf.add_argument("id")
+    nf.add_argument("--verdict", choices=("yes", "no"), default="")
+    nf.add_argument("--why", default="")
+    nf.add_argument("--root")
+    nf.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
     symptom.add_argument("item")
     symptom.add_argument("--surface", required=True)
@@ -8424,6 +8513,9 @@ def main(argv):
                        required=required, pr='', next='Verify consecutive live observations on '+a.surface)
             print(json.dumps(append_locked(root, row)))
         return 0
+    if a.cmd == 'not-fault':
+        print(not_a_fault(_root(a.root, explicit=True), a.id, a.session, a.verdict, a.why))
+        return 0
     if a.cmd in ('diagnose', 'observe'):
         print(json.dumps(live_event(_root(a.root, explicit=True), a)))
         return 0
@@ -8605,8 +8697,8 @@ def main(argv):
         shows = {p['id']: (a.shows or [])[n] if n < len(a.shows or []) else said_of for n, p in enumerate(parts)} if a.cmd == 'close' else {}
         if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
             print(f'block: saved, but {a.question} is no open question to him that was asked after this part, so it counts as dropped', file=sys.stderr)
-        if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
-            raise SystemExit('symptom closure requires consecutive live observations via observe')
+        if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'symptom' for i in ids):
+            raise SystemExit('symptom closure requires consecutive live observations via observe; a report that was no fault: obligations.py not-fault <id>')
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
             # The journal ignores such a row, so it printed as closed and the check stayed open (2026-12-22).
             raise SystemExit('a PR check closes on its deploy, smoke and watch: product-smoke or product-watch <PR> --result pass|fail --evidence "..."')
@@ -8624,6 +8716,8 @@ def main(argv):
                 behind[o['id']] = (o, raw_words.needed(o, items, said))
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
+            if a.cmd == "block" and items.get(i, {}).get("source") == "symptom":  # the list names who put a fault off
+                row["put_off_by"] = os.environ.get("HC_TERMINAL_ID") or (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "")[:8]
             if a.owner or a.cmd == "block" and a.question:
                 row["owner"] = a.owner or "simon"
             if a.cmd == "close" and i.startswith("#") and merge_only(why):

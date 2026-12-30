@@ -832,6 +832,24 @@ class QueueAudit(Base):
             self.assertEqual(offer(42), 1, "one failure long after a good run is not yet six hours of failing")
             self.assertEqual(offer(48), 2, "the next outage is told again")
 
+    def test_each_folder_of_one_profile_is_told_of_its_own_outage(self):
+        import config_home, auditor, boundaries
+        repos = [self.tmp / "shop", self.tmp / "depot"]
+        state = self.tmp / "auditor"; state.mkdir()
+        with open(state / "ask-runs.jsonl", "w") as f:
+            for repo in repos:
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+                for at, ok in ((0, True), (3600, False)):
+                    f.write(json.dumps(dict(at=at, root=str(repo.resolve()), ok=ok)) + "\n")
+        told = []
+        with mock.patch.object(auditor, "STATE", state), mock.patch.object(config_home, "is_home", return_value=(True, "test")), \
+                mock.patch.object(boundaries, "folder_profile", return_value="home"), mock.patch.object(boundaries, "login_env", return_value=[]):
+            for hours in (8, 9):
+                for repo in repos:
+                    ASKS_PASS(hours * 3600.0 + repos.index(repo), str(repo), False, start=lambda *a, **k: None,
+                              send=lambda root, text: told.append(root.name) or True)
+        self.assertEqual(told, ["shop", "depot"], "one alarm for each folder's outage, once")
+
     def test_no_key_in_the_environment_pays_for_the_check(self):
         import config_home, boundaries
         repo = self.tmp / "shop"

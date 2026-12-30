@@ -37,6 +37,7 @@ import obligations  # noqa: E402
 
 BY = "backlog"  # on each close row of this pass: the daily list counts them apart, and undo knows its own
 SAME_S = ask_audit.TWIN_S  # one message read twice in its chat: the same words this close
+AT_ONCE_S = 2  # two rows written together are one reading, when no chat can show it
 COPY_S = ask_audit.SAME_S  # and in another chat, a resumed one's copy: the same moment
 SHOWN = 200  # the reading agent judges a whole message only when it saw all of it
 REPORT_BEFORE_S = 2 * 86400  # a report's pull requests that all ended long before it are not what it waits for
@@ -76,8 +77,9 @@ def messages(items):
     return out
 
 
-def same_messages(msgs):
-    """[[message id]] of the messages that are one message listed again, the one to keep first: the one somebody has worked on."""
+def same_messages(msgs, one=None):
+    """[[message id]] of the messages that are one message listed again, the one to keep first: the one somebody has worked on.
+    `one(a, b)`: whether two of the same chat are one message of his, not the same word sent twice."""
     groups = {}
     for ident, m in msgs.items():
         groups.setdefault(ask_audit.flat(m["text"]), []).append(ident)
@@ -86,7 +88,8 @@ def same_messages(msgs):
         ids.sort(key=lambda i: msgs[i]["at"])
         run = [ids[0]]
         for i in ids[1:]:
-            if msgs[i]["at"] - msgs[run[-1]]["at"] <= (SAME_S if msgs[i]["sid"] == msgs[run[-1]]["sid"] else COPY_S):
+            a, c = msgs[run[-1]], msgs[i]
+            if c["at"] - a["at"] <= (SAME_S if c["sid"] == a["sid"] else COPY_S) and (c["sid"] != a["sid"] or not one or one(a, c)):
                 run.append(i)
                 continue
             out.append(run)
@@ -116,14 +119,14 @@ def shut(text, message):
             and ask_audit.flat(r["item"]) and f" {ask_audit.flat(r['item'])} " in want]
 
 
-def doubles(msgs):
+def doubles(msgs, one=None):
     """{row id: (the row it is kept as, why, the rows that hold it, whether one of those is closed)} for each open row of a copy
     whose words the kept message holds."""
     out = {}
-    for keep, *copies in same_messages(msgs):
+    for keep, *copies in same_messages(msgs, one):
         for copy in copies:
             for ident, row in msgs[copy]["rows"].items():
-                if row["state"] not in LIVE:
+                if row["state"] not in LIVE or verdict_word(row, msgs[copy]):  # the audit's word is not his: nothing is its twin
                     continue
                 opened, closed = holders(row["item"], msgs[keep], LIVE), shut(row["item"], msgs[keep])
                 if opened and not closed:
@@ -151,12 +154,13 @@ def ledger_rows(root, items, overrides, now):
     return out
 
 
-def twin_message(ask, by_time):
+def twin_message(ask, by_time, msgs=None, one=None):
     """The message of the newer path that this ledger ask is part of: typed within obligations.LATE_S of it, holding its words."""
     want = ask_audit.flat(ask["item"].removeprefix(obligations.DICTATED))
     near = sorted((abs(at - ask["at"]), sid != ask["sid"], ident, text) for at, sid, ident, text in by_time
                   if abs(at - ask["at"]) <= (obligations.LATE_S if sid == ask["sid"] else COPY_S))
-    return next((ident for _, _, ident, text in near if want and f" {want} " in f" {text} "), "")
+    said = {"sid": ask["sid"], "transcript": "", "text": ask["item"], "at": ask["at"]}
+    return next((ident for _, other, ident, text in near if want and f" {want} " in f" {text} " and (other or not one or one(said, msgs[ident]))), "")
 
 
 def together(said, rows):
@@ -172,13 +176,13 @@ def together(said, rows):
     return covered.count(False) <= len(said) // 10
 
 
-def twins(asks, msgs):
+def twins(asks, msgs, one=None):
     """{ask id: (where it is kept, why, the rows that hold it, whether one of those is closed)}: a ledger ask whose message has a row
     of its own, or the same ask of a resumed chat's copy."""
     by_time = [(m["at"], m["sid"], i, ask_audit.flat(m["text"])) for i, m in msgs.items()]
     out, first = {}, {}
     for ident, a in sorted(asks.items(), key=lambda kv: (kv[1]["at"], kv[0])):
-        message = twin_message(a, by_time)
+        message = twin_message(a, by_time, msgs, one)
         said = ask_audit.flat(a["item"].removeprefix(obligations.DICTATED))
         words = set(said.split())
         rows = msgs[message]["rows"] if message else {}  # each word of the ask stands in a row of the message
@@ -238,9 +242,23 @@ def chat(path):
     return prompts, replies
 
 
+def replied(replies, a, b):
+    """Whether a turn of ours ended between these two times of one chat."""
+    return any(min(a, b) < r[0] < max(a, b) for r in replies)
+
+
 class Chats:
     def __init__(self):
         self.kept, self.workers = {}, ask_audit.worker_chats()
+
+    def one(self, a, b):
+        """Whether two rows of one chat with the same words are one message of his. Where the chat cannot show it, only rows written
+        together are: in doubt both stand."""
+        x, y = (self.look(m["sid"], m["transcript"], m["text"], m["at"])[0] for m in (a, b))
+        if not x or not y:
+            return abs(a["at"] - b["at"]) <= AT_ONCE_S
+        x, y = (min(rows, key=lambda p: abs(p["t"] - m["at"]))["t"] for rows, m in ((x, a), (y, b)))
+        return not replied(self.read(a["sid"], a["transcript"])[1], x, y)
 
     def read(self, sid, named=""):
         path = chat_file(sid, named)
@@ -254,8 +272,8 @@ class Chats:
         return self.kept[path]
 
     def look(self, sid, named, text, at):
-        """(the prompt rows that hold these words near that time, the reply that ended that turn or None); ([], None) when the chat is
-        not here or does not hold them."""
+        """(the prompt rows of the one message with these words nearest that time, the reply that ended its turn or None); ([], None)
+        when the chat is not here or does not hold them. He sends a word such as "done" again after our next step: another message."""
         got = self.read(sid, named)
         want = ask_audit.flat(str(text).removeprefix(obligations.DICTATED))[:300]
         if not got or not want:
@@ -266,6 +284,9 @@ class Chats:
                 and (want in ask_audit.flat(p["his"]) or ask_audit.flat(p["raw"]).startswith(want))]
         if not rows:
             return [], None
+        if his := [p for p in rows if p["his"]]:  # with none of his, not_his() judges every reading of it
+            near = min(his, key=lambda p: abs(p["t"] - at))["t"]
+            rows = [p for p in rows if abs(p["t"] - near) <= SAME_S and not replied(replies, p["t"], near)]
         asked = min(p["t"] for p in rows)
         after = next((p["t"] for p in prompts if p["t"] > asked + SAME_S and p["his"]), float("inf"))
         return rows, next((r for r in replies if asked < r[0] < after), None)
@@ -386,7 +407,9 @@ def reports(items):
 def hold_test(items, memory):
     """Whether words are a hold of his, or hold one: a row marked so, or an ask the audit's reading agent listed as one. A row of the
     intent ledger carries no mark of its own."""
-    holds = {ask_audit.flat(r.get("item") or "") for r in items.values() if r.get("kind_of") == "hold"}
+    holds = {ask_audit.flat(r.get("item") or "") for r in items.values() if r.get("kind_of") == "hold"
+             # not a part that holds only the audit's verdict word: its mark belongs to the sentence that word replaced, never to "done"
+             and not (r.get("part") and str(r.get("item") or "").strip() in ask_audit.STATES)}
     holds |= {ask_audit.flat(a.get("quote") or "") for got in memory.lists.values() for a in got.get("asks", ()) if a.get("type") == "hold"}
     long = [f" {h} " for h in holds if len(h.split()) >= 3]  # a short one only as the whole text: "wait" stands in any message
 
@@ -414,7 +437,7 @@ def plan(root, now=None, chats=None, ends=None):
     for row in [*(r for m in msgs.values() for r in m["rows"].values()), *asks.values()]:
         if row["state"] in LIVE and is_hold(row["item"]):
             row["kind_of"] = "hold"
-    for ident, (kept, why, holding, gone) in {**doubles(msgs), **twins(asks, msgs)}.items():
+    for ident, (kept, why, holding, gone) in {**doubles(msgs, chats.one), **twins(asks, msgs, chats.one)}.items():
         row = items.get(ident) or asks[ident]
         if row.get("kind_of") == "hold":  # never a double: it stands until his word ends it
             continue
@@ -427,7 +450,7 @@ def plan(root, now=None, chats=None, ends=None):
                            at=row.get("at") or msgs[message]["at"], said=one_line(msgs[message]["text"] if message in msgs else row["item"], 400),
                            alone=False)
         apart.add(ident)
-    kept_of = {copy: run[0] for run in same_messages(msgs) for copy in run[1:]}
+    kept_of = {copy: run[0] for run in same_messages(msgs, chats.one) for copy in run[1:]}
     for message, m in msgs.items():  # first of all: a verdict word is nobody's ask, and his sentence behind it must not get lost
         junk = sorted((j for j, r in m["rows"].items() if r["state"] in LIVE and j not in auto and j not in apart and verdict_word(r, m)),
                       key=lambda j: m["rows"][j]["part"])
@@ -485,6 +508,16 @@ def plan(root, now=None, chats=None, ends=None):
                 continue
             if reply and (kind_of == "question" or obligations.question_only(item)):
                 found["reply"] = f"{obligations.reply_link(sid, reply[0], reply[1])}: {one_line(about(reply[2], item), 260)}"
+            if not row.get("part") and ask_audit.flat(item) in ask_audit.STATES and prompts:
+                # his whole message is one status word: it may ask for nothing. A reader sees what it answered and judges.
+                asked = min(p["t"] for p in prompts)
+                said_before = chats.read(sid, transcript)[1]
+                before = next((r for r in reversed(said_before) if r[0] < asked), None)
+                took = reply or next((r for r in said_before if r[0] > asked), None)  # one turn of ours can answer it and his next message
+                if before and took:
+                    found["one word"] = (f"he wrote only \"{item.strip()}\" after: {one_line(about(before[2], item), 260)} | "
+                                         f"{'' if reply else 'he wrote again before it, so read what it takes up: '}"
+                                         f"taken up by {obligations.reply_link(sid, took[0], took[1])}")
             words = LINK.sub(" ", item).split()
             if row.get("part") and (len(words) <= 3 or prompts and not any(ask_audit.flat(item) in ask_audit.flat(obligations.own_words(p["raw"])) for p in prompts)):
                 found["no ask"] = f"a part of: {one_line(text, 260)}"
