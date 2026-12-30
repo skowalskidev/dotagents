@@ -135,10 +135,11 @@ def test_helper() -> None:
             v = hj.judge("decision-extract", {"message": "merge 101 and close 102", "numbers": ["101", "102"]})
             check(v["source"] == "model", "an answer without a verdict on each number was remembered")
         from unittest.mock import patch
-        for later in ({}, {"later": ["nah"]}):
+        for more in ({}, {"later": ["nah"]}, {"ordered": [{"number": "101", "words": "merge #101"}]}):
             with patch.object(hj.subprocess, "run", side_effect=OSError) as run:
-                hj._call_model("decision-extract", {"message": "merge 101", **later}, 1)
-            check((hj.LATER in run.call_args.kwargs["input"]) == bool(later), "what he typed later is explained only when there is any")
+                hj._call_model("decision-extract", {"message": "merge 101", **more}, 1)
+            for name, text in (("later", hj.LATER), ("ordered", hj.ORDERED)):
+                check((text in run.call_args.kwargs["input"]) == (name in more), f"`{name}` is explained only when there is any: {list(more)}")
         check("an agent, an orchestrator, a chat" in hj.KINDS["sleep-words"] and "they are NONE" in hj.KINDS["sleep-words"],
               "the sleep question no longer says that noisy talk is not a noisy machine")
         os.environ["FAKE_SLEEP"] = "3"

@@ -1676,7 +1676,7 @@ def test_his_later_word_wins_over_a_late_answer(dl):
     prs = [dict(number="101", title="t", branch="b", head="h")]
     asks = "#101 is green and ready. Shall I merge #101?"
     mixed, answering = "merge #101 dont wait for me", "ok so do that ie automerge it"
-    down = {}, True
+    down, other = ({}, True), ("how's the build?", "add the export button")
     def answer(verdict="order"):
         return {"ok": True, "data": {"decisions": [dict(action="merge", target="101", target_text="", quote=answering, condition="now", exclude=[], supersedes=[])],
                                      "numbers": [dict(n="101", verdict=verdict, words="merge #101")]}}, False
@@ -1685,8 +1685,9 @@ def test_his_later_word_wins_over_a_late_answer(dl):
         clock, shown = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)], []
         with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
                 patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
-                patch.object(dl, "prior_reply", return_value=asks), patch.object(dl, "_extract", return_value=down) as model:
-            root = Path(tmp)
+                patch.object(dl, "prior_reply", return_value=asks), patch.object(dl, "_extract") as model:
+            root, usual = Path(tmp), lambda data, timeout=0: answer("none") if data["message"] in other else down
+            model.side_effect = usual
             def types(text, sid="s1", drain=True):
                 clock[0] += dt.timedelta(seconds=5)
                 chat = root / (sid + ".jsonl")
@@ -1712,7 +1713,7 @@ def test_his_later_word_wins_over_a_late_answer(dl):
             again()
             if when == "meanwhile":
                 again()
-            model.side_effect, model.return_value = None, down
+            model.side_effect = usual
             if stop and when == "after":
                 types(stop, session)
             dl.drain_intakes(root, prs)
@@ -1736,6 +1737,143 @@ def test_his_later_word_wins_over_a_late_answer(dl):
         check("how's the build?" in (run(first, "how's the build?", "drained")[3][0] or ()), "the model does not see what he typed after it")
     check(not run(mixed, "stop", "drained", verdict="hold")[0], "a late hold was dropped")
     check(run(mixed, None, "two passes")[1], "two passes at once lost the order")
+
+
+def test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl):
+    """30 Dec 2026: "no", "never mind" or "close #101" typed after a recorded order held nothing, and no model was asked about them."""
+    from unittest.mock import patch
+    import datetime as dt
+    import merge_record
+    import monitoring_only
+    prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102")]
+    down = {}, True
+    def says(**verdicts):
+        return {"ok": False, "data": {"decisions": [], "numbers": [dict(n=n[1:], verdict=v, words=w) for n, (v, w) in verdicts.items()]}}, False
+    @contextlib.contextmanager
+    def chat(*orders, answer=down):
+        """A project with these orders of his chat s1: (types, look, held numbers, lines to the chat, the model)."""
+        clock = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=9)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
+                patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
+                patch.object(dl, "_extract", return_value=answer) as model, patch.object(merge_record, "_ledgers", side_effect=lambda repo, cwd: ([Path(cwd)], [Path(cwd)])), \
+                patch("obligations.product_inventories", return_value=[]):
+            root = Path(tmp)
+            def types(text, sid="s1", drain=True):
+                clock[0] += dt.timedelta(seconds=5)
+                path = root / (sid + ".jsonl")
+                if not text:
+                    return dl.drain_intakes(root, prs)
+                with path.open("a") as out:
+                    out.write(json.dumps(dict(type="user", sessionId=sid, timestamp=clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"), promptSource="typed", origin=dict(kind="human"),
+                                              message=dict(role="user", content=text)), separators=(",", ":")) + "\n")
+                dl.capture_intake(root, dict(session_id=sid, transcript_path=str(path), prompt=text))
+                if drain:
+                    dl.drain_intakes(root, prs)
+            def look(minutes=5):
+                clock[0] += dt.timedelta(minutes=minutes)
+                return dl.read_again(root)
+            why = lambda: {n: w for n in ("101", "102") if (w := merge_record.his_stop("o/shop", n, tmp))}  # noqa: E731
+            for order in orders:
+                types(*order) if isinstance(order, tuple) else types(order)
+            model.reset_mock()
+            yield types, look, why, lambda: [e["line"] for e in dl.signed_rows(root, ("stop-note",))], model
+    phrases = {"no": "no", "never mind": "never mind", "close #101": "close #101", "no not 101": "not 101", "not that one": "not that one", "never that one": "never that one"}
+    for text, words in phrases.items():
+        with chat("merge #101") as (types, look, why, lines, model):
+            check(not why(), "fixture: the order is held already")
+            types(text, drain=False)
+            check("being read" in why().get("101", ""), f'"{text}" is not held before it is read: {why()}')
+            types("")
+            check("being read" in why().get("101", "") and model.called, f'"{text}" holds nothing while no model answers: {why()}')
+            model.return_value = says(n101=("hold", words))
+            look()
+            check("he said" in why().get("101", ""), f'read as a stop, "{text}" is no hold of his: {why()}')
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            model.return_value = says(n101=("none", words))
+            check(why() and look() and not why() and not lines(), f'"{text}", read as an answer to something else, still holds the order: {why()}, {lines()}')
+    with chat("merge #101", answer=says(n101=("none", "no"))) as (types, look, why, lines, model):
+        types("no")
+        check(model.call_count == 1 and model.call_args.args[0]["ordered"][0]["number"] == "101" and not why() and not lines(), "a no that was read as another answer holds the order")
+    with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+        types("no")
+        check(set(why()) == {"101", "102"} and len(lines()) == 1 and "#101, #102" in lines()[0], f"several open orders: {why()}, {lines()}")
+        model.return_value = says(n101=("none", "no"), n102=("hold", "no"))
+        look()
+        check(list(why()) == ["102"], f"the reading did not decide each order: {why()}")
+    with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+        types("close #101")
+        check(list(why()) == ["101"] and not lines(), f"a number holds more than its own order: {why()}")
+    with chat("merge #101", ("merge #102", "s2")) as (types, look, why, lines, model):
+        types("never mind")
+        check(list(why()) == ["101"], f"an order of another chat is held: {why()}")
+        for later in range(3):
+            look()
+        check(len(lines()) == 1 and "#101" in lines()[0] and "being read" in why()["101"], f"no line after the third try: {lines()}")
+        model.return_value = says(n101=("none", "never mind"))
+        look(5)
+        check(bool(why()), "asked every five minutes for ever")
+        look(30)
+        check(not why(), f"the hold did not end when a model came back: {why()}")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("no")
+        types("hold it")
+        model.return_value = says(n101=("none", "no"))
+        look()
+        check(bool(why()), "a stop typed while the no waited was lost")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("no")
+        types("no the blue one")
+        model.side_effect = lambda data, timeout=0: says(n101=("none", "no"))
+        look()
+        check(not why() and not lines(), f"two answers to the agent's questions hold the order: {why()}")
+        types("no")
+        types("merge #101")
+        check(not why(), "his new order did not end the wait")
+    for text in ("merge #102", "/sk:ship-finish-line-merge-or-close 102", "merge #102, thanks"):
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            check(not why(), f'"{text}" beside no doubting word holds the order before it: {why()}')
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("hold 101 until morning")
+        check("being read" in why().get("101", "") and model.call_count == 2, "a hold the model reads anyway is lost when it does not answer")
+    with chat("merge #101", answer=({"ok": False, "data": {"decisions": []}}, False)) as (types, look, why, lines, model):
+        types("don't touch the header")
+        check(model.call_count == 1 and not why(), "what the model answers as before is asked twice")
+    for text in ("nah", "hang on", "wrong one", "undo that", "how's the build?", "is that not live yet?", "the header is fine, i just can't find it on my phone " * 60):
+        words = " ".join(text.split()[:2])
+        with chat("merge #101", answer=says(n101=("hold", words))) as (types, look, why, lines, model):
+            types(text, drain=False)
+            check(not why(), f'"{text[:40]}" holds before the model had its time')
+            types("")
+            check(model.call_count == 1 and "he said" in why().get("101", ""), f'"{text[:40]}" was not put to the model: {why()}')
+        with chat("merge #101", answer=({"ok": False, "data": {"decisions": [], "numbers": []}}, False)) as (types, look, why, lines, model):
+            types(text)
+            check(not why() and not lines(), f'"{text[:40]}", read and nothing found, holds the order: {why()}')
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            check("being read" in why().get("101", ""), f'"{text[:40]}" was not kept for a later reading')
+            model.return_value = says(n101=("none", words))
+            check(look() and not why() and not lines(), f'"{text[:40]}" holds the order after its reading: {why()}, {lines()}')
+    for text in ("no not 101", "close #101"):
+        with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+            types(text, "s2")
+            check(list(why()) == ["101"], f'"{text}" from another chat: {why()}')
+    with chat("merge #101", answer=({"ok": True, "data": {"decisions": [dict(action="hold", target="101", quote="don't do that one", condition="")]}}, False)) as (types, look, why, lines, model):
+        types("don't do that one")
+        check(model.call_count == 1 and "101" in why(), f"a hold in the reading for orders is lost: {why()}")
+    with chat("merge #101", answer=({"ok": True, "data": {"decisions": [dict(action="merge", target="101", quote="ok merge it now", condition="now")]}}, False)) as (types, look, why, lines, model):
+        types("ok merge it now")
+        check(not why(), f"a new order holds the one before it: {why()}")
+    with chat("merge #101") as (types, look, why, lines, model), patch.object(dl, "not_his", return_value="an agent sent it"):
+        types("how's the build?")
+        check(not why(), "an agent's words hold his order")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("how's the build?", "s2")
+        check(not model.called and not why(), "words of another chat that name no number are read for this one's order")
+    with chat() as (types, look, why, lines, model):
+        types("no")
+        check(not model.called and not why(), "a no with no order open is put to the model")
 
 
 def rules_answer(dl):
@@ -3779,6 +3917,7 @@ def main() -> int:
     test_words_nobody_could_read_are_no_hold_of_his(dl)
     test_a_wait_reaches_every_machine_and_is_read_again(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
+    test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)
     rules_answer(dl)
     test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)
