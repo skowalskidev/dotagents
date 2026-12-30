@@ -68,30 +68,52 @@ def check_runs(root):
 STALE_S = 30 * 3600  # a day, the longest wait between two runs, and six hours: a good run older than this is an outage
 
 
+def waiting(mine):
+    """{login's name: what waits there} as the newest run that says anything about that login left it (bin/ask_audit.py one_run)."""
+    last = {}
+    for r in mine:
+        last.update(r.get("by") or {})
+    return {name: g for name, g in last.items() if g.get("waits")}
+
+
+def waits_words(g):
+    return f"{g['waits']} wait" + (f" until {time.strftime('%d %b %H:%M', time.localtime(g['until']))}, its plan is near its limit" if g.get("until") else "")
+
+
 def down_line(root, now=None):
     """The one line a list of this folder starts with while nobody is checking his asks: since when, and why. The latest run
-    failed, or the last good one is old, whatever stopped the next. '' otherwise, and for a folder that is not checked."""
+    failed, or the last good one is old, whatever stopped the next; or it was good only for the messages of some logins.
+    '' otherwise, and for a folder that is not checked."""
     mine = check_runs(root)
     good = max((r["at"] for r in mine if r.get("ok")), default=None)
     failed = bool(mine) and not mine[-1].get("ok")
     if not failed and (good is None or (now or time.time()) - good < STALE_S):
-        return ""
+        left = waiting(mine)
+        return "" if not left else (f"{sum(g['waits'] for g in left.values())} of his messages were not checked: "
+                                    + "; ".join(f"{name}: {waits_words(g)}" for name, g in left.items()) + ". Nothing is closed or hidden by this.")
     why = f"the check fails ({mine[-1].get('error') or 'some model calls failed'})" if failed else "no run of the check since then"
     return ("His asks were last checked " + (time.strftime("%d %b %H:%M", time.localtime(good)) if good else "never")
             + f": {why}. Nothing is closed or hidden by this.")
 
 
-def model(system, text, tier=None, stub=None):
-    """(the answer's JSON object or None, {seconds, tokens}); one fresh call with no tools and no chat."""
+def model(system, text, tier=None, stub=None, login=None):
+    """(the answer's JSON object or None, {seconds, tokens}); one fresh call with no tools and no chat. `login`: the Claude folder that pays and
+    reads, '' for the default one; no key or token in the environment stands in for it. None: whatever this process runs on."""
     started = time.monotonic()
     if stub is not None:  # tests
         raw, usage = stub, {}
     else:
         argv = [str(HERE / "claude-launch.py"), "-p", "--safe-mode", *agent_setup.launch_flags("anthropic", tier or role()["model_role"]),
                 "--tools", "", "--no-session-persistence", "--output-format", "json", "--system-prompt", system]
+        env = dict(os.environ)
+        if login is not None:
+            import boundaries
+            for name in (*boundaries.KEY_ENV["claude"], boundaries.LOGIN_ENV["claude"]):
+                env.pop(name, None)
+            env.update({boundaries.LOGIN_ENV["claude"]: login} if login else {})
         try:
             p = subprocess.run(argv, input=text, capture_output=True, text=True, timeout=TIMEOUT_S, cwd=tempfile.gettempdir(),
-                               env={**os.environ, "AGENT_DELEGATED_WORKER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
+                               env={**env, "AGENT_DELEGATED_WORKER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"})
             out = json.loads(p.stdout)
         except (OSError, ValueError, subprocess.TimeoutExpired) as e:
             return None, {"seconds": round(time.monotonic() - started), "error": type(e).__name__}

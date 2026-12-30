@@ -841,8 +841,18 @@ def paying_login(root: str, own: str) -> str:
     list that is signed in here, whose login is listed for the folder's own profile, with its use read and below its stop. A login
     listed nowhere is unknown and never moved to. With none, its own, and the run says why it failed."""
     try:
+        import boundaries
+        return other_plan([boundaries.folder_profile(root)], own)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return own
+
+
+def other_plan(names, own: str) -> str:
+    """`own`, or at its soft stop the login folder of another plan that each of these profiles lists (bin/ask_audit.py pays asks here too)."""
+    try:
         import boundaries, quota_resume, subscription_balance as balance
-        listed = {a.casefold() for a in boundaries.profiles().get(boundaries.folder_profile(root), {}).get('emails') or []}
+        people = boundaries.profiles()
+        listed = set.intersection(*({a.casefold() for a in people.get(name, {}).get('emails') or []} for name in names))
         if not listed or not quota_resume.soft_stop('claude', folder=own):
             return own
         for sub in balance.load_subs():
@@ -920,7 +930,7 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
             return "not due"
         checks={'asks':('ask_audit.py','auditor.py'),'config':('ask_audit.py','auditor.py'),'queue':('supervisor.py',)}[kind]
         env={k:v for k,v in os.environ.items() if k not in CHAT_IDENTITY}
-        if kind != 'queue':  # the folder's own login pays, whoever's chat had its turn: config work never spends a work login
+        if kind != 'queue':  # the folder's own login pays, whoever's chat had its turn; ask_audit.py names the login of each ask itself
             import boundaries
             if profile := boundaries.folder_profile(str(root)):
                 env.pop('CLAUDE_CONFIG_DIR', None)
