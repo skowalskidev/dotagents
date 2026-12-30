@@ -12,8 +12,8 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
   he wrote, mid-run ones too, before status. A check ask ("ensure it works", "see if X") gets a clear yes or no. Answer a
   question-only message before any tool call: he is waiting on it.
 - Speak when it changes what he knows or must do. A worker's progress is no news for him, but may change the plan;
-  a wait on us or on CI is `nothing needed from you`. A turn he did not start gets nothing or one line, and his next
-  answer carries the rest (tldr § Background-event turns).
+  a wait on us or on CI is `nothing needed from you`. A turn he did not start gets nothing or one line; a result he
+  still waits for stays whole; a failure, a step of his or a moved time: one line each (tldr § Background-event turns).
 - He never has to wonder what waits on him or where his PRs stand. What waits on him, ready to act on, stands in one
   place at the end, and a status covers all his open PRs by what they do (tldr §§ Needs you, PR inventory); other status is
   about this session's work. An open priority stands on top (tldr § Priority line).

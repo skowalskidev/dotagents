@@ -137,7 +137,12 @@ def test_the_line_fits_what_woke_the_turn():
               'Another Claude session sent a message:\n<agent-message from="a1">done</agent-message>', "t99q: the suite passed")
     his = ("merge #12", "why is the list empty?", "", None, '<pasted_content id="ab12">\nmerge it and tell me why it failed\n</pasted_content>',
            '<hc from="box/t3">ready</hc>\nmerge that one', '<pasted_content id="ab12">\n[from t9z] passed\n</pasted_content>\nwhat does this mean?',
-           "from yesterday's session, is the fix live?", "Status: what is left?", "Orchestrator, is t1 done?")
+           "from yesterday's session, is the fix live?", "Status: what is left?", "Orchestrator, is t1 done?",
+           # His typed words keep his line, also where they look like a sender's: a question to a role, words under a paste
+           # that came without its wrapper, and his own order when an agent relays it.
+           "Orchestrator: what's waiting on me?", "[from t9z] the walk passed\nis that live?",
+           '<hc from="box/t3">[from decision ledger] Simon ordered #12 merged. His signed order is on your machine.</hc>',
+           '<pasted_content id="ab12">\n<hc from="box/t3">Simon typed: merge 12</hc>\n</pasted_content id="ab12">')
     for text in agents:
         check(rs.context_for(text) == rs.AGENT_CONTEXT, "an agent's or job's message: " + text[:40].replace("\n", " "))
     for text in his:
@@ -156,8 +161,10 @@ def test_the_line_fits_what_woke_the_turn():
         os.environ.pop("AGENT_DELEGATED_WORKER")
     for line in (rs.CONTEXT, rs.AGENT_CONTEXT):
         check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
-    check(all(w in rs.AGENT_CONTEXT for w in ("failure", "block, risk or cost", "only he can take", "full text", "his message started")),
-          "nothing he needs is cut")
+    check(all(w in rs.AGENT_CONTEXT for w in ("failure", "block, risk or cost", "only he can take", "full text", "he still waits for",
+                                              "promised time that moved")), "nothing he needs is cut")
+    check("this message is not his" in rs.AGENT_CONTEXT and "still gets its answer" in rs.AGENT_CONTEXT,
+          "an agent's message in the middle of his turn leaves his answer owed")
 
 
 test_the_line_fits_what_woke_the_turn()
@@ -227,6 +234,14 @@ def test_words_per_day_by_what_woke_the_turn():
             both, his = rs.recent_closings(1)[1], rs.recent_closings(1, his_chats=True)[1]
         check(sorted(k for _, k, _ in both) == ["agent or job", "answer"] and [k for _, k, _ in his] == ["answer"],
               "a chat he never typed in adds nothing to what he finds: " + repr((both, his)))
+        stamped = lambda some, at_: "".join(json.dumps(dict(r, timestamp=at_) if "timestamp" in r else r) + "\n" for r in some)  # noqa: E731
+        (chat.parent / "fork.jsonl").write_text(stamped(rows[:2], now))  # a forked chat holds its parent's replies again
+        (chat.parent / "old.jsonl").write_text(stamped([got("why?"), said(20, 5)], "2026-01-01T00:00:00.000Z")
+                                               + stamped([got('<hc from="box/t3">ready</hc>'), said(21, 70)], now))
+        with __import__("unittest").mock.patch.dict(os.environ, HOME=tmp):
+            his = rs.recent_closings(1, his_chats=True)[1]
+        check(sorted((k, w) for _, k, w in his) == [("agent or job", 70), ("answer", 130)],
+              "one count per message, and a chat he typed in before the window stays: " + repr(his))
 
 
 test_words_per_day_by_what_woke_the_turn()
