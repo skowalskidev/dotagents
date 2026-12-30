@@ -7157,14 +7157,14 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
             kept.update(owner=holder(whole, _now(now)), next=TYPED_NEXT)
         for n, p in enumerate(parts, 1):
             said = p.get('said') or p['quote']
-            bare = p['type'] == 'do' and len(p['prs']) == 1 and MERGES.match(said.strip()) and not further_steps(said)
-            does, brings = p['type'] == 'do' and not (bare or p.get('tells') or p.get('unlisted')), p.get('does') or []
+            merge = p['type'] == 'do' and p['prs'] and MERGES.match(said.strip()) and not further_steps(said)  # has a list of its own (bin/decision_ledger.py)
+            bare, does, brings = merge and len(p['prs']) == 1, p['type'] == 'do' and not (merge or p.get('tells') or p.get('unlisted')), p.get('does') or []
             task = does and brings == ['work']  # on the one list, and only then
-            silent = p['prs'] and brings == ['merges'] and not further_steps(said) or p.get('first') and brings in ([], ['unclear'])  # its own list has it (bin/decision_ledger.py); "this first" (bin/priorities.py)
+            moves = p.get('first') and set(brings) <= {'unclear', 'work'}  # "this first": bin/priorities.py moves what it means, or tells its lead
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {}), **({'first': True} if p.get('first') else {}), **({'names': p['prs'][:5]} if task or p.get('first') else {}),
-                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if does and not silent else {})))
+                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if does and not moves else {})))
         why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
         append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
                                  **({'again': again} if again else {})))

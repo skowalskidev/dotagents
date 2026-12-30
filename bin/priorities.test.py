@@ -123,7 +123,7 @@ class WhatHeTypes(unittest.TestCase):
 
     def test_what_fits_nothing_or_two_and_what_nobody_read_goes_to_the_lead(self):
         self.list = [row("red menu"), row("blue menu")]
-        wanted = {self.types(0, "the menu first", "unclear", first=True): "What goes first?", self.types(1, "the footer first", "unclear", first=True): "What goes first?",
+        wanted = {self.types(0, "the menu first", "unclear", "work", first=True): "What goes first?", self.types(1, "the footer first", "unclear", first=True): "What goes first?",
                   self.types(2, "mend the page", read=False)[:-2]: "Nobody read it yet"}
         pr.enlist(self.root)
         lines = self.lines()

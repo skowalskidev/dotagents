@@ -347,7 +347,7 @@ class Real(unittest.TestCase):
         # Ten sentences, three of them no task: a question, a merge word, an idea.
         before, told[:] = listed(), []
         mixed = [(f"add the button number {word}", "do", "work") for word in ("one", "two", "three", "four", "five", "six", "seven")]
-        mixed[2:2] = [("is the page live?", "question", "unclear"), ("ok let's merge the changes of #7", "do", "merges"), ("maybe we should have a blue menu", "do", "unclear")]
+        mixed[2:2] = [("is the page live?", "question", "unclear"), ("merge the changes of #7", "do", "merges"), ("maybe we should have a blue menu", "do", "unclear")]
         for n, (text, kind, does) in enumerate(mixed):
             types(100 + n, text, kind, does)
         self.assertEqual(sorted(set(listed()) - set(before)), sorted(text for text, *_ in mixed if text.startswith("add")))
