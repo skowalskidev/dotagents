@@ -18,7 +18,7 @@ While the database is away, writes that stand on their own wait in a private fol
 the id is made here, so a repeat changes nothing. A write the database then refuses is kept under refused/, never lost;
 so is a file of a list that cannot be read.
 Messages between agents wait in a list of their own, so hundreds of them never stand before a task, a decision or a record:
-a call that is no message leaves them to `drain`, which pauses from minute 20 to 35 of each hour.
+a call that is no message leaves them to `drain`.
 Connection: Postgres' own files in ~/.config/agents/config-db (or CONFIG_DB_HOME): pg_service.conf with one [profile]
 section, pgpass with the password. This program never reads the password.
 CONFIG_DB_LOGIN picks another login of the same database; its default is `user` in the section.
