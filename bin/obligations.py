@@ -2892,6 +2892,21 @@ def pr_authors(root, numbers):
     return {n: f[2] for n, f in _pr_facts(root, numbers, authors=True).items() if len(f) > 2}
 
 
+# A pull request named with its repository: a link, owner/repo#12 or repo#12.
+OTHER_REPO_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+|(?<![\w./-])([A-Za-z][\w.-]*/[\w.-]+)#\d+|(?<![\w#/.-])([A-Za-z][\w.-]{2,})#\d+")
+
+
+def origin_repo(root):
+    """(owner, name) of the folder's GitHub origin, None when it cannot be read."""
+    import subprocess
+    try:
+        url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
+    return (m.group(1), m.group(2)) if m else None
+
+
 def _pr_facts(root, numbers, authors=False):
     """{number: [state, closedAt, author, merge commit]} of every number that was answered; the state of a number that is no PR is ''.
     An answer cached before the author was kept is read again only for authors."""
@@ -3059,25 +3074,26 @@ MERGE_WORD_NEXT = re.compile('^' + MERGE_WORD, re.I)  # somebody wrote: the merg
 # The next step is the merge and nothing else, as written by a person or by handoff_next.
 MERGE_NEXT = re.compile(r"^(?:hand #\d+(?: at [0-9a-f]+)? to the Reviewer for Simon's look, or queue it on his logged word\s*$"
                         r"|queue #\d+(?: at [0-9a-f]+)?: gh pr merge\b[^;\n]*$|" + MERGE_WORD + ')', re.I)
-# What such a report asks beyond the merge: a live check, a choice, a follow-up.
-BEYOND_MERGE = re.compile(OUTLIVES_MERGE.pattern + r"|\bnot (?:done|walked|read|checked)\b|\bopen (?:for\b|:)|\balso open\b|\bplease (?:send|run|check|read|walk)\b"
-                          r"|\b(?:live|production|post-deploy) (?:check|smoke|read|walk)\b|\bsmoke\b[^.\n]{0,30}\b(?:owed|open|pending|missing)\b"
-                          r"|\bcheck (?:right after|within|after|tomorrow)\b|\b(?:is|are|gets?) (?:read|checked)\b|\?(?=\s|$)", re.I)
-# "for Simon's merge word" says what the merge settles, so it asks nothing beyond it.
-MERGE_SAID = re.compile(r"\b(?:for|needs|awaits?|waits? (?:for|on)) (?:Simon(?:'s)?|his) (?:merge )?(?:word|yes|look)\b", re.I)
-# A report written after the merge can hold a fault found in production.
-FAULT = re.compile(r"\b(?:fail(?:ed|s|ing)?|broke|broken|crash(?:ed|es)?|rolled back|reverted|not (?:yet )?(?:live|deployed)|blocked|red)\b", re.I)
+# What a merge settles by itself, as pieces of one sentence: the report's heading, the pull request and its commit, the wait for
+# his word, and checks that passed. A sentence made of these alone may close with the merge. One other word keeps it: there is no
+# list of danger words, which lost "Rollback needed" and "12 members lost their plan" (outside read, 30 Dec 2026).
+ROUTINE = re.compile('(?i)' + '|'.join((
+    r"\[from [^\]\n]*\]", r"\breport\s*:", r"\b(?:ready|deployed|merged|done|live)\b",
+    r"\b(?:functions|site|hosting|rules)(?:(?:,| and) (?:functions|site|hosting|rules))* deployed\b", r"\brun \d+\b",
+    r"(?:\bpr\s*)?#\d+(?: is green\b)?", r"\([A-Z]{2,6}-\d+\)", r"\b(?=[a-f]*\d)[0-9a-f]{7,40}\b", r"\b(?:at|final head|head|as|is|are|and)\b",
+    r"['\"]?\bmerge #?\d+\b['\"]?",
+    r"\b(?:for|needs|awaits?|wait(?:s|ing)?(?: only)? for) (?:(?:the|simon(?:'s)?|his) )?merge (?:word|yes|look)\b",
+    r"\b(?:for|awaits?|wait(?:s|ing)?(?: only)? for) (?:simon(?:'s)?|his) (?:word|yes|look)\b",
+    r"\b(?:ci|checks?|tests?|all (?:checks|tests))(?: is| are)? (?:green|pass(?:ed)?)\b", r"\bsmoke pass(?:ed)?\b",
+    r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
 
 
 def beyond_merge(text):
-    """(what a report says before its first ask beyond the merge, everything from that sentence on). The second is '' when nothing is
-    asked; the first is '' when the report asks from its first sentence, and then the whole report stays."""
-    hidden = lambda m: 'x' * len(m.group(0))  # noqa: E731
-    found = BEYOND_MERGE.search(MERGE_SAID.sub(hidden, URL_RE.sub(hidden, text)))
-    if not found:
-        return text, ''
-    start = max((m.end() for m in re.finditer(r"[.!?](?=\s)|\n", text[:found.start()])), default=0)
-    return text[:start].strip(), text[start:].strip()
+    """(the sentences of a report that are known routine, every other one). A question is never routine."""
+    routine, more = [], []
+    for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
+        (more if '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+    return ' '.join(routine), ' '.join(more)
 
 
 def settle_reports(root, now=None, terms=None):
@@ -3088,8 +3104,9 @@ def settle_reports(root, now=None, terms=None):
     nothing_left() proves it.
 
     A READY or landed report whose next step is only the merge (or a row that waits for the merge word) closes once GitHub
-    says merged, also when it is blocked on that word; a landed one also when it was written after the merge and names no
-    fault. What it asks beyond the merge stays in a row of its own, quiet for a day."""
+    says merged, also when it is blocked on that word; a landed one also when it was written after the merge. Every sentence of it
+    that is not known routine stays, in a row of its own, quiet for a day (four hours when written after the merge). One with no
+    routine sentence stays whole, and so does one that names another repository's pull request."""
     now, rows, named, closed = _now(now), [], {}, 0
     merge_only = {}  # id -> (the report, it says the change is out, the older rules alone would leave it)
     for row in ours(store_state(root)[0].values()):
@@ -3104,6 +3121,10 @@ def settle_reports(root, now=None, terms=None):
         text = str(row.get('report') or '') + ' ' + str(row.get('item') or '')
         if HIS_WORDS_RE.search(text):
             continue  # an ask of his that an agent passed on
+        if named_repos := {(a or b or c).casefold() for a, b, c in OTHER_REPO_RE.findall(text)}:
+            here = origin_repo(root)  # a number means this repository's pull request only when every name beside one is this one
+            if not here or named_repos - {'/'.join(here).casefold(), here[1].casefold()}:
+                continue
         if row.get('from') and (left := nothing_left(root, text)):
             terms = live_terminals(fresh=True) if terms is None else terms
             if owner_alive(row['from'], terms) is False:
@@ -3130,8 +3151,8 @@ def settle_reports(root, now=None, terms=None):
         if prs & ordered or not ended or held and any(ends[n][0] != 'MERGED' for n in ended):
             continue
         before, asked = beyond_merge(said) if row['id'] in merge_only and all(ends[n][0] == 'MERGED' for n in ended) else (said, '')
-        if asked and not before or any(ends[n][1] <= written for n in ended) and FAULT.search(before):
-            continue
+        if asked and not before:
+            continue  # no routine sentence: the report stays as it is
         if ended != prs:
             if str(row.get('pr')) not in ended:
                 continue
@@ -3155,9 +3176,11 @@ def settle_reports(root, now=None, terms=None):
         if asked:  # written before the report closes, so a break between the two loses nothing
             rest = 'report-after-' + hashlib.sha256(row['id'].encode()).hexdigest()[:12]
             item = f"Merged ({proof}); still open from its report: {asked}"
+            # written after the merge it can be a fault on production: it keeps the report's own short deadline
+            later = DEFAULT_WITHIN_H * 3600 if any(ends[n][1] <= written for n in ended) else 86400
             store_add(root, dict(t='open', id=rest, ts=now, source='handoff', session=row.get('session') or '', owner=row.get('owner') or '',
                                  item=item, report=item, next='Do what the report still asks beyond the merge', summary=row['id'], beyond=True,
-                                 evidence='', next_check_at=now + 86400, **({'from': row['from']} if row.get('from') else {})), blocking=False)
+                                 evidence='', next_check_at=now + later, **({'from': row['from']} if row.get('from') else {})), blocking=False)
         store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request: ' + proof
                              + ('' if ended == prs else f"; its sender {row['from']} ended")
                              + (f'; what it asks beyond the merge is {rest}' if rest else '')), blocking=False)

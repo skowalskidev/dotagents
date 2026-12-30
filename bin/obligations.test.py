@@ -331,8 +331,47 @@ def test_a_report_that_waits_for_more_than_the_merge_stays():
         check(n == 0 and rows['r']['state'] != 'closed' and len(rows) == 1, f'closed although there is {why}')
 
 
+def test_only_routine_words_close_with_the_merge():
+    """Every sentence a report says beyond the known routine stays open: no list of danger words decides it (outside read, 30 Dec 2026)."""
+    auto = "hand #101 at abc1234 to the Reviewer for Simon's look, or queue it on his logged word"
+    before = dict(state='blocked', written=200)
+    for said in ('Needs the API key rotated', 'Run the migration by hand', 'Three members need a refund', 'The price change needs his yes',
+                 'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?'):
+        for owner in ('lead', 'simon'):
+            rows, _ = settled_after(f'READY #101. {said}.', "waits for 'merge 101'", owner=owner, **before)
+            kept = [r for r in rows.values() if r['state'] in ('open', 'blocked') and said in str(r.get('report'))]
+            check(len(kept) == 1 and kept[0]['owner'] == owner, f'lost with the merge ({owner}): {said!r}')
+    for said in ('Sign in returns 500 for new users', '12 members lost their plan', 'Migration still has to run', 'Rollback needed',
+                 'Needs the store login typed on the box'):
+        rows, n = settled_after(f'DEPLOYED #101. {said}.', auto)
+        kept = [r for r in rows.values() if r['state'] == 'open' and said in str(r.get('report'))]
+        check(len(kept) == 1 and (kept[0]['id'] == 'r' or kept[0]['next_check_at'] <= 900 + ob.DEFAULT_WITHIN_H * 3600),
+              f'a report written after the merge lost, or put off for a day: {said!r}')
+    for said in ('READY #101 at abc1234, needs the merge word.', "[from x] READY #101 (ABC-12), for Simon's merge word: 'merge 101'. CI green.",
+                 'READY #101. Checks are green; both readers SHIP on this head. No findings.'):
+        rows, n = settled_after(said, "waits for 'merge 101'", **before)
+        check(n == 1 and len(rows) == 1, f'routine words left a row behind: {said!r}')
+
+
+def test_a_link_to_another_repository_closes_nothing():
+    from unittest.mock import patch
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    for text, here, closes in (
+            ('READY #101. https://github.com/made-up/other/pull/101', ('made-up', 'shop'), False),
+            ('REPORT: made-up/other#101 is ready.', ('made-up', 'shop'), False),
+            ('REPORT: other-app#101 is ready.', ('made-up', 'shop'), False),
+            ('REPORT: https://github.com/made-up/shop/pull/101 is ready.', None, False),
+            ('REPORT: https://github.com/Made-Up/shop/pull/101 is ready.', ('made-up', 'shop'), True),
+            ('REPORT: shop#101 is ready.', ('made-up', 'shop'), True)):
+        with patch.object(ob, 'origin_repo', return_value=here, create=True):
+            rows, n = settled_after(text, 'look at it', written=200)
+        check((n == 1) == closes, f'{"left open" if closes else "closed"}: {text!r} in {here}')
+
+
 test_a_report_of_a_merged_pull_request_closes_itself()
 test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
+test_only_routine_words_close_with_the_merge()
+test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 
 
