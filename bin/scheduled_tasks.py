@@ -631,7 +631,8 @@ def deployed_reading():
     # Each project with its own folder's login, side by side, and before the single merges: a red production comes first.
     with ThreadPoolExecutor(max(1,min(4,len(roots)))) as pool:
         reds = dict(zip(roots,pool.map(red_of,roots)))
-    for root in sorted(roots)[first:]+sorted(roots)[:first]:  # with no time left a project is still judged, on what was read before
+    ordered = sorted(roots)[first:]+sorted(roots)[:first]
+    for n,root in enumerate(ordered):  # with no time left a project is still judged, on what was read before
         try:
             if merged.get(root):
                 seen = {(r['url'],r['headRefOid']) for r in obligations.product_known_merges(root)}
@@ -640,7 +641,8 @@ def deployed_reading():
                 if missing:
                     obligations.note_product_merges(root,missing[:16],blocking=False)
             obligations.product_inventory_gap(root,latest.get(root),time.time())
-            reading = obligations.observe_due_products(root,limit)
+            # Each project may start readings for its share of the time left, so a project with many never takes another's turn.
+            reading = obligations.observe_due_products(root,limit,time.monotonic()+max(0,limit-time.monotonic())/(len(ordered)-n))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             reading = dict(result='unknown',values={'missing':1},tried=1,errors=[f"{type(error).__name__}: {' '.join(str(error).split())[:160]}"])
         reading.update(red=reds[root]['red'],errors=(reds[root].get('errors') or [])+(reading.get('errors') or []))
@@ -650,15 +652,16 @@ def deployed_reading():
             reading['errors'].append(f'rows: {type(error).__name__}')
         reading['values'] = dict(reading.get('values') or {},red=len(reading['red'] or ()),failed_reads=len(reading['errors']))
         if not named_here(root):  # what it found stands as rows in that project
-            reading.update(incidents=[],errors=[],failed_at=None,result='pass' if reading.get('result')=='fail' else reading.get('result'))
+            reading.update(incidents=[],errors=[],skipped=[],failed_at=None,result='pass' if reading.get('result')=='fail' else reading.get('result'))
         readings.append(reading)
-    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread','red','failed_reads')}
+    values = {key:sum(r.get('values',{}).get(key,0) for r in readings) for key in ('due','observed','missing','real_use_verified','waiting','not_observed','planned','watched','unread','red','failed_reads','skipped')}
     result = ('fail' if any(r.get('incidents') or r.get('result')=='fail' for r in readings) else
               'pass' if not refresh.get('unknown') and time.monotonic()<limit and all(r.get('result')=='pass' for r in readings) else 'unknown')
     # Failures first, then the newest PR: only the first six are named, and a new one must change the text to alert.
     whys = sorted({i['why'] for r in readings for i in r.get('incidents',[]) if i.get('why')},
                   key=lambda why: (not why.endswith('revert it'), not why.endswith('failed'), -int((re.match(r'#(\d+)',why) or [0,0])[1])))
     return dict(part='deploys',result=result,source='product-observation',**({'reason':'; '.join(whys[:6])} if whys else {}),errors=[e for r in readings for e in r.get('errors') or []][:6],
+                skipped=[pr for r in readings for pr in r.get('skipped') or []][:12],
                 read=sum(r.get('read') or 0 for r in readings),heartbeat='unknown' if refresh.get('unknown') or any(r.get('result')=='unknown' for r in readings) else 'pass',
                 incidents=[incident for r in readings for incident in r.get('incidents',[])],values=dict(scopes=len(readings),**values),
                 failed_at=min((r['failed_at'] for r in readings if r.get('failed_at')),default=None))

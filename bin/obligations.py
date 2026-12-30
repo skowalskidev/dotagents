@@ -82,12 +82,14 @@ import contextlib
 import functools
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -2333,8 +2335,20 @@ def product_inventory_gap(root, covered_through, now):
                                     next='On the next authorized repository read, collect the complete merged PR window and reconcile its missing observations.'))
 
 
-def observe_due_products(root, deadline):
-    """Bound each product's native source read. Keep permanent invalid rows behind the durable cursor."""
+DELIVERY_TURNS = '.context/delivery-turns.json'  # when each waiting merge last had its reading, and which the last round skipped
+
+
+def delivery_turns(root):
+    try:
+        kept = json.loads((Path(root)/DELIVERY_TURNS).read_text())
+        return kept if isinstance(kept.get('read'), dict) else {'read': {}}
+    except (OSError, ValueError, AttributeError):
+        return {'read': {}}
+
+
+def observe_due_products(root, deadline, share=None):
+    """Bound each product's native source read. Keep permanent invalid rows behind the durable cursor. After `share` this
+    project starts no further merge reading (one is always started), so that the projects behind it get theirs."""
     import data_broker
     import datetime as dt
     import guarded_rollback
@@ -2374,20 +2388,24 @@ def observe_due_products(root, deadline):
                 continue
             if now >= min(item['landed_at']+c['deadline_seconds'],max((r['at'] for r in history),default=item['landed_at'])+c['cadence_seconds']):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
-    # Unread merges first, then the rest in turn by tick, so merges that never get a result cannot hold every read.
-    unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
+    # Turns: the merge that has waited longest for its reading comes next, unread and read ones in alternation, so a round with
+    # little time moves both on and none is passed over for long. A reading that is slow or fails has had its turn too. Turns by
+    # the clock skipped the same merges: one with a Smoke line written after the merge was not read for 22 hours (30 Dec 2026).
+    had = delivery_turns(root)['read']
+    waited = lambda i: had.get(i['id'], 0)  # noqa: E731
+    unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])[::-1]
     again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
-    start=int(now//300)*DELIVERY_READS%len(again) if again else 0
-    # Another one first at each tick: a slow one that took the whole time held the same place for four days (27 Dec 2026).
-    # The newest merge is always first, and one place is for a second look: a deploy that was red must be able to end well.
-    newest,rest=unread[-1:],unread[:-1]
-    random.Random(int(now//300)).shuffle(rest)
-    again=again[start:]+again[:start]
-    first=(newest+rest)[:DELIVERY_READS-bool(again)]
-    first+=again[:DELIVERY_READS-len(first)]
+    unread.sort(key=waited)
+    again.sort(key=waited)
+    order=sorted((i for pair in itertools.zip_longest(unread,again) for i in pair if i),key=waited)  # a tried one, read or not, goes back
+    first=order[:DELIVERY_READS]
     turn={i['id'] for i in first}
+    attempted=set()
     for item in first+[i for i in deliveries if i['id'] not in turn]:
-        read=item['id'] in turn and time.monotonic()<deadline-1
+        read=(item['id'] in turn and time.monotonic()<deadline-1
+              and (not attempted or share is None or time.monotonic()<share))
+        if read:
+            attempted.add(item['id'])
         tried+=item['id'] in turn
         try:
             if read and route is None:
@@ -2525,6 +2543,15 @@ def observe_due_products(root, deadline):
                 unknown=True
         if not hit:
             values['missing']+=1
+    skipped=[i for i in order if i['id'] not in attempted]
+    if order:
+        import atomic_file
+        kept={i['id']:now if i['id'] in attempted else had[i['id']] for i in order if i['id'] in attempted or i['id'] in had}
+        try:
+            atomic_file.write_text(Path(root)/DELIVERY_TURNS,json.dumps(dict(at=now,read=kept,skipped=[i['pr'] for i in skipped])),mode=0o600)
+        except OSError as error:
+            errors.append(f'turns not kept: {type(error).__name__}')
+    values['skipped']=len(skipped)
     # A round whose time was up before its first read is no good reading: it says so, and deploy_rows counts it.
     if tried and not done and not errors:
         unknown=True
@@ -2532,7 +2559,7 @@ def observe_due_products(root, deadline):
     heartbeat='unknown' if unknown else 'pass'
     values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
-                errors=errors[:3],tried=tried,read=done,
+                errors=errors[:3],tried=tried,read=done,skipped=['#'+str(i['pr']) for i in skipped],
                 failed_at=min((i['failed_at'] for i in incidents),default=None))
 
 
@@ -2868,9 +2895,10 @@ def settled(root):
     return ended, reports
 
 
-def pr_ends(root, numbers):
+def pr_ends(root, numbers, facts=None):
     """{"1938": ("MERGED"|"CLOSED", when it ended)} of the PRs that ended; a number that could not be read is absent."""
-    return {n: (f[0], end) for n, f in _pr_facts(root, numbers).items() if f[0] in ("MERGED", "CLOSED")
+    facts = _pr_facts(root, numbers) if facts is None else facts
+    return {n: (f[0], end) for n, f in facts.items() if f[0] in ("MERGED", "CLOSED")
             and (end := _local(f[1] if len(f) > 1 else ""))}
 
 
@@ -2903,12 +2931,64 @@ def origin_repo(root):
     return (m.group(1), m.group(2)) if m else None
 
 
-def _pr_facts(root, numbers, authors=False):
-    """{number: [state, closedAt, author, merge commit]} of every number that was answered; the state of a number that is no PR is ''.
-    An answer cached before the author was kept is read again only for authors."""
+PR_READ, PR_READ_EVERY_S = 100, 600  # what one GitHub read of pull requests takes, and how long its answers stand
+REVERT_WATCH_S = 14 * 86400  # how long a report that closed on a merge is watched for a revert
+
+
+def pr_turns(root, numbers, reverts=None):
+    """{number: [state, closedAt, author, merge commit, updatedAt]} of the named pull requests a pass can go by, after at most one
+    GitHub read in ten minutes, of 100 at most. Merged is final and never read again. The others take turns, half and half: those
+    that changed lately (never read, closed, updated within a day, said to be merged since) and those read longest ago. With N of
+    them each is read again within ceil(N / 50) reads. Open is taken at any age, closed only as fresh as one read."""
+    numbers = {str(n) for n in numbers if n}
+    if os.environ.get("OBLIGATIONS_PR_STATES") is not None:
+        return _pr_facts(root, numbers)
+    path = LOG.parent / "obligation-pr-states.json"
+
+    def cache():
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    now, held, got = time.time(), cache(), {}
+    kept = {n: held[f"{root}#{n}"] for n in numbers if f"{root}#{n}" in held}
+    _, last, tried = held.get(f"{root}#turn") or ['', 0, {}]
+    if now - last >= PR_READ_EVERY_S:
+        said = [e for e in events(now=now) if e.get("kind") in ("merged", "deployed")]
+
+        def lately(n):
+            f = kept.get(n)
+            return (not f or f[0] == "CLOSED" or len(f) > 5 and now - (_local(f[5]) or 0) < 86400
+                    or any(e.get("t", 0) > f[1] and re.search(rf"#{n}\b", str(e.get("text"))) for e in said))
+
+        def waited(n):  # a read that failed counts too, or one number GitHub cannot answer would keep its place for ever
+            return max(kept[n][1] if n in kept else 0, tried.get(n, 0)), int(n)
+
+        due = [n for n in numbers if n not in kept or kept[n][0] != "MERGED" and now - kept[n][1] >= PR_READ_EVERY_S]
+        first = sorted(filter(lately, due), key=waited)
+        rest = sorted(set(due) - set(first), key=waited)
+        chosen = [n for pair in itertools.zip_longest(first, rest) for n in pair if n][:PR_READ]
+        if chosen or reverts is not None:
+            got = _pr_facts(root, chosen, reverts=reverts)
+            held = cache()
+            held[f"{root}#turn"] = ['', now, {**{n: t for n, t in tried.items() if n in numbers}, **{n: now for n in chosen}}]
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(held))
+            except OSError:
+                pass
+    known = {n: [f[0], *f[2:]] for n, f in kept.items() if f[0] in ("MERGED", "OPEN") or now - f[1] < PR_READ_EVERY_S}
+    return {**known, **got}
+
+
+def _pr_facts(root, numbers, authors=False, reverts=None):
+    """{number: [state, closedAt, author, merge commit, updatedAt]} of every number that was answered; the state of a number that is
+    no PR is ''. A merged one is final: it is read once. An answer cached before the author was kept is read again only for authors.
+    `reverts`: a dict to fill from the same call, {number: the merged pull request that reverted it}."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
-        return {n: [*(f if isinstance(f, list) else [f]), "", "", ""][:4] for n, f in json.loads(stub or "{}").items()}
+        return {n: [*(f if isinstance(f, list) else [f]), "", "", "", ""][:5] for n, f in json.loads(stub or "{}").items()}
     cache_path = LOG.parent / "obligation-pr-states.json"
     try:
         cache = json.loads(cache_path.read_text())
@@ -2918,18 +2998,20 @@ def _pr_facts(root, numbers, authors=False):
     asked = {str(x) for x in numbers if x}
     for n in asked:
         hit = cache.get(f"{root}#{n}")
-        if hit and now - hit[1] < 600 and (len(hit) > 3 or not authors):
+        if hit and (hit[0] == "MERGED" or now - hit[1] < PR_READ_EVERY_S) and (len(hit) > 3 or not authors):
             out[n] = [hit[0], *hit[2:]]
         else:
             missing.append(n)
-    if missing:
+    if missing or reverts is not None:
         import subprocess
         try:
             url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True,
                                  text=True, timeout=3).stdout
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
-                f"p{n}:pullRequest(number:{n}){{state closedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:100]))
+                [f"p{n}:pullRequest(number:{n}){{state closedAt updatedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:PR_READ]]
+                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body}}"]
+                   if reverts is not None else [])))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
             partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
@@ -2941,13 +3023,18 @@ def _pr_facts(root, numbers, authors=False):
                     by = pr.get("author") or {}
                     out[n] = [pr.get("state") or "", pr.get("closedAt") or "",
                               "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or "",
-                              (pr.get("mergeCommit") or {}).get("oid") or ""]
+                              (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("updatedAt") or ""]
                     cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
+            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button: 'Revert "..."', "Reverts owner/repo#12"
+                if str(pr.get("title") or "").startswith("Revert"):
+                    for where, n in re.findall(r"(?i)\breverts (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
+                        if not where or where.casefold() == f"{m.group(1)}/{m.group(2)}".casefold():
+                            reverts[n] = str(pr.get("number"))
         except Exception:
             pass
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps({k: v for k, v in cache.items() if now - v[1] < 86400}))
+            cache_path.write_text(json.dumps({k: v for k, v in cache.items() if v[0] == "MERGED" or now - v[1] < 86400}))
         except OSError:
             pass
     return out
@@ -3084,13 +3171,18 @@ ROUTINE = re.compile('(?i)' + '|'.join((
     r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
 
 
+GREEN_MARKS = '✅✔✓☑🟢'
+
+
 def beyond_merge(text, merged):
     """(the sentences of a report that are known routine, every other one). A question is never routine, nor is "merge 102"
     while 102 is not among the `merged` ones."""
     routine, more = [], []
     for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
         other = set(re.findall(r"(?i)\bmerge #?(\d+)", said)) - set(merged)
-        (more if other or '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+        left = ROUTINE.sub(' ', said)  # a word left over is news, and so is any sign but a green one
+        news = re.search(r"[^\W_]", left) or any(unicodedata.category(c) == 'So' and c not in GREEN_MARKS for c in left)
+        (more if other or '?' in said or news else routine).append(said)
     return ' '.join(routine), ' '.join(more)
 
 
@@ -3106,9 +3198,16 @@ def settle_reports(root, now=None, terms=None):
     that is not known routine stays, in a row of its own, quiet for a day (four hours when written after the merge). One with no
     routine sentence stays whole, and so does one that names another repository's pull request."""
     now, rows, named, closed = _now(now), [], {}, 0
+    watched = {}  # pull request number -> the reports that closed on its merge lately
     merge_only = {}  # id -> (the report, it says the change is out, the older rules alone would leave it)
     for row in ours(store_state(root)[0].values()):
-        if row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond'):
+        proof = str(row.get('evidence') or '')
+        if (row['state'] == 'closed' and row.get('source') == 'handoff' and proof.startswith('settled by its pull request')
+                and not row.get('reverted') and now - (row.get('since') or 0) < REVERT_WATCH_S):
+            for number in re.findall(r'#(\d+) merged', proof):
+                watched.setdefault(number, []).append(row)
+        if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond')
+                or row.get('reverted')):
             continue
         said, step = str(row.get('report') or row.get('item') or ''), str(row.get('next') or '')
         landed = bool(LANDED_REPORT.match(said))
@@ -3136,12 +3235,19 @@ def settle_reports(root, now=None, terms=None):
         if waits_merge:
             merge_only[row['id']] = said, landed, held
         prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
-        if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
+        if prs:
             rows.append(row)
             named[row['id']] = prs
-    if not rows:
+    if not rows and not watched:
         return closed
-    ends, ordered = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}
+    numbers, reverts = set().union(set(), *named.values()), {} if watched else None
+    facts = pr_turns(root, numbers, reverts)
+    for number, by in (reverts or {}).items():
+        for row in watched.get(number, []):
+            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row['since']), blocking=False)
+            store_add(root, dict(t='update', ts=now, id=row['id'], evidence='', changes=dict(
+                reverted=True, next=f'#{by} reverted #{number}, which this report was closed on: say what is open again')), blocking=False)
+    ends, ordered = pr_ends(root, numbers, facts), {str(d['pr']) for d in _decisions(root)}
     for row in rows:
         prs, written = named[row['id']], row.get('since') or row.get('ts') or now
         said, landed, held = merge_only.get(row['id'], ('', False, False))
@@ -3167,7 +3273,7 @@ def settle_reports(root, now=None, terms=None):
                                      session=row.get('session') or '', owner=row.get('owner') or '', item=text, report=text,
                                      next=row.get('next') or 'Finish this pull request', summary=row['id'],
                                      **{'from': row['from']}), blocking=False)
-        commits = {n: f[3][:9] for n, f in _pr_facts(root, ended).items() if len(f) > 3 and f[3]}
+        commits = {n: facts[n][3][:9] for n in ended if len(facts.get(n) or []) > 3 and facts[n][3]}
         proof = ', '.join(f"#{n} {ends[n][0].lower()} {time.strftime('%d %b %H:%M', time.localtime(ends[n][1]))}"
                           + (f' as {commits[n]}' if n in commits else '') for n in sorted(ended, key=int))
         rest = ''
@@ -6115,16 +6221,55 @@ def prompt_context(payload):
     return ""
 
 
+def by_message(rows):
+    """The listed rows, those of one message of his together where the first of them stands: [[row, ...], ...]."""
+    groups = {}
+    for row in rows:
+        ident = row['id']
+        key = ident.rpartition('-')[0] if row.get('part') else ident
+        groups.setdefault(key, []).append(row)
+    return list(groups.values())
+
+
+def said_at(group):
+    """When he typed the message these rows belong to; None for rows that are no message of his."""
+    return next((r['source_message']['at'] for r in group if r.get('source_message')), None)
+
+
+def messages_line(groups):
+    """[how many messages of his hold open work, and the oldest one] as one line, or [] with none."""
+    said = [at for at in map(said_at, groups) if at is not None]
+    return [f"Messages of his with open work: {len(said)}, the oldest of {time.strftime('%d %b %H:%M', time.localtime(min(said)))}."] if said else []
+
+
+def message_line(group):
+    """The one line that stands for a message of his above its open parts."""
+    at = said_at(group)
+    return f"His message{time.strftime(' of %d %b %H:%M', time.localtime(at)) if at else ''}, {len(group)} open rows of it"
+
+
 def render(rows, old):
     groups = [("overdue", "OVERDUE (this session's, act first)"), ("waiting", "Waiting on an event (this session)"),
               ("worker", "Workers"), ("blocked", "Blocked"), ("simon", "Needs Simon")]
-    out = []
+    urgent = ('overdue', 'simon', 'blocked', 'worker', 'waiting')  # a message stands once, where its most urgent part does
+    grouped = by_message(rows)
+    placed = [(min((r["status"] for r in g), key=urgent.index), g) for g in grouped]
+
+    def line(r, under):
+        return (f"[{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
+                + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") and not r.get("no_words") else "")
+                + (f" | {r['status']}" if under and r['status'] != under else ""))
+    out = messages_line(grouped)
     for key_, title in groups:
-        got = [r for r in rows if r["status"] == key_]
+        # His messages first, the oldest first; everything else keeps its order.
+        got = sorted((g for status_, g in placed if status_ == key_), key=lambda g: (said_at(g) is None, said_at(g) or 0))
         if got:
             out.append(f"{title}:")
-            out += [f"  [{r['id']}] {r['item']} | owner: {r['owner'] or '-'} | next: {r['next']} | {r['age_min']} min"
-                    + (f" | {r['reason']}" if r.get("reason") else "") + (f" | his words: obligations.py words {r['id']}" if r.get("words") and not r.get("no_words") else "") for r in got]
+            for g in got:
+                if len(g) == 1:
+                    out.append("  " + line(g[0], None))
+                else:
+                    out += [f"  {message_line(g)}:"] + ["    " + line(r, key_) for r in g]
     if old:
         out.append(f"({old} older ledger thread(s) untouched over {WINDOW_H} h: `obligations.py open --all`)")
     return "\n".join(out) or "no open obligations"
@@ -6270,7 +6415,8 @@ def status_rows(plan_state, obligations, terminals=None, repo=""):
                      "priority": _priority(o.get("priority"), o["item"] + (" blocks merge" if o["source"] == "decision" else "")),
                      "link": f"{repo}/pull/{pr}" if pr and repo else "", "done": 0, "total": 0,
                      "state": (o["status"].upper() + ": " if o["status"] in ("overdue", "blocked") else "") + (o.get("next") or ""),
-                     "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0)})
+                     "owner": o.get("owner") or "-", "simon": o["status"] == "simon", "age_min": o.get("age_min", 0),
+                     **{k: o[k] for k in ("part", "source_message") if k in o}})
     rank = {p: i for i, p in enumerate(_allocator().PRIORITIES)}
     return sorted(rows, key=lambda r: (rank.get(r["priority"], 2), -r["age_min"]))
 
@@ -6304,14 +6450,25 @@ def human_status_step(row):
 def render_status(rows, limit=STATUS_MAX):
     if not rows:
         return "No pending tasks."
-    out = ["| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", "|---|---|---|---|---|---|"]
-    for r in rows[:limit]:
-        task = f"[{_cell(r['item'], 50)}]({r['link']})" if r["link"] else _cell(r["item"], 50)
-        out.append(f"| {r['priority']} | {task} | {bar(r['done'], r['total'])} | {_cell(human_status_step(r))} | "
-                   f"{_cell(r['owner'], 24)} | {'yes' if r['simon'] else 'no'} |")
-    if len(rows) > limit:
-        out.append(f"\n+{len(rows) - limit} more pending tasks.")
+    groups = by_message(rows)  # the limit counts his messages, never cuts one in half
+    out = messages_line(groups) + ([""] if messages_line(groups) else [])
+    out += ["| Priority | Task | Progress | State / next step | Owner | Needs Simon? |", "|---|---|---|---|---|---|"]
+    for group in groups[:limit]:
+        if len(group) > 1:
+            out.append(f"| {group[0]['priority']} | {message_line(group)} |  |  |  | {'yes' if any(r['simon'] for r in group) else 'no'} |")
+        for r in group:
+            task = f"[{_cell(r['item'], 50)}]({r['link']})" if r["link"] else _cell(r["item"], 50)
+            out.append(f"| {r['priority'] if len(group) == 1 else ''} | {'↳ ' if len(group) > 1 else ''}{task} | {bar(r['done'], r['total'])} | "
+                       f"{_cell(human_status_step(r))} | {_cell(r['owner'], 24)} | {'yes' if r['simon'] else 'no'} |")
+    if len(groups) > limit:
+        out.append(f"\n+{len(groups) - limit} more pending tasks.")
     return "\n".join(out)
+
+
+def audit_down(root):
+    """'' or the one line that says the check of his asks fails here (bin/auditor.py down_line)."""
+    import auditor
+    return auditor.down_line(root)
 
 
 def _supervisor_line():
@@ -8361,7 +8518,10 @@ def main(argv):
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
     if a.cmd == "status":
-        rows = status(_root(a.root, explicit=True), a.plan, a.session, a.max)
+        root = _root(a.root, explicit=True)
+        rows = status(root, a.plan, a.session, a.max)
+        if not a.json and (down := audit_down(root)):
+            print(down)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
             sup = _supervisor_line()
@@ -8386,6 +8546,8 @@ def main(argv):
         root = _root(a.root, explicit=True)
         if a.cmd == "open":
             rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all, everywhere=True)
+            if not a.json and (down := audit_down(root)):
+                print(down)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":

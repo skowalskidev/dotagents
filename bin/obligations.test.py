@@ -286,7 +286,7 @@ def settled_after(report, step, owner='lead', state='open', written=500, ends=('
     with patch.object(ob, 'store_state', side_effect=lambda root: ob.state_of(events)), patch.object(ob, 'store_add', side_effect=add), \
          patch.object(ob, 'pr_ends', return_value={'101': ends}), patch.object(ob, '_decisions', return_value=[]), \
          patch.object(ob, 'owner_alive', return_value=True), \
-         patch.object(ob, '_pr_facts', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}):
+         patch.object(ob, 'pr_turns', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}, create=True):
         count = ob.settle_reports('/unused', 900, [])
         if twice:
             count += ob.settle_reports('/unused', 901, [])
@@ -337,7 +337,7 @@ def test_only_routine_words_close_with_the_merge():
     before = dict(state='blocked', written=200)
     for said in ('Needs the API key rotated', 'Run the migration by hand', 'Three members need a refund', 'The price change needs his yes',
                  'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?', 'Merge 102',
-                 'And waits for merge 102'):
+                 'And waits for merge 102', 'Checks green ❌', 'Smoke PASS 🔴', 'CI green: no'):
         for owner in ('lead', 'simon'):
             rows, _ = settled_after(f'READY #101. {said}.', "waits for 'merge 101'", owner=owner, **before)
             kept = [r for r in rows.values() if r['state'] in ('open', 'blocked') and said in str(r.get('report'))]
@@ -369,9 +369,80 @@ def test_a_link_to_another_repository_closes_nothing():
         check((n == 1) == closes, f'{"left open" if closes else "closed"}: {text!r} in {here}')
 
 
+def turns_world(numbers, merged=(), reverts=()):
+    """A made-up record with one READY report for each pull request, and a GitHub that answers the closer: (pass, rows, reads)."""
+    from unittest.mock import patch
+    import json
+    import re
+    import subprocess as sp
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    events = [dict(t='open', id=f'r{n}', source='handoff', ts=200, pr=str(n), session='s', owner='lead', item=f'READY #{n}.', report=f'READY #{n}.',
+                   next=f"waits for 'merge {n}'") for n in numbers]
+    events += [dict(t='block', id=f'r{n}', ts=200, reason=f"waits for 'merge {n}'") for n in numbers]
+    state = {str(n): 'MERGED' if n in merged else 'OPEN' for n in numbers}
+    reads, clock, reverted = [], [1000.0], list(reverts)
+    def add(_root, row, **kw):
+        events.append({'ts': clock[0], **row})
+        return events[-1]
+    def run(argv, **kw):
+        if argv[0] == 'git':
+            return sp.CompletedProcess(argv, 0, 'https://github.com/made-up/shop.git\n', '')
+        query = argv[-1]
+        asked = re.findall(r'p(\d+):pullRequest', query)
+        reads.append((clock[0], asked))
+        repo = {f'p{n}': dict(state=state[n], closedAt='1970-01-01T00:05:00Z' if state[n] != 'OPEN' else None, updatedAt='1970-01-01T00:05:00Z',
+                              mergeCommit=dict(oid='abcdef0123456789'), author=None) for n in asked}
+        if 'reverts:' in query:
+            repo['reverts'] = dict(nodes=reverted)
+        return sp.CompletedProcess(argv, 0, json.dumps(dict(data=dict(viewer=dict(login='me'), repository=repo))), '')
+    def passed(seconds=0):
+        clock[0] += seconds
+        env = {k: v for k, v in os.environ.items() if k != 'OBLIGATIONS_PR_STATES'}
+        with patch.dict(os.environ, env, clear=True), patch.object(ob, 'LOG', root / 'events.jsonl'), patch.object(ob.time, 'time', lambda: clock[0]), \
+                patch.object(sp, 'run', run), patch.object(ob, 'store_state', side_effect=lambda _root: ob.state_of(events)), \
+                patch.object(ob, 'store_add', side_effect=add), patch.object(ob, '_decisions', return_value=[]):
+            return ob.settle_reports(root, clock[0], [])
+    return passed, lambda: ob.state_of(events)[0], reads, state, reverted
+
+
+def test_every_named_pull_request_is_read_again_in_turns():
+    """One pass read the first 100 pull requests in row order: with 188 named, the later ones were never read (30 Dec 2026)."""
+    numbers = range(1000, 1250)
+    passed, rows, reads, state, _ = turns_world(numbers, merged=range(1150, 1250))
+    closed = sum(passed(600) for _ in range(5))
+    check(closed == 100, f'{closed} of the 100 reports on merged pull requests behind the first hundred closed')
+    check(all(len(asked) <= 100 and len(set(asked)) == len(asked) for _, asked in reads), 'one read asked for more than 100, or for one twice')
+    seen = [n for _, asked in reads for n in asked]
+    check(all(seen.count(str(n)) == 1 for n in range(1150, 1250)), 'a merged pull request was read again')
+    before = len(reads)
+    for _ in range(9):
+        passed(60)
+    check(len(reads) - before <= 1, f'{len(reads) - before} reads within ten minutes')
+    at = len(reads)
+    for _ in range(3):  # 150 open ones: each again within ceil(150 / 50) reads
+        passed(600)
+    check({n for _, asked in reads[at:] for n in asked} == {str(n) for n in range(1000, 1150)}, 'an open pull request was not read again in three turns')
+    state['1003'] = 'MERGED'
+    check(sum(passed(600) for _ in range(3)) == 1 and rows()['r1003']['state'] == 'closed', 'a later merge closed nothing within three turns')
+
+
+def test_a_revert_opens_the_report_again():
+    passed, rows, reads, state, reverts = turns_world((101, 102), merged=(101,))
+    check(passed() == 1 and rows()['r101']['state'] == 'closed', 'the report did not close on its merge')
+    reverts.append(dict(number=103, title='Revert "add the export button"', body='Reverts made-up/shop#101', mergedAt='1970-01-01T00:20:00Z'))
+    reverts.append(dict(number=104, title='Revert "another"', body='Reverts made-up/other#102', mergedAt='1970-01-01T00:20:00Z'))
+    passed(600)
+    row = rows()['r101']
+    check(row['state'] in ('open', 'blocked') and '#103 reverted #101' in str(row.get('next')), f"a reverted merge stayed closed: {row['state']}, {row.get('next')}")
+    check(passed(600) == 0 and passed(600) == 0 and rows()['r101']['state'] != 'closed', 'it closed again on the reverted merge')
+    check(rows()['r102']['state'] != 'closed', "another repository's revert touched a row")
+
+
 test_a_report_of_a_merged_pull_request_closes_itself()
 test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
 test_only_routine_words_close_with_the_merge()
+test_every_named_pull_request_is_read_again_in_turns()
+test_a_revert_opens_the_report_again()
 test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 
@@ -979,6 +1050,21 @@ check("| live | Checkout walk | ▓▓▓▓▓▓░░ 75% |" in lines[2] and 
 check("[Settings screen](https://github.com/o/r/pull/101)" in table, "a task links its PR")
 check(lines[-1].startswith("+2 more"), f"rows past --max collapse to +N more: {lines[-1]}")
 check(ob.render_status([]) == "No pending tasks.", "empty state")
+
+# One message of his is one line, its parts under it, in `open` and in `status`, the oldest first and counted as one.
+said = dict(at=1798700000)
+PARTS = [dict(id=f"work-ask-m1-{n}", source="request", item=f"part {n}", next="do it", owner="t9", status=status, age_min=50 - n,
+              part=n, source_message=said) for n, status in ((1, "waiting"), (2, "overdue"))]
+later = dict(id="work-ask-m2", source="request", item="a later message", next="do it", owner="t9", status="overdue", age_min=5,
+             source_message=dict(at=1798800000))
+alone = dict(id="h9", source="handoff", item="a report", next="read it", owner="t1", status="overdue", age_min=1)
+text = ob.render([alone, later] + PARTS, 0).splitlines()
+check(text[0].startswith("Messages of his with open work: 2, the oldest of ") and "2 open rows of it" in text[2]
+      and [line.strip()[:14] for line in text[1:]] == ["OVERDUE (this ", "His message of", "[work-ask-m1-1", "[work-ask-m1-2", "[work-ask-m2] ", "[h9] a report "]
+      and text[3].endswith("| waiting") and "| overdue" not in text[4], f"parts stand under their message, the oldest message first: {text}")
+table = ob.render_status(ob.status_rows({}, PARTS + [alone]), 1).splitlines()
+check(table[0].startswith("Messages of his with open work: 1,") and "His message of" in table[4] and ["↳ part" in line for line in table[5:7]] == [True, True]
+      and table[-1] == "+1 more pending tasks.", f"the table cuts between messages, never inside one: {table}")
 
 # Replay 2026-12-10: a #1923 walk link ready at 00:10 reached Simon ~40 min later, a #2032 timing verdict ~2 h later.
 # A READY or BLOCKED worker report is relayed in the very next reply; the Stop hook blocks once when it is not.
@@ -3561,7 +3647,7 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
             asked.clear(); got=tick(n,slow); firsts.append(list(asked))
             check((got['tried'],got['read'],len(got['errors']),got['values']['unread'])==(3,0,3,3) and 'TimeoutExpired' in got['errors'][0],f'the error is kept: {got}')
             check(rows()=={},'one slow round, or 40 minutes of them, is no row')
-        check(firsts==[['3','1','2']]*5,f'the newest merge comes first and both older merges are attempted: {firsts}')
+        check(firsts==[['3','2','1']]*5,f'the newest merge comes first and both older merges are attempted: {firsts}')
         tick(5,slow); tick(6,slow)
         check(rows()=={ob.DEPLOY_SOURCE:'open'} and 'TimeoutExpired' in ob.store_state(root)[0][ob.DEPLOY_SOURCE]['item'],f'the silent reading is one row with its error: {rows()}')
         with patch.object(ob,'merge_deploy',return_value=dict(state='success',at=now)), patch.object(ob,'_sibling'):
@@ -3574,6 +3660,64 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
         check(note()['fails']==2,'single merges that are read do not hide that production itself is not')
         ob.deploy_rows(root,dict(red=[],errors=[]),now)
         check(note()=={},'nothing left to read is no silence')
+
+
+def test_each_waiting_merge_gets_its_reading_in_turn():
+    """30 Dec 2026: a merge was not read for 22 hours. Each round here has time for one reading only, or for a share of it."""
+    import guarded_rollback
+    from unittest.mock import patch
+    now=dt.datetime.fromisoformat('2026-12-30T12:00:00+07:00').timestamp()
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
+        subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        iso=lambda t: dt.datetime.fromtimestamp(t,dt.timezone.utc).isoformat()  # noqa: E731
+        with patch.object(ob,'register'), patch.object(ob,'product_rollout_epoch',return_value=0):
+            ob.note_product_merges(root,[dict(number=n,headRefOid='%040x'%(n+100),mergeCommit={'oid':'%040x'%n},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(now-3600+n)) for n in range(1,10)])
+        asked=[]
+        def route(argv):
+            asked.append(argv[1].rpartition('/')[2]); raise subprocess.TimeoutExpired('gh api',7)
+        def round_(n):
+            asked.clear()
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=now+n*300):
+                got=ob.observe_due_products(root,time.monotonic()+30,time.monotonic())  # its share is over: one reading
+            return got,list(asked)
+        seen=[]
+        for n in range(9):
+            got,one=round_(n); seen+=one
+            check(len(one)==1 and len(got['skipped'])==8 and '#'+one[0] not in got['skipped'],f'round {n}: one reading, the rest named as skipped: {one} {got["skipped"]}')
+        check(sorted(seen,key=int)==[str(n) for n in range(1,10)] and seen[0]=='9',f'nine merges, nine rounds: each had its reading once, the newest first: {seen}')
+        check(round_(9)[1]==[seen[0]],'the one that waited longest comes next')
+        kept=json.loads((root/ob.DELIVERY_TURNS).read_text())
+        check(len(kept['read'])==9 and len(kept['skipped'])==8,f'the turns and the last skipped ones are kept: {kept}')
+        with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=now+3000):
+            asked.clear(); got=ob.observe_due_products(root,time.monotonic()+30)
+        check(len(asked)==ob.DELIVERY_READS and len(got['skipped'])==9-ob.DELIVERY_READS,f'with time, a round reads its full number: {asked}')
+
+
+def test_a_merge_that_never_reads_does_not_take_every_turn():
+    """With one reading a round, one unread merge that never gets a result was first every time, ahead of all read ones."""
+    import guarded_rollback
+    from unittest.mock import patch
+    now=dt.datetime.fromisoformat('2026-12-30T12:00:00+07:00').timestamp()
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
+        subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        iso=lambda t: dt.datetime.fromtimestamp(t,dt.timezone.utc).isoformat()  # noqa: E731
+        with patch.object(ob,'register'), patch.object(ob,'product_rollout_epoch',return_value=0):
+            ob.note_product_merges(root,[dict(number=n,headRefOid='%040x'%(n+100),mergeCommit={'oid':'%040x'%n},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(now-3600+n)) for n in range(1,5)])
+        for item in ob.store_state(root)[0].values():
+            if item.get('pr') in ('2','3','4'):
+                ob.store_add(root,dict(t='product-delivery',id=item['id'],deploy=dict(state='pending'),smokes=[],no_smoke=''))
+        asked=[]
+        def route(argv):
+            asked.append(argv[1]); raise subprocess.TimeoutExpired('gh api',7)
+        first=[]
+        for n in range(4):
+            asked.clear()
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=now+n*300):
+                ob.observe_due_products(root,time.monotonic()+30,time.monotonic())
+            first.append(asked[0])
+        check(len(set(first))==4,f'four merges, four rounds of one reading: each had a turn: {first}')
 
 
 def test_the_deploy_failure_fixture_is_clock_independent_for_an_hour():
@@ -3673,6 +3817,8 @@ def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
 
 test_a_red_production_deploy_of_anybody_is_one_row()
 test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
+test_each_waiting_merge_gets_its_reading_in_turn()
+test_a_merge_that_never_reads_does_not_take_every_turn()
 test_the_deploy_failure_fixture_is_clock_independent_for_an_hour()
 test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
 
