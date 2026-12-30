@@ -11,7 +11,8 @@ Everything else is unknown, and unknown is never right. The number is a floor: i
 (bin/config_events.py), which holds what a hook refused, not what a program or a sentence in a rule held back.
 
 night() is the nightly step. It takes a guard out of hooks/bash-guards.py on this machine when it was wrong too often since its last
-change, or never right in 90 days, and writes that to state/guards-out.json; delete the guard's entry there and it runs again. A
+change, or never right in 90 days, and writes that to state/guards-out.json. Delete the guard's entry there and it runs again: only stops
+from then on count against it. What speaks against a guard comes from the nightly reading or from two sessions, never from one agent. A
 handler of contracts/bash_guards.json with `hard_stop` (the harm it prevents) is never taken out, by this file or by the runner.
 """
 import argparse
@@ -32,6 +33,7 @@ DAY = 86400
 QUARTER = 90 * DAY   # https://sre.google/sre-book/monitoring-distributed-systems/: rarely exercised, less than once a quarter
 FEW = 10             # below this many judged stops a share says nothing: more wrong than right decides
 WRONG_SHARE = 0.1    # https://abseil.io/resources/swe-book/html/ch20.html: under 10% effective false positives
+NIGHT = "nightly"
 READ = 5             # the newest stops somebody must have read before "never right" counts
 
 
@@ -110,23 +112,35 @@ def _changed(root, part, *first):
     return float(got[-1] if first else got[0]) if got else None
 
 
+def _enough(wrong, marks):
+    """Whether these wrong stops speak for more than one agent: the nightly reading marked one, or two sessions stand behind them. A stop whose
+    command ran later stands for the chat it ran in."""
+    who = {by for r in wrong for by in marks.get(r["id"], {}).get("by") or ([] if r["id"] in marks else [Path(r["source_ref"]["file"]).stem])}
+    return NIGHT in who or len(who) > 1
+
+
 def leaving(state=ROOT / "state", root=ROOT, now=None):
     """{guard: why it leaves}."""
     now = now or time.time()
-    out, gone = {}, _json(state / "guards-out.json")
+    out, gone, before, marks = {}, _json(state / "guards-out.json"), _json(state / "guards-taken-out.json"), _json(state / "guard-verdicts.json")
     some = stops(now - QUARTER, state)
     logs = [config_events.parse_ts(r["ts"]) for r in config_events.query(("hook_block",), 0, state / "config-events")]
     for guard, harm in guards(root).items():
         came = _changed(root, guard, "--diff-filter=A")
         if harm or guard in gone or came is None or not logs:
             continue
-        own = sorted((r for r in some if r["component"] == guard), key=lambda r: r["ts"])
+        back = before.get(guard, 0)  # it was out and somebody took it back: what was held against it then is settled
+        own = sorted((r for r in some if r["component"] == guard and config_events.parse_ts(r["ts"]) > back), key=lambda r: r["ts"])
         said, changed = judged(own, state, root), _changed(root, guard)
-        count = collections.Counter(said[r["id"]] for r in own if config_events.parse_ts(r["ts"]) >= changed)
-        wrong, right = count["wrong"], count["right"]
-        if wrong > (WRONG_SHARE * (wrong + right) if wrong + right >= FEW else right):
+        if back and not own:
+            continue
+        bad = lambda rows: [r for r in rows if said[r["id"]] == "wrong"]  # noqa: E731
+        now_on = [r for r in own if config_events.parse_ts(r["ts"]) >= changed]
+        wrong, right = len(bad(now_on)), sum(said[r["id"]] == "right" for r in now_on)
+        if wrong > (WRONG_SHARE * (wrong + right) if wrong + right >= FEW else right) and _enough(bad(now_on), marks):
             out[guard] = f"wrong in {wrong} of {wrong + right} judged stops"
-        elif now - max(came, min(logs)) >= QUARTER and "right" not in said.values() and all(said[r["id"]] == "wrong" for r in own[-READ:]):
+        elif (now - max(came, min(logs), back) >= QUARTER and "right" not in said.values() and all(said[r["id"]] == "wrong" for r in own[-READ:])
+              and (not own or _enough(bad(own), marks))):
             out[guard] = f"no right stop in 90 days, {len(own)} stops"
     return out
 
@@ -138,6 +152,7 @@ def night(state=ROOT / "state", root=ROOT, now=None):
     if gone:
         at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         _save(state / "guards-out.json", {**_json(state / "guards-out.json"), **{g: {"at": at, "why": why} for g, why in gone.items()}})
+        _save(state / "guards-taken-out.json", {**_json(state / "guards-taken-out.json"), **{g: now for g in gone}})
     got = report(7, state, root, now)
     orchestrator_log.signal("guard-refusals", **{k: got[k] for k in ("days", "wrong", "right", "unknown", "later", "by")}, out=gone)
     return line(got) + "".join(f"; taken out: {g} ({why})" for g, why in gone.items())
@@ -177,7 +192,11 @@ def main(argv=None):
         full = [r["id"] for r in stops(time.time() - QUARTER, state) if r["id"].startswith(args.stop)]
         if len(full) != 1:
             parser.error(f"{len(full)} stops start with {args.stop}")
-        _save(state / "guard-verdicts.json", {**_json(state / "guard-verdicts.json"), full[0]: {"verdict": args.verdict, "why": args.why[:300], "at": time.time()}})
+        me = NIGHT if os.environ.get("AGENT_NIGHTLY_LEARNING") == "1" else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "unknown"
+        marks = _json(state / "guard-verdicts.json")
+        was = marks.get(full[0]) or {}
+        by = sorted({me, *(was.get("by") or [] if was.get("verdict") == args.verdict else [])})
+        _save(state / "guard-verdicts.json", {**marks, full[0]: {"verdict": args.verdict, "why": args.why[:300], "at": time.time(), "by": by}})
     return 0
 
 

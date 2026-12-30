@@ -47,7 +47,7 @@ class Night(unittest.TestCase):
         for args in (["init", "-q"], ["add", "hooks"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "guards"]):
             subprocess.run(["git", "-C", str(self.root), *args], check=True, env=env)
 
-    def stop(self, guard, days_ago, command, ran_later=False, verdict=None):
+    def stop(self, guard, days_ago, command, ran_later=False, verdict=None, by=("nightly",)):
         n = len(self.rows)
         chat = self.chats / f"p/{n}.jsonl"
         call = lambda i: {"type": "assistant", "message": {"content": [{"type": "tool_use", "id": f"c{i}", "name": "Bash", "input": {"command": command}}]}}  # noqa: E731
@@ -59,7 +59,7 @@ class Night(unittest.TestCase):
                               reason="no", source_ref=dict(file=f"p/{n}.jsonl", uuid=f"u{n}-0", offset=0)))
         if verdict:
             marks = gp._json(self.state / "guard-verdicts.json")
-            gp._save(self.state / "guard-verdicts.json", {**marks, f"id{n}": {"verdict": verdict, "why": "read"}})
+            gp._save(self.state / "guard-verdicts.json", {**marks, f"id{n}": {"verdict": verdict, "why": "read", "by": list(by)}})
         by = {}
         for r in self.rows:
             by.setdefault(r["ts"][:7], []).append(r)
@@ -102,9 +102,35 @@ class Night(unittest.TestCase):
         self.assertEqual(self.leaving(), {}, "60 days of records say nothing")
         self.stop("hooks/hard.py", 100, "rm y")
         self.assertEqual(self.leaving(), {}, "a stop nobody read is a gap, not a verdict")
-        gp._save(self.state / "guard-verdicts.json", {"id1": {"verdict": "wrong", "why": "read"}})
+        gp._save(self.state / "guard-verdicts.json", {"id1": {"verdict": "wrong", "why": "read", "by": ["nightly"]}})
         self.commit(20)
         self.assertEqual(self.leaving(), {"hooks/soft.py": "no right stop in 90 days, 1 stops"})
+
+    def test_one_agent_takes_no_guard_out(self):
+        for n in range(12):
+            self.stop("hooks/soft.py", 1, f"ls {n}", verdict="wrong", by=("one",))
+        self.assertEqual(self.leaving(), {}, "however often it says so")
+        marks = gp._json(self.state / "guard-verdicts.json")
+        gp._save(self.state / "guard-verdicts.json", {**marks, "id0": dict(marks["id0"], by=["one", "two"])})
+        self.assertIn("hooks/soft.py", self.leaving(), "a second session agrees")
+        gp._save(self.state / "guard-verdicts.json", {**marks, "id0": dict(marks["id0"], by=["nightly"])})
+        self.assertIn("hooks/soft.py", self.leaving(), "the nightly reading says so")
+
+    def test_one_command_that_ran_again_takes_no_guard_out_and_two_chats_do(self):
+        self.stop("hooks/soft.py", 1, "ls 1", ran_later=True)
+        self.assertEqual(self.leaving(), {})
+        self.stop("hooks/soft.py", 1, "ls 2", ran_later=True)
+        self.assertIn("hooks/soft.py", self.leaving())
+
+    def test_a_guard_somebody_took_back_stays_until_new_stops_speak_against_it(self):
+        for n in range(12):
+            self.stop("hooks/soft.py", 3, f"ls {n}", verdict="wrong")
+        self.assertIn("taken out: hooks/soft.py", gp.night(self.state, self.root, NOW - DAY))
+        gp._save(self.state / "guards-out.json", {})
+        for later in (NOW, NOW + 200 * DAY):
+            self.assertNotIn("taken out", gp.night(self.state, self.root, later), "nothing new speaks against it")
+        self.stop("hooks/soft.py", 0, "ls new", verdict="wrong")
+        self.assertIn("taken out: hooks/soft.py", gp.night(self.state, self.root, NOW + DAY), "a new one does")
 
     def test_a_hard_stop_never_leaves_and_the_night_says_what_it_took_out(self):
         for i in range(12):
@@ -124,15 +150,21 @@ class Night(unittest.TestCase):
         self.stop("hooks/soft.py", 1, "ls 1")
         with mock.patch.dict(os.environ, AGENT_GUARD_STATE=str(self.state)), mock.patch.object(gp.time, "time", return_value=NOW), \
                 contextlib.redirect_stderr(io.StringIO()):
-            gp.main(["mark", "id0", "right", "it would have deleted a branch"])
+            for who in ({"CLAUDE_CODE_SESSION_ID": "one"}, {"CLAUDE_CODE_SESSION_ID": "two"}, {"AGENT_NIGHTLY_LEARNING": "1"}):
+                with mock.patch.dict(os.environ, {"AGENT_NIGHTLY_LEARNING": "", **who}):
+                    gp.main(["mark", "id0", "right", "it would have deleted a branch"])
             with self.assertRaises(SystemExit):
                 gp.main(["mark", "nothing", "right", "x"])
         self.assertEqual(gp._json(self.state / "guard-verdicts.json")["id0"]["verdict"], "right")
+        self.assertEqual(gp._json(self.state / "guard-verdicts.json")["id0"]["by"], ["nightly", "one", "two"])
 
     def test_every_live_guard_names_its_harm_or_can_leave(self):
+        words = {"hooks/work-resource-guard.sh": "access", "hooks/secret-echo-guard.py": "secrets", "hooks/process-kill-guard.py": "lost data",
+                 "hooks/view-focus-guard.py": "access", "hooks/merge-record-guard.py": "merge word", "hooks/outbound-message-guard.py": "messages to people",
+                 "bin/quota_resume.py": "limit he set"}
         got = gp.guards()
-        self.assertTrue(all(got[g] for g in ("hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py", "hooks/merge-record-guard.py",
-                                             "hooks/outbound-message-guard.py", "hooks/process-kill-guard.py")), got)
+        for guard, harm in words.items():
+            self.assertIn(harm, got.get(guard, "the guard is gone"), guard)
 
 
 if __name__ == "__main__":

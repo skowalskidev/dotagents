@@ -314,7 +314,7 @@ Simon, 30 Dec 2026: guards are "almost always bad".
 - DO give the goal and its reason, and let the agent judge the case.
 - DO add a guard only when the harm really happened, can't be undone, and an agent holding the reason still got it wrong. Otherwise repair the cause or write the goal down.
 - DO treat "repair" or "remove" as the full lesson; taking a guard or a rule text out needs one line of reason.
-- A guard leaves by itself in the nightly run: no right stop in 90 days, or more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right). The morning line names it.
+- A guard leaves by itself in the nightly run: no right stop in 90 days, or more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it.
 - Hard stops never leave: lost data, money, access and secrets, production, messages to people, his merge word.
 - The number is good work stopped by our own guards, goal 0, and per guard the share of its judged stops that were right (`bin/guard_precision.py report`). It is shown and refuses nothing.
 
