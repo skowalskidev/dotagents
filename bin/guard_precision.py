@@ -2,17 +2,17 @@
 """Good work our own guards stopped, and how often each guard was right (KPIS.md § Guards). A number, never a refusal.
 
   guard_precision.py report [--days 7]                  wrong, right and unknown stops, and each guard's share of right ones
-  guard_precision.py read [N]                           stops nobody judged yet, those that ran later first: id, guard, what it said, transcript
+  guard_precision.py read [N]                           stops nobody judged yet or one session called wrong, those that ran later first: id, guard, what it said, transcript
   guard_precision.py mark <id> right|wrong "<why>"      what the reader found
 
 RIGHT: going ahead would have caused the harm the guard names. Only a reader can say so.
-WRONG: the work was fine. A reader says so, or the same command ran later, unchanged.
+WRONG: the work was fine. A reader says so, or the same command ran later, unchanged: that counts in the number and takes no guard out.
 Everything else is unknown, and unknown is never right. The number is a floor: it reads this machine's event log
 (bin/config_events.py), which holds what a hook refused, not what a program or a sentence in a rule held back.
 
 night() is the nightly step. It takes a guard out of hooks/bash-guards.py on this machine when it was wrong too often since its last
 change, or never right in 90 days, and writes that to state/guards-out.json. Delete the guard's entry there and it runs again: only stops
-from then on count against it. What speaks against a guard comes from the nightly reading or from two sessions, never from one agent. A
+from then on count against it. What speaks against a guard is read, with a reason, by the nightly run or by two sessions, never by one agent. A
 handler of contracts/bash_guards.json with `hard_stop` (the harm it prevents) is never taken out, by this file or by the runner.
 """
 import argparse
@@ -113,9 +113,8 @@ def _changed(root, part, *first):
 
 
 def _enough(wrong, marks):
-    """Whether these wrong stops speak for more than one agent: the nightly reading marked one, or two sessions stand behind them. A stop whose
-    command ran later stands for the chat it ran in."""
-    who = {by for r in wrong for by in marks.get(r["id"], {}).get("by") or ([] if r["id"] in marks else [Path(r["source_ref"]["file"]).stem])}
+    """Whether more than one agent read these wrong stops and wrote why: the nightly run one of them, or two sessions."""
+    who = {by for r in wrong for by in marks.get(r["id"], {}).get("by") or {}}
     return NIGHT in who or len(who) > 1
 
 
@@ -134,6 +133,7 @@ def leaving(state=ROOT / "state", root=ROOT, now=None):
         said, changed = judged(own, state, root), _changed(root, guard)
         if back and not own:
             continue
+        said = {i: verdict if verdict != "wrong" or i in marks else "unknown" for i, verdict in said.items()}  # it ran again, but nobody read it
         bad = lambda rows: [r for r in rows if said[r["id"]] == "wrong"]  # noqa: E731
         now_on = [r for r in own if config_events.parse_ts(r["ts"]) >= changed]
         wrong, right = len(bad(now_on)), sum(said[r["id"]] == "right" for r in now_on)
@@ -184,18 +184,19 @@ def main(argv=None):
             print(f"  out since {row['at']}: {guard} ({row['why']})")
     elif args.do == "read":
         some = stops(time.time() - QUARTER, state)
-        said, harm = judged(some, state), guards()
-        left = [r for r in some if said[r["id"]] in ("unknown", "later") and r["component"] in harm]
-        for r in sorted(left, key=lambda r: (not harm[r["component"]], said[r["id"]] == "later", r["ts"]), reverse=True)[:args.n]:
+        said, harm, marks = judged(some, state), guards(), _json(state / "guard-verdicts.json")
+        left = [r for r in some if r["component"] in harm and (r["id"] not in marks or not harm[r["component"]] and said[r["id"]] == "wrong" and not _enough([r], marks))]
+        for r in sorted(left, key=lambda r: (not harm[r["component"]], said[r["id"]] in ("later", "wrong"), r["ts"]), reverse=True)[:args.n]:
             print(f"{r['id'][:12]} {r['ts']} {r['component']}: {' '.join(str(r['reason']).split())[:200]} [{r['source_ref']['file']} @{r['source_ref']['offset']}]")
     else:
         full = [r["id"] for r in stops(time.time() - QUARTER, state) if r["id"].startswith(args.stop)]
         if len(full) != 1:
             parser.error(f"{len(full)} stops start with {args.stop}")
-        me = NIGHT if os.environ.get("AGENT_NIGHTLY_LEARNING") == "1" else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or "unknown"
+        import nightly_landing  # the processes above this one say whether the night started it; a variable anybody can set does not
+        me = NIGHT if nightly_landing.origin() == "nightly" else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
         marks = _json(state / "guard-verdicts.json")
         was = marks.get(full[0]) or {}
-        by = sorted({me, *(was.get("by") or [] if was.get("verdict") == args.verdict else [])})
+        by = {**(was.get("by") or {} if was.get("verdict") == args.verdict else {}), **({me: args.why[:300]} if me and args.why.strip() else {})}
         _save(state / "guard-verdicts.json", {**marks, full[0]: {"verdict": args.verdict, "why": args.why[:300], "at": time.time(), "by": by}})
     return 0
 
