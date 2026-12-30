@@ -555,7 +555,7 @@ def dispatch(address, text, typed=False, **kwargs):
     import machine_allocator as alloc
     held = '' if pending or kwargs.get('already_sent') else alloc.restart_holds([address])
     if held:
-        return {'delivered': False, 'refused': True, 'address': address, 'next': held}
+        return {'delivered': False, 'refused': True, 'held': True, 'address': address, 'next': held}
     machine = alloc.machine_alias(alloc.read_registry(), address.rpartition('/')[0] or 'here')
     from contextlib import nullcontext
     guard = nullcontext(True) if pending else alloc.start_order_guard(
@@ -812,6 +812,12 @@ def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
             if marked else 'It is saved, but its terminal could not be marked for the home machine.')
 
 
+def keep_sent(sent):
+    """Texts a restart held back go out by themselves once their terminal is back; nobody has to send them again."""
+    now = time.time()
+    return keep_and_hand_over(os.environ.get('HC_TERMINAL_ID'), [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(sent)])
+
+
 def lost_report(payload, run=subprocess.run, get=None, start=subprocess.Popen):
     """Every message of a command that hc refused is kept, marked on its sender's terminal and handed over at once: to the same terminal
     when it takes input again, else to whoever leads now. WHY (22 Dec 2026): a worker on another machine finished a pull request, hc
@@ -893,7 +899,7 @@ def send_hook(payload):
         import machine_allocator
         held = next((why for to, _ in sent for why in [machine_allocator.restart_holds([to])] if why), '')
         if held:
-            return held + ' Nothing of this command ran.'
+            return held + ' Nothing of this command ran. ' + keep_sent(sent)
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
         count_sends(sent)
     return observed(payload, command)
@@ -930,7 +936,7 @@ def observed(payload, command):
     if payload.get('hook_event_name') == 'PreToolUse':
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({'before': hc_json(['get', address]).get('turn')}))
-        return '\n'.join(report_flags(text))
+        return ''
     try:
         before = json.loads(path.read_text()).get('before')
         path.unlink()
@@ -960,10 +966,7 @@ def line(r: dict) -> str:
     return out
 
 
-TAKEOVER = ("Take each STALLED worker over in this turn: read its checkout (git status, git diff, its last "
-            "command), finish the work, run its checks, commit; or, when a background job of its own is still "
-            "running, name that job and its ETA. Never report a STALLED worker as running "
-            "(references/parallelization.md § Verify a worker is alive before you call it running).")
+TAKEOVER = "check before you call it running (references/parallelization.md § Verify a worker is alive before you call it running)."
 
 
 def cmd_check(args) -> int:
@@ -987,7 +990,7 @@ def cmd_check(args) -> int:
         for r in rows:
             print(line(r))
         if any(r["verdict"] == "STALLED" for r in rows):
-            print(TAKEOVER)
+            print('Silent: ' + TAKEOVER)
     return 1 if any(r["verdict"] == "STALLED" for r in rows) else 0
 
 
@@ -1043,7 +1046,7 @@ def cmd_hook() -> int:
     recent = [p for p in d.glob("agent-*.jsonl") if p.stat().st_mtime >= horizon]
     stalled = [r for r in (inspect(p, QUIET_MIN, now) for p in recent) if r["verdict"] == "STALLED"]
     import obligations
-    findings = [(r["agent"], f"Delegated worker agent-{r['agent']} stopped without hand-back; last entry {r['last_at']}. " + TAKEOVER)
+    findings = [(r["agent"], f"agent-{r['agent']} silent since {r['last_at'][:16]}Z, no hand-back, checkout {r['cwd'] or 'unknown'}: " + TAKEOVER)
                 for r in stalled]
     text = obligations.quiet_context(obligations._root(payload.get("cwd")), session, "worker-liveness", findings)
     if text:
@@ -1075,6 +1078,8 @@ def main(argv: list) -> int:
         return 0
     if argv[:1] == ["send"] and len(argv) == 3:
         result = dispatch(argv[1], argv[2], typed=True)
+        if result.get('held'):
+            result['next'] += ' ' + keep_sent([(argv[1], argv[2])])
         print(json.dumps(result))
         return 0 if result["delivered"] else 1
     ap = argparse.ArgumentParser(prog="worker_liveness.py", description=__doc__.split("\n\n")[0])

@@ -787,6 +787,9 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         from worker_liveness import dispatch
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
         if result.get('refused'):
+            if typed and result.get('held'):
+                import worker_liveness
+                return 4, result['next'] + ' ' + worker_liveness.keep_sent([(t['address'], message)])
             return 4, result['next']
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
