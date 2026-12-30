@@ -31,6 +31,10 @@ extra pass. A shared-component extraction whose callers' tests pass, or a team-o
 unclear: size it by its lines and triggers. TEST: a PR under 200 product lines with no Deep trigger,
 API-contract or native-build change records Light (the fix for a 120-line admin Refresh button sized
 Standard because it folded three identical buttons into one shared part).
+**DO pick a check for a case this change could break for someone real, in every tier.** Simon, 2026-12-30: "too anal with the checks and
+the tests ... holding up our shit from deployment", while a release waited on checks for store countries hardly any buyer is in. A case
+hardly anyone can hit is named in one line as not checked, and the work ships; money, access, data and the pay path keep their proofs
+(`KPIS.md` KPI 3).
 **DO escalate the moment a lower tier turns up something unexpected:** a failing test outside the
 changed lines, the change rendering on a second surface, a Deep trigger found while reading, a review
 finding in logic, or prod-data Phase 1 finding a stored-data dependency. Re-classify, record the

@@ -49,9 +49,8 @@ a named terminal input request or full login link passes. Quoted examples stay l
 
 **DO write a decision ask in full once, in the end block only:** the question, each option with its
 one-line meaning, the recommendation and the reply words. A row or bullet above it names the item and
-stops. **DO make every later mention ONE short line naming the thing itself and his reply words** ("Still
-yours: uninstall Conductor? `yes` or `no`"), until he asks about it or it changed; then write it in full
-again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
+stops. **DO make every later mention ONE line** (`rules/communication.md` § Answer first), such as "Still yours: uninstall Conductor? Until you
+answer it stays installed. `yes` or `no`", until he asks about it or it changed; then write it in full again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
 "your a/b/c answer", "option 2", "the two decisions" or "see above". `bin/outbound_message.py check-action` checks a draft for undefined options and a first waiting ask with no full question. This writing rule has no Stop backstop. WHY: Simon was sent the same uninstall
 question about five times on 22 Dec 2026 because this section asked for it in full each time.
 TEST: "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer." fails; the same
@@ -158,7 +157,51 @@ DO put his part first in a plan: his steps, never your own ("Your part later, ab
 your steps in the plan file.
 Covered: every main chat, and a worker's reply to a prompt Simon typed into it. A worker's brief, an
 `<hc>` relay and a headless `claude -p` run report to an agent and pass. TEST: `reply_shape.py kinds` shows answers to him at a median of 60 words or fewer,
-long text he asked for counted apart; `bin/noticed.py` records that daily as `long-answers`.
+long text he asked for counted apart; `bin/noticed.py` records that daily as `long-answers`, and beside it the replies and words of the
+turns he did not start in the chats he types in.
+
+## Long and short
+
+Two replies of the real shape, their content replaced. The short one keeps his part, what failed or may fail, and what he asked for. It
+drops how it was found, what was checked and passed, and what goes on by itself. A table, a failure, a risk and a text he asked for are
+never what gets cut.
+
+He asked "why did the upload fail, and is it fixed?" The long one:
+
+```
+**The upload failed because of our size check, and I've fixed it.** Nothing needed from you.
+
+- **How I found it:** I read the server log for today and yesterday, then sent the same file from a test account and got the same refusal.
+- **The cause:** the check counts the file before the app shrinks it, so a photo from a newer phone is over 5 MB although the stored copy isn't.
+- **The fix:** the check now runs after shrinking. I added a test for a large photo, and it passes, as do the other 40 upload tests.
+- **Also looked at:** video uploads use another check and are fine.
+- **Who it hit:** 12 uploads failed since Monday. Those people have to send their photo again.
+- **What happens next:** the change is merged and live. I'll read the log again tomorrow morning.
+```
+
+The short one:
+
+```
+**Our size check refused large photos. Fixed and live.** Nothing needed from you.
+12 uploads failed since Monday, and those people have to send them again.
+```
+
+Another agent reported while he was away. The long one:
+
+```
+**Nothing new needed from you.** I went through the list after the report came in.
+
+- **Closed:** three leftover items for changes you already had merged (#101, #102, #103).
+- **Still listed but done:** your phone test from last week. The program won't let me close it, so the config lead has that fault.
+- **Old questions:** most of the ones it wants asked again are settled, so I won't ask them.
+- **The clean-up** still waits until you're back.
+
+Your list from earlier hasn't changed. The one with a deadline is `merge 104`, by noon tomorrow.
+```
+
+The short one is one line, for the fault that is new: `The to-do program can't close a finished item. The config lead has it.` The closed
+items go in the plan, and `merge 104` was already asked. His next message gets `Your part: type merge 104 by noon tomorrow`, above the
+answer to what he wrote.
 
 ## Priority line
 
@@ -168,7 +211,7 @@ The pointer lives in `rules/communication.md` § Answer first. This section hold
 TEST. The priority classes are `references/parallelization.md` § Place tasks across machines.
 
 **DO open every reply to Simon with one `Priority:` line per open high-priority item while any is
-open, above the `Action needed` line and before anything else, even when he is busy with a side task
+open (a turn he did not start takes none: § Background-event turns), above the `Action needed` line and before anything else, even when he is busy with a side task
 and the reply answers that side task.** The line holds the item and its state only: the blocker and
 who clears it, or the exact merge words. Keep the plan's high-priority rows as the priority ledger and
 build each line from a fresh read of their workers and PRs, never from memory.
@@ -185,7 +228,7 @@ Action needed: reply merge 812, then approve the sign-in prompt
 - A ready priority item also fills the `Action needed` line ahead of any side-task step.
 - Drop the line the moment the item merges, closes or Simon lowers its priority.
 
-TEST: while a high-priority row is open in the plan, line 1 of every reply to Simon starts with
+TEST: while a high-priority row is open in the plan, line 1 of every reply to Simon (such a turn aside) starts with
 `Priority:`; a priority worker's ready report reaches line 1 in the very next message (the fix for a
 priority PR that sat merge-ready, its worker asking for `merge #N`, while replies led with a
 low-priority credential walkthrough until Simon said the priorities were not being prioritised).
@@ -741,13 +784,17 @@ entry the diff changed (the fix for a hand-back that left the paywall question f
 
 ## Background-event turns
 
-A task notification, an expiring monitor and a Stop-hook feedback turn start a turn Simon did not write.
-When it brings no new outcome, decision or ask, the reply is empty or one line naming the new fact. The
-full block returns on his next message, a changed ask, or a real outcome (verdict, merge, failure). The
-pending ask stays in the plan and ledger, and the last message after his own turn carries it. A Stop-hook
-reconcile turn records the ledger note and sends no restatement. TEST: two assistant messages with no
-Simon message between never carry the same `Your call` block (the fix for 7 copies of one merge ask sent
-on idle agent pings and monitor expiries).
+An agent's or another session's message, a timer or monitor, a task notification and a Stop-hook feedback turn start a turn Simon did
+not write. He isn't waiting on it, and every text he didn't ask for is one more to scroll past when he looks. Send nothing, or one line
+naming the new fact, an outcome such as a verdict or a merge included. What he needs when he is back goes in the plan and ledger, and the
+answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, a
+step only he can take and a promised time that moved. An alarm (money lost, something removed or broken) goes with its second reading,
+else it says `one reading, being checked`: three taken back within minutes had reached him on a worker's first reading. Whole, as on
+his own turn: a result he still waits for (§ Answer the prompt). An agent's message that lands in the middle of his turn changes nothing
+he is owed: his message still gets its answer. Such a turn takes no `Priority:` line, `PR status` block or `Needs you` list. A Stop-hook
+reconcile turn records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry
+the same `Your call` block (the fix for 7 copies of one merge ask sent on idle agent pings and monitor expiries); `bin/noticed.py` counts the
+replies and words of these turns each night.
 
 ## Moved from `rules/communication.md` § Answer first
 
@@ -843,8 +890,8 @@ and "open the pdf for me").
 Simon's words, 2026-12-14: "ok what's waiting on me to merge".
 
 **DO answer “what is waiting on me” with one derived `Needs you`
-list.** Append the current list at the end of every orchestrator reply that changes it, including
-removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
+list.** Append the current list at the end of every orchestrator reply that changes it (not on a turn he did not start: § Background-event
+turns), including removing the last item. Render it on every direct waiting-on-me ask even when unchanged. Keep explicit
 “all PRs”, “full inventory”, “all workers” and an individual PR request on their existing routes below.
 For routine replies this replaces the broad overview and duplicate PR status block; substantive outcomes
 can precede it. A removal to zero renders `Needs you: nothing ready for your action` only with complete
@@ -1073,8 +1120,8 @@ TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready
 while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
 **DO use § Needs you for changed reply endings and § PR inventory for generic status and explicit all-PR requests.
-For other hand-backs, end every reply to Simon in a session that opened, pushed, reviewed or merged a PR with one
-`PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
+For other hand-backs, end every reply to Simon (not a turn he did not start: § Background-event turns) in a session that
+opened, pushed, reviewed or merged a PR with one `PR status` block: each such PR once, under its state, as a markdown link with its full URL and a
 short title.** Simon then never has to ask which PRs are merged, merging or waiting on him. Groups, in
 this order; omit an empty one:
 - `Merged`: merged this session; the short merge sha and whether the deploy was verified.
