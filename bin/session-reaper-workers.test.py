@@ -280,7 +280,7 @@ class Workers(unittest.TestCase):
         self.info["labels"] = {"queue.role": "helper", "queue.state": "done"}
         r.tip_merged.return_value = False
         for name in ("read-it-a", "pr-415"):
-            with self.subTest(name):
+            with self.subTest(name), patch.object(r, "github_heads"), patch.object(r, "on_github", side_effect=lambda path, tip, heads: tip == "feed01"):
                 self.assertEqual(self.open_draft(name=name, here=""), "", "it only read what the remote has")
                 self.assertIn("unmerged work", self.open_draft(name=name, here="feed02 commit: mine", tip="feed02", history=("feed02", "feed01"), holding=()))
 
@@ -325,16 +325,6 @@ class Workers(unittest.TestCase):
         for rows, open_ in (([row(7, "OPEN")], True), ([row(7)], False), (None, True)):
             with patch.object(r, "pr_list", return_value=rows):
                 self.assertIs(r.pr_still_open(self.root, "7"), open_, rows)
-
-    def test_a_checkout_at_an_open_head_stays_while_the_list_is_unread(self):
-        tree = Path(self.root) / "read-it"
-        tree.mkdir()
-        wt = {"worktree": str(tree), "HEAD": "feed01", "detached": True}
-        ctx = {"root": self.root, "main": self.root, "default": "origin/main", "exclude": [], "prs": r.pr_index(None), "prs_read": False, "now": time.time(), "cwds": None, "all": []}
-        def merged(root, tip, default, detached):
-            return detached  # on no default branch, but a remote branch holds it
-        with patch.object(r, "tip_merged", side_effect=merged):
-            self.assertIn("PR list unavailable", r.judge(dict(wt), ctx))
 
     def test_superseded_source_needs_live_replacement(self):
         self.prs["state"][123] = "OPEN"
@@ -1103,10 +1093,10 @@ class Fleet(unittest.TestCase):
             g("push", "-q", "origin", "HEAD:fix-the-rest")
             self.assertEqual(r.open_prs_at(tree, index(first)), ({415}, set()))
             self.assertEqual(r.open_prs_at(tree, index("0" * 40)), ({415}, set()), "somebody pushed on top: the branch there still holds it")
-            self.assertTrue(r.on_remote(tree, first, index("0" * 40)))
+            self.assertTrue(r.on_github(tree, first, r.github_heads(tree)))
             second = commit("two, not pushed")
             self.assertEqual(r.open_prs_at(tree, index(first)), ({415}, set()))
-            self.assertFalse(r.on_remote(tree, second, index(first)))
+            self.assertFalse(r.on_github(tree, second, r.github_heads(tree)))
             g("checkout", "-q", "--detach", "origin/main")
             self.assertEqual(r.open_prs_at(tree, index(first)), (set(), set()), "the default branch itself is no pull request's work")
             other = folder + "/reader"  # a second checkout of the same repository, as a reader has it
@@ -1250,12 +1240,12 @@ class Unclear(unittest.TestCase):
     def test_a_kept_worktree_is_listed_only_when_no_owner_is_plain(self):
         tree = self.root / "kept"
         tree.mkdir()
-        old = time.time() - 30 * 3600
-        os.utime(tree, (old, old))
+        used = patch.object(r, "newest_activity", return_value=time.time() - 30 * 3600).start()
+        self.addCleanup(patch.stopall)
         ctx = {"main": str(self.repo), "exclude": [], "cwds": set(), "now": time.time()}
         wt = {"worktree": str(tree)}
-        row = lambda why="tip not merged", c=ctx, w=wt: r.unclear_worktree(w, why, c, {self.LIVE})
-        self.assertEqual((row()["owner"], row()["why"], row()["class"]), ("unknown", "tip not merged", "worktree"))
+        row = lambda why="commits GitHub does not have", c=ctx, w=wt: r.unclear_worktree(w, why, c, {self.LIVE})
+        self.assertEqual((row()["owner"], row()["why"], row()["class"]), ("unknown", "commits GitHub does not have", "worktree"))
         folder = r.project_dir(str(tree))
         folder.mkdir(parents=True)
         (folder / (self.ENDED + ".jsonl")).write_text("{}")
@@ -1263,13 +1253,11 @@ class Unclear(unittest.TestCase):
         (folder / (self.LIVE + ".jsonl")).write_text("{}")
         self.assertIsNone(row(), "a live session owns it")
         (folder / (self.LIVE + ".jsonl")).unlink()
-        for why in ("backs an open PR (branch x)", "named after open PR #7", "active in the last 24 h", "main checkout"):
+        for why in ("a program runs or has a file open inside", "can't read the process list", "active in the last 6 h", "main checkout"):
             self.assertIsNone(row(why), why)
-        self.assertIsNone(row(c={**ctx, "cwds": {str(tree / "x")}}), "a process inside")
-        self.assertIsNone(row(c={**ctx, "cwds": None}))
         self.assertIsNone(row(w={**wt, "locked": "agent (pid 1 start Sat Dec  5 22:00:12 2026)"}, why="locked"))
         self.assertEqual(row(w={**wt, "locked": "evidence held"}, why="locked")["why"], "locked")
-        os.utime(tree, None)
+        used.return_value = time.time()
         self.assertIsNone(row(), "written today")
 
     def test_a_process_list_without_a_single_folder_proves_nothing(self):
@@ -1287,7 +1275,10 @@ class Unclear(unittest.TestCase):
         os.utime(self.root / "session-env" / self.ENDED, (0, 0))
         old = time.time() - 30 * 3600
         with patch.object(r, "pr_list", return_value=[]), patch.object(r, "cwd_snapshot", return_value=set()), \
-             patch.object(r, "newest_activity", return_value=old), \
+             patch.object(r, "newest_activity", return_value=old), patch.object(self.e, "in_scope", return_value=True), \
+             patch.object(r, "github_heads", return_value={self.git(self.repo, "rev-parse", "HEAD")}), patch.object(r, "containers", return_value=[]), \
+             patch.object(self.e, "live_sessions", return_value=set()), patch.object(self.e, "open_paths", return_value=set()), \
+             patch.object(session_park, "capacity_holds", return_value=(set(), set())), \
              patch.object(r.learning, "classify") as classify, patch.object(r.learning, "covered", return_value=False), \
              patch.object(r.learning, "classify_state", return_value=0) as states, \
              patch.object(r.learning, "pending", return_value=[]), patch.object(r.learning, "prune_state", return_value={}):
@@ -1295,12 +1286,12 @@ class Unclear(unittest.TestCase):
             self.assertEqual((classify.call_count, states.call_count), (0, 0), "a preview classifies nothing")
             r.sweep(str(self.repo), [], False)
             self.assertEqual(states.call_count, 1)
-        self.assertEqual([(x["item"], x["why"], x["since"]) for x in dry["unclear"]], [(str(tree), "tip not merged", old)])
+        self.assertEqual([(x["item"], x["why"], x["since"]) for x in dry["unclear"]], [(str(tree), "commits GitHub does not have", old)])
         self.assertGreaterEqual(dry["cpu_s"], 0)
 
     def test_the_list_keeps_what_an_unrun_source_said_and_counts_day_old_leftovers(self):
         repo, other = str(self.repo), str(self.root / "gone")
-        first = [{"repo": repo, "unclear": [{"class": "worktree", "item": "/w", "owner": "unknown", "why": "tip not merged",
+        first = [{"repo": repo, "unclear": [{"class": "worktree", "item": "/w", "owner": "unknown", "why": "commits GitHub does not have",
                                              "since": 1000}], "refs_without_receipt": ["refs/qg/x", "unread: OSError"],
                   "orphan_workers": {"kept": {"41": "no launch receipt binds this orphan to an ended task", "42": "live"}}},
                  {"repo": other, "refs_without_receipt": ["refs/qg/y"]},

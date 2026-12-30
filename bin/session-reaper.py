@@ -3,52 +3,33 @@
 
 Wired on SessionStart, SessionEnd and PostToolUse(Bash) (`hook`): it returns at once and starts ONE detached,
 one-shot `run`: the simulator lifecycle (6 below) every time, and the repo sweep at most once an hour per repo.
-One pass works on the machine at a time (`machine_turn`): a tick, a merge or close and a task worktree's hand-back
-wait for it; any other event leaves its repo due, and the parking of a pressured machine between sweeps runs at
-most every PRESSURE_AGAIN_S per repo. Three events skip the hourly debounce, because they are the moment work becomes done:
+One pass works on the machine at a time (`machine_turn`). Three events skip the hourly debounce, because work becomes done with them:
   - a `gh pr merge` / `gh pr close` command (PostToolUse; any other command starts nothing);
   - a merge or close another hook observed (`kick`, event PRDone): bin/decision_ledger.py when a followed PR
     reads MERGED or CLOSED, bin/obligations.py `event merged`;
   - a SessionEnd whose cwd was a task worktree (worker hand-back): that worktree skips the idle window.
-Events alone miss a days-long orchestrator session (it never ends) and work merged by someone else, so `tick`
-sweeps every repo of the machine with no event: the nightly LaunchAgent runs it on macOS
-(bin/nightly_learning.py), and an hourly systemd user timer on a Linux agent box (`install-timer`, run by the
-remote-machine setup; Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`
-(started detached by every orchestrator wake and `work_queue.py check --apply`) starts one `tick` on every registry
-machine at most every 30 min and relays stack hand-off checks to the workers' parents. Each
-machine runs its own copy on its own sessions. The merge happens on one machine while the worktree may live on another, so the merge/close
-trigger also starts the same one-shot sweep over ssh on every remote machine in the machine registry
-(bin/machine_allocator.py; `AGENT_SESSION_REAPER_REMOTES` overrides), at the same repo path under $HOME.
-A merge queue lands the PR minutes after the command: when the named PR is still OPEN after the first pass,
-the run waits ONCE (`AGENT_SESSION_REAPER_MERGE_LAG`, 900 s) and sweeps again, then triggers the remotes.
-
+Events alone miss a days-long orchestrator session and work merged by someone else, so `tick` sweeps every repo of the machine with no
+event: the nightly LaunchAgent on macOS (bin/nightly_learning.py), an hourly systemd user timer on a Linux agent box (`install-timer`;
+Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`, started by every orchestrator wake, on every
+registry machine at most every 30 min. A merge or close here starts the same sweep on every remote machine (`trigger_remotes`), once more
+after a merge queue's lag (MERGE_LAG_S).
 The Linux timer is part of the net, so the net watches it: a `run` or `tick` starts it again when it is enabled,
 stopped and equal to `timer_units()`, unless the machine is ruled out or quiet on a sleep order (`heal_timer`).
 
-A sweep removes ONLY:
-  1. an ordinary git worktree of that repo (never the main checkout or the session's own checkout)
-     that passes EVERY gate:
-       - DONE: the tip is an ancestor of the local origin/<default> (no fetch; a stale ref only means fewer
-         removals), a detached HEAD contained in a remote-tracking ref, OR (PR proof, for squash merges) the
-         tip equals or is an ancestor of the head of a MERGED or CLOSED pull request (`gh pr list --state all`,
-         cached 10 min; GitHub keeps every PR head at refs/pull/<N>/head, so nothing local-only is lost);
-       - never backing an OPEN pull request: its branch, its tip or a number in the folder name
-         (`walk-1911`, `1909-head`) matching an open PR retains it;
-       - `git status --porcelain` is empty, not locked (a lock whose reason names a pid that is gone, or reused
-         with another start time, no longer counts; any other lock does), and idle 24 h (its git dir and root untouched); 2 h
-         when PR-proven; none for the worktree whose session just ended;
-       - no process has its cwd inside (one `lsof -nP -d cwd` snapshot; never `lsof +D`);
-       - no other worktree nests inside it;
-       - every ignored path is a generated cache, a byte-identical copy of the main checkout's file, a
-         `.context` of at most 20 MB (any size when PR-proven: its text is archived as one tar.gz on removal),
-         a machine-local file (.env*, .dev.vars, *.xcconfig, CLAUDE.local.md) of a PR-proven worktree, copied
-         mode 600 under state/local-archive/ first, or (in a worktree of the config repo) its runtime `state/`;
-       - every session that worked in it (its intent-ledger asks and its transcript folder) is covered by
-         an end-of-session learning record (bin/session_learning.py); the ledger's coverage is copied out
-         before the ledger goes. A PR-proven worktree skips this wait: its ledger is copied to
-         state/session-learning/ledgers/ first, and the transcripts it would be learned from live outside it;
-     then `git worktree remove` WITHOUT --force, and its local branch with `git branch -D` once the tip
-     is re-proven (never the default branch);
+A sweep looks only at repos of the config's owner and of the work org (ended_sessions.in_scope); nothing of another owner's project is
+touched. It removes ONLY:
+  1. an ordinary git worktree when nobody uses it (`in_use`), GitHub has all of it (`only_here`), and both still hold right before it goes
+     (`remove`). A reading that fails keeps it: not knowing is never a yes. It stays while
+       - it is the main or the session's own checkout, locked (a lock whose recorded pid is gone no longer counts) or named in
+         `cleanupKeep` of the identity file; it was worked in within IDLE_HOURS (`newest_activity`; no wait for the worktree whose session
+         just ended); a program, live chat, lease, running container or another worktree is in it or needs it;
+       - its commit is in no branch and no pull request on GitHub (`on_github`); it has uncommitted or untracked files, a stash of its branch,
+         an ignored file that neither a tool nor the project's own ignore file calls generated, pictures in .context with no proof that they
+         are on a pull request, or a clone inside with work of its own.
+     Its machine-local files (.env*, *.xcconfig), ledger and .context text are archived first; then `git worktree remove` WITHOUT
+     --force, and its local branch when that is merged or its pull request is finished.
+  1a. a copy of the code beside a worker's report, named after its commit, once that commit's work is finished (`code_copies`); the
+     report and its pictures stay. Out of a worktree that stays for its work only the CLEARED caches go;
   1b. a temporary ref (bin/task_refs.py receipt) whose recorded session is proven ended, while a branch, remote
      branch or tag still holds its commit;
   2. a branch-only `worktree-agent-*` ref (Agent-tool isolation) whose tip is an ancestor of origin/<default>,
@@ -56,40 +37,26 @@ A sweep removes ONLY:
   3. an empty ~/.claude/session-env/<sid> dir older than a day whose session is covered;
   4. per-session config state via `session_learning.py prune-state` (age AND covered), and the repo's
      ledgers, plans, generated .context caches and machine scratch via bin/state_retention.py compact;
-  5. Docker leftovers per `docker_sweep` (the one owner of that policy): idle rebuildable data only,
-     never the working set the next local stack start needs;
+  5. Docker leftovers per `docker_sweep` (the one owner of that policy); a finished stack's volumes go with its folder;
   6. a simulator the session created (absent from its SessionStart snapshot, present at SessionEnd),
      deleted once shut down and its session is learned from, unless it is the shared `agent` device,
      is named "<purpose> for <person>", or local-capacity claims or leases it.
-  7. a finished worker terminal of this machine (`hc ls`: claude-code or codex, its turn ended over 2 h ago)
-     whose process-bound Claude/Codex transcript is on disk, with no open obligation, background task or lease,
-     and clean merged work: `hc kill`, which keeps it in `hc ls --all`. One idle as long with an OPEN item (an open PR
-     it resumes, an obligation, dirty or unmerged work) is parked instead (bin/session_park.py park: resume note under state/resume-notes/,
-     a waiting `resume` row in parked.json, then hc kill); protected roles, walk owners, live
-     prompts, background jobs, heavy leases, simulator claims and stacks in use stay. A worker whose OWN stack lease
-     sits quiet past local-capacity's STACK_HELD_QUIET_MIN is a preview nobody uses: after a hand-off check with
-     its parent (labels cleanup.handoff, then cleanup.notified by `fleet`, then HANDOFF_WAIT_S; label cleanup.keep
-     or stack-keep keeps it) it is ended or parked and `local-capacity.py stack-stop` stops its stack and drops the
-     lease. A `claude-login*` helper tab idle past the line ends. Under memory thrash or load per core at the
-     allocator's line the idle line drops to park_idle_min, and the tick runs `session_park.py auto` (lowest queue
-     priority first);
+  7. a finished worker terminal of this machine with no open work, task or lease (`worker_verdict`): `hc kill`, which keeps it in
+     `hc ls --all`. One with an OPEN item is parked instead (bin/session_park.py), one whose own stack sits quiet is asked about first
+     (`stack_hold_reason`), and under pressure the idle line drops (`pressure_idle_hours`);
   8. a Herdr space whose folder no longer exists and in which no agent is working or blocked: `space.close`.
   9. a receipt-bound orphan of an ended native terminal, after explicit final task completion and learning,
      with no live adopter, open task, obligation, lease or unmerged work: one birth-checked SIGTERM attempt.
-Before judging, PR evidence media under each task worktree's .context goes per bin/state_retention.py
-prune_evidence (merged or closed PR: all media; open PR: what its body proves attached); media with no PR is
-kept and listed. Under 15% free disk (state_retention.FLOOR_FREE) a run or tick sweeps past the debounce,
-through every gate, and prints one `disk floor:` alert line at most every 6 h.
+Before judging, PR evidence media under .context goes per state_retention.prune_evidence; media with no PR is kept and listed. Under 15%
+free disk (state_retention.FLOOR_FREE) a run or tick sweeps past the debounce, through every gate, and tells the config lead once a day
+when it freed under 1 GB. Each sweep logs `free_gb` and `folders`, before and after, and `stays`: how many stay for each reason.
 Never a remote, never `--force`.
-Each `tick` also closes the test-browser tabs of ended owners (bin/test-browser-tabs.py `ended_pass`), and writes
-what code can't decide to ONE list for this machine, STATE/unclear.json (item, owner, why; `unclear` prints it):
-nothing on it is removed by being there. It logs `numbers`: leftovers on the list older than 24 h (target 0),
-folders put back from holding in the last 7 days as `wrongly_removed` (target 0) and the tick's CPU seconds.
-Each `tick` then runs the sessionless supervisor pass (bin/supervisor.py), which proposes nothing: it logs stale
-background tasks, reports orphans and refreshes the stale-items KPI.
+Each `tick` also closes the test-browser tabs of ended owners, lists what code can't decide in STATE/unclear.json (`unclear` prints it;
+nothing goes by being listed), logs `numbers` (`tick_numbers`) and runs the supervisor pass (bin/supervisor.py), which only reports.
 `sweep --dry-run` prints the verdict for every candidate and changes nothing.
 """
 import argparse
+import collections
 import contextlib
 import fcntl
 import filecmp
@@ -101,6 +68,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -116,30 +84,27 @@ HOME = Path(os.path.expanduser("~"))
 STATE = Path(os.environ.get("AGENT_SESSION_REAPER_STATE") or HOME / ".agents" / "state" / "session-reaper")
 SESSION_ENV = Path(os.environ.get("CLAUDE_SESSION_ENV_DIR") or HOME / ".claude" / "session-env")
 WORKTREE_ROOT = HOME / ".herdr" / "worktrees"  # <repo>/<branch-slug>: references/parallelization.md § Worktrees
-IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "24"))
+IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_IDLE_HOURS", "6"))  # THE limit: unused this long, a folder may go (Simon, 30 Dec 2026)
 DEBOUNCE_S = 3600
-# One cleanup pass works on a machine at a time: six ran side by side for 4 to 7 minutes and held 1.3 of 8 cores (24 Dec
-# 2026). A pass that is owed (a merge or close, a task worktree's hand-back, the tick) waits this long for its turn.
+# One cleanup pass works on a machine at a time; one that is owed (a merge or close, a worktree's hand-back, the tick) waits this long.
 MACHINE_WAIT_S = 1800
 PRESSURE_AGAIN_S = 300  # a pressured machine parks a repo's idle agents at most this often, not on every session event
 # machine_health.py gives its tick 125 s, so that one asks for its turn briefly and leaves the work to the pass at it.
 TICK_WAIT_S = {"MachineHealth": 60}
 DONE_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_DONE_IDLE_HOURS", "2"))
-# A finished worker with no PR (research, review, diagnosis) has no merge to prove it done: idle this long with
-# no open obligation, live task, lease or unmerged worktree is its proof (11 such workers sat 2+ days, 2026-12-13).
+# A finished worker with no PR (research, review) has no merge to prove it done: idle this long with nothing open is its proof.
 NO_PR_IDLE_HOURS = float(os.environ.get("AGENT_SESSION_REAPER_NO_PR_IDLE_HOURS", "24"))
 PR_CACHE_S = 600
 PR_LIMIT = 2000
 ENDED_WAIT_S = float(os.environ.get("AGENT_SESSION_REAPER_ENDED_WAIT", "15"))
 PR_DONE_CMD = re.compile(r"(^|[;&|(\s])gh\s+pr\s+(merge|close)\b(?:\s+#?([0-9]+))?")
 MERGE_LAG_S = float(os.environ.get("AGENT_SESSION_REAPER_MERGE_LAG", "900"))
-# events that mean work just became done, so the sweep skips the hourly debounce: a merge/close command
-# (PostToolUse), a merge or close another hook observed (PRDone: decision_ledger.py, obligations.py `event merged`)
+# work just became done, so the sweep skips the hourly debounce: a merge/close command, or one another hook observed (PRDone)
 PR_EVENTS = ("PostToolUse", "PRDone")
 LEARNING_DIR = Path(os.environ.get("AGENT_SESSION_LEARNING_DIR") or HOME / ".agents" / "state" / "session-learning")
-MAX_REMOVALS = 30
 BUDGET_S = 900
-CONTEXT_CAP = 20 * 1024 * 1024
+HEADS_S = 120  # what GitHub has is asked again before a removal once the last answer is this old
+UNREAD = "can't read"  # a reason that starts so: not knowing is never a yes
 GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "build", ".turbo", "coverage", "test-results",
                   "playwright-report", "blob-report", ".fallow", "__pycache__", ".pytest_cache", ".mypy_cache",
                   ".ruff_cache", "DerivedData", ".build", ".wrangler", ".swc", ".parcel-cache", ".vercel",
@@ -147,15 +112,12 @@ GENERATED_DIRS = {"node_modules", ".next", "out", "dist", "build", ".turbo", "co
 GENERATED_FILES = re.compile(r"(^|/)(next-env\.d\.ts|[^/]*\.tsbuildinfo|\.DS_Store|[^/]*\.pyc)$")
 # exact repo-relative paths: a port-slot claim file (bin/port-slot.sh) and the Supabase CLI's temp dir
 GENERATED_PATHS = {".claude-slot.json", "supabase/.temp", "supabase/.branches"}
-# The config repo's runtime store: a worktree's `state/` is what that checkout's scripts and tests wrote; the
-# canonical store is the main checkout's. Every merged config-update worktree held one, so none was ever swept
-# (8 merged worktrees kept 3 days, 2026-12-13).
+# The config repo's runtime store: a worktree's `state/` is what its scripts and tests wrote; the main checkout's is the real one.
 CONFIG_REPO = os.path.realpath(os.environ.get("AGENT_CONFIG_REPO") or HOME / ".agents")
 CONFIG_RUNTIME_PATHS = {"state"}
 LOG_KEEP = 1000
-# Machine-local config a worktree may hold with values of its own (a copied .env.local, a Local.xcconfig). A
-# byte-identical twin of the main checkout's file is disposable; one that differs is archived mode 600 under
-# LOCAL_ARCHIVE before a PR-proven worktree goes, never dropped and never logged by value.
+# Machine-local config with values of its own (a copied .env.local, a Local.xcconfig): one that differs from the main checkout's is
+# archived mode 600 under LOCAL_ARCHIVE before its worktree goes, never dropped and never logged by value.
 LOCAL_FILES = re.compile(r"(^|/)(\.env(\.[\w-]+)?|\.dev\.vars(\.[\w-]+)?|[\w.-]*\.xcconfig|CLAUDE\.local\.md|"
                          r"local\.properties)$")
 LOCAL_ARCHIVE = Path(os.environ.get("AGENT_LOCAL_ARCHIVE") or HOME / ".agents" / "state" / "local-archive")
@@ -230,106 +192,94 @@ def inside(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent.rstrip("/") + "/")
 
 
+def built_dirs(path: str) -> set:
+    """The folders the project's own committed ignore file says a command writes: the comment right above the rule names the command
+    ("written by `...`") or says "on every run". Any other ignored folder may hold somebody's own files."""
+    said, out = "", set()
+    for line in git(path, "show", "HEAD:.gitignore")[1].splitlines():
+        if re.fullmatch(r"/?[\w.-]+(/[\w.-]+)*/", line) and re.search(r"\b(written|generated|copied|built) by `[^`]+`|\bon every run\b", said, re.I):
+            out.add(line.strip("/"))
+        said = f"{said} {line}" if line.startswith("#") and said else line if line.startswith("#") else ""
+    return out
+
+
 def newest_activity(path: str, gitdir: str) -> float:
-    """The newest real write: the worktree root, its .git file, and the git dir's HEAD, index and HEAD log.
-    Never the git dir's own mtime: a read-only `git status` creates and deletes index.lock in it, so every
-    inventory or cleanup pass (or a prompt or app showing git status) would restart the idle clock and keep a
-    finished worktree forever (2026-12-10: every worktree read "active in the last 2 h" after one inventory)."""
-    stamps = []
-    for p in (path, os.path.join(path, ".git"), *(os.path.join(gitdir, n) for n in ("HEAD", "index", "logs/HEAD"))):
-        try:
-            stamps.append(os.stat(p).st_mtime)
-        except OSError:
-            pass
-    return max(stamps) if stamps else time.time()
-
-
-def dir_size_capped(path: Path, cap: int) -> int:
-    total = 0
-    for dirpath, dirnames, filenames in os.walk(path, followlinks=False):
-        for f in filenames:
-            try:
-                total += os.lstat(os.path.join(dirpath, f)).st_size
-            except OSError:
-                pass
-            if total > cap:
-                return total
-    return total
-
-
-def ignored_verdict(path: str, main: str, proven: str = "", archive: list = None) -> str:
-    """'' when every ignored path is disposable, else the first path that is not. For a PR-proven worktree
-    (`proven`), a .context over the cap is fine once the PR MERGED (its media was pruned, its text is archived on
-    removal); a CLOSED PR's unposted media may be its only copy, so the cap still applies there,
-    and a machine-local file that differs from the main checkout's is appended to `archive` instead of blocking."""
+    """When somebody last worked here: the last entry INSIDE git's HEAD log, the newest file no build writes, the day the worktree was made.
+    Never the change time of a file of git's own: its housekeeping rewrites logs/HEAD of every worktree at once (30 Dec 2026: 179 of 202
+    read "active today" for ever) and a `git status` rewrites the index. What can't be read counts as now."""
+    def unread(error):
+        raise error
     try:
-        r = subprocess.run(["git", "-C", path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-z"],
-                           capture_output=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        return "ignored-file scan timed out"
+        last = re.findall(r"> (\d+) [+-]\d{4}", (Path(gitdir, "logs", "HEAD").read_text(errors="replace").splitlines() or [""])[-1])
+        newest, built = max([os.lstat(os.path.join(path, ".git")).st_mtime, *map(float, last[:1])]), built_dirs(path)
+        for base, dirs, files in os.walk(path, onerror=unread):
+            dirs[:] = [d for d in dirs if d not in GENERATED_DIRS and d != ".git" and os.path.relpath(os.path.join(base, d), path) not in built]
+            newest = max([newest, *(os.lstat(os.path.join(base, f)).st_mtime for f in files if not GENERATED_FILES.search(f))])
+        return newest
+    except OSError:
+        return time.time()
+
+
+def ignored_verdict(path: str, main: str, archive: list) -> str:
+    """'' when every ignored path is disposable, else the first path that is not. A machine-local file that differs from the main
+    checkout's is appended to `archive`; the text of .context is archived on removal and its media judged by state_retention.media_blocks."""
+    r = subprocess.run(["git", "-C", path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-z"], capture_output=True, timeout=120)
+    if r.returncode:
+        return f"{UNREAD} its ignored files"
+    built = built_dirs(path)
     for entry in r.stdout.decode(errors="replace").split("\0"):
         if not entry.startswith("!! "):
             continue
         rel = entry[3:].rstrip("/")
-        top = rel.split("/")
-        if top[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel) or rel in GENERATED_PATHS:
+        if rel.split("/")[-1] in GENERATED_DIRS or GENERATED_FILES.search(rel) or rel in GENERATED_PATHS | built | {".context"}:
             continue
         if rel.endswith(".xcodeproj") and (Path(path) / rel).parent.joinpath("project.yml").is_file():
             continue  # XcodeGen regenerates an ignored .xcodeproj from the project.yml beside it
         if rel in CONFIG_RUNTIME_PATHS and os.path.realpath(main) == CONFIG_REPO:
             continue
-        if rel == ".context":
-            if "MERGED" not in proven and dir_size_capped(Path(path) / rel, CONTEXT_CAP) > CONTEXT_CAP:
-                return ".context is over 20 MB"
-            continue
         src, twin = Path(path) / rel, Path(main) / rel
         if src.is_file() and twin.is_file() and filecmp.cmp(src, twin, shallow=False):
             continue
-        if LOCAL_FILES.search(rel) and src.is_file() and not src.is_symlink():
-            if not proven:
-                return f"local file {rel} differs from the main checkout"
-            if archive is not None:
-                archive.append(rel)
-            continue
-        return f"unclassified ignored path {rel}"
+        if not (LOCAL_FILES.search(rel) and src.is_file() and not src.is_symlink()):
+            return f"unclassified ignored path {rel}"
+        archive.append(rel)
     return ""
 
 
-def sessions_in(path: str) -> tuple:
-    """(sessions that worked in this worktree, the ledger). Ledger asks plus its transcript folder."""
-    ledger = Path(path) / ".context" / "intent-ledger.md"
-    sids = set()
-    if ledger.is_file():
-        sids |= set(learning.record_ledger(ledger))
-    folder = project_dir(os.path.realpath(path))
-    if folder.is_dir():
-        sids |= {p.stem for p in folder.glob("*.jsonl")}
-    return sids, ledger
-
-
-def unlearned(sids: set, path: str) -> list:
-    folder = project_dir(os.path.realpath(path))
-    out = []
-    for sid in sorted(sids):
-        t = folder / f"{sid}.jsonl"
-        if not learning.classify(sid, t if t.is_file() else None):
-            out.append(sid)
-    return out
-
-
-def tip_merged(root: str, tip: str, default: str, detached: bool) -> bool:
+def tip_merged(root: str, tip: str, default: str) -> bool:
     if git(root, "merge-base", "--is-ancestor", tip, default)[0] == 0:
         return True
     # Content landed: merging the tip into the default changes nothing (a branch whose only new commits merge
     # main, or whose change landed as another commit). Its unique work is already on the default.
     rc, out = git(root, "merge-tree", "--write-tree", default, tip)
     rc2, base_tree = git(root, "rev-parse", f"{default}^{{tree}}")
-    if rc == 0 and rc2 == 0 and out.splitlines()[:1] == [base_tree]:
-        return True
-    if detached:
-        rc, out = git(root, "for-each-ref", "--count=1", "--contains", tip, "--format=%(refname)", "refs/remotes")
-        return rc == 0 and bool(out)
-    return False
+    return rc == 0 and rc2 == 0 and out.splitlines()[:1] == [base_tree]
+
+
+_HEADS = {}
+
+
+def github_heads(root: str):
+    """The newest commit of every branch and of every pull request on the remote, asked there; None when it does not answer. GitHub keeps
+    each pull request's head, merged and closed ones too. A remote-tracking ref here proves nothing: its branch may be gone there."""
+    at, heads = _HEADS.get(root, (0, None))
+    if time.time() - at >= HEADS_S:
+        try:
+            rc, out = git(root, "ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", timeout=120)
+            heads = {line.split("\t")[0] for line in out.splitlines()} if rc == 0 else None
+        except (OSError, subprocess.TimeoutExpired):
+            heads = None
+        _HEADS[root] = time.time(), heads
+    return heads or None
+
+
+def on_github(path: str, tip: str, heads):
+    """THE question before anything goes: does GitHub have this commit? None when nobody can tell."""
+    if not heads or git(path, "cat-file", "-e", tip + "^{commit}")[0]:
+        return None
+    r = subprocess.run(["git", "-C", path, "rev-list", "--max-count=1", "--ignore-missing", "--stdin"], capture_output=True, text=True,
+                       input="\n".join([tip, *("^" + h for h in heads)]) + "\n", timeout=120)
+    return None if r.returncode else not r.stdout.strip()
 
 
 def pr_list(root: str):
@@ -369,15 +319,13 @@ def pr_list(root: str):
 
 
 def pr_index(rows) -> dict:
-    idx = {"done": {}, "done_by_branch": {}, "open_branches": set(), "open_oids": set(), "open_numbers": set(),
+    idx = {"done": {}, "done_by_branch": {}, "open_numbers": set(),
            "state": {}, "by_branch": {}, "open_by_branch": {}, "open_by_oid": {}}
     for r in rows or []:
         state, oid = str(r.get("state", "")).upper(), str(r.get("headRefOid", ""))
         idx["state"][int(r.get("number", 0))] = state
         idx["by_branch"].setdefault(str(r.get("headRefName", "")), set()).add(int(r.get("number", 0)))
         if state == "OPEN":
-            idx["open_branches"].add(str(r.get("headRefName", "")))
-            idx["open_oids"].add(oid)
             idx["open_numbers"].add(int(r.get("number", 0)))
             idx["open_by_branch"][str(r.get("headRefName", ""))] = int(r.get("number", 0))
             idx["open_by_oid"][oid] = int(r.get("number", 0))
@@ -429,21 +377,8 @@ def open_prs_at(path: str, prs: dict):
     return own, set(upto) - own
 
 
-def on_remote(path: str, tip: str, prs: dict) -> bool:
-    """Whether the remote has this commit already, so nothing of it is lost with the checkout."""
-    if tip in prs["open_by_oid"]:
-        return True
-    rc, refs = git(path, "for-each-ref", "--count=1", "--contains", tip, "--format=%(refname)", "refs/remotes")
-    return rc == 0 and bool(refs)
-
-
-def open_pr_reason(path: str, branch: str, tip: str, prs: dict) -> str:
-    if branch and branch in prs["open_branches"]:
-        return f"backs an open PR (branch {branch})"
-    if tip in prs["open_oids"]:
-        return "backs an open PR (tip is its head)"
-    named = open_named(Path(path).name, prs)
-    return f"named after open PR #{named[0]}" if named else ""
+def backs_open_pr(branch: str, tip: str, prs: dict) -> bool:
+    return branch in prs["open_by_branch"] or tip in prs["open_by_oid"]
 
 
 def pr_done(root: str, tip: str, prs: dict, branch: str = "") -> str:
@@ -537,8 +472,7 @@ def evidence_pass(all_wt: list, ctx: dict, dry: bool) -> dict:
     return out
 
 
-# A main-checkout evidence folder named for one PR: "pr1968-final-mac", "native-final-2116", "fix-1931-evidence".
-# The number must stand apart (a separator or a "pr" prefix before it); "load1784-next" names no PR and is kept.
+# A main-checkout evidence folder named for one PR ("pr1968-final-mac"); "load1784-next" names none, its number doesn't stand apart.
 FOLDER_PR = re.compile(r"(?:^|[^0-9A-Za-z]|(?<=pr)|(?<=pr-))([0-9]{3,6})(?![0-9])", re.I)
 
 
@@ -607,8 +541,70 @@ def lock_owner_gone(reason) -> bool:
     return now_start is not None and abs(now_start - start) > 2  # pid reused by a later process
 
 
-def judge(wt: dict, ctx: dict) -> str:
-    """'' when removable, else the reason it is retained."""
+def kept_names():
+    """`cleanupKeep` of the untracked identity file: folders no clean-up removes, by path or by name. None when the file is broken."""
+    try:
+        said = json.loads(Path(os.environ.get("AGENT_IDENTITY_FILE") or HOME / ".agents" / "identity.local.json").read_text())
+        return [os.path.expanduser(name) for name in said.get("cleanupKeep") or []]
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, AttributeError, TypeError):
+        return None
+
+
+def containers():
+    """[(stack id, what it mounts)] of every running container; [] with no Docker or no daemon here, None when Docker can't say."""
+    try:
+        r = subprocess.run(["docker", "ps", "--no-trunc", "--format", '{{.Label "com.supabase.cli.project"}}\t{{.Mounts}}'],
+                           capture_output=True, text=True, timeout=30)
+    except FileNotFoundError:
+        return []
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if r.returncode:
+        return [] if re.search(r"Cannot connect to the Docker daemon|daemon (is )?running", r.stderr) else None
+    return [tuple(line.split("\t", 1)) for line in r.stdout.splitlines() if "\t" in line]
+
+
+def package_links(top: str, depth: int = 2) -> list:
+    """The `node_modules` of this checkout that are links: a worktree often borrows another one's packages."""
+    try:
+        dirs = [e.path for e in os.scandir(top) if depth and e.is_dir(follow_symlinks=False) and e.name not in GENERATED_DIRS | {".git"}]
+    except OSError:
+        return []  # a folder that is gone borrows nothing
+    here = os.path.join(top, "node_modules")
+    return [here] * os.path.islink(here) + [p for d in dirs for p in package_links(d, depth - 1)]
+
+
+def readings(root: str) -> dict:
+    """What can change while a sweep runs: read at its start and once more right before each removal. None: it could not be read."""
+    import ended_sessions
+    import session_park
+    cwds, opened = cwd_snapshot(), ended_sessions.open_paths()
+    try:
+        held = {os.path.realpath(w) for w in session_park.capacity_holds()[1]}
+    except Exception:  # noqa: BLE001 - whatever broke, nobody knows who holds what
+        held = None
+    trees = worktrees(root)
+    return {"now": time.time(), "all": trees, "cwds": None if cwds is None or opened is None else cwds | opened, "held": held,
+            "chats": ended_sessions.live_sessions(), "stacks": containers(), "keep": kept_names(), "heads": github_heads(root),
+            "links": [(p, os.path.realpath(p)) for w in trees for p in package_links(w["worktree"])]}
+
+
+def kept_out(path: str, ctx: dict) -> str:
+    """Why nothing at this path may go, whatever it is: a reading that failed, the keep list, or a program inside."""
+    real = os.path.realpath(path)
+    for name, what in (("keep", "the keep list"), ("cwds", "the process list"), ("chats", "the list of live chats"),
+                       ("stacks", "the running containers"), ("held", "the leases"), ("heads", "what GitHub has")):
+        if ctx[name] is None:
+            return f"{UNREAD} {what}"
+    if any(inside(real, os.path.realpath(k)) if "/" in k else k == Path(path).name for k in ctx["keep"]):
+        return "on the keep list"
+    return "a program runs or has a file open inside" if any(inside(c, real) for c in ctx["cwds"]) else ""
+
+
+def in_use(wt: dict, ctx: dict) -> str:
+    """Why somebody still needs this worktree, '' when nobody does."""
     path = wt["worktree"]
     real = os.path.realpath(path)
     if real == ctx["main"]:
@@ -623,53 +619,56 @@ def judge(wt: dict, ctx: dict) -> str:
         wt["stale_lock"] = True  # its recorded owner is gone; every other gate still applies
     if wt.get("prunable") or not os.path.isdir(path):
         return "missing directory"
-    branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
-    tip = str(wt.get("HEAD", ""))
-    if not tip:
-        return "no HEAD"
-    why = open_pr_reason(path, branch, tip, ctx["prs"])
-    if why:
+    if why := kept_out(path, ctx):
         return why
-    proven = pr_done(ctx["root"], tip, ctx["prs"], branch)
-    wt["pr_proven"] = proven
-    read = ctx.get("prs_read", True)  # with the list unread, a detached checkout that a remote branch holds may be an open PR's head
-    if not proven and not tip_merged(ctx["root"], tip, ctx["default"], not branch and read):
-        return "tip not merged" if read else "tip not merged into the default branch, and the PR list unavailable"
     rc, gitdir = git(path, "rev-parse", "--absolute-git-dir")
     if rc:
-        return "unreadable git dir"
-    idle = DONE_IDLE_HOURS if proven else IDLE_HOURS
+        return f"{UNREAD} its git folder"
     ended = any(inside(x, real) for x in ctx.get("ended", []))
-    if not ended and ctx["now"] - newest_activity(path, gitdir) < idle * 3600:
-        return f"active in the last {idle:g} h"
-    if ctx["cwds"] is None:
-        return "process cwd list unavailable"
-    if any(inside(c, real) for c in ctx["cwds"]):
-        return "a process has its cwd inside"
-    others = [os.path.realpath(w["worktree"]) for w in ctx["all"] if w is not wt]
-    if any(o != real and inside(o, real) for o in others) or \
+    if not ended and ctx["now"] - newest_activity(path, gitdir) < IDLE_HOURS * 3600:
+        return f"active in the last {IDLE_HOURS:g} h"
+    if any(p.stem in ctx["chats"] for p in project_dir(real).glob("*.jsonl")):
+        return "a live chat works inside"
+    if any(inside(h, real) for h in ctx["held"]):
+        return "a lease holds it"
+    ours = f"{Path(ctx['root']).name.lower()}-{slug(Path(path).name)}-"
+    if any(pid.startswith(ours) and pid[len(ours):].isdigit() or any(inside(m, real) for m in mounts.split(",")) for pid, mounts in ctx["stacks"]):
+        return "a running container uses it"
+    if any(inside(target, real) and not inside(link, real) for link, target in ctx["links"]):
+        return "another worktree uses its packages"
+    if any(o != real and inside(o, real) for o in (os.path.realpath(w["worktree"]) for w in ctx["all"])) or \
             any(Path(path).glob(".context/*/.git")) or any(Path(path).glob(".claude/worktrees/*/.git")):
         return "another worktree nests inside"
-    rc, status = git(path, "--no-optional-locks", "status", "--porcelain", timeout=120)
-    if rc or status:
-        return "uncommitted or untracked changes"
-    wt["archive"] = []
-    why = ignored_verdict(path, ctx["main"], proven, wt["archive"])
-    if why:
-        return why
-    import state_retention
-    why = state_retention.media_blocks(Path(path), "MERGED" in proven)
-    if why:
-        return why
-    import ended_sessions
-    for repo in ended_sessions.checkouts(path):  # a clone at any depth, build folders included, goes with the worktree
-        if os.path.realpath(repo) != real and (why := ended_sessions.unsaved(repo)):
-            return f"{os.path.relpath(repo, path)} holds {why}"
-    sids, _ = sessions_in(path)
-    left = unlearned(sids, path)
-    if left and not proven:
-        return f"unlearned: {len(left)} session(s) await end-of-session learning"
     return ""
+
+
+def only_here(wt: dict, ctx: dict) -> str:
+    """What of this worktree exists nowhere else, '' when nothing does."""
+    path, tip = wt["worktree"], str(wt.get("HEAD", ""))
+    branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
+    there = on_github(path, tip, ctx["heads"]) if tip else None
+    if not there:
+        return "commits GitHub does not have" if there is False else f"{UNREAD} whether GitHub has its commit"
+    rc, status = git(path, "--no-optional-locks", "status", "--porcelain", "--untracked-files=normal", timeout=120)
+    if rc or status:
+        return "uncommitted or untracked changes" if status else f"{UNREAD} its changes"
+    rc, stashes = git(path, "stash", "list", "--format=%gs")
+    if rc or re.search(rf"^(?:WIP on|On) {re.escape(branch) if branch else re.escape('(no branch)')}:", stashes, re.M):
+        return f"{UNREAD} its stashes" if rc else "a stash of its branch"
+    wt["archive"] = []
+    import ended_sessions
+    import state_retention
+    why = ignored_verdict(path, ctx["main"], wt["archive"]) or \
+        state_retention.media_blocks(Path(path), "MERGED" in pr_done(ctx["root"], tip, ctx["prs"], branch))
+    for repo in () if why else ended_sessions.checkouts(path):  # a clone at any depth, build folders included, goes with the worktree
+        if os.path.realpath(repo) != os.path.realpath(path) and (left := ended_sessions.unsaved(repo)):
+            return f"a clone inside holds {left}: {os.path.relpath(repo, path)}"
+    return why
+
+
+def judge(wt: dict, ctx: dict) -> str:
+    """'' when removable, else the reason it is retained."""
+    return in_use(wt, ctx) or only_here(wt, ctx)
 
 
 def archive_local_files(path: str, rels: list) -> bool:
@@ -699,37 +698,86 @@ def archive_local_files(path: str, rels: list) -> bool:
 
 
 def remove(wt: dict, ctx: dict) -> str:
+    """'' once it is gone, else why it stays. It is judged again on what is true now: minutes may lie between the look and the removal."""
     path = wt["worktree"]
-    branch = str(wt.get("branch", "")).removeprefix("refs/heads/")
-    tip = str(wt.get("HEAD", ""))
-    if wt.get("pr_proven"):
-        archive_ledger(path)
-        if not archive_local_files(path, wt.get("archive") or []):
-            return "local-file archive failed"
+    ctx = {**ctx, **readings(ctx["root"])}
+    wt = next((w for w in ctx["all"] if w.get("worktree") == path), None)
+    why = judge(wt, ctx) if wt else "changed since it was judged"
+    if why:
+        return why
+    branch, tip = str(wt.get("branch", "")).removeprefix("refs/heads/"), wt["HEAD"]
+    learning.record_ledger(Path(path) / ".context" / "intent-ledger.md")
+    archive_ledger(path)
+    if not archive_local_files(path, wt["archive"]):
+        return "local-file archive failed"
     try:
         import state_retention
         state_retention.archive_context(Path(path), Path(ctx["root"]))
     except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
         return ".context archive failed"
     if wt.get("stale_lock"):
-        now_lock = next((w.get("locked") for w in worktrees(ctx["root"])
-                         if os.path.realpath(w.get("worktree", "")) == os.path.realpath(path)), None)
-        if now_lock != wt["locked"]:
-            return "lock changed since it was judged"
         git(ctx["root"], "worktree", "unlock", path)
     rc, out = git(ctx["root"], "worktree", "remove", path, timeout=900)
     if rc:
         if wt.get("stale_lock"):  # a refused removal leaves it exactly as found
             git(ctx["root"], "worktree", "lock", "--reason", str(wt["locked"]), path)
         return f"git worktree remove refused: {out[:120]}"
-    if branch and branch != ctx["default_name"]:
-        rc2, now_tip = git(ctx["root"], "rev-parse", f"refs/heads/{branch}")
-        if rc2 == 0 and now_tip == tip and (
-                git(ctx["root"], "merge-base", "--is-ancestor", tip, ctx["default"])[0] == 0
-                or (pr_done(ctx["root"], tip, ctx["prs"], branch)
-                    and not open_pr_reason(path, branch, tip, ctx["prs"]))):
-            git(ctx["root"], "branch", "-D", branch)
-    return "removed"
+    if branch and branch != ctx["default_name"] and not backs_open_pr(branch, tip, ctx["prs"]) \
+            and git(ctx["root"], "rev-parse", f"refs/heads/{branch}") == (0, tip) \
+            and (pr_done(ctx["root"], tip, ctx["prs"], branch) or git(ctx["root"], "merge-base", "--is-ancestor", tip, ctx["default"])[0] == 0):
+        git(ctx["root"], "branch", "-D", branch)
+    return ""
+
+
+REPORTS = Path(os.environ.get("AGENT_WORKER_REPORTS") or HOME / ".local" / "state" / "agents" / "worker-reports")
+EVIDENCE_DIRS = {"test-results", "playwright-report", "blob-report", "coverage"}  # may hold a report's pictures
+
+
+def copy_stays(path: str, tip: str, ctx: dict) -> str:
+    """Why this copy of the code stays beside its report, '' when its commit's work is finished and every file in it is in that commit."""
+    if why := kept_out(path, ctx):
+        return why
+    if not ctx["prs_read"]:
+        return f"{UNREAD} the pull requests"
+    if not on_github(ctx["root"], tip, ctx["heads"]) or not on_github(ctx["root"], tip, {ctx["default"], *ctx["prs"]["done"]}):
+        return "its pull request or branch is not finished"
+    rc, tree = git(ctx["root"], "ls-tree", "-r", tip)
+    there, newest, own = {line.split()[2] for line in tree.splitlines()}, os.lstat(path).st_mtime, 0
+    for base, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d not in GENERATED_DIRS - EVIDENCE_DIRS]
+        for full in (os.path.join(base, f) for f in [*files, *(d for d in dirs if os.path.islink(os.path.join(base, d)))]):
+            data = os.fsencode(os.readlink(full)) if os.path.islink(full) else Path(full).read_bytes()
+            if os.path.basename(full) not in GENERATED_DIRS and hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() not in there:
+                return "holds files that are not in its commit"
+            newest, own = max(newest, os.lstat(full).st_mtime), own + 1
+    if rc or not own:
+        return "no code in it"
+    return f"active in the last {IDLE_HOURS:g} h" if ctx["now"] - newest < IDLE_HOURS * 3600 else ""
+
+
+def code_copies(ctx: dict, dry: bool) -> dict:
+    """The copies of this repo's code that workers unpacked beside their reports, each named after its commit (`src-<commit>`). The
+    reports, their pictures and every folder with a file of its own stay."""
+    out = {"removed": [], "retained": {}}
+    for base, dirs, _ in os.walk(REPORTS):
+        for name in list(dirs):
+            path, commit = os.path.join(base, name), re.search(r"(?:^|-)([0-9a-f]{7,40})$", name)
+            rc, tip = git(ctx["root"], "rev-parse", "-q", "--verify", commit[1] + "^{commit}") if commit else (1, "")
+            if rc == 0 or name in GENERATED_DIRS or name == ".git":
+                dirs.remove(name)
+            if rc or os.path.islink(path):
+                continue
+            try:
+                why = copy_stays(path, tip, ctx) or ("" if dry else copy_stays(path, tip, {**ctx, **readings(ctx["root"])}))
+                if not why and not dry:
+                    shutil.rmtree(path)
+            except (OSError, subprocess.SubprocessError) as e:
+                why = check_failed(e)
+            if why:
+                out["retained"][path] = why
+            else:
+                out["removed"].append(path)
+    return out
 
 
 def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list:
@@ -740,23 +788,15 @@ def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list
     rows = []
     for line in out.splitlines() if rc == 0 else []:
         name, _, tip = line.partition(" ")
-        if name in checked_out or name == default_name or name.startswith("worktree-agent-"):
+        if name in checked_out or name == default_name:
             continue
-        if config and git(root, "merge-base", "--is-ancestor", tip, default_name)[0] == 0:
+        if name.startswith("worktree-agent-"):  # the Agent tool's own checkout: no pull request ever names it
+            rows += [(name, tip)] * (git(root, "merge-base", "--is-ancestor", tip, f"origin/{default_name}")[0] == 0)
+        elif config and git(root, "merge-base", "--is-ancestor", tip, default_name)[0] == 0:
             moved = re.search(r"@\{(\d+)", git(root, "log", "-g", "-1", "--format=%gd", "--date=unix", f"refs/heads/{name}")[1])
             if moved and time.time() - int(moved[1]) > 86400:
                 rows.append((name, tip))
-        elif not open_pr_reason("", name, tip, prs) and pr_done(root, tip, prs, name):
-            rows.append((name, tip))
-    return rows
-
-
-def agent_refs(root: str, default: str, checked_out: set) -> list:
-    rc, out = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads/worktree-agent-*")
-    rows = []
-    for line in out.splitlines() if rc == 0 else []:
-        name, _, tip = line.partition(" ")
-        if name not in checked_out and git(root, "merge-base", "--is-ancestor", tip, default)[0] == 0:
+        elif not backs_open_pr(name, tip, prs) and pr_done(root, tip, prs, name):
             rows.append((name, tip))
     return rows
 
@@ -919,38 +959,55 @@ def known_repos(swept: str) -> dict:
     return {Path(root).name.lower(): root for root in [*machine_repos(), swept]}
 
 
-def live_folder_slugs(roots: list) -> set:
-    """Slugs of every folder a per-worktree stack could belong to: each known repo's worktrees and
+def live_folder_slugs(roots: list, gone: list = ()) -> set:
+    """Slugs of every folder but GONE a per-worktree stack could belong to: each known repo's worktrees and
     `.claude/worktrees/*`, and every folder up to two levels under WORKTREE_ROOT, `.context/*` included."""
     names = set()
     for root in roots:  # paths, not folder names: two repos can share a name
-        names.add(Path(root).name)
-        names |= {Path(w["worktree"]).name for w in worktrees(root)}
-        names |= {p.name for p in Path(root).glob(".claude/worktrees/*") if p.is_dir()}
+        trees = [Path(w["worktree"]) for w in worktrees(root)]
+        if not trees:
+            raise OSError(f"{root} lists no worktree, not even its own")
+        names |= {p.name for t in trees for p in (t, *(t.parent.iterdir() if t.parent.is_dir() else ())) if str(p) not in gone}  # a clone beside them too
+        names |= {p.name for p in Path(root).glob(".claude/worktrees/*") if p.is_dir() and str(p) not in gone}
     for pattern in ("*", "*/*", "*/*/*", "*/*/.context/*"):
         try:
-            names |= {p.name for p in WORKTREE_ROOT.glob(pattern) if p.is_dir()}
+            names |= {p.name for p in WORKTREE_ROOT.glob(pattern) if p.is_dir() and str(p) not in gone}
         except OSError:
             pass
     return {slug(n) for n in names if slug(n)}
 
 
-def folder_sessions(folder_slug: str) -> set:
-    """Sessions whose transcript folder names a cwd ending in that folder (the path is gone, so only
-    its encoded name is left to match)."""
-    sids = set()
-    try:
-        for d in learning.PROJECTS.iterdir():
-            if d.is_dir() and slug(d.name).endswith("-" + folder_slug):
-                sids |= {p.stem for p in d.glob("*.jsonl")}
-    except OSError:
-        pass
-    return sids
+def stack_volumes(swept: str, dry: bool, gone: list) -> dict:
+    """The databases and volumes of a stack whose folder is gone go in the same run, with its stopped containers; a local start builds
+    them again. One a running container uses stays, and so does every one when Docker can't say. GONE: what a preview would remove."""
+    out = {"removed": [], "retained": {}}
+    rc, listing = docker("volume", "ls", "--filter", "label=com.supabase.cli.project",
+                         "--format", '{{.Name}}\t{{.Label "com.supabase.cli.project"}}')
+    repos, live = known_repos(swept), None
+    for line in listing.splitlines() if rc == 0 else []:
+        name, _, pid = line.partition("\t")
+        prefix = next((r for r in repos if SUPA_ID_RE.match(pid) and pid.startswith(r + "-")), "")
+        if not prefix:
+            out["retained"][name] = "project id is not a per-worktree id of a known repo"
+            continue
+        try:
+            live = live or live_folder_slugs([*machine_repos(), swept], gone)
+        except OSError:
+            out["retained"][name] = f"{UNREAD} which folders stand"
+            continue
+        if slug(pid[len(prefix) + 1:pid.rfind("-")]) in live:
+            continue  # its folder still exists
+        (rc, running), (rc2, stopped) = (docker("ps", *every, "-q", "--filter", f"volume={name}") for every in ((), ("-a",)))
+        if rc or rc2 or running:
+            out["retained"][name] = "a running container uses it" if running else f"{UNREAD} its containers"
+        elif not dry and (stopped and docker("rm", *stopped.split())[0] or docker("volume", "rm", name)[0]):
+            out["retained"][name] = "docker refused"
+        else:
+            out["removed"].append(name)
+    return out
 
 
 STACK_IMAGE_RE = re.compile(r"^(?:public\.ecr\.aws/)?supabase/")
-
-
 IMAGE_KEEP_S = 7 * 86400  # as long as the build cache
 
 
@@ -1056,28 +1113,23 @@ def images_told(removed: list, rows: list, now: float) -> None:
         print(f"docker image reading not written: {why}", file=sys.stderr)
 
 
-def docker_sweep(swept: str, dry: bool, now: float) -> dict:
-    """THE Docker cleanup policy (the one owner; the cleanup skill and references/dev-server-hygiene.md point
-    here). Delete what is rebuildable and idle, never churn the working set:
-      - only when the daemon already runs (a hook never starts Docker Desktop), at most every 6 h;
-      - unused ANONYMOUS volumes, always (`docker volume prune -f`; never `-a`);
-      - build cache unused for 7 days (`docker builder prune -f --filter until=168h`);
-      - images no sweep saw in use for 7 days (images_read), except the current stack image set (the newest
-        tag per `supabase/*` or `public.ecr.aws/supabase/*` repository) so the next local stack start
-        downloads nothing; an image any container (running or stopped) uses is never removed;
-      - a named per-worktree Supabase volume only when its folder is gone, no container references it and
-        its folder's sessions are learned from.
+def docker_sweep(swept: str, dry: bool, now: float, gone: list = ()) -> dict:
+    """THE Docker cleanup policy (the one owner). Delete what is rebuildable and idle, never the working set of the next local start:
+      - a named per-worktree Supabase volume with its folder, in every sweep (stack_volumes);
+      - at most every 6 h, and only when the daemon already runs: unused ANONYMOUS volumes (`docker volume prune -f`; never `-a`), build
+        cache unused for 7 days, and images no sweep saw in use for 7 days (images_read), except the current stack image set (the newest
+        tag per `supabase/*` or `public.ecr.aws/supabase/*` repository); an image any container uses is never removed.
     Never `system prune -a --volumes`, never a named volume of a live folder."""
     if docker("info", "--format", "{{.ServerVersion}}", timeout=5)[0]:
         return {"skipped": "Docker daemon not running"}
+    out = {"stack_volumes": stack_volumes(swept, dry, gone)}
     read = images_read(now) if dry else images_noted(time.time())
     stamp = STATE / "docker.stamp"
     try:
         if not dry and now - stamp.stat().st_mtime < DOCKER_EVERY_S:
-            return {"skipped": "ran in the last 6 h"}
+            return {**out, "skipped": "ran in the last 6 h"}
     except OSError:
         pass
-    out = {"orphan_stack_volumes": [], "retained": {}}
     if not dry:
         STATE.mkdir(parents=True, exist_ok=True)
         stamp.touch()
@@ -1088,51 +1140,44 @@ def docker_sweep(swept: str, dry: bool, now: float) -> dict:
     out["images_removed"], out["images_kept_stack"] = image_sweep(dry, now, read)
     if not dry and read:
         images_told(out["images_removed"], read[0], now)
-    rc, listing = docker("volume", "ls", "--filter", "label=com.supabase.cli.project",
-                         "--format", '{{.Name}}\t{{.Label "com.supabase.cli.project"}}')
-    if rc:
-        return out
-    repos, live = known_repos(swept), None
-    for line in listing.splitlines():
-        name, _, pid = line.partition("\t")
-        m = SUPA_ID_RE.match(pid)
-        prefix = next((r for r in repos if m and pid.startswith(r + "-")), "")
-        if not m or not prefix:
-            out["retained"][name] = "project id is not a per-worktree id of a known repo"
-            continue
-        folder = slug(pid[len(prefix) + 1:pid.rfind("-")])
-        if live is None:
-            live = live_folder_slugs([*machine_repos(), swept])
-        if folder in live:
-            continue  # its folder still exists
-        if docker("ps", "-a", "-q", "--filter", f"volume={name}")[1]:
-            out["retained"][name] = "a container references it"
-            continue
-        left = [sid for sid in folder_sessions(folder) if not learning.classify(sid)]
-        if left:
-            out["retained"][name] = f"unlearned: {len(left)} session(s) of its folder"
-            continue
-        if not dry and docker("volume", "rm", name)[0]:
-            out["retained"][name] = "docker volume rm refused"
-            continue
-        out["orphan_stack_volumes"].append(name)
     return out
 
 
+CLEARED = {".fallow"}  # a cache that also goes out of a worktree that stays for its work; add "node_modules" or ".next" here to widen it
+
+
+def clear_caches(wt: dict, ctx: dict, dry: bool) -> list:
+    """The CLEARED folders that git ignores in a worktree nobody uses, whose own work keeps it."""
+    status = git(wt["worktree"], "--no-optional-locks", "status", "--porcelain", "--ignored", "-z", timeout=120)[1]
+    found = [os.path.join(wt["worktree"], e[3:].rstrip("/")) for e in status.split("\0") if e.startswith("!! ")]
+    found = [f for f in found if os.path.basename(f) in CLEARED and os.path.isdir(f) and not os.path.islink(f)]
+    if dry or not found or in_use(wt, {**ctx, **readings(ctx["root"])}):
+        return found if dry else []
+    for folder in found:
+        shutil.rmtree(folder, ignore_errors=True)
+    return found
+
+
 def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
+    import ended_sessions
     root = os.path.realpath(root)
+    if not ended_sessions.in_scope(root):
+        return {"repo": root, "removed": [], "retained": {}, "dry": dry, "skipped": "another owner's project: nothing of it is touched"}
     rc, default = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     report = {"repo": root, "removed": [], "retained": {}, "dry": dry, "unclear": []}
-    started, cpu = time.time(), cpu_seconds()
+    started, cpu, free = time.time(), cpu_seconds(), shutil.disk_usage(root).free
     if rc or not default:
         report["skipped"] = "no origin/HEAD"
     else:
-        all_wt = worktrees(root)
+        if not dry:  # what GitHub has must be here to compare with; a failed fetch only keeps more
+            with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+                git(root, "fetch", "--quiet", "--no-auto-maintenance", "origin", timeout=300)
         rows = pr_list(root)
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
-               "exclude": [os.path.realpath(x) for x in exclude if x],
-               "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows), "prs_read": rows is not None,
-               "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry}
+               "exclude": [os.path.realpath(x) for x in exclude if x], "prs": pr_index(rows), "prs_read": rows is not None,
+               "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry, **readings(root)}
+        all_wt = ctx["all"]
+        folders = sum(os.path.isdir(w["worktree"]) for w in all_wt)
         live = session_ids_alive()
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
         try:
@@ -1140,15 +1185,18 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         except Exception as e:  # noqa: BLE001 - evidence pruning never stops the sweep
             report["evidence"] = {"error": type(e).__name__}
         for wt in all_wt:
-            if len(report["removed"]) >= MAX_REMOVALS or time.time() - started > BUDGET_S:
+            if time.time() - started > BUDGET_S:
                 report["retained"][wt["worktree"]] = "sweep budget reached"
                 continue
             try:
-                why = judge(wt, ctx)
+                used = in_use(wt, ctx)
+                why = used or only_here(wt, ctx)
+                if not why and not dry:
+                    why = remove(wt, ctx)
+                elif why and not used and UNREAD not in why:
+                    report.setdefault("caches", []).extend(clear_caches(wt, ctx, dry))
             except Exception as e:  # one bad candidate never stops the sweep
                 why = check_failed(e)
-            if not why and not dry:
-                why = "" if remove(wt, ctx) == "removed" else "git worktree remove refused"
             if why:
                 report["retained"][wt["worktree"]] = why
                 try:
@@ -1159,14 +1207,16 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                     report["unclear"].append(row)
             else:
                 report["removed"].append(wt["worktree"])
+        report["code_copies"] = code_copies(ctx, dry)
+        stays = [*report["retained"].values(), *report["code_copies"]["retained"].values()]
+        report["stays"] = dict(collections.Counter(re.split(r" \(|: | path ", why)[0] for why in stays).most_common())
+        report["folders"] = [folders, folders - len(report["removed"])]
         checked = {str(w.get("branch", "")).removeprefix("refs/heads/") for w in worktrees(root)}
-        refs = agent_refs(root, default, checked)
         done = done_refs(root, ctx["default_name"], checked, ctx["prs"])
         if not dry:
-            for name, tip in refs + done:
+            for name, tip in done:
                 if git(root, "rev-parse", f"refs/heads/{name}")[1] == tip:
                     git(root, "branch", "-D", name)
-        report["agent_refs"] = [n for n, _ in refs]
         report["done_refs"] = [n for n, _ in done]
         report["refs_without_receipt"] = loose_refs(root, dry)
         report["task_refs"] = task_ref_pass(root, dry)
@@ -1181,21 +1231,20 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
             report["retention"] = state_retention.compact(Path(root), cwd_snapshot(), dry, machine_wide=True)
         except Exception as e:  # noqa: BLE001 - retention never stops the sweep
             report["retention"] = {"error": type(e).__name__}
-    report["docker"] = docker_sweep(root, dry, now) if os.environ.get("AGENT_SESSION_REAPER_DOCKER") != "off" else {}
+    report["docker"] = docker_sweep(root, dry, now, report["removed"] if dry else ()) if os.environ.get("AGENT_SESSION_REAPER_DOCKER") != "off" else {}
     report["unlearned_sessions"] = len(learning.pending())
     if not dry and "skipped" not in report:
         import state_retention
-        blocked = sum(1 for v in report["retained"].values() if v.startswith(("unclassified ignored", "local file")))
-        state_retention.record_sweep(True, report.get("evidence"), blocked)
+        state_retention.record_sweep(True, report.get("evidence"), report["stays"].get("unclassified ignored", 0))
+    report["free_gb"] = [round(b / 1e9, 1) for b in (free, shutil.disk_usage(root).free)]
     report["cpu_s"] = round(cpu_seconds() - cpu, 2)
     return report
 
 
 # ---------------------------------------------------------------- what code can't decide: one list per machine
 UNCLEAR = "unclear.json"
-PLAIN_OWNER = re.compile(r"^(main checkout|current session checkout|bare|backs an open PR|named after open PR|"
-                         r"active in the last|a process has its cwd inside|sweep budget reached|"
-                         r"process cwd list unavailable)")
+PLAIN_OWNER = re.compile(r"^(main checkout|current session checkout|bare|on the keep list|active in the last|a program runs|a live chat|"
+                         r"a lease|a running container|another worktree uses|sweep budget reached|can't read)")
 LEFTOVER_S = 86400
 
 
@@ -1214,23 +1263,16 @@ def session_ids_alive() -> set:
 
 
 def unclear_worktree(wt: dict, why: str, ctx: dict, live: set):
-    """This kept worktree as a row of the list, or None when its owner is plain: an open PR, a write in the last
-    IDLE_HOURS, a process or a live session inside, or a lock whose recorded process lives."""
+    """This kept worktree as a row of the list, or None when its owner is plain (PLAIN_OWNER, a live or paused session, a write within
+    IDLE_HOURS, a lock whose recorded process lives)."""
     path = wt["worktree"]
-    real = os.path.realpath(path)
-    if PLAIN_OWNER.match(why) or real == ctx["main"] or any(inside(x, real) for x in ctx["exclude"]):
+    if PLAIN_OWNER.match(why) or why == "locked" and LOCK_OWNER.search(str(wt.get("locked"))):
         return None
-    if why == "locked" and LOCK_OWNER.search(str(wt.get("locked"))):
-        return None
-    if ctx["cwds"] is None or any(inside(c, real) for c in ctx["cwds"]):
-        return None
-    since = None
-    if os.path.isdir(path):
-        since = newest_activity(path, git(path, "rev-parse", "--absolute-git-dir")[1] or path)
+    since = newest_activity(path, git(path, "rev-parse", "--absolute-git-dir")[1] or path) if os.path.isdir(path) else None
     if since and ctx["now"] - since < IDLE_HOURS * 3600:
         return None
     # transcript folder names only: reading the ledger would write learning records, and a preview writes none
-    logs = sorted(project_dir(real).glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    logs = sorted(project_dir(os.path.realpath(path)).glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
     if any(p.stem in live for p in logs):
         return None
     owner = f"ended session {logs[-1].stem}" if logs else "unknown"
@@ -1604,9 +1646,8 @@ def pressure_idle_hours():
     return None
 
 
-FLOOR_ALERT_S = 6 * 3600
-# Under the floor the hourly debounce shrinks to this, not to zero: a disk that safe sweeps cannot lift (this Mac
-# sat at 13.7% free with ~110 worktrees, 17 Dec 2026) would otherwise re-sweep on every session event.
+FLOOR_ALERT_S = 86400
+# Under the floor the hourly debounce shrinks to this, not to zero: a disk that no sweep can lift would re-sweep on every session event.
 FLOOR_DEBOUNCE_S = 600
 
 
@@ -1619,67 +1660,24 @@ def floor_check() -> list:
         return []
 
 
-def largest_item(repos: list) -> str:
-    """The biggest remaining candidate (a task worktree, a ~/.cache entry or a temp root), by `du -sk`."""
-    cands = []
-    for root in repos:
-        cands += [w["worktree"] for w in worktrees(root) if os.path.realpath(w.get("worktree", "")) != root]
-    cands += [str(p) for p in (HOME / ".cache").glob("*")]
-    try:
-        import state_retention
-        cands += [str(p) for p in state_retention.temp_roots()]
-    except Exception:  # noqa: BLE001
-        pass
-    cands = [c for c in cands if os.path.isdir(c)]
-    if not cands:
-        return "none"
-    try:
-        r = subprocess.run(["du", "-sk", *cands], capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.TimeoutExpired):
-        return "unmeasured (du timed out)"
-    rows = [line.split("\t", 1) for line in r.stdout.splitlines() if "\t" in line]
-    if not rows:
-        return "unmeasured"
-    kb, path = max(rows, key=lambda x: int(x[0]) if x[0].isdigit() else 0)
-    return f"{path} {int(kb) / 1048576:.1f} GiB"
-
-
-def floor_alert(low: list, repos: list) -> dict:
-    """After a floor sweep: one alert line (machine, % free, bytes freed, largest remaining item) on stderr and
-    in the reaper log, at most once per FLOOR_ALERT_S per machine."""
+def floor_alert(low: list, reports: list) -> dict:
+    """A run that left the disk under the floor and freed under 1 GB tells the config lead, once a day: what is left needs a person's look."""
+    import agent_roles
     import socket
     import state_retention
-    stamp = STATE / "disk-floor.stamp"
-    path, before = low[0]
-    STATE.mkdir(parents=True, exist_ok=True)
-    with open(STATE / "disk-floor.lock", "a") as guard:
-        try:
-            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            return {"alerted": False, "free": round(before, 4)}  # another sweep is alerting now
-        try:
-            if time.time() - stamp.stat().st_mtime < FLOOR_ALERT_S:
-                return {"alerted": False, "free": round(before, 4)}  # alerted recently: skip the du walk too
-        except OSError:
-            pass
+    (path, before), stamp = low[0], STATE / "disk-floor.stamp"
+    after = state_retention.free_fraction(path)
+    freed = (after - before) * shutil.disk_usage(path).total
+    if after >= state_retention.FLOOR_FREE or freed >= 1e9 or age_s(stamp) < FLOOR_ALERT_S:
+        return {"told": False, "free": round(after, 4)}
+    stays = sum((collections.Counter(r.get("stays")) for r in reports), collections.Counter())
+    line = (f"disk floor: {socket.gethostname()} {after * 100:.1f}% free, this clean-up freed {max(0, freed) / 1e6:.0f} MB. "
+            "What stays: " + ("; ".join(f"{n} {why}" for why, n in stays.most_common(6)) or "no worktree") + ". Full list: "
+            "python3 ~/.agents/bin/session-reaper.py sweep --dry-run --repo <repo>")
+    code, answer = agent_roles.send(agent_roles.load(), agent_roles.SUB, str(Path(__file__).resolve().parent), line, scope="config", wake=False)
+    if code == 0:  # nobody there: the next run says it
         stamp.touch()
-        return _floor_line(path, before, repos)
-
-
-def _floor_line(path: str, before: float, repos: list) -> dict:
-    import socket
-    import state_retention
-    try:
-        after = state_retention.free_fraction(path)
-        total = __import__("shutil").disk_usage(path).total
-    except OSError:
-        after, total = before, 0
-    freed = max(0, int((after - before) * total))
-    line = (f"disk floor: {socket.gethostname()} {path} {after * 100:.1f}% free "
-            f"(floor {state_retention.FLOOR_FREE * 100:.0f}%), swept {freed / 1048576:.0f} MiB, "
-            f"largest remaining {largest_item(repos)}")
-    print(line, file=sys.stderr)
-    return {"line": line, "alerted": True}
+    return {"told": code == 0, "line": line, "answer": answer}
 
 
 def fixture_repo(root: str) -> bool:
@@ -1755,7 +1753,7 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
                         report["workers"] = finished_workers(real, False, pressured)
                         fh.close()
         if low and swept:
-            report["disk_floor"] = floor_alert(low, [real])
+            report["disk_floor"] = floor_alert(low, [report])
         # Under the floor, due, and still not swept (the repo lock was held): a real miss. A repo left for a later
         # event while another pass works is none, unless its turn was owed and never came, and neither is a merge the
         # pass before it has swept.
@@ -2084,7 +2082,7 @@ def orphan_worker_verdict(root, pid, receipt, procs, inventory):
         if rc or status:
             return 'task workspace is unreadable or has uncommitted work'
         rc, head = git(cwd, 'rev-parse', 'HEAD')
-        if rc or not head or not tip_merged(root, head, 'origin/HEAD', False):
+        if rc or not head or not tip_merged(root, head, 'origin/HEAD'):
             return 'task workspace has unmerged or unknown work'
     return ''
 
@@ -2272,8 +2270,8 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
             return PARK + f"its worktree has uncommitted work: {path}"
         tip = git(path, "rev-parse", "HEAD")[1]
         branch = git(path, "branch", "--show-current")[1]
-        if not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD", False) and \
-                not ((still or reads) and on_remote(path, tip, prs)):  # an open PR keeps only what was pushed
+        if not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD") and \
+                not ((still or reads) and on_github(path, tip, github_heads(root))):  # an open PR keeps only what was pushed
             return PARK + f"its worktree has unmerged work: {path}"
     if reads and not still and not helper_done and labels.get("queue.state") != "done":
         return PARK + "reads PR %s, which is open and not its own" % ", ".join("#%d" % n for n in sorted(reads))
@@ -2712,9 +2710,10 @@ def stale_spaces(dry: bool) -> dict:
 # ---------------------------------------------------------------- the timer and the nightly job: no event needed
 def machine_repos() -> list:
     """Every repo this machine sweeps: AGENT_SESSION_REAPER_REPOS, else the repos earlier event runs swept (this
-    log) and the main checkouts behind WORKTREE_ROOT."""
+    log) and the main checkouts behind WORKTREE_ROOT. Another owner's project is none of them."""
     if os.environ.get("AGENT_SESSION_REAPER_REPOS"):
         return [r for r in os.environ["AGENT_SESSION_REAPER_REPOS"].split(os.pathsep) if os.path.isdir(r)]
+    import ended_sessions
     roots = set()
     try:
         for line in (STATE / "log.jsonl").read_text().splitlines():
@@ -2732,7 +2731,7 @@ def machine_repos() -> list:
             if r:
                 roots.add(r)
     return sorted(r for r in {os.path.realpath(x) for x in roots}
-                  if os.path.isdir(os.path.join(r, ".git")) and not fixture_repo(r))
+                  if os.path.isdir(os.path.join(r, ".git")) and not fixture_repo(r) and ended_sessions.in_scope(r))
 
 
 def sweep_ended() -> dict:
@@ -2850,7 +2849,7 @@ def tick_passes(event: str) -> list:
     if abandoned:
         reports.append({"event": event, "repo": "", "stack_sweep": abandoned})
     if low:
-        reports.append({"event": event, "repo": "", "disk_floor": floor_alert(low, machine_repos())})
+        reports.append({"event": event, "repo": "", "disk_floor": floor_alert(low, reports)})
     for report in reports or [{"event": event, "repo": ""}]:
         report.setdefault("spaces", spaces)
         log(report)
