@@ -2716,8 +2716,12 @@ def state_of(rows, kept=()):
     2026, a report held back here had replaced one that the database went on showing as open."""
     items, overrides, report_threads, opened, opener = {}, {}, {}, set(), {}
     agent_dates = {}  # derived only from block journal entries, never an editable open-row counter
+    rows = list(rows)
+    taken_back = {(r.get('id'), r.get('closed_at')) for r in rows if r.get('t') == 'reopen'}  # bin/backlog.py undo: that close only
     for r in rows:
         t = r.get("t")
+        if t == 'close' and (r.get('id'), r.get('ts')) in taken_back:
+            continue
         if t == "open":
             if pr_delivery_report(r):
                 key = (r.get("session", ""), r["pr"])
@@ -7081,7 +7085,8 @@ def closed_parts(root, now=None, since=0):
     """The parts closed since the last list, else in the last day, those called no ask first: each is read beside his words, so that a wrong
     close shows the same day."""
     since = since or _now(now) - DROPPED_S
-    ends = {r['id']: r['ts'] for r in store_rows(root) if r.get('t') == 'close' and r.get('shows')}
+    ends = {r['id']: r['ts'] for r in store_rows(root)  # the one pass over old rows has its own list (bin/backlog.py)
+            if r.get('t') == 'close' and r.get('shows') and r.get('by') != 'backlog'}
     return sorted((r for r in ours(store_state(root)[0].values()) if 'part' in r and r['state'] in ('closed', 'withdrawn') and ends.get(r['id'], 0) >= since),
                   key=lambda r: (r['shows'] != NO_ASK, r['source_message']['at']))
 
