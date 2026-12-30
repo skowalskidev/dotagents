@@ -2300,6 +2300,10 @@ class SourceSettlesRow(unittest.TestCase):
                     return [(r['label'], r.get('cwd')) for r in wq.settle_rows([dict(r) for r in rows], root, self.UP, (), {}, self.NOW)[0]]
             kept = [(r['label'], r.get('cwd')) for r in rows]
             self.assertEqual(left(), kept[2:])      # in two lists, open, another project's row and a plain name all stay
+            whole = (here / obligations.STORE).read_text()
+            (here / obligations.STORE).write_text(whole + '{"t": "open", "id": "go')
+            self.assertEqual(left(), kept)          # the ask can stand in the list that can't be read whole
+            (here / obligations.STORE).write_text(whole)
             (other / obligations.STORE).write_bytes(b'\xff\xfe not a list')
             self.assertEqual(left(), kept)          # a list nobody can read deletes nothing
 

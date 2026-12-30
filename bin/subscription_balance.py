@@ -243,6 +243,13 @@ def weekly_window(provider: str, windows: dict) -> dict:
                  and windows[k].get('window_minutes') == 10080), {})
 
 
+def last_read(sub: dict) -> float:
+    """When a number of this plan was last read or stated, as far as this machine knows, 0 when never."""
+    kept = quota_resume.read_json(quota_resume.state() / 'subscription-daily.json', {}) or {}
+    return max(meter_read_at(sub), (sub.get('stated') or {}).get('at') or 0, (plan_readings().get(plan_id(sub), {}).get('reading') or {}).get('read_at') or 0,
+               ((kept.get(plan_id(sub)) or {}).get('last') or {}).get('read_at') or 0)
+
+
 def reading(sub: dict) -> dict:
     """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
     saved = plan_readings().get(plan_id(sub), {}).get('reading') or {}
@@ -256,7 +263,7 @@ def reading(sub: dict) -> dict:
                     available_remote=bool(aggregate.get(plan_id(sub), {}).get('available')) and
                     0 <= quota_resume.now() - (aggregate.get(plan_id(sub), {}).get('available_at') or 0) <= READING_AGE_S)
     return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'reset_quality': 'unknown',
-            'source': 'weekly usage unknown (reading older than %d minutes, expired or failed)' % (READING_AGE_S // 60)}
+            'source': 'not known since ' + dt.datetime.fromtimestamp(last).strftime('%d %b %H:%M') if (last := last_read(sub)) else 'not known, never read here'}
 
 
 def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
@@ -292,7 +299,7 @@ NATIVE_PASS_S = 45
 
 
 def plan_id(sub: dict) -> str:
-    """Question/report identity is stable across moving reset estimates; authorization still uses sub_key."""
+    """Report identity is stable across moving reset estimates; authorization still uses sub_key."""
     identity = [sub['provider'], sub_address(sub), str(sub.get('organization') or '').casefold(),
                 str(sub.get('plan') or '').casefold(), sub.get('profile') or '']
     if identity[1] and identity[2] and identity[2] != '?':
@@ -346,7 +353,8 @@ def cached_reading(sub: dict) -> dict:
 
 
 def read_on_clock() -> list:
-    """Existing hourly check, one bounded native read per signed-in folder, then existing cached ways for every plan."""
+    """Existing hourly check, one bounded native read per signed-in folder, then the cached ways. A plan nobody is signed in to here
+    is not tried: reading() and reading_snapshot() find what a chat still says of it."""
     import concurrent.futures
     import time
     join_here()
@@ -355,16 +363,14 @@ def read_on_clock() -> list:
     due, groups = [], {}
     for sub in load_subs():
         ident, folder = plan_id(sub), sub_folder(sub)
-        old = saved.get(ident) or {}
-        if 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
-            continue
-        group = (sub['provider'], folder)
         identified = sub['provider'] != 'anthropic' or bool(sub_address(sub)) or (
             not sub.get('organization') and len(subs_of('anthropic', folder)) == 1)
-        active = signed_in_here(sub) and identified
-        due.append((sub, group, active))
-        if active:
-            groups.setdefault(group, sub)
+        old = saved.get(ident) or {}
+        if not identified or not signed_in_here(sub) or 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
+            continue
+        group = (sub['provider'], folder)
+        due.append((sub, group))
+        groups.setdefault(group, sub)
 
     def native(group):
         provider, folder = group
@@ -388,7 +394,7 @@ def read_on_clock() -> list:
 
     # A native reader saves its own cache before returning. Freeze fallbacks first so a rejected late result
     # cannot re-enter this pass through that cache; their original event time is checked again at completion.
-    fallbacks = {plan_id(sub): cached_reading(sub) for sub, _, _ in due}
+    fallbacks = {plan_id(sub): cached_reading(sub) for sub, _ in due}
     if groups:
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(groups))
         jobs = {pool.submit(native, group): group for group in groups}
@@ -398,9 +404,9 @@ def read_on_clock() -> list:
             if job in late:
                 job.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
-    for sub, group, active in due:
+    for sub, group in due:
         ident = plan_id(sub)
-        reading, key, error = reads.get(group, ({}, None, 'native: this plan is not signed in here')) if active else ({}, None, 'native: this plan is not signed in here')
+        reading, key, error = reads[group]
         if sub['provider'] == 'anthropic' and (sub_address(sub) or sub.get('organization')) and not quota_resume.login_matches(key or {}, sub_key(sub)):
             reading = {}
         if reading and not usable_week(sub, reading):
@@ -413,7 +419,7 @@ def read_on_clock() -> list:
         saved[ident] = {'attempted_at': quota_resume.now(), 'reading': reading or {'read_at': 0, 'windows': {}, 'source': 'unknown'},
                         'attempts': attempts}
     quota_resume.write_json(quota_resume.state() / 'subscription-readings.json', saved)
-    return []  # home aggregates failed readings before asking once, never a repair job on every machine
+    return []  # an unread plan is shown as not known, never a repair job on every machine
 
 
 def reading_snapshot() -> dict:
@@ -424,7 +430,7 @@ def reading_snapshot() -> dict:
         row = max((r for r in candidates if fresh_reading(r) and usable_week(sub, r)), key=lambda r:r['read_at'], default={})
         current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
         out[plan_id(sub)] = dict(row, plan=sub.get('plan'), profile=sub.get('profile') or '', current_login={k: current.get(k) or '' for k in ('account','organization','organization_name')},
-                                access_at=quota_resume.now(), attempted_at=saved.get('attempted_at') or 0)
+                                access_at=quota_resume.now(), signed_in=signed_in_here(sub))
     for folder in login_folders():
         key = quota_resume.login_key(folder)
         said = left_out(key, folder) if key['account'] else []
@@ -507,6 +513,12 @@ def collect_readings(snapshots: list, at: float | None = None) -> dict:
                  and quota_resume.login_matches(r.get('current_login') or {}, sub_key(sub))]
         out[ident] = dict(best, available=bool(proof), available_at=max(proof,default=0)) if best else {}
     return out
+
+
+def in_use(sub: dict, snapshots: list) -> bool:
+    """Whether a machine that answered is signed in to this plan."""
+    rows = [snapshot.get(plan_id(sub)) or {} for snapshot in snapshots]
+    return any(r.get('signed_in', quota_resume.login_matches(r.get('current_login') or {}, sub_key(sub))) for r in rows)
 
 
 def record_daily(readings: dict, at: float) -> list:
@@ -627,52 +639,24 @@ def report_services(readings: dict, root: Path, at: float) -> None:
             obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'that window has reset, or the service runs on another plan'}, blocking=False)
 
 
+NO_QUESTION = ('nobody is asked for a usage number: a plan without a reading shows "not known" in subscription_balance.py status, '
+               'and the daily numbers stand in subscription-daily.json')
+
+
 def report_readings(snapshots: list, root: Path, at: float) -> dict:
-    """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
+    """Bring the machines' readings together and keep the daily numbers, on the home machine only. An unread plan asks nobody: until
+    30 Dec 2026 it told him to type its use by hand, also for a login no machine was signed in to any more."""
     import obligations
     report_logins(snapshots, root, at)
     readings = collect_readings(snapshots, at)
-    path = quota_resume.state() / 'subscription-aggregate.json'
-    streaks = (quota_resume.read_json(path, {}) or {}).get('_attempts') or {}
-    local = plan_readings()
-    for sub in load_subs():
-        key = plan_id(sub)
-        old = streaks.get(key) or {}
-        markers = [(s.get(key) or {}).get('attempted_at') or 0 for s in snapshots] + [(local.get(key) or {}).get('attempted_at') or 0]
-        attempted = max((stamp for stamp in markers if 0 < stamp <= at), default=0)
-        if readings[key]:
-            streaks[key] = {'at': max(old.get('at') or 0, attempted), 'failed': 0}
-        elif attempted > (old.get('at') or 0) and attempted - (old.get('at') or 0) >= READ_ATTEMPT_S:
-            streaks[key] = {'at': attempted, 'failed': (old.get('failed') or 0)+1}
-    quota_resume.write_json(path, dict(readings, _attempts=streaks))
+    quota_resume.write_json(quota_resume.state() / 'subscription-aggregate.json', readings)
     report_services(readings, root, at)
-    items = obligations.store_state(root)[0]
-    for sub in load_subs():
-        ident = 'subscription-reading-' + plan_id(sub)
-        old = items.get(ident) or {}
-        if readings[plan_id(sub)]:
-            if old.get('state') in ('open', 'blocked'):
-                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'fresh identified weekly reading obtained'}, blocking=False)
-        elif (streaks.get(plan_id(sub)) or {}).get('failed', 0) >= 2 and old.get('state') not in ('open', 'blocked') and at - (old.get('last_opened_at') or old.get('ts') or 0) >= 86400:
-            label = '%s %s, %s, organization %s' % (sub['provider'], sub.get('plan') or '', sub_address(sub) or 'address unstated', sub.get('organization') or 'unstated')
-            screen = 'Claude Code /usage (Current week, all models)' if sub['provider'] == 'anthropic' else 'ChatGPT Settings > Usage (Codex weekly limit)'
-            obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-reading', 'owner': 'orchestrator',
-                'last_opened_at': at,
-                'item': 'QUESTION FOR SIMON: %s: two hourly attempts and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
-                'next': 'wait for one answer; record its stated used_pct and at on this exact subscription; no login or reset action'}, blocking=False)
+    for ident, old in obligations.store_state(root)[0].items():   # the rows of that time
+        if old.get('source') in ('subscription-reading', 'subscription-daily') and old.get('state') in ('open', 'blocked'):
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': NO_QUESTION}, blocking=False)
     lines = record_daily(readings, at)
-    day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()
-    key = 'subscription-daily-' + day
-    if lines:
-        if key not in items:
-            # This is the Top's usage report; explicit scope keeps the config-root default area from absorbing it.
-            obligations.store_add(root, {'t': 'open', 'id': key, 'source': 'subscription-daily', 'owner': 'orchestrator', 'scope': 'project',
-                'item': 'Daily quota for ' + day + '\n' + '\n'.join(line for _, line in lines),
-                'next': 'report these daily measurements; unknown is not a pass'}, blocking=False)
-        for ident, old in items.items():
-            if ident != key and old.get('source') == 'subscription-daily' and old.get('state') in ('open','blocked'):
-                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'superseded by daily quota report ' + day}, blocking=False)
-    return {'readings': readings, 'daily': [line for _, line in lines], 'unknown': sum(not r for r in readings.values())}
+    return {'readings': readings, 'daily': [line for _, line in lines],
+            'unknown': sum(not readings[plan_id(sub)] and in_use(sub, snapshots) for sub in load_subs())}
 
 
 def eligible_rows(rows: list) -> list:
@@ -780,7 +764,7 @@ def decide() -> dict:
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
         asks.append('every sub is at its stop; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
     elif not order and rows:
-        asks.append('weekly usage unknown; no measured order (the last order stays in place)')
+        asks.append('no plan has a known week; the last order stays in place')
     return {'rows': rows, 'order': order, 'asks': asks, 'prefer': asked}
 
 
@@ -907,7 +891,7 @@ def cmd_status(args) -> int:
     for provider, got in sorted(started_workers().items()):
         print('workers started from this machine on %s: %d today, %d in the last 24 h' % (provider, got['today'], got['24h']))
     for ask in decision['asks']:
-        print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
+        print('note: ' + ask if 'soft stop' in ask or 'last order stays' in ask else 'needs Simon: ' + ask)
     return 0
 
 

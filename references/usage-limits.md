@@ -47,20 +47,16 @@ same-boundary snapshots already brought back by hourly checks. A week older than
 weekly identity is unknown; an unused native week with no reset is measured zero with a weak unknown deadline.
 DO keep where a number was read separate from where that plan is usable now. A remote snapshot names its
 current address and organization beside each reading; provenance alone never promotes an away plan.
-DO queue one open question per unread subscription at home only after two hourly attempts in a row supplied
-no fresh reading, keyed by provider, address, organization and plan. Before then leave usage unknown, without a question.
-Name the usage screen and ask for weekly used percent, reset with timezone and organization. No repeat while
-open; a fresh identified local, remote or manual reading closes it. Never sign in or consume a reset to read it.
-DO allow at most one question per plan in 24 hours from its last opening, even after it closed. A failed reading
-before that remains unknown without another question.
-DO queue one daily report at the first home check after midnight, reporting the completed local day with one
-line per plan. Its key is the day; opening it closes older daily reports, preserving their evidence in the queue.
+DON'T ask Simon for a usage number, and open no row for an unread plan or for the day's numbers. `status` shows such a plan as
+"not known since <when>"; the next reading of a chat or machine on that login fills it. Never sign in or consume a reset to read it.
+DO try and count only a plan some machine is signed in to; one that no login uses any more stays in the list and costs no hourly try.
+DO keep the day's numbers per plan in `state/quota/subscription-daily.json` at each home check.
 Retain each observed usage drop and changed reset date separately. Report last observed unused share and
 the measurement gap; a changed date alone proves no reset. An estimate over 20% beside another plan over 80%
 is an estimated miss only with readings at most six hours apart. A longer gap is unknown for both pass and miss,
 including providers whose period can refresh early. Exact loss remains unknown, never a pass by default.
 TEST: `bin/subscription_balance.test.py` covers the hourly clock, two organizations, failed native reads,
-fresh remote fallback, one open question, daily reset transitions and event age independent of file modification.
+fresh remote fallback, an unread plan that asks nobody, daily reset transitions and event age independent of file modification.
 
 Simon's words, 2026-12-11: "i hope you researched online how to check codex and claude usage because you need to know when to
 stop".
