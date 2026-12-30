@@ -163,6 +163,10 @@ SCENARIOS: list[dict] = [
     {"phrase": "is this claim true", "expect": "plan-research"},
     {"phrase": "corroborate this", "expect": "plan-research"},
     # A keep/delete/revert/turn-on decision from production data, in the KPI frame, corroborated.
+    # The one ordered list of all open work. His words of 30 Dec 2026.
+    {"phrase": "set priorities for the work", "expect": "plan-set-priorities"},
+    {"phrase": "confirm the priorities for the day", "expect": "plan-set-priorities"},
+    {"phrase": "in which order do we work", "expect": "plan-set-priorities"},
     {"phrase": "data driven decision", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     {"phrase": "ltv to cac and rev per user", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},
     {"phrase": "look at all ab tests keep or delete", "expect": "plan-corroborated-data-verdict-ltv-cac-revenue-per-user"},

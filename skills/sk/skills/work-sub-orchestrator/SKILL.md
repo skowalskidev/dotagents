@@ -45,6 +45,7 @@ native session match this orchestrator, and a tool/completion event dispatches e
    start, resume and every wake, unasked; run it with `--event dispatch` before re-dispatching an owner's fix.
    Then `herdr-app ls`, then `hc read <terminal>` for each busy or recently changed space,
    then `python3 ~/.agents/bin/orchestrator_log.py snapshot`.
+   Hand out in the order of `/sk:plan-set-priorities`: `python3 ~/.agents/bin/priorities.py`.
    Read every high-priority worker first, at every turn boundary, side-task turns included: a ready report
    goes out in this turn's reply (`references/parallelization.md` § Orchestrate from the top, the priority
    items bullet).

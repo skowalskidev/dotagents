@@ -9,7 +9,7 @@ Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Si
 
 1. Run `python3 ~/.agents/bin/overview.py` in the project's folder. It takes about a second and opens no chat.
 2. Make its print your reply, whole and unchanged: every open PR once, under merge, wait, your choice or close, the line to paste, the page.
-   Above it only what he asked besides, in a line or two. Below it each open question to him that has no PR, with its reply words
+   Above it the first rows of `priorities.py --top 5` (done, in work with a time, blocked by what), then only what he asked besides, in a line or two. Below it each open question to him that has no PR, with its reply words
    (the rows of `python3 ~/.agents/bin/obligations.py open` that `simon` owns; Simon, 2026-12-28: "the needs you section should not only
    have things which have PRs"). DON'T rebuild, shorten or regroup it, and never write a PR list by hand.
 3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
@@ -63,6 +63,12 @@ Reviewer owns setup, the window, pacing and teardown; spawn nothing for it unles
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
 answering a test or review question holds no test steps and issues the hand-off, names the tab and leaves his view alone; handle everything else, including what the Reviewer and Sub-orchestrators pass up. Every worker brief ends
 "Report to your parent with hc send; never address Simon."
+
+## The order of the day
+
+DO run `/sk:plan-set-priorities` with his first message of the day, or at 09:00 his time when none came, unasked, and give each new wish of his its
+place at once. The areas work down that one list. The list runs without his `ok`, day and night: his answer only changes the order, and a row that
+  waits for his merge word is brought to ready while the next one starts. TEST: no start waited for the list to be shown or answered.
 
 ## Every turn
 

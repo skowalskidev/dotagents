@@ -248,6 +248,17 @@ waiting: `bin/overview.py` works that out each time from `config.overview(<owner
 - `bin/overview_live.py` writes `said` and `replied` from then on: each message of his starts it apart from his prompt, and so does the end of each turn.
   It reads the chat's own file, waits here while the database is away, and starts again from the saved prompt when it was ended.
 
+## The one list of open work
+
+`config.task` holds one row for each open item, with raw facts: his message by link (`said`, a `config.fact` that never changes), our title, what a
+member gets, revenue a week with `worth` measured or guess and its source, people a week, hours left, `due`, `blocked_by`, `parent`, and `place`, his own.
+The view `config.task_ranked` works out the order each time it is read, so no number 1 to n is stored and none gets old.
+
+- `bin/priorities.py` writes through `task_set` and `task_place` and prints the list; `/sk:plan-set-priorities` says when and how.
+- A pull request's row opens and ends by itself: a trigger on `config.pr` does it at the reading that shows the change, on whichever machine that ran.
+- Without a place of his a row stands before the first one he agreed to that the facts put behind it. A row he moved by hand draws none along.
+- Rows of the areas `start` and `moved` are no work and never show. `config-repair` rows are the config's own faults and stand after all with an effect.
+
 ## What the config writes about itself
 
 `bin/config_feed.py` keeps each of these for the next sender, so nobody waits:
