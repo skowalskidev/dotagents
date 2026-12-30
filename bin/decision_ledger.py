@@ -3047,8 +3047,6 @@ def said_behind(root: Path, prompt: str, session: str) -> None:
     text = re.sub(r"^\W*(?:(?:wait|hold|off|on|actually|no|nah|ok(?:ay)?|but|make it|better|rather|sorry|and|please|pls|just|do|merge|it|that|them)\b\W*)*", "", text, flags=re.I)
     text = re.sub(r"^(?:not )?(?:until|till|for)\b(?: at\b)?", "at", text.strip(), flags=re.I)
     begins = when(text) if only_time(text) else {}
-    if re.match(r"\W*hold\b", prompt, re.I) and numbers_named(prompt):
-        begins = {}  # "hold #7 until morning" is the model's to read, as the refusal table of the guard has it
     for n, d in beside.items():
         after = sorted(merge_order(n, marked(prompt, n, prompt))[0]) if n in numbers_named(prompt) else []
         if begins or after:

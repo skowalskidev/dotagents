@@ -455,7 +455,7 @@ HIS_WORDS = {
     ("-mmm", "-m--"): [
         "stop", "hold it", "wait", "cancel it", "no don't", "Wait, please.", "no, don't merge it for now",
         "don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
-        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
+        "hold #7 until morning", "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
         ["stop", "you can merge again"], ["hold it", "go"], ["hold it", "continue"], ["hold it", "resume merging"],
         ["hold it", "you can merge again"], ["wait", "go"], ["wait", "continue"], ["wait", "resume merging"], ["wait", "you can merge again"],
     ],
@@ -480,7 +480,7 @@ HIS_WORDS = {
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
-        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7 until morning",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now",
         "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
@@ -564,7 +564,8 @@ class Ordered(Case):
         for earlier in ((), ("merge #7",)):
             shutil.rmtree(self.shop / ".context", ignore_errors=True)
             mr.path().unlink(missing_ok=True)
-            start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(hours=1)
+            noon = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)  # "until morning" is told the same way at any hour
+            start = noon - datetime.timedelta(hours=1)
             for minute, step in enumerate((*earlier, *steps)):
                 text, reply = (step, "") if isinstance(step, str) else step
                 with patch.object(decision_ledger, "_extract", side_effect=model), patch.object(decision_ledger, "not_his", return_value=""), \
@@ -572,9 +573,10 @@ class Ordered(Case):
                     decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "prior_reply": reply, "binding_reply": reply},
                                            prs=prs, captured=True)
                     decision_ledger.bind(self.shop, prs)
-            out += "-" if self.held() else "m"
-            self.gate()
-            out += "-" if self.held() else "m"
+            with patch.dict(os.environ, DECISION_LEDGER_NOW=noon.isoformat()):
+                out += "-" if self.held() else "m"
+                self.gate()
+                out += "-" if self.held() else "m"
         return out
 
     def test_nothing_he_types_merges_what_was_refused_before(self):

@@ -2142,7 +2142,7 @@ def test_a_time_nobody_can_tell_waits_and_is_one_question(dl):
 
 def test_words_behind_an_order_put_it_off(dl):
     """30 Dec 2026: "wait until 5pm" and "102 first, then 101" behind "merge 101" changed nothing. They add a wait and end none."""
-    for text, before, after in (("wait until 5pm", 170, 15), ("actually in 10 min", 8, 3), ("make it 5pm", 170, 15), ("not before 5pm", 170, 15), ("101 at 5pm", 170, 15)):
+    for text, before, after in (("wait until 5pm", 170, 15), ("actually in 10 min", 8, 3), ("make it 5pm", 170, 15), ("not before 5pm", 170, 15), ("101 at 5pm", 170, 15), ("hold #101 until 5pm", 170, 15)):
         with typed_chat(dl) as chat:
             chat.say("merge 101")
             chat.say(text)
