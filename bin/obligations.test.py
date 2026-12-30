@@ -4464,13 +4464,13 @@ def forward_list_contract():
         with patch.object(ob, 'config_repo', return_value=True):
             given = []
             start.side_effect = lambda cmd, **k: given.append((cmd, json.loads(k['stdin'].read()), k))
-            check(ob.list_in_background(typed) and given[0][0][-1] == 'typed' and given[0][1]['prompt'] == typed['prompt'] and given[0][2]['start_new_session'],
+            check(ob.list_in_background(typed) and [g[0][-1] for g in given] == ['typed', 'said'] and given[1][1] == given[0][1] and given[0][1]['prompt'] == typed['prompt'] and given[0][2]['start_new_session'],
                   f'the installed config hands his message to a process of its own: {given}')
             check(not start.return_value.mock_calls, 'nobody waits for it')
             check(given[0][1]['transcript_path'] == typed['transcript_path'], 'the file of a new chat need not be there yet')
-            check(ob.list_in_background(dict(typed, prompt='go')) and not ob.list_in_background(dict(typed, prompt='REPORT: done. the button is there')) and len(given) == 2,
+            check(ob.list_in_background(dict(typed, prompt='go')) and not ob.list_in_background(dict(typed, prompt='REPORT: done. the button is there')) and len(given) == 4,
                   'a bare "go" is his ask too, a report is not')
-            check(not ob.list_in_background(dict(typed, transcript_path=str(chat))) and len(given) == 2, 'a chat of a test gets none')
+            check(not ob.list_in_background(dict(typed, transcript_path=str(chat))) and len(given) == 4, 'a chat of a test gets none')
             start.side_effect = OSError('no process')
             check(ob.list_in_background(typed) is False, 'a failed start never reaches his prompt')
             # a hook that was ended before it could start the listing leaves his message in a file: the next prompt takes it, once
@@ -4483,8 +4483,8 @@ def forward_list_contract():
                 os.utime(left / name, (float(name.split('-')[0]),) * 2)
             before = len(given)
             with patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': '/other', 'HC_TERMINAL_ID': 't9', 'CLAUDE_CONFIG_DIR': '/login/other'}):
-                check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[0][-1] for g in given[before:]] == ['typed', 'left']
-                      and {g[1]['prompt'] for g in given[before:]} == {'add the old button'}, 'a left message goes once to the ask list and once to the order ledger')
+                check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[0][-1] for g in given[before:]] == ['typed', 'said', 'left']
+                      and {g[1]['prompt'] for g in given[before:]} == {'add the old button'}, 'a left message goes once to the ask list, the overview and the order ledger')
             listed = given[before]
             check(listed[1]['at'] == float(old.split('-')[0]) and listed[1]['kept'] == str(left / old), 'with the time he typed it, and its file stays until the row stands')
             check([listed[2]['env'].get(k) for k in ('CLAUDE_PROJECT_DIR', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')] == ['/work/shop', 't4', '/login/shop'],
@@ -4495,9 +4495,20 @@ def forward_list_contract():
             ob.left_prompts(left, time.time() + 3 * 86400)
             check(sorted(p.name for p in left.iterdir()) == sorted([old, new]), 'no age deletes a message that a reader still lacks')
             ob.took(left / old, 'ask')
-            check((left / old).exists(), 'one reader is not both')
             ob.took(left / old, 'ledger')
-            check(sorted(p.name for p in left.iterdir()) == sorted([new]), 'both have it: the file and their marks are gone')
+            check((left / old).exists(), 'two readers are not all')
+            os.utime(left / old, (time.time(),) * 2)
+            with patch.object(ob, '_apart') as apart:
+                check(ob.left_prompts(left, time.time() + 240) == 1 and [c[0][0][-1] for c in apart.call_args_list if 'old' in c[0][1]['prompt']] == ['said'],
+                      'only the reader that lacks it gets it')
+                ob.took(left / old, 'fact')
+                check(sorted(p.name for p in left.iterdir()) == sorted([new]), 'all have it: the file and their marks are gone')
+                apart.reset_mock()
+                turn = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), transcript_path=typed['transcript_path'], last_assistant_message='Done.')
+                for worker in ('', '1'):
+                    with patch.dict(os.environ, AGENT_DELEGATED_WORKER=worker):
+                        ob.hook(turn)
+                check([(c[0][0][-1], c[0][1]['reply']) for c in apart.call_args_list] == [('replied', 'Done.')], "the end of a turn hands its reply over, a worker's does not")
     with patch.object(ob, 'list_in_background') as began:
         ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
         check(began.call_count == 1, 'the prompt hook starts it')

@@ -242,8 +242,9 @@ waiting: `bin/overview.py` works that out each time from `config.overview(<owner
 - `said` and `replied` go in through the login `hook` alone; the row rules refuse them from an agent's login.
 - The queue's own GitHub read writes `config.pr` in the background after each good one. A pull request that left the list is read once more.
 - A message that looks like it holds a key, or names another profile's work, stays on its machine: the row says so instead.
-- `bin/overview_fill.py` moves what stood in the chats, once on each machine, and can run again: every fact has the same id each time. Until the
-  hook writes `said` and `replied`, words typed after it are missing.
+- `bin/overview_fill.py` moves what stood in the chats, once on each machine, and can run again: every fact has the same id each time.
+- `bin/overview_live.py` writes `said` and `replied` from then on: each message of his starts it apart from his prompt, and so does the end of each turn.
+  It reads the chat's own file, waits here while the database is away, and starts again from the saved prompt when it was ended.
 
 ## What the config writes about itself
 

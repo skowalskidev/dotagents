@@ -13,7 +13,9 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+import uuid
 from unittest import mock
 
 HERE = Path(__file__).resolve().parent
@@ -296,6 +298,59 @@ class Real(unittest.TestCase):
         count = "select string_agg(id::text, ' ') from config.task where area = 'pick'"
         self.assertEqual((self.sql(count), self.sql(count, "other")), (mine, theirs))
         self.assertEqual([r["title"] for r in self.good("read", "task_open", "area=pick")["rows"]], ["in theirs"])
+
+    def test_what_he_types_and_the_answer_become_facts_once_on_the_right_side(self):
+        """bin/overview_live.py as the hooks start it, over the chat's own file, into two real databases."""
+        chat, times = self.tmp / f"{uuid.uuid4()}.jsonl", iter(range(int(time.time()) - 600, int(time.time()), 5))
+        env = {**os.environ, "HOME": str(self.home), "CONFIG_DB_MACHINE": "mac"}
+
+        def says(kind, text, **more):
+            at = next(times)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+            human = {} if kind == "assistant" else {"promptSource": "typed", "origin": {"kind": "human"}}
+            with chat.open("a") as out:
+                out.write(json.dumps({"type": kind, "uuid": str(uuid.uuid4()), "sessionId": chat.stem, "timestamp": stamp, "entrypoint": "cli", **human, "message": {
+                    "role": kind, "content": text if kind == "user" else [{"type": "text", "text": text}], **({"stop_reason": "end_turn"} if kind == "assistant" else {})}, **more},
+                    separators=(",", ":")) + "\n")
+            return at
+
+        def runs(cwd="mine", kept=None, **given):
+            done = subprocess.run([sys.executable, str(HERE / "overview_live.py")], input=json.dumps(dict(
+                session_id=chat.stem, transcript_path=str(chat), cwd=str(self.tmp / cwd), kept=str(kept or ""), **given)), env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual((done.returncode, done.stderr), (0, ""))
+
+        def facts(database="postgres"):
+            return json.loads(self.sql("select coalesce(json_agg(json_build_array(kind, project, prs, words) order by at, kind desc), '[]') from config.fact "
+                                       f"where session = '{chat.stem}'", database))
+        self.sql("insert into config.pr values ('acme-inc/thing', 4100, 'OPEN', 'h', '{}', now(), 'mac')", "other")
+        self.state.mkdir(parents=True)
+        kept = self.state / f"{(at := says('user', 'make the button blue'))}-7.json"
+        kept.write_text("x")
+        runs(at=at, prompt="make the button blue", kept=kept)
+        self.assertTrue(kept.with_suffix(".fact").exists(), "the saved prompt may go for this reader")
+        self.assertEqual(facts(), [["said", "me/thing", [], "make the button blue"]])
+        for words in ('<hc from="t1">[from t1] merge #4100</hc>', '<pasted_content id="1">a paste</pasted_content id="1">'):
+            says("user", words)
+        says("user", "a brief of a program", entrypoint="sdk-cli", promptSource="sdk")
+        says("assistant", "It is blue now.")
+        says("user", "the password is hunter2abc9")
+        says("user", "merge https://github.com/Acme-Inc/thing/pull/4100")
+        says("user", "is #4100 done")
+        says("assistant", "Yes, #4100 is.")
+        for _ in range(2):  # the second start finds nothing new
+            runs(reply="Yes, #4100 is.")
+        stayed = "[kept on mac: looks like a key or names other work]"
+        self.assertEqual(sorted(facts()), sorted([["said", "me/thing", [], "make the button blue"], ["replied", "me/thing", [], "It is blue now."], ["said", "me/thing", [], stayed],
+                                                  ["replied", "me/thing", [], stayed], ["said", "me/thing", [], stayed], ["replied", "me/thing", [], stayed]]))
+        self.assertEqual(facts("other"), [["said", "acme-inc/thing", [4100], "merge https://github.com/Acme-Inc/thing/pull/4100"], ["replied", "acme-inc/thing", [], "Yes, #4100 is."]])
+        at = says("user", "what about 4100, and 4999")
+        self.connect(port=1)  # the database is away: the fact waits here, and the saved prompt may go
+        runs("theirs", at=at, prompt="what about 4100, and 4999", kept=kept)
+        self.connect()
+        self.assertEqual(len(facts("other")), 2)
+        os.chdir(self.tmp / "theirs")
+        self.assertEqual(self.good("send")["sent"], 1)
+        self.assertEqual(facts("other")[-1][3], "what about 4100, and 4999")
 
     def test_text_arrives_exactly_as_written(self):
         odd = "it's \"this\"; drop table config.task; -- \\ $1 :x :'y' %s\n\\q\n\té 日本"

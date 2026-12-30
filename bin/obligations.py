@@ -6055,6 +6055,9 @@ def hook(payload):
                 orchestrator_log.signal('stop-record-error', producer='walk-step', error=type(error).__name__)
             except Exception:
                 pass
+        if sid and said and os.environ.get('AGENT_DELEGATED_WORKER') != '1' and a_chat(str(payload.get('transcript_path') or '')):
+            with contextlib.suppress(OSError):  # the next turn brings it
+                _apart(['overview_live.py', 'replied'], dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd')}, reply=said))
         try:
             capture_pr_question(root, sid, said)
         except Exception:
@@ -6933,34 +6936,40 @@ def _apart(command, data, whose=None):
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
 
 
+def a_chat(path):
+    """Whether what happens in this chat is started for real: only by the installed config, never for a chat in a temporary folder, a test's."""
+    import tempfile
+    return config_repo(Path(__file__).resolve().parent.parent) and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+
+
 def list_in_background(payload, kept='', whose=None, at=None):
-    """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. It gets his text from here: the file of a new chat
-    is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model. `kept`: the file
+    """Start the listing of a message he typed (bin/ask_audit.py typed) and its raw fact (bin/overview_live.py), and return at once. They get his
+    text from here: the file of a new chat is not there yet. Only for a_chat(): a test starts no model. `kept`: the file
     hooks/prompt-intake.sh wrote, held until the row stands, so nothing that dies on the way loses the message, and the time in its name makes
     a second start write the same row. `whose`: see _apart. `at`: when he typed it, for a message no hook saved."""
     try:
-        import tempfile
-        prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
+        prompt = payload.get('prompt') or ''
         kept = str(kept or os.environ.get('AGENT_PROMPT_FILE') or '')
-        if not (payload.get('session_id') and config_repo(Path(__file__).resolve().parent.parent) and his_typing(PASTE_MARK.sub(' ', prompt))
-                and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
-            if kept:
-                took(kept, 'ask')  # none of his asks: the list has nothing to take from it
+        if not (payload.get('session_id') and a_chat(str(payload.get('transcript_path') or '')) and his_typing(PASTE_MARK.sub(' ', prompt))):
+            for reader in ('ask', 'fact') if kept else ():
+                took(kept, reader)  # none of his asks: they have nothing to take from it
             return False
-        _apart(['ask_audit.py', 'typed'], dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')},
-               at=float(Path(kept).name.split('-')[0]) if kept else at or _now(), kept=kept), whose)
+        given = dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')}, at=float(Path(kept).name.split('-')[0]) if kept else at or _now(), kept=kept)
+        for reader, command in (('ask', ['ask_audit.py', 'typed']), ('fact', ['overview_live.py', 'said'])):
+            if not (kept and Path(kept).with_suffix('.' + reader).exists()):
+                _apart(command, given, whose)
         return True
     except Exception:  # noqa: BLE001 - his prompt goes on; the next prompt, or the next read of his chats, brings the message
         return False
 
 
-SAVED_READERS = ('ask', 'ledger')  # who has to have a message before its saved file goes: the ask list and the order ledger
+SAVED_READERS = ('ask', 'ledger', 'fact')  # who has to have a message before its saved file goes: the ask list, the order ledger, the overview
 SAVED_LATE_S = 300  # Simon, 30 Dec 2026: "you should not be missing anything"; one recorded later than this is told
 
 
 def took(kept, reader):
-    """One reader has the message saved in `kept` (hooks/prompt-intake.sh). The file goes only when both have it; one that took over five
-    minutes stays as `.late` until bin/ask_audit.py watch has told it."""
+    """One reader has the message saved in `kept` (hooks/prompt-intake.sh). The file goes only when all have it; one that took over five
+    minutes stays as `.late` until bin/ask_audit.py watch has told it. The fact may take longer: it waits for the chat's own row."""
     kept = Path(kept)
     if not kept.is_file():
         return
@@ -6968,8 +6977,8 @@ def took(kept, reader):
     if not all(kept.with_suffix('.' + r).exists() for r in SAVED_READERS):
         return
     typed_at = kept.name.split('-')[0]
-    with contextlib.suppress(FileNotFoundError):  # the other reader finished in the same moment
-        if typed_at.isdigit() and _now() - int(typed_at) > SAVED_LATE_S:
+    with contextlib.suppress(FileNotFoundError):  # another reader finished in the same moment
+        if reader != 'fact' and typed_at.isdigit() and _now() - int(typed_at) > SAVED_LATE_S:
             kept.replace(kept.with_suffix('.late'))
         else:
             kept.unlink()
@@ -6990,7 +6999,7 @@ def left_prompts(folder=None, now=None, one=None):
             payload, whose = json.loads(payload), dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login)
             os.utime(path, (now, now))  # only a file that reads: an empty or half-written one keeps its age, so the watch tells it
             started = False
-            if not path.with_suffix('.ask').exists():
+            if not all(path.with_suffix(end).exists() for end in ('.ask', '.fact')):
                 started = list_in_background(payload, path, whose)
             if not path.with_suffix('.ledger').exists() and config_repo(Path(__file__).resolve().parent.parent):
                 _apart(['decision_ledger.py', 'left'], dict(payload, kept=str(path)), whose)

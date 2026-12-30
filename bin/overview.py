@@ -175,7 +175,12 @@ def his_words(answer, number):
     tied = {a["said"] for a in answer.get("about") or [] if number in a["prs"]}
     replies = {q["reply"] for q in answer.get("asked") or [] if q["reply"] and number in q["prs"]}
     told = {r["to"]: r for r in answer.get("replied") or []}
-    return [(s, told.get(s["id"])) for s in answer.get("said") or [] if number in s["prs"] or s["id"] in tied or s["reply_to"] in replies]
+    out = {}
+    for s in answer.get("said") or []:
+        if number in s["prs"] or s["id"] in tied or s["reply_to"] in replies:
+            key = s["at"], s["words"]  # a resumed chat holds a copy of his older messages
+            out[key] = s, told.get(s["id"]) or out.get(key, (0, None))[1]
+    return list(out.values())
 
 
 def ordered(words, number):
