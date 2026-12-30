@@ -1012,7 +1012,7 @@ def scan_acceptance(now=None, budget_s=1):
                 failed.append(deadline)
                 incidents.append(dict(id=incident,failed_at=deadline,detected_at=now))
                 reopen(row, 'criterion observation deadline missed: '+criterion['id'], now)
-            elif row['state']=='pending' and all(passes(c, row) for c in row['criteria'] if (row['id'], c['id']) not in over):
+            elif row['state']=='pending' and all(not failed_now(c) if (row['id'], c['id']) in over else passes(c, row) for c in row['criteria']):
                 row.pop('waiting', None)
                 row.update(state='observed', observed_at=now, successes=row['required'])
                 gone = [c['id'] for c in row['criteria'] if (row['id'], c['id']) in over]
@@ -1271,7 +1271,7 @@ def taken_out(root, kinds, after):
 def to_readers(data, gone, over, now):
     """Mark the criteria whose signal is gone. A row reopened because nobody saw such a one in time waits for a reader instead of counting as
     late (30 Dec 2026: rows stood red on a signal that a later landing had taken out without a word). One that was seen to fail stays red
-    until a reader judges it or a landing names it in its `Ends:` line (`over`). {(row, criterion)} that nothing reads."""
+    until somebody judges or resets it, also when a landing ended it (`over`). {(row, criterion)} that nothing reads."""
     unread = set()
     for row in data.values():
         for c in row.get('criteria') or []:
@@ -1287,8 +1287,7 @@ def to_readers(data, gone, over, now):
             continue
         named = reopened_for(row)
         lost = next((c for c in row.get('criteria') or [] if c['id'] == named and signal_gone(c)), None)
-        ended = (row['id'], named) in over
-        if lost and (ended or missed_only(row)) and not any(failed_now(c) for c in row['criteria'] if (row['id'], c['id']) not in over):
+        if lost and missed_only(row) and not any(failed_now(c) for c in row['criteria']):
             row.update(state='pending', next='')
             row['history'].append({'result': 'signal gone', 'at': now, 'criterion': named, 'why': f'{named}: its signal is gone since {signal_gone(lost)[:12]}'})
     return unread
@@ -1366,7 +1365,8 @@ def shows_use(row, evidence, found, session):
 def judge(ident, result, evidence, now=None, look=0):
     """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader (one
     whose log fell silent or that gave no reading for a week has none: silent_reader, never_read), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart.
-    With `look`, only that `Observe:` line gets its verdict: the row waits on for the others and closes with the last."""
+    With `look`, only that `Observe:` line gets its verdict: the row waits on for the others and closes with the last. While several
+    are open `holds` needs one; `superseded` may be about all of them."""
     now = time.time() if now is None else now
     proven = running_session()
     session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
@@ -1398,6 +1398,9 @@ def judge(ident, result, evidence, now=None, look=0):
         looks = row.get('looks') or []
         if look and not 1 <= look <= len(looks):
             raise ValueError(f'this row has {len(looks)} looks: name one of them by its number')
+        still = [n for n, x in enumerate(looks, 1) if not x.get('result')]
+        if result == 'holds' and not look and len(still) > 1:
+            raise ValueError(f"{len(still)} lines are open, each with its own verdict: add --look <number>, one of {', '.join(map(str, still))}")
         said = dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
                     **({} if builder or row['session'] != 'config' else {'builder': 'not known'}))
         row['history'].append(dict(said, **({'look': look} if look else {})))

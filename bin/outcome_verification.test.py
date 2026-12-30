@@ -442,10 +442,12 @@ class Outcomes(unittest.TestCase):
             with outcome.transaction() as data:
                 for look in data[ident]['looks']:look.pop('due_at')
             counted=lambda:kpi.checks_judged({ident:row()},0,10**9)
+            with self.assertRaisesRegex(ValueError,'3 lines are open.*--look'):outcome.judge(ident,'holds','report.md:1',now=2500)
+            self.assertNotIn('holds',[h['result'] for h in row()['history']])
             for look in (1,3):
                 outcome.judge(ident,'holds','report.md:1',now=3000,look=look)
                 self.assertEqual((row()['state'],bool(row()['waiting']),counted()),('pending',True,0),'lines without a verdict are left')
-            outcome.judge(ident,'holds','report.md:1',now=3000,look=2)
+            outcome.judge(ident,'holds','report.md:1',now=3000)  # one line is left, so it is the one that is meant
             self.assertEqual((row()['state'],counted()),('observed',1))
 
     def test_the_time_of_one_line(self):
@@ -540,12 +542,14 @@ class Outcomes(unittest.TestCase):
                 data[ident]['criteria']+=[dict(suite,id=name,check=dict(where=dict(t='links-seen'),field='unlinked',op='eq',value=0)) for name in extra]
             return ident
         state=lambda ident:outcome.read()[ident]['state']
+        git_head=lambda:subprocess.run(['git','-C',str(home),'rev-parse','HEAD'],capture_output=True,text=True).stdout.strip()
         commit('one',500,'signal("links-seen", unlinked=0)\n')
         with mock.patch.dict(os.environ,AGENT_HOME=str(home)),mock.patch.object(outcome,'own_misses'):
-            red,told=row('a',1000,'links'),row('f',1000,'links')
+            red,told,late=row('a',1000,'links'),row('f',1000,'links'),row('1',1000,'links')
+            with outcome.transaction() as data:data[late]['criteria'][1].update(offset=10**6,inode=None,cycle_due_at=4000)  # it finds none by then
             self.native(dict(t='post-merge-suite',epoch=1500,result='pass'),dict(t='links-seen',epoch=1600,unlinked=4))
             outcome.scan_acceptance(now=4700)
-            self.assertEqual([state(red),state(told)],['reopened']*2,'a real failure of a signal that is still written')
+            self.assertEqual([state(red),state(told),state(late)],['reopened']*3,'the signal is still written')
             commit('two\n\nEnds: links: the writer went, on his order of 29 Dec\n',5000,'signal("other")\n')
             both,kept,only,later=row('b',4800,'links'),row('c',4800,'links','not-ended'),row('d',4800,'links'),row('e',6000,'links')
             with outcome.transaction() as data:
@@ -556,7 +560,11 @@ class Outcomes(unittest.TestCase):
             self.assertEqual([state(i) for i in (red,both,kept,only,later)],['observed','observed','pending','pending','pending'],
                              'what is read decides; a row with nothing left to read is never called good')
             self.assertEqual(outcome.read()[red]['history'][-1]['ended'],['links'])
-            self.assertEqual(state(told),'observed','the landing named its failed check, so nobody has to reset it')
+            bad=outcome.read()[told]
+            self.assertEqual((bad['state'],outcome.settled_miss(bad),bool(outcome.past_date(bad,9700))),('reopened','',True),'seen to fail: only a judgement or a reset ends that')
+            self.assertEqual(state(late),'observed','nobody saw it in time, and the landing says why')
+            with mock.patch.object(outcome,'builder_of',lambda row:'another'):
+                self.assertEqual(outcome.judge(told,'superseded','taken out by '+git_head(),now=9701)['state'],'observed')
             outcome.scan_acceptance(now=4800+90000)
             self.assertEqual([state(i) for i in (red,both,kept,only)],['observed','observed','pending','pending'],'the date counts only for what can still be read')
             self.assertTrue(outcome.past_date(outcome.read()[kept],4800+90000),'what no landing ended goes to a reader')
