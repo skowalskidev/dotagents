@@ -186,6 +186,24 @@ class OnePass(unittest.TestCase):
         self.assertEqual(closes, {})
         self.assertIn("not sure it is the same ask", (self.root / "out/close-list.md").read_text())
 
+    def reply(self, text, at, sid="chat"):
+        stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+        line = {"type": "assistant", "uuid": f"a{int(at)}", "timestamp": stamp, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": text}]}}
+        with (self.root / f"{sid}.jsonl").open("a") as stream:
+            stream.write(json.dumps(line, separators=(",", ":")) + "\n")
+
+    def test_his_one_word_report_of_a_step_is_offered_and_closes_on_a_readers_line(self):
+        self.reply("Your part: tap Calendar, then Export. Step 2 of 9.", T)
+        step = self.say("done", at=T + 100)
+        self.reply("Seen. Step 3 of 9: open the file.", T + 200)
+        untaken = self.say("done", at=T + 5000, sid="other")  # no step before it and no reply after it: nothing shows what it was
+        _, closes, look = self.listed()
+        self.assertEqual(closes, {}, "no word decides a close")
+        self.assertEqual(list(look), [step])
+        self.assertIn("Step 2 of 9", look[step]["found"]["one word"])
+        _, closes, _ = self.listed([{"id": step, "why": "he reports the step taken", "proof": ""}, {"id": untaken, "why": "x", "proof": ""}])
+        self.assertEqual([(i, e["kind"]) for i, e in closes.items()], [(step, "one word")])
+
     def test_a_fragment_goes_only_while_its_message_stands_in_another_row(self):
         two = self.say("fix the export on the phone. And.", [("fix the export on the phone.", "do"), ("And.", "do")])
         one = self.say("Um...", [("Um...", "do")], at=T + 100)

@@ -485,6 +485,13 @@ def plan(root, now=None, chats=None, ends=None):
                 continue
             if reply and (kind_of == "question" or obligations.question_only(item)):
                 found["reply"] = f"{obligations.reply_link(sid, reply[0], reply[1])}: {one_line(about(reply[2], item), 260)}"
+            if not row.get("part") and ask_audit.flat(item) in ask_audit.STATES and prompts and reply:
+                # his whole message is one status word: it may ask for nothing. A reader sees what it answered and judges.
+                asked = min(p["t"] for p in prompts)
+                before = next((r for r in reversed(chats.read(sid, transcript)[1]) if r[0] < asked), None)
+                if before:
+                    found["one word"] = (f"he wrote only \"{item.strip()}\" after: {one_line(about(before[2], item), 260)} | "
+                                         f"taken up by {obligations.reply_link(sid, reply[0], reply[1])}")
             words = LINK.sub(" ", item).split()
             if row.get("part") and (len(words) <= 3 or prompts and not any(ask_audit.flat(item) in ask_audit.flat(obligations.own_words(p["raw"])) for p in prompts)):
                 found["no ask"] = f"a part of: {one_line(text, 260)}"
