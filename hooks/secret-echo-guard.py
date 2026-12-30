@@ -47,6 +47,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
@@ -595,7 +596,9 @@ PS_GREP = re.compile(r"^\s*ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\
 STEP = re.compile(r"(?:^|&&|\|\||[;(\n])\s*(?P<find>pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT
                   + r"|ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT.replace("<pat>", "<pat2>")
                   + r"(?:\s*\|\s*grep\s+-v\s+grep)?)(?=\s*(?:$|[;|&)\n]))")
-SAFE_LIST = "pgrep -f {pat} | paste -sd, - | xargs -I{{}} ps -o pid=,ppid=,etime=,comm= -p {{}}"
+SAFE_LIST = "pgrep {flags} {pat} | paste -sd, - | xargs -I{{}} ps -o pid=,ppid=,etime=,ucomm= -p {{}}"
+PLAIN = re.compile(r"(?:[\w /:@=,.-]|\\\.|\[\w\]|(?<!^)\|(?!$))+", re.A)  # a pattern that means the same to grep and to pgrep
+ALL = re.compile(r"-auxw*|-[AaefhjlmrvwxX]*o?|[aefhjlmruvwxX]+")  # options of ps that pick no process by its id, user or terminal
 
 
 def _columns_kept(rest):
@@ -615,7 +618,7 @@ def safe_process_listing(command):
     quotes, beside a heredoc or in an unusual form returns None and keeps the deny."""
     m = PGREP_FULL.match(command) or PS_GREP.match(command)
     if m:
-        return SAFE_LIST.format(pat=m.group("pat"))
+        return SAFE_LIST.format(flags="-f", pat=m.group("pat"))
     # As one step of a longer command: each search that starts a step outside quotes gets the same private form in braces.
     if "<<" in command:  # the match could sit in text that is only written
         return None
@@ -625,10 +628,45 @@ def safe_process_listing(command):
             continue
         if m.group("pat2") and not _columns_kept(command[m.end("find"):]):
             return None
-        out += [command[at:m.start("find")], "{ " + SAFE_LIST.format(pat=m.group("pat") or m.group("pat2")) + "; }"]
+        out += [command[at:m.start("find")], "{ " + SAFE_LIST.format(flags="-f", pat=m.group("pat") or m.group("pat2")) + "; }"]
         at = m.end("find")
     new = "".join(out) + command[at:]
     return new if out and not find_violation(parse(new)) else None
+
+
+def _own_list(cmds, idx, command):
+    """(the private list for the search at cmds[idx], the index behind it), or None. The list is written here: of the typed command only
+    the pattern goes in, quoted, and only when it is plain and stands in the text as the shell passes it on."""
+    words, at = cmds[idx].texts(), idx + 1
+    if os.path.basename(words[0]) == "ps":  # of all processes, into one plain grep
+        said = [w for k, w in enumerate(words[1:]) if not (k and words[k].endswith("o"))]
+        if (not all(map(ALL.fullmatch, said)) or cmds[idx].op != "|" or at >= len(cmds) or not cmds[at].words
+                or not any("A" in w or "e" in w and w[0] == "-" or {"a", "x"} <= set(w) for w in said)):
+            return None
+        words, at = cmds[at].texts(), at + 1
+    base, options = os.path.basename(words[0]), words[1:-1]
+    flags = "".join(w[1:] for w in options)
+    if (len(words) < 2 or any(w[:1] != "-" for w in options) or base not in ("grep", "egrep", "pgrep")
+            or not set(flags) <= set("fail" if base == "pgrep" else "Ei")):
+        return None
+    pat = typed = words[-1]
+    if base == "grep" and "E" not in flags:  # its "or" is `\|`, that of pgrep `|`
+        pat = pat.replace("\\|", "|")
+        typed = pat.replace("|", "\\|")
+    if pat[:1] == "-" or not PLAIN.fullmatch(pat) or typed not in command:
+        return None
+    return SAFE_LIST.format(flags="-if" if "i" in flags else "-f", pat=shlex.quote(pat)), at
+
+
+def ready_list(command):
+    """The private list for the first search in COMMAND that prints arguments, for the reason of the refusal, else ""."""
+    cmds = parse(command)
+    for idx, cmd in enumerate(cmds):
+        if cmd.words and (classify(*effective(cmd.texts())) or ("",))[0].startswith(("pgrep -f", "ps with")):
+            found = _own_list(cmds, idx, command)
+            if found:
+                return found[0]
+    return ""
 
 
 def main() -> int:
@@ -645,7 +683,15 @@ def main() -> int:
     if not hit:
         return 0
     what, instead, _stream, _narrowing = hit
-    safe = safe_process_listing(command) if what.startswith(("pgrep -f", "ps with")) else None
+    safe = None
+    if what.startswith(("pgrep -f", "ps with")):
+        try:
+            safe = safe_process_listing(command)
+            ready = "" if safe else ready_list(command)
+        except Exception:
+            ready = ""  # the deny stands
+        if ready:
+            instead = ready + "\n(as it stands, in a call of its own: the same match with id, parent, age and short program name)"
     if safe:
         # rewrite in place instead of denying: 127 of these denials in four weeks each cost a turn. No
         # permissionDecision, so the normal permission flow still decides the rewritten call
@@ -654,7 +700,7 @@ def main() -> int:
             "hookEventName": "PreToolUse",
             "updatedInput": {**payload.get("tool_input", {}), "command": safe},
             "additionalContext": (f"secret-echo-guard rewrote `{command.strip()[:120]}` to `{safe}`: same match, "
-                                  "pid/parent/age/executable only, no argument lists (rules/security.md)."),
+                                  "pid/parent/age/short program name only, no argument lists (rules/security.md)."),
         }}))
         return 0
     second = ""

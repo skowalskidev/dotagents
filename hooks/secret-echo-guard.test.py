@@ -113,6 +113,11 @@ MUST_FIRE = [
     ("pgrep -fl beside a heredoc", "pgrep -fl node; cat > n.md <<'E'\nx; pgrep -fl y\nE", "pgrep -f"),
     ("a second listing in the chain", "pgrep -fl node; ps aux", "pgrep -f"),
     ("pgrep -af with a substitution", "pgrep -af $(whoami)", "pgrep -f"),
+    # a refused search names the private list, built from its pattern alone and ready to run
+    ("ready list behind a step", "uptime; ps -Ao pid,etime,command | grep \"[r]eader_a\" | cut -c1-90", "Run instead: pgrep -f '[r]eader_a' | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,ucomm= -p {}\n"),
+    ("ready list, one of two names", "ps -axo pid,command | grep -E 'a.test|b c' | grep -v grep | cut -c1-9", "Run instead: pgrep -f 'a.test|b c' | paste"),
+    ("ready list, one of two names of a plain grep", "ps axww | grep -i 'a\\|b' | cut -c1-9", "Run instead: pgrep -if 'a|b' | paste"),
+    ("ready list for pgrep", "pgrep -l -f a.test | cut -c1-80", "Run instead: pgrep -f a.test | paste"),
     # the environment, or the arguments under another name, beside harmless columns
     ("ps with the environment", "ps eww -o pid,comm", "ps with the environment"),
     ("ps with the environment, options in another order", "ps -p 3 -o pid,comm ewwww", "ps with the environment"),
@@ -249,7 +254,7 @@ MUST_NOT_FIRE = [
     ("a value used by a small program", "gh auth token | python3 -c 'import sys; send(sys.stdin.read())'"),
     ("a found program", "$(which node) x.mjs"),
     ("a command word nobody can read", "$(cat p) aux"),
-    ("the rewritten private listing", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}"),
+    ("the rewritten private listing", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,ucomm= -p {}"),
     # robustness: fail open
     ("empty command", ""),
     ("malformed unterminated quote", "echo 'oops stripe config"),
@@ -257,12 +262,21 @@ MUST_NOT_FIRE = [
 ]
 
 
+# Refused, and no ready list: the pattern is not plain, or the list picks its processes another way.
+NOT_READY = [
+    "ps -ef | grep '$(rm x)' | cut -c1-9", "ps -ef | grep \"$X\" | cut -c1-9", "ps -ef | grep `x` | cut -c1-9", "ps -ef | grep 'a;b' | cut -c1-9",
+    "ps -ef | grep -- -x | cut -c1-9", "ps -ef | grep 'a.*b' | cut -c1-9", "ps -ef | grep a b.txt | cut -c1-9", "ps -ef | grep -v a | cut -c1-9",
+    "ps -ef | grep \"a|b\" | cut -c1-9", "ps -u max -f | grep a | cut -c1-9", "ps -p 3 | grep a | cut -c1-9", "pgrep -fl -u 0 a | cut -c1-9", "ps -ef",
+    "ps -ef | sort", "ps aux |",
+]
+
+
 # The two searches agents reach for first are rewritten in place, never denied (127 denials in four weeks).
 MUST_REWRITE = [
-    ("pgrep -fl", "pgrep -fl node", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}"),
+    ("pgrep -fl", "pgrep -fl node", "pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,ucomm= -p {}"),
     ("pgrep -af quoted", "pgrep -af 'next dev'", "pgrep -f 'next dev' | paste"),
     ("ps aux | grep", "ps aux | grep node", "pgrep -f node | paste"),
-    ("pgrep -fl in a chain", "pgrep -fl node; echo done", "{ pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,comm= -p {}; }; echo done"),
+    ("pgrep -fl in a chain", "pgrep -fl node; echo done", "{ pgrep -f node | paste -sd, - | xargs -I{} ps -o pid=,ppid=,etime=,ucomm= -p {}; }; echo done"),
     ("ps aux | grep in a chain", "cd /x && ps aux | grep node | grep -v grep | head -3", "cd /x && { pgrep -f node | paste"),
     ("two searches in a chain", "pgrep -fl a || pgrep -fl 'b c'", "|| { pgrep -f 'b c' | paste"),
     ("ps aux | grep counted by head", "ps aux | grep node | head -3", "{ pgrep -f node | paste"),
@@ -312,6 +326,12 @@ def main() -> int:
             passes += 1
         else:
             failures.append(f"MUST REWRITE: {label}: {cmd!r} -> {json.dumps(out)[:160]}")
+    for cmd in NOT_READY:
+        reason = run(cmd)
+        if reason.startswith("Blocked") and "ucomm=" not in reason:
+            passes += 1
+        else:
+            failures.append(f"MUST NOT BE READY: {cmd!r} -> {reason[:200]!r}")
     # Non-Bash tools and a garbage payload are never touched.
     for raw in ('{"tool_name": "Read", "tool_input": {"command": "gh auth token"}}', "not json"):
         p = subprocess.run([sys.executable, str(GUARD)], input=raw, text=True, capture_output=True)
