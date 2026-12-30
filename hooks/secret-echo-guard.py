@@ -747,7 +747,8 @@ def main() -> int:
         cmds = parse(command)
         hit = find_violation(cmds) or find_violation(cmds, fine=True)
     except Exception:
-        named = LISTED.search(command)
+        # `g\h` and `g''h` start gh too: the text as typed, then without what a shell drops from a name
+        named = LISTED.search(command) or LISTED.search(re.sub(r"\\\n|[\\'\"]", "", command))
         hit = named and (f"{named[0]}, in a text too deep or too broken to read,", "each step in a call of its own", "", False)
     if not hit:
         return 0

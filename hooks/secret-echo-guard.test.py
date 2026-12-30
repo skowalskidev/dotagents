@@ -138,6 +138,10 @@ MUST_FIRE = [
     # too deep or too broken to read: refused when it names a program of the list
     ("nested too deep", "echo $(" * 8 + "gh auth token" + ")" * 8, "too deep"),
     ("nested past the reader's own depth", "echo $(" * 900 + "ps aux", "too deep"),
+    ("nested too deep, the name split by a backslash", "echo $(" * 8 + "g\\h auth token" + ")" * 8, "too deep"),
+    ("nested too deep, the name split by quotes", "echo $(" * 8 + "g''h auth token" + ")" * 8, "too deep"),
+    ("nested too deep, the name split over two lines", "echo $(" * 8 + "g\\\nh auth token" + ")" * 8, "too deep"),
+    ("nested too deep, a quoted text before the name", "echo $(" * 8 + "x='a'gh; gh auth token" + ")" * 8, "too deep"),
     # an error in the finer reading, or a shape it does not know, opens nothing
     ("a value behind eval of a substitution", 'eval "$(brew shellenv)" && gh auth token', "gh auth token"),
     ("a value behind eval of an agent", 'eval "$(ssh-agent -s)"; gh auth token', "gh auth token"),
