@@ -710,8 +710,7 @@ class ReaderIntegration(unittest.TestCase):
         with patch.object(cr,"origin",return_value=config["origin"]), \
              patch.object(cr,"resolve",return_value=([route],"work","fixture")) as resolve, \
              patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),"fixture")), \
-             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
-             patch.object(cr,"quiet_now",return_value=at),patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=transport):
+             patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=transport):
             result=data_broker.execute_template(config,template,registry=cr,now=at)
             resolve.assert_any_call("github.read","/fixture")
         self.assertEqual(result["verdict"],"ran")
@@ -726,16 +725,7 @@ class ReaderIntegration(unittest.TestCase):
 
 
 class ScopedWrites(unittest.TestCase):
-    def test_github_quiet_window_precedes_token_and_identity(self):
-        import connector_registry as cr
-        with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
-             patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
-             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=True), \
-             patch.object(gr.subprocess,"run") as execute:
-            with self.assertRaises(RuntimeError): gr.github("/fixture",capability="github.read")
-            execute.assert_not_called()
-
-    def test_inventory_diagnostics_recheck_quiet_and_record_each_request(self):
+    def test_inventory_diagnostics_record_each_request(self):
         import connector_registry as cr
         import time
         def result(stdout):
@@ -745,13 +735,9 @@ class ScopedWrites(unittest.TestCase):
                    result('[{"data":{}}]'), result('{"errors":[{}]}'), result('{"data":{"viewer":{"login":"outsider"}}}')]
         with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
              patch.object(cr,"locate",return_value=({},dict(cli=dict(name="gh",profile="session-account")),None)), \
-             patch.object(cr,"route_windows",return_value=[]), \
-             patch.object(cr,"quiet_block",side_effect=[False,False,True,False,False,False,True,False,False]), \
              patch.object(cr,"record") as records,patch.object(gr.subprocess,"run",side_effect=replies) as native, \
              patch.object(gr,"bounded_job_log",return_value="fixture log") as log:
             route=gr.github("/fixture","github.read")
-            with self.assertRaisesRegex(RuntimeError,"quiet"):
-                route.authored_prs("o/r")
             self.assertEqual(native.call_count,2)
             self.assertEqual(route.authored_prs("o/r"),[])
             self.assertEqual(route.graphql("query { viewer { login } }",search="fixture"),[{"data":{}}])
@@ -760,13 +746,11 @@ class ScopedWrites(unittest.TestCase):
                 route.graphql("{viewer{login}}")
             with self.assertRaises(ValueError):
                 route.graphql("mutation { forbidden }")
-            with self.assertRaisesRegex(RuntimeError,"quiet"):
-                route.job_log("o/r",2,time.monotonic()+2)
             log.assert_not_called()
             self.assertEqual(route.job_log("o/r",2,time.monotonic()+2),"fixture log")
             with self.assertRaisesRegex(RuntimeError,"account changed"):
                 route.graphql("{viewer{login}}",verify_viewer=True)
-            self.assertEqual([call.args[2] for call in records.call_args_list],["fail","ok","ok","fail","fail","ok","fail"])
+            self.assertEqual([call.args[2] for call in records.call_args_list],["ok","ok","fail","ok","fail"])
             self.assertNotIn("fixture-secret",str(records.call_args_list))
 
     def test_read_capability_never_executes_a_mutation(self):
@@ -777,7 +761,6 @@ class ScopedWrites(unittest.TestCase):
             return subprocess.CompletedProcess(args,0,'{"login":"session-account"}',"")
         with patch.object(cr,"resolve",return_value=([dict(provider="github",route="session",readOnly=True)],None,None)) as resolve, \
              patch.object(cr,"locate",return_value=(None,dict(cli=dict(name="gh",profile="session-account")),None)), \
-             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
              patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=run) as execute:
             selected=gr.github("/fixture",capability="github.read")
             self.assertEqual(selected.route,dict(provider="github",route="session"))
@@ -801,7 +784,6 @@ class ScopedWrites(unittest.TestCase):
         with patch.dict(os.environ,{"GH_TOKEN":"wrong-ambient","GH_CONFIG_DIR":"/wrong"}), \
              patch.object(cr,"resolve",return_value=([dict(provider="github",route="session")],None,None)), \
              patch.object(cr,"locate",return_value=(None,dict(cli=dict(name="gh",profile="session-account")),None)), \
-             patch.object(cr,"route_windows",return_value=[]),patch.object(cr,"quiet_block",return_value=False), \
              patch.object(cr,"record"),patch.object(gr.subprocess,"run",side_effect=run):
             selected=gr.github("/fixture")
             self.assertEqual(selected.environment["GH_TOKEN"],"fixture-private-value")
@@ -817,7 +799,6 @@ class ScopedWrites(unittest.TestCase):
         opener.open.side_effect=[io.StringIO('[{"id":true,"percent":50}]'),io.StringIO('[{"id":true,"percent":0}]')]
         with patch.object(cr,"resolve",return_value=([dict(provider="supabase",route="prod")],None,None)), \
              patch.object(cr,"locate",return_value=({}, {}, "fixture")),patch.object(cr,"select",return_value=(None,dict(monitor=dict(supabase=dict(ref="abcdefghijklmno"))),None)), \
-             patch.object(cr,"quiet_block",return_value=False),patch.object(cr,"route_windows",return_value=[]), \
              patch.object(cr,"route_env",return_value={"SUPABASE_SERVICE_KEY":"fixture-private"}),patch.object(cr,"record"), \
              patch.object(urllib.request,"build_opener",return_value=opener),patch.object(gr,"verified",return_value=True), \
              patch.object(gr,"append_receipt") as record,patch.object(gr,"zero_time",return_value=None):

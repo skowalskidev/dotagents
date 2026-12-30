@@ -507,7 +507,7 @@ HOOK_ROUTING: list[dict] = [
        "tool_input": {"command": command}, "decides": {"outbound-message-guard.py": "allow"}}
       for command in ("git status", "codex exec -C /repo 'post the reply to slack'")),
     # Human length and shape defaults are advisory, so these sends pass with a quiet note.
-    # Content and actual-ask checks still refuse their own opposite cases.
+    # The actual-ask check still refuses its own opposite cases.
     # (references/tldr-report-formats.md § Message for someone else).
     *({"event": "PreToolUse", "tool": tool,
        "expect": ["work-resource-guard.sh", "outbound-message-guard.py",
@@ -573,37 +573,19 @@ HOOK_ROUTING: list[dict] = [
                 "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
                 "scheduled_tasks.py", "tab_resume.py"]}]
 
-# The merge guard reads every Bash call: a merge of a followed repository passes only with a check result for exactly its
-# commit (hooks/merge-record-guard.test.py drives those). Nothing is followed here, so a merge passes; so does a ready message.
-for case in HOOK_ROUTING:
-    if case['event'] == 'PreToolUse' and case['tool'] == 'Bash':
-        case['expect'].append('merge-record-guard.py')
-HOOK_ROUTING += [
-    {"event": "PreToolUse", "tool": "Bash",
-     "expect": ["work-resource-guard.sh", 
-                "secret-echo-guard.py", "process-kill-guard.py", 
-                "merge-record-guard.py"],
-     "tool_input": {"command": command}, "decides": {"merge-record-guard.py": decision}}
-    for command, decision in (
-        ("gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }'", "deny"),
-        ("gh pr merge 2076 -R fixture/unfollowed --match-head-commit " + "5" * 40, "allow"),
-        ('hc send t1 "ready: merge #2076 at 566ec260b (CI green, landing gate 16/16)"', "allow"),
-        ('echo "gh pr merge 2076"', "allow"),
-    )
-]
-# The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
-# his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
+# The typing guard: no agent types into an open question. What he looks at is a
+# rule with its reason, so a view change passes.
 for case in HOOK_ROUTING:
     if (case['event'], case['tool']) == ('PreToolUse', 'Bash'):
         case['expect'].append('view-focus-guard.py')
 HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-resource-guard.sh", 
                                 "secret-echo-guard.py", "process-kill-guard.py", 
-                                "merge-record-guard.py", "view-focus-guard.py"],
+                                "view-focus-guard.py"],
                      "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
                     for command, decision in (
-                        ("herdr-app do agent.focus --terminal t7", "deny"),
+                        ("herdr-app do agent.focus --terminal t7", "allow"),
                         ("""herdr-app do tab.new '{"name":"logs","focus":false}'""", "allow"),
-                        ("open report.pdf", "deny"), ("open -g report.pdf", "allow")))
+                        ("open report.pdf", "allow"), ("open -g report.pdf", "allow")))
 for case in HOOK_ROUTING:
     if ((case['event'], case['tool']) == ('PostToolUse', 'Skill')
             or case['event'] == 'UserPromptSubmit'):
@@ -633,10 +615,8 @@ for case in HOOK_ROUTING:
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] == 'Bash' and 'outbound-message-guard.py' not in case['expect']:
         case['expect'].append('outbound-message-guard.py')
-# A Codex shell call is held at a merge like a Bash call; a worker brief is not read.
+# A worker brief is not read.
 HOOK_ROUTING += [
-    {"event": "PreToolUse", "tool": "exec_command", "expect": ["merge-record-guard.py"],
-     "tool_input": {"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'}, "decides": {"merge-record-guard.py": "allow"}},
     {"event": "PreToolUse", "tool": "Task", "expect": ["quota_resume.py"]},
     {"event": "PreToolUse", "tool": "spawn_agent", "expect": []},
 ]

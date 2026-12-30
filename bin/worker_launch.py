@@ -1449,8 +1449,8 @@ def launch_worker(args, run, sleep, placement, before_start):
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     if placement is None:
-        waits = by_name(args)
-        rc, pick, reason = (machine_allocator.BUSY, None, waits) if waits else place_worker(args, boundary)
+        by_name(args)
+        rc, pick, reason = place_worker(args, boundary)
     else:
         # Supplied only by work_queue's locked, freshly scored claim. The CLI cannot inject a pick.
         rc, pick, reason = 0, placement, 'fresh queue placement and reservation'
@@ -1702,19 +1702,18 @@ def launch_worker(args, run, sleep, placement, before_start):
 
 
 def by_name(args):
-    """Why a start by name waits for its turn, or ''; where it stands in the order of value is noted and said. A restart, a takeover
-    and machine setup are no new work."""
+    """Notes and says where a start by name stands in the order of value; it never waits. A restart, a takeover and machine setup
+    are no new work."""
     if not getattr(args, 'by_name', None) or getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
-        return ''
+        return
     import work_queue
-    waits, args.value_evidence, args.past_queue, note = work_queue.start_by_name(
+    args.value_evidence, args.past_queue, note = work_queue.start_by_name(
         dict(label=args.label or args.name, name=args.name, brief=args.brief, cwd=args.cwd, priority=args.priority),
         args.by_name['terms'], args.past_queue, args.by_name['claim'])
     if args.past_queue in work_queue.BREAKS:
         args.priority = 'live'
     if note:
         print('worker_launch: ' + note, file=sys.stderr)
-    return waits
 
 
 def queue_when_full(args, result, brief, claimed=None):

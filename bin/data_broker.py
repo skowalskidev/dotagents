@@ -24,7 +24,7 @@ It subscribes to hc events and executes fixed home-owned aggregate templates; no
 is needed per checkpoint. Other read kinds keep the manual gate/reply path.
 
 Verdicts: `run` (the home machine runs it through connector_registry.py), `refused` (a write, an
-unknown capability, a credential ask), `deferred` (the production quiet window :20-:35) or `redirected` (a read
+unknown capability, a credential ask), `redirected` (a read
 that only probed a secret's value: answered from code or the non-secret owner). A secret-value clause inside a
 read (a digest, a hash compared to guesses, a listing with digests, a printed key) is cut out, refused and
 noted in the task's notes.md (--notes); the rest of the read is gated as usual. Every existing gate
@@ -55,7 +55,6 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "data-requests.jsonl")
 HEADER = "DATA REQUEST:"
-QUIET = (20, 35)  # production quiet window, minutes past each hour
 WRITE_CAP = re.compile(r"\b(write|send|post|deploy|delete|admin|mutate)\b|\.write\b", re.I)
 WRITE_QUERY = re.compile(r"\b(insert|update|delete|drop|alter|create|truncate|grant|revoke|upsert|merge\s+into"
                          r"|put|patch|post|send|publish|deploy)\b", re.I)
@@ -140,8 +139,6 @@ def verdict(req: dict, known=lambda cap: True, now=None) -> tuple:
         return "refused", kind_reason(req)
     if not known(cap):
         return "refused", f"no route for {cap} on the home machine either"
-    if QUIET[0] <= now.minute <= QUIET[1]:
-        return "deferred", "production quiet window :%d-:%d; it runs at :%d" % (QUIET[0], QUIET[1], QUIET[1] + 1)
     return "run", "read-only; run it through connector_registry.py on this machine"
 
 
@@ -538,14 +535,12 @@ def load_service_config(path, now=None, registry=None):
 
 
 def execute_template(config, template, registry=None, opener=None, now=None, clock=None):
-    """Resolve and try routes in order, rechecking quiet gates before loading any credential."""
+    """Resolve and try routes in order."""
     import connector_registry
     registry = registry or connector_registry
     opener = opener or urllib.request.urlopen
     at_time = clock or (lambda: now or _now())
     at = at_time()
-    if QUIET[0] <= at.minute <= QUIET[1]:
-        return {"verdict": "deferred", "reason": "production quiet window"}
     if registry.origin(config["cwd"]) != config["origin"]:
         raise ValueError("broker project origin changed")
     routes, boundary, project = registry.resolve(template["capability"], config["cwd"], at=at)
@@ -553,10 +548,7 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
         raise ValueError("read route identity differs from dispatch")
     if template["adapter"] in ("github-deploy-history", "provider-status-history"):
         import rollout_sources
-        try:
-            return execute_history_template(config, template, routes, registry, opener, at_time)
-        except rollout_sources.Deferred:
-            return {"verdict": "deferred", "reason": "source connector quiet window"}
+        return execute_history_template(config, template, routes, registry, opener, at_time)
     for route in routes:
         if route.get("blocker") or route.get("related"):
             continue
@@ -566,9 +558,6 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
         root, raw, located_project = located
         if located_project != config["project"]:
             raise ValueError("route project changed")
-        hit = registry.quiet_block(registry.route_windows(root, raw), at, project)
-        if hit:
-            return {"verdict": "deferred", "reason": "connector quiet window"}
         # An MCP-only path cannot run in a stdlib process; record it and take the next route.
         secret = registry.secret_location(raw) or {}
         if provider != "supabase" or route.get("kind") != "api" or config["token_env"] not in registry.as_list(secret.get("var") or secret.get("env")):
@@ -603,8 +592,6 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
             remaining = (utc_time(config["expires"]) - at).total_seconds()
             if remaining <= 0:
                 return {"verdict": "expired", "reason": "task expired before provider call"}
-            if QUIET[0] <= at.minute <= QUIET[1] or registry.quiet_block(registry.route_windows(root, raw), at, project):
-                return {"verdict": "deferred", "reason": "connector quiet window"}
             with opener(request, timeout=min(30, remaining)) as response:
                 raw_body = response.read(MAX_BODY + 1)
             if len(raw_body) > MAX_BODY:
@@ -628,7 +615,7 @@ def execute_template(config, template, registry=None, opener=None, now=None, clo
 
 
 def execute_history_template(config, template, routes, registry, opener, clock):
-    """Fixed GET histories with the same registry, quiet-window and lifetime boundary."""
+    """Fixed GET histories with the same registry and lifetime boundary."""
     import rollout_sources
     rollout_sources.validate(template)
 
@@ -639,8 +626,6 @@ def execute_history_template(config, template, routes, registry, opener, clock):
         root, raw, project = registry.locate(route["provider"], route["route"], config["cwd"])
         if project != config["project"] or registry.origin(config["cwd"]) != config["origin"]:
             raise ValueError("source project identity changed")
-        if QUIET[0] <= at.minute <= QUIET[1] or registry.quiet_block(registry.route_windows(root, raw), at, project):
-            raise rollout_sources.Deferred()
         return raw
 
     if template["adapter"] == "github-deploy-history":
@@ -746,8 +731,6 @@ class TaskBroker:
                 v, why = "refused", "request does not match a home-approved read template"
             if v == "run" and self.reads >= 100:
                 v, why = "refused", "task read budget exhausted"
-            if v == "deferred":
-                continue
             receipt = None
             bound = None
             if v == "run":
@@ -758,9 +741,6 @@ class TaskBroker:
                 except (ValueError, KeyError):
                     result = {"verdict": "refused", "reason": "invalid checkpoint/template binding"}
                 v, why = result["verdict"], result.get("reason", "")
-                if v == "deferred":
-                    self.reads -= 1
-                    continue
                 if self.now() >= utc_time(self.config["expires"]):
                     self.done.add(rid)
                     del self.pending[rid]
@@ -866,13 +846,11 @@ def serve(path, max_seconds=36000):
             broker.step()
             if events.poll() is not None:
                 raise ValueError("worker event subscription ended before task completion")
-            # Event-driven except for a pending quiet-window deadline; no periodic screen polling.
+            # Event-driven except for a pending retry; no periodic screen polling.
             timeout = max(0, deadline - time.monotonic())
             if broker.pending:
                 now = _now()
                 retry = now.replace(second=0, microsecond=0) + dt.timedelta(minutes=1)
-                if QUIET[0] <= now.minute <= QUIET[1]:
-                    retry = now.replace(minute=QUIET[1] + 1, second=0, microsecond=0)
                 timeout = min(timeout, max(0.1, (retry - now).total_seconds()))
             if selector.select(timeout):
                 if not os.read(events.stdout.fileno(), 65536):

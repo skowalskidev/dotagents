@@ -129,6 +129,7 @@ OWN_LIMITS = ("floor_pct_left", "workers_floor_pct_left", "reserve_role")   # a 
 def pause_over(row: dict) -> bool:
     """Whether this hold only paused our own work and its time is over: the time its words name, or a week for a pause or an old
     "tonight". Never one that names what GUARDED lists."""
+    import ask_audit
     import decision_ledger as ledger
     import quota_resume
     words, at = f"{row.get('quote') or ''} {row.get('target_text') or ''}", ledger._instant(str(row.get("ts") or ""))
@@ -136,7 +137,8 @@ def pause_over(row: dict) -> bool:
             or str(row.get("condition") or "now") not in ("now", "when_done") or GUARDED.search(words)):
         return False
     old = time.time() - at.timestamp() > quota_resume.OCCASION_S and (TIME_CUE.search(words) or PAUSE_CUE.search(words))
-    return bool(old or ledger.hold_over(row))
+    end = ask_audit.span_end({"type": "hold", "quote": str(row.get("quote") or ""), "t": at.timestamp()})
+    return bool(old or end and time.time() > end)
 
 
 def standing() -> list:

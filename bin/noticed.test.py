@@ -188,7 +188,7 @@ class Noticed(unittest.TestCase):
 
     def measured(self, **over):
         reads = dict(replies=(1, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
-        day = mock.patch("decision_owner.day", return_value=(0, 4, {"parts": {"held": 3}}))
+        day = mock.patch("decision_owner.day", return_value=(0, 4, {"parts": {"its sender told": 3}}))
         day.start()
         self.addCleanup(day.stop)
         patches = [mock.patch.object(noticed, k, side_effect=v if isinstance(v, Exception) else None, return_value=v)
@@ -210,12 +210,12 @@ class Noticed(unittest.TestCase):
 
     def test_orders_past_an_owner_are_one_line(self):
         import decision_owner
-        for how, side in (("through", "arrival"), ("held", "send"), ("held", "send"), ("emergency", "send"), ("unclear", "send")):
+        for how, side in (("through", "arrival"), ("told", "send"), ("told", "send"), ("emergency", "send"), ("unclear", "send")):
             decision_owner.row(how, "pause", side=side)
         with mock.patch.object(noticed, "replies", side_effect=OSError("gone")):
             row = {r["result"]: r for r in noticed.measure(1, time.time())}["owner-bypassed"]
         self.assertEqual((row["missed"], row["total"], row["holds"]), (1, 5, False))
-        self.assertIn("2 held", noticed.text(row))
+        self.assertIn("2 its sender told", noticed.text(row))
         self.assertIn("1 emergency", noticed.text(row))
 
     def test_a_source_that_cannot_be_read_never_counts_as_good(self):

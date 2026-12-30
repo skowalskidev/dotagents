@@ -9,7 +9,7 @@ message goes).
                                  substring; a routes_down_intent matches a self cue AND an act stem with typos
                                  fixed per word ("i wqant to test it"), unless an agent-directed cue matches.
   agent_roles.py owner [kind]    who owns each kind of decision between agents and the command it is made by
-                                 (`decisions.owners`; bin/decision_owner.py holds an order that goes around it)
+                                 (`decisions.owners`; bin/decision_owner.py remarks on an order that goes around it)
   agent_roles.py walk-setup <text...>
                                  the phrase that makes an agent brief set up a walk, preview or copilot test for
                                  Simon (the Reviewer owns setup)
@@ -768,11 +768,13 @@ def kept_as(role, profile, scope="project"):
 
 def keep_for(role, profile, message, to="", scope="project"):
     """(exit code, line): the text is kept for whoever holds the role, and the home machine hands it over (bin/session-reaper.py
-    relay_lost). Nothing is promised for a text it could not find. It becomes a row in no database: it may name any profile's work."""
+    relay_lost), from its sender's marked terminal or, when no terminal sent it, from the one file for those. Nothing is promised for a
+    text it could not find. It becomes a row in no database: it may name any profile's work."""
     import worker_liveness
     me = os.environ.get("HC_TERMINAL_ID", "")
     name, whose = ("config Sub-orchestrator", "") if scope == "config" else (role, f" of {profile}")
-    if me and worker_liveness.keep_marked(me, [dict(kept_as(role, profile, scope), to=to or name, text=message, at=time.time())], or_none=True):
+    kept = [dict(kept_as(role, profile, scope), to=to or name, text=message, at=time.time())]
+    if worker_liveness.keep_marked(me, kept, or_none=True) if me else worker_liveness.keep_texts(worker_liveness.PROGRAM, kept):
         return KEPT, (f"KEPT: the {name}{whose} could not be reached from this machine now. The home machine hands the text over, "
                    "with a look every few minutes. Don't send it again")
     return 4, (f"NOT SENT: the {name}{whose} could not be reached from this machine, and the home machine would not find a kept text. "
@@ -798,6 +800,9 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return 2, "NOT SENT: " + (why or f"{agent_door.ACROSS} {profile} has no live {role}. Give it to the Orchestrator of {profile}: "
                                              f"agent_roles.py send orchestrator --cwd {cwd} \"<message>\"")
     if not t and target_profile is not None:
+        import config_home
+        if not config_home.is_home()[0]:  # its terminal may be on the home machine, which no other one sees
+            return keep_for(role, profile, message)
         return 2,"WAITING: the originating profile Orchestrator is absent; the row stays open"
     if not t and scope == "config" and not argv:
         import config_home
@@ -833,6 +838,8 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
+        if result.get('remark'):
+            print(result['remark'], file=sys.stderr)
         if result.get('refused'):
             if typed and result.get('held'):
                 import worker_liveness

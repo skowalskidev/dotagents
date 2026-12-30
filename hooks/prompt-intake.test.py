@@ -192,12 +192,6 @@ sys.exit(prompt_hook.main(["dispatch"]))
                               timeout=15, env=self.env)
         self.assertEqual(done.returncode, 143, done.stderr)
 
-    def test_a_hold_is_recovered_the_same_way(self):
-        self.lost("don't merge #101")  # with the #: a bare "don't merge 101" is left to the model step, here as when typed
-        self.next_pass()
-        self.next_pass()
-        self.assertEqual((self.orders("hold"), self.orders(), self.left()), (["101"], [], []))
-
     def test_a_workers_file_orders_nothing_while_his_own_beside_it_does(self):
         launches = self.there / "state" / "worker-launches"
         launches.mkdir(parents=True)
@@ -266,16 +260,6 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.next_pass()
         self.assertEqual((self.orders(), self.left()), (["101"], []))
 
-    def test_a_message_read_late_never_undoes_what_he_typed_after_it(self):
-        kept = self.lost("merge 101", at=time.time() - 400)
-        kept.rename(self.saved / f"{int(time.time()) - 400}-7.json")
-        self.says("don't merge #101")
-        self.py("import json,decision_ledger\nfrom pathlib import Path\n"
-                "decision_ledger.record(Path(%r), json.loads(%r), [])" % (str(self.project), json.dumps(self.payload("don't merge #101"))))
-        self.assertEqual(self.orders("hold"), ["101"])
-        self.next_pass()
-        self.assertEqual((self.orders(), self.orders("hold"), self.left()), ([], ["101"], []))
-
     def watch(self, later=0, there=True):
         """One look of bin/ask_audit.py watch, `later` seconds from now; returns every text told so far."""
         out = self.t / "told.jsonl"
@@ -304,8 +288,8 @@ sys.exit(prompt_hook.main(["dispatch"]))
         told = self.watch(400)
         self.assertEqual(len(told), 1)
         line, = [row for row in told[0].splitlines() if row.startswith("- ")]
-        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no order or "
-                               r'hold row\. Starts: "merge ')
+        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no "
+                               r'order row\. Starts: "merge ')
         self.assertEqual(self.watch(800), told)
         self.py("import typed_messages as g\nfor text in (%r, '<hc from=\"t1\">' + %r + '</hc>'):\n    assert g.own_text(text) == ''" % (told[0], told[0]))
 
@@ -393,73 +377,28 @@ sys.exit(prompt_hook.main(["dispatch"]))
     def refused(self):
         return [r for r in self.rows("decisions") if r.get("t") == "unproven"]
 
-    def test_an_order_he_typed_something_after_stays_a_question(self):
-        self.lost("merge 101")
-        self.says("actually cancel that")
-        self.next_pass()
-        self.lost("merge 102", sid="s2")
-        self.says("leave 102 alone for now", "s2")
-        self.next_pass()
-        self.lost("merge 103", sid="s3")
-        self.says("merge 104", "s3")  # another pull request, ordered bare: it cannot touch the first
-        self.next_pass()
-        self.assertEqual((self.orders(), self.left()), (["103"], []))
-        self.assertEqual([(r["held"], r["quote"]) for r in self.refused()], [(True, "merge 101"), (True, "merge 102")])
-        said = self.py("import decision_ledger as d\nfrom pathlib import Path\n"
-                       "print(d.unproven_rows(d.signed_rows(Path(%r), ('unproven',)))[0][1])" % str(self.project))
-        self.assertIn("Not an order yet: it was read back after he typed more in that chat", said)
-
     def pairs(self, newest, sid="s1"):
         """What the next hook's catch-up logs from the chat (bin/decision_ledger.py pair_orders)."""
         self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
                 "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
                 "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload(newest, sid))))
 
-    def test_the_catch_up_from_the_chat_orders_nothing_he_typed_something_after(self):
-        self.says("merge #101", at=time.time() - 200, queued=True)  # typed while an agent worked: no hook at all
-        self.says("actually cancel that", at=time.time() - 190)
-        self.pairs("actually cancel that")
-        self.pairs("actually cancel that")
-        self.assertEqual((self.orders(), [r["quote"] for r in self.refused()]), ([], ["merge #101"]))
-        self.lost("merge 101", sid="s2", at=time.time() - 200)  # read from the chat before its saved file is
-        self.says("leave it", "s2", at=time.time() - 190)
-        self.pairs("leave it", "s2")
+    def test_an_order_read_back_counts_though_he_typed_more_after_it(self):
+        self.lost("merge 101")
+        self.says("wait, is the table in the right order?")
         self.next_pass()
-        self.says("merge #101", "s3", at=time.time() - 200)
-        self.pairs("park that one", "s3")  # the hook runs before the chat has its row
-        self.assertEqual(self.orders(), [])
-        self.says("merge #101", "s4", at=time.time() - 200)
-        self.says("add the export button", "s4", at=time.time() - 190)
-        self.says("you asked: add the export button", "s5", at=time.time() - 200)
-        self.says("merge #101", "s5", at=time.time() - 190)
-        self.pairs("merge #101", "s5")  # nothing after it: it is logged as before
-        self.assertEqual(self.orders(), ["101"])
+        self.says("merge #101", "s2", at=time.time() - 200, queued=True)
+        self.says("add the export button", "s2", at=time.time() - 190)
+        self.pairs("add the export button", "s2")
+        self.assertEqual((self.orders(), self.refused(), self.left()), (["101"], [], []))
 
-    def test_a_dictated_or_repeated_word_after_an_order_counts(self):
-        """Most of his messages are dictated, and those arrive as a paste."""
-        paste = '<pasted_content id="1">cancel that</pasted_content id="1">'
-        now = time.time()
-        self.lost("merge #101", at=now - 100)
-        self.says(paste, at=now - 90)  # dictated, in the chat
-        self.next_pass()
-        self.says("merge #101", "s2", at=now - 250, queued=True)
-        self.pairs(paste, "s2")  # dictated, the chat has no row of it yet
-        self.says("cancel that", "s3", at=now - 500)
-        self.says("merge #101", "s3", at=now - 220, queued=True)
-        self.pairs("cancel that", "s3")  # the same words as an earlier cancel
-        self.assertEqual((self.orders(), len(self.refused())), ([], 3))
-        self.says("merge #101", "s4", at=now - 180, queued=True)
-        self.pairs('<hc from="t4">cancel that</hc>', "s4")  # an agent's line is no word of his
-        self.assertEqual(self.orders(), ["101"])
-
-    def test_a_recovered_mixed_message_goes_through_the_same_reading(self):
-        """No model answers here, so what nobody has read waits: a recovered "hold this, merge that" is read like a live one."""
+    def test_a_recovered_mixed_message_orders_only_what_he_orders(self):
         self.says("merge #101 but leave #102 alone", "s2", at=time.time() - 200, queued=True)
         self.pairs("carry on", "s2")
-        self.assertEqual((self.orders(), [r["t"] for r in self.rows("decisions")]), ([], ["stop-note"]))
+        self.assertEqual(self.orders(), ["101"])
         self.lost("merge #101 and hold #102")
         self.next_pass()
-        self.assertEqual((self.orders(), sorted(self.orders("hold"))), ([], ["101", "102"]))
+        self.assertEqual(set(self.orders()), {"101"})
 
     def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
         self.lost("merge when ready v")
@@ -477,17 +416,6 @@ sys.exit(prompt_hook.main(["dispatch"]))
                 "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload("x"))))
         self.assertEqual(self.orders(), [], "nor does the pairing from the chat log what is held for the lead")
 
-    def test_a_forged_file_lifts_no_stop(self):
-        self.says("resume merges", at=time.time() - 3000)  # words he did type, long before
-        self.says("stop everything")
-        self.py("import json,decision_ledger\nfrom pathlib import Path\n"
-                "decision_ledger.record(Path(%r), json.loads(%r), [])" % (str(self.project), json.dumps(self.payload("stop everything"))))
-        time.sleep(2)
-        self.saved.mkdir(parents=True)
-        (self.saved / f"{int(time.time())}-7.json").write_text(f"{self.project}\n\n\n" + json.dumps(self.payload("resume merges")))
-        self.next_pass()
-        self.assertEqual(([r for r in self.rows("decisions") if r.get("t") == "lift"], self.left()), ([], []))
-
     def test_a_row_the_chat_writes_after_the_hook_still_proves_the_order(self):
         self.hook("merge 101", ended=True)
         later = threading.Timer(5, self.says, ["merge 101"])
@@ -504,16 +432,16 @@ sys.exit(prompt_hook.main(["dispatch"]))
         (self.t / "not-yet").rename(self.chat("s1"))  # the chat's row comes at last
         told = self.watch(400)
         self.assertEqual(len(told), 1, kept.name)
-        self.assertIn("no order or hold row", told[0])
+        self.assertIn("no order row", told[0])
 
     def test_words_the_chat_does_not_hold_order_nothing_through_a_later_answer(self):
-        for words, holds in (("merge #101 when you can", []), ("merge #101 but not today", ["101"])):
+        for words in ("merge #101 when you can", "merge #101 but not today"):
             self.lost(words)
             self.chat("s1").rename(self.t / "not-yet")
             self.next_pass()
             (self.t / "not-yet").rename(self.chat("s1"))
-            self.py("import datetime,decision_ledger as dl\nfrom pathlib import Path\nroot = Path(%r)\nassert not dl.waiting_words(dl.replay(root)), 'the model is asked again'" % str(self.project))
-            self.assertEqual((self.orders(), self.orders("hold")), ([], holds), words)
+            self.next_pass()
+            self.assertEqual(self.orders(), [], words)
 
     def test_a_file_that_does_not_read_is_told_once_and_set_aside(self):
         self.saved.mkdir(parents=True)

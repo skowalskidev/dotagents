@@ -240,7 +240,7 @@ class Night(unittest.TestCase):
 
     def test_every_live_guard_names_its_harm_or_can_leave(self):
         words = {"hooks/work-resource-guard.sh": "access", "hooks/secret-echo-guard.py": "secrets", "hooks/process-kill-guard.py": "lost data",
-                 "hooks/view-focus-guard.py": "access", "hooks/merge-record-guard.py": "merge word", "hooks/outbound-message-guard.py": "messages to people",
+                 "hooks/view-focus-guard.py": "access", "hooks/outbound-message-guard.py": "messages to people",
                  "bin/quota_resume.py": "limit he set"}
         got = gp.guards()
         for guard, harm in words.items():

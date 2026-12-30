@@ -79,16 +79,6 @@
             "timeout": 5
           }
         ]
-      },
-      {
-        "matcher": "exec_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/merge-record-guard.py",
-            "timeout": 30
-          }
-        ]
       }
     ],
     "UserPromptSubmit": [

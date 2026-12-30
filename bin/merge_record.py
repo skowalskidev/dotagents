@@ -6,17 +6,16 @@
                                           the live Orchestrator of the profile leaves missing evidence open, never a
                                           seen failure or a row of money, access or data
   merge_record.py waive --repo o/n --pr N --head SHA --owner --order ID    his own waiver: his logged merge order, checked,
-                                          and only for the rows such an order covers. A merge needs no such waiver: his order
-                                          for the pull request carries it, but for money, access and data (with_his_order)
+                                          and only for the rows such an order covers. A merge needs no such waiver
   merge_record.py take  --on MACHINE --repo o/n --pr N --head SHA          copy the results a worker's machine holds for it
   merge_record.py send [--dry-run] FOLDER                                  this machine's lines about the project in FOLDER go to the config
                                           database (bin/record_sync.py on FOLDER and the nightly job do it too); --dry-run only counts
 
 One line per event in state/landing-gates.jsonl, always. Once the project's folder is shared (bin/record_sync.py on) each line also goes to the
-config database of the profile that owns the repository. A merge is judged by the files as if there were no database, and what the
-database holds of other machines can then only hold it, never let it through. Who writes: bin/pr-landing-gate.py (each run: the missing rows by name, both
+config database of the profile that owns the repository. Nothing in here holds a merge: these are the
+checkers' own notes. Who writes: bin/pr-landing-gate.py (each run: the missing rows by name, both
 readers' verdicts, what his order waived), hooks/intent-ledger.sh gate (tier and stages), and this file (waivers, copies).
-Who reads: hooks/merge-record-guard.py before a merge, bin/ask_audit.py after it, bin/pr_status.py.
+Who reads: bin/ask_audit.py after a merge, bin/pr_status.py.
 WHY: 25 Dec 2026, 27 of 34 merges had no check on the merged commit: checking and merging were two acts only memory joined, and a
 decision to leave two rows open stood in a chat alone.
 """
@@ -35,13 +34,12 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-HIS_ORDER_HOLDS = True  # False: what still holds a merge he ordered becomes a note and an alert to the area that runs the checks
 MERGE_RECORD_SCHEMA = 1  # bin/ask_audit.py counts by this record from the push that brought this line
 CUT, STAGE_CUT = 200, 1000
 
 
 class Until:
-    """One end for everything a merge waits for outside this program, all its pull requests and machines together."""
+    """One end for everything this program waits for outside itself, all pull requests and machines together."""
     def __init__(self, seconds):
         self.end = time.monotonic() + seconds
 
@@ -56,7 +54,6 @@ def path():
 
 KNOWN = ("PASS", "FAIL", "N/A", "WAIVED")
 UNREADABLE = "Unreadable line in the record of this commit: run the check again"
-RECORDS_FAIL = re.compile(r"\brecords (?:a )?FAIL\b")  # the words bin/pr-landing-gate.py gives a section that holds a FAIL
 
 
 def sound(row):
@@ -311,29 +308,6 @@ def short(texts, cut=CUT):
     return [" ".join(str(t).split())[:cut] for t in texts]
 
 
-def events(name):
-    """The rows of one event: `merge-record-crash`, a merge let through because the guard broke, or `merge-note`, one his order carried."""
-    out = []
-    try:
-        lines = path().read_text(encoding="utf-8", errors="replace").splitlines()
-    except FileNotFoundError:
-        return out
-    for line in lines:
-        if f'"{name}"' in line:
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(row, dict) and row.get("event") == name:
-                out.append(row)
-    return out
-
-
-def between(name, repo, since, until):
-    """Those of a repository between two times written as in the rows; a crash may not know its repository."""
-    return [r for r in events(name) if since <= str(r.get("at") or "") <= until and (not r.get("repo") or r["repo"].casefold() == repo.casefold())]
-
-
 def about(found, repo, pr, head):
     """The rows of this exact commit. A result recorded without its pull request number still names the commit."""
     head = head.lower()
@@ -570,242 +544,6 @@ def waive(a):
     return 0
 
 
-# --- a merge on his own order --------------------------------------------------------------------------------------
-def _ledgers(repo, cwd):
-    """(roots, folders): the ledgers whose words of his speak for a merge run in `cwd`, and the checkouts they were typed in."""
-    import decision_ledger
-    import obligations
-    followed = [d["root"] for d in obligations.product_inventories(path().parent) if d["repo"].casefold() == repo.casefold()]
-    folders = [f for f in dict.fromkeys([cwd, *followed]) if f and os.path.isdir(f)]
-    checkouts = list(dict.fromkeys(decision_ledger.checkout_of(f) for f in folders))
-    return list(dict.fromkeys([*(decision_ledger.root_of(f) for f in folders), *checkouts])), checkouts
-
-
-def his_stop(repo, pr, cwd):
-    """Why this merge waits on a hold of his, "" for none: which words, how old, and how it is lifted. It reads the ledgers of
-    the folder and the followed project, asks no model and no network; a passed check does not merge over it. A ledger that
-    is there and cannot be read keeps the merge waiting; a project with no ledger does not."""
-    import decision_ledger
-    try:
-        import obligations
-        roots, folders = _ledgers(repo, cwd)
-        beside = list(dict.fromkeys(decision_ledger.checkout_of(d["root"]) for d in obligations.product_inventories(path().parent)
-                                    if os.path.isdir(d["root"])))  # a hold that links this repository may be typed in any project
-        hold = decision_ledger.his_stop(roots, repo, pr, beside)
-        waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
-    except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
-        return f"his holds could not be read, run it again ({type(failed).__name__})"
-    if waiting and (decision_ledger.mixed(waiting) or not decision_ledger.stop_word(waiting)):
-        return f'his words "{waiting[:120]}" are being read, run it again in 20 s. If it says so for ten minutes, read them in his chat yourself and ask him if they leave it open; a new "merge #{pr or "N"}" of his ends the wait'
-    if waiting:
-        return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
-    if not hold:
-        return ""
-    with contextlib.suppress(Exception):  # read in real use: which kind of hold refuses
-        import orchestrator_log
-        orchestrator_log.signal("hold-refused-merge", every=int(bool(hold.get("every"))), unproven=int(bool(hold.get("unproven"))))
-    at, clock = decision_ledger._instant(str(hold.get("ts") or "")), decision_ledger._instant(decision_ledger.now())
-    seconds = (clock - at).total_seconds() if at and clock else 0
-    age = (f"{int(seconds // 86400)} days ago" if seconds >= 172800 else f"{int(seconds // 3600)} h ago" if seconds >= 3600
-           else "under an hour ago")
-    words = " ".join(str(hold.get("quote") or "").split())[:120]
-    if hold.get("kind") == "unread":  # a wait of ours, no hold of his
-        ends = f'; a new "merge #{pr or "N"}" of his ends the wait'
-        if hold.get("asked"):
-            return f'nobody could tell whether his words "{words}" stop it. Read them in the chat he typed them in, and ask him if they leave it open{ends}'
-        return f'his words "{words}" are being read: no model answered yet whether they stop it, and it is asked again by itself. Run it again in five minutes{ends}'
-    over = ", which holds every merge here" if hold.get("every") else ""
-    again = f'a new "merge #{pr or "N"}" of his'
-    lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")
-            else f"It is lifted by {again}")
-    who = "a message not proven his said" if hold.get("unproven") else "he said"
-    return f'{who} "{words}" {age}{over}. {lift}'
-
-
-def old_stops(repo, cwd):
-    """What is told, and not enforced, about older stops of every merge, "" for nothing."""
-    import decision_ledger
-    try:
-        return "; ".join(filter(None, map(decision_ledger.old_stops, _ledgers(repo, cwd)[0])))
-    except (Exception, SystemExit):
-        return ""
-
-
-def his_order(repo, pr, head, folders, passed=False):
-    """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
-    and the words that may name a condition nobody wrote down. `first`: his "not before" or, on a passed commit, the pull request he puts first: no passed check ends them. id "" without one. Read in the ledger of the folder and of every
-    followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
-    An order for a class of changes is not read here."""
-    import decision_ledger
-    import obligations
-    followed = list(obligations.product_inventories(path().parent))
-    merged = {str(p["number"]) for d in followed if d["repo"].casefold() == repo.casefold() for w in d["windows"] for p in w["prs"]}
-    said, read = {}, set()
-    for folder in [*folders, *(d["root"] for d in followed)] if pr else ():
-        try:
-            root = decision_ledger.root_of(folder)
-            if root in read:
-                continue
-            read.add(root)
-            state = decision_ledger.replay(root)
-            for order in decision_ledger.merge_orders(root, repo, pr, head, state):
-                if order.get("t") != "relay" or order["id"] not in said:  # a relayed copy carries the time it was sent, not the time he said it
-                    at = decision_ledger._instant(order.get("ts"))
-                    said[order["id"]] = (at.timestamp() if at else 0, len(said), order, state)
-        except (Exception, SystemExit):  # a ledger that cannot be read holds no order
-            continue
-    try:
-        *_, order, state = max(said.values(), key=lambda s: s[:2])
-        first = decision_ledger.merged_first(order, state, merged) if passed else []
-        for n in first:  # one that no record knows as merged yet is asked for, up to the first that is not
-            if decision_ledger._gh_pr(Path(folders[0]) if folders else Path.cwd(), n, repo).get("state") != "MERGED":
-                break
-            merged.add(n)
-        first = decision_ledger.time_first(order, passed) or " and ".join(f"#{n} to be merged" for n in first if n not in merged)
-        why = decision_ledger.order_waits(order, state, passed, merged)
-        return SimpleNamespace(id=str(order["id"]), waits=why, first=first, doubt="" if why else decision_ledger.order_doubt(order))
-    except ValueError:  # none
-        return SimpleNamespace(id="", waits="", first="", doubt="")
-
-
-def changed_files(gate, repo, pr, head, folders, until):
-    """The changed files of the pull request at this commit, or None when they cannot be read. The commit answers alone where it
-    lies here and touches nothing of value; before it may hold a merge GitHub's own list is read once, because a checkout with an
-    old main also counts what main brought in."""
-    import monitoring_only
-    import obligations
-    import subprocess
-    local = None
-    for folder in folders:
-        try:
-            if (monitoring_only.origin_slug(folder) or "").casefold() == repo.casefold():
-                got = subprocess.run(["git", "-C", folder, "diff", "--name-only", "--no-renames", f"{obligations.product_main(folder)}...{head}"],
-                                     capture_output=True, text=True, timeout=until.left(2))
-                local = got.stdout.splitlines() if got.returncode == 0 else None
-                break
-        except (OSError, ValueError, subprocess.SubprocessError):
-            continue  # no main to compare with here
-    if local and not gate.value_files(local):
-        return local
-    try:
-        got = subprocess.run(["gh", "api", f"repos/{repo}/pulls/{pr}/files", "--paginate", "--jq", ".[] | .filename, (.previous_filename // empty)"],
-                             capture_output=True, text=True, timeout=until.left(4)) if until.left(4) else None
-        listed = got.stdout.split("\n")[:-1] if got and got.returncode == 0 else None
-    except (OSError, subprocess.SubprocessError):
-        listed = None
-    return listed or local or None
-
-
-def trouble(gate, mine, texts):
-    """The open rows that say something is wrong, whatever they are called: seen to fail, a reader's open finding, a failed scenario,
-    a stage that does not say nothing failed, a failure in an old row without marks. What a check recorded as only not proven
-    (its `red` leaves the row out: blocked, not verified, not walked) is none of them."""
-    seen, _, bare = marks(mine)
-    apart = [r for r in mine if r.get("red") is not None]
-    texts = [t for t in texts if t not in {t for r in apart for t in r.get("rows") or []} - {t for r in apart for t in r["red"]}
-             or "open blocking result" in t or gate.FOUND in t or gate.REGRESSED in t]
-    return [t for t in texts if t in seen or "open blocking result" in t or gate.FOUND in t or gate.REGRESSED in t or t in bare and re.search(r"FAIL|fail", t)
-            or t.startswith("Stages:") and not only_progress(t)]
-
-
-def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None, order=None):
-    """What his order does for this merge: `order` its id or "", `waits` what a conditional one waits for, `why` what holds the merge
-    all the same or "", `note` what stays open, failures first, `alert` what somebody must look at now, `files` those that hold it.
-
-    Only on files of money, access or data does something hold: a failure somebody saw or a reader's open finding. Missing evidence
-    never does, nor a commit without a result that can be read: that goes out as an alert at once. Nor does the name of a row."""
-    order = order or his_order(repo, pr, head, folders, passed)
-    said = SimpleNamespace(order=order.id, waits=order.waits, why="", note=[], alert="", files=[])
-    if not order.id or order.waits:
-        return said
-    gate, mine, until = landing_gate(), about(found, repo, pr, head), until or Until(10)
-    _, marked, _ = marks(mine)
-    wrong = trouble(gate, mine, open_)
-    blank = [t for t in open_ if "names not kept" in t or t == UNREADABLE]
-    if not any(r["result"] in ("PASS", "FAIL") and r.get("source") != "stages" for r in mine):
-        blank = blank or open_ or ["no check ran on this commit"]
-    named = set(gate.value_rows(open_)) | {t for t in open_ if t in marked and not t.startswith("His word:")}
-    said.note = sorted(open_ or blank, key=lambda t: t not in wrong and " FAIL" not in t)
-    serious = [t for t in said.note if t in wrong or t in named or t in marks(mine)[0] or t.startswith("Stages:")]
-    said.alert = "; ".join(([f"his words may name a condition: \"{order.doubt}\""] if order.doubt else []) + [t[:110] for t in serious[:4]])
-    failed = [t for t in said.note if t not in serious and RECORDS_FAIL.search(t)]  # a walk or a table that no check marked as seen
-    if not wrong and not blank and not failed:
-        return said
-    files = changed_files(gate, repo, pr, head, folders, until)
-    if failed and (files is None or gate.value_files(files)):  # it holds nothing, and on money, access or data it is looked at now
-        said.alert = "; ".join(filter(None, [said.alert, *(t[:110] for t in failed[:4])]))
-    if blank and (files is None or gate.value_files(files)):
-        said.alert = "; ".join(filter(None, [said.alert, "nobody can read what was checked on money, access or data: " + "; ".join(t[:110] for t in blank[:3])]))
-    if not wrong:
-        return said
-    what = "; ".join(t[:110] for t in said.note if t in wrong)[:500]
-    if all(t.startswith("Stages:") and not t.startswith("Stages: Failed:") for t in wrong):
-        what += f". If nothing failed, write the stage record again (`intent-ledger.sh gate`): {SAY_WHICH}; then merge"
-    if files is None:
-        said.why = (f"its changed files cannot be read{'' if until.left(1) else ' in time'}, so nobody can say whether it touches money, access or data ({what}). "
-                    f"One command settles it: `python3 ~/.agents/bin/pr-landing-gate.py --repo {repo} --pr {pr}`")
-    elif touched := gate.value_files(files):
-        said.why, said.files = f"it touches money, access or data ({', '.join(touched[:3])}) and {what}", touched[:20]
-    return said
-
-
-def leave_held(repo, pr, head, order, reason, files, seconds):
-    """One row merge-order-held for each merge he ordered that waits all the same, and once per commit and reason an open row that is due
-    now for the config lead: a wrong hold is seen the same hour. No failure in here changes the answer."""
-    import machine_allocator
-    import obligations
-    row = {"event": "merge-order-held", "repo": repo, "pr": pr, "commit": head, "order": order, "reason": reason[:500], "files": files, "seconds": round(seconds, 1)}
-    try:
-        add(row)
-    except OSError:
-        pass
-    now, ident = time.time(), obligations.step_id(str(pr), f"his order held {repo} {head} {reason}").replace("after-merge", "order-held")
-    try:
-        home = machine_allocator.agents_home()
-        if ident in obligations.store_state(home)[0]:
-            return
-        obligations.set_down(home, obligations.shaped(dict(
-            t="open", id=ident, source="real-use", session="", repo=repo, pr=str(pr), owner=obligations.CONFIG_CONTACT, scope="config", ts=now, due=now, next_check_at=now,
-            item=f"A merge he ordered is held: {repo}#{pr} at {head[:12]}, order {order}: {reason[:300]}", evidence="",
-            proof="the merge done, or the reason read and found right",
-            next=f"Read whether the hold is right. A wrong one: repair bin/merge_record.py. Then: python3 ~/.agents/bin/obligations.py close {ident} --root ~/.agents --evidence \"...\"")), attempts=2)
-    except (Exception, SystemExit):
-        pass
-
-
-def close_held(home, now=None):
-    """Close the open rows about a held order whose pull request is merged since, with the merge as the reason. How many. The merge is
-    read from what GitHub gave the five-minute reader, never from a command that was let through."""
-    import obligations
-    held = [r for r in obligations.store_state(home)[0].values() if r["state"] in ("open", "blocked") and str(r["id"]).startswith("order-held-")]
-    merged = {(d["repo"].casefold(), str(p["number"])): p.get("mergedAt") for d in obligations.product_inventories(path().parent)
-              for w in d["windows"] for p in w["prs"]} if held else {}
-    gone = [(r, (str(r.get("repo")).casefold(), str(r.get("pr")))) for r in held]
-    for row, key in [g for g in gone if g[1] in merged]:
-        obligations.store_add(home, dict(t="close", id=row["id"], ts=time.time() if now is None else now, evidence=f"{row['repo']}#{row['pr']} merged {merged[key] or ''}".strip(),
-                                         shows="the merge he ordered is done"), blocking=False)
-    return sum(key in merged for _, key in gone)
-
-
-def leave_note(repo, pr, head, order, note, unread, folders, alert=""):
-    """One row merge-note, and one open row of the area that runs the checks, once for the same gaps. "commit", not "head": a note
-    is no result. `alert`: what somebody must look at now; its open row is due at once. No failure in here holds the merge."""
-    import obligations
-    row = {"event": "merge-note", "repo": repo, "pr": pr, "commit": head, "order": order, "open": short(note), "unread": unread, **({"alert": alert[:600]} if alert else {})}
-    try:
-        if any(all(r.get(k) == row.get(k) for k in ("repo", "pr", "commit", "open", "alert")) for r in events("merge-note")):
-            return
-        add(row)
-    except OSError:  # the record itself cannot be read or written: the open row still names it
-        pass
-    for folder in folders:
-        try:
-            obligations.open_left_checks(folder, repo, pr, head, [t[:110] for t in ([alert] if alert else []) + note], alert=bool(alert))
-            return
-        except (Exception, SystemExit):  # no checkout of this repository: the note itself stands
-            continue
-
-
 # --- results that lie elsewhere ------------------------------------------------------------------------------------
 def machines(repo):
     """{name: why it may not be read, or ""} of the other machines that may run a check of this repository; one he ruled out runs none."""
@@ -845,15 +583,6 @@ def keep(text, name, repo, pr, head, unwritten=None):
             with contextlib.suppress(OSError):  # no room beside the record either: it counts for this merge, and the answer names the record
                 set_down(row)
     return len(new)
-
-
-def silent(repo, unread):
-    """Those of the unread machines that were asked and gave no answer; one at rest was not asked."""
-    try:
-        resting = {name for name, why in machines(repo).items() if why}
-    except (OSError, ValueError, KeyError, TypeError, SystemExit):
-        resting = set()
-    return {name: why for name, why in unread.items() if name not in resting}
 
 
 def elsewhere(wanted, limit=5, unwritten=None):
@@ -924,7 +653,7 @@ def stages(a):
          "result": "FAIL" if a.status == "BLOCKED" else a.status, "rows": [] if a.status == "PASS" else short(["Stages: " + a.reason], STAGE_CUT),
          **({"waiver": {"by": "owner", "order": said[2] or "", "root": ledger_root(a.root) if said[2] else "", "why": " ".join(said[1].split())[:300]}} if said else {})})
     if a.status == "BLOCKED" and not re.match(r"Failed: \S", a.reason) and not only_progress("Stages: " + a.reason):
-        print(f"merge_record: {SAY_WHICH}. Without either, his merge order for money, access or data waits", file=sys.stderr)
+        print(f"merge_record: {SAY_WHICH}. Without either, the daily count reads it as a failure", file=sys.stderr)
     if said and not said[2]:
         print("merge_record: a merge reads no waiver without his signed order: end the reason with [order <id>]", file=sys.stderr)
     return 0

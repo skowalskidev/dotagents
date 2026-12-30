@@ -20,4 +20,4 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 waits for my `merge #N`, except monitoring-only changes;** another owner's PR, a
 teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
 push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
-§ Monitoring-only changes.
+§ Monitoring-only changes. His later "stop" or "hold #N" is yours to read and obey: no program does it for you.

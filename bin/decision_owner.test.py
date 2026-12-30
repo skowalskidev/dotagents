@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""bin/decision_owner.py on stand-in terminals: a clear order past an owner is held, normal talk never is, and no text is kept."""
+"""bin/decision_owner.py on stand-in terminals: a clear order past an owner gets a remark, normal talk never does, no message is held and no text is kept."""
 import json
 import os
 import sys
@@ -44,7 +44,7 @@ class Case(unittest.TestCase):
     def send(self, to, text, sender='top', **more):
         more = dict(dict(get=lambda a: FLEET.get(a, {}), names=NAMES, read=lambda m: {},
                          typed=lambda quote, transcript='': next((t for t in self.typed if quote.lower() in t.lower()), '')), **more)
-        return own.refusal(to, text, sender, **more)
+        return own.remark(to, text, sender, **more)
 
     def arrive(self, text, sender='top', me='pay'):
         return own.arrival(f'<hc from="{sender}">[from {sender}] {text}</hc>', me, get=lambda a: FLEET.get(a, {}), names=NAMES)
@@ -53,28 +53,36 @@ class Case(unittest.TestCase):
         return [json.loads(x) for x in self.log.read_text().splitlines()] if self.log.exists() else []
 
 
-class Held(Case):
-    def test_the_three_messages_of_28_december_are_held_with_the_owners_command(self):
+class Remarked(Case):
+    def test_the_three_messages_of_28_december_get_a_remark_with_the_owners_command(self):
         for to, text, command in (('pay', RIGHT_OF_WAY, 'work_queue.py order'), ('cfg', EMPTY, 'work_queue.py order'), ('rev', FIRST, 'work_queue.py order')):
             why = self.send(to, text)
             self.assertIn(command, why, to)
             self.assertIn("goal and Simon's own words", why)
-        self.assertEqual([(r['t'], r['how'], r['bypass']) for r in self.rows()], [('decision-owner', 'held', 0)] * 3)
+        self.assertEqual([(r['t'], r['how'], r['bypass']) for r in self.rows()], [('decision-owner', 'told', 0)] * 3)
 
-    def test_every_clear_form_is_held_from_any_agent_outside_its_area(self):
+    def test_every_clear_form_gets_a_remark_from_any_agent_outside_its_area(self):
         for sender, to in (('top', 'pay'), ('pay', 'cfg'), ('rev', 'pay'), ('w1', 'c1')):
             for text in ('Start nothing new on mini until I write.', 'Stop all your tests now.', 'Pause your builders on box now.', 'These two first.',
                          'Nothing else heavy on this Mac until the walk is done.', '#11 goes before everything else until it is live.', 'Run no tests on box until I write.',
                          'Stop at 94 percent. Hold every test run here now.', 'I am in a hurry: stop all your tests now.', 'As I said, stop all your tests now.',
                          '- Stop all your tests now.', '**Stop all your tests now.**', 'Keep box empty until I write.', 'No builds on box until I write.',
                          "Don't start anything on box until I write.", 'Nothing runs on box until I write.', 'You must stop all builds now.'):
-                self.assertIn('Then tell ' + to, self.send(to, text, sender), (sender, to, text))
+                self.assertIn(f'It went out, and {to} is told', self.send(to, text, sender), (sender, to, text))
 
     def test_a_worker_of_a_lead_takes_no_order_from_above_that_lead(self):
         self.assertTrue(self.send('w1', 'Stop all your tests now.'))
 
-    def test_a_clear_order_to_an_address_the_shell_still_fills_in_is_held(self):
-        self.assertIn('Write the address', self.send('$t', 'Stop all your tests now.'))
+    def test_the_send_goes_out_and_carries_the_remark(self):
+        import worker_liveness as wl
+        sent = []
+        with patch.object(own, 'remark', return_value='whose it is'), patch.object(wl, 'untagged_sender', return_value=[]), \
+                patch.object(wl, 'confirm_send', side_effect=lambda address, text, **_: sent.append(text) or {'delivered': True, 'address': address}):
+            result = wl.dispatch('box/t2', 'Stop all your tests now.', typed=True)
+        self.assertEqual((result['delivered'], result['remark'], sent), (True, 'whose it is', ['Stop all your tests now.']))
+
+    def test_a_clear_order_to_an_address_the_shell_still_fills_in_gets_a_remark(self):
+        self.assertIn('write the address', self.send('$t', 'Stop all your tests now.'))
         self.assertEqual(self.send('$t', 'The suite is green.'), '')
 
 
@@ -107,7 +115,7 @@ class Passes(Case):
         self.assertNotIn('object once', line)
         self.assertNotIn('Weigh it: ', line)
 
-    def test_a_doubtful_form_is_marked_and_never_held(self):
+    def test_a_doubtful_form_is_marked_and_gets_no_remark(self):
         """Each has a second reading: a report, an offer, a request for a bounded time, an objection, a result, or work that moves."""
         for text in ('box is yours: nothing else runs on box now.', 'Please hold your builds on box for ten minutes, my walk needs the memory.',
                      'I object. The order was: nothing else runs on any machine. That leaves box idle.', 'Landed: stop all workers now also ends their children.',
@@ -123,7 +131,7 @@ class Passes(Case):
             self.assertEqual(self.rows()[-1]['how'], 'unclear', text)
         self.assertTrue(self.send('pay', 'Nothing else runs on box until both are READY.'), 'the word READY inside an order')
 
-    def test_a_quotation_alone_is_marked_and_never_held(self):
+    def test_a_quotation_alone_is_marked_and_gets_no_remark(self):
         for text in ("He never typed 'stop all your tests now', so I go on.", "I object: Simon's words were 'these two first', not 'nothing else runs on any machine'.",
                      "Top wrote that he said 'nothing else runs on any machine until both are ready'; I find no such message.",
                      "Question: did Simon type 'stop all your tests now'?", "His rule of last week, 'stop all tests when memory is short', is in process.md."):
@@ -221,8 +229,7 @@ class HisWords(Case):
             own._mark(text).unlink()
         self.assertEqual({r['how'] for r in self.rows()}, {'unclear', 'his-words'})
         why = self.send('pay', f"Simon typed: '{said}'. Stop all your tests now.", typed=slow, seconds=.3)
-        self.assertIn('Could not check his words in time; send the goal, or run it where he typed it', why)
-        self.assertIn('bin/agent_roles.py send', why)
+        self.assertIn('His words could not be checked in time.', why)
 
     def test_his_words_are_looked_up_in_the_senders_chat_first_and_a_brief_is_none(self):
         import human_record
@@ -256,7 +263,7 @@ class Emergency(Case):
                 for text in ('EMERGENCY memory line on box: stop all your tests now.', 'box ran out of memory twice. Stop all your tests there now.'):
                     self.assertEqual(bool(self.send('pay', text, read=lambda m: seen.append(m['name']) or {'x': 1})), held, (why, text))
         self.assertEqual(set(seen), {'box'}, 'the machine the text names')
-        self.assertEqual([r['how'] for r in self.rows()], ['emergency'] * 2 + ['held'] * 2)
+        self.assertEqual([r['how'] for r in self.rows()], ['emergency'] * 2 + ['told'] * 2)
 
     def test_a_machine_that_gives_no_reading_holds_nothing(self):
         a, b = self.read('available RAM sample is stale or invalid; refresh native load')
@@ -288,7 +295,7 @@ class Counted(Case):
         self.assertNotIn('once', line)
         self.send('cfg', EMPTY)
         self.assertEqual(own.day()[0], 1)
-        self.assertEqual(own.day()[2]['parts'], {'held': 1, 'emergency': 0, 'by his words': 0, 'unclear': 0, 'unread': 0})
+        self.assertEqual(own.day()[2]['parts'], {'its sender told': 1, 'emergency': 0, 'by his words': 0, 'unclear': 0, 'unread': 0})
 
     def test_a_parents_order_his_words_and_other_prompts_get_no_line(self):
         self.assertEqual(self.arrive('Stop all your tests now.', 'pay', 'w1'), '')
@@ -343,7 +350,7 @@ class Table(unittest.TestCase):
         rows = own.owners()
         self.assertLessEqual(set(own.CLEAR) | set(own.UNCLEAR), set(rows))
         for kind in rows:
-            self.assertRegex(own.whose(kind), r'belongs to .+: .*`python3 ~/\.agents/bin/[\w-]+\.py')
+            self.assertRegex(own.whose(kind), r'belongs to .+: .*`(?:python3 ~/\.agents/bin/[\w-]+\.py|gh pr merge )')
 
 
 if __name__ == '__main__':

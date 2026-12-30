@@ -58,6 +58,15 @@ def is_home(ident: dict = None, host: str = None, platform: str = None) -> tuple
     return (platform == "darwin", f"no configHomeHost; the macOS machine is home, this is {platform}")
 
 
+def others() -> dict:
+    """{name: why no background pass may ask it now, or ""} of the other machines, on the home machine; elsewhere none."""
+    if not is_home()[0]:
+        return {}
+    asleep = machine_allocator.left_alone()
+    names = [m.get("herdr") or m["name"] for m in machine_allocator.read_registry().get("machines", []) if not m.get("local")]
+    return {name: asleep.get(name, "") for name in names}
+
+
 def lockdown(repo: Path = AGENT_HOME) -> str:
     home, why = is_home()
     if home:
