@@ -115,7 +115,8 @@ repair.
    of the public repo: carry his raw words with each learning he gave, and make only the sensitive parts generic
    (`references/config-writing-standard.md` § Simon's raw words stand beside the rule). Land through
    `/sk:agent-config-sync` under `rules/self-healing-config.md`.
-   Sharpen means add to it; the existing words stay.
+   Sharpen means add to it; the existing words stay. The default of a lesson is repair or remove (`KPIS.md` § Guards): a guard or a
+   rule text goes with one line of reason.
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in

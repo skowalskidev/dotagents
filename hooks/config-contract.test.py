@@ -3206,7 +3206,7 @@ def check_landing_runs_every_test_file() -> None:
 
 
 def check_command_guards_pass_their_own_tests() -> None:
-    for name in ("bin/silent_callbacks.test.py", "hooks/test-browser-background.test.py",
+    for name in ("bin/silent_callbacks.test.py", "bin/guard_precision.test.py", "hooks/test-browser-background.test.py",
                  "hooks/view-focus-guard.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])

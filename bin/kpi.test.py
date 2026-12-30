@@ -713,6 +713,9 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     late = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
                     check(str(late["beside"]["directWorkerSends"]).startswith("unread"), "a counter that started later is unread, not 0")
                     check("unread (no record of that day)" in kpi.day_line(now=start + 5 * 86400), "a day nobody recorded says so")
+                    import orchestrator_log
+                    orchestrator_log.signal("guard-refusals", days=7, wrong=2, right=1, unknown=3, later=1, by={}, out={})
+                    check(kpi.guard_line() == "good work stopped by guards: 2, 4 unjudged", "the number of the guards")
                     with mock.patch.dict(sys.modules, config_feed=mock.Mock(week=lambda rows: {2: (6, 1.67, 3, True), 4: (75, 70, 3, False)})):
                         check(", worse than last week: 2 (1.67); works" in kpi.day_line(now=start + 100000), "a number that fell past its target is named")
                     check(json.loads((state / "kpi-history.jsonl").read_text().splitlines()[-1])["slo"]["kpi1.coverage"]["met"] is False,

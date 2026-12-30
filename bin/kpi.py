@@ -678,7 +678,7 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}."
+    return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}; {guard_line(now)}."
 
 
 def worse_line(row):
@@ -712,6 +712,17 @@ def first_item_line(now=None):
         pass
     far, promises = finish_time.far_promises(now - DAY, now)
     return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def guard_line(now=None):
+    """KPIS.md § Guards, as the last night wrote it."""
+    import orchestrator_log
+    try:
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((now or time.time()) - 2 * DAY))
+        rows = [r for r in orchestrator_log._rows(orchestrator_log.log_path(), since, ("guard-refusals",)) if "wrong" in r]
+        return "good work stopped by guards: " + (f"{rows[-1]['wrong']}, {rows[-1]['unknown'] + rows[-1]['later']} unjudged" if rows else "unread")
+    except (OSError, ValueError, KeyError) as e:
+        return f"good work stopped by guards: unread ({type(e).__name__})"
 
 
 def task_line(now=None):

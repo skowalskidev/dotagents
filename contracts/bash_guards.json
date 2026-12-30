@@ -1,41 +1,49 @@
 {
   "handlers": [
     {
+      "hard_stop": "access: work and personal accounts cross",
       "type": "command",
       "command": "$HOME/.agents/hooks/work-resource-guard.sh",
       "timeout": 60
     },
     {
+      "hard_stop": "secrets: a key stands in the chat",
       "type": "command",
       "command": "$HOME/.agents/hooks/secret-echo-guard.py",
       "timeout": 15
     },
     {
+      "hard_stop": "lost data: another session's running work ends",
       "type": "command",
       "command": "$HOME/.agents/hooks/process-kill-guard.py",
       "timeout": 15
     },
     {
+      "hard_stop": "access: an agent answers a question or a permission dialog in his name",
       "type": "command",
       "command": "$HOME/.agents/hooks/view-focus-guard.py",
       "timeout": 60
     },
     {
+      "hard_stop": "his merge word",
       "type": "command",
       "command": "$HOME/.agents/hooks/merge-record-guard.py",
       "timeout": 15
     },
     {
+      "hard_stop": "messages to people",
       "type": "command",
       "command": "$HOME/.agents/hooks/outbound-message-guard.py",
       "timeout": 5
     },
     {
+      "hard_stop": "the usage limit he set",
       "type": "command",
       "command": "$HOME/.agents/bin/quota_resume.py hook",
       "timeout": 5
     },
     {
+      "hard_stop": "none: it stops nothing and keeps the record of deliveries",
       "type": "command",
       "command": "$HOME/.agents/bin/worker_liveness.py delivery-hook",
       "timeout": 10

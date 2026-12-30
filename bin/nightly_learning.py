@@ -955,7 +955,9 @@ GATE_STEPS = """1. Fan out: one subagent (mid tier) per chunk. Each returns, for
 2. Merge and dedupe across chunks. A mechanism seen in 2+ sessions outranks a one-session sample. Drop a
    candidate an earlier night already landed: `python3 ~/.agents/bin/nightly_learning.py lesson-check
    "<learning>"` exits 1 and prints the landed lesson when it says the same (count it in `dropped`).
-3. Gate every candidate: `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`; keep
+3. The default of a lesson is repair or remove, never a new rule or guard (`KPIS.md` § Guards): repair the cause, write the goal down,
+   or take the wrong rule out with one line of reason.
+   Gate every candidate: `python3 ~/.agents/bin/learning_durability.py classify "<learning>" ...`; keep
    PERMANENT only. Then judge each survivor with `/sk:work-does-this-make-sense-to-build` (already-done in the
    config, refuted or a decision only Simon makes = no change). Judge against `~/.agents/KPIS.md`.
 """
@@ -1009,7 +1011,10 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   next plan can avoid is one line in `references/planner-lessons.md`: join lines that say the same, at most 20 stay.
 - Refused work: `python3 ~/.agents/bin/blocked_work.py report` names the chats with calls that never ran. One fresh subagent (small tier) reads ten
   finished tasks of the day against Simon's words: a result that came out smaller without a word is a row, and so is a refusal got round by another
-  tool. A guard that was wrong twice is a fault for `config_repair.py`.
+  tool.
+- Guards: `python3 ~/.agents/bin/guard_precision.py read 20` names stops nobody judged. One fresh subagent (small tier) reads each in its chat and
+  marks it `right` (going ahead would have caused the harm the guard names) or `wrong` (the work was fine), with one line why; unclear stays unmarked.
+  A wrong one is narrowed or taken out. `report` lists what a night took out: delete its code, test, entry and page rows as one branch.
 - Ten decisions of the day: `python3 ~/.agents/bin/config_feed.py decisions 10` names each with its folder and source. One fresh subagent (small tier)
   reads each beside the message or commit it came from, and answers match or differs. File each that differs
   with `config_repair.py fault decision-<id> "<what differs>"`. Unread is no match.
@@ -1286,16 +1291,12 @@ def last_round() -> dict:
 
 
 def refusals() -> str:
-    """How many commands the guards refused in the last day, by guard: a guard that slows the work shows here (Simon, 26 Dec 2026)."""
+    """Good work our own guards stopped, and the guards this night takes out (KPIS.md § Guards)."""
     try:
-        import collections
         import config_events
-        import orchestrator_log
+        import guard_precision
         config_events.update(budget_s=60)
-        by = collections.Counter(Path(e["component"]).stem for e in config_events.query("hook_block", now() - 86400)
-                                 if e.get("hook_event") == "PreToolUse")
-        orchestrator_log.signal("guard-refusals", refused=sum(by.values()), by=dict(by.most_common(5)))
-        return f"{sum(by.values())} in a day" + "".join(f", {name} {n}" for name, n in by.most_common(3))
+        return guard_precision.night()
     except Exception as exc:  # noqa: BLE001 - side work never stops the learning run
         return f"failed: {type(exc).__name__}"
 
@@ -1485,7 +1486,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"models kpi: {models_kpi()}")
         print(f"what Simon would notice: {noticed_kpi()}")
         print(f"orchestrator day: {orchestrator_kpi()}")
-        print(f"commands the guards refused: {refusals()}")
+        print(f"guards: {refusals()}")
         print(f"online checks: {online_checks()}")
         print(f"ten numbers per long chat: {day_kpi()}")
         print(f"rules read in real work: {rules_kpi()}")
@@ -1735,7 +1736,8 @@ def session_line() -> str:
             lines = [l for l in SUMMARY.read_text().splitlines() if l.strip() and not l.startswith("#")]
             seen.parent.mkdir(parents=True, exist_ok=True)
             seen.touch()
-            return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'} Full: {SUMMARY}"
+            import guard_precision
+            return f"NIGHTLY LEARNING: {lines[0] if lines else 'ran'}{guard_precision.morning(now=now())} Full: {SUMMARY}"
         try:
             import deps_update
             import machine_needs

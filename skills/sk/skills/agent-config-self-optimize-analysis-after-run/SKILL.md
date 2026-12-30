@@ -101,6 +101,8 @@ The failure mode of this skill is inventing plausible improvements, so:
   improvement.** `references/config-writing-standard.md` § Missions.
   WHY: two consecutive runs got optimised for wall-clock and report tidiness because nothing above
   those metrics was written down.
+- **DO start from repair or remove.** The default of a lesson is a repaired cause, a goal written down or a wrong rule taken out,
+  with one line of reason. A new guard or rule is the last choice (`KPIS.md` § Guards).
 - **Every suggestion names the evidence**: the file, the number, the log line. No evidence, no finding.
 - **Every suggestion names the change**: the slice to split, the file to move between `owns` lists, the
   contract to freeze before dispatch. "Improve the partition" is not a suggestion.
