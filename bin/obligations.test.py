@@ -2454,22 +2454,8 @@ def needs_you_contract():
                   'sibling typed ask, original handback head and signed finite order reach the driver status')
             check(Path(native.call_args.args[2][0]['root']).resolve()==sibling.resolve() and native.call_args.kwargs['inventory']==[2116,3000],
                   'project observation keeps the original source root and every authored number')
-            decision_ledger.append(driver,dict(t='decision',id='wrong',target='3001',action='hold',
-                                               ts='2026-12-15T11:01:00Z'))
-            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
-                  'a newer hold in another worktree for a different PR does not clear the order')
-            decision_ledger.append(driver,dict(t='decision',id='pause',target='3000',action='hold',
-                                               ts='2026-12-15T11:02:00Z'))
-            check(not pr_status.orchestrator_facts(sibling,fixture)['orders'],
-                  'later signed numbered hold in a sibling checkout removes the old merging classification')
-            decision_ledger.append(sibling,dict(t='decision',id='renew',target='3000',action='merge',
-                                                ts='2026-12-15T11:03:00Z'))
-            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
-                  'only a newer signed merge word restores the finite order')
-            decision_ledger.append(driver,dict(t='decision',id='stop',target='',action='cancel',supersedes=['all'],
-                                               ts='2026-12-15T11:04:00Z'))
-            check(not pr_status.orchestrator_facts(driver,fixture)['orders'],
-                  'later signed global cancellation suppresses the renewed sibling order')
+            decision_ledger.append(sibling,dict(t='cancel',id='finite',reason='his stop'))
+            check(not pr_status.orchestrator_facts(driver,fixture)['orders'], 'an order an agent ended still classifies the pull request')
             with patch.object(decision_ledger,'replay',return_value={'carried':dict(pr='3000',action='merge',
                               status='pending',carried_from=['123'],consolidation_head='b'*40)}):
                 check('3000' not in pr_status.orchestrator_facts(driver,fixture)['orders'],

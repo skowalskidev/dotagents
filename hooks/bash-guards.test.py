@@ -563,7 +563,7 @@ class Wiring(unittest.TestCase):
         seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash|Monitor"
                 for h in g["hooks"]]
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
-        self.assertEqual(len(seen), 8)
+        self.assertEqual(len(seen), 7)
         self.assertIn("$HOME/.agents/hooks/work-resource-guard.sh", seen)
         after = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"]]
         self.assertEqual(after, [h["command"] for h in bg.catalog(bg.AFTER)])

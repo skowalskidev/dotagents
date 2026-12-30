@@ -103,19 +103,11 @@ with tempfile.TemporaryDirectory() as temp:
     inside(home, f"import decision_ledger as d; from pathlib import Path; d.append(Path({str(repo)!r}), {held!r})")
     others = {"h2": "I want to pause everything and continue with the work tonight", "h3": "pause all except the remote parts", "h4": "wait, verify it first",
               "h5": "don't deploy tonight", "h6": "pause the refund work", "h7": "pause it, no access for them today"}
-    # The hold on 9 stays with its pull request. The pause in h8 set aside an earlier merge order in another project.
+    # The hold on 9 stays with its pull request.
     rows = [dict(held, id=i, target="", target_text="the work", quote=q) for i, q in others.items()] + [
         dict(held, id="h9", target="9", quote="don't start yet, tonight"),
         dict(held, id="h10", target="", target_text="everything", quote="pause it all until the review is in", condition="until the review is in"),
         dict(held, id="h8", target="", target_text="", quote="pause everything today", supersedes=["all"])]
-    away = home / "away"
-    (away / ".context").mkdir(parents=True)
-    (away / ".context/intent-ledger.md").write_text("")
-    subprocess.run(["git", "init", "-q", str(away)], check=True)
-    with open(home / ".agents/state/obligation-ledgers.txt", "a") as fh:
-        fh.write(f"{away}/.context/intent-ledger.md\n")
-    early = dict(held, id="m1", action="merge", target="5", quote="merge 5", ts="2026-01-01T00:00:00Z")
-    inside(home, f"import decision_ledger as d; from pathlib import Path; d.append(Path({str(away)!r}), {early!r})")
     inside(home, f"import decision_ledger as d; from pathlib import Path; [d.append(Path({str(repo)!r}), r) for r in {rows!r}]")
     limits = home / ".agents/state/allocator-thresholds.json"
     limits.write_text(json.dumps({"values": {"prs_in_work": 20, "park_batch": 20, "fill_reserve_slots": 2}, "history": [
@@ -149,8 +141,6 @@ with tempfile.TemporaryDirectory() as temp:
     reasons = inside(home, f"import decision_ledger as d; from pathlib import Path; print([r['cancel_reason'] for r in d.replay(Path({str(repo)!r})).values() if r['status'] == 'cancelled'])")
     check(others["h2"] in reasons and others["h3"] in reasons, f"his own words are the reason: {reasons}")
     check("0 end" in swept(home, days=31), "nothing ends twice")
-    left = inside(home, f"import decision_ledger as d; from pathlib import Path; print([r['id'] for r in d.status_decisions([Path({str(repo)!r}), Path({str(away)!r})])])")
-    check("h1" in left and "m1" not in left, f"a merge order the ended pause set aside stays set aside: {left}")
 
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

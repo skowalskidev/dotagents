@@ -202,12 +202,10 @@ class TheLedger(Case):
     def test_his_order_still_counts(self):
         self.assertEqual([d['pr'] for d in self.record('merge #2706')], ['2706'])
 
-    def test_an_unproven_hold_still_holds(self):
+    def test_words_an_agent_sent_end_no_order(self):
         self.assertEqual([d['status'] for d in self.record('merge #2706')], ['pending'])
         self.record("#2706 FAIL at 157f48551. Don't merge #2706.")
-        state = dl.replay(self.root).values()
-        self.assertEqual([d['status'] for d in state if d['action'] == 'merge'], ['superseded'])
-        self.assertEqual([d['pr'] for d in state if d['action'] == 'hold'], ['2706'])
+        self.assertEqual([(d['action'], d['status']) for d in dl.replay(self.root).values()], [('merge', 'pending')])
 
     def test_a_refusal_that_was_his_is_counted_and_orders_nothing(self):
         import contextlib
