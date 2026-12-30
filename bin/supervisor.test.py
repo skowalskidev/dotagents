@@ -781,6 +781,50 @@ class QueueAudit(Base):
                 mock.patch.object(sv,'stalled_workers',return_value=[]),mock.patch.object(sv,'landers',return_value=[]):
             sv.run_pass(cwd=str(repo))
 
+    def test_six_hours_without_a_good_run_of_the_check_are_told_once(self):
+        import config_home, auditor
+        repo = self.tmp / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        state = self.tmp / "auditor"; state.mkdir()
+        told = []
+        def ran(at, ok):
+            with open(state / "ask-runs.jsonl", "a") as f:
+                f.write(json.dumps(dict(at=at, root=str(repo.resolve()), ok=ok, **({} if ok else dict(error="near its limit")))) + "\n")
+        def offer(hours):
+            with mock.patch.object(config_home, "is_home", return_value=(True, "test")):
+                ASKS_PASS(hours * 3600.0, str(repo), False, start=lambda *a, **k: None, send=lambda root, text, profile: told.append(text) or True)
+            return len(told)
+        with mock.patch.object(auditor, "STATE", state):
+            ran(0, True); ran(3600, False)
+            self.assertEqual(offer(5), 0, "under six hours is no alarm")
+            self.assertEqual([offer(7), offer(9), offer(30)], [1, 1, 1], "one alarm for one outage")
+            self.assertIn("near its limit", told[0])
+            self.assertIn("His asks were last checked", auditor.down_line(repo))
+            ran(31 * 3600, True)
+            self.assertEqual((offer(32), auditor.down_line(repo), auditor.down_line(self.tmp)), (1, "", ""))
+            ran(33 * 3600, False)
+            self.assertEqual(offer(40), 2, "the next outage is told again")
+
+    def test_at_its_stop_the_check_starts_on_another_plan_of_the_same_side(self):
+        import boundaries, quota_resume, subscription_balance
+        subs = [dict(provider="anthropic", account="a@work.test"), dict(provider="anthropic", account="b@home.test", profile="home"),
+                dict(provider="anthropic", account="c@home.test", profile="spare")]
+        folders = {None: "", "home": "/login/home", "spare": "/login/spare"}
+        signed = {"": "a@work.test", "/login/home": "b@home.test", "/login/spare": "c@home.test"}
+        full, read = {"/login/home"}, {"", "/login/home", "/login/spare"}
+        for one in (mock.patch.object(subscription_balance, "load_subs", return_value=subs), mock.patch.object(subscription_balance, "sub_folder", lambda s: folders[s.get("profile")]),
+                    mock.patch.object(subscription_balance, "signed_in_here", return_value=True), mock.patch.object(quota_resume, "login_address", lambda folder=None: signed[folder]),
+                    mock.patch.object(quota_resume, "soft_stop", lambda runtime, folder=None: ("week", 99, 0) if folder in full else None),
+                    mock.patch.object(quota_resume, "claude_windows", lambda folder=None: {"week": 1} if folder in read else {}),
+                    mock.patch.object(boundaries, "folder_profile", return_value="home"), mock.patch.object(boundaries, "profiles", return_value={"home": {"class": "personal"}}),
+                    mock.patch.object(boundaries, "identity", return_value={"workClaudeLogins": ["a@work.test"]})):
+            one.start(); self.addCleanup(one.stop)
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/spare", "the work login stays untouched, the other personal plan is taken")
+        read.discard("/login/spare")
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/home", "a plan whose use nobody has read is not spent")
+        full.clear(); read.add("/login/spare")
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/home", "below its stop it pays itself")
+
     def test_no_check_starts_off_home(self):
         import config_home
         with mock.patch.object(config_home,'is_home',return_value=(False,'server')),mock.patch.object(sv,'run') as run:

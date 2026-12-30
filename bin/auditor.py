@@ -56,6 +56,26 @@ def brief(words, plan, evidence, moment):
     return "\n\n".join([role()["moments"][moment]] + [f"=== {name} ===\n{text.strip()}" for name, text in parts])
 
 
+def check_runs(root):
+    """The runs of the check of his asks on this folder, as bin/ask_audit.py wrote them down (ask-runs.jsonl)."""
+    try:
+        got = [json.loads(line) for line in (STATE / "ask-runs.jsonl").read_text(encoding="utf-8").splitlines() if line.strip()]
+        return [r for r in got if Path(r["root"]).resolve() == Path(root).resolve()]
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def down_line(root):
+    """The one line a list of this folder starts with while the check of his asks fails: since when nobody looked, and why.
+    '' when the latest run was good, or the folder is not checked."""
+    mine = check_runs(root)
+    if not mine or mine[-1].get("ok"):
+        return ""
+    good = max((r["at"] for r in mine if r.get("ok")), default=None)
+    return ("His asks were last checked " + (time.strftime("%d %b %H:%M", time.localtime(good)) if good else "never")
+            + f": the check fails ({mine[-1].get('error') or 'some model calls failed'}). A failed run closes and hides nothing.")
+
+
 def model(system, text, tier=None, stub=None):
     """(the answer's JSON object or None, {seconds, tokens}); one fresh call with no tools and no chat."""
     started = time.monotonic()

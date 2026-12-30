@@ -6435,6 +6435,12 @@ def render_status(rows, limit=STATUS_MAX):
     return "\n".join(out)
 
 
+def audit_down(root):
+    """'' or the one line that says the check of his asks fails here (bin/auditor.py down_line)."""
+    import auditor
+    return auditor.down_line(root)
+
+
 def _supervisor_line():
     """The supervisor's day line (bin/supervisor.py summary) under the status table; one that fails says so."""
     try:
@@ -8484,7 +8490,10 @@ def main(argv):
             print(json.dumps(dict(rows=rows, incomplete=unknown)) if a.json else rendered)
         return 0
     if a.cmd == "status":
-        rows = status(_root(a.root, explicit=True), a.plan, a.session, a.max)
+        root = _root(a.root, explicit=True)
+        rows = status(root, a.plan, a.session, a.max)
+        if not a.json and (down := audit_down(root)):
+            print(down)
         print(json.dumps(rows, default=str) if a.json else render_status(rows, a.max))
         if not a.json:
             sup = _supervisor_line()
@@ -8509,6 +8518,8 @@ def main(argv):
         root = _root(a.root, explicit=True)
         if a.cmd == "open":
             rows, old = collect(root, _ledger_text(root), a.session, include_old=a.all, everywhere=True)
+            if not a.json and (down := audit_down(root)):
+                print(down)
             print(json.dumps(rows, default=str) if a.json else render(rows, old))
             return 1 if any(r["status"] == "overdue" for r in rows) else 0
         if a.cmd == "add":

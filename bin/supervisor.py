@@ -832,7 +832,54 @@ def repair_pass(dry: bool, start=subprocess.Popen) -> str:
     return "started"
 
 
-def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks') -> str:
+ASKS_DOWN_ALARM_S = 6 * 3600  # this long without a good run of the ask check, and its profile's Orchestrator is told
+
+
+def paying_login(root: str, own: str) -> str:
+    """The Claude login folder the ask and plan checks start on: the folder's own. At its soft stop, another plan of the balancer's
+    list that is signed in here, on the same work or personal side, with its use read and below its stop. With none, its own, and the
+    run says why it failed."""
+    try:
+        import boundaries, quota_resume, subscription_balance as balance
+        side = boundaries.profiles().get(boundaries.folder_profile(root), {}).get('class')
+        if not side or not quota_resume.soft_stop('claude', folder=own):
+            return own
+        facts = boundaries.identity()
+        work = {str(a).casefold() for a in [*(facts.get('workClaudeLogins') or []), facts.get('workEmail')] if a}
+        for sub in balance.load_subs():
+            if sub['provider'] != 'anthropic':
+                continue
+            folder = balance.sub_folder(sub)
+            address = str(quota_resume.login_address(folder) or '').casefold()
+            if (address and (address in work) == (side == 'work') and balance.signed_in_here(sub)
+                    and quota_resume.claude_windows(folder) and not quota_resume.soft_stop('claude', folder=folder)):
+                return folder
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return own
+
+
+def asks_alarm(root, t: float, kept: dict, send) -> bool:
+    """Once per outage: the ask check of this folder has had no good run for six hours. Whether `kept` changed."""
+    import auditor, boundaries
+    runs = auditor.check_runs(root)
+    if not runs or runs[-1].get('ok'):
+        return False
+    since = max((r['at'] for r in runs if r.get('ok')), default=None) or runs[0]['at']
+    profile = boundaries.folder_profile(str(root))
+    key = 'alarm:' + (profile or str(root))
+    if t - since < ASKS_DOWN_ALARM_S or kept.get(key, since - 1) >= since:
+        return False
+    text = (f"His asks are not being checked: no good run of the check since {time.strftime('%d %b %H:%M', time.localtime(since))} "
+            f"({runs[-1].get('error') or 'some model calls failed'}). Nothing is closed or hidden by this. "
+            'The runs: python3 ~/.agents/bin/ask_audit.py report')
+    if send(Path(root), text, profile) is False:
+        return False  # nobody there: the next pass tries again
+    kept[key] = t
+    return True
+
+
+def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks', send=None) -> str:
     """Offer an existing detached project check after the machine-wide pass lock is released; home only.
     kind 'config' is the ask and plan check of the config repo itself, which needs no project folder and writes a row per missed ask."""
     import config_home
@@ -863,6 +910,14 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
             if profile := boundaries.folder_profile(str(root)):
                 env.pop('CLAUDE_CONFIG_DIR', None)
                 env.update(v.split('=', 1) for v in boundaries.login_env(profile, 'claude'))
+            own = env.get('CLAUDE_CONFIG_DIR', '')
+            if (login := paying_login(str(root), own)) != own:
+                env.pop('CLAUDE_CONFIG_DIR', None)
+                env.update({'CLAUDE_CONFIG_DIR': login} if login else {})
+            try:
+                asks_alarm(root, t, kept, send or overdue_send)
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
+                pass  # the check still starts; the next pass tries the alarm again
         try:
             for check in checks:
                 command=[sys.executable,str(HERE/check),'queue-check' if kind=='queue' else 'tick']
