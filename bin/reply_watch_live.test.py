@@ -390,6 +390,13 @@ class Live(unittest.TestCase):
         identity.write_text(json.dumps(known))
         self.took("firm-chat", "[from test] here", ".claude-firm")
         self.assertTrue(worker_liveness.taken("t5", "[from test] here", 0, session="firm-chat"))
+        # and with no session named, as the delivery check asks: the chat's session file is in that folder too
+        (Path.home() / ".claude" / "sessions" / f"{os.getpid()}.json").unlink(missing_ok=True)
+        sessions = Path.home() / ".claude-firm" / "sessions"
+        sessions.mkdir(parents=True, exist_ok=True)
+        (sessions / f"{os.getpid()}.json").write_text(json.dumps({"sessionId": "firm-chat", "entrypoint": "cli"}))
+        self.addCleanup((sessions / f"{os.getpid()}.json").unlink, missing_ok=True)  # HOME is shared by the tests
+        self.assertTrue(worker_liveness.taken("t5", "[from test] here", 0))
 
     def test_a_turn_that_moved_is_no_proof_when_the_transcript_lacks_the_line(self):
         self.terminal_runs("talking")

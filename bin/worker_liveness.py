@@ -491,16 +491,20 @@ def messages_in(words):
     return {w.strip() for w in (words, *re.findall(r'<hc from=[^>]*>(.*?)</hc>', words, re.S))}
 
 
+def login_folders():
+    """Every profile's own Claude login folder on this machine: a chat on one keeps its records there, not in ~/.claude."""
+    try:
+        import boundaries
+        return [Path(home).expanduser() for home in boundaries.claude_homes()]
+    except (Exception, SystemExit):  # an identity that cannot be read leaves the default folder
+        return []
+
+
 def chat_file(session):
-    """The transcript of this Claude session, or None. A chat on another profile's login writes into that login's own
-    folder, so every login folder of this machine is looked through; WORKER_LIVENESS_PROJECTS names the only one."""
+    """The transcript of this Claude session on any login, or None; WORKER_LIVENESS_PROJECTS names the only folder."""
     folders = [projects_dir()]
     if not os.environ.get("WORKER_LIVENESS_PROJECTS"):
-        try:
-            import boundaries
-            folders += [Path(home).expanduser() / "projects" for home in boundaries.claude_homes()]
-        except (Exception, SystemExit):  # an identity that cannot be read leaves the default folder
-            pass
+        folders += [home / "projects" for home in login_folders()]
     return next((path for folder in folders for path in folder.glob("*/" + session + ".jsonl")), None) if session else None
 
 
@@ -512,7 +516,7 @@ def taken(address, text, since, session=None):
         return False
     if session is None:
         import merge_record
-        session = merge_record.terminal_session(address)
+        session = merge_record.terminal_session(address, [home / "sessions" for home in login_folders()])
     path = chat_file(session)
     try:
         with open(path, 'rb') if path else open(os.devnull, 'rb') as f:

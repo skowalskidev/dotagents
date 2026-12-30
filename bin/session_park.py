@@ -92,15 +92,18 @@ def ancestors(pid):
     return out
 
 
-def claude_session(pids):
-    """(session id, cwd) from ~/.claude/sessions/<pid>.json for the first claude pid among `pids`."""
-    home = Path(os.environ.get('AGENT_CLAUDE_SESSIONS') or Path.home() / '.claude' / 'sessions')
+def claude_session(pids, homes=()):
+    """(session id, cwd) from ~/.claude/sessions/<pid>.json for the first claude pid among `pids`. HOMES are the session
+    folders of other logins to look through too; AGENT_CLAUDE_SESSIONS names the only one."""
+    own = os.environ.get('AGENT_CLAUDE_SESSIONS')
+    folders = [Path(own)] if own else [Path.home() / '.claude' / 'sessions', *homes]
     for pid in pids:
-        try:
-            data = json.loads((home / ('%d.json' % pid)).read_text())
-            return data['sessionId'], data.get('cwd')
-        except (OSError, ValueError, KeyError):
-            continue
+        for home in folders:
+            try:
+                data = json.loads((home / ('%d.json' % pid)).read_text())
+                return data['sessionId'], data.get('cwd')
+            except (OSError, ValueError, KeyError):
+                continue
     return None, None
 
 
