@@ -19,6 +19,7 @@ handler of contracts/bash_guards.json with `hard_stop` (the harm it prevents) is
 """
 import argparse
 import collections
+import contextlib
 import hashlib
 import json
 import os
@@ -49,7 +50,7 @@ def _json(path):
 
 def _save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(".part")
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")   # two runs can save at once
     part.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
     os.replace(part, path)
 
@@ -115,28 +116,55 @@ def ran_later(some, state):
     return {r["id"] for r in some if any((known.get(c["source_ref"]["file"]) or {"stops": {}})["stops"].get(c["id"]) is True for c in r["copies"])}
 
 
+def verdicts(some, state):
+    """{stop id: its mark}, whichever copy was marked: a log built anew can hold another copy first."""
+    marks = _json(state / "guard-verdicts.json")
+    return {r["id"]: marks[c["id"]] for r in some for c in reversed(r["copies"]) if c["id"] in marks}
+
+
+def left_out(since):
+    """How many records of stops stand in the chats of other logins on this machine, which the event log does not read."""
+    import blocked_work
+    n = 0
+    for root in blocked_work.roots():
+        if root.resolve() == Path(config_events.PROJECTS).resolve():
+            continue
+        for name in config_events._transcripts(str(root)):
+            with contextlib.suppress(OSError):
+                if os.path.getmtime(name) < since:
+                    continue
+                with open(name, "rb") as chat:
+                    for row in (json.loads(x) for x in chat if b'"PreToolUse:' in x and b'"is_error":true' in x and x.endswith(b"\n")):
+                        content = (row.get("message") or {}).get("content")
+                        n += (config_events.parse_ts(row.get("timestamp")) or 0) >= since and any(
+                            config_events._DENY_HEAD.match(config_events._text(b)) for b in (content if isinstance(content, list) else ()) if isinstance(b, dict))
+    return n
+
+
 def judged(some, state, root=ROOT):
     """{stop id: "right", "wrong", "unknown" or "later"}. `later` is unknown too: the command of a hard stop, or of a guard that is
     gone, ran later unchanged, maybe because the yes or the repair came first, so a reader decides."""
-    marks, can_leave = _json(state / "guard-verdicts.json"), {g for g, harm in guards(root).items() if not harm}
+    marks, can_leave = verdicts(some, state), {g for g, harm in guards(root).items() if not harm}
     later = ran_later([r for r in some if r["id"] not in marks], state)
     return {r["id"]: marks[r["id"]]["verdict"] if r["id"] in marks else "unknown" if r["id"] not in later
             else "wrong" if r["component"] in can_leave else "later" for r in some}
 
 
 def report(days=7, state=ROOT / "state", root=ROOT, now=None):
-    some = stops((now or time.time()) - days * DAY, state)
+    since = (now or time.time()) - days * DAY
+    some = stops(since, state)
     said = judged(some, state, root)
     by = collections.defaultdict(collections.Counter)
     for r in some:
         by[r["component"]][said[r["id"]]] += 1
-    return {"days": days, **{k: sum(c[k] for c in by.values()) for k in ("wrong", "right", "unknown", "later")}, "by": {g: dict(c) for g, c in by.items()}}
+    return {"days": days, "left_out": left_out(since), **{k: sum(c[k] for c in by.values()) for k in ("wrong", "right", "unknown", "later")}, "by": {g: dict(c) for g, c in by.items()}}
 
 
 def line(got):
     """The one number, with what nobody knows beside it."""
     return (f"good work stopped by guards, {got['days']:g} days: {got['wrong']} known (goal 0), {got['right']} right stops, "
-            f"{got['unknown'] + got['later']} unjudged ({got['later']} ran later unchanged)")
+            f"{got['unknown'] + got['later']} unjudged ({got['later']} ran later unchanged)"
+            + (f"; not the whole: left out are the chats of other logins on this machine, records of stops there: {got['left_out']}" if got["left_out"] else ""))
 
 
 def _changed(root, part, *first):
@@ -154,8 +182,9 @@ def _enough(wrong, marks):
 def leaving(state=ROOT / "state", root=ROOT, now=None):
     """{guard: why it leaves}."""
     now = now or time.time()
-    out, gone, before, marks = {}, _json(state / "guards-out.json"), _json(state / "guards-taken-out.json"), _json(state / "guard-verdicts.json")
+    out, gone, before = {}, _json(state / "guards-out.json"), _json(state / "guards-taken-out.json")
     some = stops(now - QUARTER, state)
+    marks = verdicts(some, state)
     logs = [config_events.parse_ts(r["ts"]) for r in config_events.query(("hook_block",), 0, state / "config-events")]
     for guard, harm in guards(root).items():
         came = _changed(root, guard, "--diff-filter=A")
@@ -221,19 +250,20 @@ def main(argv=None):
             print(f"  out since {row['at']}: {guard} ({row['why']})")
     elif args.do == "read":
         some = stops(time.time() - QUARTER, state)
-        harm, marks = guards(), _json(state / "guard-verdicts.json")
+        harm, marks = guards(), verdicts(some, state)
         left = [r for r in some if r["component"] in harm and (r["id"] not in marks or not harm[r["component"]] and marks[r["id"]]["verdict"] == "wrong" and not _enough([r], marks))]
         said = {} if args.newest else judged(left, state)
         for r in sorted(left, key=lambda r: (not harm[r["component"]], said[r["id"]] in ("later", "wrong"), r["ts"]) if said else r["ts"], reverse=True)[:args.n]:
             print(f"{r['id'][:12]} {r['ts']} {r['component']}: {' '.join(str(r['reason']).split())[:200]} [{r['source_ref']['file']} @{r['source_ref']['offset']}]")
     else:
-        full = [r["id"] for r in stops(time.time() - QUARTER, state) if any(c["id"].startswith(args.stop) for c in r["copies"])]
+        some = [r for r in stops(time.time() - QUARTER, state) if any(c["id"].startswith(args.stop) for c in r["copies"])]
+        full = [r["id"] for r in some]
         if len(full) != 1:
             parser.error(f"{len(full)} stops start with {args.stop}")
         import nightly_landing  # the processes above this one say whether the night started it; a variable anybody can set does not
         me = NIGHT if nightly_landing.origin() == "nightly" else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
         marks = _json(state / "guard-verdicts.json")
-        was = marks.get(full[0]) or {}
+        was = verdicts(some, state).get(full[0]) or {}
         by = {**(was.get("by") or {} if was.get("verdict") == args.verdict else {}), **({me: args.why[:300]} if me and args.why.strip() else {})}
         _save(state / "guard-verdicts.json", {**marks, full[0]: {"verdict": args.verdict, "why": args.why[:300], "at": time.time(), "by": by}})
     return 0

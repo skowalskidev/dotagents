@@ -113,6 +113,30 @@ class Night(unittest.TestCase):
         with mock.patch("nightly_landing.origin", return_value="nightly"):
             self.ask("mark", copy, "right", "read")
         self.assertEqual(len(self.ask("read", "--newest")), 2, "a mark on one copy is a mark on the stop")
+        marks = gp._json(self.state / "guard-verdicts.json")
+        gp._save(self.state / "guard-verdicts.json", {copy: mark for mark in marks.values()})
+        with mock.patch("nightly_landing.origin", return_value="attended"), mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="two"):
+            self.assertEqual(len(self.ask("read", "--newest")), 2, "the log was built anew and holds another copy first")
+            self.assertIn("1 known (goal 0), 1 right stops", self.ask("report")[0])
+            self.ask("mark", copy, "right", "read too")
+        self.assertEqual([sorted(m["by"]) for i, m in gp._json(self.state / "guard-verdicts.json").items() if i != copy], [["nightly", "two"]])
+
+    def test_the_number_says_what_it_leaves_out(self):
+        other = self.root / "other"
+        no = "PreToolUse:Bash hook error: Blocked: no"
+        with mock.patch("blocked_work.roots", return_value={self.chats, other}):
+            self.assertNotIn("left out", self.ask("report")[0])
+            self.chat("../other/p/a.jsonl", *self.said("u1", no), *self.said("u2", no, NOW - 9 * DAY), *self.said("u3", "says PreToolUse: too"))
+            os.utime(other / "p/a.jsonl", (NOW, NOW))
+            self.assertIn("records of stops there: 1", self.ask("report")[0])
+
+    def test_two_runs_that_save_at_once_use_two_files(self):
+        used = []
+        with mock.patch.object(gp.os, "replace", side_effect=lambda part, path: used.append(part)):
+            for pid in (1, 2):
+                with mock.patch.object(gp.os, "getpid", return_value=pid):
+                    gp._save(self.state / "x.json", {})
+        self.assertEqual(len(set(used)), 2)
 
     def test_what_was_read_of_a_chat_is_not_read_again(self):
         import blocked_work
