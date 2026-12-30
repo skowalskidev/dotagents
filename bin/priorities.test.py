@@ -19,7 +19,7 @@ NOW = dt.datetime(2026, 12, 31, 2, 0, tzinfo=dt.timezone.utc)
 def row(ref, **more):
     return dict(dict(id=ref, ref=ref, title=f"the {ref}", profile="own", project="o/r", area="", body="", url=None, member=f"A member gets {ref}.", people=100, usd_week=50, worth="guess",
                      worth_why="made up", hours_left=2, due=None, until=None, waits_for="", after=[], blocks=[], parent=None, place=None, placed_by=None, placed_at=None, spot=None,
-                     pick=None, lane=2, usd_hour=25, usd_freed=0, by_when=None, facts_n=1, said_words=None, said_at=None), **more)
+                     pick=None, lane=2, usd_hour=25, usd_freed=0, by_when=None, facts_n=1, said_words=None, said_at=None, before=None, over=[], placed_words=None), **more)
 
 
 def some(*refs, **more):
@@ -79,19 +79,73 @@ class Reads(unittest.TestCase):
 
     def test_each_line_has_its_place_its_reason_and_an_honest_number(self):
         text = pr.reply(some("#12", "menu"), NOW, page="/p.html")
-        self.assertIn("1. `#12` A member gets #12.\n   **$50 a week, $0.50 per user** (guess: made up). 2 h left, no time yet.", text)
+        self.assertIn("1. `#12` A member gets #12.\n   $50 a week, $0.50 per user (guess). 2 h left.", text)
         self.assertIn("(/p.html)", text)
         self.assertNotIn("lack a fact", text)
-        self.assertIn("**No sales effect** (measured: read there)", pr.line(row("x", n=1, usd_week=0, worth="measured", worth_why="read there."), NOW))
-        full = pr.line(row("x", n=1, usd_freed=300, blocks=["#9"], after=["#8"], due="2026-12-31T05:00:00+00:00", waits_for="his answer", placed_by="move"), NOW)
-        for part in ("$300 a week waits for it", "Holds up #9.", "Comes after #8.", "must be out by 12:00.", "Waits for his answer. You put it here."):
+        self.assertIn("**No sales effect** (measured: read there)", pr.reason(row("x", n=1, usd_week=0, worth="measured", worth_why="read there."), NOW))
+        full = pr.reason(row("x", n=1, usd_freed=300, blocks=["#9"], after=["#8"], due="2026-12-31T05:00:00+00:00", waits_for="his answer", placed_by="move"), NOW)
+        for part in ("$300 a week waits for it", "Holds up #9.", "Comes after #8.", "must be out by 12:00.", "Waits for your answer. You put it here."):
             self.assertIn(part, full)
         self.assertIn("Your choice: Which one? ", pr.reason(row("x", waits_for="Which one?", pick="his", after=["#8"], placed_by="move"), NOW))
+
+    def test_on_the_phone_a_row_is_two_short_lines(self):
+        long = row("x", n=3, member="One clear table of the plans. " * 9, due="2026-12-31T01:00:00+00:00", placed_by="lead", placed_words="he asked for it tonight, when we get to it", waits_for="his merge word")
+        what, why = pr.line(long, NOW).split("\n   ")
+        self.assertLessEqual((len(what) <= 3 + 4 + pr.REASON, len(why) <= pr.REASON), (True, True), (what, why))
+        self.assertTrue(what.endswith("\u2026") and what.count("\n") == 0)
+        self.assertIn("Overdue since 08:00. The lead put it here: he asked", why)
+        self.assertNotIn("You put it here", why)
+        self.assertEqual(pr.shortly(row("x", waits_for="his merge word", placed_by="move", hours_left=1.5, usd_week=0), NOW), "No sales effect. You put it here. Waits for your merge word. 1.5 h left.")
+        self.assertEqual(pr.shortly(row("x", usd_week=None, hours_left=None), NOW), "Its number is missing.")
+
+    def test_what_nobody_has_says_so(self):
+        free = row("ob w-1", usd_week=None, hours_left=None, waits_for=pr.NOBODY)
+        self.assertEqual(pr.shortly(free, NOW), "Its number is missing. Not handed out yet.")
+        self.assertIn("Not handed out yet.", pr.reason(free, NOW))
+
+    def test_who_has_what_he_typed(self):
+        import agent_roles
+        import obligations
+        ask = dict(id="w-1", source="request", next=obligations.TYPED_NEXT, owner="t9")
+        for role, alive, has in (("orchestrator", True, False), ("sub-orchestrator", True, False), ("", True, True), ("worker", True, True), ("", False, False), ("", None, True)):
+            with mock.patch.object(agent_roles, "role_of", return_value=role), mock.patch.object(obligations, "owner_alive", return_value=alive), mock.patch.object(obligations, "live_terminals", return_value=[]):
+                self.assertEqual(pr.has_it(ask, [], {}), has, (role, alive))
+        lead = dict(ask, owner="orchestrator")
+        self.assertEqual([pr.has_it(lead, [], {}), pr.has_it(lead, [{"typed": "w-1"}], {}), pr.has_it(dict(lead, next="t4 builds it"), [], {})], [False, True, True])
+
+    def test_a_wait_for_something_that_ended_is_gone(self):
+        for said, left in (("#7 and red browser checks", "red browser checks"), ("#7", ""), ("#7, #8 and the review.", "#8 and the review"), ("last buttons, then the walk", "last buttons, then the walk"),
+                           ("#7 after #8", "#7 after #8")):
+            self.assertEqual(pr.waits(row("x", waits_for=said, over=["#7"])), left, said)
+
+    def test_a_leads_place_names_its_reason_and_goes_above_no_move_of_his(self):
+        rows = some("a", "b", "menu", "c")
+        moved = pr.joined([[row("top", placed_by="move", place=1, spot=1), *[dict(r) for r in rows]]])
+        with mock.patch.object(pr, "read", return_value=moved), mock.patch.object(pr, "call") as sent, mock.patch.object(pr, "safe", side_effect=lambda t, _: t):
+            for target, goal in (("b", "b"), ("1", "a"), ("2", "a"), ("4", "c"), ("top", "a")):
+                pr.put(".", "menu", target, "asked for tonight")
+                self.assertEqual(pr.json.loads(sent.call_args[0][2]["rows"]), [{"id": "menu", "place": 1, "by": "lead", "before": goal}], target)
+            for ref, why, said in (("menu", "", "--why"), ("top", "x", "has his place")):
+                with self.assertRaisesRegex(ValueError, said):
+                    pr.put(".", ref, "b", why)
+
+    def test_a_leads_row_goes_with_its_neighbour_through_two_databases(self):
+        own = [row("a", usd_hour=9, facts_n=1), row("led", usd_hour=0, facts_n=3, before="b", placed_by="lead", place=1), row("b", usd_hour=2, facts_n=2)]
+        self.assertEqual([r["ref"] for r in pr.joined([own, [row("x", usd_hour=5), row("y", usd_hour=1)]])], ["a", "x", "led", "b", "y"])
+
+    def test_a_pull_request_nobody_here_reads_ends_with_github(self):
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, CONFIG_DB_STATE=home), mock.patch.object(pr.db, "profile_here", return_value="own"), \
+             mock.patch("record_sync.project", return_value="o/r"), mock.patch.object(pr, "read", return_value=some("#7", "#8", "#9", "menu") + [row("#5", url="u")]), \
+             mock.patch.object(pr, "call") as sent, mock.patch("obligations.pr_states", return_value={"7": "MERGED", "8": "OPEN", "9": "CLOSED"}) as asked:
+            self.assertEqual(pr.pulls("/w"), "#7 merged, #9 closed")
+            self.assertEqual(asked.call_args[0][1], ["7", "8", "9"])
+            self.assertEqual([(c[0][2]["ref"], pr.json.loads(c[0][2]["facts"])["status"]) for c in sent.call_args_list], [("#7", "done"), ("#9", "dropped")])
+            self.assertEqual((pr.pulls("/w"), asked.call_count), ("", 1), "once in ten minutes")
 
     def test_a_row_without_a_fact_is_named_for_the_lead_and_a_fault_of_ours_is_none(self):
         text = pr.reply([row("menu", n=1, usd_week=None, hours_left=None), row("", n=2, title="failed-1a", area=pr.FAULTS, body="the check stopped", member="", usd_week=None)], NOW)
         self.assertIn("1 rows lack a fact.\n- 1. menu: --usd --hours", text)
-        self.assertIn("2. the check stopped.\n   **no fault of a member", text)
+        self.assertIn("2. the check stopped.\n   No fault of a member", text)
 
     def test_the_page_holds_every_row_and_his_words_whole(self):
         page = pr.page([row(str(n), n=n, said_words="do <this> & all of it", said_at="2026-12-30T10:00:00+00:00") for n in range(1, 15)], NOW)

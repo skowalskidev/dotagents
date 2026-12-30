@@ -8,6 +8,7 @@
         [--member "<what a member gets, or he>"]
         [--usd <revenue a week, 0 = none> (--measured "<where it was read>" | --guess "<what it rests on>")] [--people <a week>] [--hours <left>]
         [--due "2026-12-31 14:00"|none] [--after <name|#n> ...] [--waits "<what no machine speeds up>"] [--done|--drop "<outcome>"]
+  priorities.py put "<name|#n>" "<before which one, or a number>" --why "<reason>"    a lead's own decision, shown as the lead's; his places beat it
   priorities.py fill                       take in this machine's queued jobs that are about no open pull request; ends those that left the queue
 
 A row made from his words points to his message (`--said`), which stands whole and unchanged behind it; our title is only a name for it. One
@@ -23,6 +24,7 @@ import datetime as dt
 import heapq
 import html
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -34,8 +36,10 @@ import atomic_file  # noqa: E402
 import config_db as db  # noqa: E402
 import overview  # noqa: E402
 
+REASON = 100  # the line under a name, on a phone
 LINE = 120  # a source, a wait or a name: one line on a phone
 READ = "select coalesce(json_agg(r order by r.n), '[]') from config.task_ranked r;"
+HIS = ("ok", "move")  # who gave a row its place: he agreed to the list, he moved it; "lead" is the third
 FAULTS = "config-repair"  # what the config's own checks found: they take these themselves
 
 
@@ -44,8 +48,8 @@ def read(cwd):
     profiles = overview.profiles_for(cwd)
     if not profiles:
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
-    with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
-        lists = list(many.map(lambda p: [dict(r, profile=p) for r in db.query(p, db.login_for(p), READ)], profiles))
+    with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:  # the two empty fields: this version can run minutes before its SQL file does
+        lists = list(many.map(lambda p: [{"before": None, "over": [], **r, "profile": p} for r in db.query(p, db.login_for(p), READ)], profiles))
     return joined(lists)
 
 
@@ -53,9 +57,18 @@ def joined(lists):
     """Lists of several databases as one: each keeps its own order, and his places count on one scale."""
     def key(r):  # the view's own order, so that two of them can be compared
         each_hour = -r["people"] / (r["hours_left"] or 4) if r["people"] is not None else 1
-        return (r["spot"] is None, r["spot"] or 0, r["place"] is not None, r["lane"], r["by_when"] or "" if r["lane"] == 0 else "", -r["usd_hour"], r["area"] == FAULTS,
+        return (r["spot"] is None, r["spot"] or 0, r["placed_by"] in HIS, r["lane"], r["by_when"] or "" if r["lane"] == 0 else "", -r["usd_hour"], r["area"] == FAULTS,
                 r["usd_week"] is None, each_hour, r["facts_n"])
-    rows = list(heapq.merge(*lists, key=key))
+    def groups(some):  # a row a lead put beside another goes with the next one of its own list, wherever that lands
+        group = []
+        for row in some:
+            group.append(row)
+            if not row["before"]:
+                yield key(row), group
+                group = []
+        if group:
+            yield (True, math.inf), group
+    rows = [r for _, group in heapq.merge(*map(groups, lists), key=lambda g: g[0]) for r in group]
     for n, row in enumerate(rows, 1):
         row["n"] = n
     return rows
@@ -111,8 +124,29 @@ def worth(row):
     return (f"**${row['usd_week']:,.0f} a week{each}**" if row["usd_week"] else "**No sales effect**") + f" ({row['worth']}: {row['worth_why'].rstrip('.')})"
 
 
+def waits(row):
+    """What it waits for, said to him, without the parts that name only what has ended."""
+    if row["waits_for"] == NOBODY:
+        return ""  # said by itself
+    said = re.sub(r"(?i)\b(?:his|Simon's) (merge word|word|answer|choice|ok)\b", r"your \1", row["waits_for"].rstrip("."))
+    parts = re.split(r"(,\s*(?:and\s+|then\s+)?|;\s*|\s+and\s+)", said)
+    left = [(gap, part) for gap, part in zip(["", *parts[1::2]], parts[::2]) if not (refs := re.findall(r"#\d+", part)) or set(refs) - set(row["over"])]
+    return "".join(("" if n == 0 else gap) + part for n, (gap, part) in enumerate(left))
+
+
+def by_when(row, now):
+    if row["due"]:
+        due = overview.when(row["due"])
+        return f"must be out by {overview.clock(due, now)}" if due > now else f"overdue since {overview.clock(due, now)}"
+    return f"done ~{overview.clock(overview.when(row['until']), now)}" if row["until"] and overview.when(row["until"]) > now else ""
+
+
+def who_put(row):
+    return {"move": "you put it here", "lead": f"the lead put it here: {row['placed_words']}"}.get(row["placed_by"], "new since your order" if row["spot"] is not None and row["placed_by"] is None else "")
+
+
 def reason(row, now):
-    """Why it stands where it stands, then what is left and what it waits for."""
+    """Why it stands where it stands, then what is left and what it waits for: all of it, for the page."""
     out = [worth(row)]
     if row["usd_freed"]:
         out.append(f"${row['usd_freed']:,.0f} a week waits for it")
@@ -123,13 +157,31 @@ def reason(row, now):
     first = [ref for ref in row["after"] if ref not in row["waits_for"]]
     if first:
         out.append("comes after " + ", ".join(first))
-    left = f"{row['hours_left']:g} h left" if row["hours_left"] else ""
-    ends = f"must be out by {overview.clock(overview.when(row['due']), now)}" if row["due"] else (
-        f"done ~{overview.clock(overview.when(row['until']), now)}" if row["until"] and overview.when(row["until"]) > now else "no time yet")
-    out += [", ".join(filter(None, (left, ends)))]
-    if row["waits_for"]:
-        out.append(("your choice: " if row["pick"] == "his" else "waits for ") + row["waits_for"].rstrip("."))
-    return " ".join(overview.stop(part[0].upper() + part[1:]) for part in out) + (" You put it here." if row["placed_by"] == "move" else " New since your order." if row["spot"] is not None and row["place"] is None else "")
+    out += [", ".join(filter(None, (f"{row['hours_left']:g} h left" if row["hours_left"] else "", by_when(row, now) or "no time yet")))]
+    if waits(row):
+        out.append(("your choice: " if row["pick"] == "his" else "waits for ") + waits(row))
+    out += [who_put(row), row["waits_for"] == NOBODY and NOBODY]
+    return " ".join(overview.stop(part[0].upper() + part[1:]) for part in out if part)
+
+
+def cut(text, room):
+    """Whole words that fit, with a mark where more follows."""
+    text = " ".join(text.split())
+    return text if len(text) <= room else text[:room - 1].rsplit(" ", 1)[0].rstrip(",;:.") + "\u2026"
+
+
+def shortly(row, now):
+    """The one line under its name on a phone: the money, then what decides its place. The rest is on the page."""
+    each = f", ${row['usd_week'] / row['people']:,.2f} per user" if row["usd_week"] and row["people"] else ""
+    money = f"${row['usd_week']:,.0f} a week{each}" + (" (guess)" if row["worth"] == "guess" else "") if row["usd_week"] else "no sales effect" if row["usd_week"] == 0 else worth(row).strip("*")
+    after = [ref for ref in row["after"] if ref not in row["waits_for"]]
+    out = money
+    for part in filter(None, (by_when(row, now), who_put(row), row["waits_for"] == NOBODY and NOBODY, waits(row) and ("your choice: " if row["pick"] == "his" else "waits for ") + waits(row), after and "after " + ", ".join(after),
+                              row["hours_left"] and f"{row['hours_left']:g} h left")):
+        room = REASON - len(out) - 2
+        if len(part) <= room or room >= 25:
+            out += ". " + cut(part[0].upper() + part[1:], room).rstrip(".")
+    return overview.stop(out[0].upper() + out[1:]).replace("\u2026.", "\u2026")
 
 
 def label(row):
@@ -141,7 +193,7 @@ def label(row):
 def line(row, now):
     ref = f"[{row['ref']}]({row['url']}) " if row["url"] else f"`{row['ref']}` " if row["ref"] else ""
     what = label(row)
-    return f"{row['n']}. {ref}{what if what.rstrip('.') != row['ref'] else ''}\n   {reason(row, now)}"
+    return f"{row['n']}. {ref}{cut(what, REASON) if what.rstrip('.') != row['ref'] else ''}\n   {shortly(row, now)}"
 
 
 def reply(rows, now, top=10, page=""):
@@ -208,8 +260,8 @@ def moves(rows, words):
 def placed(rows, words):
     """(the rows in his new order, those whose place changes). Any answer agrees to the list as shown; a move then changes its one row."""
     todo, before = moves(rows, words), {r["id"]: (r["place"], r["placed_by"]) for r in rows}
-    if any(r["place"] is None for r in rows):
-        rows = [dict(r, place=n, placed_by=r["placed_by"] or "ok") for n, r in enumerate(rows, 1)]
+    if any(r["placed_by"] not in HIS for r in rows):
+        rows = [dict(r, place=n, placed_by="move" if r["placed_by"] == "move" else "ok") for n, r in enumerate(rows, 1)]
     else:
         rows = [dict(r) for r in rows]
     for row, how, target in todo:
@@ -234,6 +286,30 @@ def order(cwd, words, now=None):
         mine = [{"id": r["id"], "place": r["place"], "by": r["placed_by"]} for r in changed if r["profile"] == profile]
         call(profile, "task_place", {"rows": json.dumps(mine), "words": safe(words, profile)})
     return "Stored as your order:\n" + "\n".join(line(r, now) for r in rows[:10]) + "\n"
+
+
+def put(cwd, words, target, why):
+    """A lead's own decision: this row goes before another, or to a number, for a reason that is shown as the lead's. No row he placed moves, and
+    none goes above one he moved himself."""
+    if not why or len(why) > REASON:
+        raise ValueError(f'--why "<your reason>", at most {REASON} characters: he reads it beside the place')
+    rows = read(cwd)
+    row = find(rows, words)
+    if row["placed_by"] in HIS:
+        raise ValueError(f"{name(row)} has his place: only his own words move it (`order`)")
+    held = [name(r) for r in rows if r["before"] == row["id"]]
+    if held:
+        raise ValueError(f"a lead put {', '.join(held)} before {name(row)}: move that first, or its place is lost")
+    rest = [r for r in rows if r["id"] != row["id"]]
+    at = min(int(target), len(rest)) - 1 if target.isdigit() and int(target) else rest.index(find(rest, target))
+    at = max([at, *(i + 1 for i, r in enumerate(rest) if r["placed_by"] == "move")])
+    goal = next((r for r in rest[at:] if not r["before"] and r["profile"] == row["profile"]), None)
+    if goal is None:
+        raise ValueError(f"nothing of its own side stands behind that place: {name(row)} stays where the facts put it")
+    above, below = [r["place"] for r in rest[:at] if r["before"] == goal["id"]], [r["place"] for r in rest[at:] if r["before"] == goal["id"]]
+    place = (above[-1] + below[0]) / 2 if above and below else above[-1] + 1 if above else below[0] - 1 if below else 1
+    call(row["profile"], "task_place", {"rows": json.dumps([{"id": row["id"], "place": place, "by": "lead", "before": goal["id"]}]), "words": safe(why, row["profile"])})
+    return f"{name(row)} stands at {next(r['n'] for r in read(cwd) if r['id'] == row['id'])}, as the lead's decision: {why}"
 
 
 # ------------------------------------------------------------------ what a lead writes
@@ -304,7 +380,7 @@ def set_facts(cwd, ref, said, words=""):
         return f"{ref} stands at {row['n']} of {len(rows)}" + (f" (was {known['n']})." if known["n"] != row["n"] else ".")
     text = f"{ref} goes in as number {row['n']}" + (f", {name(behind)} moves behind." if behind else ", at the end.")
     out = rows[10] if row["n"] <= 10 < len(rows) else None
-    return text + (f" That pushes {name(out)}, which he agreed to, out of the first ten: ask him." if out and out["place"] is not None else "")
+    return text + (f" That pushes {name(out)}, which he agreed to, out of the first ten: ask him." if out and out["placed_by"] in HIS else "")
 
 
 def homes(parked):
@@ -346,7 +422,7 @@ def fill(cwd):
         if profile not in overview.profiles_for(cwd):
             continue
         here = {r["ref"]: r for r in open_now if r["profile"] == profile and r["project"] == project}
-        found = jobs(rows, known, work_queue.job_pr)
+        found = jobs([r for r in rows if f"ob {r.get('typed')}" not in here], known, work_queue.job_pr)  # what he typed stands there already
         for ref, title in found.items():
             if ref in here:
                 continue
@@ -361,6 +437,165 @@ def fill(cwd):
     return ", ".join(f"{v} {k}" for k, v in told.items()) + (f". Add by hand, their folder names no project here: {'; '.join(lost)}" if lost else "")
 
 
+# ------------------------------------------------------------------ what he types comes in by itself
+# Simon, 31 Dec 2026: "so that I can just throw tasks at you and you [queue] them in the correct priority order".
+PULLS_S = 600  # GitHub is asked once in ten minutes about the pull requests no other program here reads
+NOBODY = "not handed out yet"  # what a typed task waits for until its lead queued it, gave it to a worker or closed it
+HAND_OUT_S, AGAIN_S, TELL_MAX = 900, 86400, 20
+SAID_WAITS_S = 3600  # his message gets to the database some seconds after its task; without it after this long the task stands without the link
+
+
+def meant(row, tasks, listed):
+    """The row that "this first" puts on top: the pull request he names, the one row his other words fit, else what he typed before it in that chat."""
+    if row["names"]:
+        return called(str(row["names"][0]))
+    bare = " ".join(re.sub(r"(?i)\b(this|that|it|one|the|do|make|put|goes?|comes?|is|first|now|please|top|priority|highest|urgent)\b|[^\w\s]", " ", row["item"]).split())
+    if bare:
+        with contextlib.suppress(ValueError):
+            return find(listed, bare)["ref"]
+        return ""
+    before = [r for r in tasks if r.get("task") and r["session"] == row["session"] and (r["ts"], r["part"]) < (row["ts"], row["part"])]
+    return f"ob {max(before, key=lambda r: (r['ts'], r['part']))['id']}" if before else ""
+
+
+def enlist(root):
+    """Each thing to do that he typed (`task` in bin/obligations.py write_parts) stands on the list from the moment it is written down until its
+    row ends, and his "first" puts it on top. Nobody carries it over by hand. What fails stays due for the next pass."""
+    import obligations
+    import overview_live
+    import record_sync
+    done = db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.json"
+    sent = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
+    store = Path(root) / obligations.STORE
+    stamp = store.stat().st_mtime if store.exists() else 0
+    if sent.pop("", None) == stamp and "no words yet" not in sent.values():
+        return ""  # nothing was written since the last pass: its rows need no reading
+    tasks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("task") or r.get("first")]
+    is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
+    due = [r for r in is_open.values() if sent.get(r["id"]) in (None, "no words yet")]
+    ended = [i for i, was in sent.items() if i not in is_open]
+    if not due and not ended:
+        atomic_file.write_text(done, json.dumps({**sent, "": stamp}), mode=0o600)
+        return ""
+    profile, project, told = db.profile_here(root), record_sync.project(root), []
+    rows = lambda: [r for r in read(root) if r["profile"] == profile]  # noqa: E731
+    kept = lambda text: overview_live.kept(text, profile, record_sync.me())  # noqa: E731
+    write = lambda ref, said: call(profile, "task_set", {"project": project, "ref": ref, "facts": json.dumps(said, ensure_ascii=False)})  # noqa: E731
+    listed = rows()
+    try:
+        for row in sorted(due, key=lambda r: (r["ts"], r["part"])):
+            ref, new = f"ob {row['id']}", row["id"] not in sent
+            if new and row.get("task"):
+                parent = next((called(str(n)) for n in row["names"] if any((r["ref"], r["project"]) == (called(str(n)), project) for r in listed)), None)
+                write(ref, {"title": kept(row["task"][:LINE]), "area": "typed", "waits_for": NOBODY, **({"parent": parent} if parent else {})})
+                told.append(f"{ref} is on the list")
+            if new and row.get("first"):
+                listed = rows()
+                goal = ref if row.get("task") else meant(row, tasks, listed)
+                one = next((r for r in listed if r["ref"] == goal), None)
+                if one:
+                    # Minus its time: the newest "first" stands above every earlier one, of another profile too.
+                    call(profile, "task_place", {"rows": json.dumps([{"id": one["id"], "place": -row["ts"], "by": "move"}]), "words": kept(row["item"])})
+                    told.append(f"{goal} is number 1")
+            if not row.get("task"):
+                sent[row["id"]] = "moved another"
+                continue
+            at = f"{db.literal(dt.datetime.fromtimestamp(row['ts'], dt.timezone.utc).isoformat())}::timestamptz"
+            said = db.query(profile, db.login_for(profile), "select coalesce(json_agg(id), '[]') from (select id from config.fact where kind = 'said' and "
+                            f"session = {db.literal(row['session'])} and abs(extract(epoch from at - {at})) < 60 order by abs(extract(epoch from at - {at})) limit 1) x;")
+            if said:
+                write(ref, {"said": said[0]})
+            sent[row["id"]] = "listed" if said or time.time() - row["ts"] > SAID_WAITS_S else "no words yet"
+        for ident in ended:
+            if any(r["ref"] == f"ob {ident}" and r["project"] == project for r in listed):
+                state = next((r for r in tasks if r["id"] == ident), {})
+                write(f"ob {ident}", {"status": "done" if state.get("state") == "closed" else "dropped", "outcome": kept(str(state.get("evidence") or "its row ended")[:LINE])})
+            del sent[ident]
+        sent[""] = stamp
+    finally:
+        atomic_file.write_text(done, json.dumps(sent), mode=0o600)
+    return "; ".join(told)
+
+
+def has_it(row, queue, builds):
+    """Whether this ask he typed is handed out: its lead queued it or wrote its next step, or he typed it to a chat that builds. No clock hands it out."""
+    import agent_roles
+    import obligations
+    if any(q.get("typed") == row["id"] for q in queue) or not obligations.only_typed(row):
+        return True
+    owner = str(row.get("owner") or "").lower()
+    if owner not in builds:
+        builds[owner] = owner not in ("", *obligations.SELF) and obligations.owner_alive(owner, obligations.live_terminals(fresh=True)) is not False \
+            and agent_roles.role_of(owner) not in ("orchestrator", "sub-orchestrator", "reviewer")
+    return builds[owner]
+
+
+def remind(root, send, now=None):
+    """What he typed that nobody has after 15 minutes: one line to the lead with the ready command. Again after a day, or when a hand moved it up.
+    The list says the same of it until then. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
+    import machine_allocator
+    import obligations
+    import shlex
+    now, file = now or time.time(), db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.told"
+    asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if (r.get("task") or r.get("unsure")) and r["state"] in ("open", "blocked")]
+    if not asks:
+        return ""
+    told = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
+    queue, builds, profile, listed, due = machine_allocator.read_parked(), {}, db.profile_here(root), {}, []
+    with contextlib.suppress(db.Away, db.Refused):  # without its place the lead still hears of it
+        listed = {r["ref"]: r for r in read(root) if r["profile"] == profile}
+    free = {r["id"] for r in asks if not has_it(r, queue, builds)}
+    for row in asks:
+        there, (at, was) = listed.get(f"ob {row['id']}"), told.get(row["id"], (0, None))
+        moved = there["place"] if there and there["placed_by"] in ("move", "lead") else None
+        if row["id"] in free and now - row["ts"] >= HAND_OUT_S and (now - at >= AGAIN_S or moved is not None and (was is None or moved < was)):
+            due.append((there["n"] if there else math.inf, row, moved))
+    due = sorted(due, key=lambda d: (d[0], d[1]["ts"], d[1]["part"]))[:TELL_MAX]
+    lines = []
+    for n, row, _ in due:
+        what = " ".join((row.get("task") or row["item"]).split())
+        label = f"{cut(what, 50).rstrip(chr(8230))} ({row['id'][-6:]})"  # two alike must not share a label: the second would take the first one's row
+        lines.append(f"- {f'{n} of the list: ' if n < math.inf else 'not on the list, is it a thing to do? '}{overview.stop(what[:160])} "
+                     f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}")
+    if due and send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue each with its command (it starts when its place comes; --brief for a better one), give it to a worker "
+                    "(obligations.py block <id> \"<its step>\" --owner <worker>), or answer and close it. A merge, a message, a payment or production still needs his word.\n" + "\n".join(lines)) is not False:
+        told = {**{r["id"]: told[r["id"]] for r in asks if r["id"] in told}, **{row["id"]: (now, moved) for _, row, moved in due}}
+        atomic_file.write_text(file, json.dumps(told), mode=0o600)
+    for row in asks:
+        there, says = listed.get(f"ob {row['id']}"), NOBODY if row["id"] in free else ""
+        if there and there["waits_for"] in ("", NOBODY) and there["waits_for"] != says:
+            call(profile, "task_set", {"project": there["project"], "ref": there["ref"], "facts": json.dumps({"waits_for": says})})
+    return f"{len(due)} not handed out" if due else ""
+
+
+def pulls(root):
+    """Ends the row of each pull request that GitHub shows merged or closed. His own do it by a trigger; a teammate's is read by nobody else."""
+    import obligations
+    import record_sync
+    done = db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.pulls"
+    if done.exists() and time.time() - done.stat().st_mtime < PULLS_S:
+        return ""
+    profile, project = db.profile_here(root), record_sync.project(root)
+    ours = [r["ref"][1:] for r in read(root) if (r["profile"], r["project"]) == (profile, project) and re.fullmatch(r"#\d+", r["ref"]) and not r["url"]]
+    over = {n: s for n, s in (obligations.pr_states(root, ours) if ours else {}).items() if s in ("MERGED", "CLOSED")}
+    for n, state in over.items():
+        call(profile, "task_set", {"project": project, "ref": f"#{n}", "facts": json.dumps({"status": "done" if state == "MERGED" else "dropped", "outcome": state.lower()})})
+    atomic_file.write_text(done, "", mode=0o600)
+    return ", ".join(f"#{n} {s.lower()}" for n, s in over.items())
+
+
+def fill_when_new(cwd):
+    """The queue's rows come in by themselves too, read against the list only when a row came or went since the last time here."""
+    import machine_allocator
+    done = db.private(db.waiting_room("_all"), "enlisted") / "queue.json"
+    labels = sorted(r["label"] for r in machine_allocator.read_parked())
+    if done.exists() and json.loads(done.read_text(encoding="utf-8")) == labels:
+        return ""
+    said = fill(cwd)
+    atomic_file.write_text(done, json.dumps(labels), mode=0o600)
+    return said
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")
@@ -368,6 +603,10 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="verb")
     sub.add_parser("order").add_argument("words", nargs="+")
     sub.add_parser("fill")
+    led = sub.add_parser("put")
+    led.add_argument("ref")
+    led.add_argument("before", help="the row it goes before, or its number")
+    led.add_argument("--why", default="")
     one = sub.add_parser("set")
     one.add_argument("ref")
     for flag in ("--title", "--said", "--parent", "--member", "--measured", "--guess", "--due", "--waits", "--done", "--drop"):
@@ -379,6 +618,7 @@ def main(argv=None):
     root = Path(args.root).resolve()
     try:
         said = (show(root, args.top) if args.verb is None else order(root, " ".join(args.words)) if args.verb == "order" else fill(root) if args.verb == "fill"
+                else put(root, args.ref, args.before, args.why) if args.verb == "put"
                 else set_facts(root, args.ref, facts(args), args.said))
     except (ValueError, db.Wrong, db.Refused) as why:
         print(f"priorities: {why}", file=sys.stderr)

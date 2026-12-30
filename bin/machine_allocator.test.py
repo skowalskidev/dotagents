@@ -4111,6 +4111,20 @@ class AgentCap(unittest.TestCase):
             with mock.patch.dict(os.environ, env):
                 self.assertEqual(alloc.read_parked()[0]['size'], 'small')
 
+    def test_a_parked_row_takes_the_words_of_the_ask_it_does(self):
+        import obligations
+        import worker_launch
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json')), \
+                mock.patch.object(obligations, 'typed_words', side_effect=lambda ident: ('blue menu', 'blue menu, then tea') if ident == 'w-1' else None), \
+                mock.patch.object(worker_launch, 'choose', return_value=(['anthropic'], '', '')), contextlib.redirect_stdout(io.StringIO()):
+            park = lambda ident, *more: alloc.main(['park', '--state', 'queued', '--label', 'menu', '--boundary', 'work', '--cwd', temp, '--typed', ident, *more])
+            park('w-1')
+            self.assertEqual([(r['typed'], r['brief']) for r in alloc.read_parked()], [('w-1', 'Do this, asked by Simon: "blue menu". It stands in his message: "blue menu, then tea"')])
+            park('w-1', '--brief', 'mine')
+            self.assertEqual([r['brief'] for r in alloc.read_parked()], ['mine'])
+            with self.assertRaisesRegex(SystemExit, 'no open ask of his'):
+                park('w-2')
+
     def test_park_stores_the_origin_of_a_folder_another_machine_holds(self):
         """29 Dec 2026: a parked server folder carried no origin, so only a same-named folder here could say whose it is."""
         import worker_launch

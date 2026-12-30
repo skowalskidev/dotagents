@@ -1203,7 +1203,7 @@ def read_asks(got, by_id, meter):
         out.append((m["id"], {"quote": str(a["quote"]), "ask": str(a.get("ask") or a["quote"]),
                               "type": a.get("type") if a.get("type") in ("do", "question", "rule", "hold") else "do", "again": a.get("again") is True,
                               "tells": a.get("gives") == "text", "config": a.get("about") == "config", "words": [str(w) for w in a.get("words") or []],
-                              "prs": [int(n) for n in a.get("prs") or [] if str(n).isdigit()]}))
+                              "prs": [int(n) for n in a.get("prs") or [] if str(n).isdigit()], "list": on_the_list(a), **({"first": True} if goes_first(a, m["text"]) else {})}))
     return out
 
 
@@ -1245,12 +1245,40 @@ def list_asks(said, model, meter, memory):
     return [{"id": f"a{n}", **a} for n, a in enumerate(asks, 1)], [m["id"] for m in said if m["id"] not in listed]
 
 
+LISTED_RULE = """
+Give each ask two more fields.
+"list": "yes" only for a thing to do whose words say themselves WHAT to build, change, fix, remove, check or find out. "no" for merging, for sending or writing to a person, for paying or buying, and for a change in production. "unsure" for an idea or a maybe, for half a sentence, and when what it is about is only "it" or "this".
+"first": true only when he says that it goes before all his other work ("this first", "top priority", "drop everything for this"); never for the order of steps inside one ask, for "not this first", or for "ask me first"."""
+
+# Nothing but "this first": the model lists no ask in it (tried 31 Dec 2026), so the code reads it. A name goes through the model.
+MOVES_ALONE = re.compile(r"\W*(?:(?:please|ok(?:ay)?|do|make|put|and)\W+)*(?:th(?:is|at)(?: one)?|it|#\d+)\s+(?:(?:goes|comes|is|as|at|on)\s+)?(?:first|(?:the )?top(?: priority)?|number (?:1|one))"
+                         r"(?:\W+(?:please|now))?[^\w?]*", re.I)
+NOT_FIRST = re.compile(r"(?:\b(?:not|never|ask|tell|wait|me|let|show|check with)\b|n't\b)[^.;!?\n]{0,40}\b(?:first|top|number (?:1|one))\b", re.I)
+# These need his word or have a list of their own (bin/decision_ledger.py). A wrong hit only keeps a thing off the priority list: its lead still hears of it.
+NEEDS_WORD = re.compile(r"\bmerg(?:e|es|ing)\b|(?:\A|[.,;:!?\n]|\b(?:and|then|please|pls|let'?s|just|ok|okay|now|go|also|(?:can|could) you|you can|(?:you|agent|them) to|(?:need|want|have) to)\b)\W*"
+                        rf"(?:{TO_SEND.pattern}|(?:pay|buy|purchase|deploy|publish|release|ship)\b)|\b(?:write|change|update|delete|run|set|turn|switch|enable|disable|apply)\b.{{0,60}}\bprod(?:uction)?\b", re.I)
+
+
+def on_the_list(a):
+    """"yes": a thing to do that goes on the priority list. "no": it needs his word or goes to a person. "unsure": its lead decides."""
+    said = f"{a['quote']}\n{a.get('ask') or ''}"
+    return "no" if a.get("list") == "no" or NEEDS_WORD.search(said) else "yes" if a.get("list") == "yes" else "unsure"
+
+
+def goes_first(a, text):
+    """He puts it before all else, and the words before it in that sentence don't turn it round ("ask me first")."""
+    before = str(text).partition(str(a["quote"]))[0] if str(a["quote"]) in str(text) else ""
+    return a.get("first") is True and not NOT_FIRST.search(re.split(r"[.;!?\n]", before)[-1] + str(a["quote"]))
+
+
 def list_parts(text, model, now):
     """(the parts of one message, whether its first row stays). One call of the smallest model; without an answer, for an empty answer and for
     a message too long to read whole, the first row stays and nothing stands in its place."""
     if len(text) > BATCH_CHARS:
         return [], True
-    got, _ = model(LIST_RULES, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
+    if MOVES_ALONE.fullmatch(text):
+        return [dict(quote=text.strip(), ask=text.strip(), type="do", tells=False, first=True, prs=[int(n) for n in re.findall(r"(?:#|/pull/)(\d+)", text)])], False
+    got, _ = model(LIST_RULES + LISTED_RULE, f"=== m1 | {local(now)} ===\n{text}", "mechanic")
     return every_sentence(text, [a for _, a in read_asks(got, {"m1": {"id": "m1", "text": text}}, {"not his words": 0})])
 
 
@@ -1325,7 +1353,24 @@ def typed(payload, model=auditor.model):
         obligations.took(kept, "ask")
     if not quota_resume.soft_stop("claude"):
         obligations.write_parts(root, ident, *list_parts(text, model, at))
+        enlist(root)
     return ident
+
+
+def enlist(root="", send=None):
+    """What he typed goes on the one list of open work at once; what doesn't get there now goes with the next pass (_watch), which also tells
+    the lead (`send`) what nobody has yet. Without a folder: the rows of this machine's queue."""
+    import config_db
+    import priorities
+    if config_db.of_a_test():
+        return ""
+    said = []
+    for step in (lambda: priorities.enlist(root), lambda: priorities.pulls(root), lambda: send and priorities.remind(root, send)) if root else (lambda: priorities.fill_when_new(HERE.parent),):
+        try:
+            said.append(step())
+        except Exception as why:  # noqa: BLE001 - his row stands already, and a pass that fails here must not end the ones after it
+            print(f"priorities: {type(why).__name__}: {why}", file=sys.stderr)
+    return "; ".join(filter(None, said))
 
 
 # ------------------------------------------------------------------ nothing he types gets lost (30 Dec 2026)
@@ -1575,6 +1620,8 @@ def _watch(now, send):
         if root not in rows:
             obligations.take_in(root)
             rows[root] = listed_rows(root)
+    for root in ["", *{*roots.values(), *map(str, obligations.store_roots())}]:
+        enlist(root, send)
     matched = {}
     for root in set(roots.values()):
         mine = [m for m in waiting if roots[m["folder"]] == root]

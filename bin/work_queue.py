@@ -546,8 +546,7 @@ def listed_places():
 
 def place_of(job, number, repo, places):
     """Where the list puts this row, None when it does not know it. A row about a pull request has that one's place, unless it stands there itself."""
-    label = job.get('label') or ''
-    own = [got[label] for name, got in places.items() if label in got and (name == repo or repo not in places)]
+    own = [got[label] for name, got in places.items() for label in (job.get('label'), f"ob {job.get('typed')}") if label in got and (name == repo or repo not in places)]
     return min(own) if own else (places.get(repo) or {}).get('#' + number) if number else None
 
 
@@ -4343,6 +4342,7 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
         by_hand = number is not None and number == hand_pr(row) or row.get('state') == 'waiting-human'
         item = items.get(ident) if mine(row) else None
         why = ((journalled_here(row) and ended.get(ident) or ended_in_its_list(row, ident)) if ident and not item else None) or (
+            row.get('typed') and journalled_here(row) and ended.get(row['typed'])) or (
             'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None) or (
             SMOKE_FAILED if item and item.get('smoke_failed') else None)
         running = row.get('state') == 'running'

@@ -109,6 +109,27 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         with self.assertRaises(OSError):
             self.type(text, mock.Mock(side_effect=OSError("no model")))
         self.assertEqual(self.open_rows(), [text])
+        silent = mock.Mock(side_effect=AssertionError("the code reads these itself"))
+        for words, prs in (("this first", []), ("Do that one first please.", []), ("#12 first", [12]), ("make it top priority", []), ("put this at number 1", [])):
+            self.assertEqual([(p["quote"], p["first"], p["prs"]) for p in aa.list_parts(words, silent, T)[0]], [(words, True, prs)])
+        for words in ("fix the login page first", "the login page first", "first open the page", "is this first?", "this first, then the menu", "not this first", "ask me first", "wait for this first", "what goes first?"):
+            self.assertIsNone(aa.MOVES_ALONE.fullmatch(words), words)
+        for words, on_top in (("fix the menu first", True), ("#12 goes first, then the menu", True), ("ask me first", False), ("wait for me first", False), ("not this first", False), ("show me the plan first", False)):
+            for quote in (words, "first"):  # the model may quote less than the words that turn it round
+                self.assertEqual(aa.goes_first(dict(first=True, quote=quote), "Ok. " + words), on_top, words)
+        first = {"from": "m1", "quote": "the new menu page goes first", "ask": "The menu first", "type": "do", "prs": [], "first": True}
+        asked = mock.Mock(return_value=({"asks": [first, dict(first, first="maybe")], "nothing": []}, {}))
+        self.assertEqual([p.get("first") for p in aa.list_parts("the new menu page goes first today", asked, T)[0]], [True, None])
+        self.assertIn('"first": true only when', asked.call_args[0][0])
+
+    def test_only_a_clear_thing_to_do_goes_on_the_priority_list(self):
+        on = lambda words, said="yes": aa.on_the_list({"quote": words, "ask": words, "list": said})  # noqa: E731
+        for words in ("fix the login page", "make the error message shorter", "add a button to send the report", "fix the checkout, it is broken in production", "show the total to people who pay twice"):
+            self.assertEqual((on(words), on(words, None), on(words, "no")), ("yes", "unsure", "no"), words)
+        for words in ("merge #1 #2", "ok let's merge the changes which are ready", "tell the agent to merge", "send this to Ann", "please reply to the client", "pay the invoice", "ok deploy it", "turn on the flag in production"):
+            self.assertEqual(on(words), "no", words)
+
+    def test_a_message_too_long_is_not_read(self):
         long = "add the button " * (aa.BATCH_CHARS // 10)
         self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
 

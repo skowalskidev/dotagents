@@ -871,6 +871,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
+- **What he typed stands on the list at once and starts when its lead releases it.** Release it with `machine_allocator.py park --state queued --typed <id>
+  --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
+  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
+  lead gets one line with the ready command, and the list says "not handed out yet". No clock starts a worker on his words: a task that a lead already
+  works on would get a second one. A merge, a message, a payment and production give no row: they need his word. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
   A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more
