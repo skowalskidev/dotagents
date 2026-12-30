@@ -796,7 +796,7 @@ def test_legacy_platform_conflict_retains_linux_owner():
 
 test_legacy_platform_conflict_retains_linux_owner()
 
-# The only capable host takes the work at any level: a Mac shares itself.
+# The same platform requirements queue while the only capable host says no itself: a Mac's load alone refuses nothing.
 critical_mac = dict(loads, mac=dict(loads['mac'], memory_pressure_level=4))
 state, run = fake_hc(True)
 request = args(None)
@@ -805,7 +805,8 @@ with mock.patch.object(alloc, 'live_loads', return_value=(critical_mac, [])), \
         mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
         mock.patch.object(alloc, 'reserve') as reserved:
     rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
-check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'the only native host held the work back: {result}')
+check(rc == alloc.BUSY and 'critical' in result.get('error', '') and not state['runs'] and not reserved.called,
+      f'overloaded native host must queue without dispatch or reservation: {result}')
 
 # Registry/SSH/Herdr aliases accept either the caller's home path or a remote path.
 for remote in ('server', 'second-server'):
@@ -831,7 +832,7 @@ for remote in ('server', 'second-server'):
                   f'alias/path {alias}/{path}: {result}')
 registry.write_text(json.dumps({'machines':fleet}))
 
-# With the remote in setup or offline, a Mac at its critical level still takes the work.
+# A setup remote must not erase the orchestrator's own critical level in the real launch path.
 for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
     registry.write_text(json.dumps({'machines': [fleet[0], remote]}))
     state, run = fake_hc(True)
@@ -839,7 +840,8 @@ for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (f
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
             mock.patch.object(alloc, 'reserve') as reserved:
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
-    check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'no other machine, and the Mac refused: {result}')
+    check(rc == alloc.BUSY and not state['runs'] and not reserved.called,
+          f'setup or offline remote must queue instead of loading the Mac: {result}')
 registry.write_text(json.dumps({'machines': fleet}))
 
 # Ordinary direct launches wait briefly and re-read readiness before spilling to a cool Mac.
@@ -1029,7 +1031,7 @@ loads = {'mac': {'load_per_core': 3.3, 'cpu_idle_percent': 10, 'mem_available_gi
 registry.write_text(json.dumps({'machines': fleet}))
 for on, needs, reason, want in ((None, 'any', None, 'laptop'), ('here', 'any', None, None),
                                 ('vps', 'any', None, None), ('vps', 'any', 'faster', None),
-                                ('here', 'any', 'credential boundary on Mac', 'here'),
+                                ('here', 'any', 'credential boundary on Mac', None),
                                 ('vps', 'linux', None, 'vps')):
     state, run = fake_hc(True)
     request = args(on)
@@ -1069,7 +1071,7 @@ request.needs = 'any'
 with mock.patch.object(alloc, 'live_loads', return_value=(loads, [])), \
         mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]):
     rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
-check(rc == 0 and result.get('on') == 'here', f'the only machine that is on refused a portable task: {result}')
+check(rc != 0 and not state['runs'], 'setup laptop made a thrashing Mac accept a portable task')
 state, run = fake_hc(True)
 request = args('laptop')
 request.needs, request.setup = 'linux', True
@@ -1388,8 +1390,9 @@ class SmallJobStackLease(_capacity.StackTests):
         now = worker_launch.time.time()
         self.host['activity'] = {'/w/a': now, '/w/b': now}
         self.running('/w/a', '/w/b')
-        self.full('/w/a', '/w/b')
-        with self.assertRaisesRegex(_capacity.gate.Busy, 'local dev stacks in use'):
+        # the Linux count, whatever host runs this: a Mac goes past an unmeasured count one stack at a time
+        with _capacity.mock.patch.object(_capacity.gate, 'load_counts_io', return_value=False), \
+                self.assertRaisesRegex(_capacity.gate.Busy, 'local dev stacks in use'):
             _capacity.gate.stack_acquire(self.root, 'declared-small-job', '/w/new')
         self.assertNotIn('/w/new', _capacity.gate.read_stack_leases(self.root))
 
@@ -1466,19 +1469,20 @@ with tempfile.TemporaryDirectory() as backlog:
               f'a launch whose plan cannot travel was not queued here: {row}')
 
 
-# A start by name leaves a note of where it stood and never waits for its turn. A restart, a takeover
+# A start by name leaves a note of where it stood and waits only when it is told to: queued, not placed. A restart, a takeover
 # and machine setup are no new work.
 state, run = fake_hc(True)
 mine = dict(terms=[], claim=None)
-for by_name, setup, succeeds, noted in ((None, False, '', False), (mine, True, '', False), (mine, False, 'box/t1', False), (mine, False, '', True)):
+for by_name, setup, succeeds, waits, noted in ((None, False, '', '', False), (mine, True, '', '', False), (mine, False, 'box/t1', '', False),
+                                               (mine, False, '', '', True), (mine, False, '', '"a" takes the last place', True)):
     request = args(None)
     request.by_name, request.setup, request.past_queue, request.label, request.priority = by_name, setup, 'money-fault', None, None
-    with mock.patch.object(work_queue, 'start_by_name', return_value=({'past_queue': 'money-fault'}, 'money-fault', 'more value waits')) as note, \
+    with mock.patch.object(work_queue, 'start_by_name', return_value=(waits, {'past_queue': 'money-fault'}, 'money-fault', 'more value waits')) as note, \
             mock.patch.dict(os.environ, WORKER_SUCCEEDS=succeeds), \
             mock.patch.object(worker_launch, 'place_worker', side_effect=lambda a, b: (alloc.BUSY, None, 'full at ' + str(a.priority))) as place:
         rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
-    check(note.called == noted and place.called and rc == alloc.BUSY, f'a start by name went wrong: {by_name} {setup} {succeeds}')
-    check(result['error'] == 'full at ' + ('live' if noted else 'None'), f'a money fault did not get the first level: {result}')
+    check(note.called == noted and place.called != bool(waits) and rc == alloc.BUSY, f'a start by name went wrong: {by_name} {setup} {succeeds}')
+    check(result['error'] == (waits or 'full at ' + ('live' if noted else 'None')), f'a money fault did not get the first level: {result}')
     check(bool(result.get('queue_context')), f'a start that found no place is not queued: {result}')
 with tempfile.TemporaryDirectory() as backlog, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
         mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \

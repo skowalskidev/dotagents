@@ -115,7 +115,7 @@ def capacity_holds():
     root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
     if not root.exists():
         return set(), set()
-    pids = {lease['pid'] for lease in (gate.read_state(root, slot=s) for s in gate.slots(root)) if lease}
+    pids = {lease['pid'] for lease in (gate.read_state(root, slot=s) for s in gate.SLOTS) if lease}
     workspaces = {r.get('workspace') for r in gate.read_claim_records(root).values() if isinstance(r, dict)}
     workspaces |= set(gate.read_stack_leases(root))
     return pids, {w for w in workspaces if w}

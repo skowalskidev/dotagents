@@ -38,7 +38,8 @@ Commands (all read-only on the machines; only the registry and the timing log ar
                               park also takes --brief, --owner and --where mac|any: the same rows are the one work
                               queue bin/work_queue.py pops when a worker finishes (next, report, check)
   fill [--json] [--dry-run]   at every orchestrator turn boundary: at most one parked task per machine to resume or
-                              place, highest priority first, on a machine that refuses no start; exit 1 when none
+                              place, highest priority first, only on a machine that refuses nothing on two reads
+                              fill_window_min_s apart (hysteresis); exit 1 when none
   record --mode whole|split --seconds S --load-per-core L --os OS [--kind K]
   recommend [--kind K]        whole-task-per-machine or split, from clean measured runs
   cpu-slice [--apply]         this machine's user-slice CPUQuota from its cpu_budget (burstable VPS credits)
@@ -52,8 +53,8 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. No new work (start_refusal): the provider's own answer (`room`), and on Linux under MEMORY_EDGE_GIB available. Load, steal,
-   memory pressure and the number of agents never refuse: they only rank a machine (busy_reason).
+2. No new work (start_refusal): the machine's own answer (`room`), sustained steal over UNUSABLE_STEAL_PERCENT, short or
+   unread memory. Load, a busy processor and the number of agents never refuse: they only rank a machine (busy_reason).
 3. Score inside a tier = scarcest live headroom x normalized CPU capacity (LeastAllocated with
    heterogeneous CPU bandwidth). Capacity = physical cores x published Geekbench 6 single-core score;
    clock is the last fallback. Strength weighs capacity and RAM equally. Unknown speed is explicit.
@@ -88,6 +89,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
+import admission_pacing  # noqa: E402
 import finish_time  # noqa: E402
 import host_platform  # noqa: E402
 
@@ -98,12 +100,13 @@ REFUSED = 3
 # 2 concurrent sessions is its clean ceiling = cores / 2 = ram / 8 rounded down, floor 1.
 SLOT_CORES = 1  # expected CPU per placed agent session: the server ran ~11 claude sessions at 92-98% idle on 4 cores (2026-12-02)
 SLOT_RAM_GIB = 4
-# macOS counts I/O-blocked threads in its load average, so it ranks later there;
+# macOS counts I/O-blocked threads in its load average (bin/local-capacity.py LOAD_PER_CORE = 1.5);
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
 BUSY_STEAL_PERCENT = 15  # clean timing samples only; admission uses sustained unusable contention
 UNUSABLE_STEAL_PERCENT = 60
 UNUSABLE_STEAL_WINDOW_S = 300  # sustained contention, not a transient sample
+FULL_BUDGET_STEAL_PERCENT = UNUSABLE_STEAL_PERCENT
 # A local sustained CPU budget: `cpu_budget` is the allowed share of the machine's vCPUs (0..1).
 # The same value sets the user's systemd CPUQuota. Below 1 the existing load/core budget still applies;
 # at 1 a Linux worker uses measured steal and memory/swap backoff instead of a guessed load entitlement.
@@ -254,12 +257,12 @@ def reservations_path():
 
 
 def _rows(now_ts):
-    """Every live reservation row: its load charge unexpired or its priority hold (high or low work) still on."""
+    """Every live reservation row: its load charge unexpired, its priority hold (high or low work) or its growth (young) still on."""
     try:
         rows = json.loads(reservations_path().read_text())
     except (OSError, ValueError):
         return []
-    return [r for r in rows if max(r.get('expires', 0), r.get('hold', 0)) > now_ts]
+    return [r for r in rows if max(r.get('expires', 0), r.get('hold', 0), r.get('young', 0)) > now_ts]
 
 
 def _reserved(now_ts):
@@ -277,12 +280,20 @@ def apply_reservations(data, loads, now_ts):
     """Add each unexpired placement's expected load, so two `place` calls never claim one slot. A booking stands in
     for memory the probe cannot see yet: once its worker has started, working or idle at its prompt, the live
     reading holds its real use and charging it again counts it twice (2026-12-22: 12.0 GiB booked for idle watchers
-    refused a server with 13.4 of 15.6 GiB available)."""
+    refused a server with 13.4 of 15.6 GiB available). What that worker may still grow to is no use yet: it counts as a
+    young one until YOUNG_MINUTES after its placement, for the agent cap alone (agent_room_gib)."""
     def seen(row, load):
-        """Whether the worker a booking names has started."""
+        """'working', 'idle' or '' for the worker a booking names."""
         worker = (row.get('task') or {}).get('worker_name')
-        return worker and (worker in load.get('active_worker_names', []) or worker in load.get('idle_worker_names', []))
+        return worker and ('working' if worker in load.get('active_worker_names', []) else
+                           'idle' if worker in load.get('idle_worker_names', []) else '')
 
+    for row in _rows(now_ts):
+        load = loads.get(row['name'])
+        if load and row.get('young', 0) > now_ts and (seen(row, load) or row.get('expires', 0) <= now_ts):
+            load['young_workers'] = load.get('young_workers', 0) + 1   # at work, at its prompt, or never seen: 15 minutes for each
+            load['young_unseen'] = load.get('young_unseen', 0) + (not seen(row, load))
+            load['young_idle'] = load.get('young_idle', 0) + (seen(row, load) == 'idle')
     for row in _reserved(now_ts):
         load = loads.get(row['name'])
         try:
@@ -293,16 +304,94 @@ def apply_reservations(data, loads, now_ts):
             charge(load, hw)
 
 
-def charge(load, hw, *, reserve_ram=True):
+def refusal_reading(memory, load_1m, cores, swap_io_mib_s):
+    """What a refused heavy step on this machine was judged on, for its telemetry row: measured available RAM and
+    paging, the GiB still booked for placements, and the working/idle agent split. Unreadable parts are None."""
+    data = read_registry()
+    machine = next((m for m in data.get('machines', []) if m.get('local')), None)
+    load = dict(memory, load_per_core=load_1m / cores, cores=cores)
+    census = worker_census(data) if machine else None
+    if census:
+        note_workers(load, machine['name'], census)
+        apply_reservations(data, {machine['name']: load}, time.time())
+    available = memory.get('mem_available_gib')
+    known = census is not None and available is not None
+    return dict(available_gib=None if available is None else round(available, 1),
+                committed_gib=round(load.get('reserved_workers', 0) * SLOT_RAM_GIB, 1) if known else None,
+                paging_mib_s=None if swap_io_mib_s is None else round(swap_io_mib_s, 2),
+                working_agents=load.get('active_workers'), idle_agents=load.get('idle_workers'))
+
+
+def charge(load, hw, *, reserve_ram=True, ram_gib=SLOT_RAM_GIB):
     """Book one placed session's expected use on a live reading: SLOT_CORES of CPU (load per core up, idle down)
-    and SLOT_RAM_GIB of memory, so the next decision sees it before the probe does."""
+    and `ram_gib` of memory, so the next decision sees it before the probe does."""
     load['reserved_workers'] = load.get('reserved_workers', 0) + 1
     load['load_per_core'] = round(load['load_per_core'] + SLOT_CORES / hw['cores'], 12)
     if load.get('cpu_idle_percent') is not None:
         load['cpu_idle_percent'] = round(max(0.0, load['cpu_idle_percent'] - 100.0 * SLOT_CORES / hw['cores']), 1)
     if reserve_ram and type(load.get('mem_available_gib')) in (int,float):
         load.setdefault('measured_mem_available_gib',load['mem_available_gib'])
-        load['mem_available_gib'] = round(load['mem_available_gib'] - SLOT_RAM_GIB, 1)
+        load['mem_available_gib'] = round(load['mem_available_gib'] - ram_gib, 1)
+
+
+# ---------- admission pacing: a bounded ramp toward the target CPU band (bin/admission_pacing.py) ----------
+def pacing_path():
+    return registry_path().with_name('admission-pacing.json')
+
+
+def read_pacing():
+    try:
+        value = json.loads(pacing_path().read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_pacing(state):
+    try:
+        pacing_path().parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(pacing_path(), json.dumps(state), mode=0o600)
+    except OSError:
+        pass  # pacing is advisory state: a write failure leaves the hard lines in charge, never blocks a placement
+
+
+def pacing_on():
+    return os.environ.get('AGENT_ADMISSION_PACING', 'on') != 'off'
+
+
+def pace_allowance(machine, row, now_ts, t):
+    """(starts left, why none); a Mac has no band: past a line of ours it goes one start at a time (next_start_reason)."""
+    return (None, None) if on_mac(machine) else admission_pacing.allowance(row, now_ts, t)
+
+
+def apply_pacing(machines, loads, now_ts):
+    """Fold each fresh native reading into its machine's pacing state and mark the reading with pace_left (slots
+    this window) and pace_reason (why none). Runs on the RAW reading, before reservations are charged."""
+    if not pacing_on():
+        return loads
+    t = thresholds()
+    state = read_pacing()
+    for machine in machines:
+        load = loads.get(machine['name'])
+        if not load or not machine.get('audit'):
+            continue
+        limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os', 'linux'), 1.0)
+        row = admission_pacing.observe(state.get(machine['name']), admission_pacing.used_share(load, limit),
+                                       None if load_counts_io(machine, load) else load.get('load_per_core'), now_ts, t)
+        state[machine['name']] = row
+        load['pace_left'], load['pace_reason'] = pace_allowance(machine, row, now_ts, t)
+        load['pace_util'], load['pace_zone'] = row.get('ewma'), admission_pacing.zone(row, t)
+    _write_pacing(state)
+    return loads
+
+
+def record_admits(names, now_ts):
+    if not names or not pacing_on():
+        return
+    state = read_pacing()
+    for name in names:
+        state[name] = admission_pacing.admit(state.get(name), now_ts)
+    _write_pacing(state)
 
 
 def reserve(placements, now_ts, task=None, label=None):
@@ -311,9 +400,10 @@ def reserve(placements, now_ts, task=None, label=None):
     hold = {}
     if task and task.get('priority') in ('live', 'high', 'low'):
         hold = {'hold': now_ts + PRIORITY_HOLD_MINUTES * 60}
-    rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60,
+    rows = _rows(now_ts) + [dict({'name': p['name'], 'expires': now_ts + RESERVE_MINUTES * 60, 'young': now_ts + YOUNG_MINUTES * 60,
                                   'task': task, 'label': label}, **hold) for p in placements]
     _write_rows(path, rows)
+    record_admits([p['name'] for p in placements], now_ts)
     log_rows([{'t': 'placement', 'at': now(), 'epoch': now_ts, 'machine': p['name'],
                'os': p.get('os'), 'expected_throughput': p.get('expected_throughput'),
                'effective_capacity': p.get('effective_capacity'), 'free_cores': p.get('free_cores'),
@@ -996,8 +1086,11 @@ def listed_as(address, terminals=None):
 
 
 def note_workers(load, name, census):
-    """Put one machine's working and idle agents on its live reading; a list that could not be read (None) adds nothing."""
+    """Put one machine's working and idle agents on its live reading. A list that could not be read (None) is no empty machine:
+    a server then has no room (agent_room_gib). The fixtures of the tests never read one."""
     if census is None:
+        if not (os.environ.get('AGENT_ALLOCATOR_HERDR_FIXTURE') or os.environ.get('AGENT_ALLOCATOR_PROBE_FIXTURE')):
+            load['agents_unread'] = True
         return
     active, idle = census[0][name], census[1][name]
     load.update(active_workers=len(active), active_worker_names=active, idle_workers=len(idle), idle_worker_names=idle)
@@ -1360,11 +1453,90 @@ def slots(hw, machine=None):
     return max(1, min(int(hw['cores'] // SLOT_CORES), int((hw['ram_gib'] or SLOT_RAM_GIB) // SLOT_RAM_GIB)))
 
 
+AGENT_IDLE_GIB = 0.3   # what an agent at its prompt really holds: 0.2 to 0.3 GiB each, measured on both servers on 28 Dec 2026
+AGENT_GROWTH_GIB = DEDICATED_HEAVY_JOB_GIB - AGENT_IDLE_GIB   # what one that has started may still grow to: its heavy job
+KEPT_AT_SIZE = 2   # how many of those already there may still grow beside a new start, once the server holds its size
+CEILING_PER_SIZE = 2   # agents at work on a server, as a multiple of its size, whatever its memory reads now
+SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
+AGENT_START_GIB = 1.0  # what one more agent needs on such a server beside the heavy job booked for all of them
+YOUNG_MINUTES = 15   # a start keeps its growth booked this long: its stack and tests come minutes after it first shows
+
+
+def capped_by_memory(machine):
+    """A server's agent cap follows its measured memory. The orchestrator machine, where Simon works, keeps its fixed slots()."""
+    return is_dedicated(machine) or machine.get('role') == 'worker'
 
 
 def agents_held(machine, load):
-    """Agents that work on this machine now or are about to: working, or launched and not seen working yet (their booking)."""
+    """Agents that work on this machine now or are about to: working, or launched and not seen working yet (their booking).
+    One that waits at its prompt is none: it costs the memory it holds, which the reading of the machine has already."""
     return (load.get('active_workers') or 0) + load.get('reserved_workers', 0)
+
+
+def one_heavy_step(machine):
+    """True on a small machine, whose memory is booked for one heavy job at a time."""
+    return machine['audit']['hardware']['cores'] <= SMALL_CORES
+
+
+def shared_job_booked(load, successor=False):
+    """There, whether someone may still need the one heavy job: a booked start, one at work or a young one. A chat at its
+    prompt is none. A `successor` takes over one young place."""
+    young = load.get('young_workers') or 0
+    others = young - 1 if successor else young + (load.get('active_workers') or 0)
+    return load.get('reserved_workers', 0) > 0 or others > 0
+
+
+def agent_need_gib(machine, load):
+    """GiB of agent_room_gib that one more takes: a heavy job, and only an agent's own where that job is booked already."""
+    return AGENT_START_GIB if one_heavy_step(machine) and shared_job_booked(load) else DEDICATED_HEAVY_JOB_GIB
+
+
+def agent_room_gib(machine, load, successor=False):
+    """GiB of a server's RAM that no agent there may still need, or None when its memory or its agents were not read: available
+    now, less the reserve, less the heavy jobs that may still start. Where one heavy step runs at a time that is ONE job for
+    all of them together, since the others wait for it (local-capacity.py); a chat at its prompt costs the memory it holds,
+    which the reading has. On a bigger server it is a job for each booked start and what each young one may still grow to,
+    and beside one at work, a server that holds its size in agents keeps that growth for KEPT_AT_SIZE of them too: they may
+    start a heavy job, or wake, without a placement. A `successor` takes over the place and the growth of the one it replaces."""
+    free = load.get('measured_mem_available_gib', load.get('mem_available_gib'))
+    if type(free) not in (int, float) or not math.isfinite(free) or load.get('agents_unread'):
+        return None
+    ram = load.get('ram_gib') or machine['audit']['hardware'].get('ram_gib')
+    if one_heavy_step(machine):
+        booked = DEDICATED_HEAVY_JOB_GIB if shared_job_booked(load, successor) else 0
+    else:
+        young, unseen = load.get('young_workers') or 0, load.get('young_unseen') or 0
+        active, idle = (load.get('active_workers') or 0) + unseen, load.get('idle_workers') or 0
+        kept = min(KEPT_AT_SIZE, max(0, active + idle - young)) if active and active + idle >= agent_cap(machine) else 0
+        grow = max(0, young - 1) if successor else young + kept
+        booked = load.get('reserved_workers', 0) * DEDICATED_HEAVY_JOB_GIB + grow * AGENT_GROWTH_GIB
+    return round(free - dedicated_reserve_gib(ram) - booked, 2)
+
+
+def agent_ceiling(machine):
+    """Most agents at work on a server at once, however much memory reads free: 4 on the one of size 2, where the memory hold comes
+    first, 8 on the one of size 4. Memory measured now says nothing about 13 agents that grow at once, and light ones on a calm
+    server of 15.6 GiB would have reached that number and more. Over six days of readings to 28 Dec 2026, with 7 at work
+    at most on that one, it changes no verdict, so it costs nothing seen. Chats at their prompt do not count, young starts do."""
+    return CEILING_PER_SIZE * agent_cap(machine)
+
+
+def agent_cap(machine, load=None):
+    """Most agents a machine holds at once, for every priority. A server with a reading: the ones there plus those that
+    fit in agent_room_gib, up to agent_ceiling; under the ones there when their memory is short. Without a reading its size, by physical cores and
+    RAM (2 cores / 7.1 GiB -> 2; 4 / 15.6 -> 4), and the orchestrator its slots() (8 cores, 24 GiB -> 6).
+    That size was the cap until 28 Dec 2026, with idle agents in the count: "4 of 4" and "2 of 2" at 7 and 1 percent CPU beside
+    named work. It was set on 22 Dec, when 7 agents placed on 2 cores and 7.1 GiB while the box looked calm grew to load 22 and
+    7 kernel OOM kills. What stands for it now: the heavy jobs that may still start are booked (agent_room_gib), a start stays
+    young until YOUNG_MINUTES after it, the next one waits until the last is seen at work, and memory or agents that were
+    not read are no room."""
+    if not capped_by_memory(machine):
+        return slots(machine['audit']['hardware'], machine)
+    if load is None:
+        hw = machine['audit']['hardware']
+        return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
+    room = agent_room_gib(machine, load)
+    return max(0, min(agent_ceiling(machine), agents_held(machine, load) + int((room or 0) / agent_need_gib(machine, load))))
 
 
 def account_login(load, task, machine=None):
@@ -1682,7 +1854,7 @@ def cpu_steal_fraction(load):
 
 
 def cpu_contention_reason(machine, load):
-    """CPU steal discounts throughput; a sustained unusable Linux sample ranks a machine last."""
+    """CPU steal discounts throughput; only a sustained unusable Linux sample refuses work."""
     if (machine.get('audit') or {}).get('os') != 'linux':
         return None
     average = load.get('steal_percent')
@@ -1697,7 +1869,7 @@ def cpu_contention_reason(machine, load):
 
 
 def budget_reason(machine, load):
-    """Sustained unusable steal, and on a full-budget worker its unread or short memory: it ranks last."""
+    """Sustained unusable steal, and on a full-budget worker its unread or short memory. Load is no reason."""
     contention = cpu_contention_reason(machine, load)
     if contention:
         return contention
@@ -1722,8 +1894,25 @@ def load_counts_io(machine, load):
             and math.isfinite(idle) and idle >= thresholds()['busy_idle_percent'])
 
 
+def on_mac(machine):
+    """A processor line or pacing band of ours refuses no start on a Mac: macOS shares a busy processor itself and its
+    load counts disk wait (Simon 30 Dec 2026, "the MacBook already self regulates"). Linux servers keep theirs for placing
+    work; none refuses a step that is there already (bin/local-capacity.py host_reading)."""
+    return (machine.get('audit') or {}).get('os') == 'macos'
+
+
+def next_start_reason(unseen, load):
+    """'Start one, read, then the next', the one meaning of it: past a line or count of ours the next start goes when
+    the last one is seen at work and the kernel level is not critical. `unseen`: started, not seen at work yet."""
+    if (load.get('memory_pressure_level') or 0) >= 4:
+        return 'macOS memory pressure is critical'
+    if unseen:
+        return 'the last start is not seen at work yet, one start at a time'
+    return None
+
+
 def busy_reason(machine, load):
-    """Why a machine is no first choice now, or None: it ranks after the others (only start_refusal refuses).
+    """Why a machine is no first choice now, or None: it ranks after the others, and only start_refusal's part refuses.
     CPU idle now decides CPU when measured; the load average is only the fallback, because it lags on Linux and counts
     I/O-blocked threads on macOS."""
     budget = turns_away(load) or budget_reason(machine, load) or cpu_contention_reason(machine, load)
@@ -1745,30 +1934,16 @@ def busy_reason(machine, load):
 
 
 def start_refusal(machine, load):
-    """Why no new work starts there now, or None: the provider's own answer, or the kernel's edge. Load, steal, memory pressure
-    and the number of agents only rank a machine (busy_reason): it shares itself."""
-    return turns_away(load) or memory_edge_reason(load, machine)
-
-
-MEMORY_EDGE_GIB = 1.0  # the one memory line that holds work: under it the Linux kernel would kill somebody's work
-
-
-def memory_edge_reason(load, machine=None):
-    """Why nothing heavy starts, or None: a Linux machine with under MEMORY_EDGE_GIB of memory available now, as measured and not
-    as booked. A Mac makes room itself (Simon, 30 Dec 2026: "even when it's full, it will automatically prioritize and make
-    room for what you start", "the MacBook already self regulates"), and an unread number is no reason."""
-    free = load.get('measured_mem_available_gib', load.get('mem_available_gib'))
-    if (load.get('memory_pressure_level') is not None or ((machine or {}).get('audit') or {}).get('os') == 'macos'
-            or type(free) not in (int, float) or not 0 <= free < MEMORY_EDGE_GIB):
-        return None
-    return 'available memory %.1f GiB, under %g, where the kernel starts to kill work' % (free, MEMORY_EDGE_GIB)
+    """Why no new work starts there now, or None. Load, processor and the number of agents only rank a machine
+    (busy_reason): the kernel shares a busy one itself."""
+    return turns_away(load) or budget_reason(machine, load) or thrash_reason(load, machine)
 
 
 def thrash_reason(load, machine=None):
-    """Why memory is short, or None. It ranks a machine after the others and starts the parking of idle chats
-    (bin/session_park.py); it refuses nothing (memory_edge_reason does). A Mac that states its pressure level is short at
-    critical only. Without a level (Linux, or a Mac level unread) the measured lines apply: PSI memory, swap paging,
-    available RAM under the floor. Swap IN USE is never a reason on its own: both kernels leave
+    """Memory's no to new work, or None. A Mac that states its pressure level refuses at critical only: warn, little
+    available RAM and swap paging are lines of ours there and refuse nothing (Simon 30 Dec 2026; past the paging line
+    placement goes one start at a time). Without a level (Linux, or a Mac level unread) the measured lines apply: PSI
+    memory, swap paging, available RAM under the floor. Swap IN USE is never a reason on its own: both kernels leave
     old pages in swap for hours after a squeeze ends (2026-12-16: a 24 GiB Mac at 9.6/11 GiB swap, pressure normal,
     6.5 GiB available and 54% free was deferred for over 2 hours by a swap-percent line)."""
     t = thresholds()
@@ -1783,7 +1958,7 @@ def thrash_reason(load, machine=None):
         return 'invalid native available RAM sample; refresh native load'
     level = load.get('memory_pressure_level')
     if (level or 0) >= 4:
-        return 'macOS memory pressure critical'
+        return 'macOS memory pressure critical; queue heavy work'
     return None if level is not None else _memory_line_reason(load, machine, physical, t)
 
 
@@ -1942,14 +2117,18 @@ def stretch(machine, load):
 # CPU near 100% with no memory stall is saturated but productive.
 # The orchestrator has no CPU-percent cap (Simon 2026-12-02: "There shouldn't be a cap ... still allow it to be to
 # 100"): once workers are full it takes work too.
-# `fill` resumes a parked (paused or queued) task as soon as its machine refuses no start
+# fill_*: `fill` resumes a parked (paused or queued) task only when its machine stays free with headroom to spare
 # (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got free capacity at any moment ... within
 # reason to keep things moving but don't overoptimise"; evidence: the 4-core box at 67% idle, 0.36 per core for hours
-# while five paused workers waited on a manual "resume heavy").
+# while five paused workers waited on a manual "resume heavy"). fill_window_min_s / fill_window_max_s:
+# hysteresis, free on two reads at least min apart with no read gap over max, so a passing dip never starts work.
 THRESHOLDS = {'running_min_remaining_s': 1800, 'running_min_saturated_s': 600, 'split_min_slice_s': 900,
               'busy_swap_mib_s': host_platform.SWAP_THRASH_MIB_S, 'busy_idle_percent': 15,
               'park_idle_min': 30, 'park_batch': 4, 'park_settle_s': 20, 'park_min_gain_gib': 0.1, 'busy_psi_memory': 20,
-              'worker_full_idle_percent': 5}
+              'worker_full_idle_percent': 5, 'fill_window_min_s': 120,
+              'fill_window_max_s': 1800,
+              **{k: v for k, v in admission_pacing.DEFAULTS.items() if k != 'backlog_load_per_core'},
+              'backlog_load_per_core': 1.5}
 
 
 def thresholds():
@@ -2121,13 +2300,12 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     # orchestrator, a strong machine before a weak one, then the most headroom. No fixed "servers first".
     # The orchestrator still comes last in two cases: Mac-only work is waiting for it (mac_waits), and low work.
     # Tiers only name what was picked: 0 a strong worker, 1 a weak one, 2 the orchestrator, 3 a weak orchestrator for
-    # a big task; 4 past its line, most headroom first, only when none has room; 5 short of memory;
-    # 6 the orchestrator for low work.
-    # Mac-only work (iOS native) has only the orchestrator eligible.
+    # a big task; 4 every machine past its line and not thrashing, most headroom first, only when none has room.
+    # A machine short of memory takes no new work. Mac-only work (iOS native) has only the orchestrator eligible.
     # Three task fields bend this (references/parallelization.md § Place tasks across machines):
     # prefer: Simon's placement word ("on remote", "on this machine") names the first choice, never a cap: it wins
     #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
-    # priority 'high': first claim on a capable worker with headroom; the orchestrator is spill capacity.
+    # priority 'high': first claim on a capable worker with headroom; the orchestrator is spill capacity. Memory still holds.
     # measure: a timing or performance run places like normal work on the least-loaded eligible machine and runs its
     #   arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
     #   A/B) waits for a machine under its busy line. Its placement carries the load it ran at.
@@ -2159,6 +2337,9 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             if spent:  # free CPU without a free account starts a worker that must stop again
                 busy[machine['name']] = spent
                 continue
+            if load.get('pace_reason') and not (high or native or measure):
+                busy[machine['name']] = load['pace_reason']
+                continue
             yields = high and any(r['name'] == machine['name'] for r in low_rows)
             # A loaded orchestrator, or one that pages, comes after every machine with room; it is never refused.
             last = lead and not native and not yields and (
@@ -2179,10 +2360,8 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             else:
                 busy.pop(machine['name'], None)
                 tier = (2 if strong or task['size'] == 'small' else 3) if lead else (0 if strong else 1)
-            if budget_reason(machine, load) or thrash_reason(load, machine):
-                tier = 5  # short of memory or of processor time the provider takes away: after every busy machine
             if low and lead and any_worker:
-                tier = 6  # after every worker, full and short ones included
+                tier = 5  # after every worker, full ones included
             limit = BUSY_LOAD_PER_CORE.get(machine['audit'].get('os'), 1.0)
             score = (expected_throughput(machine, load, median_single)['expected_throughput'] / max_logical_capacity
                      if measured else headroom(load, hw, limit))
@@ -2262,6 +2441,10 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                                      'balance_plan': selected_plan,
                                      'account_login': account_login(load, task, machine) or {},
                                      'login': {'agent': task['agent'], 'boundary': task['boundary']}})
+        if load.get('pace_left') is not None and not (high or native or measure):
+            load['pace_left'] -= 1
+            if load['pace_left'] <= 0:
+                load['pace_reason'] = load.get('pace_reason') or 'paced: this window\'s admission step is used'
         if high:
             result['yield'] += [{'label': r.get('label'), 'from': machine['name']}
                                 for r in low_rows if r['name'] == machine['name']]
@@ -2391,34 +2574,56 @@ def read_parked():
         return []
 
 
-def fill_reason(machine, load):
-    """Why a machine cannot take one more parked task now, or None: his sleep order, no reading, or what refuses any start
-    there (start_refusal)."""
+def fill_window_path():
+    return registry_path().with_name('fill-window.json')
+
+
+def fill_reason(machine, load, machines, ram_gib=SLOT_RAM_GIB):
+    """Why a machine cannot take one more parked task now, or None: what refuses any start there (start_refusal) with this
+    task's memory on it. Load and the agents there are no reason. `ram_gib`: what the task itself grows to, for one that is
+    measured smaller than a slot; the floor that stays free is the same."""
     if quiet_active(machine.get('_quiet_order')):
         return 'machine quiet by verified sleep order'
     if not load or not machine.get('audit'):
         return 'unreachable'
-    if not (machine['audit'].get('hardware') or {}).get('cores'):
+    hw = machine['audit'].get('hardware') or {}
+    if not hw.get('cores'):
         return 'no hardware audit'
-    return start_refusal(machine, load)
+    after = dict(load)
+    charge(after, hw, ram_gib=ram_gib)
+    return start_refusal(machine, after)
 
 
-def fill_decision(machines, loads, parked, held, now_ts):
-    """(picks, notes): at most ONE parked task per machine and call, by value (work_queue.by_value), on each machine whose
-    fill_reason is None. A queued task with no machine goes to the first of them, through `place`, which keeps every hard
-    filter."""
-    notes, picks, ready = {}, [], []
+def fill_decision(machines, loads, parked, held, window, now_ts):
+    """(picks, notes, window): at most ONE parked task per machine whose free window held, by value
+    (work_queue.by_value). A machine is in its window when fill_reason is None on this read and on a read at least
+    fill_window_min_s earlier, with no gap over fill_window_max_s between reads; a pick restarts its window, so the
+    next start waits for a fresh sustained-free reading that includes the task just resumed (no thrash). Low work
+    never resumes on a machine holding high work (it yields, as in place). A queued task with no machine goes to
+    the first machine in its window, through `place`, which keeps every hard filter."""
+    t = thresholds()
+    window, notes, picks, ready = dict(window), {}, [], []
     silent = {name: why for name, load in loads.items() if (why := turns_away(load)) and not room(load).get('no')}
     loads = {name: unasked(load) if name in silent else load for name, load in loads.items()}
     for m in machines:
         name = m['name']
-        why = fill_reason(m, loads.get(name))
+        why = fill_reason(m, loads.get(name), machines)
+        prev = window.get(name)
         if why:
+            window.pop(name, None)
             notes[name] = why
-        else:
-            ready.append(name)
+            continue
+        if not prev or now_ts - prev['last'] > t['fill_window_max_s']:
+            prev = {'free_since': now_ts}
+        window[name] = {'free_since': prev['free_since'], 'last': now_ts}
+        waited = now_ts - prev['free_since']
+        if waited < t['fill_window_min_s']:
+            notes[name] = 'free, window opening: re-check after %ds' % (t['fill_window_min_s'] - waited)
+            continue
+        ready.append(name)
     import work_queue
     queue = [row for row, _, _ in work_queue.by_value(parked, now_ts)]
+    high_on = {r['name'] for r in held if urgent((r.get('task') or {}).get('priority'))}
     import worker_launch
     used = set()
     for row in queue:
@@ -2449,9 +2654,11 @@ def fill_decision(machines, loads, parked, held, now_ts):
         for machine in machines:
             name = machine['name']
             if name not in ready or name in used:
-                excluded[name] = 'takes no further task in this call'
+                excluded[name] = 'outside the free window'
             elif name in silent and row.get('state') != 'paused':  # a paused one lives there, and no answer may hold it for ever
                 excluded[name] = silent[name]
+            elif row.get('priority') == 'low' and name in high_on:
+                excluded[name] = 'higher priority work is held'
         task['_unavailable_checkouts'] = excluded
         for agent in [task['agent'], *work_queue.other_agents(pinned, task['agent'])]:
             result = queued_placement(dict(task, agent=agent), machines, loads, held)
@@ -2459,11 +2666,12 @@ def fill_decision(machines, loads, parked, held, now_ts):
                 name = result['placements'][0]['name']
                 used.add(name)
                 picks.append(dict(row, agent=agent, to=name))
+                window.pop(name, None)
                 break
     for name in ready:
         if name not in used:
             notes.setdefault(name, 'free, nothing parked for it')
-    return picks, notes
+    return picks, notes, window
 
 
 # ---------- the hold file: what goes first on a machine ----------
@@ -2996,16 +3204,18 @@ def capacity_rows(machines, loads, parked, now_iso=None):
         if not load or not m.get('audit'):
             continue
         rows.append({'t': 'cap', 'at': at, 'machine': m['name'],
-                     'free': fill_reason(m, load) is None, 'quiet': quiet_active(m.get('_quiet_order')),
+                     'free': fill_reason(m, load, machines) is None, 'quiet': quiet_active(m.get('_quiet_order')),
                      'over': bool(thrash_reason(load, m)),
-                     'agents': agents_held(m, load), 'idle_agents': load.get('idle_workers'),
+                     'agents': agents_held(m, load), 'agent_cap': agent_cap(m, load), 'idle_agents': load.get('idle_workers'),
                      'mem_available_gib': load.get('measured_mem_available_gib', load.get('mem_available_gib')),
                      'parked': len([r for r in parked if r.get('machine') in (None, m['name'])]),
                      'waiting': len([r for r in parked if startable(r) and r.get('machine') in (None, m['name'])]),
                      'slow': (load.get('heavy') or {}).get('slow'), 'first': (load.get('heavy') or {}).get('first'),
                      'kept_here': (load.get('heavy') or {}).get('day'),
                      'first_wait_s': ((load.get('heavy') or {}).get('first') or [None])[0],
-                     'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent')})
+                     'load_per_core': load.get('load_per_core'), 'cpu_idle_percent': load.get('cpu_idle_percent'),
+                     'util': load.get('pace_util'), 'zone': load.get('pace_zone'),
+                     'paced': bool(load.get('pace_reason'))})
     return rows
 
 
@@ -3115,6 +3325,7 @@ def live_loads(data):
                 changed.append(machine['name'])
     if changed:
         save_audits(data, changed)
+    apply_pacing(data['machines'], loads, time.time())
     return loads, changed
 
 
@@ -3373,7 +3584,7 @@ def observation_readings(root, publish=None):
                 values['eligibility_reason'] = 'hardware audit or reservation inventory unavailable'
             else:
                 stage = 'capacity'
-                full = fill_reason(machines[name], loads[name])
+                full = fill_reason(machines[name], loads[name], list(machines.values()))
                 values['available'] = full is None
                 counted = causes.get(name) or []
                 open_here = bool(pending) and values['available'] and quota is False and isinstance(audit.get('capabilities'), dict)
@@ -3658,8 +3869,9 @@ def capacity_line(machines, loads):
             continue
         metrics = expected_throughput(machine, load)
         workers = load.get('active_workers')
-        parts.append('%s: agents %s, %s vCPU, free CPU %.1f, effective capacity %.0f' % (
-            machine['name'], agents_held(machine, load) if workers is not None else '?', hw['cores'],
+        parts.append('%s: agents %s of %d, %s vCPU, heavy slots %s, free CPU %.1f, effective capacity %.0f' % (
+            machine['name'], agents_held(machine, load) if workers is not None else '?', agent_cap(machine, load), hw['cores'],
+            slots(hw, machine),
             metrics['free_cores'], metrics['effective_capacity'] * CPU_SPEED_UNIT))
     return 'Tasks / capacity: ' + '; '.join(parts)
 
@@ -4104,9 +4316,13 @@ def cmd_fill(args):
         loads, _ = live_loads(data)
         now_ts = time.time()
         apply_reservations(data, loads, now_ts)
+        try:
+            window = json.loads(fill_window_path().read_text())
+        except (OSError, ValueError):
+            window = {}
         parked = read_parked()
         paused = [r for r in parked if r.get('state') == 'paused']
-        picks, notes = fill_decision(data['machines'], loads, paused, _held(now_ts), now_ts)
+        picks, notes, window = fill_decision(data['machines'], loads, paused, _held(now_ts), window, now_ts)
         queue_command = None
         if data['machines'] and any(r.get('state', 'queued') == 'queued' for r in parked):
             import shlex
@@ -4116,6 +4332,7 @@ def cmd_fill(args):
         hold_lines = run_hold_sync(data, now_ts, dry_run=args.dry_run)
         if not args.dry_run:
             log_rows(capacity_rows(data['machines'], loads, parked))
+            _write_rows(fill_window_path(), window)
             done = {p['label'] for p in picks}
             _write_rows(parked_path(), [r for r in parked if r.get('state') != 'paused' or r.get('label') not in done])
             for p in picks:
@@ -5168,9 +5385,9 @@ def main(argv=None):
     p.add_argument('--tolerance', type=float, default=0.02)
     p.set_defaults(fn=cmd_ab_verdict)
     p = sub.add_parser('fill', help='resume at most one paused task per machine; fresh queued tasks use work_queue.py next: the machine '
-                       'refuses no start; exit 0 with picks, 1 with none')
+                       'free with a reserve slot on two reads a window apart; exit 0 with picks, 1 with none')
     p.add_argument('--json', action='store_true')
-    p.add_argument('--dry-run', action='store_true', help='decide without recording the picks')
+    p.add_argument('--dry-run', action='store_true', help='decide without recording the window or the picks')
     p.set_defaults(fn=cmd_fill)
     p = sub.add_parser('balance-audit', help='per machine: role, capabilities, logins, live state; flags Linux-capable '
                        'work on the orchestrator while a worker has room (exit 1 when any is flagged)')

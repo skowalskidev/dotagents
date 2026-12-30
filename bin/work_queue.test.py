@@ -21,7 +21,7 @@ SOURCE = HERE / 'work_queue.py'
 _T = Path(tempfile.mkdtemp())
 os.environ.update(AGENT_MACHINE_REGISTRY=str(_T / 'machines.json'), AGENT_OBLIGATION_EVENTS=str(_T / 'ev.jsonl'))
 # The fixtures hold codex logins: a launching chat's native provider marker (CLAUDECODE inside Claude Code) must
-# not pick the queue's agent.
+# not pick the queue's agent, and admission pacing state must not carry from one test's loads into the next.
 for _name in ('CLAUDECODE', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID', 'AGENT_MODEL_PROVIDER'):
     os.environ.pop(_name, None)
 os.environ['AGENT_ADMISSION_PACING'] = 'off'
@@ -493,7 +493,7 @@ class ReadyMachine(unittest.TestCase):
     def test_ready_event_preserves_quota_and_capacity_holds(self):
         machine = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 8, 'ram_gib': 32}})
         for quota, load, reason in ((True, {}, 'quota'),
-                                    (False, dict(load_per_core=3, mem_available_gib=.5), 'headroom')):
+                                    (False, dict(load_per_core=3, swap_io_mib_s=13.3), 'headroom')):
             rows = [row('portable')]
             with patch.object(wq, 'machines_by_name', return_value={'box': machine}), \
                     patch.object(wq.alloc, 'read_parked', return_value=rows), \
@@ -639,8 +639,8 @@ class FleetDispatch(unittest.TestCase):
 
     def test_nothing_fits_anywhere_preserves_priority_and_state(self):
         rows = [row('fix tests', owner='box/t9'), row('native', 'high', where='mac')]
-        hot = dict(LOAD, mem_available_gib=.5)
-        r, why, _, _ = wq.take_next(rows, {}, 'box', machines=MACHINES, loads={'mac': None, 'box': hot}, hold=False)
+        hot = dict(LOAD, load_per_core=5, swap_io_mib_s=14)
+        r, why, _, _ = wq.take_next(rows, {}, 'box', machines=MACHINES, loads={'mac': hot, 'box': hot}, hold=False)
         self.assertIsNone(r)
         self.assertIn('fix tests', why)
         self.assertIn('native', why)
@@ -821,7 +821,7 @@ class AutomaticBacklog(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]['size'], rows[0]['platform'], rows[0]['boundary']), ('small', 'any', 'work'))
         hot = {k: dict(LOAD, mem_available_gib=.5) for k in MACHINES}
-        hot['mac'] = None  # it takes work at any load and memory, so here it is off
+        hot['mac']['memory_pressure_level'] = 4  # load alone keeps nothing off the Mac: only what the kernel says
         with patch.object(wq, 'provider_hold', return_value=False):
             picked, why, rows, workers = wq.take_next(rows, {}, 'box', machines=MACHINES,
                                                       loads=hot, hold=False, reserve=False)
@@ -1643,7 +1643,8 @@ class ProactiveReconciliation(unittest.TestCase):
                     return exc.code, out.getvalue()
         def pick(label='other'):
             rows = [dict(row(label), agent='codex', cwd=root)]
-            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': None}, wq.now_ts())  # only the box is on
+            mac = dict(LOAD, memory_pressure_level=4)  # the Mac says no itself, so only the box is left
+            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': mac}, wq.now_ts())
             return placed and placed['placements'][0]['name'], why
         self.assertEqual(pick()[0], 'box')
         self.assertEqual(command('--hours', '1')[0], 0)
@@ -1941,7 +1942,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 argv[argv.index('wake')] = 'next-wake'
                 wq.write(wq.alloc.read_parked() + [dict(row(f'check {i}'), agent='codex', cwd=root) for i in range(2)])
                 with patch.object(wq.alloc, 'live_loads', side_effect=lambda data:
-                                  ({m['name']: dict(LOAD, mem_available_gib=.5) for m in data['machines']}, [])):
+                                  ({m['name']: dict(LOAD, swap_io_mib_s=20) for m in data['machines']}, [])):
                     self.assertEqual(event()[1]['launched_count'], 0)
                 reconcile = wq.reconcile_event
                 def interrupted(sub_event):
@@ -3179,7 +3180,7 @@ class StalledOwnership(unittest.TestCase):
         from contextlib import redirect_stdout
         why = 'held: ' + 'no room; ' * 50
         fleet = {'mac': {'state': 'ready', 'audit': {'hardware': {'cores': 4, 'ram_gib': 16}}}}
-        with patch.object(wq, 'machines_by_name', return_value=fleet), patch.object(wq.alloc, 'slots', return_value=2), \
+        with patch.object(wq, 'machines_by_name', return_value=fleet), patch.object(wq.alloc, 'agent_cap', return_value=2), \
                 patch.object(wq.alloc, 'recover_sleep_references'), patch.object(wq.alloc, 'read_registry', return_value={}), \
                 patch.object(wq.alloc, 'read_quiet', return_value=None), patch.object(
                 wq, 'reconcile_event', side_effect=[{'launched': True, 'held': 'other'}, {'held': why}]), patch.object(
@@ -4129,7 +4130,8 @@ class ValueAndCap(unittest.TestCase):
         self.assertLess(reminder.index('finish-501'), reminder.index('tidy'))
         self.assertIn('loses 40 buyers a week', reminder)
         self.assertEqual(wq.select(rows, MACHINES, wq.fleet_loads(), self.ts, holds=[])[0]['label'], 'finish-501')
-        picks = wq.alloc.fill_decision([BOX], {'box': dict(LOAD)}, [dict(r, boundary='work') for r in rows], [], self.ts)[0]
+        window = {'box': {'free_since': self.ts - 900, 'last': self.ts - 300}}
+        picks = wq.alloc.fill_decision([BOX], {'box': dict(LOAD)}, [dict(r, boundary='work') for r in rows], [], window, self.ts)[0]
         self.assertEqual([p['label'] for p in picks], ['finish-501'])
 
     # --- what is in work: a number, never a hold
@@ -4409,6 +4411,12 @@ class ValueAndCap(unittest.TestCase):
         got = self.launch(crew, more=[self.job('finish-506')])[2][0].placement_evidence
         self.assertIs(got['in_value_order'], False, 'the log says that more value was waiting')
 
+    def one_place(self):
+        """Room for one start on the whole fleet, so two jobs want the same place."""
+        place = patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': None, 'box': dict(LOAD, mem_available_gib=6)})
+        place.start()
+        self.addCleanup(place.stop)
+
     # --- a start by name
     def by_name(self, label, rows=(), reason=None, terms=(), **job):
         wq.write(list(rows), {})
@@ -4418,14 +4426,35 @@ class ValueAndCap(unittest.TestCase):
         crew = self.crew(*range(601, 631))
         self.pr(505, effect=-40)
         self.pr(506, effect=3)
-        evidence, reason, note = self.by_name('finish-505', [self.job('finish-506')], terms=crew)
-        self.assertEqual((evidence['in_value_order'], evidence['prs_in_work'], reason, note), (True, 30, None, ''))
-        evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')], terms=crew)
-        self.assertFalse(evidence['in_value_order'])
+        waits, evidence, reason, note = self.by_name('finish-505', [self.job('finish-506')], terms=crew)
+        self.assertEqual((waits, evidence['in_value_order'], evidence['prs_in_work'], reason, note), ('', True, 30, None, ''))
+        waits, evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')], terms=crew)
+        self.assertEqual((waits, evidence['in_value_order']), ('', False), 'there is room for both')
         self.assertRegex(note, '"finish-505" waits and is worth more .loses 40 buyers a week.*; this one: expects .3 buyers')
-        evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')], 'he waits for it on the phone', terms=crew)
-        self.assertEqual((evidence['past_queue'], evidence['in_value_order'], note), ('he waits for it on the phone', False, ''), 'any reason in words will do')
         self.assertEqual(self.log('start-refused'), [])
+
+    def test_a_start_by_name_waits_only_when_more_value_wants_the_last_place(self):
+        crew = self.crew(501)
+        self.pr(505, effect=-40)
+        self.pr(506, effect=3)
+        better = self.job('finish-505')
+        self.one_place()
+        waits, evidence, _, note = self.by_name('finish-506', [better], terms=crew)
+        self.assertRegex(waits, '"finish-505" .loses 40 buyers a week.*takes the last place; this one: expects .3 buyers')
+        self.assertEqual((evidence['in_value_order'], note), (False, ''))
+        self.assertEqual([(r['kind'], r['label'], r['path'], r['prs_in_work']) for r in self.log('start-refused')],
+                         [('order', 'finish-506', 'worker_launch', 1)])
+        self.assertIn('finish-505', self.log('start-refused')[0]['first'])
+        self.assertEqual(self.by_name('finish-505', [self.job('finish-506')], terms=crew)[0], '', 'it stands first itself')
+        waits, evidence, reason, note = self.by_name('finish-506', [better], 'he waits for it on the phone', terms=crew)
+        self.assertEqual((waits, evidence['past_queue'], evidence['in_value_order'], note), ('', 'he waits for it on the phone', False, ''),
+                         'any reason in words will do')
+        for held in (dict(better, boundary=None), dict(better, machine='gone')):
+            self.assertEqual(self.by_name('finish-506', [held], terms=crew)[0], '', 'what cannot start now takes no place')
+        self.assertEqual(self.by_name('read the logs', [better], terms=crew)[0], '', 'no pull request and no project branch')
+        self.assertEqual(self.by_name('verify 501', [better], terms=crew)[0], '', 'its pull request is in work')
+        with patch.object(wq, 'quota_hold', return_value=True):
+            self.assertEqual(self.by_name('finish-506', [better], terms=crew)[0], '', 'a paused queue starts nothing by itself')
 
     def test_what_is_not_more_value_that_waits(self):
         self.pr(505, effect=-40)
@@ -4433,8 +4462,8 @@ class ValueAndCap(unittest.TestCase):
         better = self.job('finish-505')
         for held in (dict(better, discovery_hold='waits for his answer'), dict(better, state='waiting-human'), dict(better, state='paused', worker='box/t1'),
                      dict(self.job('hot', priority='live'), cwd='/x/dev/other'), dict(better, owner='box/t3')):
-            self.assertEqual(self.by_name('finish-506', [held])[2], '', held)
-        self.assertEqual(self.by_name('new-page', [self.job('old page', at=self.ts - 9 * 86400)], brief='Branch: feat/new-page')[2], '',
+            self.assertEqual(self.by_name('finish-506', [held])[3], '', held)
+        self.assertEqual(self.by_name('new-page', [self.job('old page', at=self.ts - 9 * 86400)], brief='Branch: feat/new-page')[3], '',
                          'worth the same, only older')
 
     def test_a_refused_start_keeps_its_reason_and_its_place(self):
@@ -4552,10 +4581,12 @@ class TaskCounts(unittest.TestCase):
         self.assertEqual((got['tasks']['#501']['starts'], got['tasks']['#501']['over_min']), (1, None))
         self.assertIn('how 1 starts by hand ended', got['missing'])
 
-    def test_the_most_agents_at_once_on_a_machine(self):
-        cap = lambda name, agents, ago=60: ('cap', ago, dict(machine=name, agents=agents))
+    def test_a_machine_over_its_cap_counts_and_one_at_its_cap_does_not(self):
+        cap = lambda name, agents, ago=60: ('cap', ago, dict(machine=name, agents=agents, agent_cap=4))
         got = self.counts(cap('a', 5), cap('a', 2), cap('b', 4), cap('c', 9, 3000))
-        self.assertEqual(got['machines'], {'a': 5, 'b': 4})
+        self.assertEqual(got['machines'], {'a': (5, 4), 'b': (4, 4)})
+        self.assertEqual(wq.task_totals(got)['overloaded'], 1)
+        self.assertIsNone(wq.task_totals(self.counts())['overloaded'], 'no reading was shown as 0')
 
     def test_a_role_shows_its_open_work_and_its_answer_times(self):
         def r(t, i, ago, **more):
@@ -4587,7 +4618,7 @@ class TaskCounts(unittest.TestCase):
         text = self.shown('--tasks')
         self.assertTrue(text.startswith('#501: 1 started, 1 false start, 0 min waited; stopped: no live worker\n#503: 80 min waited\n#502: 1 started'), text)
         for words in ('2 starts, 1 false starts, 1 stopped, 0 started again', 'over the expected finish: not logged; waited before the start: 80 min',
-                      'messages that waited over 30 min for an answer: not logged', 'not logged: messages between agents'):
+                      'agents: not logged; messages that waited over 30 min for an answer: not logged', 'not logged: messages between agents'):
             self.assertIn(words, text)
         self.assertIn('in value order', self.shown('--counts'))
         self.assertIn('2 starts, 1 false starts', self.shown('--counts'))

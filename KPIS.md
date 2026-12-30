@@ -298,7 +298,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Speed | Stale items older than 1 h: background tasks with no output and no live wait beacon, stalled queue workers | = 0 | `bin/supervisor.py` (one reconcile pass per turn, reaper tick and Linux timer) proposes each stop or re-queue to its owning session, which applies it with a visible command; its `kpi.json` feeds the SessionStart line `hooks/config-status.sh` prints when missed |
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `bin/kpi.py` → `speed.repeatedChecks` (the practice: an input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
 | Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
-| Speed | Minutes the first item waited for a machine, last day | = 0 | `bin/finish_time.py` summary per machine → `kpi.py day line` |
+| Speed | Minutes the first item waited for a machine, last day | = 0 | `bin/finish_time.py` summary per machine → `kpi.py day line`; the hold is `machine_allocator.first_here` |
 | Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them |
 | Business | Share of heavy-step time used by the first three items | up | `bin/finish_time.py` summary → `kpi.py day line` |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |

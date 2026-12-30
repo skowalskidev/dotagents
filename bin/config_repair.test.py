@@ -58,7 +58,8 @@ class Case(unittest.TestCase):
         import config_home, config_rooms, obligations  # noqa: E401
         self.real_week = getattr(cr, "fresh_week", None)
 
-        def take(agent, area=None, lease="", cwd=None, ident=None, home=None):
+        def take(agent, area=None, lease="", cwd=None, ident=None, home=None, ram_gib=None):
+            self.assertEqual(ram_gib, cr.AGENT_GIB)
             self.homes.append(home)
             got = self.base("do", "task_claim", area=area, id=ident)[1]["rows"]
             return (0, {"task": dict(got[0])}) if got else (3, {"why": "nothing fits"})
@@ -343,7 +344,7 @@ class Queue(Case):
             waited.clear()
             self.at(T0)
             cr.write("again.json", {"at": T0 - 5, "until": until})
-            with mock.patch.object(config_rooms, "machine_room", lambda: {"free": free(clock[0])}):
+            with mock.patch.object(config_rooms, "machine_room", lambda gib: {"free": gib == cr.AGENT_GIB and free(clock[0])}):
                 return cr.quiet_look(sleep, lambda: clock[0])
         self.assertTrue(look(lambda t: t >= 60))
         self.assertEqual((clock[0], waited, cr.again_due()), (60, [False] * 3, True), "one look at a time, and the pass after it is due")
@@ -386,7 +387,7 @@ class Queue(Case):
             def take(*a, **k):
                 claims.append(clock[0])
                 return (config_rooms.NONE, answers.pop(0)) if answers else real(*a, **k)
-            with mock.patch.object(config_rooms, "machine_room", lambda: {"free": free()}), mock.patch.object(config_rooms, "take", take), \
+            with mock.patch.object(config_rooms, "machine_room", lambda gib=None: {"free": free()}), mock.patch.object(config_rooms, "take", take), \
                     mock.patch.object(cr.time, "sleep", sleep), mock.patch.object(cr.time, "monotonic", lambda: clock[0]), \
                     mock.patch.object(cr, "quiet_look", functools.partial(cr.quiet_look, sleep, lambda: clock[0])), \
                     mock.patch.object(cr, "work", functools.partial(cr.work, start=self.agent("repaired"))):

@@ -248,19 +248,31 @@ python3 ~/.agents/bin/local-capacity.py status
 python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-command>
 ```
 
-A step the machine holds is one `start-refused` row in the orchestrator log. Simon's order and `prioritize` stop nobody
+A step a memory line holds is one `start-refused` row in the orchestrator log. Simon's order and `prioritize` stop nobody
 either: other steps run at nice 19 beside it, instead of 10 (`step_nice`), so a busy processor serves it first. TEST: `local-capacity.test.py
 RefusedStepTests` (the fix for two workers that stood behind "one at a time" while the server had room, 2026-12-30).
 
-DO hold a heavy step only on what the machine can't settle itself (`start_reason`): his sleep order, the provider's own no
-(`room`), on Linux available memory under 1 GiB (`MEMORY_EDGE_GIB`), where the kernel starts to kill work, and on a Mac a disk
-with under 10 GiB free, since swap grows into it. No memory rule of ours holds a Mac, and an unread probe holds nothing. DON'T add
-one for load, a busy processor, the number of steps or agents, swap or a pressure level: the machine shares itself, and Apple's
-yellow means "your Mac might eventually need more RAM"
+DO hold a simulator, and on a Mac every heavy step, only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
+critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
+on a warn level, swap in use, a RAM line of ours, load or a busy processor: Apple's yellow means
+"your Mac might eventually need more RAM"
 ([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
-A running step is never stopped or paused for memory. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
-kept off all night at swap 91% and level warn, 2026-12-29, and for work that waited behind our own lines while the machine had
-room, 2026-12-30). `jobs` gives a build on a dedicated machine (`machine_allocator.py profile --name <n> --dedicated on`) all its cores.
+A Mac level still unread after a second read holds it only while available memory is unread too or under the floor.
+`run` watches its own step: after 30 s at critical the newest leased step of the lowest priority is ended by its own run,
+one at a time, never an app, an unleased process or another owner's step from outside. It exits 76: it had started, so
+run it again once the level drops. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator kept off all night at swap 91% and level warn,
+2026-12-29).
+
+DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
+profile --name <n> --dedicated on`): admission there, as everywhere, has no CPU idle or load line and defers on
+memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
+count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
+[Bazel](https://bazel.build/reference/command-line-reference) caps concurrent actions by the CPU AND RAM each
+needs). `jobs` gives a build there all its cores.
+The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
+systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
+or available RAM under max(1 GiB, 10% of RAM) holds a step,
+and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
 DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
 `systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
 `machine_allocator.job_memory_limits` (MemoryMax = RAM - reserve - the other jobs' 2.5 GiB each, MemoryHigh 85% of
@@ -269,6 +281,8 @@ MemoryHigh= as the main control mechanism and use MemoryMax= as the last line of
 ([resource-control](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html),
 [systemd-run](https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html)). macOS, or a Linux with
 no user manager, runs the job unchanged. A box-wide killer of last resort is systemd-oomd (sudo to enable).
+TEST: `local-capacity.py cpu` on a dedicated box at 0% idle with PSI memory 0 prints `GO dedicated`; at
+PSI memory 25 it exits 75 naming the memory stall; a second heavy lease on a 4-core box exits 75.
 
 DO fill spare capacity beside the primary, waiting and resuming automatically and yielding at safe command
 boundaries (moved from `rules/process.md`; exit 75 and `prioritize` below).
@@ -306,7 +320,7 @@ DO let foreground `run` retry admission automatically every 10 seconds for up to
 before admission). For a longer wait, rerun the same command at the next task boundary. It launches the command once after admission;
 it never retries a started command. On exit 75, record the holder and next task-boundary retry in the
 living plan, keep independent work moving, and resume without asking Simon to say continue.
-DO, in a script or chain that runs leased steps, stop at a step's exit 75 (deferred) and
+DO, in a script or chain that runs leased steps, stop at a step's exit 75 (deferred) or 76 (ended for memory) and
 print it as that, never as pass; `&&` and `set -euo pipefail` in a script file both stop there
 (`references/code-best-practices.md` § Agent-written shell). Pass `--wait-min` sized to the wait you
 accept when the step must run now. Call the lease through a shell function or an array, never a
@@ -314,22 +328,45 @@ command stored in a string variable, which zsh does not word-split, so nothing r
 DON'T run a later step that reads a deferred step's output (the fix for two chained verification runs
 whose 75 under host contention let later steps read missing output for about 20 minutes).
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
-`claim-sim`) asks one question first (`start_reason`, above), before it takes any lock, and a waiting run asks again every 10 s.
-A memory deferral also runs `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle
-sessions), and any machine deferral stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets that
-memory back without a human. `status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM,
-swap and the GO or DEFER verdict. DON'T defer on swap IN USE: both kernels keep old pages in swap for
+`claim-sim`) has no processor or load line: the machine shares a busy processor itself, and
+load pauses no running step either. On Linux admission defers while swap paging (pages in + out over the same iostat
+interval, `/proc/vmstat`) is at or over 4 MiB/s (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too);
+the exit-75 reason carries the reading. On a Mac paging only makes placement go one start at a time.
+CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
+window): a waiting run re-probes every 10 s, so sampling runs only while work is asking, and one high sample
+never admits into a choked host. Linux reads `/proc/stat`; macOS reads `iostat`. A memory deferral also runs
+`session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle sessions).
+A pressure defer stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets
+that memory back without a human. DO use `host_platform.memory_capacity` and
+`machine_allocator.thrash_reason` for the shared memory guard of every heavy step. A Mac that states
+`kern.memorystatus_vm_pressure_level` defers at critical, and on a nearly full disk or a kill of ours (`machine_reason`,
+above); warn, paging and little RAM refuse nothing there. Linux PSI memory some avg10 at or over 20, swap paging at or
+over 4 MiB/s, or available RAM below the machine's floor defers new work even with CPU headroom (so does a Mac whose
+level cannot be read). DON'T defer on swap IN USE: both kernels keep old pages in swap for
 hours (2026-12-16: 9.6/11 GiB swap, pressure normal, 6.5 GiB available, deferred for 2 hours by an 80% swap line).
-DON'T gate on load: macOS counts threads blocked in uninterruptible I/O,
+`status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM, swap and the
+GO or DEFER verdict. Use available RAM, not raw free RAM
+or compressor share. Keep the guard on pre-sampled and priority leases; root-scoped offline pressure
+fixtures never read the live host's memory. DON'T gate on load: macOS counts threads blocked in uninterruptible I/O,
 Spotlight and mobileassetd bursts and zombies, so load read 118 to 208 on 8 cores at 51 to 66% idle and
-refused every heavy step, the prioritized one included, for hours. `cpu` prints CPU idle as `min(now, EWMA)` over recent probes
-(`host_platform.smoothed_idle`), with macOS's background QoS band (`ps` priority 4 or lower: mdworker, mediaanalysisd, backupd)
-counted as idle, because placement ranks by it; it holds nothing. DO start a Docker dev stack (`npm run local:up`, `supabase start`)
-under `stack-acquire`, never `run`: it is bounded by the Docker VM on a Mac (`max_stacks`). TEST: load 200 at 0% idle, 10 MiB/s
-paging and a critical level all print `GO`; available memory 0.5 GiB on Linux prints `DEFER` and exits 75. A simulator start
-additionally defers when any device is Booted, Booting or Shutting Down outside the lease, and an unreadable `simctl` exits 75
-(the fix for one that exited 1 with no retry). TEST:
+refused every heavy step, the prioritized one included, for hours. DO count CPU used by processes in
+macOS's background QoS band (`ps` priority 4 or lower: mdworker, mediaanalysisd, backupd) as idle: the
+scheduler throttles that band behind user work, so a heavy step admits beside it instead of waiting to
+timeout (the fix for a review walk deferred to timeout at load 15 while mediaanalysisd ran ~170%). Use the session-priority allowance below for a prioritized foreground command, a
+simulator run included: on macOS it admits at once unless kernel memory pressure is critical (Simon 2026-12-18:
+his PR stack waited 25 minutes at 53% idle). DO start a Docker dev stack (`npm run local:up`, `supabase start`)
+under `stack-acquire`, never `run`: it is bounded by the stack cap (`max_stacks`) and the memory guard, not the
+CPU gate. TEST: load 200 at 0% idle prints `GO` on Linux and on a Mac; on Linux 10 MiB/s paging prints
+`DEFER` and 10 MiB/s paging defers until it clears; on a Mac neither load, a busy processor, paging nor a warn level
+defers, and a critical level does. Simulator admission additionally defers when any device is Booted, Booting or
+Shutting Down outside the lease. A failed CPU, load or `simctl` probe is unknown, never permission
+to proceed, and exits 75 like every other deferral (the fix for an unreadable `simctl` that exited 1 with no retry). TEST:
 a rejected command has not started and the small work remains runnable.
+
+DO sample CPU and load once per admission attempt; evaluate ordinary and priority decisions
+from that snapshot. Use the second one-second `iostat` CPU sample, require its CPU-only header and
+two valid rows, and bound the probe to 5 seconds; discard the first uptime average. Read the classified CPU failure (timeout, process exit or malformed sample)
+before retrying; unknown still defers. TEST: contended admission invokes each probe once.
 
 DO retry only state-lock contention during completed-run cleanup for at most 30 seconds, rechecking
 the exact token and stopped resources on every attempt. Preserve the payload result after release;
@@ -357,7 +394,8 @@ fix for four queues that stalled behind their own retained leases, and for two P
 one owner with a heavy slot free).
 
 DO run `python3 ~/.agents/bin/local-capacity.py cpu` before starting a heavy command outside `run` and
-before dispatching parallel agents or a workflow. It prints one line with idle % and load: `GO`, or `DEFER` with exit 75 and the reason (`start_reason`). On `DEFER`, wait for the
+before dispatching parallel agents or a workflow. It prints one line with idle % and load: `GO`, or `DEFER` with exit 75 on his sleep order or short memory. On `DEFER`, use the
+prioritized foreground allowance below when authorized; otherwise wait for the
 next task boundary. TEST: no bare heavy command or parallel dispatch starts while the line reads `DEFER`.
 
 DO run `prioritize` only when Simon's own chat message names the task or session that goes first.
@@ -381,9 +419,10 @@ nothing cleared) and clears a corrupt record. Check `status` after a grant and b
 TEST: a second owner's `prioritize` without `--replace` and a `--clear --owner` naming a non-holder
 both leave the live record unchanged (the fix for a 120-minute grant silently replaced by another
 session's `prioritize`, whose later owner-less `--clear` then wiped the other session's live grant).
-**DO stop and tell Simon in your next message the moment a `capacity notice: priority replaced:` line appears,** naming who replaced you and when.
+**DO stop and tell Simon in your next message the moment a `capacity notice: priority replaced:` or
+`priority allowance ended: priority replaced:` line appears,** naming who replaced you and when.
 A `--replace` writes that notice for the displaced owner until its own grant would have ended, on
-every `run` wait line, `acquire` and `status` (`displaced priority:`). Restore
+every `run` wait line, `acquire`, allowance heartbeat and `status` (`displaced priority:`). Restore
 your grant only on Simon's word for THIS session, never on your own reading of an earlier "this is
 priority". TEST: a session whose grant was replaced names the replacement to Simon in the next
 reply after the notice (the fix for a twice-stated priority lost mid-run to another session's
@@ -393,7 +432,7 @@ DO prioritize every checkout its workers run in when Simon names the task to go 
 `--workspace <checkout>` once per checkout to `prioritize --owner <task>`. Worker labels in listed
 checkouts and their nested linked worktrees share one lease owner; unlisted siblings do not match.
 DO let a prioritized session's Agent-tool worktree (`<repo>/.claude/worktrees/agent-<id>`) inherit the priority with no `--workspace`; TEST: it matches only when `~/.claude/projects/<slug of a listed checkout>/<session>/subagents/agent-<id>.jsonl` exists, and a missing or unreadable transcript directory or a sibling checkout never matches.
-DO treat a failed checkout-ownership probe as no priority, never as a failed command; TEST: `run` starts as ordinary work.
+DO treat a failed checkout-ownership probe as no priority, never as a failed command; TEST: `run` waits as ordinary work with a line naming the unknown ownership and is admitted when the host allows it.
 DO re-check a deferred priority run's workspace match before waiting; apply its printed coverage command.
 Renew with the same workspaces while Simon's instruction stands; clear when the work ends.
 Keep simulator claim/release labels identical. DO read existing single-workspace grants without
@@ -407,10 +446,32 @@ to the existing grant, preserves its owner/expiry and keeps the original record 
 supervisors; never infer another session's checkout. TEST: expired records clear,
 and migration does not renew an active priority.
 
-DO use spare capacity while the record is live (default 60 minutes, maximum 180): it means "next when it asks" and more of a busy
-processor (`step_nice`), never an empty machine. Every other step starts beside it at nice 19, and no running step is ended for
-it. TEST: two other owners run beside a prioritized one. `status` prints `priority: <owner> until <time>`.
-DO read the exit-75 line: it names the real blocker and the next step.
+DO use spare capacity while the record is live (default 60 minutes, maximum 180): reserve one of the
+three slots only while the primary owner has no lease. Secondary tasks may fill the other slots; when
+the primary already has a lease, all remaining slots are available. Keep the simulator, stack and ownership guards; use the bounded foreground allowance for contention. Existing leases remain held until their owners finish; priority does not
+reclaim them. TEST: two secondary owners can run while a third waits for the reserved primary slot;
+with the primary already admitted, two secondaries can run beside it (the fix for idle slots left unused
+by an exclusive reservation). `status` prints `priority: <owner> until <time>`.
+
+DO let a prioritized session progress through CPU/load contention with one
+supervised `run`, a `--simulator` run and its `stage` groups included, for its own `--max-min`, within the
+three-slot ceiling, beside existing leases. A token-bound receipt permits only one
+contention allowance machine-wide, even if the priority session changes.
+The runner applies this allowance automatically, checks priority every 10 seconds, and ends its own
+command on expiry or priority replacement; renew the priority with the same `prioritize` command while
+Simon's instruction stands. A failed host probe, full slots, the one-simulator cap or an unleased
+simulator still defers. Ordinary non-priority work, simulator included, still defers under contention.
+WHY: a prioritized simulator preview Simon was waiting on deferred 30 minutes with all three slots
+free, and a 5-minute allowance cap killed a 120-minute `--max-min` run.
+DO read the exit-75 line: it names the real blocker and the next step (not the priority session;
+allowance held by `holder=`; use foreground `run`). TEST: a prioritized `--simulator` run is admitted
+under CPU contention; a non-priority one defers.
+DO retry a transient priority-state lock collision within that heartbeat and the command deadline.
+TEST: a brief lock collision preserves a live payload.
+DO prove checkout ownership once at admission and bind it to that supervisor's exact working
+directory identity. Heartbeats check the live grant and directory identity without repeating Git
+or port-registry subprocesses. Same-scope renewal remains valid; expiry, replacement or unknown
+identity ends the allowance. TEST: a later ownership-probe timeout cannot interrupt a proven run.
 DO verify the unreaped child's PID, parent, start and private process group before teardown signals.
 Keep its leader unreaped until live descendants stop. Accept a signal permission error only when
 the group is proven zombie-only; otherwise retain its lease without retrying teardown.
@@ -418,11 +479,12 @@ TEST: reaped or foreign children receive no signal, and a live signal refusal pr
 Keep explicit runner worker limits.
 Use serial phases and resume admission automatically; do not ask Simon to close apps for ordinary
 contention. Never kill another live owner's job, steal a lease or bypass `run`.
-TEST: expiry stops only the owned group and releases its verified lease.
+TEST: under memory pressure a secondary waits, an unknown probe starts no
+payload, and expiry stops only the owned group and releases its verified lease.
 
 DO keep `run` for commands that finish: builds, test suites, simulator lifecycles, browser batches.
-Pass `--max-min` covering the whole command (default 60, no upper cap); the runner honours it
-and on expiry exits 124 naming the `--max-min` limit. DON'T wrap a
+Pass `--max-min` covering the whole command (default 60, no upper cap); the runner honours it,
+priority allowance included, and on expiry exits 124 naming the `--max-min` limit. DON'T wrap a
 long-lived dev server (`next dev`, `npm run local:web`) in `run`: it holds the session's one lease for
 hours, and that owner's next build or simulator run then exits 75 with "one owner holds at most one
 lease". Boot the server on its claimed port lane (`bin/port-slot.sh`) and its Docker stack under
@@ -436,24 +498,46 @@ while that session's preview hold runs (the fix for a web rebuild and final chec
 session's own preview).
 
 DO treat a legacy bridge lock (`bridge.json` `lockPaths`) as held only by a live process. The runner
-asks the machine before taking it, so a waiting supervisor holds it only for its millisecond state
+samples the host before taking it, so a waiting supervisor holds it only for its millisecond state
 check, and polls up to 3 seconds (`LEGACY_LOCK_GRACE_SECONDS`) before refusing. flock is released
 when its last holder exits, so a lock still held is never stale: the refusal names each holder's PID
 and command name from `lsof -t`. Wait for it; never signal it. WHY: waiters holding the lock through a
 one-second CPU probe made each other's attempts read "legacy native lock is held" with no build
 running. TEST: a lock held 0.5 seconds is waited out; one held past the grace names its holder PID.
 
-DO wrap each separate build/test phase in its own `run`, so admission waits and resumes at that safe boundary. Cancellation
-and timeout send TERM to the verified group, then KILL after 2 seconds if needed.
+DO default to yielding between commands: wrap each separate build/test phase in its own `run`, so
+admission automatically waits and resumes at that safe boundary. For an isolated CPU command that
+retains no shared locks or services and tolerates wall-clock pauses, add `--pause-safe`. Its supervisor
+checks every 10 seconds while a different primary is named, stops only its recorded PID/start/private
+process group under pressure or failed probes, and resumes after two consecutive healthy samples.
+Without a primary, full CPU utilization alone does not suspend ongoing work. TEST: primary contention
+pauses only the opted-in secondary; recovery resumes it without another user message.
+
+DO retain the paused job's lease and account for its memory and locks: SIGSTOP frees CPU, not memory.
+A pause lasting 5 minutes ends that owned command with exit 75; it is never automatically restarted.
+`--max-min` (default 60) includes paused wall time, separately from admission waiting. Cancellation
+and timeout send TERM then CONT to the verified stopped group for graceful cleanup, then KILL after
+2 seconds if needed. Recheck PID/start/PGID ownership before every cooperative signal. TEST: timeout
+while stopped leaves no owned running group, or retains the lease with an explicit inspection error.
 
 DO use `run --resource compute` for isolated backend tests/builds that use no native toolchain,
-simulator or shared service: it never takes the legacy native mutex, so it runs beside a native job that holds it. Multiple
-bridge locks, or a bridge plus an old slot directory, defer compute sharing until their ambiguous occupancy is reconciled.
-Default `--resource native` retains the legacy bridge protocol. Compute runs reject native stages and `--simulator`. The resource
+simulator or shared service. When one legacy bridge or old `slot.d` exists, compute reserves the first heavy
+slot for the native lane even if an unregistered native job holds its mutex; compute uses only the
+other two slots and never acquires that mutex. A registered first-slot native lease counts once. Multiple bridge locks, or a bridge plus
+an old slot directory, defer compute sharing until their ambiguous occupancy is reconciled.
+CPU and unleased-simulator guards still apply. Default `--resource native` retains the legacy
+bridge protocol. TEST: an unknown native lock holder and two compute owners exhaust capacity;
+a third compute owner waits, and no native job bypasses its existing lock guard.
+
+DO keep simulator runs, shared servers, wall-clock-sensitive tests and separate `stage` groups out of
+pause-safe mode. Compute runs reject native stages and `--simulator`; compute with `--pause-safe`
+can pause without holding a legacy mutex. Native runs with a configured bridge reject pause-safe.
+Use separate ordinary `run` phases with automatic admission retries for unsafe workloads. The resource
 label is an explicit cooperative assertion, not an OS sandbox; never relabel a native job as compute.
 No daemon, unknown-process signal, lease stealing or persistent queue is installed.
+TEST: pause-safe rejects native simulator/bridge/stage combinations before their payload runs.
 DO run `prioritize --clear --owner <session-id>` the moment the priority step ends. TEST: after the clear, `status`
-shows no `priority:` line.
+shows no `priority:` line and another owner is admitted when a slot is free.
 
 DO run at most ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS = 1` in
 `bin/local-capacity.py`). A device counts while it is claimed, leased or not Shutdown, including a
@@ -620,17 +704,19 @@ measured (`docker stats`, summed per stack's containers), it admits the running 
 as many more as fit in the VM memory every container leaves free, each sized as the largest running stack
 (at least 1 GiB, `STACK_MIN_GIB`), keeping one stack's worth free (`STACK_RESERVE`). NUMBER: 2.9 GiB used
 by two stacks in a 7.8 GiB VM admits 4. With nothing measurable it falls back to floor(Docker VM GiB / 3)
-(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size reads 1. That unmeasured count is ours, so it only stops
-idle stacks first and refuses no start. `status` prints the
+(`STACK_GIB_EACH`), at most 2 (`STACK_CEILING`); an unknown VM size admits 1. That unmeasured count is ours, so the Mac
+goes past it one start at a time (`next_start_reason`). On Linux Docker shares the host's memory, so the cap is
+also (RAM minus its reserve) / 4.5 GiB (`HOST_STACK_GIB`, a stack in use): 1 at 7.1 GiB, 3 at 15.6. `status` prints the
 measured or budgeted per-stack figure. TEST: `bin/local-capacity.test.py` StackTests admits a third stack
 at 2.9 of 7.75 GiB and refuses a fourth at 6.4 GiB (the fix for a buyer walk held at "2 of 2" while two
 stacks used 2.9 of 7.8 GiB). Running stacks are read from container labels
 (`com.supabase.cli.workdir`, `com.docker.compose.project.working_dir`), so an unleased stack still
 counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its containers appear. Start
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
-`docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services".
-Only a measured Docker VM can be full, so a count nothing measured refuses none, and neither does Linux, where containers share the
-host's memory: there the 1 GiB edge holds a stack start. TEST: a stack over a measured `max_stacks()` exits 75 for every owner.
+`docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services". TEST: a third `stack-acquire` exits 75 naming the two running
+stacks.
+DO admit a stack start through the shared memory guard for every owner, never the CPU gate.
+TEST: a Mac at warn admits and at critical exits 75; a third stack over `max_stacks()` exits 75 for every owner.
 
 DO stop idle stacks on events only, never on a timer. `stack-acquire` first stops every idle Supabase
 stack: one whose workspace has no live Claude session (`bin/port-registry.sh sessions`) and no commit,

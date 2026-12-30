@@ -905,6 +905,15 @@ def work_line(prs, unread):
         ' (%s is unread, so there may be more)' % unread if unread else '')
 
 
+def takes_a_turn(job, prs, known):
+    """Whether this job can wait for its turn. A restart of a worker that ran, config work, another worker on a pull request that
+    is in work (`prs`) and a job without a pull request or project branch never wait."""
+    path, number = job.get('cwd') or job.get('project_root'), job_pr(job, known)
+    if job.get('lost') or repo_name(path) and repo_name(path) in ('.agents', repo_name(alloc.agents_home())):
+        return False
+    return (repo_at(path, known), number) not in prs if number else bool(checkouts(job.get('brief'), job.get('cwd')))
+
+
 def worth_more(job, rows, ts, known):
     """[(row, why)] of the waiting rows of this project that are worth more than the job, best first. Waiting time counts in the
     queue, not here: one old row without a number once stood before 10 of 22 starts that were worth the same."""
@@ -916,9 +925,26 @@ def worth_more(job, rows, ts, known):
             if value_of(r, known, order, ts, aged=False)[0][:3] < key]
 
 
+def wants_last_place(ahead, job, rows, ts):
+    """(row, why) of the first of these rows that can start now, when the job finds no place once that row has taken the one it
+    would start on; else None. A paused queue starts nothing by itself, so nothing waits for it."""
+    if not ahead or quota_hold():
+        return None
+    machines = machines_by_name()
+    loads = fleet_loads(machines, rows, ts)
+    first, got, _ = select([r for r, _ in ahead], machines, loads, ts)
+    if not first:
+        return None
+    taken = got['placements'][0]['name']
+    alloc.charge(loads[taken], machines[taken]['audit']['hardware'])
+    if select([dict(job, boundary=job.get('boundary') or first.get('boundary'))], machines, loads, ts)[0]:
+        return None
+    return next((r, why) for r, why in ahead if r is first)
+
+
 def start_by_name(job, terms, reason=None, claim=None):
-    """(the evidence its log row carries, the reason it goes before other work, a line for who started it or ''). It never waits:
-    the line names a waiting row that is worth more."""
+    """(why it waits or '', the evidence its log row carries, the reason it goes before other work, a line for who started it or
+    ''). It waits only while a row of more value wants the last place there is; a reason in words goes past that one too."""
     ts, root = now_ts(), job['cwd']
     rows = alloc.read_parked()
     own = next((r for r in rows if claim and (r.get('hand_claim') or {}).get('token') == claim), None) or {}
@@ -933,8 +959,15 @@ def start_by_name(job, terms, reason=None, claim=None):
     prs, unread = in_work(terms, others, ts, root, known, job.get('label'))
     evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=reason, in_value_order=not ahead)
     if not ahead or reason:
-        return evidence, reason, ''
-    return evidence, reason, '"%s" waits and is worth more (%s); this one: %s' % (ahead[0][0]['label'], ahead[0][1], why)
+        return '', evidence, reason, ''
+    first = wants_last_place(ahead, job, others, ts) if takes_a_turn(job, prs, known) else None
+    if not first:
+        return '', evidence, reason, '"%s" waits and is worth more (%s); this one: %s' % (ahead[0][0]['label'], ahead[0][1], why)
+    first = '"%s" (%s)' % (first[0]['label'], first[1])
+    waits = '%s is worth more and takes the last place; this one: %s; --past-queue "<why>" goes before it' % (first, why)
+    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind='order', path='worker_launch', label=job.get('label'), reason=waits[:400],
+                         first=first, prs_in_work=evidence['prs_in_work'])])
+    return waits, evidence, reason, ''
 
 
 def trial_counts():
@@ -1001,7 +1034,7 @@ def launch_names(since):
 
 
 def task_counts(hours=24, ts=None, launched=None, promises=None, landed=None):
-    """{tasks: {name: counts}, machines: {name: most agents at once}, missing: [what no log holds]} of the last hours.
+    """{tasks: {name: counts}, machines: {name: [most agents at once, its cap]}, missing: [what no log holds]} of the last hours.
     Raises OSError when the event log cannot be read. An event counts when it happened inside the window."""
     ts = now_ts() if ts is None else ts
     since = ts - hours * 3600
@@ -1024,8 +1057,9 @@ def task_counts(hours=24, ts=None, launched=None, promises=None, landed=None):
             continue
         inside = at >= since
         if kind == 'cap':
-            if inside and r.get('agents') is not None:
-                machines[str(r.get('machine'))] = max(machines.get(str(r.get('machine')), 0), r['agents'])
+            if inside and r.get('agent_cap') is not None and r.get('agents') is not None:
+                name, now_there = str(r.get('machine')), (r['agents'], r['agent_cap'])
+                machines[name] = max(machines.get(name, now_there), now_there, key=lambda pair: (pair[0] - pair[1], pair[0]))
         elif kind == 'placement':
             if inside and r.get('phase') == 'started':
                 launches.append((at, r))
@@ -1194,7 +1228,7 @@ def task_report(hours=24, ts=None):
 
 def task_totals(got):
     """The total of each count: a number, or None for what is unread or not logged."""
-    tasks, roles = list((got.get('tasks') or {}).values()), got.get('roles') or {}
+    tasks, roles, machines = list((got.get('tasks') or {}).values()), got.get('roles') or {}, got.get('machines') or {}
 
     def minutes(field):
         known = [t[field] for t in tasks if t[field] is not None]
@@ -1206,6 +1240,7 @@ def task_totals(got):
     messages = sum(r['messages'] for r in roles.values())
     slowest = max(((r['slowest_min'], name) for name, r in roles.items() if r['slowest_min'] is not None), default=None)
     return dict(out, over_min=minutes('over_min'), waited_min=minutes('waited_min'),
+                overloaded=sum(n > cap for n, cap in machines.values()) if machines else None,
                 slow_replies=sum(r['slow'] for r in roles.values()) if messages else None, messages=messages or None, slowest=slowest)
 
 
@@ -1219,8 +1254,8 @@ def totals_lines(got):
     return ['tasks, last %g h: %s starts, %s false starts, %s stopped, %s started again after done or ready' % (
                 got['hours'], said(t['starts']), said(t['false_starts']), said(t['stopped']), said(t['rework'])),
             'over the expected finish: %s; waited before the start: %s' % (said(t['over_min'], ' min'), said(t['waited_min'], ' min')),
-            'messages that waited over %d min for an answer: %s%s' % (
-                obligations.OVERDUE_MIN, said(t['slow_replies'], none=replies), ' of %d' % t['messages'] if t['messages'] else '')]
+            'machines over their cap of agents: %s; messages that waited over %d min for an answer: %s%s' % (
+                said(t['overloaded']), obligations.OVERDUE_MIN, said(t['slow_replies'], none=replies), ' of %d' % t['messages'] if t['messages'] else '')]
 
 
 def task_lines(got, most=15):
@@ -1241,7 +1276,7 @@ def task_lines(got, most=15):
         answers = 'no answer yet' if r['median_min'] is None else 'answers after %g min (median), %g at the slowest' % (r['median_min'], r['slowest_min'])
         lines.append('role %s: at most %d open at once; ' % (name, r['most_open']) + (
             '%d messages, %s, %d not answered' % (r['messages'], answers, r['unanswered']) if r['messages'] else 'no message to it'))
-    lines += ['workers on %s: at most %d at once' % (name, n) for name, n in sorted((got.get('machines') or {}).items())]
+    lines += ['workers on %s: at most %d at once, its cap is %d' % (name, n, cap) for name, (n, cap) in sorted((got.get('machines') or {}).items())]
     lines += totals_lines(got)
     missing = got['missing'] + (['a cap on the open work of one role'] if got.get('roles') else [])
     return lines + ['not logged: ' + text for text in missing]
@@ -4801,7 +4836,7 @@ def cmd_reconcile(args):
             for machine in machines_by_name().values():
                 hardware = (machine.get('audit') or {}).get('hardware') or {}
                 if machine.get('state') == 'ready' and hardware.get('cores'):
-                    capacity += alloc.slots(hardware, machine)  # the starts of one wake; the next wake goes on
+                    capacity += alloc.agent_cap(machine)
             for index in range(capacity):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))

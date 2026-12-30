@@ -464,6 +464,9 @@ def tell_lead(text):
         return f"{type(why).__name__}: {str(why)[:300]}"
 
 
+# What one repair agent may grow to: the largest Claude process here held 0.8 GiB after four days (29 Dec 2026). A slot counts 4 GiB, for a
+# task with its build; PROMPT sends each build, suite or browser of a repair through bin/local-capacity.py, which looks at the memory then.
+AGENT_GIB = 2
 
 
 def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None, first=0):
@@ -484,7 +487,7 @@ def quiet_look(sleep=time.sleep, clock=time.monotonic, ends=None, first=0):
         if clock() >= ends:  # one look, however often its claim is refused
             return False
         with contextlib.suppress(Exception):  # a reading that fails is no room
-            if config_rooms.machine_room()["free"]:
+            if config_rooms.machine_room(AGENT_GIB)["free"]:
                 break
         if clock() + READ_S >= ends:
             return False
@@ -565,7 +568,7 @@ def work(dry=False, start=start_agent, again=False):
     release = lambda: held and log(what="released", login=login, hold=held["hold"])  # noqa: E731 - nothing started
     try:
         next_look(until)
-        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home)
+        code, got = config_rooms.take("claude", area=AREA, lease="1 hour", cwd=str(BIN.parent), ident=first["id"], home=home, ram_gib=AGENT_GIB)
     except BaseException:
         release()
         raise
