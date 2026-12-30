@@ -1073,6 +1073,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   missing constraints. Placement uses current fleet headroom and CPU capability; memory pressure
   refuses new heavy work. Running work retains the costed migration gate and measured stop.
   `work_queue.py starts` lists every start the queue made by itself, oldest first: time, path, row, machine, worker, reason.
+  Such a worker reports to the lead that asked for its row, else to the live lead of the row's area, else to the Orchestrator; its
+  parent stays the verified one (`work_queue.py` `report_to`; `asked_by` and `reports_to` on the row).
   TEST: a running item plus a held head cannot suppress a ready conflicting PR or eligible obligation
   on a cool capable worker; a repeated event or renamed PR cannot duplicate its launch. Observe no
   capable machine idle over 15 minutes beside eligible work in the next 3 real event windows.
