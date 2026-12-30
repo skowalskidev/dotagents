@@ -19,7 +19,7 @@ class Outcomes(unittest.TestCase):
         self.cwd=self.base/'project';self.cwd.mkdir()
         self.root=self.base/'registry';self.root.mkdir()
         (self.root/'index.json').write_text(json.dumps(dict(boundary='personal',match=[str(self.cwd)])))
-        (self.root/'slack.json').write_text(json.dumps(dict(provider='slack',scope='shared-account',capabilities=['slack.send'],routes=[dict(id='claude-ai',name='slack',kind='claude-connector')])) )
+        (self.root/'slack.json').write_text(json.dumps(dict(provider='slack',scope='shared-account',capabilities=['slack.send','slack.read'],routes=[dict(id='claude-ai',name='slack',kind='claude-connector')])) )
         identity=self.base/'identity.json';identity.write_text(json.dumps(dict(connectorRoots=dict(personal=str(self.root)))))
         self.env=patch.dict(os.environ,dict(AGENT_IDENTITY_FILE=str(identity),AGENT_CONNECTOR_ROOTS='personal='+str(self.root),HOME=str(self.base)))
         self.env.start();self.addCleanup(self.env.stop)
@@ -38,6 +38,11 @@ class Outcomes(unittest.TestCase):
         payload.update(tool_use_id='success-2',tool_response={'ok':True})
         self.call(payload)
         self.assertIn('lastSuccess',json.loads(health.read_text())['slack/claude-ai'])
+    def test_an_explicit_record_is_read_in_every_form_resolve_prints(self):
+        for command in ('record slack/claude-ai fail','record slack slack/claude-ai fail'):
+            words=list(fallback.registry_commands('python3 bin/connector_registry.py '+command))[0]
+            self.assertEqual(words,['record','slack','claude-ai','fail'])
+
     def test_non_outcome_events_are_silent_and_do_not_record(self):
         for event in ('PreToolUse','Stop'):
             payload=self.payload();payload['hook_event_name']=event;self.call(payload)
@@ -49,6 +54,20 @@ class Outcomes(unittest.TestCase):
         payload=self.payload();payload.update(hook_event_name='PermissionDenied',error='auto mode classifier denied')
         self.call(payload)
         self.assertIn('lastFailure',json.loads((self.root/'health.json').read_text())['slack/claude-ai'])
+
+    def test_a_dead_claude_ai_connector_leads_to_its_fresh_start(self):
+        payload=self.payload();payload.update(hook_event_name='PostToolUseFailure',tool_name='mcp__claude_ai_Slack__slack_read_channel',
+                                              tool_use_id='dead-1',error='404: Server not found')
+        out=io.StringIO()
+        with contextlib.redirect_stdout(out):fallback.hook(payload)
+        shown=json.loads(out.getvalue())['hookSpecificOutput']
+        self.assertIn('connector_fresh.py read slack/claude-ai',shown['additionalContext'])
+        self.assertIn('/mcp',shown['additionalContext'])
+        self.assertNotIn('permissionDecision',shown)
+        self.assertIn('lastFailure',json.loads((self.root/'health.json').read_text())['slack/claude-ai'])
+        again=io.StringIO()
+        with contextlib.redirect_stdout(again):fallback.hook(payload)
+        self.assertEqual(again.getvalue(),'')
 
     def test_session_and_helper_start_emit_catalog_information_only(self):
         for event in ('SessionStart','SubagentStart'):

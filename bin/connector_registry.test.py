@@ -112,6 +112,61 @@ class RegistryTests(unittest.TestCase):
         self.assertIn('a@work.test', routes[-1]['blocker'])
         self.assertEqual(self.resolve('chat.send', account='a@work.test')[0][0], 'claude-ai')
 
+    # ---- a dead claude.ai connector heals by a fresh start (30 Dec 2026)
+
+    def chat_ladder(self, routes, account='b@work.test', identity=None, capability='slack.read'):
+        self.provider('work', 'slack', routes, capabilities=['slack.send', 'slack.read'])
+        out, _, _ = reg.resolve(capability, self.cwd, remote=WORK_REMOTE, identity=identity or self.identity,
+                                claude_account=account, at=NOW, fresh=True)
+        return out
+
+    def test_a_claude_connector_has_a_fresh_start_right_after_it(self):
+        routes = self.chat_ladder([{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'},
+                                   {'id': 'codex-app', 'name': 'chat-app', 'kind': 'codex-app'}], account='a@work.test')
+        self.assertEqual([r['route'] for r in routes], ['claude-ai', 'claude-ai-fresh', 'codex-app'])
+        recipe = ' '.join(routes[1]['recipe'])
+        self.assertIn('connector_fresh.py', recipe)
+        self.assertNotIn('send_message', recipe)
+        send = self.chat_ladder([{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'}],
+                                account='a@work.test', capability='slack.send')
+        text = ' '.join(send[1]['recipe'])
+        for part in ('claude -p', 'slack_send_message', 'yes for this exact text', 'permalink'):
+            self.assertIn(part, text)
+
+    def test_a_dead_connector_keeps_its_fresh_start_next_in_line(self):
+        self.provider('work', 'slack', [{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'},
+                                        {'id': 'codex-app', 'name': 'chat-app', 'kind': 'codex-app'}],
+                      capabilities=['slack.read'])
+        reg.record('slack', 'claude-ai', 'fail', self.cwd, reason='404', remote=WORK_REMOTE, identity=self.identity, at=NOW)
+        out, _, _ = reg.resolve('slack.read', self.cwd, remote=WORK_REMOTE, identity=self.identity,
+                                claude_account='a@work.test', at=NOW, fresh=True)
+        self.assertEqual([r['route'] for r in out], ['claude-ai-fresh', 'codex-app', 'claude-ai'])
+
+    def test_any_work_login_counts_unless_that_login_has_its_own_route(self):
+        identity = dict(self.identity, workClaudeLogins=['b@work.test', 'c@work.test'])
+        routes = [{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector', 'requires': {'claudeAccount': 'workEmail'}},
+                  {'id': 'claude-b', 'name': 'chat', 'kind': 'claude-connector', 'requires': {'claudeAccount': 'b@work.test'}}]
+        third = self.chat_ladder(routes, account='c@work.test', identity=identity)
+        self.assertEqual([r['blocker'] for r in third], ['', '', '', ''])
+        own = {r['route']: r['blocker'] for r in self.chat_ladder(routes, account='b@work.test', identity=identity)}
+        self.assertEqual(own['claude-b'], '')
+        self.assertIn('a@work.test', own['claude-ai'])
+        outside = self.chat_ladder(routes, account='me@personal.test', identity=identity)
+        self.assertTrue(all(r['blocker'] for r in outside))
+
+    def test_record_takes_every_name_resolve_prints(self):
+        self.provider('work', 'slack', [{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector'},
+                                        {'id': 'codex-app', 'name': 'chat-app', 'kind': 'codex-app'}])
+        kwargs = dict(remote=WORK_REMOTE, identity=self.identity, at=NOW)
+        for name in ('slack/codex-app', 'chat-app', 'claude-ai-fresh', 'slack/claude-ai-fresh'):
+            reg.record('slack', name, 'fail', self.cwd, **kwargs)
+        health = json.loads((self.roots['work'] / 'health.json').read_text())
+        self.assertEqual(sorted(health), ['slack/claude-ai-fresh', 'slack/codex-app'])
+        self.assertEqual(reg.route_words(['record', 'slack/codex-app', 'fail']), ['record', 'slack', 'codex-app', 'fail'])
+        self.assertEqual(reg.route_words(['record', 'slack', 'slack/codex-app', 'ok']), ['record', 'slack', 'codex-app', 'ok'])
+        with self.assertRaises(reg.RegistryError):
+            reg.record('slack', 'codex-app-fresh', 'ok', self.cwd, **kwargs)
+
     def test_a_read_takes_the_codex_app_read_recipe_and_the_ladder_line_prints(self):
         # The fix for a Slack read whose codex-app route ran its approve-all write recipe, was denied by the
         # auto-mode classifier, and was then dropped for a question to Simon while routes remained.
