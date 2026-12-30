@@ -825,8 +825,9 @@ def credit_stop(payload: dict) -> str:
     if seen.get('windows') and seen['read_at'] > meter['read_at']:
         others = {k: w for k, w in meter['windows'].items() if k not in SHARED}
         write_json(state() / 'codex-reading.json', dict(meter, windows={**others, **seen['windows']}, read_at=int(seen['read_at'])))
-    elif meter['read_at'] < now() - 6 * 3600:   # neither the chat nor the file knows: ask once here; after a failed read it goes on
-        with contextlib.suppress(Exception):
+    elif meter['read_at'] < now() - 6 * 3600 and (read_json(state() / 'codex-asked.json', {}) or {}).get('at', 0) <= now() - 60:
+        write_json(state() / 'codex-asked.json', {'at': now()})   # neither the chat nor the file knows: ask here, once a minute
+        with contextlib.suppress(Exception):   # after a failed read the chat goes on
             read_codex_meter(timeout=5)
     full = [(k, w) for k, w in counting(codex_live(), str(payload.get('model') or '')).items() if w['pct'] >= CREDIT_GUARD]
     if not full:
@@ -850,7 +851,8 @@ def only_saves(command, session) -> bool:
     except ValueError:
         return False
     return (words[0:1] == ['python3'] and words[1:2] and Path(words[1]).name == HERE.name and words[2:3] == ['checkpoint']
-            and '--session' in words[:-1] and words[words.index('--session') + 1] == session and not any(set(w) <= set('();<>|&') for w in words if w))
+            and [w for w in words if w.startswith('--s')] == ['--session'] and words[-1] != '--session'
+            and words[words.index('--session') + 1] == session and not any(set(w) <= set('();<>|&') for w in words if w))
 
 
 def credit_answer(event: str, payload: dict) -> dict:
@@ -1399,18 +1401,24 @@ def closed_since(row: dict) -> str:
     return 'unread' if not terminals else '' if (terminals.get(row['terminal']) or {}).get('live') else 'closed'
 
 
+def holds_terminal(row: dict) -> int:
+    """2 for a lead, 1 for a worker with a launch of its own, 0 for a helper one of them ran inside its terminal."""
+    worker = row.get('worker_environment')
+    return 2 if not worker else 1 if worker.get('AGENT_WORKER_LAUNCH_ID') else 0
+
+
 def one_per_terminal() -> None:
     """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out. A helper that
-    saved itself in the terminal of its lead never stands in for the lead."""
+    saved itself in the terminal of a lead or a worker never stands in for it."""
     newest = {}
-    for row in sorted(checkpoints(), key=lambda r: (not r.get('worker_environment'), r.get('created_at', 0))):
+    for row in sorted(checkpoints(), key=lambda r: (holds_terminal(r), r.get('created_at', 0))):
         if row.get('status') != 'pending' or row.get('machine') != machine() or not row.get('terminal'):
             continue
         seat = (row['terminal'], row.get('runtime'))
         old, newest[seat] = newest.get(seat), row
         if old:
             save_checkpoint(dict(old, status='replaced', outcome='another chat goes on in terminal %s' % row['terminal']))
-            if old.get('next') and not row.get('next') and bool(old.get('worker_environment')) == bool(row.get('worker_environment')):
+            if old.get('next') and not row.get('next') and holds_terminal(old) == holds_terminal(row):
                 row['next'] = old['next']
                 save_checkpoint(row)
 

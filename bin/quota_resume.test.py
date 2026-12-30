@@ -844,6 +844,9 @@ def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
         helper = dict(lead, reason='checkpoint', next='count the files', worker_environment={'AGENT_DELEGATED_WORKER': '1'})
         check(resumed([dict(lead, reason='checkpoint'), helper], {'t2': {'live': True}}) == ([('c0', None)], {'c0': 'resumed', 'c1': 'replaced'}),
               'a helper saved later in the terminal takes neither the place nor the return point of its lead')
+        worker = dict(lead, reason='checkpoint', worker_environment={'AGENT_DELEGATED_WORKER': '1', 'AGENT_WORKER_LAUNCH_ID': 'l1'})
+        check(resumed([worker, helper], {'t2': {'live': True}}) == ([('c0', None)], {'c0': 'resumed', 'c1': 'replaced'}), 'nor those of a worker')
+        check(resumed([dict(worker, next='go on with B'), worker], {'t2': {'live': True}})[0] == [('c1', 'go on with B')], 'a cleared worker hands its own on')
         check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
@@ -911,7 +914,8 @@ def test_codex_never_draws_paid_credits():
         named = re.search(r'`(python3 [^`]+)`', json.dumps(said['PostToolUse']).replace('\\"', '"'))[1]
         ask_save = lambda command: decision(qr.credit_answer('PreToolUse', dict(chat, tool_input={'command': command})))
         for other in ('make x && ' + named, named + '; make x', named + ' | sh', named + ' > a.txt', named + '\nmake x', named.replace('<first', '$(make x) <first'),
-                      named.replace('<first', '`make x` <first'), named.replace('--session c', '--session d'), named.replace('--session c ', '')):
+                      named.replace('<first', '`make x` <first'), named.replace('--session c', '--session d'), named.replace('--session c ', ''),
+                      named + ' --session d', named + ' --session=d', named + ' --sess d'):
             check(ask_save(other) == 'deny', 'only the save of this chat runs, and by itself: %s' % other)
         check(ask_save(named) == 'allow', 'it may save its return point: %s' % named)
         (e.repo / 'a.txt').write_text('unfinished')
@@ -925,8 +929,17 @@ def test_codex_never_draws_paid_credits():
             (folder / 'codex-reading.json').write_text(json.dumps({'read_at': T0 + 9, 'windows': broken}))
             check(qr.codex_live() == {} and [qr.credit_answer(event, dict(chat, transcript_path='')) for event in events] == [{}] * 7, 'unread, and no crash: %s' % broken)
         read.side_effect = lambda **kw: fresh(99.0)
+        (folder / 'codex-asked.json').unlink()   # the unread numbers above asked already
         meter(10.0, T0 - 7 * 3600)
         check(decision(qr.credit_answer('PreToolUse', dict(chat, session_id='e', transcript_path=''))) == 'deny', 'a chat beside a seven hour old number asks anew')
+        (folder / 'codex-asked.json').unlink()
+        meter(10.0, T0 - 7 * 3600)
+        read.reset_mock(side_effect=True)
+        read.side_effect = OSError
+        for at, asked in ((T0 + 10, 1), (T0 + 60, 1), (T0 + 70, 2)):
+            with patch.dict(os.environ, QUOTA_NOW=str(at)):
+                qr.credit_answer('PreToolUse', dict(chat, transcript_path=''))
+            check(read.call_count == asked, 'a read that failed is tried again after a minute, not at each tool call: %d at %d' % (read.call_count, at))
         used(98.0, T0 + 20)
         with patch.dict(os.environ, QUOTA_NOW=str(RESET + 1)):
             check(qr.credit_answer('PreToolUse', chat) == {}, 'after the reset it goes on')
