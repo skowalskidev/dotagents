@@ -163,6 +163,13 @@ class OnePass(unittest.TestCase):
         self.assertEqual(self.open_items(), ["please add the calendar export button to the menu"])
         backlog.undo(backlog.journal_of(path), NOW + 1)
         self.assertEqual(self.open_items(), ["done"])
+        backlog.apply(path, NOW + 2)
+        [ident] = [i for i, r in self.items().items() if r["state"] == "open"]
+        ob.store_add(self.root, {"t": "shape", "id": ident, "ts": NOW + 3, "parts": {"item": "please add only the export button"}})
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            backlog.undo(backlog.journal_of(path), NOW + 4)
+        self.assertEqual(self.open_items(), ["please add only the export button"], "words written after the apply are not overwritten")
+        self.assertIn(ident, out.getvalue())
 
     def test_apply_copies_first_skips_what_changed_and_undo_opens_exactly_what_it_closed(self):
         first, second = self.say("merge #101"), self.say("merge #101 too please", at=T + 100)

@@ -571,7 +571,8 @@ def apply(path, now=None):
 
 
 def undo(path, now=None):
-    """Open again what every start of one list closed: a `reopen` row each, which takes back that close and nothing later."""
+    """Open again what every start of one list closed: a `reopen` row each, which takes back that close and nothing later. A row
+    whose words the list put back and somebody wrote again since keeps the newer words."""
     path = Path(path)
     done = json.loads(path.read_text(encoding="utf-8"))
     root, now = Path(done["root"]), now or time.time()
@@ -579,8 +580,11 @@ def undo(path, now=None):
         return []
     with obligations.store_lock(root):
         private(path, json.dumps({**done, "undoing": True}, indent=0, ensure_ascii=False) + "\n")
+        since = {r.get("id") for r in obligations.store_rows(root) if r.get("t") == "shape" and r.get("ts", 0) > done["at"] and "item" in (r.get("parts") or {})}
+        if kept := sorted(since & set(done["reshaped"])):
+            print(f"backlog: written again after the apply, so their words stay as they are: {', '.join(kept)}")
         obligations.record_sync.save(root, "obligations", [json.dumps(dict(ts=now, t="reopen", id=i, closed_at=done["at"])) for i in done["ids"]]
-                                     + [json.dumps(dict(ts=now, t="shape", id=i, parts={"item": was})) for i, was in done["reshaped"].items()])
+                                     + [json.dumps(dict(ts=now, t="shape", id=i, parts={"item": was})) for i, was in done["reshaped"].items() if i not in since])
         private(path, json.dumps({**done, "undone": True}, indent=0, ensure_ascii=False) + "\n")
     return done["ids"]
 
