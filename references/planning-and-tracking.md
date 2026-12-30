@@ -409,18 +409,25 @@ unread until Simon notices (18-19 Dec: seven DMs, the last 'reply "merge receipt
 - DO answer a live conversation as it goes. Simon's words, 2026-12-30: "ensure that in conversational mode you pick
   those replies up as they come in ie when you're talking to someone and fix that in the config to be by default".
   Every send (a question or not: the hook or `reply_watch.py sent`) and every teammate message in a watched
-  conversation makes it live for 45 minutes by our clock. One background `reply_watch.py live` per profile reads all live
-  conversations in one lean Claude run (small model, no settings, two read tools, only on a login of that profile),
-  asking only for messages after the last one handed over: after 45 s, then every 150 s, every 5 minutes after 10 quiet
-  minutes. Code decides what is new, and a stamp counts only from Slack's own tool result; a wrong or future stamp or an
+  conversation of the last 7 days makes it live until he ends it (`reply_watch.py end <id>|<permalink>|--all`; his words,
+  30 Dec: "this should be more permanent and just keep listening"). A post or thread of a channel that nobody has written
+  in for 7 days lapses by itself after a read; a direct message stays. `listen` starts it for the watch rows of those days. One
+  background `reply_watch.py live` per profile reads the live conversations in lean Claude runs, six to a run (small model,
+  no settings, two read tools, only on a login of that profile), asking only for messages after the last one handed over,
+  however long ago: 45 s after our message, then every 150 s, every 5 minutes after 10 quiet, every 15 after 45. The
+  five-minute fleet watch and every prompt start a missing reader. A direct message is read with the threads under our
+  messages of those days and under each message a read shows with replies, 8 threads a look, the longest unread first. A
+  read with more pages is read page by page, up to 500 messages, and past that a line says so with the link. Code decides what is new, and a stamp counts only from Slack's own tool result; a wrong or future stamp or an
   empty answer is a failed read. A line starting `[from reply-watch]` reaches the same chat in its terminal, idle too
   (else the profile's Orchestrator), with the message's stamp and no teammate's word or name; read them with
   `reply_watch.py show <id>`. A message is seen only once the talking chat has its line (a line queued in a busy chat counts
   when that chat's transcript holds it; after 10 minutes the Orchestrator is told too), a watch row holds it, or the
   talking chat had it printed by `show`. `show` prints 20 at a time, each with date and time, and says how many are left; a chat's first one starts
   at the first message no chat had opened when the talk began. A line the transcript never holds is typed twice, then someone else is told. Words older than 7 days are never shown and leave the
-  disk when the next reader starts. Three failed reads in a row say so once. The live read has one route: slack/codex-app stays with the
-  20-minute poll until something takes a stamp from its own record. No daemon, timer or LaunchAgent.
+  disk when the next reader starts; a line about such a message gives its link. A full plan still stops the reads until it
+  resets. No read that works for 15 minutes is one line to the Orchestrator for the whole profile, again daily while it
+  lasts, and one more when reads work again; a single conversation that fails while others read is said once. The live read has one route: slack/codex-app stays with the
+  20-minute poll until something takes a stamp from its own record. No timer or LaunchAgent.
 - DO leave the read before a send to the hook (`reply_watch.py hook` on a Slack send, 20 s): it denies the send while
   something new stands in the conversation, in fixed words with the `show` command, and says `not checked` when nothing
   was read (read it yourself then). A chat passes its own stopped send once `show` printed all of it for that chat.

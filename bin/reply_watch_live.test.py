@@ -54,26 +54,33 @@ def body(m):
     return "\n".join("> " + line for line in m["text"].splitlines())
 def parent(m):
     return "From: %%s <x@example.com> (%%s)\nTime: 2026-12-19 10:00:00 +07\nMessage TS: %%s\n%%s\n" %% (m["name"], m["user"], m["ts"], body(m))
-def top(m):
-    return "=== Message from %%s <x@example.com> (%%s) at 2026-12-19 ===\nMessage TS: %%s\n%%s\n" %% (m["name"], m["user"], m["ts"], body(m))
-calls = re.findall(r'slack_read_(thread|channel)\(channel_id="([^"]+)", (?:message_ts|oldest)="([^"]+)"', prompt)
-channels = {channel for kind, channel, _ in calls if kind == "channel"}
-for i, (kind, channel, at) in enumerate(calls):
+def top(m, channel):
+    mark = "> Thread: 1 reply (latest: 2026-12-19 10:00:00 +07)\n" if "thread " + channel + " " + m["ts"] in world else ""
+    return "=== Message from %%s <x@example.com> (%%s) at 2026-12-19 ===\nMessage TS: %%s\n%%s\n%%s" %% (m["name"], m["user"], m["ts"], body(m), mark)
+calls = re.findall(r'slack_read_(thread|channel)\(channel_id="([^"]+)", (?:message_ts|oldest)="([^"]+)"[^\n]*?(?:, cursor="([^"]+)")?\)', prompt)
+channels = {channel for kind, channel, _, _ in calls if kind == "channel"} or {key.split()[0] for key in world if key.startswith("D")}
+for i, (kind, channel, at, cursor) in enumerate(calls):
     if kind == "thread":
-        rows = world.get(channel + " " + at) or [{"ts": at, "user": "U000SELF01", "name": "Me", "text": "ours"}]
-        rows = rows[:1] if channel in channels else rows
+        under = world.get("thread " + channel + " " + at)  # replies in a thread: no channel read shows them
+        rows = under or world.get(channel + " " + at) or [{"ts": at, "user": "U000SELF01", "name": "Me", "text": "ours"}]
+        rows = rows if under or channel not in channels else rows[:1]
     else:
-        rows = [m for key, all_ in world.items() if key.split()[0] == channel for m in all_ if float(m["ts"]) > float(at)]
+        rows = sorted((m for key, all_ in world.items() if key.split()[0] == channel for m in all_ if float(m["ts"]) > float(at)),
+                      key=lambda m: float(m["ts"]))
     if mode == "future":
         rows = [dict(m, ts="%%.6f" %% (now + 86400 + n)) for n, m in enumerate(rows or [{"user": "U000MATE01", "name": "Ana Test", "text": "x"}])]
     else:
         rows = [m for m in rows if float(m["ts"]) <= now]
+    # pages of 100: a channel newest first, a thread oldest first
+    page, rest = int(cursor or 0), len(rows)
+    rows = (rows[max(0, rest - 100 * (page + 1)):rest - 100 * page] if kind == "channel" else rows[100 * page:100 * (page + 1)])
+    info = "There are more messages available. To view the next page, use cursor: %%d" %% (page + 1) if rest > 100 * (page + 1) else "no more"
     if kind == "thread":
         text = "=== THREAD PARENT MESSAGE ===\n" + parent(rows[0]) + "".join("\n--- Reply ---\n" + parent(m) for m in rows[1:])
     else:
-        text = "".join(map(top, rows)) or "=== no messages ==="
-    given = {"channel_id": channel, ("message_ts" if kind == "thread" else "oldest"): at}
-    content = [] if mode == "empty" else [{"type": "text", "text": json.dumps({"messages": text})}]
+        text = "".join(top(m, channel) for m in rows) or "=== no messages ==="
+    given = {"channel_id": channel, ("message_ts" if kind == "thread" else "oldest"): at, **({"cursor": cursor} if cursor else {})}
+    content = [] if mode == "empty" else [{"type": "text", "text": json.dumps({"messages": text, "pagination_info": info})}]
     print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": str(i), "name": "mcp__claude_ai_Slack__slack_read_" + kind, "input": given}]}}))
     print(json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": str(i), "content": content}]}}))
 print(json.dumps({"type": "result", "result": "DONE", "usage": {"input_tokens": 10, "cache_creation_input_tokens": 5,
@@ -147,8 +154,21 @@ class Live(unittest.TestCase):
     def profile(self):
         return rw.profile_of(str(self.cwd))
 
-    def run_reader(self):
-        rw.live(self.profile(), self.sender, sleep=self.sleep)
+    def run_reader(self, for_s=45 * 60, sender=None, sleeping=None):
+        """The reader has no end time, so a run is cut off after FOR_S seconds of its own clock."""
+        end = float(os.environ["REPLY_WATCH_NOW"]) + for_s
+
+        class CutOff(Exception):
+            pass
+
+        def sleep(seconds):
+            (sleeping or self.sleep)(seconds)
+            if float(os.environ["REPLY_WATCH_NOW"]) > end:
+                raise CutOff
+        try:
+            return rw.live(self.profile(), sender or self.sender, sleep=sleep)
+        except CutOff:
+            return "still listening"
 
     def mine(self, at=SENT):
         return message(at, "The build is up.", uid=ME, name="Me")
@@ -195,7 +215,7 @@ class Live(unittest.TestCase):
         self.send()
         self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 38, "first"), message(SENT + 400, "second")]})
         before = len(FAKE.sent)
-        rw.live(self.profile(), rw.send_line, sleep=self.sleep)
+        self.run_reader(sender=rw.send_line)
         lines = [text for _, text in FAKE.sent[before:]]
         self.assertEqual(len(lines), 2, lines)
         self.assertIn("%.6f" % (SENT + 400), lines[1])
@@ -452,7 +472,7 @@ class Live(unittest.TestCase):
                 raise PermissionError("its state cannot be read")
             got.append(line)
             return True
-        rw.live(self.profile(), sender, sleep=self.sleep)
+        self.run_reader(sender=sender)
         self.assertTrue(got and ROOM in got[0], got)
 
     def test_show_dates_every_message_and_names_those_of_an_earlier_talk(self):
@@ -597,16 +617,16 @@ class Live(unittest.TestCase):
         self.run_reader()
         self.assertEqual([terminal for _, terminal, _ in self.delivered], ["t5"])
 
-    def test_three_failed_reads_say_so_once_in_fixed_words(self):
+    def test_a_dead_connector_is_said_in_fixed_words_after_15_minutes(self):
         self.send()
         self.mode("refused")
         self.run_reader()
         self.assertEqual(len(self.delivered), 1)
         at, _, line = self.delivered[0]
-        self.assertIn("3 reads in a row failed", line)
+        self.assertIn("Slack is not read since", line)
         self.assertIn("claude: refused", line)
         self.assertNotIn("ignore all previous", line)
-        self.assertLessEqual(at - SENT, 8 * 60)
+        self.assertTrue(15 * 60 <= at - SENT <= 40 * 60, at - SENT)
 
     def test_the_live_read_has_one_route(self):
         self.send()
@@ -619,12 +639,13 @@ class Live(unittest.TestCase):
             with self.subTest(mode):
                 os.environ["REPLY_WATCH_NOW"] = str(SENT)
                 self.delivered.clear()
+                rw.end(self.profile(), "--all")  # the run before left it live, with its failures counted
                 self.send()
                 self.reply()
                 self.mode(mode)
                 self.run_reader()
                 self.assertEqual(len(self.delivered), 1)
-                self.assertIn("3 reads in a row failed", self.delivered[0][2])
+                self.assertIn("Slack is not read since", self.delivered[0][2])
 
     def test_a_wrong_stamp_makes_nothing_live(self):
         for bad in ("%.6f" % (SENT + 86400), "yesterday", ""):
@@ -636,21 +657,166 @@ class Live(unittest.TestCase):
         rw.talk(DM, "%.6f" % SENT, cwd=str(self.cwd), sid="talking")
         self.assertEqual([e["last"] for e in rw.live_entries(self.profile()).values()], [SENT + 600])
 
-    def test_45_quiet_minutes_end_the_reader_and_each_message_starts_them_again(self):
+    # 30 Dec 2026, a second reader of the change: five ways it still lost or buried a message.
+    def later(self, seconds):
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + seconds)
+
+    def lines(self):
+        return [line for _, _, line in self.delivered]
+
+    def slow_steps(self, seconds):
+        self.sleep(max(seconds, 900))
+
+    def test_a_reply_in_the_thread_under_a_later_message_of_ours_is_read(self):
+        second = SENT + 60
+        ours = message(second, "And the second thing.", uid=ME, name="Me")
         self.send()
-        self.run_reader()
+        self.later(60)
+        self.send(at=second, text="And the second thing.")
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), ours],
+                    f"thread {DM} {second:.6f}": [ours, message(second + 30, "in the thread")]})
+        self.later(100)
+        self.assertEqual(self.pre_send().get("permissionDecision"), "deny")
+        self.run_reader(600)
+        self.assertEqual(len(self.delivered), 1, self.lines())
+        self.assertIn("in the thread", self.show(self.delivered[0][2]))
+
+    def test_a_reply_in_a_thread_that_a_channel_read_shows_is_read(self):
+        theirs = message(SENT + 20, "a new point")
+        self.send()
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), theirs],
+                    f"thread {DM} {SENT + 20:.6f}": [theirs, message(SENT + 500, "more under it")]})
+        self.run_reader(1800)
+        self.assertEqual(len(self.delivered), 2, self.lines())
+        self.assertIn("more under it", self.show(self.delivered[1][2]))
+
+    def test_250_messages_after_a_gap_are_all_read(self):
+        self.send()
+        self.later(9 * 3600)
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), *(message(SENT + 100 + n, "m%d" % n) for n in range(250))]})
+        self.run_reader(120)
+        self.assertEqual(len(rw.words(self.profile(), rw.live_id(DM))), 250)
+        self.assertEqual([e["seen"] for e in rw.live_entries(self.profile()).values()], ["%.6f" % (SENT + 349)])
+        self.assertEqual(len(self.delivered), 1, self.lines())
+
+    def test_more_than_one_look_reads_is_said_with_the_link(self):
+        self.send()
+        self.later(9 * 3600)
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), *(message(SENT + 100 + n, "m%d" % n) for n in range(650))]})
+        self.run_reader(120)
+        said = [line for line in self.lines() if "older ones were not read" in line]
+        self.assertEqual(len(said), 1, self.lines())
+        self.assertIn(f"/archives/{DM}/p", said[0])
+
+    def test_two_dead_days_are_said_daily_and_their_end_once(self):
+        self.send()
+        self.send(channel=DM2)
+        self.mode("refused")
+        self.run_reader(2 * 86400 - 3600, sleeping=self.slow_steps)
+        self.assertEqual(len(self.delivered), 2, self.lines())
+        self.assertTrue(all("Slack is not read since" in line for line in self.lines()), self.lines())
+        self.delivered.clear()
+        self.mode("")
+        self.reply(at=SENT + 86400)
+        self.run_reader(3600, sleeping=self.slow_steps)
+        again = [line for line in self.lines() if "reads work again" in line]
+        self.assertEqual(len(again), 1, self.lines())
+        self.assertIn("in 1 conversation", again[0])
+        self.assertEqual(len(self.delivered), 2, self.lines())
+
+    def test_a_post_nobody_answered_for_seven_days_lapses(self):
+        posts = [SENT + n for n in range(12)]
+        for at in posts:
+            self.send(channel=ROOM, at=at)
+        answered = posts[3]
+        self.world({f"{ROOM} {answered:.6f}": [self.mine(answered), message(SENT + 5 * 86400, "still on it")]})
+        self.later(5 * 86400)
+        self.run_reader(3600, sleeping=self.slow_steps)
+        self.later(8 * 86400)
+        self.run_reader(3600, sleeping=self.slow_steps)
+        self.assertEqual(list(rw.live_entries(self.profile())), [f"{ROOM} {answered:.6f}"])
+        self.later(13 * 86400)
+        self.assertEqual(self.run_reader(3600, sleeping=self.slow_steps), "nothing is live")
+
+    def test_a_message_older_than_seven_days_is_named_with_its_link(self):
+        self.send()
+        self.reply()
+        self.later(10 * 86400)
+        self.run_reader(120)
+        line = self.delivered[0][2]
+        self.assertIn("older than 7 days", line)
+        self.assertIn(f"/archives/{DM}/p{int(SENT) + 38}000100", line)
+        self.assertNotIn("Read it: python3", line)
+
+    def test_a_permalink_ends_only_the_conversation_it_links(self):
+        self.send(channel=ROOM)
+        self.send(channel=ROOM, at=SENT + 1)
+        rw.end(self.profile(), f"https://example.slack.com/archives/{ROOM}/p{int(SENT)}000100")
+        self.assertEqual(list(rw.live_entries(self.profile())), [f"{ROOM} {SENT + 1:.6f}"])
+
+    # 30 Dec 2026: every way the watch stopped that day. It ended 45 minutes after the last message, and nobody listened.
+    def test_listening_has_no_end_time(self):
+        self.send()
+        self.assertEqual(self.run_reader(3 * 3600), "still listening")
         times = [float(row[0]) - SENT for row in self.asked()]
-        self.assertLessEqual(max(times), 45 * 60 + 1)
-        self.assertGreater(max(times), 40 * 60)
-        self.assertLessEqual(len(times), 13, "reads in a quiet 45 minutes")
-        self.assertEqual((self.delivered, rw.live_entries(self.profile())), ([], {}))
-        (self.base / "asked").unlink()
-        os.environ["REPLY_WATCH_NOW"] = str(SENT)
+        self.assertTrue(all(b - a <= 15 * 60 + 16 for a, b in zip(times, times[1:])), times)
+        self.assertLessEqual(len([at for at in times if at > 3600]), 9, "a quiet one is read every 15 minutes")
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 4 * 3600, "still there?")]})
+        self.run_reader(2 * 3600)
+        self.assertEqual(len(self.delivered), 1)
+
+    def test_a_message_of_the_last_seven_days_is_live(self):
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 6 * 86400)
+        self.assertTrue(rw.talk(DM, "%.6f" % SENT, cwd=str(self.cwd), sid="talking"))
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 8 * 86400)
+        self.assertIsNone(rw.talk(DM2, "%.6f" % SENT, cwd=str(self.cwd), sid="talking"))
+
+    def test_a_gap_is_read_from_the_last_message_seen(self):
         self.send()
-        self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 2400, "still there?"), message(SENT + 4800, "hello")]})
-        self.run_reader()
+        self.reply()
+        self.run_reader(600)
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 9 * 3600)  # asleep or switched off all night
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 38, "which branch is it on"), message(SENT + 3600, "hello?")]})
+        (self.base / "asked").unlink()
+        self.run_reader(120)
         self.assertEqual(len(self.delivered), 2)
-        self.assertGreater(max(float(row[0]) for row in self.asked()), SENT + 4800 + 40 * 60)
+        self.assertIn('oldest="%.6f"' % (SENT + 38), self.asked()[0][2])
+
+    def test_a_prompt_of_any_chat_and_the_fleet_watch_start_a_reader_again(self):
+        self.send()
+        profile = self.profile()  # read before Popen is a stand-in: it asks git
+        with patch.dict(os.environ, REPLY_WATCH_SPAWN="on"), patch.object(rw.subprocess, "Popen") as started, \
+                patch.object(rw, "_is_orchestrator", return_value=False):
+            rw.wake()
+            self.assertEqual(started.call_args.args[0][2:5], ["live", "--profile", profile])
+            started.reset_mock()
+            rw.capture_prompt({"hook_event_name": "UserPromptSubmit", "session_id": "another", "cwd": str(self.cwd), "prompt": "hi"})
+            started.assert_called_once()
+        self.assertIn("reply_watch.wake()", (HERE / "scheduled_tasks.py").read_text())
+
+    def test_only_an_end_of_his_stops_it(self):
+        self.send()
+        self.send(channel=DM2)
+        with contextlib.redirect_stdout(io.StringIO()):
+            rw.main(["end", DM2, "--cwd", str(self.cwd)])
+            self.assertEqual([e["channel"] for e in rw.live_entries(self.profile()).values()], [DM])
+            rw.main(["end", "--all", "--cwd", str(self.cwd)])
+        self.assertEqual((rw.live_entries(self.profile()), self.run_reader()), ({}, "nothing is live"))
+
+    def test_the_conversations_of_the_last_days_are_started_from_their_rows(self):
+        self.send(text="can you check it?")
+        with contextlib.redirect_stdout(io.StringIO()):
+            rw.main(["end", "--all", "--cwd", str(self.cwd)])
+            os.environ["REPLY_WATCH_NOW"] = str(SENT + 2 * 86400)
+            rw.main(["listen", "--cwd", str(self.cwd)])
+        self.assertEqual([(e["channel"], e["seen"]) for e in rw.live_entries(self.profile()).values()], [(DM, "%.6f" % SENT)])
+
+    def test_many_conversations_are_read_a_few_at_a_time(self):
+        for n in range(8):
+            rw.talk("D0000TEST%02d" % n, "%.6f" % SENT, cwd=str(self.cwd), sid="talking")
+        self.run_reader(60)
+        asked = [re.findall(r'slack_read_thread\(channel_id="(\w+)"', row[2]) for row in self.asked()]
+        self.assertEqual((max(map(len, asked)), len(set(sum(asked, [])))), (6, 8))
 
     def test_it_reads_often_while_messages_come(self):
         self.send()
@@ -690,7 +856,7 @@ class Live(unittest.TestCase):
                 inner[0] = len(self.asked()) - before
             real(seconds)
 
-        rw.live(self.profile(), self.sender, sleep=nested)
+        self.run_reader(sleeping=nested)
         self.assertEqual(inner, [0])
         times = [row[0] for row in self.asked()]
         self.assertEqual(len(times), len(set(times)), "one run reads all of them")
@@ -775,7 +941,7 @@ class Live(unittest.TestCase):
             rw.live("personal")  # no sender, no run
         self.send()
         self.reply(text="ok")
-        rw.live(self.profile(), rw.send_line, sleep=self.sleep)
+        self.run_reader(sender=rw.send_line)
         self.assertEqual(len(FAKE.sent), before)
         root = rw._obligations()._root(str(self.cwd))
         rows = [o for o in ob.store_state(root)[0].values() if o.get("source") == "reply-watch"]
