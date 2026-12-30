@@ -922,6 +922,12 @@ def prune_raw_words(dry: bool = False) -> list:
     return raw_words.prune(_load("_obligations", "obligations.py").store_roots(), now(), dry)
 
 
+def prune_media(dry: bool = False) -> list:
+    """The recordings bin/media_read.py read, 7 days on: a teammate's file stays no longer than the work on it."""
+    import media_read
+    return media_read.prune(now(), dry)
+
+
 def prune_hook_temps(dry: bool = False) -> list:
     """`state/orphan-sweep.json.<pid>`: what a killed hooks/orphan-worker-sweep.sh refresh left, a day on."""
     old = [f for f in (AGENTS / "state").glob("orphan-sweep.json.*")
@@ -986,7 +992,7 @@ def _machine(cwds, dry: bool = False) -> dict:
     out["transcript_indexes"] = compact_transcript_indexes(dry)
     for name, fn in (("node_cache", lambda: cap_node_cache(dry=dry)), ("temp", lambda: prune_temp(cwds, dry)),
                      ("event_log", lambda: cut_event_log(dry)), ("shown_proof", lambda: cut_shown(dry)),
-                     ("raw_words_removed", lambda: prune_raw_words(dry))):
+                     ("raw_words_removed", lambda: prune_raw_words(dry)), ("media_removed", lambda: prune_media(dry))):
         try:
             out[name] = fn()
         except Exception as e:  # noqa: BLE001 - one step never stops the others

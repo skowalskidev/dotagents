@@ -556,8 +556,8 @@ and the run log lists every take with the fix that preceded it.
 
 DO review every take in two passes and write each finding as `mm:ss` · screen · what went wrong or
 looked off · potential fix (file or component when known):
-1. **Contact sheet, end to end.** `ffmpeg -i run-<slug>.mp4 -vf "fps=1,scale=320:-1,tile=6x10"
-   sheet-<slug>-%02d.png` (one frame per second, 60 per sheet); view every sheet.
+1. **Contact sheet, end to end.** `python3 ~/.agents/bin/media_read.py run-<slug>.mp4` (every change of scene and at least
+   one picture in 2 seconds, with number and time, readable); view every sheet.
 2. **Per screen, full resolution.** One frame at each step start + 0.8 s from `steps.json`
    (`ffmpeg -ss <t> -i run-<slug>.mp4 -frames:v 1 step-<n>.png`), montaged 4 per image and read at
    full size; check copy, layout, cut-off text, every number against the seed or database, loading

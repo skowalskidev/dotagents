@@ -64,9 +64,10 @@ def reads_only(provider, tool):
     return tool in READ_TOOLS.get(provider, ())
 
 
-def read_command(provider, tools=None, record=None, model=MODEL, seconds=SECONDS, stream=False, lean=False):
+def read_command(provider, tools=None, record=None, model=MODEL, seconds=SECONDS, stream=False, lean=False, keep=False):
     """argv of one read-only run; the task goes to its standard input. ValueError for a tool that is not on the list.
-    No settings are loaded, so no allow rule of theirs reaches the run: with dontAsk only the tools named here work."""
+    No settings are loaded, so no allow rule of theirs reaches the run: with dontAsk only the tools named here work.
+    KEEP: the run's own folder stays after it, with the files a tool returned; the caller removes it (bin/media_read.py)."""
     tools = list(tools if tools is not None else SLACK_READS if provider == 'slack' else READ_TOOLS.get(provider, ()))
     if not tools or not all(reads_only(provider, tool) for tool in tools):
         raise ValueError('not on the list of read tools of ' + provider + ': ' + (', '.join(READ_TOOLS.get(provider, ())) or
@@ -80,7 +81,7 @@ def read_command(provider, tools=None, record=None, model=MODEL, seconds=SECONDS
                  '--settings', json.dumps({'allowedMcpServers': [{'serverUrl': LEAN_SERVERS[provider]}]})]
     return (['timeout', str(seconds), str(Path.home() / '.agents/bin/claude-launch.py'), '-p', '--model', model]
             + (['--output-format', 'stream-json', '--verbose'] if stream else [])
-            + extra + ['--setting-sources', '', '--tools', '', '--no-session-persistence', '--permission-mode', 'dontAsk',
+            + extra + ['--setting-sources', '', '--tools', '', *(() if keep else ('--no-session-persistence',)), '--permission-mode', 'dontAsk',
                '--allowedTools', ','.join(pre + tool for tool in tools), '--disallowedTools', ','.join(denied)])
 
 

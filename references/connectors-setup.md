@@ -177,6 +177,19 @@ DO run it before any `/mcp` or `/login` ask, and record its outcome under the `-
 TEST: `bin/connector_fresh.test.py` and `bin/connector_registry.test.py`; a chat with a dead connector reads a
 channel with no question to him.
 
+### Files in a Slack message
+
+`bin/media_read.py` is the one way to read a recording, from Slack or from disk; its head says how.
+- Slack's tool for files gives at most 10 MB, on every login we have (`file_too_large`, Claude and ChatGPT, tried 30 Dec 2026), and no address
+  to load from. A larger file needs Simon's "Download" in Slack, or a login with `files:read`, which only Simon can grant
+  ([Slack: file object](https://docs.slack.dev/reference/objects/file-object)).
+- Claude Code decodes sound and film into `<run>/tool-results/` and shows the model only the path; with `--no-session-persistence` that folder
+  is gone when the run ends. A picture is written there too, but the run's model also sees it.
+- Speech: whisper.cpp large-v3-turbo-q5_0, because it finds the language itself, knows 99 of them (English, German and Polish tried, Persian
+  not), and is the same on a server. Apple's SpeechTranscriber was faster (2 s against 12 s for 30 s of English; 8 of 110 words differed),
+  but it has neither Polish nor Persian, has to be told the language, and runs on a Mac only.
+TEST: `bin/media_read.test.py`.
+
 `record` and `run` take a route the way `resolve` names it: `slack codex-app`, `slack slack/codex-app`,
 `slack/codex-app` or the connector name when one route has it.
 
