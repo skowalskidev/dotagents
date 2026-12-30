@@ -417,7 +417,7 @@ unread until Simon notices (18-19 Dec: seven DMs, the last 'reply "merge receipt
   (else the profile's Orchestrator), with the message's stamp and no teammate's word or name; read them with
   `reply_watch.py show <id>`. A message is seen only once the talking chat has its line (a line queued in a busy chat counts
   when that chat's transcript holds it; after 10 minutes the Orchestrator is told too), a watch row holds it, or the
-  talking chat had it printed by `show`. `show` prints 20 at a time and says how many are left; a chat's first one starts
+  talking chat had it printed by `show`. `show` prints 20 at a time, each with date and time, and says how many are left; a chat's first one starts
   at the first message no chat had opened when the talk began. A line the transcript never holds is typed twice, then someone else is told. Words older than 7 days are never shown and leave the
   disk when the next reader starts. Three failed reads in a row say so once. The live read has one route: slack/codex-app stays with the
   20-minute poll until something takes a stamp from its own record. No daemon, timer or LaunchAgent.

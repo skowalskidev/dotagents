@@ -317,7 +317,8 @@ class Live(unittest.TestCase):
 
     def kept(self, channel=DM):
         path = rw._words(self.profile(), rw.live_id(channel))
-        return [json.loads(x)["text"] for x in path.read_text().splitlines()] if path.exists() else []
+        rows = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+        return [row["text"] for row in rows if "text" in row]
 
     def older_words(self, count, at):
         """A words file as the code before this one left it: rows, and no record of what was handed over."""
@@ -359,7 +360,7 @@ class Live(unittest.TestCase):
 
     def test_a_chat_that_has_read_before_gets_what_only_another_chat_had(self):
         self.older_words(3, SENT - 100)
-        rw._mark(self.profile(), rw.live_id(DM), talking="%.6f" % (SENT - 100), **{"from": "%.6f" % (SENT - 98)})
+        rw._mark(self.profile(), rw.live_id(DM), chats={"talking": "%.6f" % (SENT - 100)}, **{"from": "%.6f" % (SENT - 98)})
         shown = self.show(f"reply_watch.py show {rw.live_id(DM)}", "talking")
         self.assertIn("old-01.", shown)
         self.assertIn("old-02.", shown)
@@ -412,6 +413,70 @@ class Live(unittest.TestCase):
         self.assertEqual(len([t for to, t in FAKE.sent[before:] if to == "t5"]), 2)
         self.assertEqual(len(others), 1)
 
+    def two_talks(self):
+        """A DM and a thread of a room are live, and a teammate writes in both."""
+        self.send()
+        self.send(channel=ROOM, thread="%.6f" % SENT)
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 38, "in the dm.")],
+                    f"{ROOM} {SENT:.6f}": [self.mine(), message(SENT + 39, "in the room.")]})
+
+    def test_a_words_file_that_cannot_be_opened_stops_no_line(self):
+        self.two_talks()
+        path = rw._words(self.profile(), rw.live_id(DM))
+        path.write_text("")
+        path.chmod(0)
+        self.addCleanup(path.chmod, 0o600)
+        why = self.pre_send()["permissionDecisionReason"]
+        self.assertIn("could not be kept", why)
+        self.assertNotIn("reply_watch.py show", why)
+        self.run_reader()
+        lines = [text for _, _, text in self.delivered]
+        self.assertEqual(len(lines), 2, lines)
+        self.assertEqual(sum("could not be kept" in line for line in lines), 1, lines)
+        self.assertEqual(sum("reply_watch.py show" in line for line in lines), 1, lines)
+
+    def test_one_conversations_trouble_leaves_the_others_their_lines(self):
+        self.two_talks()
+        got = []
+
+        def sender(to, line, **kw):
+            if DM in line:
+                raise PermissionError("its state cannot be read")
+            got.append(line)
+            return True
+        rw.live(self.profile(), sender, sleep=self.sleep)
+        self.assertTrue(got and ROOM in got[0], got)
+
+    def test_show_dates_every_message_and_names_those_of_an_earlier_talk(self):
+        self.send()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.reply(SENT + 38, "please hold it")
+        self.run_reader()
+        with rw._live(self.profile()) as entries:
+            entries.clear()
+        later = SENT + 6 * 86400
+        os.environ["REPLY_WATCH_NOW"] = str(later + 90)
+        self.send(at=later)
+        self.world({f"{DM} {later:.6f}": [self.mine(later), message(later + 38, "ok go")]})
+        shown = self.show(self.pre_send()["permissionDecisionReason"], "talking")
+        stamp = lambda ts: "[%s (+07)] Ana Test:" % time.strftime("%d %b %H:%M", time.gmtime(ts + 7 * 3600))
+        want = ["From an earlier talk, never opened:", stamp(SENT + 38), "please hold it", "From this talk:",
+                stamp(later + 38), "ok go"]
+        self.assertEqual([w for w in want if w not in shown], [], shown)
+        self.assertEqual(sorted(want, key=shown.index), want, shown)
+        self.assertNotIn("%.6f" % (SENT + 38), shown)
+
+    def test_a_talk_keeps_its_start_until_the_reader_first_looks(self):
+        self.send()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.world({f"{DM} {SENT:.6f}": [self.mine()] + [message(SENT + 30 + n, f"reply-{n:02d}.") for n in range(25)]})
+        self.run_reader()  # its first step tidies the kept words, before it has kept any
+        shown = self.show(self.delivered[0][2], "talking")
+        self.assertIn("reply-00.", shown)
+        self.assertNotIn("reply-20.", shown)
+        self.assertIn("5 more of theirs", shown)
+
     def test_words_are_kept_for_seven_days(self):
         self.older_words(2, SENT - 8 * 86400)
         self.send()
@@ -428,7 +493,7 @@ class Live(unittest.TestCase):
         self.send()
         self.run_reader()
         self.assertFalse(stale.exists())
-        self.assertEqual([json.loads(x)["text"] for x in quiet.read_text().splitlines()], ["recent."])
+        self.assertEqual([m["text"] for m in map(json.loads, quiet.read_text().splitlines()) if "text" in m], ["recent."])
 
     def test_a_chat_on_another_login_has_its_transcript_read(self):
         identity = Path(os.environ["AGENT_IDENTITY_FILE"])
