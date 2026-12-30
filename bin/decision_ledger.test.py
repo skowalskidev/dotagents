@@ -1667,6 +1667,38 @@ def test_a_wait_reaches_every_machine_and_is_read_again(dl):
     check(last["102"][0][0] == "merge" and seen[1][1] == "", f"an old hold came back over his new order: {last}")
 
 
+def test_no_receipt_is_left_without_a_reader(dl):
+    """30 Dec 2026: of 8 orders typed on a slow machine two waited for the five-minute watch. The reader listed the receipts once, and one
+    that met it at work left at once."""
+    from unittest.mock import patch
+    import fcntl
+    import prompt_hook
+    for case in ("typed while the reader works", "the reader is ended, the next one waits", "a receipt nobody can read"):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "not_his", return_value=""), patch.object(dl, "open_prs", return_value=[]), patch.object(dl, "intake_root", return_value=Path(tmp)), \
+                patch("obligations.left_prompts"), patch.object(prompt_hook.os, "setsid"), patch.object(dl.time, "sleep") as sleep:
+            root, read = Path(tmp), dl.record
+            folder = root / ".context" / "decision-intake"
+            types = lambda n: dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=f"merge #{n}"))  # noqa: E731
+            types(101)
+            if case.startswith("typed"):
+                with patch.object(dl, "record", side_effect=lambda *a, **k: (types(102) if "#101" in a[1]["prompt"] else None, read(*a, **k))):
+                    dl.drain_intakes(root, [])
+            elif case.startswith("the reader"):
+                types(102)
+                with (folder / ".lock").open("a") as busy:
+                    fcntl.flock(busy, fcntl.LOCK_EX)
+                    sleep.side_effect = lambda s: s == 0.2 and fcntl.flock(busy, fcntl.LOCK_UN)
+                    prompt_hook.main(["left", "gone"])
+            else:
+                next(folder.glob("*.json")).write_text("{")
+                types(102)
+                prompt_hook.main(["left", "gone"])
+                check((0.2,) not in [call.args for call in sleep.call_args_list], "one waits for a receipt nobody can read")
+            want = ["102"] if case.startswith("a receipt") else ["101", "102"]
+            got = [d["pr"] for d in dl.replay(root).values()]
+            check(got == want and len(list(folder.glob("*.json"))) == 2 - len(want), f"{case}: {got} were read")
+
+
 def test_his_later_word_wins_over_a_late_answer(dl):
     """30 Dec 2026: "merge #101 dont wait for me" got no answer, he typed "don't merge anything", and the late answer still ordered #101.
     The words kept as `unextracted` did the same, with the time of the reading instead of the typing."""
@@ -3916,6 +3948,7 @@ def main() -> int:
     test_each_number_takes_the_word_beside_it(dl)
     test_words_nobody_could_read_are_no_hold_of_his(dl)
     test_a_wait_reaches_every_machine_and_is_read_again(dl)
+    test_no_receipt_is_left_without_a_reader(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
     test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)
     rules_answer(dl)
