@@ -308,6 +308,53 @@ def test_remote_checkpoint_preserves_existing_checkout_and_owned_retry():
         check(prepare().returncode!=0 and note.exists(),'another owner target was overwritten or deleted')
 
 
+def test_a_chat_started_in_the_main_checkout_saves_its_place_in_its_worktree():
+    # 31 Dec 2026: a chat could not confirm its saved place, because its note lay in the worktree it works in
+    with tempfile.TemporaryDirectory() as raw:
+        home = Path(raw).resolve()
+        env = dict(os.environ, HOME=str(home), AGENT_HOME=str(home/'.agents'), GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_AUTHOR_NAME='Fixture', GIT_AUTHOR_EMAIL='fixture@example.invalid',
+                   GIT_COMMITTER_NAME='Fixture', GIT_COMMITTER_EMAIL='fixture@example.invalid')
+        def git(*args):
+            return subprocess.run(['git',*map(str,args)],env=env,check=True,capture_output=True,text=True).stdout.strip()
+        main, tree, other = home/'dev/project', home/'dev/trees/task', home/'dev/other'
+        git('init','--bare',home/'origin.git')
+        for repo in (main,other):
+            git('init','-b','main',repo)
+            git('-C',repo,'commit','--allow-empty','-m','fixture')
+        (main/'.git/info/exclude').write_text('.context/\n')
+        git('-C',main,'remote','add','origin',home/'origin.git')
+        git('-C',main,'worktree','add','-b','task',tree)
+        git('-C',tree,'commit','--allow-empty','-m','work');git('-C',tree,'push','-u','origin','task')
+        (main/'unfinished').write_text('another chat works here')
+        notes = {}
+        for name, folder in (('worktree',tree),('other repository',other),('no checkout',home/'loose')):
+            notes[name] = folder/'.context/resume.md'
+            notes[name].parent.mkdir(parents=True);notes[name].write_text('next step')
+        notes['outside .context'] = tree/'resume.md'
+        notes['outside .context'].write_text('next step')
+        native = dict(address='t1',created_ms=7,turn=4,cwd=str(main),status=dict(state='working'))
+        def ack(note, **change):
+            args = SimpleNamespace(note=str(note),challenge='a'*32,birth=change.pop('asked',7))
+            with patch.dict(os.environ,dict(HC_TERMINAL_ID='t1',HOME=env['HOME'],AGENT_HOME=env['AGENT_HOME'])), \
+                    patch.object(m,'detail',return_value=dict(native,**change)):
+                try:
+                    return m.cmd_sleep_ack(args) == 0
+                except (ValueError,OSError):
+                    return False
+        got = {name: ack(note) for name, note in notes.items()}
+        notes['outside .context'].unlink()
+        check(got == {name: name == 'worktree' for name in notes}, 'which note confirms a saved place: %s' % got)
+        check(not ack(notes['worktree'],asked=8) and not ack(notes['worktree'],status=dict(state='idle')),
+              'a wrong birth or an ended turn confirmed a saved place')
+        import inspect
+        code = inspect.getsource(m.note_checkout)+inspect.getsource(m.checkpoint_payload)+'\nimport json,sys\nprint(json.dumps(checkpoint_payload(*sys.argv[1:])))'
+        out = subprocess.run([sys.executable,'-c',code,str(main),str(notes['worktree']),'k'],env=env,capture_output=True,text=True)
+        saved = json.loads(out.stdout or '{}')
+        check((saved.get('branch'),saved.get('head'),saved.get('relative_repo')) == ('task',git('-C',tree,'rev-parse','HEAD'),'dev/project'),
+              'the place saved is not the worktree: %s %s' % (saved,out.stderr[-300:]))
+
+
 def test_a_moved_worker_keeps_its_provider_through_the_launcher_not_the_brief():
     ran = []
     def fake(cmd, **kw):
@@ -331,6 +378,7 @@ if __name__ == '__main__':
                test_memory_rebalance_uses_shared_migration_and_remote_pickup,test_tonight_rebalance_pressure_and_pins,
                test_pressure_rebalance_without_cost_admission_stays,
                test_remote_checkpoint_preserves_existing_checkout_and_owned_retry,
+               test_a_chat_started_in_the_main_checkout_saves_its_place_in_its_worktree,
                test_a_moved_worker_keeps_its_provider_through_the_launcher_not_the_brief):
         fn()
     print('subscription_switch.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

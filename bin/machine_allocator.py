@@ -1770,10 +1770,18 @@ def stall_reason(load):
 HIS_SHARE = (4.0, 2.0)  # GiB and cores of the Mac he works at that lower work leaves free (Kubernetes' system-reserved)
 
 
+def his_mac(mac=None):
+    """Whether this is the Mac he works at. One that is registered with another role has no share to keep for him."""
+    try:
+        return (sys.platform == 'darwin' if mac is None else mac) and this_role() in ('orchestrator', '')
+    except (OSError, ValueError, AttributeError):
+        return True
+
+
 def share_short(memory=None):
     """Why our own upkeep (clean-up, repairs, learning) waits on the Mac he works at now, or None: it chokes, or his share is not free.
     Never on another machine. AGENT_STEP_ASIDE=off (tests) switches it off."""
-    if sys.platform != 'darwin' and memory is None or os.environ.get('AGENT_STEP_ASIDE') == 'off':
+    if memory is None and not his_mac() or os.environ.get('AGENT_STEP_ASIDE') == 'off':
         return None
     memory = host_platform.memory_capacity() if memory is None else memory
     free = memory.get('mem_available_gib')

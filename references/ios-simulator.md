@@ -7,7 +7,8 @@ stage-deadline, worker-limit and cleanup policies. Boot headless by
 default: `xcrun simctl boot` opens no window. Open the GUI only when Simon asked to look (an interactive
 preview, or a co-pilot walk where he types); headless test success does not fulfill that request.
 Read this file before booting for ANY native step, a co-pilot walk or screenshot capture included.
-Run ONE device machine-wide: the capacity owner's `MAX_BOOTED_SIMULATORS` refuses a second.
+Run ONE device machine-wide: the capacity owner's `MAX_BOOTED_SIMULATORS` keeps a second for live and high work that fits; asked to give yours back, do it at your step's end
+(`references/dev-server-hygiene.md` § Machine-wide capacity).
 Use ONE persistent warmed device named `agent` for every task: find it, never create a fresh one (§ One warmed agent device).
 TEST: the run records each native activity and its evidence separately from skipped native work and its reason.
 

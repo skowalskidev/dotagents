@@ -264,16 +264,34 @@ in ten past runs of the very same command in that repository stayed under (`fini
 Other commands say nothing about it: three small ones had taught the Mac 0.16 GiB for every unknown step. It starts when that fits beside
 what runs and what those before it in the line need, and on the Mac beside 4 GiB and 2 cores kept for him (`HIS_SHARE`). While the
 kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
-The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself for up to
-an hour. One that gives up or is killed while it waits has its place back when it asks again within five minutes. A run always starts in the end: number 1 at once; the first of the line when nothing else runs, on the Mac after 15 minutes at
-the latest; and each hour of waiting counts one level. Lack of memory (not of cores) parks idle chats (`session_park.py auto --room`), never a working
+The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself until it
+starts (`--wait-min` ends it earlier, and it ends with its chat). His sleep order, a lock another reads and a list of devices that failed to load end
+no wait. What needs a hand does, after five minutes (its own old lease, its own device booted by hand, a nearly full disk); what would wait for itself is said at once. One that is killed while it waits, by its tool's time limit for example, has its place back when it asks again
+within five minutes. A run always starts in the end: number 1 at once; on a server the first of the line when nothing else runs; and each hour of waiting counts
+one level. On the Mac he works at waiting alone starts nothing, since his share comes first: room is made every ten minutes, and after 15 minutes the lead of
+that step's area is told who waits and for what (the fix for a simulator that started after 15 minutes with nothing free: 178 programs, load 130 to 576 while he
+sat there, 2026-12-31). The lead makes it urgent by having its chat end that wait and start it again with `run --priority high`;
+it keeps its place. Lack of memory (not of cores) parks idle chats (`session_park.py auto --room`), never a working
 one. Reserving before the start is what Kubernetes, Slurm and Bazel do
 ([requests](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/),
 [system-reserved](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/)). TEST: `local-capacity.test.py RoomTests`.
 Our own upkeep (clean-up, repairs, learning) waits while his share is short, an hour at most and before it takes the machine's cleanup turn, and then runs in the background class
-(`host_platform.step_aside`). A running step is never stopped or paused for memory. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
+(`host_platform.step_aside`). TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
 kept off all night at swap 91% and level warn, 2026-12-29, and for work that waited behind our own lines while the machine had
 room, 2026-12-30). `jobs` gives a build on a dedicated machine (`machine_allocator.py profile --name <n> --dedicated on`) all its cores.
+DO make room for work that goes first instead of refusing it (his order, 31 Dec 2026: "Instead of denying stuff. Make room for it [...] it
+still has to be in priority order"). Only lower work gives way, and nothing is taken by force: no step is stopped, a chat ends its own turn first:
+- A lower step yields while a higher one runs beside it (`GivesWay`), on the Mac also while a higher one waits for room: there its programs go to the
+  background class and their cores count as free for the higher one, on Linux its weight does it. That time doesn't count against `--max-min`.
+- A live or high simulator doesn't wait, but on a Mac short of his share room is made before it starts: lower steps yield, idle chats are parked. The programs
+  of every simulator a run holds go behind his (nice 10), since its boot is a burst of over a hundred.
+- Lower work that holds the simulator is asked for it (the ONE simulator rule below).
+- While the Mac is short of his share, idle chats are parked and working ones whose task needs no Mac are asked to go on on a server
+  (`session_park.py auto --room --for <level>`; `references/parallelization.md` § Park idle sessions). Both only when their work comes after the one that
+  needs the room, and never one whose heavy run waits in the line or runs.
+Slurm suspends or requeues the lower job and Nomad lets only a lower priority yield
+([preemption](https://slurm.schedmd.com/preempt.html), [preemption](https://developer.hashicorp.com/nomad/docs/concepts/scheduling/preemption)).
+TEST: `local-capacity.test.py MakingRoomTests`, `session_park.test.py GiveWayTests`.
 DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
 `systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
 `machine_allocator.job_memory_limits` (MemoryMax = RAM - reserve - the other jobs' 2.5 GiB each, MemoryHigh 85% of
@@ -314,9 +332,9 @@ sessions and the session's own sub-agents wait for hours (the fix for a prioriti
 `xcodebuild test-without-building` bare). TEST: while a heavy command or booted simulator is running,
 `status` shows its owner on a heavy slot; a `watchdog:` line "booted simulator without a lease" never
 names this session's owner.
-DO let foreground `run` retry admission automatically every 10 seconds for up to 5 minutes, and an hour for room
-(`--wait-min`, 0 for immediate refusal, maximum 60 (`MAX_WAIT_MIN`); a larger value exits 1 naming the cap
-before admission). For a longer wait, rerun the same command at the next task boundary. It launches the command once after admission;
+DO let `run` retry admission by itself every 10 seconds: until it starts once it stands in the line for room, else for up to 5 minutes
+(`--wait-min` sets an end: 0 for immediate refusal, maximum 60 (`MAX_WAIT_MIN`); a larger value exits 1 naming the cap
+before admission). A wait your tool would cut off is started detached (the detached rule below). It launches the command once after admission;
 it never retries a started command. On exit 75, record the holder and next task-boundary retry in the
 living plan, keep independent work moving, and resume without asking Simon to say continue.
 DO, in a script or chain that runs leased steps, stop at a step's exit 75 (deferred) and
@@ -328,7 +346,7 @@ DON'T run a later step that reads a deferred step's output (the fix for two chai
 whose 75 under host contention let later steps read missing output for about 20 minutes).
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
 `claim-sim`) asks one question first (`start_reason`, above), before it takes any lock, and a waiting run asks again every 10 s.
-A memory deferral also runs `session_park.py auto` once (parks done or idle sessions; `references/parallelization.md` § Park idle
+A memory deferral also runs `session_park.py auto`, on his Mac every ten minutes, elsewhere once (parks done or idle sessions; `references/parallelization.md` § Park idle
 sessions), and any machine deferral stops every abandoned stack (`stack_sweep` rules below) once, so the waiting step gets that
 memory back without a human. `status` and the SessionStart capacity note print one `memory:` line with pressure, available RAM,
 swap and the GO or DEFER verdict. DON'T defer on swap IN USE: both kernels keep old pages in swap for
@@ -468,14 +486,16 @@ No daemon, unknown-process signal, lease stealing or persistent queue is install
 DO run `prioritize --clear --owner <session-id>` the moment the priority step ends. TEST: after the clear, `status`
 shows no `priority:` line.
 
-DO run at most ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS = 1` in
-`bin/local-capacity.py`). A device counts while it is claimed, leased or not Shutdown, including a
-booted device nobody leased. `claim-sim` and `run --simulator` exit 75 naming the holder while another
-counts; for the same owner's second device `claim-sim` hands off instead (§ Close what is finished,
-keep warm only what is queued), and `run --simulator` still exits 75. A before/after on iOS stages ONE device and switches
+DO run ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS = 1` in
+`bin/local-capacity.py`); live and high work may boot a second only when its measured memory fits beside what runs and his share
+(`second_simulator_fits`). A device counts while it is claimed, leased or not Shutdown, including a
+booted device nobody leased. `claim-sim` and `run --simulator` that find it taken wait in the line, by priority, then age, until they have it
+(`--wait-min 0`: exit 75 at once, naming the holder). When live or high work waits, the chat of lower work that holds it is asked, once an hour, to end its step,
+shut it down, run `release-sim` and stand in the line again. A holder nobody can name is left alone: it may be his own. For the same owner's second device `claim-sim` hands off instead (§ Close what is finished,
+keep warm only what is queued); `run --simulator` for it says so and exits 75 at once, since it would wait for itself. A before/after on iOS stages ONE device and switches
 its backend between the two runs. WHY: one booted device's SpringBoard ran at 300-480% CPU, and two
-took about 790% of an 8-core machine. TEST: a second `claim-sim` or `run --simulator` for a different
-UDID exits 75 while the first is claimed or booted.
+took about 790% of an 8-core machine. TEST: `local-capacity.test.py MakingRoomTests`: a normal or low `claim-sim` waits
+while another one is claimed or booted, and asks nobody.
 
 DO keep simulator boot, bootstatus, install, test and shutdown under ONE lease. Claim an owned UDID
 with `claim-sim --udid <udid> --owner <session-id>` and use
@@ -643,7 +663,8 @@ counts; a lease counts for 15 minutes (`STACK_START_GRACE_MIN`) before its conta
 Supabase with `-x` excluding every service the task does not use. WHY: the `supabase start` docs (supabase/cli
 `docs/supabase/start.md`) recommend "at least 7GB of RAM to start all services".
 Only a measured Docker VM can be full, so a count nothing measured refuses none, and neither does Linux, where containers share the
-host's memory: there the 1 GiB edge holds a stack start. TEST: a stack over a measured `max_stacks()` exits 75 for every owner.
+host's memory: there the 1 GiB edge holds a stack start. TEST: `stack-start` over a measured `max_stacks()` waits in the
+line until one stops, for every owner; `stack-acquire`, and an owner whose own stacks fill it, exit 75.
 
 DO stop idle stacks on events only, never on a timer. `stack-acquire` first stops every idle Supabase
 stack: one whose workspace has no live Claude session (`bin/port-registry.sh sessions`) and no commit,

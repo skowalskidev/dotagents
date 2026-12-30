@@ -393,8 +393,9 @@ class GateTests(unittest.TestCase):
             self.assertIn("claimed by alpha", str(refused.exception))
         with self.assertRaises(gate.Busy):
             gate.claim_sim(self.root, SIM2, "beta")
-        with self.assertRaises(gate.Busy):  # the owner kept its first device on purpose
+        with self.assertRaises(gate.Busy) as kept:  # the owner kept its first device on purpose
             gate.claim_sim(self.root, SIM2, "alpha", keep_previous=True)
+        self.assertIsNone(kept.exception.kind, "it stood in the line and waited for itself")
         token = gate.acquire(self.root, "alpha", os.getpid(), SIM)
         gate.release(self.root, token)
         gate.release_sim(self.root, SIM, "alpha")
@@ -568,7 +569,7 @@ class GateTests(unittest.TestCase):
              mock.patch.object(gate, "sandboxed", return_value=False), \
              mock.patch.object(gate.subprocess, "run", return_value=mock.Mock(stdout="parked t9 (x)\n")) as run:
             self.assertEqual(gate.reclaim_under_pressure(self.root, memory=True), ["parked t9 (x)"])
-            self.assertEqual(run.call_args.args[0][-2:], ["auto", "--room"])
+            self.assertEqual(run.call_args.args[0][-4:], ["auto", "--room", "--for", "low"])
             run.reset_mock()
             self.assertEqual(gate.reclaim_under_pressure(self.root, memory=False), [])
             run.assert_not_called()
@@ -4188,6 +4189,19 @@ class RoomTests(unittest.TestCase):
         with mock.patch.object(gate, "used_by", return_value={os.getpid(): (2.5, 1.0)}):
             self.assertTrue(self.starts(second, available=6.5), "memory it holds already was counted twice")
 
+    def test_the_memory_of_a_running_simulator_is_not_counted_twice(self):
+        """Its programs are no children of the run that holds it, so nothing else started on the Mac until it was over."""
+        self.used.stop()
+        runs = self.ask("simulator", 6, 3)
+        runs["row"]["sim"] = SIM
+        self.assertTrue(self.starts(runs, available=11))
+        listed = "%d 1 1048576 10.0\n70 1 4194304 150.0\n71 70 1048576 50.0\n" % os.getpid()
+        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), \
+                mock.patch.object(gate, "process_table", return_value=[(70, 1, 0, 0, "/x/launchd_sim /y/CoreSimulator/Devices/%s/data/x" % SIM), (71, 70, 0, 0, "app")]):
+            self.assertEqual([round(n, 1) for n in gate.used_now([runs["row"]])[os.getpid()]], [6.0, 2.1])
+            self.assertTrue(self.starts(self.ask("unit tests", 1), available=5.5, idle=6))
+        self.used.start()
+
     def test_number_one_starts_at_once_and_a_low_one_passes_nobody(self):
         low, normal, first = self.ask("low", 1, 1, "low", 600), self.ask("normal", 6), self.ask("first", 6, 3, "high")
         self.assertFalse(self.starts(normal, available=7))
@@ -4206,11 +4220,74 @@ class RoomTests(unittest.TestCase):
         early, late = self.ask("early", 6), self.ask("late", 6, waited=gate.FIRST_STARTS_S + 1)
         self.assertFalse(self.starts(early, **memory))
         self.assertIn("chokes", self.said)
-        self.assertTrue(self.starts(late, **memory), "the first of the line waited for ever")
+        self.assertFalse(self.starts(late, **memory), "on his Mac time alone starts nothing")
+        gate.leave_room(early)
+        with mock.patch.object(gate, "load_counts_io", return_value=False):
+            self.assertTrue(self.starts(late, **memory), "the first of the line on a server waited for ever")
+        gate.leave_room(late)
         self.assertTrue(self.starts(self.ask("free", 1), available=20.0, memory_pressure_level=2, swap_io_mib_s=0.0))
         old = self.ask("old", 20, 1, "low", 2 * gate.AGE_S)
         self.assertFalse(self.starts(old))
         self.assertFalse(self.starts(early), "a run that waited for hours was passed by a newer one of a higher level")
+
+    def test_a_simulator_that_waited_long_starts_on_his_mac_only_with_room(self):
+        """31 Dec 2026: from 04:34 a simulator waited with 1.1 GiB and no core free beside his share. At 04:52 it started, since fifteen minutes were
+        over: 178 programs, load 130 to 576 while he sat there."""
+        import machine_allocator
+        for level in ("normal", "low"):
+            simulator = self.ask("simulator", 2.5, 2, level, 18 * 60)
+            self.assertFalse(self.starts(simulator, available=5.1, idle=0.0))
+            self.assertIn("it needs 2.5 GiB and 2.0 cores, free beside Simon's share are 1.1 GiB and 0.0 cores", self.said)
+            self.assertTrue(self.starts(simulator, available=6.6, idle=4.1), "the room is there")
+            with mock.patch.object(machine_allocator, "this_role", return_value="worker"):
+                self.assertTrue(self.starts(simulator, available=2.6, idle=2.1), "a Mac nobody works at keeps no share")
+            gate.leave_room(simulator)
+        self.assertTrue(self.starts(self.ask("first", 6, 3, "high"), available=5.1, idle=0.0), "number one waits for nobody")
+
+    def test_the_cores_of_a_lower_step_in_the_background_class_are_free_for_a_higher_one(self):
+        low, normal = self.ask("low", 1, 4, "low"), self.ask("normal", 1, 3)
+        self.assertTrue(self.starts(low))
+        with mock.patch.object(gate, "used_by", return_value={os.getpid(): (1, 6.0)}):
+            self.assertFalse(self.starts(normal, idle=1))
+            low["row"]["yields"] = True
+            with gate.locked(self.root):
+                gate.write_room(low)
+            self.assertTrue(self.starts(normal, idle=1))
+            gate.leave_room(normal)
+            self.assertFalse(self.starts(self.ask("low too", 1, 3, "low"), idle=1), "it yields to higher work only")
+
+    def test_while_a_run_waits_on_his_mac_room_is_made_every_ten_minutes_and_its_lead_is_told_once(self):
+        clock, made, told = [1000.0], [], []
+
+        def run(root, owner, simulator, command, max_seconds, metrics, *rest):
+            if "room" not in metrics:
+                metrics["room"] = self.ask("simulator", 2.5, 2)
+                metrics["room"]["row"]["asked"] = clock[0]
+            with gate.locked(root):
+                gate.take_room(root, metrics["room"], ({"mem_available_gib": 5.1 if clock[0] < 1000 + 45 * 60 else 9.0}, 8.0))
+            return 0
+        with mock.patch.object(gate, "_run_command", run), mock.patch.object(gate.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(gate.time, "time", lambda: clock[0]), mock.patch.object(gate.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 10)), \
+                mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "log_refusal"), mock.patch.object(gate, "legacy_bridge", lambda *a: gate.nullcontext(((), False))), \
+                mock.patch.object(gate, "reclaim_under_pressure", lambda root, memory, level, ask: made.append((clock[0], memory, level, ask)) or []), \
+                mock.patch.object(gate, "tell_lead", lambda text: told.append((clock[0], text)) or True), mock.patch("sys.stderr", new_callable=io.StringIO):
+            self.assertEqual(gate.run_command(self.root, "me", None, ["true"]), 0)
+        self.assertEqual([round((at - 1000) / 600) for at, *_ in made], [0, 1, 2, 3, 4])
+        self.assertEqual({tuple(rest) for _, *rest in made}, {(True, "normal", True)})
+        self.assertEqual([at for at, _ in told], [1000 + gate.FIRST_STARTS_S])
+        self.assertIn("waited on the Mac for 15 minutes: simulator by simulator: simulator by simulator deferred: it needs 2.5 GiB", told[0][1])
+
+    def test_the_lead_of_the_area_is_told_and_else_who_started_the_chat(self):
+        import agent_roles
+        sent = []
+        live = {"subs": {"t2": {}}, "terms": {"t2": {"parent": "t1"}, "t5": {"parent": "t2"}, "t9": {"parent": "t1"}}}
+        with mock.patch.object(gate, "tell", side_effect=lambda chat, text: sent.append(chat) or True), mock.patch.object(agent_roles, "seats", return_value=live):
+            for me in ("t5", "t2", "t9"):
+                with mock.patch.dict(os.environ, HC_TERMINAL_ID=me):
+                    self.assertTrue(gate.tell_lead("x"))
+        self.assertEqual(sent, ["t2", "t1", "t1"])
+        with mock.patch.object(agent_roles, "seats", return_value=None):
+            self.assertFalse(gate.tell_lead("x"))
 
     def test_a_server_alone_starts_at_once_and_a_record_ends_with_its_program(self):
         self.mac.stop()
@@ -4266,7 +4343,7 @@ class RoomTests(unittest.TestCase):
         with mock.patch.object(gate, "_run_command", run), mock.patch.object(gate.time, "monotonic", lambda: clock[0]), \
                 mock.patch.object(gate.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
                 mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "legacy_bridge", lambda *a: gate.nullcontext(((), False))), \
-                mock.patch.object(gate, "reclaim_under_pressure", lambda root, memory=False: parked.append(memory) or []):
+                mock.patch.object(gate, "reclaim_under_pressure", lambda root, memory=False, level="low", ask=False: parked.append(memory) or []):
             self.assertEqual(gate.run_command(self.root, "me", None, ["true"]), 0)
         self.assertEqual(parked, [False, True], "idle chats are closed for memory only")
 
@@ -4319,6 +4396,405 @@ class RoomTests(unittest.TestCase):
             self.assertEqual(len(waited), 2)
             self.assertIn("it needs 2.5 GiB and 2.0 cores", waited[0])
             self.assertEqual(gate.run_command(self.root, "build2", None, builds[1]), 0)
+
+
+class MakingRoomTests(unittest.TestCase):
+    """His order, 31 Dec 2026: "Instead of denying stuff. Make room for it instead and pause other tasks [...] it still has to be in priority order"."""
+
+    guard = staticmethod(gate.admission_guard)
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        for patched in (mock.patch.object(gate, "RETRY_SECONDS", .2), mock.patch.object(gate, "SCOPE_PROBE", False),  # low work has weight 1 on a full server
+                        mock.patch.object(gate, "observe_booted", return_value=[]),
+                        mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "require_simulator_host"),
+                        mock.patch.object(gate, "room_reading", return_value=({}, None)), mock.patch.object(gate, "log_refusal"), mock.patch.object(gate, "reclaim_under_pressure", return_value=[])):
+            patched.start()
+            self.addCleanup(patched.stop)
+
+    def beside(self, level, start, end, log=None, done=None):
+        """Another run of this level, from `start` to `end` seconds after now, or after `log` has its first line; or until `done`."""
+        def run():
+            while log and not log.exists():
+                time.sleep(.02)
+            time.sleep(start)
+            room = gate.ask_room(self.root, "simulator", level, 1, 1)
+            room["row"].update(rank=gate.ROOM_RANK[level], runs=True)
+            with gate.locked(self.root):
+                gate.write_room(room)
+            (done or threading.Event()).wait(end - start)
+            gate.leave_room(room)
+        thread = threading.Thread(target=run)
+        thread.start()
+        self.addCleanup(thread.join)
+        return thread
+
+    def steps(self, level, other, **options):
+        """A run that takes 3 s or more, beside another one from its first 0.3 s to its end: all of its steps are done."""
+        log = self.root / "steps"
+        log.unlink(missing_ok=True)
+        code = "import sys,time\nfor n in range(20):\n    open(sys.argv[1],'a').write('%d\\n' % n); time.sleep(.15)"
+        done = threading.Event()
+        higher = self.beside(other, .3, 60, log, done)
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            result = gate.run_command(self.root, "lower", None, [sys.executable, "-c", code, str(log)], level=level, **options)
+        done.set()
+        higher.join()
+        self.assertEqual((result, len(log.read_text().splitlines())), (0, 20), "work was lost")
+
+    def test_a_lower_step_yields_to_higher_work_only_and_that_time_is_no_part_of_its_limit(self):
+        for level, other in (("low", "high"), ("normal", "high"), ("low", "normal")):
+            self.steps(level, other, max_seconds=2)
+        for level, other in (("normal", "low"), ("normal", "normal"), ("high", "live")):
+            with self.assertRaises(AssertionError, msg="only the time beside higher work is given back"):
+                self.steps(level, other, max_seconds=2)
+
+    def lower_step(self, level="low"):
+        """(record, GivesWay, the calls that set the background class) of a running step whose programs are 7 and 8."""
+        moved = []
+        for patched in (mock.patch.object(gate.sys, "platform", "darwin"), mock.patch("sys.stderr", new_callable=io.StringIO),
+                        mock.patch.object(gate.host_platform, "background", side_effect=lambda pid, on: moved.append((pid, on)))):
+            patched.start()
+            self.addCleanup(patched.stop)
+        room = gate.ask_room(self.root, "build", "me", 1, 1)
+        room["row"].update(rank=gate.ROOM_RANK[level], runs=True)
+        return room, gate.GivesWay(self.root, room, mock.Mock(pid=7)), moved
+
+    def higher(self, runs=True, level="high", kind="build", **more):
+        room = gate.ask_room(self.root, kind, level + "er", 1, 1)
+        room["row"].update(rank=gate.ROOM_RANK[level], runs=runs, pid=1, **more)
+        with gate.locked(self.root):
+            gate.write_room(room)
+        return room
+
+    def test_on_a_mac_a_lower_step_goes_into_the_background_class_and_comes_back(self):
+        room, way, moved = self.lower_step()
+        with mock.patch.object(gate, "tree_of", return_value=[7, 8]):
+            def look():
+                way.next = 0
+                way.tick()
+                calls = moved[:]
+                moved.clear()
+                return calls
+            self.assertEqual(look(), [])
+            runs = self.higher()
+            self.assertEqual((look(), room["row"]["yields"]), ([(7, True), (8, True)], True))
+            gate.leave_room(runs)
+            self.assertEqual((look(), look(), room["row"]["yields"]), ([(7, False), (8, False)], [], False))
+            waits = self.higher(runs=False)
+            with mock.patch.object(gate, "load_counts_io", return_value=False):
+                self.assertEqual(look(), [], "elsewhere a waiting one takes nothing yet")
+            with mock.patch.object(gate, "load_counts_io", return_value=True):
+                self.assertEqual(look(), [(7, True), (8, True)], "on a Mac it makes room before the higher one starts")
+                gate.leave_room(waits)
+                with mock.patch.object(gate, "tree_of", return_value=[]):
+                    self.assertEqual(look(), [], "the list of programs could not be read")
+                self.assertEqual(look(), [(7, False), (8, False)], "it stayed in the background class for good")
+                waits = self.higher(runs=False, waits="simulator")
+                self.assertEqual(look(), [], "one that waits for a simulator needs no room yet")
+                gate.leave_room(waits)
+
+    def test_a_failed_list_of_programs_costs_a_simulator_run_nothing(self):
+        log = self.root / "log"
+        with mock.patch.object(gate.sys, "platform", "darwin"), mock.patch.object(gate, "process_table", side_effect=gate.GateError("process probe failed")), \
+                mock.patch.object(gate, "tree_of", return_value=[]), mock.patch.object(gate, "shutdown_owned"), mock.patch("sys.stderr", new_callable=io.StringIO):
+            code = gate.run_command(self.root, "me", SIM, ["sh", "-c", "sleep .6; echo finished > %s" % log], level="normal")
+        self.assertEqual((code, log.exists()), (0, True), "the run ended while its command went on unwatched")
+
+    def test_room_is_made_before_a_high_simulator_starts_on_his_mac(self):
+        import machine_allocator
+        order = []
+        with mock.patch.object(machine_allocator, "share_short", return_value="1.1 GiB of memory are free"), mock.patch("sys.stderr", new_callable=io.StringIO), \
+                mock.patch.object(gate, "reclaim_under_pressure", side_effect=lambda *a: order.append((a[1:], [r["runs"] for r in gate.rooms(self.root)])) or []), \
+                mock.patch.object(gate, "acquire", side_effect=lambda *a, **k: order.append(k["admission"]["room"]["row"]["what"]) or (_ for _ in ()).throw(gate.GateError("enough"))):
+            for level in ("high", "normal"):
+                with self.assertRaisesRegex(gate.GateError, "enough"):
+                    gate.run_command(self.root, "me", SIM, ["sh", "walk.sh"], level=level)
+        self.assertEqual(order, [((True, "high", True), [False]), "simulator by me", "simulator by me"], "lower steps see it wait, idle chats go, then it starts")
+
+    def test_the_programs_of_its_own_simulator_go_behind_his(self):
+        rows = [(50, 1, 0, 9, "/x/launchd_sim /y/CoreSimulator/Devices/%s/data" % SIM), (51, 50, 90, 9, "SpringBoard"),
+                (60, 1, 0, 9, "/x/launchd_sim /y/CoreSimulator/Devices/%s/data" % SIM2), (61, 60, 90, 9, "SpringBoard")]
+        way = gate.GivesWay(self.root, gate.ask_room(self.root, "simulator", "me", 1, 1), mock.Mock(pid=7), SIM)
+        with mock.patch.object(gate, "process_table", side_effect=[[], rows]), mock.patch.object(gate.os, "setpriority") as nice:
+            way.calm_simulator(way.began)
+            self.assertEqual(way.boot, way.began + 1, "it looks each second until the boot shows")
+            way.calm_simulator(way.began + 1)
+        self.assertEqual([c.args for c in nice.call_args_list], [(os.PRIO_PROCESS, 50, 10), (os.PRIO_PROCESS, 51, 10)])
+
+    def claim(self, udid, owner, level, gib, chat=None, **options):
+        """Whether this claim got it; `chat` is the terminal it is made from."""
+        with mock.patch.object(gate, "memory_now", return_value={"mem_available_gib": gib}), mock.patch.dict(os.environ, HC_TERMINAL_ID=chat or "chat-" + owner), \
+                mock.patch.object(gate, "tell", side_effect=lambda to, text: self.told.append((to, text)) or True), mock.patch("sys.stderr", new_callable=io.StringIO):
+            try:
+                gate.claim_sim_wait(self.root, udid, owner, level=level, **options)
+                return True
+            except gate.Busy as busy:
+                self.said = str(busy)
+                return False
+
+    def test_number_one_gets_a_second_simulator_where_it_fits_and_else_the_lower_one_is_asked_for_its_own(self):
+        self.told = []
+        self.assertTrue(self.claim(SIM, "low", "low", 20))
+        self.assertFalse(self.claim(SIM2, "other", "normal", 20, wait_seconds=0), "one simulator for all work that is not first")
+        self.assertEqual(self.told, [], "work of no higher level asks nobody")
+        self.assertTrue(self.claim(SIM2, "first", "high", 10.5), "6 GiB beside his 4 fit")
+        gate.release_sim(self.root, SIM2, "first")
+        self.assertFalse(self.claim(SIM2, "first", "high", 9, wait_seconds=.5))
+        self.assertEqual([chat for chat, _ in self.told], ["chat-low"], "asked once, not at each look, and nobody else in that folder")
+        self.assertIn("release-sim --udid %s --owner low " % SIM, self.told[0][1])
+        self.assertEqual(gate.read_claims(self.root), {SIM: "low"}, "nobody takes it away")
+        gate.release_sim(self.root, SIM, "low")
+        waiting = self.higher(runs=False, kind="simulator", waits="simulator")
+        self.assertFalse(self.claim(SIM, "low", "low", 20, wait_seconds=0), "the lower one took it back before number 1 had it")
+        self.assertIn("before it in the line: simulator by higher", self.said)
+        gate.leave_room(waiting)
+        self.assertTrue(self.claim(SIM2, "first", "high", 9))
+        gate.release_sim(self.root, SIM2, "first")
+        self.assertTrue(self.claim(SIM, "low", "low", 9), "the lower one has it back afterwards")
+        self.assertFalse(self.claim(SIM2, "first", "high", 9, wait_seconds=.1))
+        self.assertEqual([chat for chat, _ in self.told], ["chat-low"] * 2, "a new claim is asked anew")
+
+    def test_only_lower_work_is_asked_for_its_simulator(self):
+        self.told = []
+        for holder, asks, asked in (("high", "high", False), ("live", "high", False), ("high", "live", True), ("normal", "high", True), ("low", "normal", False)):
+            self.assertTrue(self.claim(SIM, "holder", holder, 9))
+            self.assertFalse(self.claim(SIM2, "other", asks, 9, wait_seconds=.1))
+            self.assertEqual(bool(self.told), asked, (holder, asks))
+            self.told.clear()
+            gate.release_sim(self.root, SIM, "holder")
+        self.assertTrue(self.claim(SIM, "holder", "low", 9))
+        with mock.patch.object(gate, "my_level", return_value="live"):  # "this first" came after its claim
+            self.assertFalse(self.claim(SIM2, "other", "high", 9, wait_seconds=.1))
+        self.assertEqual(self.told, [])
+
+    def test_the_one_warmed_simulator_that_another_has_is_waited_for_in_the_order_of_the_line(self):
+        self.told = []
+        self.assertTrue(self.claim(SIM, "low", "low", 20))
+        self.assertFalse(self.claim(SIM, "other", "normal", 20, wait_seconds=.1), "said to wait no longer")
+        self.assertIn("claimed by low", self.said)
+        self.assertEqual(self.told, [], "one that is not live or high asks nobody for it")
+        waiting = self.higher(runs=False, kind="simulator", waits="simulator")
+        self.assertFalse(self.claim(SIM, "first", "high", 9, wait_seconds=.1))
+        self.assertEqual([chat for chat, _ in self.told], ["chat-low"], "number 1 got a no for the very simulator all work shares")
+        self.assertTrue(self.claim(SIM, "low", "low", 9), "its holder's next step runs: else the two wait for each other")
+        gate.release_sim(self.root, SIM, "low")
+        self.assertFalse(self.claim(SIM, "other", "normal", 9, wait_seconds=0))
+        gate.leave_room(waiting)
+
+        def ask(level, asked):  # it has the simulator, or it is not its turn
+            try:
+                gate.claim_sim(self.root, SIM, "asks", level=level, asked=time.time() - asked)
+                gate.release_sim(self.root, SIM, "asks")
+                return True
+            except gate.Busy:
+                return False
+        for waits in ("simulator", ""):  # "": its run has passed that line and waits for room now
+            waiting = self.higher(runs=False, level="normal", kind="simulator", waits=waits, asked=time.time() - 600)
+            self.assertEqual([ask(*a) for a in (("low", 700), ("normal", 500), ("normal", 700), ("high", 0), ("low", 3700))], [False, False, True, True, True], waits)
+            gate.leave_room(waiting)
+
+    def run_beside(self, owner, udid, level, gib=9, **options):
+        with mock.patch.object(gate, "memory_now", return_value={"mem_available_gib": gib}), mock.patch.object(gate, "tell"), mock.patch.object(gate, "shutdown_owned"), \
+                mock.patch("sys.stderr", new_callable=io.StringIO):
+            try:
+                return gate.run_command(self.root, owner, udid, ["true"], level=level, **options)
+            except gate.Busy as busy:
+                return str(busy)
+
+    def test_two_claims_never_wait_for_each_other(self):
+        self.told = []
+        self.assertTrue(self.claim(SIM, "low", "low", 20))
+        self.assertTrue(self.claim(SIM2, "first", "high", 10.5))
+        self.assertIn("already in use", str(self.run_beside("low", SIM, "low", wait_seconds=0)), "memory is short now, so the first one goes on alone")
+        self.assertEqual(self.run_beside("first", SIM2, "high", wait_seconds=1), 0)
+        gate.release_sim(self.root, SIM2, "first")
+        self.assertEqual(self.run_beside("low", SIM, "low", wait_seconds=1), 0)
+
+    def test_a_short_failure_ends_no_wait_for_a_simulator(self):
+        self.told, real = [], gate.claim_sim
+        self.assertTrue(self.claim(SIM, "low", "low", 20))
+        for error in (gate.StateLockBusy("another reads the state"), gate.ProbeFailed("the list of devices failed")):
+            tries = []
+
+            def look(*a, **k):
+                tries.append(1)
+                if len(tries) == 2:
+                    raise error
+                if len(tries) == 3:
+                    gate.release_sim(self.root, SIM, "low")
+                return real(*a, **k)
+            with mock.patch.object(gate, "claim_sim", look):
+                self.assertTrue(self.claim(SIM, "other", "normal", 20, wait_seconds=20), error)
+            gate.release_sim(self.root, SIM, "other")
+            self.assertTrue(self.claim(SIM, "low", "low", 20))
+        waits, tries, me = gate.locked, [], threading.current_thread()
+
+        def locked(root):
+            tries.append(threading.current_thread() is me)
+            if tries[-1] and sum(tries) in (6, 7, 8, 9):
+                raise gate.StateLockBusy("another reads the state")
+            return waits(root)
+        timer = threading.Timer(1.2, lambda: gate.retry_state_lock(lambda: gate.release_sim(self.root, SIM, "low"), time.monotonic() + 10))
+        timer.start()
+        with mock.patch.object(gate, "locked", locked):
+            self.assertEqual(self.run_beside("other", SIM, "normal", wait_seconds=20), 0)
+        timer.join()
+
+    def test_who_would_wait_for_itself_is_told_at_once(self):
+        self.told = []
+        self.assertTrue(self.claim(SIM, "me", "high", 20))
+        began = time.monotonic()
+        self.assertIn("claimed by me itself", str(self.run_beside("me", SIM2, "high", gib=3)))
+        self.assertLess(time.monotonic() - began, 5)
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]), mock.patch.object(gate, "WAIT_SECONDS", .5):
+            self.assertIn("booted with no lease", str(self.run_beside("me", SIM, "high")), "it booted that one by hand, so it waits for its own hand")
+
+    def test_a_simulator_that_is_booted_with_no_lease_is_waited_for(self):
+        looks = []
+        with mock.patch.object(gate, "observe_booted", side_effect=lambda: looks.append(1) or ([SIM] if len(looks) < 4 else [])), mock.patch.object(gate, "WAIT_SECONDS", .1):
+            self.assertEqual(self.run_beside("me", SIM, "normal"), 0)
+
+    def clock(self, *patches):
+        """Time that passes only while the gate itself sleeps, ten seconds each: a real program it asks takes none."""
+        clock = [100000.0]
+        now = {"monotonic": lambda: clock[0], "time": lambda: clock[0], "sleep": lambda s: clock.__setitem__(0, clock[0] + 10)}
+        for patched in (mock.patch.object(gate, "time", mock.Mock(**{**vars(time), **now})), mock.patch("sys.stderr", new_callable=io.StringIO), *patches):
+            patched.start()
+            self.addCleanup(patched.stop)
+        return clock
+
+    def test_a_claim_waits_out_his_sleep_and_a_full_disk_is_said_at_once(self):
+        asleep = gate.cap_busy("machine", "simulator claim deferred: machine quiet by verified sleep order")
+        asleep.passes = True
+        clock = self.clock()
+        with mock.patch.object(gate, "admission_guard", side_effect=lambda what: clock[0] < 100000 + 3 * 3600 and (_ for _ in ()).throw(asleep)), mock.patch.object(gate, "chat_ended", return_value=False):
+            gate.claim_sim_wait(self.root, SIM, "me", level="normal")
+        self.assertGreaterEqual(clock[0], 100000 + 3 * 3600)
+        with mock.patch.object(gate, "start_reason", return_value="the disk is nearly full: 1.0 GiB free, under 10"):
+            with self.assertRaisesRegex(gate.Busy, "nearly full") as full:
+                self.guard("simulator claim")
+        self.assertFalse(full.exception.passes)
+        with mock.patch.object(gate, "start_reason", return_value="machine quiet by verified sleep order"):
+            with self.assertRaises(gate.Busy) as quiet:
+                self.guard("simulator claim")
+        self.assertTrue(quiet.exception.passes)
+
+    def test_a_stack_that_waits_makes_room_and_its_lead_is_told(self):
+        import machine_allocator
+        made, told, looks = [], [], []
+        clock = self.clock(mock.patch.object(gate, "reclaim_under_pressure", lambda *a: made.append(a[1:]) or []), mock.patch.object(gate, "tell_lead", told.append),
+                           mock.patch.object(machine_allocator, "his_mac", return_value=True), mock.patch.object(gate, "chat_ended", return_value=False), mock.patch("builtins.print"))
+
+        def acquire(*a):
+            looks.append(1)
+            if clock[0] > 100000 + 5 * 3600:
+                return []
+            busy = gate.cap_busy("room", "stack deferred: it needs 3 GiB")
+            busy.heads = busy.memory = True
+            raise busy
+        with mock.patch.object(gate, "stack_acquire", side_effect=acquire), mock.patch.object(gate, "observe_stacks", return_value={}):
+            self.assertEqual(gate.stack_start(self.root, "me", str(self.root), 1, False, ["true"]), 0)
+        self.assertEqual((len(made), set(made), len(told)), (30, {(True, "normal", True)}, 1))
+
+    def test_a_stack_waits_for_a_place_in_the_order_of_the_line(self):
+        up = {str(self.root / name): {"project": name} for name in ("one", "two")}
+
+        def start(level="normal", waited=0, owner="me"):
+            room = gate.ask_room(self.root, "stack", owner, 1, 1)
+            room["row"].update(rank=gate.ROOM_RANK[level], asked=time.time() - waited)
+            self.addCleanup(gate.leave_room, room)
+            try:
+                gate.stack_acquire(self.root, owner, str(self.root), 1, False, room)
+                return room, None
+            except gate.Busy as busy:
+                return room, busy
+        with mock.patch.object(gate, "observe_stacks", side_effect=lambda: up), mock.patch.object(gate, "load_counts_io", return_value=True), \
+                mock.patch.multiple(gate, handoff_stacks=lambda *a: [], stack_sweep=lambda *a, **k: [], canonical_workspace=str, stack_ceiling=lambda *a: (2, None, {"stacks": 1})):
+            first, busy = start()
+            self.assertEqual((busy.passes, first["row"]["waits"]), (True, "stack"), "75 at once, and nobody tried again")
+            del up[str(self.root / "two")]
+            self.assertIn("before it: stack by me", str(start("low", 60, "you")[1]), "a later low one slipped past it")
+            self.assertIsNone(start("high", 0, "urgent")[1])
+            up[str(self.root / "two")] = {"project": "two"}
+            gate.write_stack_leases(self.root, {ws: {"owner": "both", "created": time.time()} for ws in up})
+            first["path"].unlink()  # it gave up
+            self.assertFalse(start("normal", 0, "both")[1].passes, "it would wait for itself")
+
+    def test_a_wait_ends_when_its_chat_has_ended(self):
+        ended = lambda: clock[0] > 100000 + 3600  # noqa: E731
+        clock = self.clock(mock.patch.object(gate, "chat_ended", side_effect=ended), mock.patch.object(gate, "tell_lead"), mock.patch.object(gate, "reclaim_hint", return_value=""))
+        room = gate.cap_busy("room", "build deferred: it needs 3 GiB")
+        gate.claim_sim(self.root, SIM, "low", level="low")
+        for wait in (lambda: gate.claim_sim_wait(self.root, SIM2, "me", level="normal"),
+                     lambda: gate.run_command(self.root, "me", SIM2, ["true"], level="normal"),
+                     lambda: gate.stack_start(self.root, "me", str(self.root), 1, False, ["true"])):
+            clock[0] = 100000.0
+            with mock.patch.object(gate, "stack_acquire", side_effect=room), self.assertRaises(gate.Busy):
+                wait()
+            self.assertLessEqual(clock[0], 100000 + 3600 + gate.WAIT_SECONDS + 20)
+
+    def test_whether_a_chat_has_ended_is_read_from_herdr(self):
+        import machine_allocator
+        for said, ended in (('{"state": "finished"}', True), ('{"error": {"kind": "not_found"}}', True), ('{"state": "live"}', False), ("", False),
+                            ('{"error": {"kind": "unavailable"}}', False)):
+            with mock.patch.object(machine_allocator, "run_hc", return_value=mock.Mock(stdout=said)) as asked:
+                for terminal in ("t5", ""):
+                    with mock.patch.dict(os.environ, HC_TERMINAL_ID=terminal):
+                        self.assertEqual(gate.chat_ended(), ended and bool(terminal), said)
+                self.assertEqual(asked.call_args.args[0][:3], ["hc", "get", "t5"])
+
+    def test_what_needs_a_hand_ends_a_wait_in_the_line_after_five_minutes(self):
+        clock = self.clock(mock.patch.object(gate, "chat_ended", return_value=False))
+
+        def run(root, owner, simulator, command, max_seconds, metrics, *rest):
+            metrics["room"] = metrics.get("room") or gate.ask_room(self.root, "build", "me", 1, 1)
+            gate.write_room(metrics["room"])
+            raise gate.cap_busy("room", "build deferred: it needs 3") if clock[0] < 100000 + 7200 else gate.Busy("its own lease is still held").waiting("own")
+        with mock.patch.object(gate, "_run_command", run), mock.patch.object(gate, "legacy_bridge", lambda *a: gate.nullcontext(((), False))):
+            with self.assertRaisesRegex(gate.Busy, "own lease"):
+                gate.run_command(self.root, "me", None, ["true"])
+        self.assertAlmostEqual(clock[0], 100000 + 7200 + gate.WAIT_SECONDS, delta=20)
+
+    def test_a_replaced_priority_keeps_what_a_refusal_carries(self):
+        busy = gate.cap_busy("simulator", "taken")
+        busy.heads, busy.memory, busy.lower = True, True, [SIM]
+        with mock.patch.object(gate, "_acquire", side_effect=busy), mock.patch.object(gate, "displaced_priority_notice", return_value="replaced"):
+            with self.assertRaisesRegex(gate.Busy, "taken; replaced") as said:
+                gate.acquire(self.root, "me", 1, None)
+        self.assertEqual({k: v for k, v in said.exception.__dict__.items()}, busy.__dict__)
+
+    def test_a_simulator_nobody_names_is_left_alone(self):
+        self.told = []
+        with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
+            self.assertFalse(self.claim(SIM2, "first", "high", 9, wait_seconds=0))
+        self.assertEqual(self.told, [], "it may be his own")
+
+    def test_a_run_in_the_line_has_no_end_to_its_wait(self):
+        clock, tries = [1000.0], []
+
+        def run(root, owner, simulator, command, max_seconds, metrics, *rest):
+            tries.append(1)
+            metrics["room"] = metrics.get("room") or gate.ask_room(self.root, "build", "me", 1, 1)
+            if clock[0] < 1000 + 9 * 3600:
+                gate.write_room(metrics["room"])
+                raise gate.cap_busy("room", "build deferred: it needs %d" % len(tries))
+            return 0
+        with mock.patch.object(gate, "_run_command", run), mock.patch.object(gate.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(gate.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 10)), \
+                mock.patch.object(gate, "legacy_bridge", lambda *a: gate.nullcontext(((), False))), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as said:
+            self.assertEqual(gate.run_command(self.root, "me", None, ["true"]), 0)
+            self.assertLess(said.getvalue().count("capacity waiting"), 120, "a line every five minutes, not every ten seconds")
+            clock[0] = 1000.0
+            with self.assertRaises(gate.Busy):
+                gate.run_command(self.root, "me", None, ["true"], wait_seconds=600)
+
+    def test_a_stack_waits_out_a_lock_that_another_one_reads(self):
+        with mock.patch.object(gate, "stack_acquire", side_effect=[gate.StateLockBusy("another reads it"), ["held"]]), \
+                mock.patch.object(gate, "read_stack_leases", return_value={}), mock.patch("sys.stderr", new_callable=io.StringIO), \
+                mock.patch("sys.stdout", new_callable=io.StringIO), mock.patch.object(gate, "step_share", return_value=("normal", 10)):
+            self.assertEqual(gate.stack_start(self.root, "me", str(self.root), 1, False, ["true"]), 0)
 
 
 class HeavyHoldTests(unittest.TestCase):

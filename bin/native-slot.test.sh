@@ -30,11 +30,11 @@ check 'run releases completed command' 'heavy slot 1: free' "$("$NS" list | head
 
 AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" --for 'iOS tests' >/dev/null
 check 'claim visible through shared status' yes "$("$NS" list | grep -q "simulator claim: $SIM owner=alpha" && echo yes || echo no)"
-AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM" --wait-min 0 >/dev/null 2>&1
 check 'another owner cannot claim simulator' 75 "$?"
 AGENT_NATIVE_SESSION=beta "$NS" release-sim "$SIM" >/dev/null 2>&1
 check 'another owner cannot release simulator' 1 "$?"
-AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM2" >/dev/null 2>&1
+AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM2" --wait-min 0 >/dev/null 2>&1
 check 'a second simulator is refused machine-wide while one is claimed' 75 "$?"
 AGENT_NATIVE_SESSION=beta "$NS" run --wait-min 0 --for 'second sim' --udid "$SIM2" -- true >/dev/null 2>&1
 check 'a second simulator run is refused before its command starts' 75 "$?"

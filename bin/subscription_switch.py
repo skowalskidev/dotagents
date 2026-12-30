@@ -500,7 +500,7 @@ def cmd_sleep_ack(args):
     if (not re.fullmatch(r'[a-f0-9]{32}',args.challenge) or native.get('address') != local
             or native.get('created_ms') != args.birth or status_state(native) != 'working'
             or type(native.get('turn')) is not int or not native.get('cwd')
-            or not note.is_relative_to(Path(native['cwd']).resolve()/'.context') or note.suffix != '.md'):
+            or not note_checkout(native['cwd'],note) or note.suffix != '.md'):
         raise ValueError('checkpoint acknowledgement requires its original worker and active turn')
     path = quota_resume.home()/'state/quota/acks'/local
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -1327,13 +1327,24 @@ print(json.dumps({'note':str(note)}))
 '''
 
 
+def note_checkout(start, note):
+    """The checkout whose .context holds this note: the folder the chat started in, or a registered worktree of the same
+    repository, where most workers do their work. None for any other place."""
+    import subprocess
+    from pathlib import Path
+    start = Path(start).resolve()
+    listed = subprocess.run(['git','-C',str(start),'worktree','list','--porcelain'],capture_output=True,text=True,timeout=30).stdout
+    trees = [start, *(Path(line[9:]).resolve() for line in listed.splitlines() if line.startswith('worktree '))]
+    return next((tree for tree in trees if Path(note).resolve().is_relative_to(tree / '.context')), None)
+
+
 def checkpoint_payload(cwd, note, key):
     import re
     import subprocess
     from pathlib import Path
-    cwd = Path(cwd).resolve()
+    cwd = note_checkout(cwd, note)
     path = Path(note).resolve()
-    if not path.is_relative_to(cwd / '.context') or path.stat().st_size > 1024 * 1024:
+    if not cwd or path.stat().st_size > 1024 * 1024:
         raise ValueError('checkpoint note outside the owned worktree or too large')
     def git(*args):
         return subprocess.run(['git','-C',str(cwd),*args],check=True,capture_output=True,text=True,timeout=30).stdout.strip()
@@ -1363,7 +1374,7 @@ def source_checkpoint(term, info, note, receipt=None, generation=None):
     source = machine_of(term['address'])
     if source:
         import inspect
-        code = inspect.getsource(checkpoint_payload) + '\nimport json, sys\nprint(json.dumps(checkpoint_payload(*json.load(sys.stdin))))'
+        code = inspect.getsource(note_checkout) + '\n' + inspect.getsource(checkpoint_payload) + '\nimport json, sys\nprint(json.dumps(checkpoint_payload(*json.load(sys.stdin))))'
         result = run_hc([hc_bin(), 'exec', '--on', source, '-i', 'python3', '-c', code],
                                 input=json.dumps([receipt['cwd'], note, key]), capture_output=True,
                                 text=True, timeout=180, env=quota_resume.child_env())
