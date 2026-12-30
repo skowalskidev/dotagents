@@ -167,7 +167,7 @@ ladder step ie technique which you jist accomplished so next teim it's seameless
 
 Connectors load when a session starts, so after a `/login` an open chat keeps the old connector id (Slack: 404
 `Server not found`) while a new process gets the right one. `resolve` prints that step as `<route>-fresh` right after
-every claude.ai connector route, and a 404 or "not connected" from a `mcp__claude_ai_*` tool prints it unasked.
+the first claude.ai connector route of a provider that may be tried, and a 404 or "not connected" from a `mcp__claude_ai_*` tool prints it unasked.
 DO run it before any `/mcp` or `/login` ask, and record its outcome under the `-fresh` name.
 - Read: `connector_fresh.py read <provider>/<route> --task-file F`. Read tools only, every write denied by name, the
   login of the session's own profile. Another service names its read tools with `--tool`.
