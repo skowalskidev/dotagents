@@ -4428,7 +4428,14 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         fake_systemctl = temp / 'systemctl'
         fake_systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$ROOT_CHECK_SYSTEMCTL_LOG"\n')
         fake_systemctl.chmod(0o755)
-        startup_env = {**policy_env, 'HOME': str(startup_home), 'ROOT_CHECK_SYSTEMCTL_LOG': str(systemctl_log)}
+        startup_bin = temp / 'startup-bin'
+        startup_bin.mkdir()
+        for name, body in (('uname', 'echo "${ROOT_CHECK_OS:-Linux}"'), ('plutil', 'exit 0'),
+                           ('launchctl', 'printf "%s\\n" "$*" >> "$ROOT_CHECK_SYSTEMCTL_LOG"')):
+            (startup_bin / name).write_text('#!/bin/sh\n' + body + '\n')
+            (startup_bin / name).chmod(0o755)
+        startup_env = {**policy_env, 'HOME': str(startup_home), 'ROOT_CHECK_SYSTEMCTL_LOG': str(systemctl_log),
+                       'PATH': str(startup_bin) + os.pathsep + policy_env['PATH']}
         startup = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
         unit = (startup_home / '.config/systemd/user/agents-herdr-start.service').read_text()
         # A boot user manager has no interactive shell setup. Exercise only command lookup, not
@@ -4472,6 +4479,27 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
               and 'Type=oneshot' in unit and 'ExecStart=%h/.local/bin/hc server start' in unit
               and 'RemainAfterExit=yes' in unit and 'WantedBy=default.target' in unit and 'Restart=' not in unit,
               'User startup must trigger native Herdr only, without root, serve loop or restart ownership')
+        # A Mac given to agents gets one LaunchAgent that runs once at login; the config's home machine, his own Mac, never does.
+        who = temp / 'identity.json'
+        entry = startup_home / 'Library/LaunchAgents/dev.dotagents.herdr-core.plist'
+        mac_env = {**startup_env, 'ROOT_CHECK_OS': 'Darwin', 'AGENT_HOME': str(ROOT), 'AGENT_IDENTITY_FILE': str(who)}
+        import socket
+        systemctl_log.write_text('')
+        who.write_text(json.dumps({'configHomeHost': socket.gethostname().split('.')[0]}))
+        at_home = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=mac_env)
+        check(at_home.returncode != 0 and not entry.exists() and not systemctl_log.read_text(),
+              'The home Mac must get no start entry: ' + at_home.stdout + at_home.stderr)
+        who.write_text(json.dumps({'configHomeHost': 'another-mac'}))
+        on_mini = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=mac_env)
+        import plistlib
+        started = plistlib.loads(entry.read_bytes()) if entry.exists() else {}
+        user = 'gui/fixture'  # the fake `id` above
+        check(on_mini.returncode == 0 and started.get('RunAtLoad') is True and started.get('AbandonProcessGroup') is True
+              and started.get('ProgramArguments', [''])[-1] == 'exec "$HOME/.local/bin/hc" server start'
+              and not {'KeepAlive', 'StartInterval', 'StartCalendarInterval'} & set(started)
+              and systemctl_log.read_text().splitlines() == [user.join(('bootout ', '/dev.dotagents.herdr-core')),
+                                                             f'bootstrap {user} {entry}'],
+              'A Mac for agents must start the native core once at login and keep nothing alive: ' + on_mini.stdout + on_mini.stderr)
         native_hc.unlink()
         missing_hc = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
         check(missing_hc.returncode != 0 and 'install native hc first' in missing_hc.stderr,

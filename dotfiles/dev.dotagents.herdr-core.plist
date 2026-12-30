@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Starts Herdr's core once when this user logs in (dotfiles/herdr-startup.sh writes __HOME__). No KeepAlive, no timer: Herdr keeps
+     its own process. The login shell gives workers the user's own PATH. AbandonProcessGroup lets the core outlive the start command, which launchd would otherwise end with it. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>dev.dotagents.herdr-core</string>
+  <key>ProgramArguments</key>
+  <array><string>/bin/zsh</string><string>-lc</string><string>exec "$HOME/.local/bin/hc" server start</string></array>
+  <key>RunAtLoad</key><true/>
+  <key>AbandonProcessGroup</key><true/>
+  <key>StandardOutPath</key><string>__HOME__/.local/state/agents/herdr-start.log</string>
+  <key>StandardErrorPath</key><string>__HOME__/.local/state/agents/herdr-start.log</string>
+</dict>
+</plist>

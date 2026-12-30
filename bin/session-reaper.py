@@ -2863,18 +2863,22 @@ def pressed() -> dict:
     return {} if ended_sessions.held() else ended_sessions.over_line()
 
 
-def own_scope(event: str, run=subprocess.run, start=os.execvp) -> bool:
-    """Move the timer's pass into a systemd scope of its own, so what it starts in the background lives on. The unit is a oneshot:
-    when its command returns, systemd ends every process it left (KillMode=control-group). Until 27 Dec 2026 that ended the hourly
-    check, the event reader and every other background step on both servers, and nothing said so. False: carry on in the unit."""
-    if not sys.platform.startswith("linux") or event != "Timer" or not os.environ.get("INVOCATION_ID") or os.environ.get("AGENT_TICK_SCOPE"):
+PASS_WEIGHT = 1000  # as much as the chats' own unit (dotfiles/herdr-chats-first.conf); test runs have 100 or less
+
+
+def own_scope(event: str, argv: list, run=subprocess.run, start=os.execvp) -> bool:
+    """Move a pass into a systemd scope of its own. The timer's unit is a oneshot: when its command returns, systemd ends every process
+    it left (KillMode=control-group), and until 27 Dec 2026 that ended the hourly check and every other background step on both servers.
+    A pass that a chat's hook starts sits in the chats' unit, where its low priority gave it 2 s of processor in 42 minutes while it
+    held the machine's one turn and the disk filled up (31 Dec 2026); so each pass has the share of one unit. False: carry on here."""
+    if not sys.platform.startswith("linux") or os.environ.get("AGENT_TICK_SCOPE") or event == "Timer" and not os.environ.get("INVOCATION_ID"):
         return False
-    scope = ["systemd-run", "--user", "--scope", "-q", "--collect"]
+    scope = ["systemd-run", "--user", "--scope", "-q", "--collect", "-p", f"CPUWeight={PASS_WEIGHT}"]
     try:
         if run([*scope, "true"], capture_output=True, timeout=20).returncode:
             return False
         os.environ["AGENT_TICK_SCOPE"] = "1"
-        start(scope[0], [*scope, sys.executable, os.path.abspath(__file__), "tick", "--event", event])
+        start(scope[0], [*scope, sys.executable, os.path.abspath(__file__), *argv])
     except (OSError, subprocess.TimeoutExpired):
         return False
     return True
@@ -3620,6 +3624,8 @@ def main(argv=None) -> int:
         os.nice(10)
     except OSError:
         pass
+    if a.cmd in ("run", "ended", "tick"):
+        own_scope(a.event, sys.argv[1:])
     if a.cmd in ("run", "tick"):
         try:
             heal_timer(getattr(a, "event", "") or a.cmd)
@@ -3639,7 +3645,6 @@ def main(argv=None) -> int:
         print(json.dumps(relay_lost(time.time())))
         return 0
     if a.cmd == "tick":
-        own_scope(a.event)
         tick(a.event)
         return 0
     if a.cmd == "fleet":

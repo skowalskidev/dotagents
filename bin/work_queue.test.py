@@ -31,7 +31,7 @@ spec = importlib.util.spec_from_file_location('work_queue', SOURCE)
 wq = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(wq)
 
-MAC = {'state': 'ready', 'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos'}}
+MAC = {'state': 'ready', 'name': 'mac', 'local': True, 'boundary': 'personal', 'audit': {'os': 'macos', 'capabilities': {'ios-simulator': True}}}
 BOX = {'state': 'ready', 'name': 'box', 'local': False, 'boundary': 'work', 'audit': {'os': 'linux'}}
 MACHINES = {'mac': MAC, 'box': BOX}
 
