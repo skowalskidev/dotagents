@@ -95,10 +95,10 @@ def same_messages(msgs):
     return [sorted(run, key=lambda i: (-worked(i), msgs[i]["at"], i)) for run in out if len(run) > 1]
 
 
-def holders(text, message):
-    """The rows of this message whose words hold this text and still stand for it: open, blocked or closed. A superseded or withdrawn
-    row stands for nothing. Empty when a sentence of the text is in none of them."""
-    standing = {i: ask_audit.flat(r["item"]) for i, r in message["rows"].items() if r["state"] in (*LIVE, "closed")}
+def holders(text, message, states=(*LIVE, "closed")):
+    """The rows of this message whose words hold this text and are in one of these states. A superseded or withdrawn row stands for
+    nothing. Empty when a sentence of the text is in none of them."""
+    standing = {i: ask_audit.flat(r["item"]) for i, r in message["rows"].items() if r["state"] in states}
     found = []
     for sentence in filter(None, (ask_audit.flat(s) for s in str(text).split("\n"))):
         hit = sorted((i for i, words in standing.items() if f" {sentence} " in f" {words} "), key=lambda i: standing[i] != sentence)
@@ -108,15 +108,27 @@ def holders(text, message):
     return list(dict.fromkeys(found))
 
 
+def shut(text, message):
+    """The closed rows of this message that are a piece of this text. Such a text is no double: what it asks may stand nowhere open."""
+    want = f" {ask_audit.flat(text)} "
+    return [i for i, r in message["rows"].items() if r["state"] == "closed" and not verdict_word(r, message)
+            and ask_audit.flat(r["item"]) and f" {ask_audit.flat(r['item'])} " in want]
+
+
 def doubles(msgs):
-    """{row id: (the row it is kept as, why)} for each open row of a copy whose words the kept message still holds."""
+    """{row id: (the row it is kept as, why, the rows that hold it, whether one of those is closed)} for each open row of a copy
+    whose words the kept message holds."""
     out = {}
     for keep, *copies in same_messages(msgs):
         for copy in copies:
             for ident, row in msgs[copy]["rows"].items():
-                kept = holders(row["item"], msgs[keep]) if row["state"] in LIVE else []
-                if kept:
-                    out[ident] = (kept[0], f"the same message stands as {keep}")
+                if row["state"] not in LIVE:
+                    continue
+                opened, closed = holders(row["item"], msgs[keep], LIVE), shut(row["item"], msgs[keep])
+                if opened and not closed:
+                    out[ident] = (opened[0], f"the same message stands as {keep}", opened, False)
+                elif kept := holders(row["item"], msgs[keep]):
+                    out[ident] = (kept[0], f"the same message stands as {keep}", closed or kept, True)
     return out
 
 
@@ -147,19 +159,28 @@ def twin_message(ask, by_time):
 
 
 def twins(asks, msgs):
-    """{ask id: (where it is kept, why)}: a ledger ask whose message has a row of its own, or the same ask of a resumed chat's copy."""
+    """{ask id: (where it is kept, why, the rows that hold it, whether one of those is closed)}: a ledger ask whose message has a row
+    of its own, or the same ask of a resumed chat's copy."""
     by_time = [(m["at"], m["sid"], i, ask_audit.flat(m["text"])) for i, m in msgs.items()]
     out, first = {}, {}
     for ident, a in sorted(asks.items(), key=lambda kv: (kv[1]["at"], kv[0])):
         message = twin_message(a, by_time)
-        words = set(ask_audit.flat(a["item"].removeprefix(obligations.DICTATED)).split())
-        rows = msgs[message]["rows"].values() if message else ()  # each word of the ask stands in a row of the message
-        if message and words <= set(" ".join(ask_audit.flat(r["item"]) for r in rows if r["state"] in (*LIVE, "closed")).split()):
-            out[ident] = (message, f"the newer path holds this message as {message}")
+        said = ask_audit.flat(a["item"].removeprefix(obligations.DICTATED))
+        words = set(said.split())
+        rows = msgs[message]["rows"] if message else {}  # each word of the ask stands in a row of the message
+        held = lambda states: words <= set(" ".join(ask_audit.flat(r["item"]) for r in rows.values() if r["state"] in states).split())  # noqa: E731
+        if message and held((*LIVE, "closed")):
+            closed = shut(said, msgs[message])
+            live = {i: f" {ask_audit.flat(r['item'])} " for i, r in rows.items() if r["state"] in LIVE}
+            # the rows that are a piece of the ask or hold it whole; where its words lie scattered, every row that shares one
+            opened = [i for i, w in live.items() if w in f" {said} " or f" {said} " in w] or [i for i, w in live.items() if words & set(w.split())]
+            gone = not held(LIVE) or bool(closed)
+            kept = closed or [i for i, r in rows.items() if r["state"] == "closed" and words & set(ask_audit.flat(r["item"]).split())]
+            out[ident] = (message, f"the newer path holds this message as {message}", kept if gone else opened, gone)
             continue
         key = (round(a["at"]), ask_audit.flat(a["item"]))
         if key in first and first[key][1] != a["sid"]:
-            out[ident] = (first[key][0], f"the same ask of the same second stands as {first[key][0]}")
+            out[ident] = (first[key][0], f"the same ask of the same second stands as {first[key][0]}", [first[key][0]], False)
         else:
             first[key] = (ident, a["sid"])
     return out
@@ -347,6 +368,19 @@ def reports(items):
     return out
 
 
+def hold_test(items, memory):
+    """Whether words are a hold of his, or hold one: a row marked so, or an ask the audit's reading agent listed as one. A row of the
+    intent ledger carries no mark of its own."""
+    holds = {ask_audit.flat(r.get("item") or "") for r in items.values() if r.get("kind_of") == "hold"}
+    holds |= {ask_audit.flat(a.get("quote") or "") for got in memory.lists.values() for a in got.get("asks", ()) if a.get("type") == "hold"}
+    long = [f" {h} " for h in holds if len(h.split()) >= 3]  # a short one only as the whole text: "wait" stands in any message
+
+    def test(text):
+        words = ask_audit.flat(str(text).removeprefix(obligations.DICTATED))
+        return bool(words) and (words in holds or any(h in f" {words} " or len(words.split()) >= 3 and f" {words} " in h for h in long))
+    return test
+
+
 def plan(root, now=None, chats=None, ends=None):
     """(rows the code closes by itself {id: entry}, candidates for a reading agent {id: entry}, counts of what stays without either)."""
     now, chats = now or time.time(), chats or Chats()
@@ -357,17 +391,30 @@ def plan(root, now=None, chats=None, ends=None):
     def entry(ident, kind, text, why="", proof="", state="open"):
         return {"id": ident, "kind": kind, "why": why, "proof": proof, "text": text, "sha": listed_sha(ident, text), "state": state}
 
-    for ident, (kept, why) in {**doubles(msgs), **twins(asks, msgs)}.items():
-        row = items.get(ident) or asks[ident]
-        auto[ident] = entry(ident, "double", row["item"], why, kept, row["state"])
-
     try:
         memory = ask_audit.Memory(auditor.STATE / "asks.json")
     except (OSError, ValueError, KeyError):
         memory = ask_audit.Memory()
+    is_hold, apart = hold_test(items, memory), set()
+    for row in [*(r for m in msgs.values() for r in m["rows"].values()), *asks.values()]:
+        if row["state"] in LIVE and is_hold(row["item"]):
+            row["kind_of"] = "hold"
+    for ident, (kept, why, holding, gone) in {**doubles(msgs), **twins(asks, msgs)}.items():
+        row = items.get(ident) or asks[ident]
+        if row.get("kind_of") == "hold":  # never a double: it stands until his word ends it
+            continue
+        if not gone:
+            auto[ident] = dict(entry(ident, "double", row["item"], why, kept, row["state"]), twins=holding)
+            continue
+        proof = "; ".join(f"{i} closed: {one_line(items[i].get('evidence') or 'no proof kept', 200)}" for i in holding)
+        message = ident if ident in asks else message_of(ident, row)
+        look[ident] = dict(entry(ident, "twin closed", row["item"], "", "", row["state"]), found={"twin closed": proof}, message=message,
+                           at=row.get("at") or msgs[message]["at"], said=one_line(msgs[message]["text"] if message in msgs else row["item"], 400),
+                           alone=False)
+        apart.add(ident)
     kept_of = {copy: run[0] for run in same_messages(msgs) for copy in run[1:]}
     for message, m in msgs.items():  # first of all: a verdict word is nobody's ask, and his sentence behind it must not get lost
-        junk = sorted((j for j, r in m["rows"].items() if r["state"] in LIVE and j not in auto and verdict_word(r, m)),
+        junk = sorted((j for j, r in m["rows"].items() if r["state"] in LIVE and j not in auto and j not in apart and verdict_word(r, m)),
                       key=lambda j: m["rows"][j]["part"])
         if not junk:
             continue
@@ -392,10 +439,11 @@ def plan(root, now=None, chats=None, ends=None):
         for j in junk:
             auto[j] = entry(j, "verdict word", m["rows"][j]["item"], "the row held only the audit's verdict word; his message stands whole in another row",
                             real[0], m["rows"][j]["state"])
-    open_messages = {i: m for i, m in msgs.items() if any(r["state"] in LIVE and j not in auto for j, r in m["rows"].items())}
-    units = [(i, m["sid"], m["transcript"], m["text"], m["at"], {j: r for j, r in m["rows"].items() if r["state"] in LIVE and j not in auto})
+    unheard = lambda j, r: r["state"] in LIVE and j not in auto and j not in apart  # noqa: E731
+    open_messages = {i: m for i, m in msgs.items() if any(unheard(j, r) for j, r in m["rows"].items())}
+    units = [(i, m["sid"], m["transcript"], m["text"], m["at"], {j: r for j, r in m["rows"].items() if unheard(j, r)})
              for i, m in open_messages.items()]
-    units += [(i, a["sid"], "", a["item"], a["at"], {i: a}) for i, a in asks.items() if i not in auto]
+    units += [(i, a["sid"], "", a["item"], a["at"], {i: a}) for i, a in asks.items() if unheard(i, a)]
     report = reports(items)
     named = set().union(set(), *(PR.findall(u[3]) for u in units), *(prs for _, prs in report.values()))
     ends = merged_prs(root, named) if ends is None else ends
@@ -494,9 +542,13 @@ def write_list(root, out, auto, look, stays, judged):
     missing = [f"- {i} | {one_line((auto.get(i) or look.get(i) or {}).get('text', ''), 120)} | missing: {why}" for i, why in sorted(held.items())]
     lines = [f"- {e['id']} | {e['kind']} | {one_line(e.get('said') or e['text'], 160)} | why: {e['why']} | proof: {one_line(e['proof'], 240)}"
              for e in sorted(closes.values(), key=lambda e: (e["kind"], e["id"]))]
+    twinned = [f"- {i} | {one_line(e['said'], 160)} | row: {one_line(e['text'], 160)} | {one_line(e['found']['twin closed'], 300)}"
+               for i, e in sorted(unsure.items()) if e["kind"] == "twin closed"]
+    head[-1:-1] = [f"Of those, {len(twinned)} repeat a row that is closed: listed apart below, for a reader to judge."]
     private(out / "close-list.json", json.dumps({"root": str(root), "made": time.time(), "closes": sorted(closes.values(), key=lambda e: e["id"])},
                                                  ensure_ascii=False, indent=0) + "\n")
-    private(out / "close-list.md", "\n".join(head + ["", "## Every row that would close", *lines, "", "## Held open by the reader, with what is missing", *missing]) + "\n")
+    private(out / "close-list.md", "\n".join(head + ["", "## Every row that would close", *lines, "", "## Held open by the reader, with what is missing", *missing,
+                                          "", "## Twin closed, for a reader to judge", *twinned]) + "\n")
     private(out / "candidates.jsonl", "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in look.values()))
     step = max(1, len(lines) // SAMPLE)
     return "\n".join(head + ["", f"A sample of {min(SAMPLE, len(lines))}:", *lines[::step][:SAMPLE], "", f"The whole list: {out / 'close-list.md'}"])
@@ -542,18 +594,23 @@ def apply(path, now=None):
         at = before.get("at") or now  # one time for every start, so one undo takes back all of them
         ids, reshaped = list(before.get("ids", [])), dict(before.get("reshaped", {}))
         ours = set(ids) | set(reshaped)
-        have, rows, closed, skipped, stands = now_of(root), [], [], [], {}
+        have, rows, closed, skipped, stands, opened = now_of(root), [], [], [], {}, {}
         for i, (s, _, since) in have.items():  # a keeper stands open, or closed before the list was read, or closed by this list
             if s in LIVE or s == "closed" and (since <= listed["made"] or i in ours):
                 for key in {i, i if i.startswith("ask-") else i.rpartition("-")[0]}:
                     stands.setdefault(key, set()).add(i)
+                    if s in LIVE or i in ours:
+                        opened.setdefault(key, set()).add(i)
         for e in sorted(listed["closes"], key=lambda e: e["kind"] != "his words back"):  # first: others rest on these rows
             state, words, _ = have.get(e["id"], ("gone", "", 0))
             back = e["kind"] == "his words back"
             if e["id"] in ours and (words == sha(e["item"]) if back else state not in LIVE):
                 continue  # done by an earlier start
             keeper = e["proof"] if e["kind"] in ("double", "verdict word") and e["proof"].startswith(("work-ask-", "ask-")) else ""
-            if state not in LIVE or words != e["sha"] or keeper and not stands.get(keeper, set()) - set(skipped):
+            gone = keeper and not stands.get(keeper, set()) - set(skipped)
+            if e["kind"] == "double":  # its twin stands open now, or this list closes it
+                gone = not all(opened.get(t, set()) - set(skipped) for t in e.get("twins") or [keeper])
+            if state not in LIVE or words != e["sha"] or gone:
                 skipped.append(e["id"])
                 continue
             if back:
@@ -580,7 +637,8 @@ def undo(path, now=None):
         return []
     with obligations.store_lock(root):
         private(path, json.dumps({**done, "undoing": True}, indent=0, ensure_ascii=False) + "\n")
-        since = {r.get("id") for r in obligations.store_rows(root) if r.get("t") == "shape" and r.get("ts", 0) > done["at"] and "item" in (r.get("parts") or {})}
+        since = {r.get("id") for r in obligations.store_rows(root) if r.get("t") in ("shape", "update") and r.get("ts", 0) > done["at"]
+                 and "item" in (r.get("parts") or r.get("changes") or {})}
         if kept := sorted(since & set(done["reshaped"])):
             print(f"backlog: written again after the apply, so their words stay as they are: {', '.join(kept)}")
         obligations.record_sync.save(root, "obligations", [json.dumps(dict(ts=now, t="reopen", id=i, closed_at=done["at"])) for i in done["ids"]]

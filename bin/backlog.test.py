@@ -127,6 +127,35 @@ class OnePass(unittest.TestCase):
         _, closes, _ = self.listed([{"id": ident, "why": "he asked only for the merge", "proof": ""}])
         self.assertIn("#101 merged", closes[ident]["proof"])
 
+    def test_a_double_needs_an_open_twin_and_a_hold_is_never_one(self):
+        first = self.say("add the menu\nfix the login", [("add the menu", "do"), ("fix the login", "do")])
+        copy = self.say("add the menu\nfix the login", at=T + 1, sid="resumed")
+        hold = self.say("no don't cut anything!", [("no don't cut anything!", "hold")], at=T + 100)
+        again = self.say("no don't cut anything!", at=T + 101, sid="resumed")
+        asked = lambda text, at: {"item": text, "at": at, "sid": "chat", "state": "open"}
+        ledger = {"ask-both": asked("add the menu fix the login", T), "ask-hold": asked("no don't cut anything!", T + 100),
+                  "ask-login": asked("fix the login", T)}
+        with patch.object(backlog, "ledger_rows", return_value=ledger):
+            _, closes, _ = self.listed()
+            self.assertEqual(sorted(closes), sorted([copy, "ask-both", "ask-login"]), "open twins: doubles, and never the hold")
+            self.assertEqual(closes["ask-login"]["twins"], [f"{first}-2"])
+            ob.store_add(self.root, {"t": "close", "id": f"{first}-1", "ts": T + 50, "evidence": "commit 9323be3b", "shows": "the menu"})
+            path, closes, look = self.listed()
+        self.assertEqual(sorted(closes), ["ask-login"], "the part it repeats is still open")
+        for ident in (copy, "ask-both"):
+            self.assertEqual(look[ident]["kind"], "twin closed")
+            self.assertIn(f"{first}-1 closed: commit 9323be3b", look[ident]["found"]["twin closed"])
+        self.assertNotIn(again, {**closes, **look})
+        self.assertIn(f"## Twin closed, for a reader to judge", (path.parent / "close-list.md").read_text())
+        with patch.object(backlog, "ledger_rows", return_value=ledger):
+            _, closes, _ = self.listed([{"id": copy, "why": "the commit added the menu and the login fix", "proof": ""}])
+            self.assertEqual(closes[copy]["kind"], "twin closed")
+            path, _, _ = self.listed()
+            # as if closed between the reading and the list's time: only the twin's state at the apply tells
+            path.write_text(json.dumps({**json.loads(path.read_text()), "made": T + 100}))
+            ob.store_add(self.root, {"t": "close", "id": f"{first}-2", "ts": T + 60, "evidence": "commit 821f9389", "shows": "the login fix"})
+            self.assertEqual(backlog.apply(path, NOW), ([], ["ask-login"]), "a twin closed since, by anybody, closes no double")
+
     def test_a_hold_is_never_offered_and_a_row_that_was_not_offered_never_closes(self):
         hold = self.say("do not merge #101 yet", [("do not merge #101 yet", "hold")])
         free = self.say("add the export button to the menu", at=T + 100)
@@ -170,6 +199,13 @@ class OnePass(unittest.TestCase):
             backlog.undo(backlog.journal_of(path), NOW + 4)
         self.assertEqual(self.open_items(), ["please add only the export button"], "words written after the apply are not overwritten")
         self.assertIn(ident, out.getvalue())
+        ob.store_add(self.root, {"t": "shape", "id": ident, "ts": NOW + 5, "parts": {"item": "done"}})
+        path, _, _ = self.listed()
+        backlog.apply(path, NOW + 6)
+        ob.store_add(self.root, {"t": "update", "id": ident, "ts": NOW + 7, "evidence": "", "changes": {"item": "the export button and a menu entry"}})
+        with contextlib.redirect_stdout(io.StringIO()):
+            backlog.undo(backlog.journal_of(path), NOW + 8)
+        self.assertEqual(self.open_items(), ["the export button and a menu entry"], "nor words from a later update")
 
     def test_apply_copies_first_skips_what_changed_and_undo_opens_exactly_what_it_closed(self):
         first, second = self.say("merge #101"), self.say("merge #101 too please", at=T + 100)
