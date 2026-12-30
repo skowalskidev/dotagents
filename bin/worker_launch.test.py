@@ -185,6 +185,20 @@ for me, want in (('t10', 'your parent, the lead of area pr-checks, with `hc send
     elif me == 't1':
         check('exception' in line, f'a worker the Orchestrator starts for an area is the exception: {line}')
 
+# 30 Dec 2026: the clock starts a queue row from a terminal without a seat, so its brief named nobody to report to.
+for on in ('here', 'server'):
+    for to, want in ((dict(address='t10', area='pr-checks'), 'the lead of area pr-checks, with `hc send t10`'),
+                     (dict(address='t1', area=''), 'the Orchestrator, with `hc send t1`')):
+        state, run = fake_hc(codex_starts=True)
+        request = args(on, boundary='personal')
+        request.report_to = to
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID='t99', AGENT_SEATS=seat_fleet):
+            rc, result = worker_launch.launch(request, run=run, sleep=lambda s: None)
+        sent = '\n'.join(map(str, state['runs'][0])) if state['runs'] else ''
+        line = sent.partition(worker_launch.REPORT_STEP)[2]
+        check(rc == 0 and line.startswith(want) and 'Never to Simon' in line and sent.count(worker_launch.REPORT_STEP) == 1,
+              f'report line of a worker the queue starts itself ({on}): {line!r} {result}')
+
 state, run = fake_hc(codex_starts=True)
 attempt = mock.Mock()
 request = args('here', boundary='personal')
@@ -1428,6 +1442,11 @@ with tempfile.TemporaryDirectory() as backlog:
             check(words in told.get('next', '') and words in line, f'the queued launch does not say {words!r}: {told} / {line}')
         check(told.get('started') is False and alloc.read_parked()[0].get('asked_by') == 't5',
               f'the queued launch lost its caller: {told}')
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID='t10', AGENT_SEATS=seat_fleet), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            worker_launch.main(['--name', 'busy-cli', '--cwd', backlog, '--priority', 'high', 'Fix a script.'])
+        held = alloc.read_parked()[0]
+        check((held.get('asked_by'), held.get('asked_area')) == ('t10', 'pr-checks'), f'the row lost the area of its caller: {held}')
         # A hand launch that claimed a waiting row and found no room marks that row too.
         work_queue.write([dict(label='claimed-row', state='queued')])
         worker_launch.queue_when_full(args(), {'error': 'all full'}, 'x', 'claimed-row')
