@@ -13,7 +13,7 @@ Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Si
    (the rows of `python3 ~/.agents/bin/obligations.py open` that `simon` owns; Simon, 2026-12-28: "the needs you section should not only
    have things which have PRs"). DON'T rebuild, shorten or regroup it, and never write a PR list by hand.
 3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
-   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15]`
+   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--rank money|member|inside]`
    (`his` takes `--ask` and one `--option "<reply words> = <effect>"` each; `overview.py -h`). A new commit makes a pick old: pick again.
 
 TEST: the reply of a status turn is the print of that turn's run, and each open PR of his stands in it once.
