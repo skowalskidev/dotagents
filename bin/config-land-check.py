@@ -539,16 +539,6 @@ SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
-def give_way_s():
-    """Extra time for a suite that may wait for the first item between two criteria (hooks/config-contract.test.py give_way)."""
-    try:
-        import machine_allocator
-        hold = machine_allocator.read_hold() or {}
-        return 1800 if (hold.get("first_until") or 0) > time.time() else 0
-    except Exception:  # noqa: BLE001 - no hold to read: the usual limit
-        return 0
-
-
 STEAL_MAX = 30   # percent of processor time a host gives to others
 
 
@@ -1151,7 +1141,7 @@ def remote_suite(root, host, extra, timeout):
         with tempfile.NamedTemporaryFile(prefix="config-remote-suite-") as log:
             _REMOTE_LOG = log.name
             r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
-                               stdout=subprocess.PIPE, stderr=log, timeout=timeout + give_way_s())
+                               stdout=subprocess.PIPE, stderr=log, timeout=timeout)
             log.seek(0)
             r.stderr = re.sub(rb"^\x1ecpu \d+\n", b"", log.read(), flags=re.M)
         if r.returncode == 255:
@@ -1517,7 +1507,7 @@ def local_suite(root, *extra, timeout):
     child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                              stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
-        out, err = child.communicate(timeout=timeout + give_way_s())
+        out, err = child.communicate(timeout=timeout)
     except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(child.pid, signal.SIGKILL)

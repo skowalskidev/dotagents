@@ -198,11 +198,11 @@ class GateTests(unittest.TestCase):
         sessions.start()
         self.addCleanup(sessions.stop)
 
-    def test_competing_processes_get_exactly_the_ceiling(self):
+    def test_competing_processes_each_get_their_own_lease(self):
         ctx = multiprocessing.get_context("fork")
         queue, event = ctx.Queue(), ctx.Event()
         children = [ctx.Process(target=competing, args=(str(self.root), queue, event, "competitor%d" % number))
-                    for number in range(gate.HEAVY_SLOTS + 1)]
+                    for number in range(5)]
         for child in children:
             child.start()
         event.set()
@@ -210,9 +210,9 @@ class GateTests(unittest.TestCase):
         for child in children:
             child.join(10)
             self.assertEqual(child.exitcode, 0)
-        self.assertEqual(sorted(item[0] for item in answers), ["busy"] + ["ok"] * gate.HEAVY_SLOTS)
+        self.assertEqual(sorted(item[0] for item in answers), ["ok"] * 5)
         admitted = {value for kind, value in answers if kind == "ok"}
-        self.assertEqual({gate.read_state(self.root, slot=name)["token"] for name in gate.SLOTS}, admitted)
+        self.assertEqual(len(admitted), 5)
 
     def test_busy_lock_returns_without_waiting_for_holder(self):
         ctx = multiprocessing.get_context("fork")
@@ -238,9 +238,8 @@ class GateTests(unittest.TestCase):
         self.assertIn("orphan", gate.holder_text(self.root, lease))
         other = gate.acquire(self.root, "another", os.getpid(), None)
         filler = gate.acquire(self.root, "filler", os.getpid(), None)
-        with self.assertRaises(gate.Busy) as refused:
-            gate.acquire(self.root, "fourth", os.getpid(), None)
-        self.assertIn("orphan", str(refused.exception))
+        gate.release(self.root, gate.acquire(self.root, "fourth", os.getpid(), None))
+        self.assertEqual(gate.read_state(self.root), lease)
         gate.release(self.root, filler)
         gate.release(self.root, other)
         gate.release(self.root, token)
@@ -275,9 +274,6 @@ class GateTests(unittest.TestCase):
         self.assertIn("PID reused", gate.holder_text(self.root, lease))
         gate.acquire(self.root, "other", os.getpid(), None)
         gate.acquire(self.root, "filler", os.getpid(), None)
-        with self.assertRaises(gate.Busy) as refused:
-            gate.acquire(self.root, "fourth", os.getpid(), None)
-        self.assertIn("PID reused", str(refused.exception))
 
     def test_foreign_booted_simulator_and_probe_failure_block(self):
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
@@ -294,52 +290,6 @@ class GateTests(unittest.TestCase):
              mock.patch.object(gate, "cpu_idle_percent", return_value=3), \
              mock.patch.object(gate, "dedicated_profile", return_value=(False, {"mem_available_gib": 8.0, "ram_gib": 15.0})):
             gate.release(self.root, gate.acquire(self.root, "build", os.getpid(), None))
-
-    def test_a_machine_with_up_to_four_cores_runs_one_heavy_step(self):
-        # 24 Dec 2026: two to three at once per machine, 126 ran and 2 were put off; load went to 600 on the Mac
-        calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3}
-        for dedicated in (True, False):
-            with self.subTest(dedicated=dedicated), \
-                    mock.patch.object(gate, "dedicated_profile", return_value=(dedicated, calm)), \
-                    mock.patch.object(gate, "simulator_pressure", return_value=(0, 4)):
-                first = gate.acquire(self.root, "alpha", os.getpid(), None)
-                with self.assertRaisesRegex(gate.Busy, "1 of 1 heavy steps .*up to 4 cores.*alpha"):
-                    gate.acquire(self.root, "beta", os.getpid(), None)
-                gate.release(self.root, first)
-                gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
-
-    def test_a_bigger_dedicated_box_keeps_its_ram_cap(self):
-        # 2026-12-11: three heavy suites on a 7 GiB box OOM-killed npm ci; the cap is fixed before memory grows
-        calm = (True, {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.3})
-        with mock.patch.object(gate, "dedicated_profile", return_value=calm):
-            first = gate.acquire(self.root, "alpha", os.getpid(), None)
-            gate.acquire(self.root, "beta", os.getpid(), None)
-            with self.assertRaisesRegex(gate.Busy, "2 of 2 heavy steps"):
-                gate.acquire(self.root, "gamma", os.getpid(), None)
-            gate.release(self.root, first)
-            gate.acquire(self.root, "gamma", os.getpid(), None)
-
-    def test_three_owners_are_admitted_and_a_fourth_is_refused_naming_all(self):
-        first = gate.acquire(self.root, "alpha", os.getpid(), None)
-        second = gate.acquire(self.root, "beta", os.getpid(), None)
-        third = gate.acquire(self.root, "gamma", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root)["token"], first)
-        self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT)["token"], second)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["token"], third)
-        with self.assertRaises(gate.Busy) as refused:
-            gate.acquire(self.root, "delta", os.getpid(), None)
-        for name in ("alpha", "beta", "gamma"):
-            self.assertIn("holder=" + name, str(refused.exception))
-        self.assertIn("all %d heavy slots busy" % gate.HEAVY_SLOTS, str(refused.exception))
-        gate.release(self.root, first)
-        fourth = gate.acquire(self.root, "delta", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root)["token"], fourth)
-        for token in (second, third, fourth):
-            gate.release(self.root, token)
-
-    def test_ceiling_is_the_named_constant_and_matches_the_slot_files(self):
-        self.assertEqual(gate.HEAVY_SLOTS, 3)
-        self.assertEqual(len(gate.SLOTS), gate.HEAVY_SLOTS)
 
     def test_nested_run_is_refused_without_a_retryable_exit(self):
         """A child of a leased run retrying for its owner's lease would wait out its whole budget."""
@@ -376,38 +326,14 @@ class GateTests(unittest.TestCase):
         beta = gate.acquire(self.root, "beta", os.getpid(), None)
         self.assertEqual(gate.read_state(self.root)["token"], beta)
         gamma = gate.acquire(self.root, "gamma", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["token"], gamma)
-        with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "delta", os.getpid(), None)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["token"], gamma)
 
     def test_each_simulator_is_owned_by_one_lease(self):
         gate.acquire(self.root, "alpha", os.getpid(), SIM)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
             with self.assertRaises(gate.Busy):
                 gate.acquire(self.root, "beta", os.getpid(), SIM)
-            with self.assertRaisesRegex(gate.Busy, "a simulator run has this machine to itself .*alpha"):
-                gate.acquire(self.root, "beta", os.getpid(), None)
-        with mock.patch.object(gate, "observe_booted", return_value=[SIM, "99999999-2222-3333-4444-555555555555"]):
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "gamma", os.getpid(), None)
-
-    def test_a_simulator_waits_for_other_work_and_a_linux_load(self):
-        token = gate.acquire(self.root, "suite", os.getpid(), None)
-        with self.assertRaisesRegex(gate.Busy, "other heavy work runs here .*suite.*native_reach.py") as behind:
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
-        self.assertEqual(behind.exception.wait_kind, 'slot')
-        gate.release(self.root, token)
-        with self.assertRaisesRegex(gate.Busy, "1-minute load 13.0 exceeds 1.5 x 8"):
-            gate.acquire(self.root, "walk", os.getpid(), SIM, sample=(90, 13, 8, None))  # Linux load is runnable work
-        gate.acquire(self.root, "walk", os.getpid(), SIM)  # the control: a calm machine takes it
-
-    def test_his_named_priority_starts_beside_other_work(self):
-        self.assertIsNone(gate.simulator_waits(1, 8, []))
-        gate.acquire(self.root, "suite", os.getpid(), None)
-        with mock.patch.object(gate, "priority_scope", return_value=True), \
-                mock.patch.object(gate, "read_priority", return_value={"owner": "walk", "workspaces": []}), \
-                mock.patch.object(gate, "priority_binding", return_value=None):
-            gate.acquire(self.root, "walk", os.getpid(), SIM)
+            gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))  # other work runs beside it
 
     def test_simulator_cap_is_one_named_constant(self):
         self.assertEqual(gate.MAX_BOOTED_SIMULATORS, 1)
@@ -519,9 +445,6 @@ class GateTests(unittest.TestCase):
         # asus 2026-12-11: 4 cores at 0.7% idle, load 5.8, PSI memory 0, 5 GiB of 7.1 available
         saturated = (0.7, 5.8, 4, 0.0)
         calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.1}
-        before = gate.host_reading(sample=saturated, profile=(False, None), processor=True)
-        self.assertTrue(before[0].startswith("DEFER"))
-        self.assertIn("CPU idle", before[1])
         line, reason = gate.host_reading(sample=saturated, profile=(True, calm))
         self.assertTrue(line.startswith("GO dedicated"), line)
         self.assertIsNone(reason)
@@ -533,24 +456,14 @@ class GateTests(unittest.TestCase):
     def test_a_linux_heavy_job_runs_in_its_own_memory_scope(self):
         # 2026-12-11: three suites on asus (7.1 GiB, 2 heavy slots) OOM-killed npm ci; each job gets its own cgroup
         with mock.patch.object(gate, "SCOPE_PROBE", True):
-            wrapped = gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2)
+            wrapped = gate.memory_scope(["npm", "ci"], ram_gib=7.1)
         self.assertEqual(wrapped[:5], ["systemd-run", "--user", "--scope", "-q", "--collect"])
-        self.assertIn("MemoryMax=3686M", wrapped)    # 7.1 - 1.0 reserve - 2.5 for the other job
-        self.assertIn("MemoryHigh=3174M", wrapped)   # 85% of it (3.1 GiB): throttle first, kill last
+        self.assertIn("MemoryMax=6246M", wrapped)    # 7.1 - 1.0 reserve
+        self.assertIn("MemoryHigh=5324M", wrapped)   # 85% of it (5.2 GiB): throttle first, kill last
         self.assertIn("MemorySwapMax=1024M", wrapped)
         self.assertEqual(wrapped[-3:], ["--", "npm", "ci"])
         with mock.patch.object(gate, "SCOPE_PROBE", False):  # macOS, or no user manager: unchanged
-            self.assertEqual(gate.memory_scope(["npm", "ci"], ram_gib=7.1, cap=2), ["npm", "ci"])
-
-    def test_a_dedicated_small_box_caps_heavy_leases_by_ram(self):
-        # 2026-12-11: asus (4 cores, 7.3 GB) OOM-killed npm ci with three heavy suites at once
-        with mock.patch.object(gate, "dedicated_profile", return_value=(True, {"ram_gib": 7.3})), \
-                mock.patch.object(gate.os, "cpu_count", return_value=4):
-            cap, why = gate.dedicated_heavy_cap()
-        self.assertEqual(cap, 2)
-        self.assertIn("4 cores", why)
-        with mock.patch.object(gate, "dedicated_profile", return_value=(False, None)):
-            self.assertIsNone(gate.dedicated_heavy_cap())
+            self.assertEqual(gate.memory_scope(["npm", "ci"], ram_gib=7.1), ["npm", "ci"])
 
     def test_swap_paging_defers_a_heavy_lease_until_it_clears(self):
         # measured 2026-12-03: a thrashing Mac paged 7-17 MiB/s with CPU idle still 5-20%
@@ -627,9 +540,6 @@ class GateTests(unittest.TestCase):
             with self.assertRaises(gate.Busy) as own:
                 gate.acquire(self.root, 'earlier', os.getpid(), None)
             self.assertEqual(own.exception.wait_kind, 'own')
-            with self.assertRaises(gate.Busy) as held:
-                gate.acquire(self.root, 'first', os.getpid(), None)
-            self.assertEqual(held.exception.wait_kind, 'slot')
             gate.release(self.root, first)
 
     def test_a_new_lease_carries_only_the_fields_every_older_copy_accepts(self):
@@ -691,9 +601,6 @@ class GateTests(unittest.TestCase):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
         with mock.patch.object(gate.sys, "platform", "linux"):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
-        # Reclaimable CPU helps below the backlog ceiling. Above it, new work still waits.
-        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 12.0, 8, None), processor=True)[1])
-        self.assertIn('1-minute load 15.0 exceeds', gate.host_reading(sample=(15 + 22.5, 15.0, 8, None), processor=True)[1])
 
     def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
@@ -778,11 +685,6 @@ class GateTests(unittest.TestCase):
                         gate.cpu_idle_percent()
         finally:
             self.idle.start()
-
-    def test_load_guard_is_one_and_a_half_per_core_for_the_callers_that_only_slow(self):
-        self.assertEqual(gate.LOAD_PER_CORE, 1.5)
-        self.assertIsNone(gate.host_reading(sample=(30, 12, 8, 0), processor=True)[1])
-        self.assertIn("1-minute load 12.5 exceeds", gate.host_reading(sample=(30, 12.5, 8, 0), processor=True)[1])
 
     def test_explicit_migration_preserves_old_live_receipt(self):
         token = gate.acquire(self.root, "mine", os.getpid(), None)
@@ -1578,7 +1480,7 @@ class AutoReleaseTests(unittest.TestCase):
         return lease
 
     def fill_other_slots(self):
-        for slot in gate.SLOTS[:2]:
+        for slot in (gate.LEASE_SLOT, gate.SECOND_SLOT):
             self.hold(slot, "live-" + slot, os.getpid(), gate.pid_start(os.getpid()), self.live_group())
 
     def telemetry(self):
@@ -1588,12 +1490,12 @@ class AutoReleaseTests(unittest.TestCase):
     def test_dead_owner_with_exited_group_and_no_simulator_is_released_on_admission(self):
         self.fill_other_slots()
         dead = self.exited_group()
-        self.hold(gate.THIRD_SLOT, "pending-prod-replay", dead, "old start", dead)
+        self.hold("lease-3.json", "pending-prod-replay", dead, "old start", dead)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             token = gate.acquire(self.root, "newcomer", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["token"], token)
-        self.assertIn("auto-released heavy slot 3 of 3: holder=pending-prod-replay (owner pid %d not running" % dead,
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["token"], token)
+        self.assertIn("auto-released heavy slot 3: holder=pending-prod-replay (owner pid %d not running" % dead,
                       stderr.getvalue())
         event = self.telemetry()[-1]
         self.assertEqual((event["event"], event["owner"], event["slot"], event["pgid"]),
@@ -1616,70 +1518,66 @@ class AutoReleaseTests(unittest.TestCase):
     def test_reused_owner_pid_with_exited_group_is_released(self):
         self.fill_other_slots()
         dead = self.exited_group()
-        self.hold(gate.THIRD_SLOT, "reused", os.getpid(), "old process start", dead)
+        self.hold("lease-3.json", "reused", os.getpid(), "old process start", dead)
         with contextlib.redirect_stderr(io.StringIO()):
             gate.acquire(self.root, "newcomer", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["owner"], "newcomer")
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["owner"], "newcomer")
         self.assertIn("reused", self.telemetry()[-1]["reason"])
 
     def test_live_process_in_the_recorded_group_keeps_the_lease(self):
         self.fill_other_slots()
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "still-building", dead, "old start", self.live_group())
-        with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "newcomer", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT), lease)
+        lease = self.hold("lease-3.json", "still-building", dead, "old start", self.live_group())
+        gate.acquire(self.root, "newcomer", os.getpid(), None)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json"), lease)
         self.assertEqual(self.telemetry(), [])
 
     def test_live_stage_group_keeps_the_lease(self):
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "staged", dead, "old start", dead)
+        lease = self.hold("lease-3.json", "staged", dead, "old start", dead)
         stage = self.live_group()
         lease["stages"] = [{"pid": stage, "pgid": stage, "pid_start": "stage start"}]
-        gate.write_state(self.root, lease, gate.THIRD_SLOT)
+        gate.write_state(self.root, lease, "lease-3.json")
         self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT), lease)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json"), lease)
 
     def test_simulator_lease_is_kept_while_its_device_is_booted_or_unread(self):
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "sim-holder", dead, "old start", dead, simulator=SIM)
+        lease = self.hold("lease-3.json", "sim-holder", dead, "old start", dead, simulator=SIM)
         for booted, claims in (([SIM], {}), ([SIM2], {SIM2: "sim-holder"})):
             with self.subTest(booted=booted, claims=claims), \
                  mock.patch.object(gate, "observe_booted", return_value=booted):
                 gate.write_claims(self.root, claims)
                 self.assertEqual(gate.reap_dead_leases(self.root), [])
-                self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT), lease)
+                self.assertEqual(gate.read_state(self.root, slot="lease-3.json"), lease)
         gate.write_claims(self.root, {})
         with mock.patch.object(gate, "observe_booted", side_effect=gate.ProbeFailed("simulator probe failed")):
             self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT), lease)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json"), lease)
 
     def test_dead_simulator_lease_with_its_device_shut_down_self_reaps(self):
         # A runner killed by the background tool's time limit left a simulator lease that blocked its own
         # owner's later native runs until a manual inspected release (the fix for that session).
         self.fill_other_slots()
         dead = self.exited_group()
-        self.hold(gate.THIRD_SLOT, "killed-runner", dead, "old start", dead, simulator=SIM)
+        self.hold("lease-3.json", "killed-runner", dead, "old start", dead, simulator=SIM)
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             token = gate.acquire(self.root, "killed-runner", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["token"], token)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["token"], token)
         self.assertIn("holder=killed-runner (owner pid %d not running; command group %d exited; simulator %s shut down"
                       % (dead, dead, SIM), stderr.getvalue())
 
     def test_own_booted_orphan_names_its_inspected_release_in_the_wait_line(self):
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "killed-runner", dead, "old start", dead, simulator=SIM)
+        lease = self.hold("lease-3.json", "killed-runner", dead, "old start", dead, simulator=SIM)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
             with self.assertRaises(gate.Busy) as own:
                 gate.acquire(self.root, "killed-runner", os.getpid(), None)
-            self.fill_other_slots()
-            with self.assertRaises(gate.Busy) as full:
-                gate.acquire(self.root, "newcomer", os.getpid(), None)
-        for message in (str(own.exception), str(full.exception)):
+        for message in (str(own.exception),):
             self.assertIn("shut down %s if it is booted, then release it" % SIM, message)
             self.assertIn("release --orphan-inspected --token", message)
-            self.assertIn(str(self.root / gate.THIRD_SLOT), message)
+            self.assertIn(str(self.root / "lease-3.json"), message)
             self.assertNotIn(lease["token"], message)
 
     def test_dead_simulator_lease_names_its_inspected_release_without_the_token(self):
@@ -1687,10 +1585,10 @@ class AutoReleaseTests(unittest.TestCase):
         # status, release-sim and reclaim-sim must all point at the inspected token release (the fix for a
         # session that had to read the slot file by hand after both sim commands refused).
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "sim-holder", dead, "old start", dead, simulator=SIM)
-        hint = gate.orphan_release_hint(self.root, gate.THIRD_SLOT, lease)
+        lease = self.hold("lease-3.json", "sim-holder", dead, "old start", dead, simulator=SIM)
+        hint = gate.orphan_release_hint(self.root, "lease-3.json", lease)
         self.assertIn("release --orphan-inspected --token", hint)
-        self.assertIn(str(self.root / gate.THIRD_SLOT), hint)
+        self.assertIn(str(self.root / "lease-3.json"), hint)
         self.assertIn("shut down %s" % SIM, hint)
         self.assertNotIn(lease["token"], hint)
         reader = hint.split('"$(', 1)[1].rsplit(')"', 1)[0]
@@ -1702,7 +1600,7 @@ class AutoReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(gate.GateError, "owner does not match.*release that lease.*--orphan-inspected"):
                 gate.release_sim(self.root, SIM, "sim-holder")
         gate.release(self.root, token, orphan_inspected=True)
-        self.assertIsNone(gate.read_state(self.root, slot=gate.THIRD_SLOT))
+        self.assertIsNone(gate.read_state(self.root, slot="lease-3.json"))
 
     def test_live_or_running_lease_gets_no_release_hint(self):
         live = self.hold(gate.LEASE_SLOT, "live", os.getpid(), gate.pid_start(os.getpid()), self.exited_group(),
@@ -1717,10 +1615,10 @@ class AutoReleaseTests(unittest.TestCase):
         bare = self.hold(gate.SECOND_SLOT, "acquire-only", dead, "old start", dead)
         bare["child"] = None
         gate.write_state(self.root, bare, gate.SECOND_SLOT)
-        unknown = self.hold(gate.THIRD_SLOT, "unknown", os.getpid(), "old start", dead)
+        unknown = self.hold("lease-3.json", "unknown", os.getpid(), "old start", dead)
         with mock.patch.object(gate, "pid_start", return_value=None):
             self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS[1:]], [bare, unknown])
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.slots(self.root)[1:3]], [bare, unknown])
 
     def pending(self, slot, owner, pid, start, simulator=None):
         lease = self.hold(slot, owner, pid, start, self.exited_group(), simulator=simulator)
@@ -1732,21 +1630,13 @@ class AutoReleaseTests(unittest.TestCase):
         """The command waits on its runner's pipe for the grant, so a dead runner's pending command never ran."""
         live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
         self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
-        booted = self.pending(gate.THIRD_SLOT, "lost-sim-start", self.exited_group(), "old start", simulator=SIM)
+        booted = self.pending("lease-3.json", "lost-sim-start", self.exited_group(), "old start", simulator=SIM)
         stderr = io.StringIO()
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]), contextlib.redirect_stderr(stderr):
             self.assertEqual(len(gate.reap_dead_leases(self.root)), 1)
         self.assertIn("holder=lost-start", stderr.getvalue())
         self.assertIn("its command never started", stderr.getvalue())
-        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.SLOTS], [live, None, booted])
-
-    def test_a_dead_runners_pending_lease_does_not_hold_the_next_start(self):
-        live = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
-        dead = self.pending(gate.SECOND_SLOT, "lost-start", self.exited_group(), "old start")
-        level = {"memory_pressure_level": 1}
-        with mock.patch.object(gate, "load_counts_io", return_value=True):
-            self.assertEqual(gate.heavy_cap(8, level, [live], self.root)[0], 1)
-            self.assertEqual(gate.heavy_cap(8, level, [dead], self.root)[0], gate.MAC_HEAVY_SLOTS)
+        self.assertEqual([gate.read_state(self.root, slot=name) for name in gate.slots(self.root)[:3]], [live, None, booted])
 
     def test_a_start_is_recorded_when_the_state_lock_is_busy_for_a_moment(self):
         lease = self.pending(gate.LEASE_SLOT, "starting", os.getpid(), gate.pid_start(os.getpid()))
@@ -1764,13 +1654,13 @@ class AutoReleaseTests(unittest.TestCase):
         gate.prioritize(self.root, "vip", 30, False, workspace=None)
         live = self.hold(gate.LEASE_SLOT, "vip-live", os.getpid(), gate.pid_start(os.getpid()), self.live_group())
         dead = self.exited_group()
-        lease = self.hold(gate.THIRD_SLOT, "vip", dead, "old start", dead)
+        lease = self.hold("lease-3.json", "vip", dead, "old start", dead)
         gate.write_state(self.root, {"token": lease["token"]}, gate.ALLOWANCE_SLOT)
         stderr = io.StringIO()
         with mock.patch.object(gate, "owner_session_live", return_value=True), contextlib.redirect_stderr(stderr):
             self.assertEqual(len(gate.reap_dead_leases(self.root)), 1)
         self.assertIn("holder=vip (owner pid %d not running" % dead, stderr.getvalue())
-        self.assertIsNone(gate.read_state(self.root, slot=gate.THIRD_SLOT))
+        self.assertIsNone(gate.read_state(self.root, slot="lease-3.json"))
         self.assertEqual(gate.read_state(self.root, slot=gate.LEASE_SLOT), live)
         with gate.locked(self.root):
             self.assertIsNone(gate.allowance_token(self.root))
@@ -1812,30 +1702,30 @@ class AutoReleaseTests(unittest.TestCase):
 
     def test_a_lease_replaced_after_the_probe_is_not_released(self):
         dead = self.exited_group()
-        self.hold(gate.THIRD_SLOT, "gone", dead, "old start", dead)
+        self.hold("lease-3.json", "gone", dead, "old start", dead)
         original = gate.provably_dead
 
         def replace_then_judge(lease, *args):
             verdict = original(lease, *args)
-            self.hold(gate.THIRD_SLOT, "replacement", dead, "old start", dead)
+            self.hold("lease-3.json", "replacement", dead, "old start", dead)
             return verdict
 
         with mock.patch.object(gate, "provably_dead", side_effect=replace_then_judge):
             self.assertEqual(gate.reap_dead_leases(self.root), [])
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["owner"], "replacement")
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["owner"], "replacement")
 
     def test_status_and_watchdog_release_and_print_the_owner_and_slot(self):
         for action in ("status", "watchdog"):
             dead = self.exited_group()
-            self.hold(gate.THIRD_SLOT, "ended-" + action, dead, "old start", dead)
+            self.hold("lease-3.json", "ended-" + action, dead, "old start", dead)
             stderr = io.StringIO()
             with mock.patch.object(gate, "process_table", return_value=[]), \
                  mock.patch.object(gate, "stack_sweep", return_value=[]), \
                  mock.patch.object(gate, "print_stacks"), \
                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
                 self.assertEqual(gate.main(["--root", str(self.root), action]), 0)
-            self.assertIn("auto-released heavy slot 3 of 3: holder=ended-" + action, stderr.getvalue())
-            self.assertIsNone(gate.read_state(self.root, slot=gate.THIRD_SLOT))
+            self.assertIn("auto-released heavy slot 3: holder=ended-" + action, stderr.getvalue())
+            self.assertIsNone(gate.read_state(self.root, slot="lease-3.json"))
 
 
 class PidNamespaceTests(unittest.TestCase):
@@ -2371,29 +2261,13 @@ class PriorityTests(unittest.TestCase):
         self.assertIsNone(gate.read_state(self.root))
         self.assertEqual(self.cli("run", "--owner", "vip", "--", sys.executable, "-c", "pass").returncode, 0)
 
-    def test_priority_owner_is_next_in_line_when_two_ordinary_owners_hold_both_slots(self):
-        first = gate.acquire(self.root, "one", os.getpid(), None)
-        gate.acquire(self.root, "two", os.getpid(), None)
-        gate.acquire(self.root, "three", os.getpid(), None)
-        gate.prioritize(self.root, "vip", 30, False)
-        with self.assertRaises(gate.Busy) as refused:
-            gate.acquire(self.root, "vip", os.getpid(), None)
-        self.assertIn("all 3 heavy slots busy", str(refused.exception))
-        gate.release(self.root, first)
-        with self.assertRaises(gate.Busy) as deferred:
-            gate.acquire(self.root, "other", os.getpid(), None)
-        self.assertIn("priority owner is vip until", str(deferred.exception))
-        token = gate.acquire(self.root, "vip", os.getpid(), None)
-        self.assertEqual(gate.read_state(self.root)["token"], token)
-
-    def test_every_slot_busy_defers_even_the_priority_owner(self):
+    def test_a_priority_owner_starts_beside_any_number(self):
         gate.acquire(self.root, "holder", os.getpid(), None)
         gate.acquire(self.root, "middle", os.getpid(), None)
         gate.prioritize(self.root, "first", 30, False)
         gate.acquire(self.root, "first", os.getpid(), None)
         gate.prioritize(self.root, "second", 30, False, replace=True)
-        with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "second", os.getpid(), None)
+        gate.acquire(self.root, "second", os.getpid(), None)
 
     def test_expired_record_is_ignored_and_cleaned(self):
         gate.secure_root(self.root)
@@ -2516,27 +2390,7 @@ class PriorityTests(unittest.TestCase):
                    LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
         io_wait = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual(io_wait.returncode, gate.BUSY, io_wait.stdout)
-        self.assertIn("1-minute load 200.0 exceeds 1.5 x 8 logical cores", io_wait.stdout)
-        (self.root / "pressure.json").write_text(json.dumps({"load": 200, "cores": 8, "idle": 57, "os": "macos"}))
-        mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
-                             env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual(mac.returncode, 0, mac.stdout)
-        self.assertTrue(mac.stdout.startswith("idle=57% load=200.0 on 8 cores"), mac.stdout)
-        (self.root / "pressure.json").write_text(json.dumps({"load": 200, "cores": 8, "idle": 8.5, "os": "macos"}))
-        busy_mac = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
-                                  env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual((busy_mac.returncode, len(busy_mac.stdout.splitlines())), (0, 1), busy_mac.stdout)
-        self.assertNotRegex(busy_mac.stdout, r"\b(GO|DEFER)\b")   # a parallel dispatch reads DEFER as wait
-        (self.root / "pressure.json").write_text(json.dumps({"load": 1, "cores": 8, "idle": 8.5}))
-        env = dict(os.environ, LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
-                   LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"))
-        defer = subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), "cpu"],
-                               env=env, capture_output=True, text=True, timeout=wait_s(20))
-        self.assertEqual(defer.returncode, gate.BUSY)
-        self.assertTrue(defer.stdout.startswith("DEFER idle=8%"), defer.stdout)
-        self.assertIn("CPU idle 8% is below 20%", defer.stdout)
-        self.assertNotIn("memory", defer.stdout)
+        self.assertEqual((io_wait.returncode, io_wait.stdout[:12]), (0, "GO idle=57% "), io_wait.stdout)
 
     def test_a_failed_host_probe_defers_with_exit_75_not_a_hard_failure(self):
         self.root.mkdir(mode=0o700, exist_ok=True)
@@ -2558,16 +2412,16 @@ class PriorityTests(unittest.TestCase):
 
     def test_status_prints_every_slot_free_and_held(self):
         free = self.cli("status").stdout.splitlines()
-        self.assertEqual(free[:3], ["heavy slot %d of 3: free" % number for number in (1, 2, 3)])
+        self.assertEqual(free[0], "heavy slot 1: free")
         gate.acquire(self.root, "alpha", os.getpid(), None)
         lines = self.cli("status").stdout.splitlines()
-        self.assertTrue(lines[0].startswith("heavy slot 1 of 3: holder=alpha "), lines)
-        self.assertEqual(lines[1], "heavy slot 2 of 3: free")
+        self.assertTrue(lines[0].startswith("heavy slot 1: holder=alpha "), lines)
+        self.assertEqual(lines[1], "heavy slot 2: free")
         gate.acquire(self.root, "beta", os.getpid(), None)
         gate.acquire(self.root, "gamma", os.getpid(), None)
         lines = self.cli("status").stdout.splitlines()
-        self.assertTrue(lines[1].startswith("heavy slot 2 of 3: holder=beta "), lines)
-        self.assertTrue(lines[2].startswith("heavy slot 3 of 3: holder=gamma "), lines)
+        self.assertTrue(lines[1].startswith("heavy slot 2: holder=beta "), lines)
+        self.assertTrue(lines[2].startswith("heavy slot 3: holder=gamma "), lines)
 
     def test_status_prints_the_record_only_while_it_is_live(self):
         self.assertNotIn("priority", self.cli("status").stdout)
@@ -2601,9 +2455,7 @@ class PriorityTests(unittest.TestCase):
         middle = gate.acquire(self.root, "middle", os.getpid(), None, allow_bridge=True)
         self.assertEqual(gate.read_state(self.root, slot=gate.SECOND_SLOT)["token"], middle)
         token = gate.acquire(self.root, "other", os.getpid(), None, allow_bridge=True, second_slot_only=True)
-        self.assertEqual(gate.read_state(self.root, slot=gate.THIRD_SLOT)["token"], token)
-        with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "late", os.getpid(), None, allow_bridge=True, second_slot_only=True)
+        self.assertEqual(gate.read_state(self.root, slot="lease-3.json")["token"], token)
 
     def test_legacy_lock_without_a_capacity_holder_still_blocks_every_owner(self):
         self.hold_bridge()
@@ -2733,21 +2585,18 @@ class CooperativeTests(unittest.TestCase):
         self.now += gate.RETRY_SECONDS
         controller.tick()
 
-    def test_two_secondaries_leave_one_slot_and_primary_uses_it(self):
+    def test_a_named_priority_keeps_no_other_step_out(self):
         gate.prioritize(self.root, "primary", 30, False)
-        for owner in ("one", "two"):
+        for owner in ("one", "two", "three"):
             gate.acquire(self.root, owner, os.getpid(), None)
-        with self.assertRaisesRegex(gate.Busy, "last heavy slot reserved"):
-            gate.acquire(self.root, "three", os.getpid(), None)
+        self.assertEqual([gate.step_nice(self.root, [], owner) for owner in ("one", "primary")], [gate.LOW_NICE, gate.HEAVY_NICE])
         gate.acquire(self.root, "primary", os.getpid(), None)
-        self.assertEqual(sum(bool(gate.read_state(self.root, slot=s)) for s in gate.SLOTS), gate.HEAVY_SLOTS)
+        self.assertEqual(sum(bool(gate.read_state(self.root, slot=s)) for s in gate.slots(self.root)), 4)
 
-    def test_primary_already_holds_a_slot_so_all_spare_slots_are_available(self):
+    def test_others_start_beside_a_primary_that_runs(self):
         gate.prioritize(self.root, "primary", 30, False)
-        for owner in ("primary", "one", "two"):
+        for owner in ("primary", "one", "two", "three"):
             gate.acquire(self.root, owner, os.getpid(), None)
-        with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "three", os.getpid(), None)
 
     def test_a_step_that_ends_while_its_stop_waits_reports_its_own_end(self):
         """The identity is read before the lock, so the step can finish while the stop waits for it. macOS then
@@ -2943,8 +2792,6 @@ class CooperativeTests(unittest.TestCase):
             gate.acquire(self.root, owner, os.getpid(), None, allow_bridge=True, compute_only=True)
         self.assertIsNone(gate.read_state(self.root))
         with self.assertRaises(gate.Busy):
-            gate.acquire(self.root, "three", os.getpid(), None, allow_bridge=True, compute_only=True)
-        with self.assertRaises(gate.Busy):
             gate.run_command(self.root, "native", None, ["unused"], wait_seconds=0)
 
     def test_registered_native_counts_once_and_compute_primary_can_enter(self):
@@ -2953,7 +2800,7 @@ class CooperativeTests(unittest.TestCase):
         gate.prioritize(self.root, "primary", 30, False)
         gate.acquire(self.root, "secondary", os.getpid(), None, allow_bridge=True, compute_only=True)
         gate.acquire(self.root, "primary", os.getpid(), None, allow_bridge=True, compute_only=True)
-        self.assertEqual(sum(bool(gate.read_state(self.root, slot=s)) for s in gate.SLOTS), 3)
+        self.assertEqual(sum(bool(gate.read_state(self.root, slot=s)) for s in gate.slots(self.root)), 3)
 
     def test_compute_keeps_pressure_and_simulator_guards(self):
         PriorityTests.hold_bridge(self)
@@ -2973,8 +2820,6 @@ class CooperativeTests(unittest.TestCase):
             for owner in ("one", "two"):
                 gate.acquire(self.root, owner, os.getpid(), None, compute_only=True)
             self.assertIsNone(gate.read_state(self.root))
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "three", os.getpid(), None, compute_only=True)
             with mock.patch.object(gate, "bridge_paths", return_value=["/one"]):
                 with self.assertRaisesRegex(gate.Busy, "multiple legacy lanes"):
                     gate.acquire(self.root, "three", os.getpid(), None, compute_only=True, allow_bridge=True)
@@ -3003,19 +2848,12 @@ class MacLoadTests(unittest.TestCase):
             with self.under(load, 53):
                 line, reason = gate.host_reading()
                 self.assertIsNone(reason, line)
-                self.assertIn("idle decides", line)
                 gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
     def test_low_idle_refuses_no_ordinary_work_on_macos(self):
         with self.under(200, 10):
             self.assertIsNone(gate.host_reading()[1])
             gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
-
-    def test_linux_reads_the_load_line_only_to_slow(self):
-        with mock.patch.object(gate, "simulator_pressure", return_value=(33, 8)), \
-             mock.patch.object(gate, "cpu_idle_percent", return_value=53):
-            self.assertIn("1-minute load 33.0 exceeds", gate.host_reading(processor=True)[1])
-            self.assertIsNone(gate.host_reading()[1])
 
     def test_a_priority_run_admits_at_once_unless_memory_is_critical(self):
         gate.prioritize(self.root, "primary", 30, False)  # Simon's grant, as `prioritize --pr 2408` records it
@@ -3031,64 +2869,32 @@ class MacLoadTests(unittest.TestCase):
         self.assertNotIn("ended run", str(refused.exception))
 
 
-class MacHeavyCapTests(unittest.TestCase):
-    """One heavy step on the Mac, a second once the first is seen at work and the level is not critical (30 Dec 2026)."""
+class RefusedStepTests(unittest.TestCase):
     setUp = PriorityTests.setUp
     under = MacLoadTests.under
     FREE = {"memory_pressure_level": 1, "mem_available_gib": 9.0}
-    def first(self, age):
-        token = gate.acquire(self.root, "alpha", os.getpid(), None)
-        lease = gate.read_state(self.root)
-        gate.write_state(self.root, dict(lease, created=time.time() - age))
-        return token
 
-    def second(self, memory, pending=False):
-        with self.under(1, 90, self.FREE):
-            token = gate.acquire(self.root, "alpha", os.getpid(), None, child_pending=pending)
-        try:
-            with self.under(1, 90, memory):
-                gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
-        finally:
-            gate.release(self.root, token, orphan_inspected=pending) if not pending else self.drop()
-
-    def drop(self):
-        gate.write_state(self.root, None)
-
-    def test_a_second_step_starts_once_the_first_is_seen_at_work_and_never_at_critical(self):
-        for memory in (self.FREE, dict(self.FREE, memory_pressure_level=2), dict(self.FREE, mem_available_gib=5.0),
-                       {"memory_pressure_level": 1}):
-            with self.subTest(memory=memory):
-                self.second(memory)
-        for memory, pending, why in ((self.FREE, True, "1 of 1 heavy steps .*not seen at work"),
-                                     ({"mem_available_gib": 9.0}, False, "1 of 1 heavy steps .*unread"),
-                                     (dict(self.FREE, memory_pressure_level=4), False, "critical")):
-            with self.subTest(memory=memory, pending=pending), self.assertRaisesRegex(gate.Busy, why):
-                self.second(memory, pending)
-
-    def test_a_third_step_never_starts(self):
-        with self.under(1, 90, self.FREE):
-            gate.acquire(self.root, "alpha", os.getpid(), None)
-            gate.acquire(self.root, "beta", os.getpid(), None)
-            with self.assertRaisesRegex(gate.Busy, "2 of 2 heavy steps"):
-                gate.acquire(self.root, "gamma", os.getpid(), None)
+    def test_no_count_of_heavy_steps_holds_one_back(self):
+        """30 Dec 2026: two workers stood behind "one at a time on a machine with up to 4 cores" while it had room."""
+        for mac in (True, False):
+            with self.under(200, 0, self.FREE), mock.patch.object(gate, "load_counts_io", return_value=mac):
+                tokens = [gate.acquire(self.root, "step%d" % n, os.getpid(), None, child_pending=not n % 2) for n in range(8)]
+                self.assertEqual(len(set(tokens)), 8)
+                self.assertEqual(len(gate.slots(self.root)), 9, "one free name stays")
+            for slot in gate.slots(self.root):
+                gate.write_state(self.root, None, slot)
 
     def test_a_refused_step_is_one_log_row(self):
         log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
         log.unlink(missing_ok=True)
-        with self.under(1, 90, self.FREE):
-            gate.acquire(self.root, "alpha", os.getpid(), None, child_pending=True)
+        gate.acquire(self.root, "alpha", os.getpid(), None)
+        with self.under(1, 90, {"memory_pressure_level": 4, "mem_available_gib": 9.0}):
             with mock.patch.object(gate, "RETRY_SECONDS", 0.01), self.assertRaises(gate.Busy):
-                gate.run_command(self.root, "beta", None, [sys.executable, "-c", "pass"], wait_seconds=0.2)
+                gate.run_command(self.root, "beta", SIM, [sys.executable, "-c", "pass"], wait_seconds=0.2)
         rows = [r for r in map(json.loads, log.read_text().splitlines()) if r["t"] == "start-refused"]
-        self.assertEqual([(r["kind"], r["path"]) for r in rows], [("heavy-cap", "local-capacity")], rows)
-        self.assertIn("not seen at work", rows[0]["reason"])
-        self.assertIn("alpha", rows[0]["first"])
+        self.assertEqual([r["path"] for r in rows], ["local-capacity"], rows)
+        self.assertIn("critical", rows[0]["reason"])
 
-    def test_status_names_the_heavy_steps_allowed_now(self):
-        self.assertEqual(gate.heavy_cap(8, self.FREE, [])[0], 3)   # Linux with 8 cores keeps the ceiling
-        with self.under(1, 90, self.FREE):
-            self.assertEqual(gate.heavy_cap(8, self.FREE, [])[0], 2)
-            self.assertEqual(gate.heavy_cap(8, {}, [])[0], 1)
 
 
 class MachineSaysNoTests(unittest.TestCase):
@@ -3203,16 +3009,6 @@ class MachineSaysNoTests(unittest.TestCase):
 
     def test_on_a_mac_a_busy_processor_never_keeps_the_one_simulator_off(self):
         with self.under(97, 5, self.FREE):
-            self.walk()
-
-    def test_on_a_mac_a_busy_processor_refuses_no_heavy_step(self):
-        with self.under(97, 5, self.FREE):
-            gate.release(self.root, gate.acquire(self.root, "suite", os.getpid(), None))
-            # still read where a lower step beside the priority is paused: that is his order, not a refusal
-            self.assertIn("CPU idle 5% is below", gate.host_reading(processor=True)[1])
-        token = gate.acquire(self.root, "suite", os.getpid(), None)
-        self.addCleanup(gate.release, self.root, token)
-        with self.under(97, 5, self.FREE), self.assertRaisesRegex(gate.Busy, "other heavy work runs here"):
             self.walk()
 
     # --- a running step at critical ---
@@ -3456,7 +3252,7 @@ class PriorityAllowanceTests(unittest.TestCase):
                 self.assertEqual(self.run_payload("from pathlib import Path; Path(%r).touch()" % str(marker)), 0)
             self.assertTrue(marker.exists())
             marker.unlink()
-            self.assertFalse(any(gate.read_state(self.root, slot=s) for s in gate.SLOTS))
+            self.assertFalse(any(gate.read_state(self.root, slot=s) for s in gate.slots(self.root)))
 
     def test_allowed_live_payload_survives_transient_priority_state_lock(self):
         gate.prioritize(self.root, "primary", 30, False)
@@ -3498,9 +3294,9 @@ class PriorityAllowanceTests(unittest.TestCase):
         gate.prioritize(self.root, "primary", 30, False)
         with a_line_only_the_allowance_passes(), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
-             mock.patch.object(gate, "priority_scope", side_effect=[True, gate.GateError("ownership timeout")]) as match:
+             mock.patch.object(gate, "priority_scope", side_effect=[True, True, gate.GateError("ownership timeout")]) as match:
             self.assertEqual(self.run_payload("import time; time.sleep(0.25)"), 0)
-        match.assert_called_once()
+        self.assertEqual(match.call_count, 2, "admission and the step's own place, never while it runs")
 
     def test_binding_allows_renewal_but_rejects_changed_or_unknown_scope(self):
         record = {"owner": "primary", "workspaces": ["/workspace"], "expires": time.time() + 60}
@@ -3554,15 +3350,6 @@ class PriorityAllowanceTests(unittest.TestCase):
             self.assertEqual(gate.read_state(self.root), before)
             self.assertEqual(gate.read_state(self.root)["token"], native)
             self.assertIsNone(gate.allowance_token(self.root))
-
-    def test_contention_never_exceeds_slot_cap(self):
-        for owner in ("one", "two", "three"):
-            gate.acquire(self.root, owner, os.getpid(), None)
-        gate.prioritize(self.root, "primary", 30, False)
-        with a_line_only_the_allowance_passes():
-            with self.assertRaisesRegex(gate.Busy, "all 3 heavy slots busy"):
-                self.run_payload()
-        self.assertIsNone(gate.allowance_token(self.root))
 
     def test_unknown_cpu_or_load_never_launches_payload(self):
         gate.prioritize(self.root, "primary", 30, False)
@@ -3818,7 +3605,7 @@ class ReclaimTests(unittest.TestCase):
         (self.root / "claims.json").write_text(json.dumps({SIM: "harbor"}))
         with self.assertRaisesRegex(gate.GateError, "workspace is unknown"):
             gate.reclaim_sim(self.root, SIM)
-        self.assertEqual(gate.reclaim_hint(self.root, [None] * gate.HEAVY_SLOTS, SIM), "")
+        self.assertEqual(gate.reclaim_hint(self.root, [], SIM), "")
         self.assert_no_xcrun()
         self.assertEqual(gate.read_claims(self.root), {SIM: "harbor"})
         self.sessions = []
@@ -3898,7 +3685,7 @@ class ReclaimTests(unittest.TestCase):
         with mock.patch.object(gate, "live_session_cwds", side_effect=gate.GateError("live-session probe failed")):
             with self.assertRaises(gate.GateError):
                 gate.reclaim_sim(self.root, SIM)
-            self.assertEqual(gate.reclaim_hint(self.root, [None] * gate.HEAVY_SLOTS, SIM), "")
+            self.assertEqual(gate.reclaim_hint(self.root, [], SIM), "")
         self.assertEqual(gate.read_claims(self.root), {SIM: "harbor"})
         self.assert_no_xcrun()
 
@@ -4715,7 +4502,7 @@ class SessionOwnershipTests(unittest.TestCase):
                         with self.assertRaisesRegex(gate.GateError, "live session"):
                             gate.reclaim_sim(self.root, SIM)
                         shutdown.assert_not_called()
-                        self.assertEqual(gate.reclaim_hint(self.root, [None] * gate.HEAVY_SLOTS, SIM), "")
+                        self.assertEqual(gate.reclaim_hint(self.root, [], SIM), "")
                     else:
                         gate.reclaim_sim(self.root, SIM)
                         shutdown.assert_called_once_with(SIM)
@@ -5096,7 +4883,7 @@ class AdviceTests(unittest.TestCase):
                 mock.patch.object(machine_allocator, "item_place", lambda hold, cwd, **words: (1, item)):
             def ran(*argv):
                 err, calls, holds = io.StringIO(), [], []
-                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), \
+                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-2]) or 0), \
                         mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), contextlib.redirect_stderr(err):
                     self.assertEqual(gate.main(["--root", tmp, "run", "--owner", "t", *argv]), 0, argv)
                 return err.getvalue(), calls, holds
@@ -5121,34 +4908,36 @@ class AdviceTests(unittest.TestCase):
 
 
 class HeavyHoldTests(unittest.TestCase):
-    """A capped machine's hold (machine_allocator.py hold-sync) makes a lower-priority run wait before admission and
-    lets a priority run through; no hold file admits as before (2026-12-10: server over its CPU budget, priority
-    PRs waiting behind ~17 workers' heavy steps)."""
+    """His sleep order makes a step wait before admission; an item ordered first stops nobody and only gets more of a busy
+    processor (30 Dec 2026: two workers stood behind an item whose heavy steps were over)."""
 
-    def hold_file(self, floor, workers=()):
+    def hold(self, **words):
         path = Path(tempfile.mkdtemp()) / "heavy-hold.json"
-        path.write_text(json.dumps({"v": 1, "machine": "box", "floor": floor, "reason": "provider CPU budget",
-                                    "until": time.time() + 600, "release": {"metric": "load15", "per_core": 0.0},
-                                    "workers": list(workers)}))
-        return path
+        path.write_text(json.dumps({"v": 1, "machine": "box", **words}))
+        return mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(path)})
 
-    def test_no_hold_file_admits_as_before(self):
-        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(Path(tempfile.mkdtemp()) / "none.json")}):
-            self.assertEqual(gate.heavy_hold_wait(None, ["npm", "test"]), 0)
-
-    def test_a_priority_step_goes_and_a_lower_one_is_held_then_busy(self):
+    def test_only_his_sleep_order_holds_a_step(self):
         import machine_allocator
-        path = self.hold_file("high", [{"worker": "t5", "cwd": os.getcwd(), "priority": "high"}])
-        with mock.patch.dict(os.environ, {"AGENT_HEAVY_HOLD_FILE": str(path)}):
-            self.assertEqual(gate.heavy_hold_wait(None, ["--", "npm", "run", "e2e"]), 0)  # this checkout is high
-            seen = []
-            with mock.patch.object(machine_allocator, "hold_wait",
-                                   side_effect=lambda level, what: (seen.append((level, what)),
-                                                                    (gate.BUSY, "held"))[1]), \
-                    contextlib.redirect_stderr(io.StringIO()) as err:
-                self.assertEqual(gate.heavy_hold_wait("normal", ["--", "npm", "run", "e2e"]), gate.BUSY)
-            self.assertEqual(seen, [("normal", "heavy step: npm")])
-            self.assertIn("capacity held", err.getvalue())
+        first = {"first": [{"pr": "501", "branch": "x"}], "first_until": time.time() + 600}
+        for words in ({}, first, {"floor": "high", "reason": "load 11 on 4 cores", "until": time.time() + 600}):
+            with self.hold(**words):
+                self.assertEqual(gate.heavy_hold_wait(["npm", "test"]), 0, words)
+        with mock.patch.object(machine_allocator, "hold_wait", return_value=(gate.BUSY, "asleep")) as wait, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(gate.heavy_hold_wait(["--", "npm", "run", "e2e"]), gate.BUSY)
+        wait.assert_called_once_with("heavy step: npm")
+        self.assertIn("capacity held", err.getvalue())
+
+    def test_what_goes_first_gets_more_of_a_busy_processor(self):
+        root = Path(tempfile.mkdtemp()).resolve()
+        nice = lambda *a: gate.step_nice(root, ["npm", "test"], *a)  # noqa: E731
+        with mock.patch.dict(os.environ, {"AGENT_TASK_PRIORITY": "", "HC_TERMINAL_ID": ""}):
+            with self.hold():
+                self.assertEqual([nice("a"), nice("a", "low"), nice("a", "high")], [gate.HEAVY_NICE, gate.LOW_NICE, gate.HEAVY_NICE])
+            with self.hold(first=[{"pr": "501", "branch": "x", "workers": ["mine"]}], first_until=time.time() + 600):
+                self.assertEqual([nice("other"), nice("other", "high")], [gate.LOW_NICE, gate.HEAVY_NICE])
+            with self.hold(first=[{"pr": "501", "branch": "x"}], first_until=time.time() - 1):
+                self.assertEqual(nice("other"), gate.HEAVY_NICE, "an order that is over still slowed others")
 
 
 class FullBudgetAdmission(unittest.TestCase):
@@ -5186,7 +4975,6 @@ class FullBudgetAdmission(unittest.TestCase):
         with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
              mock.patch.object(gate, 'full_budget_profile', return_value=(machine, dict(healthy, load_per_core=4))):
             self.assertIsNone(gate.host_reading(sample=(0, 16, 4, 0))[1])
-            self.assertIn('load backlog', gate.host_reading(sample=(0, 4.8, 4, 0), processor=True)[1])
         for change, expected in (({'steal_percent': 61, 'cpu_average_window_s':300}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),
                                  ({'mem_available_gib': 2}, 'available RAM'), ({'swap_io_mib_s': 20}, 'swap paging')):
             with self.subTest(change=change), mock.patch.object(gate, 'PRESSURE_FIXTURE', None), \

@@ -107,7 +107,7 @@ Protocol: ~/.agents/references/remote-machine-setup.md § Host platform"
   if [ -z "$out" ]; then
     has_native_project || return 0
     out="Capacity status unavailable; inspect before native work."
-  elif ! printf '%s\n' "$out" | grep -qvE '^(heavy slot [0-9]+ of [0-9]+: free|booted simulators: none|simulators in use: 0 of [0-9]+|watchdog: clear|dev stacks: .*|memory: .*: GO)$'; then
+  elif ! printf '%s\n' "$out" | grep -qvE '^(heavy slot [0-9]+: free|booted simulators: none|simulators in use: 0 of [0-9]+|watchdog: clear|dev stacks: .*|memory: .*: GO)$'; then
     has_native_project || return 0
   fi
 

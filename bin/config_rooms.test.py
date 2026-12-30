@@ -65,11 +65,9 @@ class Machine(Case):
                     rooms.machine_room()
         self.assertEqual((seen, log.call_count), ([None, True], 1))
 
-    def test_it_is_shut_with_the_allocators_reason_or_when_full(self):
+    def test_it_is_shut_with_the_allocators_reason(self):
         with mock.patch.object(alloc, "fill_reason", return_value="machine quiet by verified sleep order"):
             self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "machine quiet by verified sleep order"))
-        with mock.patch.object(alloc, "crowd_reason", return_value="agent cap: 4 of 4 agents here"):
-            self.assertEqual((rooms.machine_room()["free"], rooms.machine_room()["why"]), (False, "agent cap: 4 of 4 agents here"))
         self.registry.write_text('{"machines": []}')
         self.assertIsNone(rooms.machine_room()["name"])
 
