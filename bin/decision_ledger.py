@@ -2535,6 +2535,11 @@ def being_read(folder: Path, receipt: dict, number: str, repo: str) -> bool:
     at, clock = _instant(str(receipt.get("ts") or "")), _instant(now())
     if number and (order := taken_back(folder, words, str(receipt.get("session_id") or "")).get(number)):
         return (repo_of(folder, order) or repo).casefold() == repo.casefold()
+    sid = str(receipt.get("session_id") or "")
+    if (number and number not in bare_orders(words) | commanded(words) and at and clock and (clock - at).total_seconds() < UNREAD_S and (words or receipt.get("prompt_digest"))
+            and (order := orders_beside(folder, "", sid).get(number)) and (_instant(str(order.get("ts") or "")) or at) <= at
+            and (repo_of(folder, order) or repo).casefold() == repo.casefold()):
+        return True  # typed after his order in its chat: whatever it says, the merge waits these seconds until somebody has read it
     return bool(number and number in mixed(words) and (may_stop(words) or number not in bare_orders(words) | commanded(words) or at and clock and (clock - at).total_seconds() < READ_S)
                 and any(where.get("repo", repo).casefold() == repo.casefold() for where in link_repos(folder, number, words)))
 
@@ -2552,7 +2557,7 @@ def stop_waiting(folder: Path, number: str = "", repo: str = "") -> str:
             if (hmac.compare_digest(signature, _sig(receipt)) and not receipt.get("headless")
                     and path.stem == receipt["id"] and receipt["root"] == str(folder.resolve())  # else no drain removes it
                     and (holds_now(folder, str(receipt.get("prompt") or ""), number, repo) or being_read(folder, receipt, number, repo))):
-                return " ".join(receipt["prompt"].split())
+                return " ".join(str(receipt.get("prompt") or "a long message").split())
         except (FileNotFoundError, ValueError, TypeError, KeyError, AttributeError):  # drained meanwhile, or no receipt
             continue
     return ""
@@ -2684,6 +2689,7 @@ def ordered_after(prompt: str, part: str, number: str) -> bool:
 
 
 MIXED_CHARS = 2000  # what the model step is given of a message; a longer text is a pasted one
+UNREAD_S = 600  # how long any message behind an order holds it unread; a reader takes it in seconds, and with no model the kept words hold instead
 READ_S = 60  # how long a number ordered with no word of its own beside it waits for the model
 # With one of these in the message, no answer of the model means that every number in it waits. Else bare_orders are ordered.
 _ASIDE = re.compile(r"\b(?:stop|hold|wait|pause|cancel|halt|freeze|skip|close|later|tomorrow|yet|leave|keep|forget|ignore|drop|instead|except|nvm|mind"

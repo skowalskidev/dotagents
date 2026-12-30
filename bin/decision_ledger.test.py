@@ -2090,6 +2090,41 @@ def test_the_asking_about_a_wait_ends(dl):
         check(chat.free() == ["101"], "read five minutes later, and the order still waits")
 
 
+def test_any_message_after_an_order_holds_it_until_it_is_read(dl):
+    """30 Dec 2026: "nah" typed after "merge 101" left the merge free for the seconds until the model had read it."""
+    import datetime as dt
+    import merge_record
+    from unittest.mock import patch
+    import obligations
+    for text in ("nah", "hmm wait what", "hows the build?", "the button is broken", "x" * 40000):
+        with typed_chat(dl) as chat:
+            waits = lambda number="101", root=chat.root: dl.stop_waiting(root, number, "o/shop")  # noqa: E731
+            chat.say("merge 101")
+            check(not waits(), f"the order alone waits: {waits()!r}")
+            chat.say(text, drain=False)
+            check(waits(), f"{text[:20]!r} in its first second leaves #101 free")
+            check(not waits("102"), f"{text[:20]!r} holds #102, which nobody ordered here")
+            with patch.object(obligations, "product_inventories", return_value=[]):
+                check("being read, run it again in 20 s" in merge_record.his_stop("o/shop", "101", str(chat.root)), f"{text[:20]!r}: {merge_record.his_stop('o/shop', '101', str(chat.root))!r}")
+            chat.clock += dt.timedelta(seconds=dl.UNREAD_S + 1)
+            check(bool(waits()) == bool(dl.takes_back(text)), f"{text[:20]!r}: ten minutes on, only a clear doubt may still hold unread")
+    with typed_chat(dl) as chat, typed_chat(dl) as other:
+        chat.say("merge 101")
+        other.say("nah", drain=False)
+        check(not dl.stop_waiting(chat.root, "101", "o/shop") and not dl.stop_waiting(other.root, "101", "o/shop"), "a message of another project holds it")
+    with typed_chat(dl) as chat:
+        chat.say("merge 101")
+        dl.capture_intake(chat.root, dict(session_id="s2", transcript_path="", prompt="hows the build?"))
+        check(not dl.stop_waiting(chat.root, "101", "o/shop"), "a message of a chat that ordered nothing holds it")
+    with typed_chat(dl) as chat:  # read, or kept with a dead model: the receipt is gone and the kept words decide
+        chat.say("merge 101")
+        chat.say("hows the build?")
+        check(chat.free() == ["101"] and not dl.stop_waiting(chat.root, "101", "o/shop"), "read, and it still waits")
+        chat.model = None
+        chat.say("hmm wait what")
+        check(chat.free() == [] and not dl.stop_waiting(chat.root, "101", "o/shop"), "with a dead model the kept words do not take over")
+
+
 def test_words_read_late_never_beat_his_newer_ones(dl):
     """30 Dec 2026: "hold all" typed while the model was dead held at once; after his "merge 101" the watch read it again and held everything."""
     from unittest.mock import patch
@@ -2351,7 +2386,7 @@ def test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl):
         words = " ".join(text.split()[:2])
         with chat("merge #101", answer=says(n101=("hold", words))) as (types, look, why, lines, model):
             types(text, drain=False)
-            check(not why(), f'"{text[:40]}" holds before the model had its time')
+            check("being read" in why().get("101", ""), f'"{text[:40]}" does not hold in the seconds before it is read: {why()}')
             types("")
             check(model.call_count == 1 and "he said" in why().get("101", ""), f'"{text[:40]}" was not put to the model: {why()}')
         with chat("merge #101", answer=({"ok": False, "data": {"decisions": [], "numbers": []}}, False)) as (types, look, why, lines, model):
@@ -4427,6 +4462,7 @@ def main() -> int:
     test_a_message_goes_only_after_it_was_read(dl)
     test_a_yes_without_details_is_no_reading(dl)
     test_a_hold_and_an_order_stand_at_their_real_moments(dl)
+    test_any_message_after_an_order_holds_it_until_it_is_read(dl)
     test_words_read_late_never_beat_his_newer_ones(dl)
     test_a_time_beside_a_merge_is_a_not_before(dl)
     test_the_worker_hears_a_time_and_hears_again_when_it_is_there(dl)

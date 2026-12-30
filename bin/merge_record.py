@@ -595,7 +595,7 @@ def his_stop(repo, pr, cwd):
         waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
-    if waiting and (decision_ledger.mixed(waiting) or decision_ledger.takes_back(waiting)):
+    if waiting and (decision_ledger.mixed(waiting) or not decision_ledger.stop_word(waiting)):
         return f'his words "{waiting[:120]}" are being read, run it again in 20 s'
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
