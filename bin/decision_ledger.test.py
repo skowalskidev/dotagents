@@ -2358,10 +2358,43 @@ def test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl):
         with patch.object(dl, "sync_in_background") as start:
             dl.retry_sync(root)
             check(not start.called, "with no open order the watch starts nothing")
-        owner.return_value, worker.return_value = "", "t1"
+        owner.return_value = ""
+        dl.append(root, dict(t="decision", id="m3", action="merge", target="9", quote="merge #9 once the login works", ts=dl.now(), session="s",
+                             condition="once the login works", condition_text="the login works"))
+        dl.sync(root)
+        check("the login works" in tell.call_args.args[1] and "It is no leave to merge" in tell.call_args.args[1] and "ordered the merge" not in tell.call_args.args[1],
+              f"the condition of his order was lost on the way to the lead: {tell.call_args}")
+        tell.reset_mock()
+        worker.return_value = "t1"
         dl.append(root, dict(t="decision", id="m2", action="merge", target="8", quote="merge #8", ts=dl.now(), session="s"))
         dl.sync(root)
-        check(tell.call_count == 2, "a lead was told of an order whose holder is the chat he typed it in")
+        check(not tell.called, "a lead was told of an order whose holder is the chat he typed it in")
+
+
+def test_a_hold_reads_a_number_as_loosely_as_an_order(dl):
+    """30 Dec 2026: "merge 101" was an order, and "don't merge 101" held nothing; in "merge #7 but don't merge 101" both were ordered and 7 was held."""
+    import monitoring_only
+    with patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), patch.object(dl, "_extract", return_value=({}, False)), \
+            patch.object(dl, "not_his", return_value=""), patch.dict(os.environ):
+        def after(*words):
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["CLAUDE_PROJECT_DIR"], root = tmp, Path(tmp)
+                (root / ".context").mkdir()
+                for text in words:
+                    dl.record(root, dict(session_id="s", prompt=text), prs=[dict(number=n, head="", title="", branch="") for n in ("7", "101", "102")])
+                rows = dl.replay(root).values()
+                return ({d["pr"] for d in rows if d["action"] == "merge" and d["status"] == "pending"},
+                        {d["pr"] or d.get("target") for d in rows if d["action"] == "hold" and d["status"] == "recorded"})
+        for words, merge, hold in (
+                ("merge 101", {"101"}, set()), ("don't merge 101", set(), {"101"}), ("do not merge 101 yet", set(), {"101"}), ("hold 101", set(), {"101"}),
+                ("stop 101", set(), {"101"}), ("hold off on 101", set(), {"101"}), ("don't merge 101 and 102", set(), {"101", "102"}),
+                ("don't merge #101 and #102", set(), {"101", "102"}), ("never merge 101 or 102 yet", set(), {"101", "102"}), ("merge #7 but don't merge 101", {"7"}, {"101"}),
+                ("merge 101 but don't merge 102", {"101"}, {"102"}), ("don't merge 101 and merge 102", {"102"}, {"101"}),
+                ("don't merge 101 before 200 users have seen it", set(), {"101"}), ("don't merge until 500 users are in", set(), {""}),
+                ("why don't you merge 101?", set(), set()), ("wait 200 seconds", set(), set()), ("stop 500 errors", set(), set())):
+            check(after(words) == (merge, hold), f"{words!r}: ordered and held {after(words)}, not {(merge, hold)}")
+        check(after("merge 101", "don't merge 101")[0] == set(), "a hold without a # did not stop the order")
+        check(after("don't merge 101", "merge 101")[0] == {"101"}, "his later order does not lift such a hold")
 
 
 def test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl):
@@ -2399,7 +2432,8 @@ def test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl):
         chat.parent.mkdir(parents=True)
         (root / ".git").mkdir(); (root / ".git" / "HEAD").write_text("x")
         (root / ".context").mkdir()
-        chat.write_text(typed(brief) + typed("merge #12") + typed("don't merge #12 yet") + typed("the export page needs a second column"))
+        chat.write_text(typed(brief) + typed("merge #12") + typed("don't merge #12 yet") + typed("the export page needs a second column")
+                        + typed("pay the invoice from the shop account"))
         def said(text):
             os.environ["HC_TERMINAL_ID"] = "t5"
             return dl.worker_words(dict(hook_event_name="UserPromptSubmit", prompt=text, session_id="w1", transcript_path=str(chat), cwd=tmp), wait=lambda _: None)
@@ -2410,6 +2444,14 @@ def test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl):
         agents.return_value = ""
         check(said("merge #12") == "" and not orders(), f"a word in a worker's chat became a merge order: {orders()}")
         check(tell.call_args.args[0] == "t2" and "merge #12" in tell.call_args.args[1] and tell.call_args.args[1].startswith("[from "), f"its parent did not hear: {tell.call_args}")
+        def careful(words):
+            return "it is not his yes for a merge, money, access, production or a message to people" in words and "by all signs" not in words and "Simon typed" not in words
+        check(careful(tell.call_args.args[1]) and "may be Simon's" in tell.call_args.args[1], f"words nobody can prove are put forward as his: {tell.call_args}")
+        agents.side_effect = lambda *a, failed=None, **k: failed.append("box") or ""
+        said("pay the invoice from the shop account")
+        check(careful(tell.call_args.args[1]) and "Simon" not in tell.call_args.args[1] and "box did not answer" in tell.call_args.args[1],
+              f"with a machine that did not answer the words are still called his: {tell.call_args}")
+        agents.side_effect = None
         check(said("don't merge #12 yet") == "" and [d["pr"] for d in dl.replay(root).values() if d["action"] == "hold"] == ["12"] and sync.called and not orders(), "a hold typed there does not hold")
         check(said("the export page needs a second column") == "" and "second column" in tell.call_args.args[1] and agents.call_args.kwargs.get("lifting"),
               "a wish that names no pull request reached nobody, or was not checked for an agent's hand")
@@ -3756,6 +3798,7 @@ def main() -> int:
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
     test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl)
+    test_a_hold_reads_a_number_as_loosely_as_an_order(dl)
     test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl)
     test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl)
     test_a_merge_closes_the_prs_it_replaced(dl)

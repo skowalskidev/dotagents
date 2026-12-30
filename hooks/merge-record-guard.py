@@ -585,10 +585,11 @@ def hook() -> int:
                 except Late:
                     if said or not left:
                         raise
+                    late = True  # what hung may still run beside the next try
                     notes.clear()
                     read.clear()
                     signal.setitimer(signal.ITIMER_REAL, LAST)
-            late = bool(HUNG)
+            late = late or bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
             why = said[0] if said else [f"Too slow, not refused: it could not be judged in {LAST} s, tried {TRIES} times. Run the same command again"]

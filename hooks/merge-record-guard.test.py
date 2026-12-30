@@ -149,6 +149,7 @@ class TheDatabaseOnlyHolds(Case):
         tries = []
         said, took, at_once, order = self.hook(4, early=lambda *_: tries.append(1) or (time.sleep(20) if len(tries) == 1 else []) or [])
         self.assertTrue(took < 6 and "deny" not in said and order == ["early", "early", "database"], ("a second try that answers in time decides", said, took))
+        self.assertTrue(at_once, "what hung in the first try keeps the program alive after its answer")
         self.gate("Money: missing")
         self.assertIn("deny", self.hook(2)[0], "a try that ends still holds what is open")
         self.gate()
