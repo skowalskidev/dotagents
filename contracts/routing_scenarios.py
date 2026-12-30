@@ -509,7 +509,8 @@ HOOK_ROUTING: list[dict] = [
     # Content and actual-ask checks still refuse their own opposite cases.
     # (references/tldr-report-formats.md § Message for someone else).
     *({"event": "PreToolUse", "tool": tool,
-       "expect": ["work-resource-guard.sh", "outbound-message-guard.py"],
+       "expect": ["work-resource-guard.sh", "outbound-message-guard.py",
+                  *(["reply_watch.py"] if tool.endswith("slack_send_message") else [])],  # it reads once more, and only stops
        "tool_input": tool_input, "decides": {"outbound-message-guard.py": decision}}
       for tool, tool_input, decision in (
           ("mcp__claude_ai_Slack__slack_send_message",

@@ -15,6 +15,18 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import herdr_fake  # noqa: E402
 
 FAKE = herdr_fake.cut_off()  # before anything below is imported: no line of this file can reach a live terminal
+# the cut-off home's own overlay and Claude login: the poll's Claude fallback runs on a listed login or not at all
+Path(os.environ["AGENT_IDENTITY_FILE"]).write_text(json.dumps(
+    {"profiles": {"personal": {"label": "Personal", "class": "personal", "owner": True, "emails": ["me@home.test"]}}}))
+
+
+def login(address):
+    (Path.home() / ".claude.json").write_text(json.dumps({"oauthAccount": {"emailAddress": address}}))
+
+
+login("me@home.test")
+for name in ("CLAUDE_CONFIG_DIR", "QUOTA_LOGIN_FILE"):
+    os.environ.pop(name, None)
 T = tempfile.mkdtemp()
 os.environ.update(AGENT_MACHINE_HEALTH="off", AGENT_DELEGATED_WORKER="0", AGENT_ROLE="orchestrator",
                   REPLY_WATCH_STATE=str(Path(T) / "state"), DECISION_LEDGER_HOME=str(Path(T) / "state"),
@@ -302,8 +314,8 @@ def test_poll_reads_thread_replies():
     rw.add_watch(froot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
     reader_says(None, raw="REFUSED: slack app not connected\n")
     lines = rw.poll(froot, SID, str(froot), force=True)
-    check(lines and "REPLY WATCH READ FAILED (REFUSED: slack app not connected)" in lines[0] and "slack.read" in lines[0],
-          f"a refused read names the next route: {lines}")
+    check(lines and "REPLY WATCH READ FAILED (refused)" in lines[0] and "slack.read" in lines[0],
+          f"a refused read names the next route, with a fixed code and none of the run's text: {lines}")
 
     # the limit of the first reader is full: the second one reads the same threads in the same poll, and only when it is needed
     qroot, note = repo("thread-second-reader"), Path(T) / "second-ran"
@@ -327,9 +339,18 @@ def test_poll_reads_thread_replies():
     broot = repo("thread-both-fail")
     rw.add_watch(broot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
     lines = rw.poll(broot, SID, str(broot), force=True)
-    check(lines and "READ FAILED" in lines[0] and "no Slack on this login" in lines[0] and "reader exit" in lines[0], f"both reasons are named: {lines}")
+    check(lines and "READ FAILED (no-whole-read; then the Claude reader: refused)" in lines[0] and "no Slack on this login" not in lines[0],
+          f"both reasons are named as fixed codes: {lines}")
+    note.unlink(missing_ok=True)
+    good.write_text("import pathlib\npathlib.Path(%r).write_text('ran')\n" % str(note))
+    login("stranger@else.test")
+    lroot = repo("thread-unlisted-login")
+    rw.add_watch(lroot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
+    lines = rw.poll(lroot, SID, str(lroot), force=True)
+    check(lines and "login-refused" in lines[0] and not note.exists(), f"an unlisted login starts no Claude reader: {lines}")
+    login("me@home.test")
     seen = [(r["second"], r["failed"]) for r in map(json.loads, (Path(T) / "obs.jsonl").read_text().splitlines()) if r.get("t") == "reply-read"]
-    check(seen[-3:] == [(True, 0), (False, 0), (True, 1)], f"each read says which reader answered and whether it failed: {seen}")
+    check(seen[-4:] == [(True, 0), (False, 0), (True, 1), (True, 1)], f"each read says which reader answered and whether it failed: {seen}")
     del os.environ["REPLY_WATCH_READER_2"]
     given = rw.SECOND_READ
     # what Slack answered is read from the run's own record; a retyped copy failed 13 of 14 times

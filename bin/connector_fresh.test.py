@@ -43,6 +43,18 @@ class Fresh(unittest.TestCase):
         with self.assertRaises(ValueError):
             fresh.read_command('unheard-of')
 
+    def test_a_lean_run_carries_only_what_the_read_needs(self):
+        plain = fresh.read_command('slack', tools=['slack_read_thread'])
+        argv = fresh.read_command('slack', tools=['slack_read_thread'], lean=True)
+        self.assertNotIn('--system-prompt', plain)
+        self.assertIn('data', argv[argv.index('--system-prompt') + 1])
+        self.assertIn('--disable-slash-commands', argv)
+        self.assertEqual(json.loads(argv[argv.index('--settings') + 1]), {'allowedMcpServers': [{'serverUrl': 'https://mcp.slack.com/*'}]})
+        denied = argv[argv.index('--disallowedTools') + 1].split(',')
+        self.assertIn('mcp__claude_ai_Slack__slack_search_public', denied, 'a tool not asked for stays out of the context')
+        self.assertNotIn('mcp__claude_ai_Slack__slack_read_thread', denied)
+        self.assertEqual(argv[argv.index('--allowedTools') + 1], 'mcp__claude_ai_Slack__slack_read_thread')
+
     def test_a_login_that_cannot_be_proven_is_refused(self):
         with tempfile.TemporaryDirectory() as temp:
             identity = dict(profiles={'own': dict(label='Own', **{'class': 'personal'}, owner=True, emails=['me@home.test']),
