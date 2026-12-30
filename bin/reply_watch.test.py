@@ -11,6 +11,10 @@ import sys
 import tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import herdr_fake  # noqa: E402
+
+FAKE = herdr_fake.cut_off()  # before anything below is imported: no line of this file can reach a live terminal
 T = tempfile.mkdtemp()
 os.environ.update(AGENT_MACHINE_HEALTH="off", AGENT_DELEGATED_WORKER="0", AGENT_ROLE="orchestrator",
                   REPLY_WATCH_STATE=str(Path(T) / "state"), DECISION_LEDGER_HOME=str(Path(T) / "state"),
@@ -350,7 +354,7 @@ def test_poll_reads_thread_replies():
     rw.add_watch(sroot, SID, {"channel": CH, "ts": ASK, "thread_ts": THREAD, "text": "So any reversions?"})
     reader_says({f"{CH} {THREAD}": thread})
     os.environ["REPLY_WATCH_NOW"] = str(float(ASK) + 25 * 60)
-    os.environ["REPLY_WATCH_SPAWN"] = "on"
+    os.environ["REPLY_WATCH_SPAWN"] = "poll"
     first, second = rw.spawn_poll(sroot, SID, str(sroot)), rw.spawn_poll(sroot, SID, str(sroot))
     check(first and not second, f"one poll in flight at a time: {first}, {second}")
     import time as _t
@@ -412,6 +416,7 @@ def test_unknown_original_text_is_hydrated_only_from_an_observed_read():
             check(current.get('ask')==text,'known asking text was not hydrated')
 
 test_unknown_original_text_is_hydrated_only_from_an_observed_read()
+check(FAKE.sent == [], f"nothing was sent to any terminal: {FAKE.sent}")
 
 print(f"{CHECKS[0] - len(FAILS)}/{CHECKS[0]} checks pass")
 for f in FAILS:
