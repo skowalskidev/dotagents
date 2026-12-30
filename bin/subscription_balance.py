@@ -56,6 +56,7 @@ import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -130,19 +131,24 @@ def login_folders() -> list:
     return ['', *(str(Path(home).expanduser()) for home in boundaries.claude_homes())]
 
 
+def sides() -> dict:
+    """The logins the identity overlay names per profile, {} when it is missing, half-written or names none."""
+    import boundaries  # noqa: PLC0415
+    lower = lambda *found: {str(e).casefold() for e in found if e}  # noqa: E731
+    ident = quota_resume.read_json(identity_path(), {}) or {}
+    named = {name: lower(*p['emails'], *([ident.get('workEmail'), *(ident.get('workClaudeLogins') or [])] if p['class'] == 'work'
+                                         else [ident.get('personalEmail')])) for name, p in boundaries.profiles(ident).items()}
+    return named if any(named.values()) else {}
+
+
 def fits(key: dict, folder: str | None = None) -> bool:
     """Whether the identity overlay names this login for the work or the personal side. Asked for one folder, a profile's own takes
-    only that profile's logins and the default one no login whose own folder is on this machine. An overlay that names no login at
-    all keeps no sides apart."""
+    only that profile's logins and the default one no login whose own folder is on this machine."""
     import boundaries  # noqa: PLC0415
     ident = quota_resume.read_json(identity_path(), {}) or {}
-    lower = lambda *found: {str(e).casefold() for e in found if e}  # noqa: E731
-    sides = [(name, lower(*p['emails'], *([ident.get('workEmail'), *(ident.get('workClaudeLogins') or [])] if p['class'] == 'work'
-                                        else [ident.get('personalEmail')]))) for name, p in boundaries.profiles(ident).items()]
-    if not any(emails for _, emails in sides):
-        return True
     own = lambda name: os.path.realpath(boundaries.login_home(name, 'claude', ident)) if boundaries.own_login_here(name, ident) else ''  # noqa: E731
-    return any(key['account'] in emails and (folder is None or own(name) == (os.path.realpath(folder) if folder else '')) for name, emails in sides)
+    return any(key['account'] in emails and (folder is None or own(name) == (os.path.realpath(folder) if folder else ''))
+               for name, emails in sides().items())
 
 
 def change_list(edit) -> bool:
@@ -157,19 +163,45 @@ def change_list(edit) -> bool:
         return True
 
 
-def listed(key: dict, folder: str = '') -> bool:
-    """Whether the list holds this very plan. An entry with another address or organization never answers for it."""
-    return any(quota_resume.login_matches(key, sub_key(s)) for s in subs_of('anthropic', folder))
+def is_id(organization: str) -> bool:
+    try:
+        return bool(uuid.UUID(organization))
+    except ValueError:
+        return False
+
+
+def listed(key: dict, folder: str = '') -> bool | None:
+    """Whether the list holds this very plan: its address with its organization, by id or by name. None when the list cannot say: two
+    entries match, or one of this address names no organization, or a name while the login's own is unknown."""
+    names = {str(key.get(k) or '').casefold() for k in ('organization', 'organization_name')} - {''}
+    own = [(s, str(s.get('organization') or '').casefold()) for s in subs_of('anthropic', folder) if sub_address(s) == (key.get('account') or '').casefold()]
+    sure = [s for s, org in own if org in names] or [s for s, _ in own if quota_resume.login_matches(key, sub_key(s))]
+    unsure = [s for s, org in own if not org or not key.get('organization_name') and not is_id(org)]
+    return None if len(sure) > 1 or unsure and not sure else bool(sure)
+
+
+def left_out(key: dict, folder: str = '') -> list:
+    """Why this login stays out of the balance and what ends that; [] when it is listed or joins."""
+    known = listed(key, folder)
+    if known is None:
+        return ['%s is signed in to a plan the list does not tell apart: it did not join.' % key['account'],
+                "give each entry of that address its organization's id in subscriptions.local.json, one entry per plan"]
+    if known or fits(key):
+        return []
+    if not sides():
+        return ['identity.local.json is missing, broken or names no login: no new login joins the balance.', 'restore identity.local.json']
+    return ['%s is signed in and is on neither the work nor the personal list: no work starts on it.' % key['account'],
+            'put its address on its side in identity.local.json, or sign out there']
 
 
 def join(key: dict, folder: str = '', profile: str = '', where: str = '') -> bool:
     """Take a Claude login that fits a side and is not on the list into the balance. Its own meter brings its use and its reset.
     30 Dec 2026: a new plan stood outside until an agent wrote it down by hand, with another plan's stop."""
-    if not (key.get('account') and key.get('organization')) or listed(key, folder) or not fits(key, folder):
+    if not (key.get('account') and key.get('organization')) or listed(key, folder) is not False or not fits(key, folder):
         return False
 
     def add(data):
-        if listed(key, folder):  # another chat was first
+        if listed(key, folder) is not False:  # another chat was first
             return False
         data['subscriptions'].append({'provider': 'anthropic', 'plan': quota_resume.login_label(key), 'account': key['account'],
                                       'organization': key['organization'], 'added': int(quota_resume.now()),
@@ -391,12 +423,13 @@ def reading_snapshot() -> dict:
         candidates = [saved.get('reading') or {}, cached_reading(sub)]
         row = max((r for r in candidates if fresh_reading(r) and usable_week(sub, r)), key=lambda r:r['read_at'], default={})
         current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
-        out[plan_id(sub)] = dict(row, plan=sub.get('plan'), profile=sub.get('profile') or '', current_login={k: current.get(k) or '' for k in ('account','organization')},
+        out[plan_id(sub)] = dict(row, plan=sub.get('plan'), profile=sub.get('profile') or '', current_login={k: current.get(k) or '' for k in ('account','organization','organization_name')},
                                 access_at=quota_resume.now(), attempted_at=saved.get('attempted_at') or 0)
     for folder in login_folders():
         key = quota_resume.login_key(folder)
-        if key['account'] and not listed(key, folder) and not fits(key):
-            out['no side ' + plan_id(dict(key, provider='anthropic'))] = {'account': key['account']}
+        said = left_out(key, folder) if key['account'] else []
+        if said:
+            out['no side ' + (plan_id(dict(key, provider='anthropic')) if sides() else 'overlay')] = {'said': said}
     return out
 
 
@@ -529,20 +562,20 @@ def record_daily(readings: dict, at: float) -> list:
 
 
 def report_logins(snapshots: list, root: Path, at: float) -> None:
-    """One line to the leads per login that joined the balance, and per login that fits no side, wherever it is signed in. A plan
+    """One line to the leads per login that joined the balance, and per login that is left out, wherever it is signed in. A plan
     another machine took in is taken in here too: this machine places the work."""
     import obligations
     said = {}
     for snapshot in snapshots:
         for ident, row in snapshot.items():
             key, where = row.get('current_login') or {}, row.get('origin') or quota_resume.machine()
-            if ident.startswith('no side '):
-                said['subscription-' + ident.replace(' ', '-') + '-' + where] = (
-                    '%s on %s is signed in and is on neither the work nor the personal list: no work starts on it.' % (row['account'], where),
-                    'put its address on its side in identity.local.json, or sign out there')
-            elif key.get('organization') and plan_id(dict(key, provider='anthropic')) == ident:
+            out = row.get('said') or []
+            if key.get('organization') and plan_id(dict(key, provider='anthropic')) == ident:
                 folder = sub_folder({'provider': 'anthropic', 'profile': row.get('profile')})
                 join(dict(key, seat_tier=row.get('plan')), folder, row.get('profile') or '', where)
+                out, ident = left_out(key, folder), 'no side ' + (ident if sides() else 'overlay')
+            if out:
+                said['subscription-' + ident.replace(' ', '-') + '-' + where] = ('On %s: %s' % (where, out[0]), out[1])
     for sub in load_subs():
         if at - (sub.get('added') or 0) < 86400:
             said['subscription-joined-' + plan_id(sub)] = (

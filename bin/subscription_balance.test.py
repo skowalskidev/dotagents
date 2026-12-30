@@ -168,9 +168,9 @@ def test_one_number_for_every_plan_to_start_and_to_stop():
         check(all('%s account here is 95%% used' % r in (sb.machine_stop(p, week(95)) or '') for p, r in sb.RUNTIME.items()), 'a start at 95 passes')
 
 
-def signed(tmp, address, organization, kind='max'):
+def signed(tmp, address, organization, kind='max', name='Some team'):
     (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {
-        'emailAddress': address, 'organizationUuid': organization, 'organizationType': kind}}))
+        'emailAddress': address, 'organizationUuid': organization, 'organizationType': kind, 'organizationName': name}}))
 
 
 def test_a_new_login_joins_the_balance_by_itself_or_starts_nothing():
@@ -181,7 +181,6 @@ def test_a_new_login_joins_the_balance_by_itself_or_starts_nothing():
                                               'mine': {'class': 'personal', 'emails': ['me@home.test'], 'logins': {'claude': str(tmp / 'mine')}}}}))
     (tmp / 'mine').mkdir()
     data = json.loads((tmp / 'subs.json').read_text())
-    data['subscriptions'][0].update(account='new@shop.test')   # no organization: it answers for no login with another one
     data['subscriptions'].insert(0, {'provider': 'anthropic', 'plan': 'Old', 'account': 'new@shop.test', 'organization': 'org-a'})
     (tmp / 'subs.json').write_text(json.dumps(data))
     os.chmod(tmp / 'subs.json', 0o600)
@@ -229,6 +228,43 @@ def test_a_new_login_joins_the_balance_by_itself_or_starts_nothing():
         sb.report_logins([far], tmp, NOW)
         check(names()[-1:] == [('one@shop.test', 'org-d')] and any('far-box' in r['item'] for r in items.values()),
               'a plan another machine took in is known at home: %s %s' % (names(), items))
+
+
+def test_a_login_joins_only_when_the_list_and_the_overlay_are_sure():
+    """30 Dec 2026: a plan listed by its organization's name joined a second time, and a broken overlay let every login in."""
+    import obligations
+    from unittest import mock
+    ids = ['%08d-0000-4000-8000-000000000000' % n for n in range(3)]
+    entry = lambda **more: dict({'provider': 'anthropic', 'plan': 'Max', 'account': 'you@shop.test'}, **more)
+    names = lambda sb: [s.get('organization') for s in sb.load_subs() if s.get('added')]
+
+    def case(entries, overlay='{"profiles": {"shop": {"class": "work", "emails": ["you@shop.test"]}}}', **login):
+        tmp = setup()
+        (tmp / 'subs.json').write_text(json.dumps({'subscriptions': entries}))
+        path = tmp / 'agents' / 'identity.local.json'
+        path.unlink() if overlay is None else path.write_text(overlay)
+        signed(tmp, 'you@shop.test', ids[0], **login)
+        sb, env = balancer(tmp)
+        lines = []
+        with env, mock.patch.object(obligations, 'store_state', return_value=({}, {})), mock.patch.object(sb.quota_resume, 'machine', return_value='box'), \
+                mock.patch.object(obligations, 'store_add', side_effect=lambda _, row, **kw: lines.append(row['item'])):
+            sb.join_here()
+            joined, row = names(sb), sb.reading_snapshot()
+            sb.report_logins([row], tmp, NOW + 2 * 86400)
+            return joined, lines, sb.sub_key(sb.load_subs()[0]).get('organization') == ids[0]
+
+    for organization in ('Shop Team', 'shop team', ids[0]):
+        joined, lines, known = case([entry(organization=organization, services=['bot'])], name='Shop Team')
+        check((joined, lines, known) == ([], [], True), 'the plan listed as %s is this login: %s %s' % (organization, joined, lines))
+    check(case([entry(organization=ids[1])], name='')[0] == [ids[0]], 'another organization of the address joins')
+    for why, entries, login in (('no organization', [entry(organization=ids[1]), entry()], {}),
+                                ('a name, and the login does not say its own', [entry(organization='Shop Team')], {'name': ''}),
+                                ('two entries', [entry(organization=ids[0]), entry(organization='Shop Team')], {'name': 'Shop Team'})):
+        joined, lines, _ = case(entries, **login)
+        check(joined == [] and len(lines) == 1 and 'does not tell apart' in lines[0] and 'box' in lines[0], '%s: nothing joins, one line: %s %s' % (why, joined, lines))
+    for overlay in (None, '', '{"profiles": {"shop": {"cla', '{}', '{"profiles": {"shop": {"class": "work"}}}'):
+        joined, lines, _ = case([entry(organization=ids[1])], overlay)
+        check(joined == [] and len(lines) == 1 and 'identity.local.json' in lines[0], 'overlay %r: nothing joins, one line: %s %s' % (overlay, joined, lines))
 
 
 def test_a_plan_with_a_service_on_it_comes_last_and_is_never_refused():
@@ -1023,7 +1059,8 @@ def main():
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
                test_the_provider_he_asked_for_leads_until_its_end_or_its_stop, test_a_start_after_his_word_ended_asks_the_numbers, test_one_number_for_every_plan_to_start_and_to_stop,
-               test_a_new_login_joins_the_balance_by_itself_or_starts_nothing, test_a_plan_with_a_service_on_it_comes_last_and_is_never_refused,
+               test_a_new_login_joins_the_balance_by_itself_or_starts_nothing,
+               test_a_login_joins_only_when_the_list_and_the_overlay_are_sure, test_a_plan_with_a_service_on_it_comes_last_and_is_never_refused,
                test_the_plan_of_a_service_near_its_stop_is_said_once_per_reset,
                test_simons_numbers, test_codex_at_its_stop_leaves_the_order, test_all_at_their_stop_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,

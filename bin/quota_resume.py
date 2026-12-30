@@ -216,7 +216,9 @@ def known_logins(address: str, folder: str = '', extra=()) -> list:
                 if r.get('provider') == 'anthropic' and r.get('organization')]
     rows = [login_key(folder), *login_rows(read_json(reading_file(folder), {}) or {}), *configured, *declared,
             *(login_fields(r) for r in extra)]
-    return [r for r in rows if r.get('account', '').casefold() == address.casefold()]
+    rows = [r for r in rows if r.get('account', '').casefold() == address.casefold()]
+    names = {r['organization_name'].casefold() for r in rows if r.get('organization_name')}
+    return [r for r in rows if not (r.get('organization') in names and any(r is d for d in declared))]   # written by name, it is no second id
 
 
 def profile_login_matches(identity: dict, profile: str, ident: dict) -> bool:
