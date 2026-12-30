@@ -359,7 +359,7 @@ def test_all_at_their_stop_then_reset():
     check(order(tmp) == ['anthropic', 'openai'], 'the order is left alone while everything waits')
     tmp = setup()
     out = run(tmp, 'status', now=1797073200 + 3600)     # Sat 12 Dec 19:00 +07, after Claude's weekly reset
-    check('weekly usage unknown' in out and 'used ?' in out,
+    check('not known since' in out and 'used ?' in out and 'note: no plan has a known week' in out and 'needs Simon' not in out,
           'after an unobserved reset an old stated figure stays unknown:\n' + out)
 
 
@@ -655,7 +655,7 @@ def test_launch_explanation_never_borrows_a_blocked_local_plans_number():
               'no eligible plan gives no usage figure, never another plan\'s number')
 
 
-def test_hourly_readings_try_each_plan_then_fallback_and_ask_once():
+def test_hourly_readings_try_each_signed_in_plan_then_the_fallback():
     from unittest import mock
     import contextlib
     sys.path.insert(0, str(ENGINE.parent))
@@ -680,36 +680,16 @@ def test_hourly_readings_try_each_plan_then_fallback_and_ask_once():
         sb.read_on_clock()
         sb.read_on_clock()
         check(native.call_count == codex.call_count == 1, 'the existing clock attempts each native login once an hour')
-        check(fallback.call_count == 3, 'each plan captures its existing fallback before native reads can replace the cache')
+        check(fallback.call_count == 2, 'each signed-in plan captures its fallback before native reads can replace the cache')
+        check(sb.plan_id(subs[1]) not in sb.plan_readings(), 'a plan nobody is signed in to here is not tried')
         check(sb.reading(subs[0])['used'] == 0 and sb.reading(subs[0])['resets_at'] is None, 'a native unused week is measured zero with a weak unknown deadline')
         check(sb.reading(subs[1])['used'] is None and sb.reading(subs[2])['used'] == 22, 'two organizations never share the successful native number')
         snapshot = sb.reading_snapshot()
-        items, events = {}, []
-        stack.enter_context(mock.patch.object(obligations, 'store_state', side_effect=lambda _: (items, {})))
-        def add(_, row, **kw):
-            events.append(row)
-            items[row['id']] = dict(items.get(row['id']) or {}, **row, state='closed' if row['t']=='close' else 'open')
-        stack.enter_context(mock.patch.object(obligations, 'store_add', side_effect=add))
-        sb.report_readings([snapshot], root, NOW)
-        sb.report_readings([snapshot], root, NOW+30)
-        check(not [r for r in events if r.get('source')=='subscription-reading'], 'one failed hourly attempt opens no question')
-        snapshot[sb.plan_id(subs[1])]['attempted_at']=NOW+3600
-        sb.report_readings([snapshot], root, NOW+3600)
-        questions = [r for r in events if r.get('source')=='subscription-reading']
-        daily = [r for r in events if r.get('source')=='subscription-daily']
-        check(len(questions)==1 and len(daily)==1 and len(daily[0]['item'].splitlines())==4 and 'org-b' in questions[0]['item'],
-              'one open question per unknown plan and one daily row with a line per plan, with exact organization')
-        check('weekly used percent' in questions[0]['item'] and '/usage' in questions[0]['item'], 'a question names the screen and the number to send')
-        import agent_roles
-        live={'subs':{'t2':dict(scope='config',profile='personal',area='config',blocked=False)},
-              'terms':{'t1':dict(live=True,name='orchestrator'),'t2':dict(live=True,name='config')}, 'tops':{'t1'},
-              'me':dict(address='t1',role='orchestrator',scope='project',profile='personal')}
-        delivered=agent_roles.handed(questions+daily,live,config_root=True)
-        check({r['id'] for r in delivered}=={r['id'] for r in questions+daily},
-              'the existing role router hands both the question and each daily line to the Orchestrator, including in the config root')
+        stack.enter_context(mock.patch.object(obligations, 'store_state', return_value=({}, {})))
+        stack.enter_context(mock.patch.object(obligations, 'store_add'))
         remote = {sb.plan_id(subs[1]): {'read_at': NOW, 'windows': {'seven_day': dict(pct=37, resets_at=NOW+86400)}, 'source': 'live remote reading'}}
-        sb.report_readings([snapshot, remote], root, NOW+3660)
-        check(items['subscription-reading-'+sb.plan_id(subs[1])]['state']=='closed', 'the other machine existing hourly transport closes the exact plan question')
+        check(sb.report_readings([snapshot, remote], root, NOW+60)['readings'][sb.plan_id(subs[1])].get('windows'),
+              'the number of a chat on another machine reaches the balance through the hourly check')
         check(not sb.collect_readings([snapshot, remote], NOW+sb.READING_AGE_S+1)[sb.plan_id(subs[1])], 'a reading past 75 minutes is unknown, including remote readings')
 
 
@@ -887,59 +867,35 @@ def test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week():
         check(event['coverage_unknown'] and not event['estimated_miss'], 'over six hours supplies neither a pass nor a miss')
 
 
-def test_one_plan_is_asked_at_most_once_in_24_hours_even_after_a_fresh_reading():
+def test_an_unread_plan_asks_nobody_and_the_rows_of_that_time_close():
+    """30 Dec 2026: rows told him to type the usage of logins, some of which no machine was signed in to any more."""
     from unittest import mock
     import subscription_balance as sb
     import obligations
-    sub=dict(provider='openai',plan='Pro')
-    items,events={},[]
+    used,left=(dict(provider='anthropic',account='you@acme.example',organization=org,plan=org) for org in ('org-a','org-b'))
+    items={i:dict(id=i,source=source,state='open') for i,source in (('q','subscription-reading'),('d','subscription-daily'),('s','subscription-service-x'))}
+    rows=[]
     def add(_,row,**kw):
-        events.append(row)
-        items[row['id']]=dict(items.get(row['id']) or {},**row,state='closed' if row['t']=='close' else 'open')
+        rows.append(row)
+        items.setdefault(row['id'],{}).update(state='closed' if row['t']=='close' else 'open')
     with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
-            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub]), \
-            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), \
-            mock.patch.object(obligations,'store_add',side_effect=add):
-        first={sb.plan_id(sub):dict(attempted_at=NOW-3600)}
-        second={sb.plan_id(sub):dict(attempted_at=NOW)}
-        sb.report_readings([first],Path(temp),NOW-3600)
-        sb.report_readings([second],Path(temp),NOW)
-        fresh={sb.plan_id(sub):dict(read_at=NOW+60,source='live reading',windows={'primary':dict(pct=12,resets_at=NOW+86400,window_minutes=10080)})}
-        sb.report_readings([fresh],Path(temp),NOW+60)
-        for at in (NOW+4801,NOW+12*3600,NOW+86400-1):
-            result=sb.report_readings([{sb.plan_id(sub):dict(attempted_at=at)}],Path(temp),at)
-            check(result['unknown']==1,'suppressed questions leave the plan explicitly unknown')
-        questions=[r for r in events if r.get('source')=='subscription-reading']
-        check(len(questions)==1 and items['subscription-reading-'+sb.plan_id(sub)]['state']=='closed',
-              'a closed question does not reopen at the next failed hour')
-        sb.report_readings([{sb.plan_id(sub):dict(attempted_at=NOW+86400)}],Path(temp),NOW+86400)
-        check(len([r for r in events if r.get('source')=='subscription-reading'])==2,
-              'one question may open again after a full 24 hours from its last opening')
-
-
-def test_one_daily_row_holds_all_plans_and_closes_the_previous_day():
-    from unittest import mock
-    import subscription_balance as sb
-    import obligations
-    subs=[dict(provider='openai',plan='Pro'),dict(provider='anthropic',plan='Max')]
-    items,events={},[]
-    def add(_,row,**kw):
-        events.append(row)
-        items[row['id']]=dict(items.get(row['id']) or {},**row,state='closed' if row['t']=='close' else 'open')
-    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
-            mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=subs), \
-            mock.patch.object(sb,'sub_folder',return_value=''), \
-            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), \
-            mock.patch.object(obligations,'store_add',side_effect=add):
-        sb.report_readings([],Path(temp),NOW)
-        sb.report_readings([],Path(temp),NOW+60)
-        daily=[r for r in items.values() if r.get('source')=='subscription-daily']
-        check(len(daily)==1 and len(daily[0]['item'].splitlines())==3 and 'Pro' in daily[0]['item'] and 'Max' in daily[0]['item'],
-              'one row per completed day contains one line for each plan and does not repeat hourly')
-        sb.report_readings([],Path(temp),NOW+86400)
-        daily=[r for r in items.values() if r.get('source')=='subscription-daily']
-        check(len(daily)==2 and sum(r['state']=='open' for r in daily)==1 and sum(r['state']=='closed' for r in daily)==1,
-              'the next daily row closes the previous row automatically without deleting its evidence')
+            mock.patch.object(sb,'load_subs',return_value=[used,left]), mock.patch.object(sb,'sub_folder',return_value=''), \
+            mock.patch.object(sb,'sub_key',side_effect=lambda s:dict(account=s['account'],organization=s['organization'])), \
+            mock.patch.object(sb,'cached_reading',return_value={}), mock.patch.object(sb.quota_resume,'now',return_value=NOW+90000), \
+            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), mock.patch.object(obligations,'store_add',side_effect=add):
+        def snap(**row):   # both rows name the login of the machine, as a check of the version before does
+            return {sb.plan_id(s):dict(current_login=dict(account=used['account'],organization='org-a'),**(row if s is used else {})) for s in (used,left)}
+        week={'seven_day':dict(pct=12,resets_at=NOW+300000)}
+        got=[sb.report_readings([snap(read_at=NOW,source='live reading',windows=week)],Path(temp),NOW)]
+        got+=[sb.report_readings([snap()],Path(temp),NOW+hours*3600) for hours in (2,3,25)]
+        check([r['unknown'] for r in got]==[0,1,1,1], 'only the plan a machine is signed in to counts as unread: %s' % [r['unknown'] for r in got])
+        check([(r['t'],r['id']) for r in rows]==[('close','q'),('close','d')] and all('not known' in r['evidence'] for r in rows),
+              'the standing rows close once with the reason, another row stays, and nothing opens: %s' % rows)
+        kept=sb.quota_resume.read_json(Path(temp)/'subscription-daily.json',{})
+        check(kept[sb.plan_id(used)]['last']['used']==12 and len(kept[sb.plan_id(used)]['days'])==2, 'the daily numbers stay in their file')
+        import datetime as dt
+        check(sb.reading(used)['source']=='not known since '+dt.datetime.fromtimestamp(NOW).strftime('%d %b %H:%M'), 'an unread plan says since when: '+sb.reading(used)['source'])
+        check(sb.reading(left)['used'] is None and sb.reading(left)['source']=='not known, never read here', 'a plan without any number says so')
 
 
 def hourly_native_fixture(reader, folders=('a',)):
@@ -1007,30 +963,6 @@ def test_hourly_reads_two_signed_in_folders_side_by_side():
               'both native folders must enter before either finishes, rather than read serially')
 
 
-def test_only_two_distinct_failed_hourly_attempts_open_a_question():
-    from unittest import mock
-    import subscription_balance as sb
-    import obligations
-    sub=dict(provider='openai',plan='Pro')
-    items,events={},[]
-    def add(_,row,**kw):
-        events.append(row)
-        items[row['id']]=dict(items.get(row['id']) or {},**row,state='closed' if row['t']=='close' else 'open')
-    with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
-            mock.patch.object(sb,'load_subs',return_value=[sub]), \
-            mock.patch.object(obligations,'store_state',side_effect=lambda _:(dict(items),{})), \
-            mock.patch.object(obligations,'store_add',side_effect=add):
-        snap={sb.plan_id(sub):dict(attempted_at=NOW)}
-        sb.report_readings([snap],Path(temp),NOW)
-        sb.report_readings([snap],Path(temp),NOW+30)
-        check(not [r for r in events if r.get('source')=='subscription-reading'],
-              'first failed hour and repeated delivery open no question')
-        snap[sb.plan_id(sub)]['attempted_at']=NOW+3600
-        sb.report_readings([snap],Path(temp),NOW+3600)
-        check(len([r for r in events if r.get('source')=='subscription-reading'])==1,
-              'the second distinct failed hourly attempt opens exactly one question')
-
-
 def test_hourly_freshness_accepts_70_minutes_but_rejects_80():
     from unittest import mock
     import subscription_balance as sb
@@ -1047,15 +979,13 @@ def test_hourly_freshness_accepts_70_minutes_but_rejects_80():
 def main():
     test_hourly_accepts_a_30_second_read_and_dates_it_at_completion()
     test_hourly_reads_two_signed_in_folders_side_by_side()
-    test_only_two_distinct_failed_hourly_attempts_open_a_question()
     test_hourly_freshness_accepts_70_minutes_but_rejects_80()
-    test_one_plan_is_asked_at_most_once_in_24_hours_even_after_a_fresh_reading()
-    test_one_daily_row_holds_all_plans_and_closes_the_previous_day()
+    test_an_unread_plan_asks_nobody_and_the_rows_of_that_time_close()
     test_review_origin_does_not_make_a_departed_plan_available()
     test_review_a_48_hour_gap_is_unknown_even_inside_a_regular_week()
     for fn in (test_placement_snapshot_names_only_the_actual_signed_in_plan, test_review_cold_start_does_not_trust_a_three_hour_meter, test_review_expired_manual_zero_is_unknown_for_every_consumer,
                test_review_remote_aggregate_feeds_the_order_and_keeps_event_provenance, test_review_a_multi_week_gap_never_passes_the_daily_loss_measure,
-               test_hourly_readings_try_each_plan_then_fallback_and_ask_once, test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss,
+               test_hourly_readings_try_each_signed_in_plan_then_the_fallback, test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss,
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
                test_the_provider_he_asked_for_leads_until_its_end_or_its_stop, test_a_start_after_his_word_ended_asks_the_numbers, test_one_number_for_every_plan_to_start_and_to_stop,
