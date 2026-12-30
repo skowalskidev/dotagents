@@ -286,7 +286,7 @@ def settled_after(report, step, owner='lead', state='open', written=500, ends=('
     with patch.object(ob, 'store_state', side_effect=lambda root: ob.state_of(events)), patch.object(ob, 'store_add', side_effect=add), \
          patch.object(ob, 'pr_ends', return_value={'101': ends}), patch.object(ob, '_decisions', return_value=[]), \
          patch.object(ob, 'owner_alive', return_value=True), \
-         patch.object(ob, '_pr_facts', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}):
+         patch.object(ob, 'pr_turns', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}, create=True):
         count = ob.settle_reports('/unused', 900, [])
         if twice:
             count += ob.settle_reports('/unused', 901, [])
@@ -369,9 +369,78 @@ def test_a_link_to_another_repository_closes_nothing():
         check((n == 1) == closes, f'{"left open" if closes else "closed"}: {text!r} in {here}')
 
 
+def turns_world(numbers, merged=(), reverts=()):
+    """A made-up record with one READY report for each pull request, and a GitHub that answers the closer: (pass, rows, reads)."""
+    from unittest.mock import patch
+    import subprocess as sp
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    events = [dict(t='open', id=f'r{n}', source='handoff', ts=200, pr=str(n), session='s', owner='lead', item=f'READY #{n}.', report=f'READY #{n}.',
+                   next=f"waits for 'merge {n}'") for n in numbers]
+    events += [dict(t='block', id=f'r{n}', ts=200, reason=f"waits for 'merge {n}'") for n in numbers]
+    state = {str(n): 'MERGED' if n in merged else 'OPEN' for n in numbers}
+    reads, clock, reverted = [], [1000.0], list(reverts)
+    def add(_root, row, **kw):
+        events.append({'ts': clock[0], **row})
+        return events[-1]
+    def run(argv, **kw):
+        if argv[0] == 'git':
+            return sp.CompletedProcess(argv, 0, 'https://github.com/made-up/shop.git\n', '')
+        query = argv[-1]
+        asked = re.findall(r'p(\d+):pullRequest', query)
+        reads.append((clock[0], asked))
+        repo = {f'p{n}': dict(state=state[n], closedAt='1970-01-01T00:05:00Z' if state[n] != 'OPEN' else None, updatedAt='1970-01-01T00:05:00Z',
+                              mergeCommit=dict(oid='abcdef0123456789'), author=None) for n in asked}
+        if 'reverts:' in query:
+            repo['reverts'] = dict(nodes=reverted)
+        return sp.CompletedProcess(argv, 0, json.dumps(dict(data=dict(viewer=dict(login='me'), repository=repo))), '')
+    def passed(seconds=0):
+        clock[0] += seconds
+        env = {k: v for k, v in os.environ.items() if k != 'OBLIGATIONS_PR_STATES'}
+        with patch.dict(os.environ, env, clear=True), patch.object(ob, 'LOG', root / 'events.jsonl'), patch.object(ob.time, 'time', lambda: clock[0]), \
+                patch.object(sp, 'run', run), patch.object(ob, 'store_state', side_effect=lambda _root: ob.state_of(events)), \
+                patch.object(ob, 'store_add', side_effect=add), patch.object(ob, '_decisions', return_value=[]):
+            return ob.settle_reports(root, clock[0], [])
+    return passed, lambda: ob.state_of(events)[0], reads, state, reverted
+
+
+def test_every_named_pull_request_is_read_again_in_turns():
+    """One pass read the first 100 pull requests in row order: with 188 named, the later ones were never read (30 Dec 2026)."""
+    numbers = range(1000, 1250)
+    passed, rows, reads, state, _ = turns_world(numbers, merged=range(1150, 1250))
+    closed = sum(passed(600) for _ in range(5))
+    check(closed == 100, f'{closed} of the 100 reports on merged pull requests behind the first hundred closed')
+    check(all(len(asked) <= 100 and len(set(asked)) == len(asked) for _, asked in reads), 'one read asked for more than 100, or for one twice')
+    seen = [n for _, asked in reads for n in asked]
+    check(all(seen.count(str(n)) == 1 for n in range(1150, 1250)), 'a merged pull request was read again')
+    before = len(reads)
+    for _ in range(9):
+        passed(60)
+    check(len(reads) - before <= 1, f'{len(reads) - before} reads within ten minutes')
+    at = len(reads)
+    for _ in range(3):  # 150 open ones: each again within ceil(150 / 50) reads
+        passed(600)
+    check({n for _, asked in reads[at:] for n in asked} == {str(n) for n in range(1000, 1150)}, 'an open pull request was not read again in three turns')
+    state['1003'] = 'MERGED'
+    check(sum(passed(600) for _ in range(3)) == 1 and rows()['r1003']['state'] == 'closed', 'a later merge closed nothing within three turns')
+
+
+def test_a_revert_opens_the_report_again():
+    passed, rows, reads, state, reverts = turns_world((101, 102), merged=(101,))
+    check(passed() == 1 and rows()['r101']['state'] == 'closed', 'the report did not close on its merge')
+    reverts.append(dict(number=103, title='Revert "add the export button"', body='Reverts made-up/shop#101', mergedAt='1970-01-01T00:20:00Z'))
+    reverts.append(dict(number=104, title='Revert "another"', body='Reverts made-up/other#102', mergedAt='1970-01-01T00:20:00Z'))
+    passed(600)
+    row = rows()['r101']
+    check(row['state'] in ('open', 'blocked') and '#103 reverted #101' in str(row.get('next')), f"a reverted merge stayed closed: {row['state']}, {row.get('next')}")
+    check(passed(600) == 0 and passed(600) == 0 and rows()['r101']['state'] != 'closed', 'it closed again on the reverted merge')
+    check(rows()['r102']['state'] != 'closed', "another repository's revert touched a row")
+
+
 test_a_report_of_a_merged_pull_request_closes_itself()
 test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
 test_only_routine_words_close_with_the_merge()
+test_every_named_pull_request_is_read_again_in_turns()
+test_a_revert_opens_the_report_again()
 test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 

@@ -2901,9 +2901,10 @@ def settled(root):
     return ended, reports
 
 
-def pr_ends(root, numbers):
+def pr_ends(root, numbers, facts=None):
     """{"1938": ("MERGED"|"CLOSED", when it ended)} of the PRs that ended; a number that could not be read is absent."""
-    return {n: (f[0], end) for n, f in _pr_facts(root, numbers).items() if f[0] in ("MERGED", "CLOSED")
+    facts = _pr_facts(root, numbers) if facts is None else facts
+    return {n: (f[0], end) for n, f in facts.items() if f[0] in ("MERGED", "CLOSED")
             and (end := _local(f[1] if len(f) > 1 else ""))}
 
 
@@ -2936,12 +2937,64 @@ def origin_repo(root):
     return (m.group(1), m.group(2)) if m else None
 
 
-def _pr_facts(root, numbers, authors=False):
-    """{number: [state, closedAt, author, merge commit]} of every number that was answered; the state of a number that is no PR is ''.
-    An answer cached before the author was kept is read again only for authors."""
+PR_READ, PR_READ_EVERY_S = 100, 600  # what one GitHub read of pull requests takes, and how long its answers stand
+REVERT_WATCH_S = 14 * 86400  # how long a report that closed on a merge is watched for a revert
+
+
+def pr_turns(root, numbers, reverts=None):
+    """{number: [state, closedAt, author, merge commit, updatedAt]} of the named pull requests a pass can go by, after at most one
+    GitHub read in ten minutes, of 100 at most. Merged is final and never read again. The others take turns, half and half: those
+    that changed lately (never read, closed, updated within a day, said to be merged since) and those read longest ago. With N of
+    them each is read again within ceil(N / 50) reads. Open is taken at any age, closed only as fresh as one read."""
+    numbers = {str(n) for n in numbers if n}
+    if os.environ.get("OBLIGATIONS_PR_STATES") is not None:
+        return _pr_facts(root, numbers)
+    path = LOG.parent / "obligation-pr-states.json"
+
+    def cache():
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return {}
+
+    now, held, got = time.time(), cache(), {}
+    kept = {n: held[f"{root}#{n}"] for n in numbers if f"{root}#{n}" in held}
+    _, last, tried = held.get(f"{root}#turn") or ['', 0, {}]
+    if now - last >= PR_READ_EVERY_S:
+        said = [e for e in events(now=now) if e.get("kind") in ("merged", "deployed")]
+
+        def lately(n):
+            f = kept.get(n)
+            return (not f or f[0] == "CLOSED" or len(f) > 5 and now - (_local(f[5]) or 0) < 86400
+                    or any(e.get("t", 0) > f[1] and re.search(rf"#{n}\b", str(e.get("text"))) for e in said))
+
+        def waited(n):  # a read that failed counts too, or one number GitHub cannot answer would keep its place for ever
+            return max(kept[n][1] if n in kept else 0, tried.get(n, 0)), int(n)
+
+        due = [n for n in numbers if n not in kept or kept[n][0] != "MERGED" and now - kept[n][1] >= PR_READ_EVERY_S]
+        first = sorted(filter(lately, due), key=waited)
+        rest = sorted(set(due) - set(first), key=waited)
+        chosen = [n for pair in itertools.zip_longest(first, rest) for n in pair if n][:PR_READ]
+        if chosen or reverts is not None:
+            got = _pr_facts(root, chosen, reverts=reverts)
+            held = cache()
+            held[f"{root}#turn"] = ['', now, {**{n: t for n, t in tried.items() if n in numbers}, **{n: now for n in chosen}}]
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(held))
+            except OSError:
+                pass
+    known = {n: [f[0], *f[2:]] for n, f in kept.items() if f[0] in ("MERGED", "OPEN") or now - f[1] < PR_READ_EVERY_S}
+    return {**known, **got}
+
+
+def _pr_facts(root, numbers, authors=False, reverts=None):
+    """{number: [state, closedAt, author, merge commit, updatedAt]} of every number that was answered; the state of a number that is
+    no PR is ''. A merged one is final: it is read once. An answer cached before the author was kept is read again only for authors.
+    `reverts`: a dict to fill from the same call, {number: the merged pull request that reverted it}."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
-        return {n: [*(f if isinstance(f, list) else [f]), "", "", ""][:4] for n, f in json.loads(stub or "{}").items()}
+        return {n: [*(f if isinstance(f, list) else [f]), "", "", "", ""][:5] for n, f in json.loads(stub or "{}").items()}
     cache_path = LOG.parent / "obligation-pr-states.json"
     try:
         cache = json.loads(cache_path.read_text())
@@ -2951,18 +3004,20 @@ def _pr_facts(root, numbers, authors=False):
     asked = {str(x) for x in numbers if x}
     for n in asked:
         hit = cache.get(f"{root}#{n}")
-        if hit and now - hit[1] < 600 and (len(hit) > 3 or not authors):
+        if hit and (hit[0] == "MERGED" or now - hit[1] < PR_READ_EVERY_S) and (len(hit) > 3 or not authors):
             out[n] = [hit[0], *hit[2:]]
         else:
             missing.append(n)
-    if missing:
+    if missing or reverts is not None:
         import subprocess
         try:
             url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True,
                                  text=True, timeout=3).stdout
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
-                f"p{n}:pullRequest(number:{n}){{state closedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:100]))
+                [f"p{n}:pullRequest(number:{n}){{state closedAt updatedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:PR_READ]]
+                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body}}"]
+                   if reverts is not None else [])))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
             partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
@@ -2974,13 +3029,18 @@ def _pr_facts(root, numbers, authors=False):
                     by = pr.get("author") or {}
                     out[n] = [pr.get("state") or "", pr.get("closedAt") or "",
                               "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or "",
-                              (pr.get("mergeCommit") or {}).get("oid") or ""]
+                              (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("updatedAt") or ""]
                     cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
+            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button: 'Revert "..."', "Reverts owner/repo#12"
+                if str(pr.get("title") or "").startswith("Revert"):
+                    for where, n in re.findall(r"(?i)\breverts (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
+                        if not where or where.casefold() == f"{m.group(1)}/{m.group(2)}".casefold():
+                            reverts[n] = str(pr.get("number"))
         except Exception:
             pass
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            cache_path.write_text(json.dumps({k: v for k, v in cache.items() if now - v[1] < 86400}))
+            cache_path.write_text(json.dumps({k: v for k, v in cache.items() if v[0] == "MERGED" or now - v[1] < 86400}))
         except OSError:
             pass
     return out
@@ -3139,9 +3199,16 @@ def settle_reports(root, now=None, terms=None):
     that is not known routine stays, in a row of its own, quiet for a day (four hours when written after the merge). One with no
     routine sentence stays whole, and so does one that names another repository's pull request."""
     now, rows, named, closed = _now(now), [], {}, 0
+    watched = {}  # pull request number -> the reports that closed on its merge lately
     merge_only = {}  # id -> (the report, it says the change is out, the older rules alone would leave it)
     for row in ours(store_state(root)[0].values()):
-        if row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond'):
+        proof = str(row.get('evidence') or '')
+        if (row['state'] == 'closed' and row.get('source') == 'handoff' and proof.startswith('settled by its pull request')
+                and not row.get('reverted') and now - (row.get('since') or 0) < REVERT_WATCH_S):
+            for number in re.findall(r'#(\d+) merged', proof):
+                watched.setdefault(number, []).append(row)
+        if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond')
+                or row.get('reverted')):
             continue
         said, step = str(row.get('report') or row.get('item') or ''), str(row.get('next') or '')
         landed = bool(LANDED_REPORT.match(said))
@@ -3169,12 +3236,19 @@ def settle_reports(root, now=None, terms=None):
         if waits_merge:
             merge_only[row['id']] = said, landed, held
         prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
-        if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
+        if prs:
             rows.append(row)
             named[row['id']] = prs
-    if not rows:
+    if not rows and not watched:
         return closed
-    ends, ordered = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}
+    numbers, reverts = set().union(set(), *named.values()), {} if watched else None
+    facts = pr_turns(root, numbers, reverts)
+    for number, by in (reverts or {}).items():
+        for row in watched.get(number, []):
+            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row['since']), blocking=False)
+            store_add(root, dict(t='update', ts=now, id=row['id'], evidence='', changes=dict(
+                reverted=True, next=f'#{by} reverted #{number}, which this report was closed on: say what is open again')), blocking=False)
+    ends, ordered = pr_ends(root, numbers, facts), {str(d['pr']) for d in _decisions(root)}
     for row in rows:
         prs, written = named[row['id']], row.get('since') or row.get('ts') or now
         said, landed, held = merge_only.get(row['id'], ('', False, False))
@@ -3200,7 +3274,7 @@ def settle_reports(root, now=None, terms=None):
                                      session=row.get('session') or '', owner=row.get('owner') or '', item=text, report=text,
                                      next=row.get('next') or 'Finish this pull request', summary=row['id'],
                                      **{'from': row['from']}), blocking=False)
-        commits = {n: f[3][:9] for n, f in _pr_facts(root, ended).items() if len(f) > 3 and f[3]}
+        commits = {n: facts[n][3][:9] for n in ended if len(facts.get(n) or []) > 3 and facts[n][3]}
         proof = ', '.join(f"#{n} {ends[n][0].lower()} {time.strftime('%d %b %H:%M', time.localtime(ends[n][1]))}"
                           + (f' as {commits[n]}' if n in commits else '') for n in sorted(ended, key=int))
         rest = ''
