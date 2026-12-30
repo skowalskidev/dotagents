@@ -50,7 +50,7 @@ _fleet = [{"address": "t1", "agent": "claude-code", "state": "live"},
           {"address": "t6q", "agent": "codex", "parent": "t6g", "state": "live"}]
 _sent = []
 _res = ar.repoint("t1", "t6g", _fleet, lambda a, text: _sent.append((a, text)) or True)
-check([c for c in _hc if c[1] == "label"] == [["hc", "label", "t6g", "role=orchestrator"], ["hc", "label", "t1", "role="]],
+check([c for c in _hc if c[1] == "label" and "lead=" not in c[3]] == [["hc", "label", "t6g", "role=orchestrator"], ["hc", "label", "t1", "role="]],
       f"a handover must move the role label from the old orchestrator to the new one: {_hc}")
 check([a for a, _ in _res] == ["t62", "box/t4d"],
       f"repoint must reach every live agent child of the old orchestrator, remote ones included, no shells: {_res}")
@@ -58,6 +58,36 @@ check(all("hc send t6g" in text and "t1" in text for _, text in _sent),
       "the repoint message must name the new address to hc send to and the old one to stop using")
 check(ar.repoint("t1", "t6g", _fleet, lambda a, text: a != "box/t4d") == [("t62", True), ("box/t4d", False)],
       "a failed send must be reported, not dropped")
+
+# 31 Dec 2026: seven workers on a server stood under "Other machines", because the lead that started them was gone.
+# Herdr fixes the parent at the start, so the label `lead` says who leads a terminal now; the sidebar draws its tree from it.
+_labels = {"t1": {}, "t6q": {"lead": "t1"}, "t62": {"lead": "t9"}, "t6g": {}}
+
+
+def _labelled_run(cmd):
+    _hc.append(cmd)
+    if cmd[1] == "get":
+        return ar.subprocess.CompletedProcess(cmd, 0, json.dumps({"address": cmd[2], "labels": _labels.get(cmd[2], {})}), "")
+    if cmd[1] == "label":
+        _labels.setdefault(cmd[2], {}).update(p.split("=", 1) for p in cmd[3:])
+    want = cmd[cmd.index("--label") + 1].split("=", 1) if "--label" in cmd else None
+    return ar.subprocess.CompletedProcess(cmd, 0, json.dumps({"terminals": [
+        t for t in [*_fleet, {"address": "t6g", "agent": "codex", "parent": "t1", "state": "live"}]
+        if not want or _labels.get(t["address"], {}).get(want[0]) == want[1]]}), "")
+
+
+if hasattr(ar, "follow"):
+    ar._run = _labelled_run
+    _sent.clear()
+    ar.repoint("t1", "t6g", None, lambda a, text: _sent.append(a) or True)
+    check({a for a, tags in _labels.items() if tags.get("lead") == "t6g"} == {"box/t4d", "t3", "t6q"},
+          f"every live terminal the old lead led is labelled, a build and a taken-over one too: {_labels}")
+    check(_labels["t62"]["lead"] == "t9", "one that another lead took over in the meantime stays with it")
+    check("lead" not in _labels["t6g"], "the new lead is not put under itself")
+    check(_sent == ["box/t4d", "t6q"], f"the agents among them are told, whoever started them: {_sent}")
+    ar._run = _fake_run
+else:
+    check(False, "a change of lead writes no label, so the sidebar cannot show it")
 ar._run = _live_run
 check(roles["orchestrator"]["skill"] == "orchestrator-status", "orchestrator role uses the renamed skill")
 check(set(roles) == {"orchestrator", "sub-orchestrator", "reviewer", "worker"}, f"roles: {sorted(roles)}")
@@ -423,6 +453,11 @@ def test_sub_orchestrator_native_parent_and_single_layer():
         if cmd[:2] == ['hc','get']:
             row=next((t for t in live if t['address']==cmd[2]),{})
             return subprocess.CompletedProcess(cmd,0,json.dumps(row),'')
+        if cmd[:2] == ['hc','label']:
+            next(t for t in live if t['address']==cmd[2])['labels'].update(p.split('=',1) for p in cmd[3:])
+        if cmd[:2] == ['hc','ls']:
+            tags=[cmd[i+1].split('=',1) for i,x in enumerate(cmd) if x=='--label']
+            return subprocess.CompletedProcess(cmd,0,json.dumps({'terminals':[t for t in live if all(t['labels'].get(k)==v for k,v in tags)]}),'')
         if cmd[:2] == ['hc','run']:
             _time.sleep(.03)
             tags=dict(cmd[i+1].split('=',1) for i,x in enumerate(cmd) if x=='--label')
@@ -461,6 +496,17 @@ def test_sub_orchestrator_native_parent_and_single_layer():
               'the config child carries one scope and an area, not a made-up parent label')
         check(made[0][made[0].index('--name')+1]=='sub-orchestrator-config','the native lowercase config name is used')
         check(made[0][made[0].index('--cwd')+1]==str(ar.CONFIG),'config work stays in its own root')
+        tags=dict(role='sub-orchestrator',scope='project',profile='personal',area='billing')
+        gone,other=dict(address='t-gone',state='finished',labels=dict(tags)),dict(address='t-else',state='finished',labels=dict(tags,area='shop'))
+        left=[dict(address=a,state='live',agent='codex',parent=p,labels={}) for a,p in (('box/t1','t-gone'),('box/t2','t-else'))]
+        live[:]=[top,gone,other,*left];made.clear()
+        ar.start(roles,'sub-orchestrator','/repo','area fixture',argv=['fixture-agent'],area='billing')
+        check([t['labels'].get('lead') for t in left]==['t-child',None],'a new lead takes over the workers its gone predecessor left, and no other area\'s')
+        with patch.object(ar,'repoint',side_effect=OSError('fixture')),contextlib.redirect_stderr(io.StringIO()) as said:
+            gone['labels'],left[0]['labels']=dict(tags),{};live[:]=[top,gone,left[0]]
+            started=ar.start(roles,'sub-orchestrator','/repo','x',argv=['fixture-agent'],area='billing')
+        check(started=='t-child' and 'repoint' in said.getvalue(),
+                  'a take-over that fails names its command and never undoes the start')
         with patch.object(config_home,'is_home',return_value=(False,'fixture')):
             live[:]=[top]
             try:

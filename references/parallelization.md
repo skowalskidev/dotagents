@@ -1209,13 +1209,12 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   leaves a send to its reader names that file and the ask id (the fix for a correct reply blocked after a handoff).
 - **DO re-point the old orchestrator's live workers the moment a new orchestrator takes over** (a handover
   to another session, host or provider): `python3 ~/.agents/bin/agent_roles.py repoint --from <old
-  terminal> --to <new terminal>` tells each live child of the old terminal, on every machine, to `hc
-  send` its reports to the new one, and exits 1 naming a send that failed. Workers report to their
-  parent and Herdr cannot re-parent a live terminal, so without it their READY and BLOCKED lines reach
-  only the old terminal. It also moves the `role` and `profile` labels to the new terminal, so `find` and
-  `send` reach only the new one while the old finishes. TEST: `--dry-run` after the repoint lists only workers that acked the new
-  address (the fix for remote workers whose reports never reached the Codex orchestrator that took over
-  from the Claude one, 2026-12-11).
+  terminal> --to <new terminal>` labels every live terminal the old one leads `lead=<new terminal>`, on every
+  connected machine, tells the agents among them to `hc send` their reports there, and exits 1 naming a send that failed.
+  Herdr fixes a parent at the start, so the sidebar draws its tree from `lead`, else from the parent. A new lead of an area does the
+  same by itself for what a gone lead of that area left running (`take_over`). The command also moves the `role` and
+  `profile` labels, so `find` and `send` reach only the new one while the old finishes. TEST: `bin/agent_roles.test.py`; `--dry-run` for the old
+  terminal lists none after it. (31 Dec 2026: seven workers stood under no lead after a restart.)
 - **DO send every walk, preview, test-copilot or first-person test, verify or try ask on an open PR to the
   Reviewer** (`agent_roles.py send reviewer`, his words verbatim): the Reviewer owns its setup, the test
   window, pacing and teardown. DON'T spawn a setup agent or pace him from the Orchestrator; spawn for that
