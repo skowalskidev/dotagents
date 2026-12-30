@@ -144,6 +144,11 @@ def test_helper() -> None:
                 hj._call_model("decision-extract", {"message": "merge 101", **more}, 1)
             for name, text in (("later", hj.LATER), ("ordered", hj.ORDERED), ("timed", hj.TIMED)):
                 check((text in run.call_args.kwargs["input"]) == (name in more), f"`{name}` is explained only when there is any: {list(more)}")
+        with patch.object(hj, "_cache_get", return_value=None) as kept, patch.object(hj, "_call_model", return_value={"ok": None, "source": "error"}):
+            for text in (hj.TIMED, "asked in other words"):
+                with patch.object(hj, "TIMED", text):
+                    hj.judge("decision-extract", {"message": "merge 101 later", "timed": True})
+            check(len({c.args[0] for c in kept.call_args_list}) == 2, "an answer to the old explanation is served for a new one")
         check("an agent, an orchestrator, a chat" in hj.KINDS["sleep-words"] and "they are NONE" in hj.KINDS["sleep-words"],
               "the sleep question no longer says that noisy talk is not a noisy machine")
         os.environ["FAKE_SLEEP"] = "3"

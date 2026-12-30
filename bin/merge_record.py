@@ -595,8 +595,8 @@ def his_stop(repo, pr, cwd):
         waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
-    if waiting and (decision_ledger.mixed(waiting) or decision_ledger.takes_back(waiting)):
-        return f'his words "{waiting[:120]}" are being read, run it again in 20 s'
+    if waiting and (decision_ledger.mixed(waiting) or not decision_ledger.stop_word(waiting)):
+        return f'his words "{waiting[:120]}" are being read, run it again in 20 s. If it says so for ten minutes, read them in his chat yourself and ask him if they leave it open; a new "merge #{pr or "N"}" of his ends the wait'
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
     if not hold:
@@ -633,7 +633,7 @@ def old_stops(repo, cwd):
 
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
-    and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every
+    and the words that may name a condition nobody wrote down. `first`: his "not before" or, on a passed commit, the pull request he puts first: no passed check ends them. id "" without one. Read in the ledger of the folder and of every
     followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
     An order for a class of changes is not read here."""
     import decision_ledger
@@ -656,10 +656,16 @@ def his_order(repo, pr, head, folders, passed=False):
             continue
     try:
         *_, order, state = max(said.values(), key=lambda s: s[:2])
+        first = decision_ledger.merged_first(order, state, merged) if passed else []
+        for n in first:  # one that no record knows as merged yet is asked for, up to the first that is not
+            if decision_ledger._gh_pr(Path(folders[0]) if folders else Path.cwd(), n, repo).get("state") != "MERGED":
+                break
+            merged.add(n)
+        first = decision_ledger.time_first(order, passed) or " and ".join(f"#{n} to be merged" for n in first if n not in merged)
         why = decision_ledger.order_waits(order, state, passed, merged)
-        return SimpleNamespace(id=str(order["id"]), waits=why, doubt="" if why else decision_ledger.order_doubt(order))
+        return SimpleNamespace(id=str(order["id"]), waits=why, first=first, doubt="" if why else decision_ledger.order_doubt(order))
     except ValueError:  # none
-        return SimpleNamespace(id="", waits="", doubt="")
+        return SimpleNamespace(id="", waits="", first="", doubt="")
 
 
 def changed_files(gate, repo, pr, head, folders, until):
@@ -702,13 +708,13 @@ def trouble(gate, mine, texts):
             or t.startswith("Stages:") and not only_progress(t)]
 
 
-def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None):
+def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None, order=None):
     """What his order does for this merge: `order` its id or "", `waits` what a conditional one waits for, `why` what holds the merge
     all the same or "", `note` what stays open, failures first, `alert` what somebody must look at now, `files` those that hold it.
 
     Only on files of money, access or data does something hold: a failure somebody saw or a reader's open finding. Missing evidence
     never does, nor a commit without a result that can be read: that goes out as an alert at once. Nor does the name of a row."""
-    order = his_order(repo, pr, head, folders, passed)
+    order = order or his_order(repo, pr, head, folders, passed)
     said = SimpleNamespace(order=order.id, waits=order.waits, why="", note=[], alert="", files=[])
     if not order.id or order.waits:
         return said

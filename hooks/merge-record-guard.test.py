@@ -110,7 +110,7 @@ class TheDatabaseOnlyHolds(Case):
                 patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(guard, "from_database") as there:
             for n in range(400):
                 file.write_text("".join(json.dumps(row(n)) + "\n" for _ in range(dice.randint(0, 3))))
-                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", doubt="")
+                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", first="", doubt="")
                 files.return_value = dice.choice([["docs/a.md"], ["billing/charge.py"], None])
                 there.return_value = {}, {}
                 alone = self.held()
@@ -249,7 +249,7 @@ class TheDatabaseOnlyHolds(Case):
         self.gate("Review: FAIL here", seen=["Review: FAIL here"], red=["Review: FAIL here"])
         notes = []
         with self.far("Walk: FAIL there", seen=["Walk: FAIL there"], red=["Walk: FAIL there"]), patch.object(mr, "changed_files", return_value=["docs/a.md"]), \
-                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", doubt="")), patch.object(mr, "leave_note") as left:
+                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", first="", doubt="")), patch.object(mr, "leave_note") as left:
             self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
         alert, open_ = left.call_args.kwargs["alert"], left.call_args.kwargs["note"]
         for row in ("Review: FAIL here", "Walk: FAIL there"):
@@ -455,7 +455,7 @@ HIS_WORDS = {
     ("-mmm", "-m--"): [
         "stop", "hold it", "wait", "cancel it", "no don't", "Wait, please.", "no, don't merge it for now",
         "don't merge it yet, I want to see it first", "hold the merge until I tested it", "wait let me check it first",
-        "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
+        "hold #7 until morning", "don't merge that one before I walked it", "hold off, let me test it first", ["stop", "go"], ["stop", "continue"], ["stop", "resume merging"],
         ["stop", "you can merge again"], ["hold it", "go"], ["hold it", "continue"], ["hold it", "resume merging"],
         ["hold it", "you can merge again"], ["wait", "go"], ["wait", "continue"], ["wait", "resume merging"], ["wait", "you can merge again"],
     ],
@@ -480,7 +480,7 @@ HIS_WORDS = {
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
-        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7 until morning",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now",
         "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
@@ -564,7 +564,8 @@ class Ordered(Case):
         for earlier in ((), ("merge #7",)):
             shutil.rmtree(self.shop / ".context", ignore_errors=True)
             mr.path().unlink(missing_ok=True)
-            start = datetime.datetime.now().replace(microsecond=0) - datetime.timedelta(hours=1)
+            noon = datetime.datetime.now().replace(hour=12, minute=0, second=0, microsecond=0)  # "until morning" is told the same way at any hour
+            start = noon - datetime.timedelta(hours=1)
             for minute, step in enumerate((*earlier, *steps)):
                 text, reply = (step, "") if isinstance(step, str) else step
                 with patch.object(decision_ledger, "_extract", side_effect=model), patch.object(decision_ledger, "not_his", return_value=""), \
@@ -572,9 +573,10 @@ class Ordered(Case):
                     decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text, "prior_reply": reply, "binding_reply": reply},
                                            prs=prs, captured=True)
                     decision_ledger.bind(self.shop, prs)
-            out += "-" if self.held() else "m"
-            self.gate()
-            out += "-" if self.held() else "m"
+            with patch.dict(os.environ, DECISION_LEDGER_NOW=noon.isoformat()):
+                out += "-" if self.held() else "m"
+                self.gate()
+                out += "-" if self.held() else "m"
         return out
 
     def test_nothing_he_types_merges_what_was_refused_before(self):
@@ -646,6 +648,36 @@ class Ordered(Case):
         why, note = self.merge()
         self.assertEqual(why, "")
         self.assertIn("old-all", note)
+
+    def test_a_passed_commit_waits_for_the_time_he_named(self):
+        """30 Dec 2026: "merge #7 at 17:00" merged at any hour once the gate had passed on the commit."""
+        self.gate()
+        soon = datetime.datetime.now().astimezone() + datetime.timedelta(hours=1)
+        self.order(ident="o8", quote="merge #7 in an hour", not_before=soon.isoformat(timespec="seconds"), time_words="in an hour")
+        why = self.merge()[0]
+        self.assertIn(f"not before {soon:%d %b %H:%M}", why)
+        self.assertIn("in an hour", why)
+        self.order(ident="o9", quote="merge #7 later", not_before="?", time_words="later")
+        self.assertIn("one question", self.merge()[0])
+        past = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=1)
+        self.order(ident="o10", quote="merge #7 in 5", not_before=past.isoformat(timespec="seconds"), time_words="in 5")
+        self.assertEqual(self.merge()[0], "")
+
+    def test_a_passed_commit_waits_for_the_pull_request_he_puts_first(self):
+        """30 Dec 2026: "merge #7 once #8 is merged" merged before #8 when the checks of #7 had passed."""
+        self.gate()
+        self.order(ident="o8", quote="merge #7 once #8 is merged", condition="when_ready", condition_text="once #8 is merged")
+        for state in ("OPEN", "CLOSED", ""):
+            with patch.object(decision_ledger, "_gh_pr", return_value={"state": state} if state else {}):
+                why = self.merge()[0]
+                self.assertIn("waits for #8 to be merged", why, state)
+                self.assertIn('A new "merge #7"', why)
+        with patch.object(decision_ledger, "_gh_pr", return_value={"state": "MERGED"}) as asked:
+            self.assertEqual(self.merge()[0], "")
+            self.assertEqual(asked.call_args.args[1:], ("8", "o/shop"))
+        self.order(ident="o9")
+        with patch.object(decision_ledger, "_gh_pr", side_effect=AssertionError("asked")):
+            self.assertEqual(self.merge()[0], "")
 
     def test_holds_that_cannot_be_read_refuse_the_merge(self):
         """29 Dec 2026: a ledger nobody could read passed as "no hold", so a merge he had stopped went through."""
