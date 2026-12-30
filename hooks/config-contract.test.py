@@ -2872,7 +2872,7 @@ def check_reply_watch_owns_sent_asks() -> None:
     for tool in ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_read_channel",
                  "mcp__claude_ai_Slack__slack_read_thread"):
         check(any(m and re.fullmatch(m, tool) for m in wired), f"settings.json must wire bin/reply_watch.py hook for {tool}.")
-    for name in ("bin/reply_watch.test.py", "bin/reply_watch_live.test.py"):
+    for name in ("bin/reply_watch.test.py", "bin/reply_watch_live.test.py", "bin/unanswered.test.py"):
         result = run(["python3", str(ROOT / name)])
         check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
 
