@@ -57,7 +57,6 @@ BUSY = 75
 ENDED = 76  # a started step ended for memory; 75 says it never started
 TIMEOUT = 124
 HEAVY_SLOTS = 3  # the one ceiling: how many owners may hold a heavy lease at once
-SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
 MAC_HEAVY_SLOTS = 2  # the Mac's most, and only while memory is free; else 1
 SWAP_VOLUME = "/System/Volumes/VM"  # where macOS keeps its swap files
 DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files (16 of them on 29 Dec 2026)
@@ -1096,8 +1095,9 @@ def heavy_cap(cores, memory, held, root=None):
         if why:
             return 1, "one at a time on the Mac: %s" % why
         return MAC_HEAVY_SLOTS, "the step before is seen at work and memory pressure is not critical"
-    if cores <= SMALL_CORES:
-        return 1, "one at a time on a machine with up to %d cores" % SMALL_CORES
+    import machine_allocator
+    if cores <= machine_allocator.SMALL_CORES:
+        return 1, "one at a time on a machine with up to %d cores" % machine_allocator.SMALL_CORES
     return dedicated_heavy_cap() or (HEAVY_SLOTS, "the ceiling")
 
 

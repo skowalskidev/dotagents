@@ -229,12 +229,13 @@ Improve placement speed only while ask coverage and result quality hold. [KPI pr
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
 DO keep every machine at or under its agent cap (`agent_cap`): it follows what the server's memory holds now, never a count.
-A server takes one more agent while its available RAM, less its reserve and less what the starts of the last 15 minutes may
-still grow to, holds one more heavy job (2.5 GiB); unread memory or an unread agent list is no room, and load, steal and CPU idle say no as before.
-Starts come one at a time per server: the next waits until the last is seen at work. An idle chat costs the memory it holds.
-Beside one at work, a server with as many agents as its size, idle ones included (2 cores and 7.1 GiB: 2; 4 cores and 15.6
-GiB: 4), keeps room for two of them to grow too, because an idle one may start again on its own: the small one never holds three
-at work. No server holds more than twice its size at work (`agent_ceiling`), however much memory reads free. The orchestrator
+A server with up to 4 cores runs one heavy step at a time, so beside its reserve it books ONE heavy job (2.5 GiB) for all its
+agents together, and one more needs about 1 GiB on top; with nobody at work there, one more needs the job alone. A bigger server
+takes one more while its available RAM, less its reserve and less what the starts of the last 15 minutes may still grow to, holds
+one more heavy job, and beside one at work with as many agents as its size it keeps room for two of them to grow too. Unread
+memory or an unread agent list is no room, and load, steal and CPU idle say no as before. Starts come one at a time per server:
+the next waits until the last is seen at work. An idle chat costs the memory it holds. No server holds more than twice its size
+at work (`agent_ceiling`), however much memory reads free. The orchestrator
 Mac goes past its fixed slots, or starts with its agents unread, one start at a time and only when no free server can take the job.
 The cap holds for every priority; the next job waits in the queue. A big job (a local
 stack, browser run, emulator or whole suite, read from its brief by `job_size`) never goes to the weak

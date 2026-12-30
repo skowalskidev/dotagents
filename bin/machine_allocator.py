@@ -1473,6 +1473,8 @@ AGENT_IDLE_GIB = 0.3   # what an agent at its prompt really holds: 0.2 to 0.3 Gi
 AGENT_GROWTH_GIB = DEDICATED_HEAVY_JOB_GIB - AGENT_IDLE_GIB   # what one that has started may still grow to: its heavy job
 KEPT_AT_SIZE = 2   # how many of those already there may still grow beside a new start, once the server holds its size
 CEILING_PER_SIZE = 2   # agents at work on a server, as a multiple of its size, whatever its memory reads now
+SMALL_CORES = 4  # a machine with up to this many cores runs one heavy step (24 Dec 2026: 126 steps ran, 2 were put off)
+AGENT_START_GIB = 1.0  # what one more agent needs on such a server beside the heavy job booked for all of them
 YOUNG_MINUTES = 15   # a start keeps its growth booked this long: its stack and tests come minutes after it first shows
 
 
@@ -1487,25 +1489,44 @@ def agents_held(machine, load):
     return (load.get('active_workers') or 0) + load.get('reserved_workers', 0)
 
 
+def one_heavy_step(machine):
+    """True where one heavy step runs at a time, whoever asks (local-capacity.heavy_cap)."""
+    return machine['audit']['hardware']['cores'] <= SMALL_CORES
+
+
+def shared_job_booked(load, successor=False):
+    """There, whether someone may still need the one heavy job: a booked start, one at work or a young one. A chat at its
+    prompt is none. A `successor` takes over one young place."""
+    young = load.get('young_workers') or 0
+    others = young - 1 if successor else young + (load.get('active_workers') or 0)
+    return load.get('reserved_workers', 0) > 0 or others > 0
+
+
+def agent_need_gib(machine, load):
+    """GiB of agent_room_gib that one more takes: a heavy job, and only an agent's own where that job is booked already."""
+    return AGENT_START_GIB if one_heavy_step(machine) and shared_job_booked(load) else DEDICATED_HEAVY_JOB_GIB
+
+
 def agent_room_gib(machine, load, successor=False):
     """GiB of a server's RAM that no agent there may still need, or None when its memory or its agents were not read: available
-    now, less the reserve, less a heavy job for each booked start and what each young one may still grow to. Beside one at
-    work, a server that holds its size in agents, at work or at their prompt, keeps that growth for KEPT_AT_SIZE of them too:
-    they may start a heavy job, or wake, without a placement. So on the server of size 2 a third never comes beside two, and
-    one at work with one at its prompt stays refused on purpose: that one wakes, and three would grow by 6.9 GiB of 7.1.
-    With nobody at work, chats at their prompt cost the memory they hold and no more: one new start and one that wakes are
-    two. More awake at once meet the heavy-step gate (local-capacity.py), which reads the same memory before each stack,
-    build or suite. A `successor` takes over the place and the growth of the one it replaces."""
+    now, less the reserve, less the heavy jobs that may still start. Where one heavy step runs at a time that is ONE job for
+    all of them together, since the others wait for it (local-capacity.py); a chat at its prompt costs the memory it holds,
+    which the reading has. On a bigger server it is a job for each booked start and what each young one may still grow to,
+    and beside one at work, a server that holds its size in agents keeps that growth for KEPT_AT_SIZE of them too: they may
+    start a heavy job, or wake, without a placement. A `successor` takes over the place and the growth of the one it replaces."""
     free = load.get('measured_mem_available_gib', load.get('mem_available_gib'))
     if type(free) not in (int, float) or not math.isfinite(free) or load.get('agents_unread'):
         return None
     ram = load.get('ram_gib') or machine['audit']['hardware'].get('ram_gib')
-    young, unseen = load.get('young_workers') or 0, load.get('young_unseen') or 0
-    active, idle = (load.get('active_workers') or 0) + unseen, load.get('idle_workers') or 0
-    kept = min(KEPT_AT_SIZE, max(0, active + idle - young)) if active and active + idle >= agent_cap(machine) else 0
-    grow = max(0, young - 1) if successor else young + kept
-    return round(free - dedicated_reserve_gib(ram) - load.get('reserved_workers', 0) * DEDICATED_HEAVY_JOB_GIB
-                 - grow * AGENT_GROWTH_GIB, 2)
+    if one_heavy_step(machine):
+        booked = DEDICATED_HEAVY_JOB_GIB if shared_job_booked(load, successor) else 0
+    else:
+        young, unseen = load.get('young_workers') or 0, load.get('young_unseen') or 0
+        active, idle = (load.get('active_workers') or 0) + unseen, load.get('idle_workers') or 0
+        kept = min(KEPT_AT_SIZE, max(0, active + idle - young)) if active and active + idle >= agent_cap(machine) else 0
+        grow = max(0, young - 1) if successor else young + kept
+        booked = load.get('reserved_workers', 0) * DEDICATED_HEAVY_JOB_GIB + grow * AGENT_GROWTH_GIB
+    return round(free - dedicated_reserve_gib(ram) - booked, 2)
 
 
 def agent_ceiling(machine):
@@ -1517,21 +1538,21 @@ def agent_ceiling(machine):
 
 
 def agent_cap(machine, load=None):
-    """Most agents a machine holds at once, for every priority. A server with a reading: the ones there plus the heavy jobs that
+    """Most agents a machine holds at once, for every priority. A server with a reading: the ones there plus those that
     fit in agent_room_gib, up to agent_ceiling; under the ones there when their memory is short. Without a reading its size, by physical cores and
     RAM (2 cores / 7.1 GiB -> 2; 4 / 15.6 -> 4), and the orchestrator its slots() (8 cores, 24 GiB -> 6).
     That size was the cap until 28 Dec 2026, with idle agents in the count: "4 of 4" and "2 of 2" at 7 and 1 percent CPU beside
     named work. It was set on 22 Dec, when 7 agents placed on 2 cores and 7.1 GiB while the box looked calm grew to load 22 and
-    7 kernel OOM kills. What stands for it now: a start is booked with a heavy job until YOUNG_MINUTES after it, the next one
-    waits until the last is seen at work, at that size two of those there may grow beside it (agent_room_gib), and memory or
-    agents that were not read are no room."""
+    7 kernel OOM kills. What stands for it now: the heavy jobs that may still start are booked (agent_room_gib), a start stays
+    young until YOUNG_MINUTES after it, the next one waits until the last is seen at work, and memory or agents that were
+    not read are no room."""
     if not capped_by_memory(machine):
         return slots(machine['audit']['hardware'], machine)
     if load is None:
         hw = machine['audit']['hardware']
         return dedicated_slots(hw.get('physical_cores') or hw['cores'], hw.get('ram_gib'))
     room = agent_room_gib(machine, load)
-    return max(0, min(agent_ceiling(machine), agents_held(machine, load) + int((room or 0) / DEDICATED_HEAVY_JOB_GIB)))
+    return max(0, min(agent_ceiling(machine), agents_held(machine, load) + int((room or 0) / agent_need_gib(machine, load))))
 
 
 def crowd_reason(machine, load, task=None):
@@ -1554,9 +1575,10 @@ def crowd_reason(machine, load, task=None):
         return 'agent cap: %d at work, the ceiling here is %d; the job waits for one to finish' % (at_work, agent_ceiling(machine))
     if load.get('reserved_workers'):
         return 'agent cap: the last start is not seen at work yet, one start at a time'
-    if room < (0 if successor else DEDICATED_HEAVY_JOB_GIB):
-        return 'agent cap: %.1f GiB left for one more beside %d at work and %d at their prompt, a job needs %g' % (
-            max(0, room), held, load.get('idle_workers') or 0, DEDICATED_HEAVY_JOB_GIB)
+    need = agent_need_gib(machine, load)
+    if room < (0 if successor else need):
+        return 'agent cap: %.1f GiB left for one more beside %d at work and %d at their prompt, %s needs %g' % (
+            max(0, room), held, load.get('idle_workers') or 0, 'an agent' if need == AGENT_START_GIB else 'a job', need)
     return None
 
 
