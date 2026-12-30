@@ -1488,8 +1488,6 @@ diff reaches an installed build:** `No app build needed: <why>` (e.g.
 every changed file is hosted web, so installed builds load it on the next page load) or `Needs an app
 build: <which parts wait for it>`, consistent with the `Waits for the new build:` line. Every chat
 hand-back naming the PR repeats it (`references/tldr-report-formats.md` § App build line).
-`bin/pr-landing-gate.py` fails a Deploy TLDR with neither line in a repo with a top-level `ios/` or
-`android/` directory, a Light PR reaching no installed build excepted.
 **`bin/pr-landing-gate.py` enforces these lines:** in a repo with a top-level `ios/` or `android/`
 directory, a PR that changes any other runtime file fails the gate without the version table, an
 old-build line per version (or the not-reached line) and the waits-for line, and an
@@ -1730,10 +1728,8 @@ ships live, watcher on". The only off choice is one he raised.
 Its removal deletes each one in the same change as the kept variant ships, never a later pass: the
 toggle, its branch, dead CSS and storage, the persisted setting plus its strip-migration, and every
 loser-only test.
-TEST: `python3 bin/ship_on.py check <file>` exits 1 on a brief, Deploy TLDR or reply that defaults a new
-feature off without Simon's quoted ask; `bin/worker_launch.py` refuses that brief,
-`bin/pr-landing-gate.py` fails that Deploy TLDR; the manual draft check flags that offer (the fix for feature PRs shipped at 0% and an orchestrator recommending "merge switched off,
-decide later", 2026-12-21).
+Off only when he asked, and say so (the fix for feature PRs shipped at 0% and an orchestrator recommending
+"merge switched off, decide later", 2026-12-21).
 
 ### A merge word runs the Deploy TLDR
 

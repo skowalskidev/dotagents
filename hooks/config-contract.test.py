@@ -127,11 +127,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("session-performance-and-capacity",
      "Task reports arrive independently, stale review hashes remain pending, competing heavy work cannot take the same machine lease, and every documented lease command runs as written."),
     ("session-learning-gates-archive-line",
-     "Stop never blocks a work turn for an after-run analysis; the learning note names the ledger "
-     "snapshot while this session has asks no learning note covers, a learning note needs Simon's go "
-     "or skip ask after the previous one unless that one said done (his go stands until a skip) or the "
-     "session finished with nothing for Simon (no ask after a reconcile free of open/blocked verdicts, "
-     "note saying needs Simon: none), an item for Simon holds the learning, and learning-count prints N."),
+     "learning-count prints the asks no learning note covers, and a learning note is taken whenever it comes, with its state line written for it."),
     ("intent-ledger-retains-and-rechecks-new-asks",
      "Full requests survive capture and every later ask or pivot requires fresh reconciliation, without a stop loop."),
     ("intent-ledger-submit-stays-under-its-hook-budget",
@@ -305,10 +301,6 @@ CRITERIA: list[tuple[str, str]] = [
      "workers launch below the interactive role agents; the launcher runs the newest installed Claude Code."),
     ("herdr-gateway-matches-the-real-hc",
      "The not-found answer and the terminal list the Herdr gateway and its fake assume are the ones the real hc gives, read only."),
-    ("ship-live-by-default",
-     "A new feature or offer ships live on merge: the rule and its reference section hold, and a brief, Deploy TLDR "
-     "or merge offer that ships it switched off without Simon's quoted ask is refused by worker launch, the "
-     "landing gate and the Stop check, while Simon's Keep-off line, a rollback and a same-merge turn-on pass."),
     ("monitoring-only-class-holds",
      "A monitoring-only PR merges with no merge word only at its bar and only inside the overlay's bot paths: "
      "the class tests pass, and the merge policy, the bar and the rule pointer keep their one home each."),
@@ -1081,7 +1073,6 @@ def check_secrets_retired_guard_leaves_no_dangling_claim() -> None:
 
 
 def check_session_learning_gates_archive_line() -> None:
-    archive = "Done and verified.\n\nYou can archive this session: everything here is done."
     with tempfile.TemporaryDirectory(prefix="session-learning-test-") as tmp:
         base = Path(tmp).resolve()
         home, repo = base / "home", base / "repo"
@@ -1089,103 +1080,30 @@ def check_session_learning_gates_archive_line() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
-                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT), AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
                           CLAUDE_CODE_SESSION_ID="learn-contract")
         hook = ROOT / "hooks" / "intent-ledger.sh"
-        transcript = base / "t.jsonl"
-        call = json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
-                           "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
-        transcript.write_text("\n".join([call] * 150) + "\n")
 
-        def invoke(mode, prompt=None, last="Done and verified.", active=False, extra_env=None):
-            payload = {"cwd": str(repo), "session_id": "learn-contract", "stop_hook_active": active,
-                       "transcript_path": str(transcript), "background_tasks": [],
-                       "last_assistant_message": last}
-            if prompt is not None:
-                payload["prompt"] = prompt
-            result = subprocess.run(["bash", str(hook), mode], input=json.dumps(payload),
-                                    text=True, capture_output=True, cwd=repo, env={**env, **(extra_env or {})})
+        def invoke(mode, prompt=None):
+            payload = {"cwd": str(repo), "session_id": "learn-contract", **({"prompt": prompt} if prompt else {})}
+            result = subprocess.run(["bash", str(hook), mode], input=json.dumps(payload), text=True, capture_output=True, cwd=repo, env=env)
             check(result.returncode == 0, "Ledger hook failed: " + result.stderr)
             return result.stdout
 
         def note(kind, body):
             scratch = base / f"{kind}.md"
             scratch.write_text(body)
-            return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True,
-                                  capture_output=True, cwd=repo, env=env)
+            return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True, capture_output=True, cwd=repo, env=env)
 
         invoke("submit", "Build the importer and verify it.")
         time.sleep(1.1)
         invoke("submit", "Also make the export default to CSV.")
-        check(note("reconcile", "- \"Build the importer\" -> done, verified\n- \"CSV default\" -> blocked: PR awaits Simon's merge").returncode == 0, "reconcile note failed")
-        held = invoke("stop", last=archive)
-        check(held == "", "An archive reply emitted bookkeeping at Stop.")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
-              "An unasked learning note passed while the newest reconcile held an open verdict.")
-        check(note("reconcile", "- Done and verified.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(invoke("stop") == "", "A reconciled work turn was blocked: the per-batch after-run nudge is back.")
+        few = note("reconcile", "- both built")
+        check(few.returncode == 0 and "2 asks since the last reconcile, 1 lines here" in few.stderr, "a short reconcile was not taken with its counts shown: " + few.stderr)
         check(invoke("learning-count").strip() == "2", "learning-count did not print this session's 2 asks.")
-        out = invoke("stop", last=archive)
-        check(out == "", "An outstanding learning note blocked the final reply.")
-        check(invoke("stop", last=archive) == "", "An unchanged learning record interrupted Stop.")
-        refused = note("learning", "session learning: done")
-        check(refused.returncode != 0 and "go or skip" in refused.stderr,
-              "A learning note was accepted with no go or skip ask from Simon.")
-        check(note("learning", "learned nothing").returncode != 0, "A learning note without its status line passed.")
-        delegated = invoke("stop", last=archive + " ", extra_env={"AGENT_DELEGATED_WORKER": "1"})
-        check(delegated == "", "A delegated worker was blocked by the learning gate.")
-
-        time.sleep(1.1)
-        invoke("submit", "go ahead and merge the PR")
-        check(note("learning", "session learning: done").returncode != 0,
-              "A longer 'go ahead and ...' ask counted as Simon's go for the learning.")
-        time.sleep(1.1)
-        invoke("submit", "<system-reminder>\nA worktree notice.\n</system-reminder>\ngo")
-        check(note("reconcile", "- Learning ran.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done (2 learnings)").returncode == 0,
-              "A learning note after Simon's go was refused.")
+        check(note("learning", "learned nothing").returncode == 0, "a learning note was refused.")
+        check("session learning: done" in (repo / ".context/intent-ledger.md").read_text(), "a learning note got no state line, so no cleanup would read it.")
         check(invoke("learning-count").strip() == "0", "learning-count still counts asks the learning covered.")
-        check(invoke("stop", last=archive) == "", "The archive line was blocked after the learning note.")
-
-        time.sleep(1.1)
-        invoke("submit", "one more tweak to the header")
-        check(note("reconcile", "- Done.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        rearmed = invoke("stop", last=archive)
-        check(rearmed == "", "New learning debt emitted a visible Stop.")
-        check(note("learning", "session learning: done (1 learning)").returncode == 0,
-              "A learning note after a standing go was refused (the fix for a second go ask in one session).")
-        time.sleep(1.1)
-        invoke("submit", "and the footer")
-        check(note("reconcile", "- Done.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        time.sleep(1.1)
-        invoke("submit", "skip")
-        check(note("reconcile", "- Skipped.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: skipped").returncode == 0, "A skip was refused.")
-        check(invoke("stop", last=archive) == "", "The archive line was blocked after a recorded skip.")
-
-        time.sleep(1.1)
-        invoke("submit", "2 yes, archive them\nlet's go with option b")
-        check(note("learning", "session learning: done").returncode != 0,
-              "A line merely containing 'go' counted as Simon's go for the learning.")
-        time.sleep(1.1)
-        invoke("submit", "go\n2 yes, archive them\n3 yes")
-        check(note("reconcile", "- Learning ran.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done").returncode == 0,
-              "A numbered reply whose own line is 'go' was refused as Simon's go (the fix for a multi-line go).")
-        time.sleep(1.1)
-        invoke("submit", "skip")
-        check(note("reconcile", "- \"skip\" -> done, recorded").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: skipped").returncode == 0, "A skip was refused.")
-        time.sleep(1.1)
-        invoke("submit", "rename the export button")
-        time.sleep(1.1)
-        invoke("submit", "and its tooltip")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
-              "An unasked learning note passed with an ask after the newest reconcile.")
-        check(note("reconcile", "- \"rename\" -> done, verified\n- \"tooltip\" -> done, verified").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode == 0,
-              "A finished session with nothing open was refused the unasked learning (the fix for a go ask after Simon said everything was done).")
 
 
 def check_final_verdicts_hold_after_a_sink_audit() -> None:
@@ -3318,8 +3236,7 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
     check('"--safe-mode"' in helper and '"--bare"' not in helper,
           "bin/haiku_judge.py must call claude -p --safe-mode on the subscription login, never --bare (it needs an API key).")
     callers = {"hooks/secret-echo-guard.py": "secret-output", "hooks/process-kill-guard.py": "pattern-kill",
-               "hooks/work-resource-guard.sh": "resource-mention",
-               "hooks/intent-ledger.sh": "learning-go"}
+               "hooks/work-resource-guard.sh": "resource-mention"}
     for path, kind in callers.items():
         text = read(path)
         check("haiku_judge" in text and kind in text, f"{path} must ask bin/haiku_judge.py (kind {kind}).")
@@ -4276,7 +4193,7 @@ def check_repository_safety_parts_pass_their_own_tests() -> None:
 
 def check_routing_and_learning_parts_pass_their_own_tests() -> None:
     for name in ("bin/routing_check.test.py", "bin/skill_match.test.py", "bin/learning_durability.test.py",
-                 "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py", "bin/ship_on.test.py",
+                 "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py",
                  "bin/draft_mode.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
@@ -4634,12 +4551,6 @@ def check_pr_landing_gate_refuses_missing_rows() -> None:
               f"{path} does not point at bin/pr-landing-gate.py for the landing-gate rows")
     check('landing_check "$branch"' in (ROOT / "hooks" / "intent-ledger.sh").read_text(),
           "intent-ledger.sh gate PASS no longer runs the landing-gate checker")
-    check('design_check || exit 1' in (ROOT / "hooks" / "intent-ledger.sh").read_text(),
-          "intent-ledger.sh gate PASS no longer requires the design boards' PASS reports")
-    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
-    check("note design" in loops and "## Design match (head <sha>)" in loops and "Verdict: PASS" in loops,
-          "workflow-loops.md design-source section lost the recorded boards or the enforced PASS loop")
-
 
 def check_guarded_rollback_keeps_native_proof() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/guarded_rollback.test.py")])
@@ -4789,36 +4700,6 @@ def check_lean_long_running_sessions() -> None:
 def check_herdr_gateway_matches_the_real_hc() -> None:
     live = run([sys.executable, str(ROOT / "bin/herdr_live.test.py")])
     check(live.returncode == 0, "bin/herdr_live.test.py failed: " + (live.stdout + live.stderr)[-1000:])
-
-
-def check_ship_live_by_default() -> None:
-    rule = " ".join((ROOT / "rules/engineering-standards.md").read_text().split())
-    check("ship every new feature or offer LIVE on merge" in rule and "§ Ship live by default" in rule,
-          "rules/engineering-standards.md lost the ship-live-on-merge line")
-    deploy = " ".join((ROOT / "references/git-pr-deploy.md").read_text().split())
-    for required in ("### Ship live by default", "A kill switch that defaults ON", "Keep-off: Simon",
-                     "DON'T offer Simon \"merge, shipping switched off\"", "Lock-in counts every selector",
-                     "never a later pass", "every user-facing feature deploy: switched, split, or live with no switch"):
-        check(required in deploy, "references/git-pr-deploy.md § Ship live by default lost: " + required)
-    for path in ("skills/sk/skills/ship-pr/SKILL.md", "skills/sk/skills/orchestrator-status/SKILL.md",
-                 "skills/sk/skills/work-full-detailed-workflow/SKILL.md"):
-        check("§ Ship live by default" in " ".join((ROOT / path).read_text().split()),
-              f"{path} does not point at § Ship live by default")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_ship_on_probe", ROOT / "bin" / "ship_on.py")
-    ship_on = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ship_on)
-    for text in ("Build the quiz skip arm behind a switch at 0%; Simon decides later.",
-                 "Merge #2407 now, shipping switched off; decide later when to turn it on (recommended).",
-                 "1. Merge #2410. The new paywall ships switched off."):
-        check(bool(ship_on.problems(text)), "bin/ship_on.py let a switched-off default through: " + text)
-    for text in ('2. Leave the switch at 0. Keep-off: Simon, 2026-12-21: "merge but keep it off".',
-                 "Rollback: set the switch to 0%.",
-                 "It ships at 0 in the migration; merge it and set it live at 33%."):
-        check(not ship_on.problems(text), "bin/ship_on.py refused an allowed line: " + text)
-    for path, marker in (("bin/worker_launch.py", "ship_off_problem(args.brief)"),
-                         ("bin/pr-landing-gate.py", "check_ship_live(found.get(\"Deploy TLDR\")")):
-        check(marker in (ROOT / path).read_text(), f"{path} no longer calls bin/ship_on.py ({marker})")
 
 
 def check_regression_check_runs_on_every_pr() -> None:

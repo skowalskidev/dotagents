@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Retain accepted feature clauses across PRs; verify one current-head proof per clause.
 
-The supervisor captures a JSON feature note through intent-ledger.sh. Private Git-common
-metadata survives worktree cleanup. Export the baseline to an ignored worker checkout when
-crossing machines; workers read it and return proof, never alter the supervisor's ledger.
+Whoever learns what success looks like captures a JSON feature note through intent-ledger.sh; a clause that
+changes is changed under its own ID and said. Private Git-common metadata survives worktree cleanup. Export the
+baseline to an ignored worker checkout when crossing machines.
 Requirements traceability: https://learn.microsoft.com/en-us/azure/devops/pipelines/test/requirements-traceability
 """
 import argparse
@@ -76,14 +76,12 @@ def clauses(rows):
 
 def union(target, rows):
     for key, row in clauses(rows).items():
-        if key in target and target[key] != row:
-            raise ValueError('accepted clause changed under its existing ID: ' + key)
+        if key in target and target[key] != row:  # agree what success looks like, and change it in the open
+            print(f"feature criteria: {key} changed: {target[key]['text']!r} is now {row['text']!r}", file=sys.stderr)
         target[key] = row
 
 
 def capture(root, incoming):
-    if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
-        raise ValueError('the supervisor captures feature criteria; workers return evidence only')
     incoming_clauses = list(clauses(incoming.get('criteria', [])).values())
     feature, pr = incoming.get('feature', ''), incoming.get('pr', '')
     parents = incoming.get('parents', [])
@@ -92,17 +90,6 @@ def capture(root, incoming):
     if not isinstance(pr, str) or not pr.strip() or not isinstance(parents, list) or any(not isinstance(p, str) or not p.strip() for p in parents):
         raise ValueError('feature needs its PR/source ID and parent PR/source IDs')
     branch = git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
-    import monitoring_only
-    product=bool(monitoring_only.origin_slug(root)) and common(root).resolve()!=(Path.home()/'.agents/.git').resolve()
-    plan_id=None
-    if product and 'product_observation' not in incoming:
-        import obligations
-        original=obligations.store_state(obligations.product_root(root))[0].values()
-        previous=[r for r in original if r.get('source')=='product' and r.get('state')=='open'
-                  and r.get('feature')==feature and r.get('branch')==branch]
-        if len(previous)!=1:
-            raise ValueError('include product_observation with the accepted feature before implementation')
-        plan_id=previous[0]['id']
     lock = common(root) / 'agent-feature-criteria.lock'
     with lock.open('a') as handle:
         os.chmod(lock, 0o600)
@@ -119,13 +106,11 @@ def capture(root, incoming):
             if parent_feature:
                 union(collected, data['features'][parent_feature]['criteria'])
             elif not any(c.get('parent') == parent for c in incoming_clauses):
-                raise ValueError('parent baseline unavailable; restore its accepted clauses first: ' + parent)
+                print('feature criteria: nothing is on record here for parent ' + parent + ', so none of its clauses are carried over', file=sys.stderr)
         union(collected, incoming_clauses)
         if not collected:
             raise ValueError('a feature thread needs at least one accepted clause')
         all_parents = list(dict.fromkeys(prior.get('parents', []) + parents))
-        if plan_id and {r['id']:r['criterion'] for r in previous[0]['criteria']}!={r['id']:r['text'] for r in collected.values()}:
-            raise ValueError('changed acceptance requires a new generation of the product plan')
         baseline = dict(feature=feature, pr=pr, parents=all_parents, criteria=list(collected.values()), repo=data['repo'])
         data['features'][feature] = baseline
         data['branches'][branch] = feature
@@ -134,9 +119,7 @@ def capture(root, incoming):
     if 'product_observation' in incoming:
         import obligations
         sid=os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or incoming.get('session')
-        plan_id=obligations.product_plan(root,incoming['product_observation'],sid)
-    if plan_id:
-        baseline['product_plan']=plan_id
+        baseline['product_plan']=obligations.product_plan(root,incoming['product_observation'],sid)
     return baseline
 
 

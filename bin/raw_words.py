@@ -14,7 +14,6 @@ import time
 import zlib
 from pathlib import Path
 
-FOR_HIM = re.compile(r"\b(?:Simon|he) (?:has )?(?:asked|typed|ordered|wants|wanted|said|says)\b|\b(?:his|Simon's) (?:own )?(?:words?|orders?|asks?|wish(?:es)?|messages?)\b", re.I)
 PULL = re.compile(r"(?:#|\bpull/)(\d{2,6})\b")
 NUMBER = re.compile(r"(?<![\w.,$€-])(?!20[23]\d\b)(\d{3,6})(?![\w%-]|[.,]\d)")  # "4100" alone, in a message of his; no year, price or date
 MESSAGE = re.compile(r"work-ask-[0-9a-f]{12}")
@@ -26,7 +25,6 @@ COMMON = set("""about after again also always and anything because been before b
 HEAD = re.compile(r"^## (work-ask-[\w-]+), typed .*$", re.M)
 ROW = re.compile(r"\b(?:work-ask-[0-9a-f]{12}(?:-\d+)?|p[0-9a-f]{6})\b")
 KEPT_DAYS = 30
-LONG = 8
 
 
 def safe(name):
@@ -51,7 +49,7 @@ ELSEWHERE = "If he typed it in another project's chat, keep this row in that pro
 def named(text):
     """What --words says: ids, or (none, the reason)."""
     if re.match(NOT_HIS + r"\b", text.strip(), re.I):
-        return [NOT_HIS, text.strip()[len(NOT_HIS):].strip(" :,.-")]
+        return [NOT_HIS, text.strip()[len(NOT_HIS):].strip(" :,.-") or "he asked for no part of it"]
     return [w.strip() for w in text.split(",") if w.strip()]
 
 
@@ -73,16 +71,13 @@ def content(text):
 
 
 def matches(row, messages):
-    """(strong, all): his messages by the words they share with the row, the best first, for the proposals of a refusal and never for a link. A shared word
-    weighs more the fewer messages have it, and the sum is divided by the root of the message's length (cosine normalisation), so a long message is no match for
-    everything. Strong is half of the row's words, three at least, two of them rare, in a message of at most LONG times as many words as they share."""
+    """His messages by the rare words they share with the row, the best first, for the proposals and never for a link. A shared word weighs more the
+    fewer messages have it, and the sum is divided by the root of the message's length (cosine normalisation), so a long message is no match for everything."""
     mine, words = content(row.get("item")), {i: content(r["item"]) for i, r in messages.items()}
     count = {w: sum(w in one for one in words.values()) for w in mine}
     rare = {w for w in mine if 0 < count[w] <= max(2, len(messages) // 50)}
     score = {i: sum(1 / count[w] for w in rare & one) / max(1, len(one)) ** 0.5 for i, one in words.items()}
-    best = [i for i in sorted(score, key=score.get, reverse=True) if score[i]]
-    shared = {i: len(mine & words[i]) for i in best}
-    return [i for i in best if shared[i] >= max(3, len(mine) / 2, len(words[i]) / LONG) and len(rare & words[i]) > 1], best
+    return [i for i in sorted(score, key=score.get, reverse=True) if score[i]]
 
 
 def behind(row, items, ids=()):
@@ -109,27 +104,14 @@ def line(message):
 def near(row, items, ids=()):
     """Up to three messages that share a rare word with the row and are not linked, a line each."""
     messages = whole_messages(items)
-    return [line(messages[i]) for i in matches(row, messages)[1] if i not in ids][:3]
+    return [line(messages[i]) for i in matches(row, messages) if i not in ids][:3]
 
 
-def needed(row, items, ids=(), refuse=True, by_hand=False):
-    """Ids of his messages for a row that is put off or handed over; [] for work that carries out no ask of his. A row that an agent wrote by hand and that
-    says it is for him, or shares much with a message of his, is refused once while nothing is linked: the agent names the messages, or says why it is none."""
-    if NOT_HIS in ids:
-        if his_message(row):
-            raise SystemExit(f"--words {NOT_HIS}: {row['id']} is his own message")
-        if not ids[1]:
-            raise SystemExit(f'--words {NOT_HIS} needs a reason: --words "{NOT_HIS}: <why he asked for no part of it>"')
+def needed(row, items, ids=()):
+    """Ids of his messages for a row that is put off or handed over; [] for work that carries out no ask of his."""
+    if not his_message(row) and (NOT_HIS in ids or row.get("no_words") and not ids):
         return []
-    if row.get("no_words") and not ids:
-        return []
-    found, messages = behind(row, items, ids), whole_messages(items)
-    if found or not refuse or not messages or not (by_hand or row.get("source") in BY_HAND) or not (FOR_HIM.search(str(row.get("item") or "")) or matches(row, messages)[0]):
-        return found
-    choices = near(row, items)
-    raise SystemExit("\n".join([f"{row.get('id') or 'add'}: not saved. This looks like work for an ask of his, and none of his messages is linked. Run it again with one of these:"]
-                               + [f"  --words {c}" for c in choices] + ["  --words <id>,<id> for more than one" if choices else "  --words <id> of each message of his on it"]
-                               + [f'  --words "{NOT_HIS}: <why>" when he asked for no part of it', ELSEWHERE]))
+    return behind(row, items, () if NOT_HIS in ids else ids)
 
 
 def sections(path):
@@ -169,7 +151,7 @@ def along(text, root):
         idents = [i for i in dict.fromkeys(ROW.findall(text)) if f"words {i}" not in text]
         items = obligations.store_state(root)[0] if idents else {}
         for row in [items[i] for i in idents if i in items]:
-            ids = needed(row, items, refuse=False) if row.get("words") or his_message(row) else []
+            ids = needed(row, items) if row.get("words") or his_message(row) else []
             if ids:
                 text += f"\nHis words on {row['id']}, whole: {write(root, row, items, ids)[0]} (on another machine: obligations.py words {row['id']})"
     except (Exception, SystemExit):

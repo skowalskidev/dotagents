@@ -36,9 +36,7 @@ identify synthetic handlers, host load and whether the measured path included in
 ## End-of-session learning
 
 Check learning coverage with `intent-ledger.sh learning-count` before archiving.
-The `note learning` command requires an ask since the previous learning note that
-is a bare go or skip, or the newest reconcile note has no `open:`/`blocked:` verdict and the note says
-`needs Simon: none` (`references/planning-and-tracking.md` § Close the session).
+When it runs unasked and when on his go: `references/planning-and-tracking.md` § Close the session.
 
 **Config lands only on the home machine.** `bin/config_home.py is-home` decides (identity
 `configHomeHost`, else the macOS machine); `bin/config-land-check.py` refuses anywhere else, so

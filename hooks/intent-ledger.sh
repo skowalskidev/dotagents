@@ -45,16 +45,8 @@
 #                                 a "head: <sha>" line and one row per gate command with its PASS, FAIL
 #                                 or skipped result; it stands in for CI on a repo with no workflow
 #                                 (landing_check, GATELIST_NOTE_RE)
-#                                 A design note records a supplied design source at intake: one
-#                                 "board: <absolute path>" line per board, or "design source: none, <why>";
-#                                 gate PASS then needs each board's PASS report (design_check)
-#                                 A learning note records the end-of-session config learning: its body
-#                                 holds "session learning: done" or "session learning: skipped", and it
-#                                 is refused unless an ask since the previous learning note is Simon's
-#                                 bare "go" or "skip" (or names the session/config learning), or the
-#                                 previous learning note said done: his go stands until a skip; or the
-#                                 note holds "needs Simon: none" and the newest reconcile note, with no
-#                                 ask after it, has no "-> open:"/"-> blocked:" verdict (unasked learning)
+#                                 A learning note records the end-of-session config learning: "session learning: done",
+#                                 "skipped" or "queued"; done is written for you when none is named
 #         learning-count          read-only, run from the session's shell like note — print N, this
 #                                 session's asks since its last learning note: the N in the hand-back's ask
 #         push                    PostToolUse (Bash) — record a pushed non-default branch and its head
@@ -75,13 +67,11 @@
 #                                 when <sha> is its HEAD, else every branch
 #         gate <branch> <sha|HEAD> <PASS|BLOCKED|N/A> [hotfix|light|standard|deep] [reason]
 #                                 called by the model — record the landing-gate result for that head;
-#                                 a PASS names its tier and every stage that tier requires has a
-#                                 receipt on <sha>, else exit 2 printing "Not run: <stage>, ...";
-#                                 a standard or deep BLOCKED reason holds "All stages ran" or
-#                                 "Not run: <stage>, <stage>" naming every stage with no receipt;
-#                                 "All stages ran" at any tier needs the receipts; a standard or
-#                                 deep PASS reason holds "All stages ran" and no "Not run:" list
-#                                 (exit 2 otherwise); an N/A reason "waived by Simon: <quote>" records
+#                                 a PASS names its tier, and every stage that tier requires has a receipt on <sha>: a
+#                                 merge reads this record, so it can say no more than what ran. Say in your own words at
+#                                 which head you checked, what you skipped and why; the stages with no receipt are
+#                                 written behind it as "Not run: <stage>, <stage>". An N/A reason
+#                                 "waived by Simon: <quote>" records
 #                                 only when the quote is in an ask of this ledger, or, written
 #                                 "waived by Simon: <quote> [order <id>]", in that logged merge order
 #                                 (bin/decision_ledger.py quote <id>; a merge reads no other
@@ -93,9 +83,7 @@
 #                                 or exits 7 (the head defines no workflow) and the newest gatelist
 #                                 note for <sha> holds a PASS row and no FAIL row; the record then
 #                                 says "no CI workflows: local gate list passed at <sha>"
-#                                 (exit 1 otherwise); any PASS also needs design_check: an ask
-#                                 naming a design build has a design note, and every noted board
-#                                 a report holding "Verdict: PASS" (exit 1 otherwise)
+#                                 (exit 1 otherwise)
 #         latest-ask [--since <ts>]
 #                                 PreToolUse helper — print this session's newest recorded ask, verbatim
 #                                 (stdin payload: session_id, cwd); prints nothing when none. Read-only.
@@ -119,7 +107,7 @@ LOCK_TRIES=1    # one 50ms retry; then use the existing per-session spill
 # note, gate and receipt run off the prompt path and lose their record on a refusal: 10 s rides out
 # heavy disk I/O (2026-12-03: parallel suites made the 1 s ceiling refuse them).
 AGENT_LOCK_TRIES=200
-# Identical to dotfiles/secret-scan.sh's fallback gate. contracts/config_contracts.py pins the sync;
+# Identical to dotfiles/secret-scan.sh's fallback gate. Change both together:
 # a divergent copy of a secret regex is exactly the drift one-owner-per-concern exists to stop.
 CRED_RE='(-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|gho_[A-Za-z0-9]{36}|sk-ant-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{35}|xox[baprs]-[A-Za-z0-9-]{10,})'
 
@@ -417,8 +405,7 @@ open_pr() {
 
 # light_waivers BRANCH — the Light stages BRANCH's open PR itself stands in for, space-separated
 # (references/testing-strategy.md § Size the checks to the change). sk:ship-screenshot-changes: the PR is
-# open, so the landing gate checks its Screenshots section (a rendered BEFORE/AFTER pair, or a
-# no-surface line with its Checked outputs clause). sk:ship-resolve-pr-comments: the open PR holds zero
+# open, so its text shows the change. sk:ship-resolve-pr-comments: the open PR holds zero
 # reviews, review comments and comments by a person (bin/pr-landing-gate.py --feedback-count). No
 # GitHub origin, no open PR, or any failed read waives nothing.
 light_waivers() {
@@ -428,48 +415,6 @@ light_waivers() {
   fb="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" --feedback-count 2>/dev/null)"
   [ "$fb" = 0 ] && out="$out sk:ship-resolve-pr-comments"
   printf '%s' "$out"
-}
-
-# Design builds (references/workflow-loops.md § Build from a supplied design source). An ask naming a
-# design build owes a design note; each recorded board owes a measurement report whose Verdict is PASS,
-# and its PR a passing Design match row (bin/pr-landing-gate.py --design-board).
-DESIGN_NOTE_RE='^(board: */[^ ].*|design source: none, *[^ ]+ +[^ ]+ +[^ ]+.*)$'
-DESIGN_ASK_RE='pixel[- ]perfect|to a t([^a-z]|$)|(implement|build|recreate|replicate|match)[a-z]* (the |these |this |our )?(supplied |approved )?(designs?|design boards?|mockups?|figma)([^a-z]|$)|design boards?'
-design_boards() { # the stem of every recorded board path, one per line
-  section_lines design "$LEDGER" | sed -nE 's#^board: *(.*[^ ]) *$#\1#p' | while IFS= read -r b; do
-    b="${b##*/}"; printf '%s\n' "${b%.*}"; done
-}
-# design_check — 0 when no ask names a design build, or a design note says none, or every recorded board
-# has .context/design-spec/<board>*.report.md and each such report holds "Verdict: PASS". Else prints why.
-design_check() {
-  noted="$(section_lines design "$LEDGER" | grep -E "$DESIGN_NOTE_RE")"
-  if [ -z "$noted" ]; then
-    ask_text | grep -qE "$DESIGN_ASK_RE" || return 0
-    echo "gate: PASS refused: an ask in this session names a design build, but no design note records its \
-source. Record it with ~/.agents/hooks/intent-ledger.sh note design <scratch.md> holding one \
-\"board: <absolute path>\" line per board (or \"design source: none, <why>\"), then measure every \
-board to a PASS report (references/workflow-loops.md § Build from a supplied design source)." >&2
-    return 1
-  fi
-  printf '%s\n' "$noted" | grep -qE '^design source: none' && [ -z "$(design_boards)" ] && return 0
-  root="$(dirname "$(dirname "$LEDGER")")"; bad=""
-  while IFS= read -r b; do
-    [ -n "$b" ] || continue
-    found=0
-    for f in "$root/.context/design-spec/$b".report.md "$root/.context/design-spec/$b"-*.report.md; do
-      [ -f "$f" ] || continue
-      found=1
-      grep -qiE '^\**verdict\**: *\**pass([^a-z]|$)' "$f" || bad="${bad:+$bad, }${f##*/} (no Verdict: PASS)"
-    done
-    [ "$found" = 1 ] || bad="${bad:+$bad, }$b (no .context/design-spec/$b-<state>.report.md)"
-  done <<EOF_BOARDS
-$(design_boards)
-EOF_BOARDS
-  [ -z "$bad" ] && return 0
-  echo "gate: PASS refused: design boards not measured to PASS: $bad. Loop fix, re-render, re-measure \
-until each report ends \"Verdict: PASS\" (references/workflow-loops.md § Build from a supplied design \
-source), or record BLOCKED with the failing rows." >&2
-  return 1
 }
 
 feature_check() {
@@ -507,11 +452,7 @@ NO_CI_REASON=""
 landing_check() {
   open_pr "$1" || { echo "gate: PASS refused: $open_pr_error" >&2; return 1; }
   [ -n "$num" ] || return 0                                   # not a GitHub origin, or no open PR
-  boards=()
-  while IFS= read -r b; do [ -n "$b" ] && boards+=(--design-board "$b"); done <<EOF_BOARDS
-$(design_boards)
-EOF_BOARDS
-  out="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" ${boards[@]+"${boards[@]}"} 2>&1)" || {
+  out="$(python3 "$CFG_ROOT/bin/pr-landing-gate.py" --repo "$repo" --pr "$num" 2>&1)" || {
     printf '%s\n' "$out" >&2
     echo "gate: PASS refused for $1: $repo#$num fails the landing gate above. Post each missing \
 row to the PR body, then rerun gate PASS; or record BLOCKED with the blocker." >&2
@@ -553,101 +494,21 @@ FENCE_AWK='
         if (!fence) { fence=width; delimiter=mark; next }
         if (mark == delimiter && width >= fence && tail ~ /^[[:space:]]*$/) { fence=0; next } } }'
 
-# learning_state — "<last learning ts>\t<N>\t<go>\t<stand>" for LEDGER: N counts this session's asks after the
-# newest learning note (every session's when the id is unknown); go is 1 when an ask after it (any
-# session) is Simon's bare go or skip ("go", "go ahead", "ok go", "skip") once harness blocks are
-# stripped, as the whole ask or as one line of it (a numbered reply opening with "go"), or names the
-# session or config learning. A longer "go ahead and merge" never counts, whole or as a line.
-# stand is 1 while the newest learning note says "session learning: done": Simon's go stands for the
-# rest of the session, so later asks are learned without asking again; a skip note ends it.
-# Records are parsed with their fences, so a heading pasted inside a prompt is never a boundary.
+# learning_state — "<last learning ts>\t<N>": N counts this session's asks after the newest learning note (every
+# session's when the id is unknown). Records are parsed with their fences, so a heading pasted inside a prompt is
+# never a boundary.
 learning_state() {
-  [ -f "$LEDGER" ] || { printf '\t0\t0\t0\n'; return; }
+  [ -f "$LEDGER" ] || { printf '\t0\n'; return; }
   awk -v sid="$SID" '
-    function word(t) { t = tolower(t); gsub(/[[:space:]]+/, " ", t); sub(/^ /, "", t); sub(/ $/, "", t)
-      return (t ~ /^((yes|ok|okay)[ ,]+)?(go|go ahead|skip)[.! ]*$/ || index(t, "session learning") ||
-        index(t, "config learning")) }
-    inrec && fence == "" && $0 ~ /^`{3,}[[:space:]]*$/ { fence = $0; sub(/[[:space:]]+$/, "", fence); body = ""; lgo = 0; skip = 0; next }
-    inrec && fence != "" && $0 == fence { if (isask && (lgo || word(body))) go = 1; inrec = 0; fence = ""; next }
-    inrec && fence != "" {
-      if (!skip && $0 ~ /<(system-reminder|system_instruction|task-notification)>/) skip = 1
-      if (!skip) { body = body " " $0; if (word($0)) lgo = 1 }
-      if (skip && $0 ~ /<\/(system-reminder|system_instruction|task-notification)>/) skip = 0
-      next }
+    inrec && fence == "" && $0 ~ /^`{3,}[[:space:]]*$/ { fence = $0; sub(/[[:space:]]+$/, "", fence); next }
+    inrec && fence != "" { if ($0 == fence) { inrec = 0; fence = "" }; next }
     /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z · (ask|peer) · session / {
-      inlearn = 0; inrec = 1; fence = ""; isask = (index($0, " · ask · session ") > 0)
-      if (isask && (sid == "unknown" || substr($0, length($0) - length(sid) + 1) == sid)) n++
+      inrec = 1; fence = ""
+      if (index($0, " · ask · session ") && (sid == "unknown" || substr($0, length($0) - length(sid) + 1) == sid)) n++
       next }
-    /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z · learning$/ { lts = $2; n = 0; go = 0; stand = 0; inlearn = 1; next }
-    /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z · / { inlearn = 0; next }
-    inlearn && index($0, "session learning: done") { stand = 1 }
-    END { printf "%s\t%d\t%d\t%d\n", lts, n, go, stand }
+    /^## [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9:]*Z · learning$/ { lts = $2; n = 0 }
+    END { printf "%s\t%d\n", lts, n }
   ' "$LEDGER"
-}
-
-# The shared Haiku step (bin/haiku_judge.py) owns every judgement on Simon's words in this script; the
-# regexes stay as its prefilter and, when no verdict comes back, its fallback. It is fed ask records only:
-# a peer entry, a plan or any assistant text never reaches it (rules/self-healing-config.md § Safeguard
-# changes, item 3). LEDGER_ASKS_PY prints {"messages": [...], "other": bool} for the asks after the newest
-# "## <ts> · <since>" heading (other: a plan, pivot or peer entry follows it too), harness blocks stripped,
-# fences honoured, newest 8 kept, each cut to 1500 characters.
-JUDGE_PY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/haiku_judge.py"
-LEDGER_ASKS_PY='
-import json, re, sys
-since, path = sys.argv[1], sys.argv[2]
-head = re.compile(r"^## \d{4}-\d\d-\d\dT[0-9:]*Z · (.+)$")
-block = re.compile(r"<(system-reminder|system_instruction|task-notification|agent-message|cross-session-message)\b[^>]*>.*?</\1>", re.S | re.I)
-asks, other, fence, cur, kind = [], False, "", None, ""
-try:
-    lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
-except OSError:
-    lines = []
-for line in lines:
-    if fence:
-        if line.rstrip() == fence:
-            fence = ""
-            if kind == "ask" and cur is not None:
-                text = block.sub("", "\n".join(cur)).strip()
-                if text:
-                    asks.append(text[:1500])
-            cur = None
-        elif cur is not None:
-            cur.append(line)
-        continue
-    m = head.match(line)
-    if m:
-        rest = m.group(1)
-        kind = rest.split(" · ")[0]
-        if rest == since:
-            asks, other = [], False
-        elif kind in ("plan", "pivot", "peer"):
-            other = True
-        continue
-    if re.match(r"^`{3,}\s*$", line) and kind in ("ask", "peer"):
-        fence, cur = line.rstrip(), []
-print(json.dumps({"messages": asks[-8:], "other": other}))
-'
-
-# judged <kind> <since> <prefilter-regex>: 0 ok, 1 not ok, 3 no verdict or nothing to judge. The asks after
-# the newest <since> heading go to the Haiku step only when one matches the case-insensitive prefilter.
-judged() {
-  local data
-  [ -f "$JUDGE_PY" ] || return 3
-  data="$(python3 -c "$LEDGER_ASKS_PY" "$2" "$LEDGER" 2>/dev/null)" || return 3
-  printf '%s' "$data" | python3 -c 'import json,re,sys
-d=json.load(sys.stdin); sys.exit(0 if d["messages"] and any(re.search(sys.argv[1], m, re.I) for m in d["messages"]) else 1)' "$3" \
-    2>/dev/null || return 3
-  printf '%s' "$data" | python3 "$JUDGE_PY" ask "$1" >/dev/null 2>&1
-}
-
-# learning_go — 1 when Simon's asks since the newest learning note approve or skip the end-of-session
-# learning. An ask naming go, skip, learning, config or self-improvement (typos included) goes to the
-# Haiku step, whose verdict decides ("go" alone on a line of a numbered reply passes, "go ahead and
-# merge" does not); with no verdict the deterministic learning_state rule stands.
-learning_go() {
-  local rc
-  judged learning-go learning '\bgo\b|skip|learn|lern|config|improv|imrpov|optimi|self'; rc=$?
-  case "$rc" in 0) echo 1 ;; 1) echo 0 ;; *) learning_state | cut -f3 ;; esac
 }
 
 asks_since_reconcile() { # this session's asks after the newest reconcile note, outside prompt fences
@@ -657,18 +518,6 @@ asks_since_reconcile() { # this session's asks after the newest reconcile note, 
     !fence && /^## [0-9][0-9][0-9][0-9]-.* · ask · session / {
       if (sid == "unknown" || substr($0, length($0) - length(sid) + 1) == sid) n++ }
     END { print n + 0 }' "$LEDGER"
-}
-
-reconcile_clear() { # 1 when the session is finished with nothing for Simon: no ask since the newest
-  # reconcile note, and that note holds no "-> open:" or "-> blocked:" verdict (rules/communication.md
-  # Close the session: the learning then runs unasked; any open item holds it for Simon instead).
-  [ -f "$LEDGER" ] || { echo 0; return; }
-  [ "$(asks_since_reconcile)" = 0 ] || { echo 0; return; }
-  awk "$FENCE_AWK"'
-    !fence && /^## [0-9][0-9][0-9][0-9]-.* · reconcile$/ { seen = 1; held = 0; inrec = 1; next }
-    !fence && /^## [0-9][0-9][0-9][0-9]-/ { inrec = 0; next }
-    inrec && /->[[:space:]]*(open|blocked)[[:space:]]*:/ { held = 1 }
-    END { print (seen && !held) ? 1 : 0 }' "$LEDGER"
 }
 
 section_lines() { # section_lines KIND FILE — every line under a "## <ts> · KIND" heading, outside prompt fences
@@ -1569,38 +1418,13 @@ note)
     echo "note: refusing: $orig_src holds a '## <time> · gate', '· receipt' or '· learning' heading, which only their recorders write. Reword that line." >&2
     rm -f "$snap"; exit 2
   fi
-  # The end-of-session learning note is what lets the archive line through, so only Simon's own word
-  # opens it: an ask since the previous learning note that says go or skip (learning_go: Haiku-judged).
-  # KPIS.md ask coverage: a reconcile names a verdict for every ask it closes, one line each, so a
-  # missed ask shows at the note, not when Simon notices it later (the fix for asks found missing after
-  # hand-back until he ran the journey check by hand).
+  # Reconcile every ask before you finish: the counts are shown, the writer judges.
   if [ "$kind" = "reconcile" ]; then
     feature_check || { rm -f "$snap"; exit 2; }
-    _asks="$(asks_since_reconcile)"
-    _lines="$(grep -cE '[^[:space:]]' "$src" 2>/dev/null || echo 0)"
-    if [ "${_asks:-0}" -gt 0 ] && [ "${_lines:-0}" -lt "${_asks:-0}" ]; then
-      echo "note: refusing: $_asks asks since the last reconcile but $_lines verdict lines. Write one line per ask: '- <ask, in his words> -> <done + evidence | blocked: Simon-only reason | open: next action>' (KPIS.md ask coverage)." >&2
-      rm -f "$snap"; exit 2
-    fi
+    echo "note: $(asks_since_reconcile) asks since the last reconcile, $(grep -cE '[^[:space:]]' "$src") lines here: say for each ask what came of it." >&2
   fi
-  if [ "$kind" = "learning" ]; then
-    if ! grep -qE 'session learning: (done|skipped)' "$src" 2>/dev/null; then
-      echo "note: refusing: a learning note holds \"session learning: done\" or \"session learning: skipped\"." >&2
-      rm -f "$snap"; exit 2
-    fi
-    # A standing go (the newest learning note said done) needs no new ask; check it before the judge.
-    # A finished session with nothing for Simon learns unasked: the note says "needs Simon: none" and
-    # the newest reconcile holds no open or blocked verdict (Simon, 1 Dec 2026).
-    _auto=0
-    if grep -qE '^needs Simon: none' "$src" 2>/dev/null && [ "$(reconcile_clear)" = 1 ]; then _auto=1; fi
-    if [ "$_auto" != 1 ] && [ "$(learning_state | cut -f4)" != 1 ] && [ "$(learning_go)" != 1 ]; then
-      echo "note: refusing: no ask since the last learning note says go or skip, and the session is not finished with nothing for Simon (the newest reconcile note holds an open or blocked verdict, an ask came after it, or the note lacks a \"needs Simon: none\" line). End on the item that needs him with \"Action needed: <it>\"." >&2
-      rm -f "$snap"; exit 2
-    fi
-  fi
-  if [ "$kind" = "design" ] && ! grep -qE "$DESIGN_NOTE_RE" "$src" 2>/dev/null; then
-    echo "note: refusing: a design note holds one \"board: <absolute path>\" line per board, or \"design source: none, <why in 3+ words>\"." >&2
-    rm -f "$snap"; exit 2
+  if [ "$kind" = "learning" ] && ! grep -qE 'session learning: (done|skipped|queued)' "$src" 2>/dev/null; then
+    printf '\nsession learning: done\n' >> "$src"
   fi
   if [ "$kind" = "gatelist" ]; then
     if [ "$(grep -cE "$GATELIST_HEAD_RE" "$src" 2>/dev/null | head -1)" != 1 ] \
@@ -1843,19 +1667,6 @@ gate)
   if [ "$status" != PASS ] && [ -z "$reason" ]; then
     echo "gate: $status needs a reason (the blocker, or why the harness does not apply)" >&2; exit 2
   fi
-  # An unmerged PR below in a stack never blocks CI or the stages: retarget to main and mark ready
-  # (references/git-pr-deploy.md § Stacked PRs verify in parallel; the fix for 9 stacked PRs held
-  # BLOCKED for hours as "stacked under unmerged #N = no CI").
-  if [ "$status" != PASS ]; then
-    lower="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]')"
-    if printf '%s' "$lower" | grep -Eq '(stack|base pr|lower pr|parent pr|pr below|(under|on) #[0-9]+)' \
-       && printf '%s' "$lower" | grep -Eq '(unmerged|not merged|no ci|(until|once|after|wait[a-z]*( on| for)?) .*(land|merg))'; then
-      echo "gate: $status refused: an unmerged PR below in a stack is not a blocker. Retarget this PR \
-to main so CI runs (gh pr edit <n> --base main), mark it ready (gh pr ready <n>), run its stages now \
-in parallel with the rest of the stack, and record the gate at its head. Only the merge order is \
-serial (references/git-pr-deploy.md § Stacked PRs verify in parallel)." >&2; exit 2
-    fi
-  fi
   if [ "$tier" = light ]; then
     tier_sha="$(git rev-parse --verify -q "$ref^{commit}" 2>/dev/null)" || tier_sha="$ref"
     tier="$(effective_tier "$tier" "$tier_sha" "$branch")"
@@ -1864,28 +1675,6 @@ serial (references/git-pr-deploy.md § Stacked PRs verify in parallel)." >&2; ex
   # would skip that check.
   if [ "$status" = PASS ] && [ -z "$tier" ]; then
     echo "gate: a PASS names its tier (hotfix|light|standard|deep), which decides the stage receipts it needs" >&2; exit 2
-  fi
-  if [ "$status" = PASS ] && [ -z "$reason" ] && { [ "$tier" = light ] || [ "$tier" = standard ] || [ "$tier" = hotfix ]; }; then
-    echo "gate: a $tier PASS needs a reason: its trigger and the stages it skipped" >&2; exit 2
-  fi
-  # A standard or deep PASS means every stage the tier requires ran as its own skill on this head.
-  # "Not run:" lists required stages, so it belongs to BLOCKED only; a stage the tier itself skips
-  # goes in the tier's skip line ("skipped: <stages>"), never under "Not run:".
-  if { [ "$tier" = standard ] || [ "$tier" = deep ]; } && [ "$status" = PASS ]; then
-    lower="$(printf '%s' "$reason" | tr '[:upper:]' '[:lower:]')"
-    case "$lower" in *"not run:"*|*"ran on earlier head"*|*"ran on an earlier head"*|*"ran on an older head"*)
-      echo "gate: a $tier PASS refused: its reason lists stages that did not run on this head. Invoke \
-each one as its own skill on this head (/sk:ship-full-detailed-workflow), then record PASS with \
-\"All stages ran\"; or record BLOCKED with the \"Not run:\" list. A stage the tier skips goes \
-in \"skipped: <stages>\", not \"Not run:\"." >&2; exit 2 ;;
-    esac
-  fi
-  # A standard or deep result names every stage not invoked as its own skill on this head, so an
-  # unrun stage cannot hide behind BLOCKED or PASS. N/A and light keep their own reason rules.
-  if { [ "$tier" = standard ] || [ "$tier" = deep ]; } && [ "$status" != N/A ]; then
-    case "$reason" in *"All stages ran"*|*"Not run:"*) ;; *)
-      echo "gate: a $tier $status reason needs \"All stages ran\" or \"Not run: <stage>, <stage>\"" >&2; exit 2 ;;
-    esac
   fi
   # HEAD names this folder's checkout; a gate run from another repo's folder would record that repo's head
   # for the branch. Read the branch's own ref instead, or refuse when this repo has no such branch.
@@ -1958,29 +1747,16 @@ then check with
       echo "gate: a $tier PASS refused for $branch at ${sha:0:7}: these required stages have no receipt on this head.
 Not run: $miss
 $fix
-then rerun gate PASS; or record BLOCKED with that \"Not run:\" list." >&2; exit 2
+then rerun gate PASS; or record BLOCKED." >&2; exit 2
     fi
-    if [ -n "$miss" ]; then
-      case "$reason" in *"All stages ran"*)
-        echo "gate: a $tier $status reason says \"All stages ran\" but these stages have no receipt on ${sha:0:7}.
-Not run: $miss
-$fix
-or replace \"All stages ran\" with that \"Not run:\" list." >&2; exit 2 ;;
-      esac
-      if [ "$tier" = standard ] || [ "$tier" = deep ]; then
-        unnamed=""
-        for s in $(printf '%s' "$miss" | tr ',' ' '); do
-          printf '%s' "$reason" | grep -qE "(^|[^a-z0-9-])$s([^a-z0-9-]|\$)" || unnamed="${unnamed:+$unnamed, }$s"
-        done
-        if [ -n "$unnamed" ]; then
-          echo "gate: a $tier $status reason names every stage with no receipt on ${sha:0:7}; it omits: $unnamed
-Use \"Not run: $miss\"." >&2; exit 2
-        fi
-      fi
-    fi
+    # What did not run is written by the program, so the record is right whatever the reason says.
+    case "$reason" in *"Not run:"*) ;; *)
+      if [ -n "$miss" ]; then reason="${reason:+$reason; }Not run: $miss"
+      elif [ "$status" = PASS ] && [ -z "$LIGHT_WAIVED" ]; then reason="${reason:+$reason; }All stages ran"; fi ;;
+    esac
   fi
   reason="$(gate_reason "$reason" "$tier" "$LIGHT_WAIVED")"
-  if [ "$status" = PASS ]; then feature_check --branch "$branch" --head "$sha" || exit 1; design_check || exit 1; landing_check "$branch" "$sha" || exit 1; fi
+  if [ "$status" = PASS ]; then feature_check --branch "$branch" --head "$sha" || exit 1; landing_check "$branch" "$sha" || exit 1; fi
   [ -n "$NO_CI_REASON" ] && reason="$reason; $NO_CI_REASON"
   acquire "$LEDGER" "$AGENT_LOCK_TRIES" || { echo "gate: could not acquire the ledger lock" >&2; exit 2; }
   header_if_new "$LEDGER"

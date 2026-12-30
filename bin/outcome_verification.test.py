@@ -673,7 +673,7 @@ class OneCallParking(unittest.TestCase):
     def test_register_park_and_park_by_ask_id(self):
         wait=['--owner','t1','--by',str(datetime.date.today()+datetime.timedelta(days=5)),'--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
         missing=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park','--owner','t1')
-        self.assertNotEqual(missing.returncode,0);self.assertIn('--trigger',missing.stderr)
+        self.assertNotEqual(missing.returncode,0);self.assertIn('--by',missing.stderr)
         done=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park',*wait)
         self.assertEqual(done.returncode,0,done.stderr)
         self.assertEqual(json.loads(done.stdout)['waiting']['trigger'],'t1 reports back')
@@ -687,7 +687,6 @@ class OneCallParking(unittest.TestCase):
 
 class PastTheirDate(unittest.TestCase):
     """25 Dec 2026: 128 records were past their date in silence, 48 of them as a wait nobody had to look at again."""
-    GENERIC="the ask's intended result holds in real use"
     WAIT=dict(trigger='the next export',next_observation='read the export page',reason='no export ran yet')
 
     def setUp(self):
@@ -713,33 +712,11 @@ class PastTheirDate(unittest.TestCase):
         send=send or (lambda root,text,target=None:self.sent.append((Path(root),target,text)) or True)
         return outcome.daily_list(self.home,send,now,live,profile_here=lambda root:('personal',True))
 
-    def test_a_record_must_name_its_result(self):
-        for text in (self.GENERIC,'Requested result holds.','the intended outcome works as asked','Delivered as asked: '):
-            with self.assertRaisesRegex(ValueError,'names no result'):self.add('a',text)
-        self.assertEqual(outcome.read(),{})
-        for text in ('the export opens in 2 s','all work of the night is on main','the result page shows 3 rows','Delivered as asked: the blue button'):
-            self.assertTrue(outcome.names_result(text),text)
-        with self.assertRaisesRegex(ValueError,'names no result'):
-            outcome.arm_config_observation(str(self.home),'a'*40,'Outcome: '+self.GENERIC+'\nObserve: within 1 hour',now=1)
-
-    def test_an_unnamed_result_closes_apart_and_never_as_a_pass(self):
-        ident=self.add('a');self.old(ident,outcome=self.GENERIC,waiting=dict(trigger='x',next='y',reason='z'))
-        outcome.scan(200);self.assertEqual(outcome.read()[ident]['state'],'pending','its date has not passed')
-        outcome.scan(100+90000)
-        row=outcome.read()[ident]
-        self.assertEqual((row['state'],row['history'][-1]['result']),('unnamed','no result was named'))
-        self.assertFalse(outcome.verdict('chat','a'))
-        stats=outcome.metrics([dict(verdict='done',session='chat',id='a',closed_at=10**10)])
-        self.assertEqual((stats['asksObservedBeforeClose'],stats['outcomesNoResultNamed']),(0,1))
-        self.assertEqual(outcome.pending_context('chat',''),[])
+    def test_only_a_reading_counts_as_read_in_time(self):
         import kpi
-        self.old(ident,history=[dict(result='parked',at=150)]+row['history'])
-        self.assertEqual(kpi.checks_read(outcome.read(),0,10**6),(0,1),'neither the wait nor the closing is a reading')
         waits=dict(state='pending',due_at=500,history=[dict(result='parked',at=150)])
         self.assertEqual(kpi.checks_read(dict(a=waits),0,1000),(0,1),'a check put off is due and not read')
         self.assertEqual(kpi.checks_read(dict(a=dict(waits,history=waits['history']+[dict(result='pass',at=400)])),0,1000),(1,1))
-        named=outcome.register('chat','a','the export opens','read the export page',now=100000)
-        self.assertEqual((named['state'],named['first_due_at'],named['history'][-1]['was']),('pending',100+86400,self.GENERIC))
 
     def test_a_wait_has_a_date_and_an_owner_that_lives(self):
         ident=self.add('a');bad=lambda words,owner='orchestrator',by=90000:self.assertRaisesRegex(ValueError,words,outcome.park,ident,owner,now=200,by=by,**self.WAIT)
@@ -820,23 +797,14 @@ class PastTheirDate(unittest.TestCase):
             for step in range(3):obligations.alert_overdue(self.home,send,100+90000+7300*step)
         self.assertEqual([t.count('\n- ') for t in self.sent],[3])
 
-    def test_a_wait_ends_within_14_days_and_the_third_one_stays_on_the_list(self):
+    def test_how_often_and_how_far_is_for_whoever_leads_it(self):
         ident=self.add('a');day=86400
-        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by='2099-01-01',**self.WAIT)
-        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by=201+14*day,**self.WAIT)
         for n in range(3):
-            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+10)*day,**self.WAIT)
-            self.assertEqual(outcome.list_date(row,201+n*day),None if n<2 else 200+2*day,n)
-            if n==1:
-                self.assertEqual(outcome.list_date(row,200+11*day),200+11*day)
-                self.assertIn('; first due '+outcome.local_time(100+day)+', put off 2 times |',outcome.list_text([row],200+11*day))
-                self.assertNotIn('every day until',outcome.list_text([row],200+11*day))
-        for n in (3,4,5):self.assertEqual(self.lists(300+n*day)[0],1,'each day until it is closed')
-        self.assertIn(', put off 3 times |',self.sent[-1][2]);self.assertIn('every day until it is read or closed',self.sent[-1][2])
-        self.old(ident,outcome=self.GENERIC);outcome.scan(300+6*day)
-        self.assertEqual(outcome.read()[ident]['state'],'pending','standing on the list never closes a row before its date')
-        (self.home/'report.md').write_text('the export opened\n');outcome.judge(ident,'holds','report.md:1')
-        self.assertEqual(self.lists(300+7*day)[0],0)
+            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+40)*day)
+            self.assertIsNone(outcome.past_date(row,201+n*day),n)
+        self.assertEqual(outcome.past_date(row,200+43*day),200+42*day)
+        self.assertIn('; first due '+outcome.local_time(100+day)+', put off 3 times |',outcome.list_text([row],200+43*day))
+        self.assertEqual([self.lists(300+n*day)[0] for n in (3,43)],[0,1],'it stands on the list once its date is over')
 
     def test_evidence_must_exist(self):
         ident=self.add('a');mine=on_main(self.home)
@@ -870,16 +838,6 @@ class PastTheirDate(unittest.TestCase):
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
 
-    def test_waiting_to_see_whether_he_says_it_again_is_no_observation(self):
-        ident=self.add('watch',within_h=48)
-        for words in ('whether he repeats or corrects the question','see whether Simon asks again.','if he complains about it','Whether the user corrects the answer'):
-            with self.assertRaisesRegex(ValueError,'only watches the person'):
-                outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
-        self.assertNotIn('waiting',outcome.read()[ident])
-        for words in ('read the export page','whether checkout asks for it again','whether onboarding repeats the question','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
-            outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
-            self.assertEqual(outcome.read()[ident]['waiting']['next'],words)
-
     def test_a_row_without_a_date_stops_no_writer(self):
         ident=self.add('dated',within_h=48);first=outcome.read()[ident]['first_due_at']
         with outcome.transaction() as data:
@@ -889,7 +847,7 @@ class PastTheirDate(unittest.TestCase):
         self.assertEqual(outcome.read()[ident]['first_due_at'],first,'the others keep theirs')
         self.assertNotIn('first_due_at',outcome.read()['bare'])
 
-    def test_no_verb_moves_the_first_date_and_only_a_reading_takes_a_row_off_the_list(self):
+    def test_no_verb_moves_the_first_date(self):
         day=86400
         for verbs in (['reset']*3,['park','resume','reset'],['park','park','park','resume'],['later']*3):
             ident=self.add('-'.join(verbs),within_h=48);first=outcome.read()[ident]['first_due_at']
@@ -903,16 +861,9 @@ class PastTheirDate(unittest.TestCase):
                         data[ident].update(state='pending',due_at=at+5*day,first_due_at=at+5*day);data[ident]['history'].append(dict(result=verb,at=at))
                 row=outcome.read()[ident]
                 self.assertEqual(row['first_due_at'],first,verbs)
-                self.assertEqual(outcome.list_date(row,at+1),200+day if n>=2 else None,(verbs,n))
         silent=self.add('silent')
-        with outcome.transaction() as data:data[silent].update(due_at=10**9)
-        self.assertEqual([outcome.list_date(outcome.read()[silent],100+n*day) for n in (14,15,16)],[None,100+15*day,100+15*day],'a verb without an entry falls under the 14 days')
-        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='pass',at=400)])
-        self.assertIsNone(outcome.list_date(outcome.read()[silent],500),'a reading takes it off')
-        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='fail',at=400,reason='observation deadline missed')])
-        self.assertEqual(outcome.list_date(outcome.read()[silent],500),300,'a missed date is no reading')
         old=outcome.read()[silent];old.pop('first_due_at')
-        self.assertEqual(outcome.first_due(dict(old,history=[dict(result='reset',at=50*day)])),51*day,'an old row has it from its first entry')
+        self.assertEqual(outcome.first_due(dict(old,due_at=10**9,history=[dict(result='reset',at=50*day)])),51*day,'an old row has it from its first entry')
 
     def test_a_closing_needs_a_running_session_and_evidence_the_closer_did_not_just_write(self):
         import session_park

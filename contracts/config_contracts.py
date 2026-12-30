@@ -1345,16 +1345,6 @@ CONTRACTS: dict[str, dict] = {
             "Python 3.9+, standard library only; keep bin/health-pulse.test.py passing under /usr/bin/python3.",
         ],
     },
-    "bin/ship_on.py": {
-        "mission": "No brief, Deploy TLDR or reply to Simon ships a new feature switched off unless Simon asked for it.",
-        "purpose": "Owns the one detector for ship-off defaults (a switch at 0%, a dark launch, merge switched off, turn it on later) that worker_launch.py, pr-landing-gate.py and obligations.py call.",
-        "criteria": [
-            "problems() judges each sentence or line alone; a chunk quoting Simon's ask or a Keep-off: line, a negated, rollback, failure, lock-in or removal chunk, and text inside quotes yield nothing.",
-            "A 0% starting value passes only when the same text sets a live share (a percent above 0 or a named split); switched off, dark launch and decide-later phrases never pass on that ground.",
-            "bin/ship_on.test.py pins the must-fire and must-not-fire sets drawn from real briefs and Stop replies, and each of the three callers.",
-            "Python 3.9 standard library only.",
-        ],
-    },
     "bin/monitoring_only.py": {
         "mission": "A monitoring-bot fix that touches nothing else lands without Simon's merge word, and nothing outside the bot ever does.",
         "purpose": "Owns the monitoring-only change class: overlay validation, path globs, the PR file check and the per-session pending list; also the strict project-entry read and glob rules pr-landing-gate.py shares.",

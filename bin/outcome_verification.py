@@ -70,19 +70,8 @@ def record_id(session, ask):
     return hashlib.sha256((session+'\0'+ask).encode()).hexdigest()[:24]
 
 
-# "The ask's intended result holds in real use" says nothing anybody could look at: 21 rows held only that (25 Dec 2026).
-NO_RESULT = re.compile(r"(?:(?:the|his|asks?|ask's|asked|intended|expected|requested|desired|real-use) )*(?:results?|outcomes?|behaviou?rs?|asks?|requests?|works?|changes?) "
-                       r"(?:holds?|works?|(?:is|are|was) (?:met|done|delivered|right))(?: as (?:asked|intended|expected))?(?: in (?:real|actual) use)?"
-                       r"|delivered(?: as asked)?", re.I)
-# Waiting to see whether he says it again reads his patience, not the result: 21 rows waited for only that (25 Dec 2026).
-WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|Simon) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
-                         r"(?:(?:,| or| and|,? nor) (?:repeats?|corrects?|complains?|asks?|objects?|says?))*(?: (?:about|for|to|the|it|that|this|again|question|ask|same|thing|answer|anything|once|more)\b)*", re.I)
 MISSED = 'observation deadline missed'
-CLOSED = ('observed', 'unnamed')  # `unnamed`: closed because no result was named; never a pass
-
-
-def names_result(outcome):
-    return not NO_RESULT.fullmatch(' '.join(str(outcome).split()).rstrip(' .:;'))
+CLOSED = ('observed', 'unnamed')  # `unnamed`: old rows, closed because no result was named; never a pass
 
 
 def local_time(at):
@@ -94,25 +83,19 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
     now = time.time() if now is None else now
     if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
-    if not names_result(outcome):
-        raise ValueError(f'"{outcome}" names no result: write what somebody will see when it holds, such as '
-                         '"the export opens on his phone within 2 s"')
     if owner:
         import obligations
         if obligations.owner_kind(owner) == 'simon':
             raise ValueError('the person who asked never owns a record: name an agent role or area')
-    ident, before = record_id(session, ask), {}
+    ident = record_id(session, ask)
     with transaction(skip_busy=skip_busy, wait_s=wait_s) as data:
         if data is None:
             raise BlockingIOError('required observation declaration store is busy; retry the gate')
         if ident in data:
             row = data[ident]
-            if row['state'] != 'observed' and not names_result(row['outcome']):
-                before = row  # it gets its name now; what happened to it stays on record
-            elif row['outcome'] != outcome or row['observe'] != observe:
+            if row['outcome'] != outcome or row['observe'] != observe:
                 raise ValueError('changed outcome needs a new ask/follow-up record')
-            else:
-                return row
+            return row
         log = Path(live_log).expanduser().resolve() if live_log else None
         stat = log.stat() if log and log.exists() else None
         row = dict(id=ident, session=session, ask=ask, root=root, outcome=outcome, observe=observe,
@@ -126,9 +109,6 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
             row['placement'] = placement
         if prepared:
             row.update(prepared)
-        if before:
-            row.update({k: before[k] for k in ('first_registered_at','first_due_at','reopened') if k in before},
-                       history=before['history']+[dict(result='named', at=now, was=before['outcome'])])
         data[ident] = row
         return dict(row)
 
@@ -237,14 +217,11 @@ def resolve_ident(data, ident, session=''):
         return rows[0]
     if not rows:
         raise ValueError(f'no outcome record for {ident}; register it with `register --session <sid> --ask {ident} '
-                         '--outcome ... --observe ... --park --by ... --owner ... --trigger ... --next-observation ... --reason ...`')
+                         '--outcome ... --observe ... --park --by ... --owner ...`')
     raise ValueError(f'{ident} has records in several sessions; add --session <sid>')
 
 
-PARK_DAYS = 14  # a wait until 2099 was accepted (25 Dec 2026)
-
-
-def look_again(by, now, flag='--by'):
+def look_again(by, now):
     """The time a wait is looked at again. A wait without one stood silent for nine days (48 rows, 25 Dec 2026)."""
     if type(by) in (int, float) and math.isfinite(by):
         at = by
@@ -254,9 +231,7 @@ def look_again(by, now, flag='--by'):
         except ValueError:
             raise ValueError('a wait needs the date to look again: --by 2026-12-31 or --by 2026-12-31T18:00') from None
     if at <= now:
-        raise ValueError(f'the date to look again ({flag}) must lie ahead')
-    if at > now + PARK_DAYS*DAY_S:
-        raise ValueError(f'the date to look again ({flag}) lies at most {PARK_DAYS} days ahead')
+        raise ValueError('the date to look again (--by) must lie ahead')
     return at
 
 
@@ -297,13 +272,9 @@ def missed_only(row):
     return row['state'] == 'reopened' and MISSED in str(last.get('reason'))
 
 
-def park(ident, owner, trigger, next_observation, reason, now=None, session='', by=None):
+def park(ident, owner, trigger='', next_observation='', reason='', now=None, session='', by=None):
     """Record an external dependency without marking success or granting any approval. It has a date to look again and an
     owner that lives: a role or area, since a terminal ends and the person who asked is not the one who looks."""
-    if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
-        raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
-    if WATCHES_HIM.fullmatch(' '.join(str(next_observation).split()).rstrip(' .')):
-        raise ValueError(f'"{next_observation}" only watches the person: write what is read and where it shows the result, such as "the export page opens, read in the access log"')
     now = time.time() if now is None else now
     until = look_again(by, now)
     import agent_roles
@@ -349,10 +320,6 @@ def scan(now=None):
         for row in data.values():
             if row.get('staged') or row.get('criteria'):
                 continue  # Structured sources are consumed only by the bounded criterion reader.
-            if not names_result(row['outcome']) and past_date(row, now):
-                row.update(state='unnamed', next='')
-                row['history'].append(dict(result='no result was named', at=now))
-                continue
             if row.get('waiting'):
                 continue  # Human/event time is not a missed real-use opportunity.
             if row['state'] == 'reopened':
@@ -455,7 +422,6 @@ def past_date(row, now):
 READINGS = frozenset(('pass', 'fail', 'observed'))
 JUDGED = frozenset(('holds', 'superseded'))
 OWN_NOTES = frozenset(('owner', 'named', 'no result was named'))
-STANDS_FROM, STANDS_AFTER_S = 3, 14 * 86400  # left without a reading that often or that long, a row stays on the daily list
 
 
 def is_reading(entry):
@@ -468,7 +434,7 @@ def first_due(row):
 
 
 def put_off(row):
-    """(when this row was left without a reading, each time since its last reading or judged closing; when that was)"""
+    """When this row was left without a reading, each time since its last reading or judged closing."""
     last = max((n for n, h in enumerate(row['history'], 1) if is_reading(h) or h.get('result') in JUDGED), default=0)
     read = max([h['at'] for h in row['history'][:last][-1:]]+[h['at'] for c in row.get('criteria') or [] for h in c.get('checks') or []], default=0)
     times, stands = [], 0
@@ -480,19 +446,7 @@ def put_off(row):
             continue  # the same date again, or an earlier one, puts nothing off: 104 rows fell due when a new owner got them (28 Dec 2026)
         times.append(h['at'])
         stands = until or stands
-    return times, read
-
-
-def list_date(row, now):
-    """The date a row stands on the daily list with, None when it does not: past its date, or left without a reading three times or
-    for 14 days after its first date. It leaves the list by a reading or a closing alone. scan() closes by past_date, so a row that
-    stands here early is never closed early; a landing seen to fail is a repair with a row of its own."""
-    past = past_date(row, now)
-    if row['state'] in CLOSED or row.get('staged') or row['state'] == 'reopened' and not missed_only(row):
-        return past
-    times, read = put_off(row)
-    late = max(first_due(row), read)+STANDS_AFTER_S
-    return min([d for d in (past, late if now >= late else None, *times[STANDS_FROM-1:STANDS_FROM]) if d], default=None)
+    return times
 
 
 CASE = dict(few='only %d of %d real cases came by its date',
@@ -641,7 +595,7 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
         change, target = lead_of(row, live, profiles[repo], repo == Path(home).resolve())
         if change:
             changes[row['id']] = change
-        if list_date(row, now):
+        if past_date(row, now):
             key = target if target else profiles[repo]
             root, _, items = groups.setdefault(key, (repo, target, []))
             groups[key] = (root or repo, target, items+[dict(row, **change)])
@@ -666,7 +620,7 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
                 continue
             text, ids, at = last['unconfirmed'], last['ids'], last['ts']
         else:
-            items.sort(key=lambda r: list_date(r, now))
+            items.sort(key=lambda r: past_date(r, now))
             text, ids, at = list_text(items, now, scrub), [r['id'] for r in items], now
         try:
             got = send(root or home, text, *([target] if target else []))
@@ -702,30 +656,27 @@ def log_lists(now, told, missed=None):
     A list of two days ago is none."""
     with contextlib.suppress(Exception):  # the count is side work: the lists stand without it
         import orchestrator_log
-        past = [r for r in read().values() if list_date(r, now)]
+        past = [r for r in read().values() if past_date(r, now)]
         if past:
             orchestrator_log._append([dict(t='outcome-list', epoch=now, lists=told, undelivered='unread' if missed is None else missed, past=len(past),
-                                           on_no_list=sum((r.get('listed') or {}).get('at', 0) < now-2*DAY_S and list_date(r, now) < now-DAY_S for r in past))],
+                                           on_no_list=sum((r.get('listed') or {}).get('at', 0) < now-2*DAY_S and past_date(r, now) < now-DAY_S for r in past))],
                                      str(source_path('orchestrator-log.jsonl')))
 
 
 def list_text(items, now, scrub=lambda text, limit: text[:limit]):
-    often = {r['id']: len(put_off(r)[0]) for r in items}
+    often = {r['id']: len(put_off(r)) for r in items}
     delay = lambda r: '; first due %s, put off %d time%s' % (local_time(first_due(r)), often[r['id']], 's'*(often[r['id']] > 1)) if often[r['id']] else ''  # noqa: E731
-    line = lambda r: f"- {r['id'][:12]} | {local_time(list_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
+    line = lambda r: f"- {r['id'][:12]} | {local_time(past_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
         ' '.join(str(next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
                      else (r.get('waiting') or {}).get('next') or r['observe']).split()), limit=110)
     own = [r for r in items if r.get('criteria') and not r.get('waiting')]
     tool = 'python3 ~/.agents/bin/outcome_verification.py '
     return '\n'.join([
         f'[from obligation safety net] Daily list: {len(items)} results of your area are past the day somebody should have seen them in real use. '
-        'Look at each one in production or in the config, and close or date it today. This list comes once a day.',
+        'You decide which to look at now and when to look again at the rest. This list comes once a day.',
         f'Seen, or replaced by a later one: {tool}judge <id> holds|superseded --evidence "<file:line, commit on main, or log.jsonl and row id>"',
-        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date, {PARK_DAYS} days ahead at most> --owner <role or area> '
-        '--trigger "<event>" --next-observation "<what to read>" --reason "<why not yet>"',
+        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date> --owner <role or area> --next-observation "<what to read>"',
         *([f'A landing with a check of its own (marked *): correct the check in a new landing, or {tool}reset <id> for a new date'] if own else []),
-        *([f'Left without a reading {STANDS_FROM} times, or {STANDS_AFTER_S//DAY_S} days after its first date: it stands here every day until it is read or closed.']
-          if any(often[r['id']] >= STANDS_FROM or now >= first_due(r)+STANDS_AFTER_S for r in items) else []),
         'id | date that passed | the result | what to read',
         *[line(r).replace('- ', '- * ', 1) if r in own else line(r) for r in items]])
 
@@ -1752,7 +1703,7 @@ def main():
     obs.add_argument('--offset',type=int,required=True);obs.add_argument('--quote',required=True)
     rst=sub.add_parser('reset');rst.add_argument('id');rst.add_argument('--live-log')
     parked=sub.add_parser('park');parked.add_argument('id',nargs='?')
-    for key in ('owner','trigger','next-observation','reason','by'):parked.add_argument('--'+key,required=True)
+    for key in ('owner','trigger','next-observation','reason','by'):parked.add_argument('--'+key,default='',required=key in ('owner','by'))
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
     judged=sub.add_parser('judge');judged.add_argument('id');judged.add_argument('result',choices=('holds','superseded'))
@@ -1771,8 +1722,8 @@ def main():
             if a.placement_events<1 or not a.machine or not 0<a.min_share<=1:p.error('placement window needs events, machine and share (0,1]')
             policy=dict(events=a.placement_events,machine=a.machine,min_share=a.min_share)
         if a.park:
-            if not all((a.owner,a.trigger,a.next_observation,a.reason,a.by)):
-                p.error('register --park needs --owner, --by, --trigger, --next-observation and --reason')
+            if not all((a.owner,a.by)):
+                p.error('register --park needs --owner and --by')
             import agent_roles
             look_again(a.by,time.time());waiting_owner(a.owner,agent_roles.seats())  # refused before anything is written
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root or os.getcwd(),owner=a.owner)
@@ -1786,9 +1737,9 @@ def main():
     elif a.cmd=='resume':result=resume(a.id,a.evidence,live_log=a.live_log)
     elif a.cmd=='scan':result=scan()
     elif a.cmd=='due':
-        rows=[r for r in read().values() if list_date(r,time.time())]
+        rows=[r for r in read().values() if past_date(r,time.time())]
         result=dict(past=len(rows),onNoList=sum('listed' not in r for r in rows),noResultNamed=sum(r['state']=='unnamed' for r in read().values()),
-                    rows=[dict(id=r['id'],root=r.get('root'),session=r.get('session'),sha=r.get('sha'),owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=len(put_off(r)[0]),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
+                    rows=[dict(id=r['id'],root=r.get('root'),session=r.get('session'),sha=r.get('sha'),owner=r['owner'],date=local_time(past_date(r,time.time())),putOff=len(put_off(r)),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
 

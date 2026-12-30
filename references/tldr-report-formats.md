@@ -633,7 +633,7 @@ the PR's `## TLDR` (the fix for a 14-row change table Simon had to ask for by na
 
 TEST: the fetched PR body's first heading is `## TLDR`, it holds a table whose header names Before,
 After and Why in that order, and a `**Do:**` line, and nothing else before `## 🚀 Deploy TLDR`.
-`bin/pr-landing-gate.py` checks this and owns the heading names.
+`bin/pr-landing-gate.py` owns the heading names.
 
 ## Part verdicts
 
@@ -659,7 +659,7 @@ change) posts no table and convenes no judges:**
 
 NUMBER: one row per part, each cell at most 20 words. TEST: every Standard or Deep build, adopt or
 rebuild hand-back and PR body carries the table with a link in every Mainstream practice cell and a position in every
-judge cell; `bin/pr-landing-gate.py` fails a posted section missing its columns or a link.
+judge cell.
 
 ## Block 1 · User journey
 

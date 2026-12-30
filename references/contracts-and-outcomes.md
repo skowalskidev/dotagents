@@ -82,9 +82,7 @@ The observation object has an agent `owner` and one entry per accepted criterion
 `test` and `isolation_test` (executed `job#step` names with distinct attributable verdicts), `signal`, `smoke_owner`,
 `cadence_seconds` (at least 300), and `deadline_seconds`. Its `check` is a typed object such as
 `{"field":"successful_requests","op":"ge","value":1}`. Its `producers` maps `smoke` and `real-use`
-to distinct query digests in the home broker's signed, registered, unmetered template set. A new or changing CI workflow can supply `workflow_plan`, a proposed YAML file under the ignored
-`.context/` directory. The plan freezes its Git blob before implementation and the gate checks the
-executed shipping workflow against that generation. A shared job step may serve many criteria with
+to distinct query digests in the home broker's signed, registered, unmetered template set. A shared job step may serve many criteria with
 distinct `test_case` and `isolation_test_case` IDs. The gate looks up the native Actions job log and
 requires the exact passing runner verdict inside that step's execution times. Individually named
 steps remain available for large logs. The accepted plan binds those definitions. Missing producer setup requires an agent-owned setup action before shipping.
@@ -98,11 +96,8 @@ PR, original merge SHA and, for batched releases, `production_deployment.sha`. T
 GitHub reader confirms the production deployment ID, exact promoted SHA, success time and containment of
 the merged change. The observer computes the verdict from the measured value. A provider without a verified
 deployment adapter remains outstanding with the smoke owner. `obligations.py product-observe` uses
-the same checks as the background reader. For a PR already open when this requirement first shipped,
-include its number as `existing_pr` in the plan. The reader verifies its creation time, repository, branch,
-base and head against the native provider and the first confirmed config push. It still requires actual CI
-and post-deploy measurements. The KPI marks that generation late and preserves the missing upfront credit.
-Recovery of an external merge also retains its missing upfront history.
+the same checks as the background reader. A plan written after the work had begun
+is taken and counted as late; the KPI keeps the missing upfront credit.
 
 A config landing whose commit text has an `Observe: <what to watch, by when>` line waits for somebody to see it in real use; any
 other landing is read by the next full suite on main (`bin/outcome_verification.py`). Source rotation and missing events remain

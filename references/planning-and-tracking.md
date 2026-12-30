@@ -309,10 +309,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
 - DO act on every OVERDUE line before anything else in the turn, or mark it:
   `obligations.py close <id|#N>... --evidence <sha|#PR|link>` or `obligations.py block <id|#N>... "<reason>"
   [--owner simon]`. A block resurfaces after 4 h; a merged or closed PR drops its rows; a new ledger line on the
-  thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`, at most 14 days
-  ahead; put off three times, or 14 days after its first deadline, the row stays overdue. The next-input digest uses the per-item evidence below.
-  A new next step on a row whose deadline is over (or ends within the 4 h) sets a new one without a flag: the time it names, else
-  24 h; each counts as put off once, and the same step again counts as none.
+  thread counts as progress. DO give a wait whose date you know that date: `--until <ISO time with its zone>`. The next-input digest uses the per-item evidence below.
+  A new next step on a row whose deadline is over (or ends within the 4 h) sets a new one without a flag: the time it names, else 24 h.
 - DO write into closing evidence only what you read this turn, "nothing ran after it" included. TEST: each `--evidence` names its read.
   Source: 2026-12-24, a closing said that no test ran there afterwards, unchecked.
 - DO close the ask for a removal he made by hand with `obligations.py close <id> --gone <path>` (repeat `--gone` per path): it
@@ -712,9 +710,7 @@ Owned by `rules/communication.md` § Close the session. Detail:
   `needs Simon: none`, then close the session's Herdr space (`references/parallelization.md` § Herdr
   spaces) as the last step. While anything needs him, run no learning: line 1 is `Action needed: <that
   thing>`, the session stays open for him to read and decide, and the learning runs once it clears. A
-  bare go or skip from him still runs or records it at any time. The note is refused unless an ask since
-  the previous learning note is a go or skip, or the newest reconcile note holds no `open:`/`blocked:`
-  verdict and the note says `needs Simon: none`. Check learning coverage before archiving. TEST: a session whose last
+  bare go or skip from him still runs or records it at any time. Check learning coverage before archiving. TEST: a session whose last
   reconcile is all `done` ends with the learning note and a closed Herdr space and never shows the go
   ask; a session with an unmerged PR or open decision shows that item and no learning note (the fix for
   a finished session that asked for go after Simon said everything was done). **His go stands for the rest of the session:** after a `done` note, run the learning
@@ -1035,8 +1031,7 @@ product's flow. The source's behaviour is the spec; the port reproduces it, neve
    and offer condition under the same locale and cohort. A successful purchase does not prove parity.
 2. **Accept the build on the parity table:** `| State | Source | Port | Test | Verdict |`, Source and
    Port each a `file:line`, one row per inventory row, Verdict `MATCH` or `CANT`, and a test per row
-   that drives that state on the port. Post it in the PR body as `## Parity`; `bin/pr-landing-gate.py`
-   fails a PR whose title or brief names a port without it.
+   that drives that state on the port. Post it in the PR body as `## Parity`.
 3. **List every deviation under `### Can't match, why`:** one line per `CANT` row naming the state and
    the platform policy or API that forbids the source's behaviour, with the owner's link (e.g. a store's
    billing policy page). Inside that limit keep the source's behaviour and change only the forbidden
@@ -1118,14 +1113,12 @@ wait began reopens it; only its deadline waits.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.
 
-DO name what somebody will see when the result holds: a sentence such as "the intended result holds" is refused.
-DO give each wait the date it is looked at again (`--by`, at most 14 days ahead; put off three times, it stays on the daily list) and a role or area as owner (`orchestrator`, `reviewer`,
-`sub-orchestrator:<area>`, or `sub-orchestrator` for the config); a live terminal is stored as its area. The person who asked
-and an agent that ended are refused as owner, and an ended owner's rows move to the lead of its area by themselves.
+DO name what somebody will see when the result holds, not "the intended result holds".
+DO give each wait the date it is looked at again (`--by`) and a role or area as owner (`orchestrator`, `reviewer`,
+`sub-orchestrator:<area>`, or `sub-orchestrator` for the config); a live terminal is stored as its area. An ended owner's rows move to the lead of its area by themselves.
 DO close or date every row of the daily list the day it comes. Each lead gets one list a day of its results past their date
 (`outcome_verification.daily_list`): `judge <id> holds|superseded --evidence '<file:line, commit on main, or log.jsonl and row id>'`, `park <id> --by <date> ...`,
 or `reset <id>` for a landing with a check of its own. `due` prints all of them.
-An old row that names no result closes on its date as `no result was named`, counted apart (`outcomesNoResultNamed`), never as a pass.
 A check without enough readings at its date says why: no real case came, or its log holds no such event or field, and then the
 check is wrong and goes to the config lead. NUMBER: 0 rows past their date on no list. TEST: `bin/outcome_verification.test.py` PastTheirDate.
 

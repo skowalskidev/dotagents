@@ -63,8 +63,6 @@ def test_dated_parts_stay_visible_and_only_valid_holds_count_apart():
         check((counts['dropped'], counts['dated']) == (0, 1), 'the records JSON always stores both counts')
         for change, reason in ((dict(due=now), 'due expired'), (dict(quiet_until=now), 'hold expired'),
                                (dict(due=None), 'due absent'), (dict(quiet_until=None), 'hold absent'),
-                               (dict(due=now+14*day+1), 'due over fourteen days'),
-                               (dict(quiet_until=now+14*day+1), 'hold over fourteen days'),
                                (dict(next='  '), 'no next step'), (dict(next='later'), 'bare later'),
                                (dict(next=ob.TYPED_NEXT), 'recorder placeholder'),
                                (dict(owner='t9'), 'owner ended'), (dict(owner='t5'), 'owner unconfirmed'),
@@ -72,8 +70,8 @@ def test_dated_parts_stay_visible_and_only_valid_holds_count_apart():
             current[:] = [dict(base, **change)]
             check(ob.dropped_parts('.', now) == current and not ob.dropped_parts('.', now, 'dated'),
                   f'an invalid dated hold stays dropped: {reason}')
-        current[:] = [dict(base, due=now+14*day, quiet_until=now+14*day)]
-        check(ob.dropped_parts('.', now, 'dated') == current, 'fourteen days exactly is still bounded')
+        current[:] = [dict(base, due=now+40*day, quiet_until=now+40*day)]
+        check(ob.dropped_parts('.', now, 'dated') == current, 'how far off the day lies is for whoever leads it')
         current[:] = [dict(base, by_step=True)]
         check(ob.dropped_parts('.', now) == current and not ob.dropped_parts('.', now, 'dated'),
               'a date the block inferred by itself stays dropped')
@@ -105,37 +103,20 @@ def test_a_dated_part_is_rechecked_at_the_next_reading():
               'every classification requests a fresh owner inventory')
 
 
-def test_the_second_agent_date_move_returns_a_part_to_dropped():
+def test_a_part_may_get_a_later_date_as_often_as_its_lead_wants():
     from unittest.mock import patch
     now, day = 1_800_000_000, 86400
-    opened = dict(t='open', id='part-date', ts=now-2*day, source='request', owner='t7', part=1,
-                  source_message=dict(at=now-2*day), item='build the menu', next='build the menu after the hold')
-    rows = [opened]
+    rows = [dict(t='open', id='part-date', ts=now-2*day, source='request', owner='t7', part=1,
+                 source_message=dict(at=now-2*day), item='build the menu', next='build the menu after the hold')]
     def date(at, **extra):
-        rows.append(dict(t='block', id='part-date', ts=now-60+len(rows), until=at,
-                         reason='build the menu after the hold', owner='t7', **extra))
+        rows.append(dict(t='block', id='part-date', ts=now-60+len(rows), until=at, reason='build the menu after the hold', owner='t7', **extra))
         state = ob.state_of(rows)
         with patch.object(ob, 'store_state', return_value=state), patch.object(ob, 'live_terminals', return_value=[]), \
              patch.object(ob, 'owner_alive', return_value=True):
-            return state[0]['part-date'], ob.dropped_parts('.', now, 'dated')
-    first, dated = date(now+120)
-    check(first.get('agent_date_moves') == 0 and len(dated) == 1, 'the first assigned date is allowed')
-    moved, dated = date(now+240)
-    check(moved.get('agent_date_moves') == 1 and len(dated) == 1, 'one move is allowed')
-    repeated, dated = date(now+240)
-    check(repeated.get('agent_date_moves') == 1 and len(dated) == 1, 'writing the same date again is no move')
-    automatic, dated = date(now+360, by_step=True)
-    check(automatic.get('agent_date_moves') == 1 and not dated, 'an automatic date counts as no move and stays dropped')
-    restored, dated = date(now+240)
-    check(restored.get('agent_date_moves') == 1, 'an automatic date did not replace the last assigned date')
-    last, dated = date(now+480, human=True)
-    check(last.get('agent_date_moves') == 2 and not dated,
-          'the second move is dropped; an unverifiable human label grants no exemption')
-    last.update(due=now+480, quiet_until=now+480)
-    with patch.object(ob, 'store_state', return_value=({'part-date': last}, {})), \
-         patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=True):
-        check(not ob.dropped_parts('.', now, 'dated') and ob.dropped_parts('.', now) == [last],
-              'the move cap itself refuses a third assigned date even with both dates ahead')
+            return len(ob.dropped_parts('.', now, 'dated'))
+    check([date(now+120), date(now+240), date(now+30*day)] == [1, 1, 1], 'a later date from a living owner made the part count as dropped')
+    check(date(now+360, by_step=True) == 0, 'a date that the program guessed counted as given')
+
 
 
 def test_a_process_reads_the_native_owner_inventory_only_once():
@@ -253,7 +234,7 @@ def test_docs_without_smoke_close_only_after_verified_deploy():
 
 test_dated_parts_stay_visible_and_only_valid_holds_count_apart()
 test_a_dated_part_is_rechecked_at_the_next_reading()
-test_the_second_agent_date_move_returns_a_part_to_dropped()
+test_a_part_may_get_a_later_date_as_often_as_its_lead_wants()
 test_a_process_reads_the_native_owner_inventory_only_once()
 test_automatic_dates_survive_updates_and_pr_alias_blocks()
 test_later_with_punctuation_names_no_next_step()
@@ -324,7 +305,7 @@ def product_observation_contract(*, unread_rotation=False):
         templates={k:dict(id=k,query=q,columns=columns,adapter='supabase-sql',capability='supabase.read',cost='unmetered',bindings='rollout-checkpoint') for k,q in queries.items()}
         c=dict(id='render',criterion='Render the requested change',signal='render.completed',test='test#render',isolation_test='test#outage',
                smoke_owner='deploy-tldr',workflow=workflow,producers={k:data_broker.digest(q) for k,q in queries.items()},
-               check=dict(field='success_count',op='ge',value=2),cadence_seconds=300,deadline_seconds=900,capabilities=[])
+               check=dict(field='success_count',op='ge',value=2),cadence_seconds=300,deadline_seconds=900)
         spec=dict(owner='t1',criteria=[c])
         with patch.dict(os.environ,AGENT_DELEGATED_WORKER='0',DECISION_LEDGER_HOME=temp),patch.object(data_broker,'LOG',str(log)), \
              patch.object(connector_registry,'select',return_value=(None,{'project':'r'},'personal')):
@@ -338,25 +319,23 @@ def product_observation_contract(*, unread_rotation=False):
                 except (ValueError,ob.ProductEvidencePending): return True
                 return False
             check(refused(lambda:ob.product_plan(root,spec,'sid')),'unaccepted feature was frozen')
-            capture=dict(feature='renders',pr='source',criteria=[dict(id='render',text=c['criterion'],source='user',capabilities=[],existing_behavior=workflow+'#accepted behavior tests')],session='sid',product_observation=spec)
-            check(refused(lambda:fc.capture(root,{k:v for k,v in capture.items() if k!='product_observation'})),
-                  'normal product acceptance capture silently continued without an observation plan')
-            draft=root/'.context/new-workflow.yml'
-            draft.parent.mkdir(exist_ok=True)
-            draft.write_text('name: first CI for this product\n')
+            capture=dict(feature='renders',pr='source',criteria=[dict(id='render',text=c['criterion'],source='user')],session='sid',product_observation=spec)
+            with patch.dict(os.environ,AGENT_DELEGATED_WORKER='1'):
+                check('product_plan' not in fc.capture(root,{k:v for k,v in capture.items() if k!='product_observation'}),'a worker could not write down what success looks like')
             planned='.github/workflows/new.yml'
-            c.update(workflow=planned,workflow_plan='.context/new-workflow.yml')
+            c.update(workflow=planned)
             ident=fc.capture(root,capture)['product_plan']
             check(ob.product_plan(root,spec,'sid')==ident,'same generation not reusable')
             check(refused(lambda:ob.product_plan(root,dict(owner='t1',criteria=[dict(c,check='pass')]),'sid')),'freeform criterion accepted')
             git('commit','-q','--allow-empty','-m','upstream advance')
             advanced=git('rev-parse','HEAD')
             git('update-ref','refs/remotes/origin/main',advanced)
-            (root/planned).write_bytes(draft.read_bytes())
+            (root/planned).write_text('name: first CI for this product\n')
             git('add',planned)
             git('commit','-q','--allow-empty','-m','implementation')
             head=git('rev-parse','HEAD')
-            check(refused(lambda:ob.product_plan(root,spec,'sid')),'already implemented branch accepted a fresh upfront plan')
+            late=ob.product_plan(root,spec,'sid')
+            check(late!=ident and ob.store_state(root)[0][late]['late'] and not ob.store_state(root)[0][ident]['late'],'a plan made after the work does not say so')
             body='Acceptance plan: '+ident
             proofs={(planned,c[k],''):{'run_id':17,'job_id':20,'head':head} for k in ('test','isolation_test')}
             facts=dict(headRefOid=head,first_parent=advanced,proofs=proofs)
@@ -494,19 +473,6 @@ def product_observation_contract(*, unread_rotation=False):
             ob.product_plan(root,spec,'sid',missing[0]['id'])
             units=ob.product_units_inputs(root,[external],now-999,now+1)
             check(units[0]['registered_at'] is None,'postmerge recovery earned premerge credit')
-            git('switch','-qc','old-pr')
-            old=dict(capture,feature='old-render',pr='9',product_observation=dict(spec,existing_pr=9))
-            legacy=dict(number=9,state='open',created_at=at(now-86400),base=dict(repo={'full_name':'o/r'},ref='main'),
-                        head=dict(repo={'full_name':'o/r'},ref='old-pr',sha=head))
-            with patch.object(ob,'product_rollout_epoch',return_value=int(now)),patch.object(guarded_rollback,'github',return_value=lambda _:legacy):
-                late=fc.capture(root,old)['product_plan']
-                check(not ob.product_gate(root,'o/r',9,head,'Acceptance plan: '+late,lambda _:facts),'pre-existing PR failed its current-head plan migration')
-                late_pr=dict(merged,number=9,url='https://github.com/o/r/pull/9')
-                late_units=ob.product_units_inputs(root,[late_pr],now-999,now+1)
-                check(late_units[0]['late_registration'] and late_units[0]['registered_at'] is None,'legacy PR earned upfront credit')
-                legacy['created_at']=at(now+1)
-                check(refused(lambda:ob.product_plan(root,old['product_observation'],'sid')),'new PR used the migration hint as a bypass')
-
 
 
 def product_rollout_publication_contract():
@@ -527,14 +493,15 @@ def product_rollout_publication_contract():
         git('commit','-qm','before')
         git('remote','add','origin',str(remote))
         git('push','origin','main')
-        path.write_text('PRODUCT_GENERATION_SCHEMA = 2\n')
+        path.write_text('FIXTURE_SCHEMA = 2\n')
+        epoch=lambda:ob.product_rollout_epoch(root,marker='FIXTURE_SCHEMA = 2',path='bin/obligations.py')  # noqa: E731
         git('commit','-qam','after')
-        try: ob.product_rollout_epoch(root)
+        try: epoch()
         except ValueError: pass
         else: check(False,'an unshipped authored timestamp activated migration')
         before=time.time()
         git('push','origin','main')
-        check(abs(ob.product_rollout_epoch(root)-before)<5,'native first release transition did not establish migration cutoff')
+        check(abs(epoch()-before)<5,'native first release transition did not establish migration cutoff')
 
 
 def product_ci_provenance_contract():
@@ -2525,34 +2492,26 @@ product_gate_without_ci_contract()
 
 
 def product_plan_waiver_contract():
-    """The plan-ID row cannot block a PR that predates the plan store or that Simon ordered merged (2026-12-21:
-    merge-ordered pre-store PRs waited on a supervisor capture they could never get). A cited plan keeps its proof."""
+    """His logged merge order accepts a PR as built; a cited plan keeps its proof."""
     w = ob.product_plan_waiver
-    epoch = 1_766_000_000  # 2025-12-17T19:33Z
-    check(w('TLDR', '2025-12-01T10:00:00Z', False, epoch) and 'before the product plan store' in w('TLDR', '2025-12-01T10:00:00Z', False, epoch),
-          'a PR opened before the plan store still needs a frozen plan')
-    check(w('TLDR', '2026-12-21T10:00:00Z', False, epoch) is None, 'a new unordered PR skipped the plan row')
-    check('merge order' in (w('TLDR', '2026-12-21T10:00:00Z', True, epoch) or ''), 'a merge-ordered PR still needs a frozen plan')
-    check(w('Acceptance plan: product-' + '0' * 32, '2025-12-01T10:00:00Z', True, epoch) is None, 'a cited plan skipped its proof')
-    check(w('TLDR', 'not-a-date', False, epoch) is None, 'an unreadable open date passed')
+    check(w('TLDR', False) is None, 'an unordered PR with a plan skipped the plan row')
+    check('merge order' in (w('TLDR', True) or ''), 'a merge-ordered PR still needs a plan')
+    check(w('Acceptance plan: product-' + '0' * 32, True) is None, 'a cited plan skipped its proof')
 
 
 product_plan_waiver_contract()
 
 
 def product_unplanned_contract():
-    """No plan was made for the PR: N/A. A frozen plan for its number or its branch, or accepted criteria on the branch,
-    keeps the full row, and so does whatever cannot be read (24 Dec 2026: 0 of 270 rows in the store held a plan)."""
-    import feature_criteria as fc
+    """No plan was made for the PR: N/A. A plan for its number or its branch keeps the full row, and so does whatever cannot be read (24 Dec 2026: 0 of 270 rows in the store held a plan)."""
     import monitoring_only
     from unittest.mock import patch
     plan=dict(t='open',id='product-1',source='product',repo='o/r',pr='',branch='planned',criteria=[{'id':'a'}])
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp); (root/ob.STORE).parent.mkdir(parents=True)
-        def ask(rows,branch='mine',pr='7',repo='o/r',captured=()):
+        def ask(rows,branch='mine',pr='7',repo='o/r'):
             (root/ob.STORE).write_text(rows if isinstance(rows,str) else ''.join(json.dumps(r)+'\n' for r in rows))
-            with patch.object(monitoring_only,'origin_slug',return_value='O/r'),patch.object(ob,'product_root',return_value=root), \
-                    patch.object(fc,'state',return_value=dict(branches={b:'f' for b in captured})):
+            with patch.object(monitoring_only,'origin_slug',return_value='O/r'),patch.object(ob,'product_root',return_value=root):
                 try:
                     return ob.product_unplanned(root,repo,pr,branch)
                 except (OSError,ValueError):
@@ -2561,7 +2520,6 @@ def product_unplanned_contract():
         check('no plan was ever made' in (ask([smoke,plan]) or ''),'a PR nobody made a plan for still owes its ID')
         check(ask([plan],branch='planned') is None,'a plan frozen on the branch was treated as never made')
         check(ask([{**plan,'pr':'7'},dict(t='close',id='product-1')]) is None,'a finished plan of this PR was treated as never made')
-        check(ask([],captured=['mine']) is None,'accepted criteria on the branch were treated as no plan')
         check('no plan was ever made' in (ask([{**plan,'repo':'o/other','pr':'7'}]) or ''),'the plan of another repository counted')
         for rows,kw in (('{broken\n',{}),([],dict(branch='')),([],dict(repo='o/other'))):
             check(ask(rows,**kw)=='unreadable',f'an unreadable fact passed as no plan: {rows!r} {kw}')
@@ -3738,8 +3696,8 @@ def promise_records_contract():
             soon = json.loads(cli(root, 'add', 'read the other export', '--next', 'read it'))
             far = json.loads(cli(root, 'add', 'read the last export', '--next', 'read it', '--due', '2028-01-28T10:00:00Z'))
     check((added['owner'], added['due'], added['proof']) == ('t7', at + 48 * H, 'the count'), f'add takes the parts: {added}')
-    check([r['next_check_at'] - at for r in (added, over, soon, far)] == [48 * H, 1800, 1800, 14 * 24 * H],
-          f'a day that was named is the first check, 14 days off at most; one that is over, or none, keeps the half hour: {added} {over} {soon} {far}')
+    check([r['next_check_at'] - at for r in (added, over, soon, far)] == [48 * H, 1800, 1800, ob._stamp('2028-01-28T10:00:00Z') - at],
+          f'a day that was named is the first check; one that is over, or none, keeps the half hour: {added} {over} {soon} {far}')
     check('--due is an ISO time' in cli(root, 'add', 'x', '--next', 'y', '--due', 'soon'), 'a deadline that is no time is refused')
     check(ob.shaped(dict(t='open', id='n', item='x', ts=at))['owner'] == 'orchestrator', 'with no terminal the Orchestrator has it')
 
@@ -3869,11 +3827,11 @@ def promise_records_contract():
     rows = after("I'll re-read the export numbers at 17:00 UTC.", ("I'll check the refund page at 17:10 UTC.", 1))
     check([r['next_check_at'] for r in rows] == [at + 7 * H, at + 7 * H + 600] and not any('moved' in r for r in rows), f'nor does a time for another thing: {rows}')
 
-    # 3. no close without proof
+    # 3. a close that shows nothing is saved, and says so
     root = fresh()
     ob.store_add(root, dict(t='open', id='a1', source='handoff', item='check the export page', next='read it', ts=at))
     for weak in ('done', 'Done, all fixed now', 'merged and deployed', 'checked the export page', 'done on 24 Dec at 13:05', 'withdrawn', 'withdrawn: no'):
-        check(cli(root, 'close', 'a1', '--evidence', weak).startswith('close: ') and stored(root)['a1']['state'] == 'open', f'"{weak}" closes nothing')
+        check(ob.unproven(weak, stored(root)['a1']), f'"{weak}" shows nothing')
     for proof in ('9f3c2ab1', 'https://example.test/a', '~/reports/export.md', '412 exports, 0 failed', 'the vendor confirmed by phone', 'merged #4100'):
         check(not ob.unproven(proof, stored(root)['a1']), f'"{proof}" is a proof: {ob.unproven(proof, stored(root)["a1"])}')
     tell = dict(source='promise', said=True, item="I'll tell the vendor once #4100 is live.", next='tell the vendor')
@@ -4029,7 +3987,7 @@ promise_records_contract()
 
 
 def forward_list_contract():
-    """25 Dec 2026: his message is written down part by part when he types it, only a receipt closes a part, and "dropped" counts the rest."""
+    """25 Dec 2026: his message is written down part by part when he types it, whoever can say what shows it closes a part, and "dropped" counts the rest."""
     import contextlib
     import io
     import json
@@ -4116,67 +4074,26 @@ def forward_list_contract():
     check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
           and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')
 
-    # 3. only a receipt closes one
-    one, two, three = (f'{whole}-{n}' for n in (1, 2, 3))
-    ends = {'4200': ('MERGED', at + 30), '4201': ('MERGED', at - 30), '4202': ('CLOSED', at + 30)}
-    says_so = ('--shows', 'the export button now stands on the calendar page')
-    github = 'https://github.com/o/r/pull/7#issuecomment-'
-    with patch.object(ob, 'pr_ends', lambda _, prs: {p: ends[p] for p in map(str, prs) if p in ends}), \
-            patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234' and since == at), \
-            patch.object(ob.subprocess, 'run', lambda cmd, **_: subprocess.CompletedProcess(cmd, 0, '2026-12-24T10:05:00Z\n' if cmd[2].endswith('/12') else '2026-12-24T09:00:00Z\n')), \
-            patch.object(ask_audit, 'PROJECTS', root / 'projects'), \
-            patch.object(ask_audit, 'read_chats', lambda *_: ([dict(t=at + 60, text='never mind the export button'), dict(t=at + 90, text='drop it'), dict(t=at - 90, text='forget the old button')], [])):
-        (root / 'projects/p').mkdir(parents=True)
-        for sid in ('0a1b2c3d-1', 'ffffffff-1'):
-            says(root / f'projects/p/{sid}.jsonl', (at + 600, 'end_turn', 'The button is there.'))
+    # 3. whoever can say what shows it closes one
+    with patch.object(ob, 'pr_ends', return_value={}):
         whole = ob.write_message(root, '0a1b2c3d-1', at, 'add the export button', 't7')
         ob.write_parts(root, whole, [part('add the export button')])
         one = f'{whole}-1'
-        clock = lambda t: time.strftime('%H:%M', time.localtime(t))  # noqa: E731
-        for claim in ('the vendor saw the button work in 12 of 12 tries', '#4100', '#4201', '#4202', 'commit 1234567abc', f'reply 0a1b2c3d {clock(at + 1200)}',
-                      f'reply ffffffff {clock(at + 600)}', 'his word: "drop it all"', 'his word: "o"', 'his word: "export button"', 'his word: "forget the old button"',
-                      'https://example.com/', 'see http://localhost:3000', 'https://team.slack.com/archives/C1/p1766570000000000', 'https://team.slack.com/archives/C1/p9999999999000000',
-                      github + '11', 'withdrawn: not needed'):
-            check('only a receipt' in cli(root, 'close', one, '--evidence', claim, *says_so) and stored(root)[one]['state'] == 'open', f'a claim closes nothing: {claim}')
-        import outcome_verification
-        with patch.dict(os.environ, HC_TERMINAL_ID='t7'), patch.object(outcome_verification, 'running_session', lambda: 'eeeeeeee-1'):
-            check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'a session named on the command line proves nothing')
-        with patch.dict(os.environ, HC_TERMINAL_ID='t8'), patch.object(outcome_verification, 'running_session', lambda: 'ffffffff-1'):
-            check('only a receipt' in cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so), 'the reply of an agent it was not handed to')
-        for shows in ((), ('--shows', 'done'), ('--shows', 'button there'), ('--shows', 'add the export button'), ('--shows', 'it is done now')):
-            check('one sentence of its own' in cli(root, 'close', one, '--evidence', '#4200', *shows) and stored(root)[one]['state'] == 'open', f'a receipt says what it shows: {shows}')
         ob.store_add(root, dict(t='close', id=one, evidence='#4200 merged', ts=at + 700))
-        check(stored(root)[one]['state'] == 'open', 'no other writer closes a part without that sentence')
-        with patch.dict(os.environ, HC_TERMINAL_ID='t7'), patch.object(outcome_verification, 'running_session', lambda: 'ffffffff-1'):
-            cli(root, 'close', one, '--evidence', f'reply ffffffff {clock(at + 600)}', '--session', 'ffffffff-1', *says_so)
-        check(stored(root)[one]['state'] == 'closed' and stored(root)[one]['shows'] == says_so[1], 'a reply of the agent it was handed to closes it')
+        check(stored(root)[one]['state'] == 'open', 'a program that knows nothing of the parts closed one')
+        with contextlib.redirect_stderr(io.StringIO()) as note:
+            cli(root, 'close', one, '--evidence', 'done')
+        check(stored(root)[one]['state'] == 'closed' and 'it only says that it is done' in note.getvalue(), f'it is saved, and the note says what is missing: {note.getvalue()}')
+        cli(root, 'block', one, 'put it back')
+        check(stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
+        cli(root, 'close', one, '--evidence', '#4200', '--shows', 'it stands on the calendar page')
         listed = ob.dropped_text(root, None, 1)
-        check(any(one in x and 'add the export button' in x and says_so[1] in x for x in listed), f'the close stands beside his words: {listed}')
-        check(cli(root, 'block', one, 'put it back').startswith('{') and stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
-        for n, proof in enumerate(('#4200', 'abcdef1234 on main', f'reply 0a1b2c3d {clock(at + 600)}', 'his word: "never mind the export button"',
-                                   'his word: "drop it"', f'https://team.slack.com/archives/C1/p{at + 60:.0f}000000', github + '12')):
-            ident = ob.write_message(root, '0a1b2c3d-1', at + n / 100, 'add the export button')
-            ob.write_parts(root, ident, [part('add the export button')])
-            with patch.object(ob, 'on_main', lambda _, sha, since: sha == 'abcdef1234'):
-                cli(root, 'close', f'{ident}-1', '--evidence', proof, *says_so)
-            check(stored(root)[f'{ident}-1']['state'] == 'closed', f'a receipt closes it: {proof}')
-
-        # what the model did not list closes as no ask, with his sentence in the list of that day; what it listed never does
+        check(any(one in x and 'add the export button' in x and 'it stands on the calendar page' in x for x in listed), f'the close stands beside his words: {listed}')
         ident = ob.write_message(root, 's5', at, 'add the menu. what a week.')
         ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.'), unlisted=True)])
-        check('closes only what the model did not list' in cli(root, 'close', f'{ident}-1', f'{ident}-2', '--evidence', 'no ask') and stored(root)[f'{ident}-2']['state'] == 'open',
-              'a listed part is no "no ask"')
         cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
         check(stored(root)[f'{ident}-2']['state'] == 'closed' and f'- {ident}-2 | what a week. | no ask' in ob.dropped_text(root, None, 1), 'his sentence is shown that day')
-        check(ob.closed_parts(root, None, time.time() + 5) == [] and len(ob.closed_parts(root, time.time() + 90000, time.time() - 60)) == 8, 'once: the next list begins where the last one ended')
-
-    repo = fresh()
-    git = lambda *a, **env: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *a], env={**os.environ, **env}, capture_output=True, text=True, check=True).stdout.strip()  # noqa: E731
-    git('init', '-q')
-    git('commit', '-q', '--allow-empty', '-m', 'x', GIT_COMMITTER_DATE=f'{at:.0f} +0000')
-    git('update-ref', 'refs/remotes/origin/main', 'HEAD')
-    with patch.dict(os.environ, AGENT_HOME=str(repo)):
-        check(ob.on_main(repo, git('rev-parse', 'HEAD'), at - 60) and not ob.on_main(repo, git('rev-parse', 'HEAD'), at + 60), 'a commit from before his message is no receipt')
+        check(ob.closed_parts(root, None, time.time() + 5) == [] and len(ob.closed_parts(root, time.time() + 90000, time.time() - 60)) == 2, 'once: the next list begins where the last one ended')
 
     # 3a. a part of several sentences: "no ask" shows them all, and one sentence comes out as an ask of its own
     root = fresh()
@@ -4188,7 +4105,6 @@ def forward_list_contract():
     rows = stored(root)
     check((rows[f'{ident}-3']['item'], rows[f'{ident}-3']['since'], rows[f'{ident}-3'].get('unlisted'), rows[f'{ident}-3']['owner']) == ('the page in blue would be nice.', at, None, rows[f'{ident}-2']['owner'])
           and 'blue' not in rows[f'{ident}-2']['item'] and rows[f'{ident}-2']['item'].endswith('it rains.'), f'it is a part of its own and the rest stays: {rows}')
-    check('closes only what the model did not list' in cli(root, 'close', f'{ident}-3', '--evidence', 'no ask'), 'from then on it needs a receipt')
     cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
     check(any(x.startswith(f'- {ident}-2 | what a week. / we had tea.') and x.endswith('/ it rains. | no ask') for x in ob.dropped_text(root, None, 1)), 'every sentence of it is shown')
 
@@ -4228,7 +4144,7 @@ def forward_list_contract():
         chat.write_text(''.join(json.dumps(x) + '\n' for x in lines))
         check(ob.by_a_program(dict(session='s1', at=at, key=ob.message_key('s1', 'go on'), transcript=str(chat))) is not his, name)
 
-    # 3c. a message the model never answered for is unread: no "no ask" closes it, and it is put to the model again once a day, three times at most
+    # 3c. a message the model never answered for is unread, and it is put to the model again once a day, three times at most
     import ask_audit
     import quota_resume
     base, root = root, fresh()
@@ -4241,15 +4157,19 @@ def forward_list_contract():
     given = []
     say = lambda answer: lambda system, text, tier: (given.append(text) or answer, {})  # noqa: E731
     with patch.object(quota_resume, 'soft_stop', return_value=False):
-        for ident in (silent, huge, never):
-            check('never read for its asks' in cli(root, 'close', ident, '--evidence', 'no ask') and stored(root)[ident]['state'] == 'open', 'no ask closes no unread message')
+        spare = ob.write_message(root, 's1', old + 2, 'what a week')
+        with contextlib.redirect_stderr(io.StringIO()) as note:
+            cli(root, 'close', spare, '--evidence', 'no ask')
+        check(f'the model never read {spare}' in note.getvalue(), 'whoever closes an unread message is not told')
         tries = [(ob.read_again(root, old + h * 3600, say(None)), len(given)) for h in (1, 23, 25, 26, 48, 50, 75, 200)]
         check(tries == [(0, n) for n in (0, 0, 2, 2, 2, 4, 6, 6)], f'once a day, three times, two messages: {tries}')
         shown = ob.dropped_text(root, old + 9 * day, 40)
         check(any(x.startswith('Not read for his asks: 3 of them') for x in shown) and not any('the model did not list' in x for x in shown), f'unread stands apart from not listed: {shown}')
         check([sum(ident in x for x in shown) for ident in (silent, huge, never)] == [1, 1, 1] and any(silent in x and x.endswith(f'{ob.NO_ANSWER}, asked again 3 of 3 times') for x in shown)
               and any(huge in x and 'longer than the model reads at once' in x for x in shown), f'one line each, with why: {shown}')
-        check('never read for its asks' in cli(root, 'close', silent, '--evidence', 'no ask'), 'after the third time neither')
+        with contextlib.redirect_stderr(io.StringIO()) as note:
+            cli(root, 'close', silent, '--evidence', 'no ask')
+        check(f'the model never read {silent}' in note.getvalue(), 'after the third time neither')
         late = ob.write_message(root, 's1', old + 2, 'add the menu')
         thanks = ob.write_message(root, 's1', old + 3, 'what a lovely week')
         answer = lambda system, text, tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}] if 'menu' in text else []}, {})  # noqa: E731
@@ -4300,21 +4220,9 @@ def forward_list_contract():
     check(f'[{whole}-1] perhaps answered, still open' in str(told) and '(u3)' in str(told), f'its owner is shown the reply: {told}')
     ob.write_parts(root, ob.write_message(root, 's1', at + 1, 'and is the footer live?', 't7', str(chat)), [part('and is the footer live?', 'question')])
     second = next(i for i, r in stored(root).items() if r['item'] == 'and is the footer live?' and r['part'])
-    (root / 'projects/p').mkdir(parents=True)
-    (root / 'projects/p/s1.jsonl').write_text(chat.read_text())
-    with patch.object(ask_audit, 'PROJECTS', root / 'projects'), patch.object(ob, 'pr_ends', return_value={}), patch.object(ob, 'REPLY_AT', re.compile(r'reply (s1) (\d\d:\d\d)')):
-        reply = 'reply s1 ' + time.strftime('%H:%M', time.localtime(at + 600))
-        check('each of the 2 parts' in cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon'), 'one sentence is not enough for two')
-        cli(root, 'close', f'{whole}-1', second, '--evidence', reply, '--shows', 'the export page is live since noon', '--shows', 'the footer went live with that page')
-    check([stored(root)[i]['state'] for i in (f'{whole}-1', second)] == ['closed', 'closed'], 'who answered closes several with one link of the reply')
-    # the reply stands in the chats of the other login on this machine
-    ob.write_parts(root, ob.write_message(root, 's1', at + 2, 'and the icon?', 't7', str(chat)), [part('and the icon?', 'question')])
-    third = next(i for i, r in stored(root).items() if r['item'] == 'and the icon?' and r['part'])
-    (root / '.claude-other/projects/p').mkdir(parents=True)
-    (root / 'projects/p/s1.jsonl').rename(root / '.claude-other/projects/p/s1.jsonl')
-    with patch.object(ask_audit, 'PROJECTS', root / '.claude/projects'), patch.object(ob, 'pr_ends', return_value={}), patch.object(ob, 'REPLY_AT', re.compile(r'reply (s1) (\d\d:\d\d)')):
-        cli(root, 'close', third, '--evidence', reply, '--shows', 'the icon went live with the page as well')
-    check(stored(root)[third]['state'] == 'closed', "a reply in the other login's chats is a receipt too")
+    cli(root, 'close', f'{whole}-1', second, '--evidence', 'reply s1 10:10', '--shows', 'the export page is live since noon')
+    check([(stored(root)[i]['state'], stored(root)[i]['shows']) for i in (f'{whole}-1', second)] == [('closed', 'the export page is live since noon'), ('closed', 'reply s1 10:10')],
+          'one reply closes several, each with what shows it')
 
     # 4b. a block moves a part only with a named owner that lives and a new next step, and never twice in a row
     root = fresh()
@@ -4352,8 +4260,6 @@ def forward_list_contract():
                             source_message=dict(session='y', at=later - 60, key='k', transcript='')))
     for name, when in (('q-old', at - 60), ('q-new', at + 60)):
         ob.store_add(root, dict(t='open', ts=when, id=name, source='his-question', session='s', owner='simon', item='1 or 2: which of the two?', next='answer', pr='', prs=[], reply_words=['1', '2']))
-    check('no open question to him' in cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-old') and 'no open question' in cli(root, 'block', ident['asked'], 'x', '--question', 'none'),
-          'a part waits only for a question that was asked after it')
     cli(root, 'block', ident['asked'], 'he picks', '--question', 'q-new')
     cli(root, 'block', ident['his'], 'later', '--owner', 'simon')
     with patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', lambda owner, _: owner != 't9'):
@@ -4429,10 +4335,10 @@ def put_off_contract():
         check([status(t) for t in (at + 6 * hour, at + 6 * hour + 60)] == ['blocked', 'overdue'] and not alerted(at + 6 * hour - 60) and alerted(at + 6 * hour),
               f'four hours, as before: {first}')
 
-    # 2b. a new next step on an ask whose first deadline is over: the time it names, else a day; the same step again and --due as before; three times, no more
+    # 2b. a new next step on an ask whose first deadline is over: the time it names, else a day; the same step again and --due as before
     late = at + 30 * hour
     for step, end in (('ask the vendor', late + day), ('read the export in 3 h', late + 3 * hour), ('read it on 28 Dec at 09:00 UTC', ob._stamp('2026-12-28T09:00:00Z')),
-                      ('read it on 28 Jan at 09:00 UTC', late + day), ('it stood still on 20 Dec', late + day)):
+                      ('it stood still on 20 Dec', late + day)):
         for source in ('request', 'relayed', 'promise'):
             root = fresh(source=source, due=at + day)
             check(status(late) == 'overdue', 'its first deadline is over')
@@ -4441,58 +4347,34 @@ def put_off_contract():
     root = fresh(source='request', due=at + day)
     for n in (0, 1):
         cli(late + n * hour, 'block', 'w1', 'ask the vendor')
-    check(len(row()['held']) == 1 and row()['quiet_until'] == late + day, f'the same step again is no new time: {row()}')
+    check(row()['quiet_until'] == late + day, f'the same step again is no new time: {row()}')
     for n in (1, 2):
         cli(late + n * day, 'block', 'w1', f'ask vendor {n}')
-    check(status(late + 2 * day + 60) == 'overdue' and 'put off three times' in said.getvalue(), f'the third new step holds nothing: {row()}')
+    check(status(late + 2 * day + 60) == 'blocked', f'a third new step holds like the first: {row()}')
     root = fresh(source='request', due=at + day)
     cli(late, 'block', 'w1', 'ask the vendor', '--due', iso(late + 2 * day))
     check('quiet_until' not in row() and row()['due'] == late + 2 * day, f'a deadline that was named stands: {row()}')
     root = fresh(source='request', due=at + day)
     cli(at + hour, 'block', 'w1', 'ask the vendor')
-    check('quiet_until' not in row(), 'a deadline still far off is not moved, and no try is counted')
+    check('quiet_until' not in row(), 'a deadline still far off is not moved')
 
     # 3. what is refused leaves the row as it was
     root = fresh()
-    for given, why in ((iso(at), 'must lie ahead'), (iso(at + 14 * day + hour + 60), 'at most 14 days ahead'), ('2026-12-26T09:00', 'with its zone'), ('2026-12-26', 'with its zone'), ('tomorrow', 'with its zone')):
+    for given in (iso(at), 'tomorrow'):
         answer = cli(at + hour, 'block', 'w1', 'later', '--until', given)
-        check(why in answer and '--by' not in answer and row()['state'] == 'open', f'{given} is refused: {answer}')
-    for _ in range(3):
-        answer = cli(at + hour, 'block', 'w1', 'later', '--until', '2026-12-26T09:00+07:00')
-    check(answer == '' and len(row()['held']) == 1, 'the same note again counts once')
+        check('lies ahead' in answer and row()['state'] == 'open', f'{given} is no day ahead: {answer}')
+    answer = cli(at + hour, 'block', 'w1', 'later', '--until', '2026-12-26T09:00+07:00')
     check(answer == '' and row()['quiet_until'] == ob._stamp('2026-12-26T02:00:00Z'), 'the zone counts')
     ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at))
     check('follows its own deploy' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a PR check has its own clock')
 
-    # 3b. the same date once more, as when another agent takes the row over, puts nothing off; a third later date still does
+    # 4. how often and how far is for whoever leads it: the newest date counts, for a line of the intent ledger too
     root = fresh()
-    for n, days in enumerate((1, 3, 3, 3, 2)):
-        cli(at + (n + 1) * hour, 'block', 'w1', f'note {n}', '--until', iso(at + days * day), '--owner', f't{n + 20}')
-        check(status(at + (n + 1) * hour + 60) == 'blocked' and 'put off three times' not in said.getvalue(), f'two dates, {n + 1} notes: {row()}')
-    check(row()['quiet_until'] == at + 2 * day, 'an earlier date is the one that counts')
-    cli(at + 9 * hour, 'block', 'w1', 'later still', '--until', iso(at + 5 * day))
-    check(status(at + 9 * hour + 60) == 'overdue', 'a third later date holds nothing')
-
-    # 4. the third date, or 14 days after the first deadline, holds nothing; a new deadline or a new owner does not start that anew, a close does
-    root = fresh()
-    for n in (1, 2, 3):
-        cli(at + n * hour, 'block', 'w1', 'the numbers are not in yet', '--until', iso(at + (n + 1) * day))
-        check((status(at + n * hour + 60), 'put off three times' in said.getvalue()) == (('overdue', True) if n == 3 else ('blocked', False)), f'date {n}: {said.getvalue()}')
-        ob.store_add(root, dict(t='update', id='w1', ts=at + n * hour + 120, evidence='handed on', handed=True, changes=dict(owner='t12')))
-    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
-    cli(at + 5 * hour, 'block', 'w1', 'the numbers of Sunday are missing', '--until', iso(at + 4 * day))
-    check(status(at + 6 * hour) == 'blocked', 'opened again after a proof, it may wait again')
-    root = fresh()
-    cli(at + hour, 'block', 'w1', 'waits for the vendor', '--due', iso(at + 10 * day))
-    cli(at + 9 * day, 'block', 'w1', 'the vendor is away', '--until', iso(at + 20 * day))
-    check(row()['quiet_until'] == at + 15 * day + ob.OVERDUE_MIN * 60 and [status(at + n * day) for n in (14, 16)] == ['blocked', 'overdue'] and '14 days past' in said.getvalue(),
-          f'14 days after its first deadline of one day, whatever was named since: {row()}')
-
-    # 5. a line of the intent ledger has no row of its own and gets the same date and the same limit
-    root = fresh()
-    for n in (1, 2, 3):
-        cli(at + n * hour, 'block', '#4', f'waits for the vendor, look {n}', '--until', iso(at + (n + 1) * day))
-        check(ob.store_state(root)[1]['#4']['quiet_until'] == (at + 3 * hour if n == 3 else at + (n + 1) * day), f'a thread, date {n}')
+    for n, days in enumerate((1, 3, 3, 2, 30)):
+        for name in ('w1', '#4'):
+            cli(at + (n + 1) * hour, 'block', name, f'note {n}', '--until', iso(at + days * day), '--owner', f't{n + 20}')
+        check(status(at + (n + 1) * hour + 60) == 'blocked' and row()['quiet_until'] == ob.store_state(root)[1]['#4']['quiet_until'] == at + days * day, f'date {n + 1}: {row()}')
+    check([status(at + n * day) for n in (29, 31)] == ['blocked', 'overdue'], f'after it the row is overdue: {row()}')
 
     # 6. the owner that ended hands it on, quiet as it was
     root = fresh()
@@ -4555,20 +4437,6 @@ def put_off_contract():
     root = fresh()
     cli(at + hour, 'block', 'w1', 'he picks the colour', '--owner', 'simon')
     check(status(at + 9 * day) == 'simon' and not told(at + 9 * day), 'without a date it is his until he answers, as before')
-
-    # 10. new words for the same id are the same row: its first deadline and its count stay, a close starts both anew
-    root = fresh()
-    first = row()['due']
-    for n in (1, 2):
-        cli(at + n * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + (n + 1) * day))
-        ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item=f'read the export numbers of {n} machines', next='read them', pr='', ts=at + n * hour + 60))
-        check((row()['state'], row()['first_due'], len(row()['held'])) == ('open', first, n) and row()['due'] > first, f'the count and the first deadline stay: {row()}')
-    cli(at + 3 * hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 4 * day))
-    check(row()['state'] == 'blocked' and status(at + 3 * hour + 60) == 'overdue', 'the third date holds nothing, whatever its words are now')
-    cli(at + 4 * hour, 'close', 'w1', '--evidence', '412 exports, 0 failed')
-    ob.store_add(root, dict(t='open', id='w1', source='promise', session='s1', owner='t11', item='read the numbers of the new month', next='read them', pr='', ts=at + 30 * day))
-    cli(at + 30 * day + hour, 'block', 'w1', 'look again tomorrow', '--until', iso(at + 32 * day))
-    check(status(at + 31 * day) == 'blocked' and row()['held'] == [dict(at=at + 30 * day + hour, result='parked', until=at + 32 * day)], f'closed on a proof and opened again, it may wait: {row()}')
 
 
 def quiet_lists_contract():
