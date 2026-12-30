@@ -837,21 +837,19 @@ ASKS_DOWN_ALARM_S = 6 * 3600  # this long without a good run of the ask check, a
 
 def paying_login(root: str, own: str) -> str:
     """The Claude login folder the ask and plan checks start on: the folder's own. At its soft stop, another plan of the balancer's
-    list that is signed in here, on the same work or personal side, with its use read and below its stop. With none, its own, and the
-    run says why it failed."""
+    list that is signed in here, whose login is listed for the folder's own profile, with its use read and below its stop. A login
+    listed nowhere is unknown and never moved to. With none, its own, and the run says why it failed."""
     try:
         import boundaries, quota_resume, subscription_balance as balance
-        side = boundaries.profiles().get(boundaries.folder_profile(root), {}).get('class')
-        if not side or not quota_resume.soft_stop('claude', folder=own):
+        listed = {a.casefold() for a in boundaries.profiles().get(boundaries.folder_profile(root), {}).get('emails') or []}
+        if not listed or not quota_resume.soft_stop('claude', folder=own):
             return own
-        facts = boundaries.identity()
-        work = {str(a).casefold() for a in [*(facts.get('workClaudeLogins') or []), facts.get('workEmail')] if a}
         for sub in balance.load_subs():
             if sub['provider'] != 'anthropic':
                 continue
             folder = balance.sub_folder(sub)
             address = str(quota_resume.login_address(folder) or '').casefold()
-            if (address and (address in work) == (side == 'work') and balance.signed_in_here(sub)
+            if (address in listed and balance.signed_in_here(sub)
                     and quota_resume.claude_windows(folder) and not quota_resume.soft_stop('claude', folder=folder)):
                 return folder
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -860,20 +858,36 @@ def paying_login(root: str, own: str) -> str:
 
 
 def asks_alarm(root, t: float, send) -> None:
-    """Once per outage: the ask check of this folder has failed for six hours with no good run between, and its Orchestrator is
-    told. Counted from the first failure: the check runs hours apart, so one failed run after a quiet stretch is no outage."""
+    """Once per outage, its Orchestrator is told that the ask check of this folder has failed for six hours with no good run
+    between, or has not run at all: its last good run is over a day old and six hours after a pass offered it nothing has run.
+    Failures count from the first one: the check runs hours apart, so one failed run after a quiet stretch is no outage."""
     import auditor, boundaries
     runs = auditor.check_runs(root)
-    if not runs or runs[-1].get('ok'):
+    if not runs:
         return
-    good = max((r['at'] for r in runs if r.get('ok')), default=0)
-    since = min((r['at'] for r in runs if r['at'] > good), default=t)
+    good = max((r['at'] for r in runs if r.get('ok')), default=None)
+    failed = not runs[-1].get('ok')
+    if not failed and t - good < auditor.STALE_S:
+        return
     stamp = state_dir() / 'asks-alarm.json'
     told, key = read_json(stamp) or {}, boundaries.folder_profile(str(root)) or str(root)
-    if t - since < ASKS_DOWN_ALARM_S or told.get(key, since - 1) >= since:
+    if key in told and (good is None or told[key] > good):
         return
-    text = (f"His asks are not being checked: every run of the check has failed since {time.strftime('%d %b %H:%M', time.localtime(since))} "
-            f"({runs[-1].get('error') or 'some model calls failed'}). Nothing is closed or hidden by this. "
+    day = lambda at: time.strftime('%d %b %H:%M', time.localtime(at))  # noqa: E731
+    if failed:
+        since = min((r['at'] for r in runs if good is None or r['at'] > good), default=t)
+        if t - since < ASKS_DOWN_ALARM_S:
+            return
+        what = f"every run of the check has failed since {day(since)} ({runs[-1].get('error') or 'some model calls failed'})"
+    else:  # the first pass after a quiet stretch starts the check; only one that changed nothing is an outage
+        seen = f'offered:{root}'
+        if told.get(seen, [None])[0] != good:
+            atomic_file.write_text(stamp, json.dumps({**told, seen: [good, t]}))
+            return
+        if t - told[seen][1] < ASKS_DOWN_ALARM_S:
+            return
+        what = f"no run of the check has finished since {day(good)}, no good run for over a day"
+    text = (f"His asks are not being checked: {what}. Nothing is closed or hidden by this. "
             'The runs: python3 ~/.agents/bin/ask_audit.py report')
     if send(Path(root), text) is not False:  # nobody there: the next pass tries again
         atomic_file.write_text(stamp, json.dumps({**told, key: t}))
@@ -910,6 +924,8 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
             if profile := boundaries.folder_profile(str(root)):
                 env.pop('CLAUDE_CONFIG_DIR', None)
                 env.update(v.split('=', 1) for v in boundaries.login_env(profile, 'claude'))
+            for key in boundaries.KEY_ENV['claude']:  # a key or token would pay instead of the folder's login
+                env.pop(key, None)
             own = env.get('CLAUDE_CONFIG_DIR', '')
             if (login := paying_login(str(root), own)) != own:
                 env.pop('CLAUDE_CONFIG_DIR', None)

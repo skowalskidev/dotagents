@@ -337,7 +337,7 @@ def test_only_routine_words_close_with_the_merge():
     before = dict(state='blocked', written=200)
     for said in ('Needs the API key rotated', 'Run the migration by hand', 'Three members need a refund', 'The price change needs his yes',
                  'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?', 'Merge 102',
-                 'And waits for merge 102'):
+                 'And waits for merge 102', 'Checks green ❌', 'Smoke PASS 🔴', 'CI green: no'):
         for owner in ('lead', 'simon'):
             rows, _ = settled_after(f'READY #101. {said}.', "waits for 'merge 101'", owner=owner, **before)
             kept = [r for r in rows.values() if r['state'] in ('open', 'blocked') and said in str(r.get('report'))]
@@ -3728,6 +3728,32 @@ def test_each_waiting_merge_gets_its_reading_in_turn():
         check(len(asked)==ob.DELIVERY_READS and len(got['skipped'])==9-ob.DELIVERY_READS,f'with time, a round reads its full number: {asked}')
 
 
+def test_a_merge_that_never_reads_does_not_take_every_turn():
+    """With one reading a round, one unread merge that never gets a result was first every time, ahead of all read ones."""
+    import guarded_rollback
+    from unittest.mock import patch
+    now=dt.datetime.fromisoformat('2026-12-30T12:00:00+07:00').timestamp()
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve(); subprocess.run(['git','-C',str(root),'init','-q'],check=True); (root/'.context').mkdir()
+        subprocess.run(['git','-C',str(root),'remote','add','origin','https://github.com/o/r.git'],check=True)
+        iso=lambda t: dt.datetime.fromtimestamp(t,dt.timezone.utc).isoformat()  # noqa: E731
+        with patch.object(ob,'register'), patch.object(ob,'product_rollout_epoch',return_value=0):
+            ob.note_product_merges(root,[dict(number=n,headRefOid='%040x'%(n+100),mergeCommit={'oid':'%040x'%n},url=f'https://github.com/o/r/pull/{n}',mergedAt=iso(now-3600+n)) for n in range(1,5)])
+        for item in ob.store_state(root)[0].values():
+            if item.get('pr') in ('2','3','4'):
+                ob.store_add(root,dict(t='product-delivery',id=item['id'],deploy=dict(state='pending'),smokes=[],no_smoke=''))
+        asked=[]
+        def route(argv):
+            asked.append(argv[1]); raise subprocess.TimeoutExpired('gh api',7)
+        first=[]
+        for n in range(4):
+            asked.clear()
+            with patch.object(guarded_rollback,'github',return_value=route),patch.object(ob.time,'time',return_value=now+n*300):
+                ob.observe_due_products(root,time.monotonic()+30,time.monotonic())
+            first.append(asked[0])
+        check(len(set(first))==4,f'four merges, four rounds of one reading: each had a turn: {first}')
+
+
 def test_the_deploy_failure_fixture_is_clock_independent_for_an_hour():
     import monitoring_only
     from unittest.mock import patch
@@ -3826,6 +3852,7 @@ def test_a_summary_counts_as_undelivered_only_after_a_whole_gap():
 test_a_red_production_deploy_of_anybody_is_one_row()
 test_a_deploy_reading_that_fails_says_why_and_becomes_a_row()
 test_each_waiting_merge_gets_its_reading_in_turn()
+test_a_merge_that_never_reads_does_not_take_every_turn()
 test_the_deploy_failure_fixture_is_clock_independent_for_an_hour()
 test_a_summary_counts_as_undelivered_only_after_a_whole_gap()
 

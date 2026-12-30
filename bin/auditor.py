@@ -65,15 +65,20 @@ def check_runs(root):
         return []
 
 
-def down_line(root):
-    """The one line a list of this folder starts with while the check of his asks fails: since when nobody looked, and why.
-    '' when the latest run was good, or the folder is not checked."""
+STALE_S = 30 * 3600  # a day, the longest wait between two runs, and six hours: a good run older than this is an outage
+
+
+def down_line(root, now=None):
+    """The one line a list of this folder starts with while nobody is checking his asks: since when, and why. The latest run
+    failed, or the last good one is old, whatever stopped the next. '' otherwise, and for a folder that is not checked."""
     mine = check_runs(root)
-    if not mine or mine[-1].get("ok"):
-        return ""
     good = max((r["at"] for r in mine if r.get("ok")), default=None)
+    failed = bool(mine) and not mine[-1].get("ok")
+    if not failed and (good is None or (now or time.time()) - good < STALE_S):
+        return ""
+    why = f"the check fails ({mine[-1].get('error') or 'some model calls failed'})" if failed else "no run of the check since then"
     return ("His asks were last checked " + (time.strftime("%d %b %H:%M", time.localtime(good)) if good else "never")
-            + f": the check fails ({mine[-1].get('error') or 'some model calls failed'}). A failed run closes and hides nothing.")
+            + f": {why}. Nothing is closed or hidden by this.")
 
 
 def model(system, text, tier=None, stub=None):

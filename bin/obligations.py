@@ -89,6 +89,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -2403,7 +2404,7 @@ def observe_due_products(root, deadline, share=None):
     again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
     unread.sort(key=waited)
     again.sort(key=waited)
-    order=[i for pair in itertools.zip_longest(unread,again) for i in pair if i]
+    order=sorted((i for pair in itertools.zip_longest(unread,again) for i in pair if i),key=waited)  # a tried one, read or not, goes back
     first=order[:DELIVERY_READS]
     turn={i['id'] for i in first}
     attempted=set()
@@ -3177,13 +3178,18 @@ ROUTINE = re.compile('(?i)' + '|'.join((
     r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
 
 
+GREEN_MARKS = '✅✔✓☑🟢'
+
+
 def beyond_merge(text, merged):
     """(the sentences of a report that are known routine, every other one). A question is never routine, nor is "merge 102"
     while 102 is not among the `merged` ones."""
     routine, more = [], []
     for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
         other = set(re.findall(r"(?i)\bmerge #?(\d+)", said)) - set(merged)
-        (more if other or '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+        left = ROUTINE.sub(' ', said)  # a word left over is news, and so is any sign but a green one
+        news = re.search(r"[^\W_]", left) or any(unicodedata.category(c) == 'So' and c not in GREEN_MARKS for c in left)
+        (more if other or '?' in said or news else routine).append(said)
     return ' '.join(routine), ' '.join(more)
 
 
