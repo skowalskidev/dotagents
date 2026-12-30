@@ -43,6 +43,36 @@ class Refused(unittest.TestCase):
     def test_v2_work_that_never_ran_stays_open_and_counts_once(self):
         self.assertEqual(self.counts(("Write", {"file_path": "/t/a.md"}, True), ("Write", {"file_path": "/t/a.md"}, True)), (1, 0, 0))
 
+    def test_a_chat_is_read_once_and_then_only_what_came_after(self):
+        """30 Dec 2026: the hourly look read three days of chats each time, gigabytes, and ran out of its time."""
+        path = Path(self.chat(("Bash", {"command": "make x"}, True), ("Bash", {"command": "make y"}, True), ("Bash", {"command": "make y"}, True),
+                              ("Write", {"file_path": "/t/a"}, True), ("Bash", {"command": "cat > /t/a"}, False)))
+        whole = [json.loads(line) for line in path.read_text().splitlines()]
+        for n, row in enumerate(whole):
+            row["uuid"] = f"u{n}"
+        kept, raw = path.parent / "kept.json", [json.dumps(r) + "\n" for r in whole]
+        look = lambda first=0, budget=60: b.still_open({"chat.jsonl": first}, kept, budget)  # noqa: E731
+        with mock.patch.object(b, "roots", return_value={path.parent}), mock.patch.object(b, "TAIL", 0):
+            path.write_text("".join(raw[:5]) + raw[5][:20])
+            self.assertEqual(look(), ({"chat.jsonl": {"u1", "u3"}}, 0), "a line still being written waits")
+            self.assertNotIn("make", kept.read_text(), "no command of a chat is kept")
+            path.write_text("".join(raw))
+            with mock.patch.object(b.json, "loads", side_effect=json.loads) as read:
+                self.assertEqual(look(), ({"chat.jsonl": {"u1", "u3", "u7"}}, 0), "another tool wrote the file: open")
+            self.assertEqual(read.call_count, 1 + 5, "the record of the last look and the five new lines")
+            self.assertEqual(look(len("".join(raw[:4])))[0], {"chat.jsonl": {"u5", "u7"}}, "asked from a later refusal on, that one stands for its call")
+            again = {"message": {"content": [{"type": "tool_use", "id": "z", "name": "Bash", "input": {"command": "make x"}}]}}
+            done = {"message": {"content": [{"type": "tool_result", "tool_use_id": "z", "content": "ok"}]}}
+            with path.open("a") as chat:
+                chat.write(json.dumps(again) + "\n" + json.dumps(done) + "\n")
+            self.assertEqual(look()[0], {"chat.jsonl": {"u3", "u7"}}, "it ran later")
+            self.assertEqual(b.still_open({"gone.jsonl": 0}, kept, 60), ({"gone.jsonl": None}, 0))
+            kept.unlink()
+            self.assertEqual(look(budget=-1), ({}, 1), "no time left: the next look goes on")
+            for _ in range(20):
+                got = look(budget=-1)
+            self.assertEqual(got, ({"chat.jsonl": {"u3", "u7"}}, 0), "each look gets further, so it ends")
+
     def test_a_call_paused_for_a_lookup_was_not_refused(self):
         path = Path(self.chat(("Bash", {"command": "make x"}, True)))
         path.write_text(path.read_text().replace(NO, NO + ". Reason: Auto mode paused this call because it needs a fact to judge it. This is not a denial"))

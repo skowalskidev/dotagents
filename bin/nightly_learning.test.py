@@ -799,6 +799,62 @@ def test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys():
 test_a_chat_that_moved_to_a_gone_or_foreign_folder_is_nobodys()
 
 
+def test_a_chat_is_read_once_and_then_only_its_new_lines():
+    """30 Dec 2026: the hourly look at the nightly run opened every chat whole, 46 s of a 50 s limit."""
+    with two_sides() as t:
+        m = t.m
+        login, read = m.passes()[0], []
+        chat = t.chat("grows", t.mine, t.plain, age_h=5)
+        old = lambda: os.utime(chat, (NOW - 5 * 3600,) * 2)  # noqa: E731
+        look = lambda: m.lag({}, {"claude-local": [chat]}, login)["unlearned"]  # noqa: E731
+        check(look() == 1, "a chat of this login counts")
+        kept = json.loads((m.RUNS / "chat-folders.json").read_text())
+        check(kept == {str(chat): [chat.stat().st_ino, chat.stat().st_size, [str(t.mine), str(t.plain)]]}, f"kept: {kept}")
+        m.FOLDERS.clear()  # the next process
+        with patch.object(m, "CWD", types.SimpleNamespace(findall=lambda part: read.append(len(part)) or [])):
+            check(look() == 1 and not any(read), f"nothing new, nothing read: {read}")
+        with chat.open("a") as out:
+            out.write(json.dumps({"cwd": str(t.work)}))
+        old()
+        check(look() == 0, "a line still being written counts already")
+        with chat.open("a") as out:
+            out.write("\n")
+        old()
+        m.FOLDERS.clear()
+        check(look() == 0 and m.chat_folders("claude-local", chat) == [str(t.mine), str(t.plain), str(t.work)], "the new folder takes it from this login")
+        (m.RUNS / "chat-folders.json").unlink()
+        m.FOLDERS.clear()
+        with patch.object(m, "FOLDERS_SAVE", 10):
+            m.folders_named(chat)
+        check((m.RUNS / "chat-folders.json").exists(), "a look that is ended before its end keeps what it read")
+        chat.unlink()
+        t.chat("other", t.mine, age_h=5)
+        m.lag({}, {"claude-local": [chat.with_name("other.jsonl")]}, login)
+        check(str(chat) not in json.loads((m.RUNS / "chat-folders.json").read_text()), "a chat that is gone leaves the list")
+
+
+test_a_chat_is_read_once_and_then_only_its_new_lines()
+
+
+def test_a_chat_start_takes_the_hourly_measure_until_the_next_run():
+    with two_sides() as t:
+        m, late = t.m, {"lagDays": 9.0, "unlearned": 3, "sources": {"claude-local": {"items": 3, "lagDays": 9.0}}}
+        bm = {"lastRun": "one"}
+        with patch.object(m, "load_bookmark", lambda: bm), patch.object(m, "lag", lambda *a: late), patch.object(m, "pending_count", lambda: 3):
+            m.status()
+        fine = {"lagDays": 0.0, "unlearned": 0, "sources": {}}
+        with patch.object(m, "lag", lambda *a: measured.append(1) or fine), patch.object(m, "pending_count", lambda: 0):
+            measured = []
+            check("9.0d old" in m.slo_warning(bm) and not measured, "the hourly measure is taken")
+            check(m.slo_warning({"lastRun": "two"}) == "" and measured, "a run since then: measured again")
+            measured.clear()
+            with patch.object(m, "now", lambda: NOW + 3 * 3600):
+                check(m.slo_warning(bm) == "" and measured, "an old measure is none")
+
+
+test_a_chat_start_takes_the_hourly_measure_until_the_next_run()
+
+
 def test_a_listed_chat_that_is_another_profiles_leaves_and_a_session_start_opens_none():
     with two_sides() as t:
         m, login = t.m, t.m.passes()[0]

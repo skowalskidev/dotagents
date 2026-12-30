@@ -96,6 +96,7 @@ PROPOSALS = RUNS / "proposals.md"
 PARKED = RUNS / "parked.jsonl"
 LESSONS = RUNS / "lessons.jsonl"
 WRITEBACK = RUNS / "remote-writeback.jsonl"
+LAG_READ, LAG_READ_S = RUNS / "lag-read.json", 2 * 3600  # what `status` measured last, for the chat starts until the next look
 LABEL = "com.agents.nightly-learning"
 PLIST = HOME / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 RUN_HOUR, RUN_MINUTE = 3, 30
@@ -260,9 +261,44 @@ def chat_folders(source: str, path: Path) -> list:
     if source != "claude-local":
         return []
     try:
-        return list(dict.fromkeys(json.loads(b'"' + raw + b'"') for raw in CWD.findall(path.read_bytes())))
+        return folders_named(path)
     except (OSError, ValueError):
         return []
+
+
+FOLDERS_SAVE = 128 * 1024 * 1024  # bytes read before what is known is written down
+FOLDERS = {}  # {file of what was read: {chat: [inode, bytes read, folders]}}, as this process has it; keep_folders() writes it
+
+
+def folders_named(path: Path) -> list:
+    """The folders of one chat, first one first. A chat only grows, so what was read stays in chat-folders.json and only the new lines are
+    read: every hourly look and every chat start read all chats, gigabytes, 46 s on a loaded machine (30 Dec 2026)."""
+    store = RUNS / "chat-folders.json"
+    if str(store) not in FOLDERS:
+        FOLDERS[str(store)] = _read_json(store, {})
+    known = FOLDERS[str(store)]
+    with path.open("rb") as chat:
+        stat, old = os.fstat(chat.fileno()), known.get(str(path))
+        if not old or old[0] != stat.st_ino or old[1] > stat.st_size:
+            old = [stat.st_ino, 0, []]
+        chat.seek(old[1])
+        new = chat.read()
+    whole = new.rfind(b"\n") + 1  # a last line still being written counts now and is read again
+    named = lambda part, some: list(dict.fromkeys([*some, *(json.loads(b'"' + raw + b'"') for raw in dict.fromkeys(CWD.findall(part)))]))  # noqa: E731
+    if whole:
+        known[str(path)] = old = [old[0], old[1] + whole, named(new[:whole], old[2])]
+        known["changed"] = known.get("changed", 0) + whole
+        if known["changed"] > FOLDERS_SAVE:
+            keep_folders()  # a first look that is ended goes on from here
+    return named(new[whole:], old[2])
+
+
+def keep_folders() -> None:
+    """Write down what folders_named() read, without the chats that are gone."""
+    for store, known in FOLDERS.items():
+        if known.pop("changed", False):
+            with contextlib.suppress(OSError):  # it is read again without it
+                _write_json(Path(store), {path: row for path, row in known.items() if os.path.exists(path)})
 
 
 def chat_side(source: str, path: Path):
@@ -631,6 +667,7 @@ def _queue(bm: dict, files: dict, keep=None, skipped: dict = None, unclear: dict
                                  for (m, p), why in judged if why == "unclear" or why and str(p) in again}
         if rows:
             out[name] = rows
+    keep_folders()
     return out
 
 
@@ -1695,10 +1732,13 @@ def status() -> dict:
     bm = load_bookmark()
     names = remote_names()
     further = {login.name: login_status(login) for login in passes() if login.further}
+    lg, pend = lag(bm), pending_count()
+    with contextlib.suppress(OSError):  # a chat start measures it itself then
+        _write_json(LAG_READ, {"at": now(), "run": bm.get("lastRun"), "lag": lg, "pending": pend})
     return {**({"profiles": further} if further else {}), "bookmark": str(BOOKMARK),
             "sources": {k: v.get("throughIso") for k, v in (bm.get("sources") or {}).items()},
             "machines": {k: v for k, v in names.items()},
-            "lag": lag(bm), "pending": pending_count(),
+            "lag": lg, "pending": pend,
             "slo": {"lagDays": LAG_SLO_DAYS, "pending": PENDING_SLO},
             "parked": sum(1 for _ in PARKED.open()) if PARKED.exists() else 0,
             "databaseRound": last_round(),
@@ -1717,8 +1757,13 @@ def login_status(login: Login) -> dict:
 
 def slo_warning(bm: dict) -> str:
     """The lag SLO alarm (KPIS.md): oldest unlearned ended session over LAG_SLO_DAYS, or over PENDING_SLO
-    ended Claude sessions without a record, or a lag nearing Claude Code's transcript deletion."""
-    lg, pend = lag(bm), pending_count()
+    ended Claude sessions without a record, or a lag nearing Claude Code's transcript deletion. A chat start waits for this, so it takes
+    what the hourly look measured since the last run: the measuring was 4.6 s of every start (30 Dec 2026)."""
+    read = _read_json(LAG_READ, {})
+    if 0 <= now() - read.get("at", 0) < LAG_READ_S and read.get("run") == bm.get("lastRun"):
+        lg, pend = read["lag"], read["pending"]
+    else:
+        lg, pend = lag(bm), pending_count()
     if lg["lagDays"] <= LAG_SLO_DAYS and pend <= PENDING_SLO:
         return ""
     worst = max(lg["sources"].items(), key=lambda kv: kv[1]["lagDays"], default=("-", {}))[0]
