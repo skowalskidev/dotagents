@@ -2067,7 +2067,7 @@ incident and maintenance history, zero source gaps and zero overlapping incident
 Its immutable `providers` inventory names unique allowed hosts and nonempty component/region IDs;
 the observed expected/checked counts must equal that inventory. A green current status cannot clear
 a historical window. Source readers remain bounded GETs through their verified read route, with
-quiet-window and deadline checks; the shared GitHub runner refuses mutation arguments on a read route.
+deadline checks; the shared GitHub runner refuses mutation arguments on a read route.
 
 DO keep `rollout-telemetry-diagnostic`, `rollout-config-diagnostic` and `rollout-audit-diagnostic`
 diagnostic only. They cannot satisfy required `rollout-telemetry-coverage`, `rollout-config-coverage`
@@ -2085,8 +2085,8 @@ different metric assessments separate; healthy assignment counts do not erase an
 DO set `switch` to an approved connector adapter, never arbitrary shell or SQL. The supplied
 `supabase-flag` adapter uses `provider`, `route`, `table`, `key`, `value`, `field` and `zero_value`
 (only 0 or false), on the resolved project's Supabase host. It checks one matching row, uses
-`handling=strict,max-affected=1`, refuses redirects and respects the route's read-only, on-demand,
-credential and quiet-window gates. An unavailable write route or unsupported adapter reports its
+`handling=strict,max-affected=1`, refuses redirects and respects the route's read-only, on-demand
+and credential gates. An unavailable write route or unsupported adapter reports its
 blocker; it never copies a key to a server or guesses a different write. Canonical boolean row keys
 remain booleans. Retain a signed home zero time; do not PATCH an already-zero flag or reset that time
 for cumulative pre-zero evidence. After zero, a fresh source window must start after that time and

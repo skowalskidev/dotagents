@@ -17,10 +17,6 @@ PROVIDER_COLUMNS = COMMON_COLUMNS | {"providers_expected", "providers_checked", 
 STATUS_HOSTS = {"status.supabase.com", "www.cloudflarestatus.com"}
 
 
-class Deferred(Exception):
-    """A quiet-window transition pauses the entire read until it can be retried."""
-
-
 def schema(adapter):
     columns = DEPLOY_COLUMNS if adapter == "github-deploy-history" else PROVIDER_COLUMNS
     return {c: ({"type": "string", "format": "date-time"} if c in ("window_start", "window_end", "coverage_start")

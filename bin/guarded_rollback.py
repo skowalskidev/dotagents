@@ -833,8 +833,6 @@ def github(cwd, capability="github.write", *, deadline=None, advisory_timeout=Fa
             continue
         provider, route_id = candidate["provider"], candidate["route"]
         root, raw, project = cr.locate(provider, route_id, cwd)
-        if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-            continue
         cli = raw.get("cli") or {}
         profile = cli.get("profile")
         if cli.get("name") != "gh" or not profile:
@@ -846,8 +844,6 @@ def github(cwd, capability="github.write", *, deadline=None, advisory_timeout=Fa
             cr.record(provider, route_id, "fail", cwd, reason="guarded rollback: named GitHub login unavailable")
             continue
         env = dict(base, GH_TOKEN=token.stdout.strip())
-        if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-            continue
         identity = subprocess.run(["gh", "api", "user"], env=env, capture_output=True, text=True, timeout=budget(15))
         try:
             login = json.loads(identity.stdout).get("login") if identity.returncode == 0 else None
@@ -859,8 +855,6 @@ def github(cwd, capability="github.write", *, deadline=None, advisory_timeout=Fa
         @contextlib.contextmanager
         def operation():
             try:
-                if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-                    raise RuntimeError("GitHub route is in its connector quiet window")
                 yield
             except subprocess.TimeoutExpired:
                 if advisory_timeout:
@@ -1065,8 +1059,6 @@ def zero_switch(receipt, cwd):
     if not route:
         return "guarded rollback: blocked; provisioned switch write route unavailable"
     root, raw, project = cr.locate(provider, route_id, cwd)
-    if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-        return "guarded rollback: deferred by connector quiet window"
     _, manifest, _ = cr.select(cwd, strict=False)
     conf = (manifest.get("monitor") or {}).get("supabase") or {}
     ref = conf.get("ref")
@@ -1086,8 +1078,6 @@ def zero_switch(receipt, cwd):
         def redirect_request(self, request, fp, code, message, response_headers, new_url):
             return None
     opener = urllib.request.build_opener(NoRedirect())
-    if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-        return "guarded rollback: deferred by connector quiet window"
     before = urllib.request.Request(url + "&select=" + key + "," + field, headers=headers, method="GET")
     with opener.open(before, timeout=15) as response:
         matches = json.load(response)
@@ -1098,8 +1088,6 @@ def zero_switch(receipt, cwd):
             append_receipt(ACTIONS, dict(t="guarded-switch-zero", at=dt.datetime.now(dt.timezone.utc).isoformat(),
                 scope=scope_of(receipt), receipt_sig=receipt.get("sig"), matched_rows=1, observed_only=True))
         return "guarded rollback: switch already at 0; await signed recovery evidence after its zero time"
-    if cr.quiet_block(cr.route_windows(root, raw), cr.quiet_now(), project):
-        return "guarded rollback: deferred by connector quiet window"
     if not verified(receipt):
         return "guarded rollback: newer evidence superseded this checkpoint before switch-off"
     request = urllib.request.Request(url, data=json.dumps({field: zero}).encode(), headers=headers, method="PATCH")

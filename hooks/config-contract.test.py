@@ -3578,8 +3578,7 @@ def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
                   "supabase-readonly-server steps must each name Simon or Agent")
             check(len(human) == 3 and "sql/new" in human[0] and "vault.create_secret" in human[1]
                   and "minted" in human[2], "supabase-readonly-server asks Simon more than the role mint")
-            check(route.get("readOnly") is True and route.get("quietWindow"),
-                  "supabase-readonly-server lost read-only or its quiet window")
+            check(route.get("readOnly") is True, "supabase-readonly-server lost read-only")
 
 
 def check_broker_task_runner_keeps_boundary() -> None:

@@ -524,8 +524,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   restarts** (Simon, 2026-12-05: "can you use the connectors on this machine now to seed the remote session,
   do the best thing"). Sweep each remote worker's `BLOCKED:` and `DATA REQUEST:` lines (`hc read`) and the
   server's `remote-queue/results.md`. For each step blocked only on a connector the main machine resolves
-  (`connector_registry.py resolve <capability>`), run it right then: a read-only production read outside
-  the project's `quietWindow` through § Remote data requests in `references/connectors-setup.md`
+  (`connector_registry.py resolve <capability>`), run it right then: a read-only production read
+  through § Remote data requests in `references/connectors-setup.md`
   (`data_broker.py gate`, run, `reply`); a ticket create or other route-gated step through its resolved
   route on the main machine (the broker refuses writes). Every write, spend and per-call approval gate
   still holds. Send the result to the owning worker and append it to
@@ -587,7 +587,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   answered by `bin/data_broker.py` (`references/connectors-setup.md` § Remote data requests): connector reads,
   `cli.<tool>.read` (a read subcommand only: list, view, status, get, diff, logs) and `browser.read` (look at a
   signed-in page, never click, submit, pay or sign in), read-only,
-  in the production quiet-window, spend and never-echo-a-secret gates. A capability need (`docker`,
+  in the spend and never-echo-a-secret gates. A capability need (`docker`,
   `headless-browser`, `ios-simulator`) is never brokered. TEST: a server task needing a prod read and a
   signed-in page places on the server with both brokered and gets a redacted result back; a secret-value ask
   is refused (`bin/machine_allocator.test.py`, `bin/data_broker.test.py`).

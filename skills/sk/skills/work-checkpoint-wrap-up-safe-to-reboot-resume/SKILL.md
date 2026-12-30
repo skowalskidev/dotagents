@@ -129,7 +129,7 @@ staying up:
   - clean up its processes, spaces and worktrees at the end.
 - **DO run every connector-blocked server step from the Mac before it goes offline:** sweep each server
   worker's `BLOCKED:` and `DATA REQUEST:` lines and `results.md`, run each step the Mac's routes cover
-  (read-only prod read outside the quiet window, ticket create, other route-gated steps; every gate holds),
+  (read-only prod read, ticket create, other route-gated steps; every gate holds),
   send the result to the worker and append it to `results.md` (`references/parallelization.md` § Place
   tasks across machines). Never defer it to resume; a credential the server lacks is a question to Simon,
   never a copy.
