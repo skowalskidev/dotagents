@@ -334,7 +334,8 @@ def tip_merged(root: str, tip: str, default: str, detached: bool) -> bool:
 
 def pr_list(root: str):
     """Every PR of the repo's GitHub origin as dicts (number, state, headRefName, headRefOid), cached 10 min;
-    None when gh cannot answer (then only ancestry proves a tip done, as before)."""
+    None when gh cannot answer (then only ancestry proves a tip done, as before). A list as long as PR_LIMIT was cut at its
+    newest rows, so the open ones are asked for by themselves: an old open PR is never taken for none."""
     fake = os.environ.get("AGENT_SESSION_REAPER_PRS")
     if fake:
         try:
@@ -347,17 +348,20 @@ def pr_list(root: str):
             return json.loads(cache.read_text())
     except (OSError, ValueError):
         pass
-    try:
-        r = subprocess.run(["gh", "pr", "list", "--state", "all", "--limit", str(PR_LIMIT), "--json",
-                            "number,state,headRefName,headRefOid"], cwd=root, capture_output=True, text=True,
-                           timeout=120, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if r.returncode:
-        return None
-    try:
-        rows = json.loads(r.stdout)
-    except ValueError:
+    def ask(state):
+        try:
+            r = subprocess.run(["gh", "pr", "list", "--state", state, "--limit", str(PR_LIMIT), "--json",
+                                "number,state,headRefName,headRefOid"], cwd=root, capture_output=True, text=True,
+                               timeout=120, stdin=subprocess.DEVNULL)
+            rows = json.loads(r.stdout) if r.returncode == 0 else None
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return None
+        return rows if isinstance(rows, list) else None
+    rows = ask("all")
+    if rows is not None and len(rows) >= PR_LIMIT:
+        opened, known = ask("open"), {r.get("number") for r in rows}
+        rows = None if opened is None else rows + [r for r in opened if r.get("number") not in known]
+    if rows is None:
         return None
     STATE.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(rows))
@@ -384,15 +388,36 @@ def pr_index(rows) -> dict:
     return idx
 
 
+def open_named(name: str, prs: dict) -> list:
+    """The open PRs whose number stands in this name of a folder or a worker."""
+    return [int(n) for n in re.findall(r"(?:(?<![0-9A-Za-z])|(?<=pr))([0-9]{3,6})(?![0-9])", name) if int(n) in prs["open_numbers"]]
+
+
+def open_prs_at(path: str, prs: dict):
+    """The open PRs that hold this worktree's own commits, None when git cannot say. A worker often commits on a branch of its own name
+    and pushes to the PR's (`git push origin HEAD:<branch>`), so the branch names differ and only the commits tell (30 Dec 2026)."""
+    rc, tip = git(path, "rev-parse", "HEAD")
+    if rc:
+        return None
+    if tip in prs["open_by_oid"]:
+        return {prs["open_by_oid"][tip]}
+    rc, own = git(path, "rev-list", "--first-parent", "--max-count=300", "HEAD", "--not", "origin/HEAD")
+    if rc:
+        return None
+    found = {prs["open_by_oid"][c] for c in own.split() if c in prs["open_by_oid"]}
+    if found or not own:  # a checkout that adds nothing to the default branch is part of every PR, so of none
+        return found
+    rc, refs = git(path, "for-each-ref", "--contains", "HEAD", "--format=%(refname:short)", "refs/remotes/origin")
+    return None if rc else {prs["open_by_branch"][b] for b in (ref.removeprefix("origin/") for ref in refs.split()) if b in prs["open_by_branch"]}
+
+
 def open_pr_reason(path: str, branch: str, tip: str, prs: dict) -> str:
     if branch and branch in prs["open_branches"]:
         return f"backs an open PR (branch {branch})"
     if tip in prs["open_oids"]:
         return "backs an open PR (tip is its head)"
-    for n in re.findall(r"(?:(?<![0-9A-Za-z])|(?<=pr))([0-9]{3,6})(?![0-9])", Path(path).name):
-        if int(n) in prs["open_numbers"]:
-            return f"named after open PR #{n}"
-    return ""
+    named = open_named(Path(path).name, prs)
+    return f"named after open PR #{named[0]}" if named else ""
 
 
 def pr_done(root: str, tip: str, prs: dict, branch: str = "") -> str:
@@ -581,8 +606,9 @@ def judge(wt: dict, ctx: dict) -> str:
         return why
     proven = pr_done(ctx["root"], tip, ctx["prs"], branch)
     wt["pr_proven"] = proven
-    if not proven and not tip_merged(ctx["root"], tip, ctx["default"], not branch):
-        return "tip not merged"
+    read = ctx.get("prs_read", True)  # with the list unread, a detached checkout that a remote branch holds may be an open PR's head
+    if not proven and not tip_merged(ctx["root"], tip, ctx["default"], not branch and read):
+        return "tip not merged" if read else "tip not merged into the default branch, and the PR list unavailable"
     rc, gitdir = git(path, "rev-parse", "--absolute-git-dir")
     if rc:
         return "unreadable git dir"
@@ -1079,7 +1105,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         rows = pr_list(root)
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
                "exclude": [os.path.realpath(x) for x in exclude if x],
-               "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows),
+               "cwds": cwd_snapshot(), "now": time.time(), "all": all_wt, "prs": pr_index(rows), "prs_read": rows is not None,
                "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry}
         live = session_ids_alive()
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
@@ -1532,10 +1558,11 @@ def trigger_remotes(repo: str) -> dict:
 
 
 def pr_still_open(root: str, number: str) -> bool:
+    """True too when the list cannot be read: the caller then waits and looks again, where "closed" would end its look."""
     if not number or number == "0":
         return False
-    rows = pr_list(root) or []
-    return any(str(r.get("number")) == number and str(r.get("state", "")).upper() == "OPEN" for r in rows)
+    rows = pr_list(root)
+    return rows is None or any(str(r.get("number")) == number and str(r.get("state", "")).upper() == "OPEN" for r in rows)
 
 
 def pressure_idle_hours():
@@ -1792,6 +1819,7 @@ def transcript_facts(path: Path) -> dict:
     runs out of time raises ValueError, so both callers keep the terminal or process."""
     import transcript_index
     try:
+        open(path, "rb").close()  # the index answers "touched nothing" for a file that is not there
         try:
             state, _ = transcript_index.fold(str(path), "reaper-facts", 1, facts_init, facts_step,
                                              checkpoint_bytes=4 * transcript_index.CHUNK, budget_s=FACTS_WAIT_S)
@@ -1806,8 +1834,8 @@ def transcript_facts(path: Path) -> dict:
             if isinstance(entry, dict):
                 facts_step(state, entry)
             break
-    except OSError:
-        return {}
+    except OSError as exc:  # both callers keep what they cannot read; an empty answer would say it touched nothing
+        raise ValueError("transcript could not be read") from exc
     except transcript_index.Deferred as exc:
         raise ValueError("transcript not read to its end yet") from exc
     return {"cwds": {os.path.realpath(c) for c in state["cwds"]}, "branches": set(state["branches"]),
@@ -2153,7 +2181,10 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     term["_sessions"] = sorted(sessions)
     import supervisor
     tasks = [f for f in supervisor.task_files(now) if f.get("sid") in sessions]
-    if tasks and any(supervisor.holders_of([f["path"] for f in tasks]).values()):
+    holders = supervisor.holders_of([f["path"] for f in tasks])
+    if holders is None:
+        return "its background tasks could not be read"
+    if any(holders.values()):
         return "has a live background task"
     labels = info.get("labels") or {}
     if "walk" in str(labels.get("queue.role") or labels.get("role") or "").lower():
@@ -2181,8 +2212,15 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     nums |= {int(n) for o, r, n in facts.get("links", ()) if not slug_ or f"{o}/{r}".lower() == slug_}
     if str(labels.get("queue.pr") or "").isdigit():
         nums.add(int(labels["queue.pr"]))
+    nums |= set(open_named(str(term.get("name") or ""), prs))
     if any(n not in prs["state"] for n in nums):
         return "PR state unavailable"
+    if not any(prs["state"][n] == "OPEN" for n in nums):
+        for path in filter(os.path.isdir, live):
+            held = open_prs_at(path, prs)
+            if held is None:
+                return f"its worktree could not be read: {path}"
+            nums |= held
     if not nums and labels.get("queue.state") != "done" and now - status_ms / 1000 < NO_PR_IDLE_HOURS * 3600:
         return PARK + f"no PR of this repo found; finished less than {NO_PR_IDLE_HOURS:g} h ago"
     still = sorted(n for n in nums if prs["state"][n] == "OPEN")
@@ -2200,7 +2238,9 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
             return PARK + f"PR #{still[0]} is open; this terminal is its resume point"
     for path in live:
         rc, status = git(path, "--no-optional-locks", "status", "--porcelain")
-        if rc or status:
+        if rc:
+            return f"its worktree could not be read: {path}" if os.path.isdir(path) else PARK + f"its worktree is gone: {path}"
+        if status:
             return PARK + f"its worktree has uncommitted work: {path}"
         tip = git(path, "rev-parse", "HEAD")[1]
         branch = git(path, "branch", "--show-current")[1]
@@ -2932,15 +2972,15 @@ def live_parent(info: dict) -> str:
     return ""
 
 
-def lead(cwd: str, profile: str = "") -> str:
-    """The live Orchestrator of the project a worker ran in, or of this profile when one is named, or ""."""
+def lead(cwd: str, profile: str = "", role: str = "orchestrator") -> str:
+    """The live Orchestrator (or other role) of the project a worker ran in, or of this profile when one is named, or ""."""
     try:
         import agent_roles
         roles = agent_roles.load()
         here, owner = agent_roles.profile_here(cwd)
         if profile and profile != here:
             here, owner = profile, bool((agent_roles.boundaries.profiles().get(profile) or {}).get("owner"))
-        return str((agent_roles.find(roles, "orchestrator", profile=here, owner=owner, cwd=cwd) or {}).get("address") or "")
+        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd) or {}).get("address") or "")
     except (Exception, SystemExit):  # noqa: BLE001 - no Orchestrator found: the report stays marked for the next pass
         return ""
 
@@ -3041,16 +3081,18 @@ LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears 
 
 
 def receiver(entry: dict, addr: str, info: dict) -> str:
-    """Who gets a kept text now, "" for nobody yet. A sender of this machine reaches the terminal it wrote to when that one lives; while
+    """Who gets a kept text now, "" for nobody yet. One written to a role goes to who holds it, and waits while nobody does: its starter
+    did not ask for it. A sender of this machine reaches the terminal it wrote to when that one lives; while
     a dialog is open there the text waits. Else its live starter gets it, else the Orchestrator of its project."""
     def closed(there):
         state = there.get("status")
         return (state.get("state") if isinstance(state, dict) else state) == "blocked"
-    if "/" not in addr:
+    if "/" not in addr and not entry.get("role"):
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
             return "" if closed(there) else str(entry["to"])
-    given = live_parent(info) or lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""))
+    given = lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""), str(entry["role"])) if entry.get("role") else \
+        live_parent(info) or lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""))
     rc, there = hc("get", given, "--json") if given else (1, None)
     return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
 
@@ -3111,7 +3153,7 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         if entries:
             rc, info = hc("get", entries[0]["from"], "--json")
             if rc == 3 and entries[0]["from"] != wl.PROGRAM:  # hc knows no such terminal, not even as ended. With an unknown receiver too, a text is nobody's
-                lost = [e for e in entries if hc("get", str(e.get("to")), "--json")[0] == 3]
+                lost = [e for e in entries if not e.get("role") and hc("get", str(e.get("to")), "--json")[0] == 3]
                 nobody += [str(e.get("text") or "") for e in lost]
                 entries = [e for e in entries if e not in lost]
             if entries:
@@ -3130,10 +3172,14 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             try:
                 if marks.get(text_mark(entry)) == "sent" or key(addr, entry) in told:
                     continue
-                if arrived(str(entry["to"]), str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
+                in_time, by_role = time.monotonic() - began < LOST_LOOK_S, entry.get("role")
+                given = receiver(entry, addr, info) if by_role and in_time else ""  # its address is the sender's machine's name for it
+                there = given if by_role else str(entry["to"])
+                if there and arrived(there, str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
                     over(entry)  # it got there after all: only the label is left to put right
                     continue
-                given = receiver(entry, addr, info) if time.monotonic() - began < LOST_LOOK_S else ""
+                if not by_role:
+                    given = receiver(entry, addr, info) if time.monotonic() - began < LOST_LOOK_S else ""
                 if given and given != addr:
                     ready.append((entry, given))
                 else:

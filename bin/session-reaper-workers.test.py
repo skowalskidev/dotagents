@@ -251,6 +251,78 @@ class Workers(unittest.TestCase):
         self.info["labels"] = {"queue.role": "helper", "queue.state": "done"}
         self.assertEqual(self.verdict(), "")
 
+    def open_draft(self, name="voice-rest-a", tip="feed01", head="feed01", history=("feed01",), holding=("origin/fix-the-rest",)):
+        """A worker whose own branch has another name than the pull request it pushes to; all it has is its commits."""
+        self.term["name"], self.info["status_ms"] = name, 99000000
+        self.prs = r.pr_index([{"number": 415, "state": "OPEN", "isDraft": True, "headRefOid": head, "headRefName": "fix-the-rest"}])
+        os.makedirs(self.root + "/wt", exist_ok=True)
+        r.git.side_effect = lambda path, *a, **k: (0, tip if "rev-parse" in a else "\n".join(history) if "rev-list" in a else
+                                                   "\n".join(holding) if "for-each-ref" in a else "")
+        return r.worker_verdict(self.term, self.root, self.prs, [self.root + "/wt"], "acme/repo", 107000)
+
+    def test_a_draft_pushed_from_a_branch_of_another_name_is_found(self):
+        """30 Dec 2026: two workers with open drafts were parked as having no pull request, because only the branch names were compared."""
+        found = r.PARK + "PR #415 is open; this terminal is its resume point"
+        self.assertEqual(self.open_draft(), found, "the same commit")
+        self.assertEqual(self.open_draft(tip="feed02", history=("feed02", "feed01"), holding=()), found, "one commit further here")
+        self.assertEqual(self.open_draft(head="feed09"), found, "one commit further there")
+        self.assertEqual(self.open_draft(name="double-415-c", head="feed09", history=(), holding=()), found, "its own name says it")
+        nobody = self.open_draft(name="ticket-3706-a", head="feed09", holding=("origin/another",))
+        self.assertIn("no PR of this repo found", nobody)
+        self.assertIn("no PR of this repo found", self.open_draft(head="feed09", history=()), "a branch that adds nothing belongs to no pull request")
+
+    def test_what_cannot_be_read_parks_nobody(self):
+        self.term["name"], self.info["status_ms"] = "voice-rest-a", 99000000
+        self.prs = r.pr_index([])
+        os.makedirs(self.root + "/wt")
+        look = lambda: r.worker_verdict(self.term, self.root, self.prs, [self.root + "/wt"], "acme/repo", 107000)  # noqa: E731
+        self.assertIn("no PR of this repo found", look())
+        r.git.side_effect = lambda path, *a, **k: (128, "")
+        self.assertIn("could not be read", look())
+        self.assertFalse(look().startswith(r.PARK))
+        r.git.side_effect = None
+        with patch.object(supervisor, "task_files", return_value=[{"sid": self.rollout.stem[-36:], "path": "/task"}]), \
+                patch.object(supervisor, "run", return_value=(-1, "")):
+            self.assertIn("could not be read", look(), "a background job nobody could look for")
+        with self.assertRaises(ValueError):  # both callers keep the terminal then
+            r.transcript_facts(Path(self.root) / "gone.jsonl")
+
+    def listing(self, *answers):
+        """pr_list on these answers of gh, in turn: (exit code, rows or text)."""
+        left = list(answers)
+        def run(cmd, **_):
+            code, rows = left.pop(0)
+            return subprocess.CompletedProcess(cmd, code, rows if isinstance(rows, str) else json.dumps(rows), "")
+        with tempfile.TemporaryDirectory() as folder, patch.object(r, "STATE", Path(folder)), patch.object(r, "PR_LIMIT", 2), \
+                patch.dict(os.environ, AGENT_SESSION_REAPER_PRS=""), patch.object(r.subprocess, "run", side_effect=run):
+            got = r.pr_list(self.root)
+            self.assertEqual(got is None, not list(Path(folder).glob("*.prs.json")), "what could not be read is kept as an answer")
+        self.assertEqual(left, [])
+        return got
+
+    def test_an_unread_or_cut_list_of_pull_requests_is_not_an_empty_one(self):
+        row = lambda n, state="MERGED": {"number": n, "state": state, "headRefName": "b%d" % n, "headRefOid": "c%d" % n}  # noqa: E731
+        self.assertEqual(self.listing((0, [])), [])
+        for bad in ((1, ""), (0, ""), (0, {"message": "API rate limit exceeded"})):
+            self.assertIsNone(self.listing(bad), bad)
+        self.assertEqual([x["number"] for x in self.listing((0, [row(9), row(8)]), (0, [row(8, "OPEN"), row(3, "OPEN")]))], [9, 8, 3], "an old open one is past the limit")
+        self.assertIsNone(self.listing((0, [row(9), row(8)]), (1, "")), "a cut list says nothing about old ones")
+        with patch.object(r, "hc", return_value=(0, {"terminals": [self.term]})), patch.object(r, "pr_list", return_value=None):
+            self.assertEqual(r.finished_workers(self.root, False), {"skipped": "PR list unavailable"})
+        for rows, open_ in (([row(7, "OPEN")], True), ([row(7)], False), (None, True)):
+            with patch.object(r, "pr_list", return_value=rows):
+                self.assertIs(r.pr_still_open(self.root, "7"), open_, rows)
+
+    def test_a_checkout_at_an_open_head_stays_while_the_list_is_unread(self):
+        tree = Path(self.root) / "read-it"
+        tree.mkdir()
+        wt = {"worktree": str(tree), "HEAD": "feed01", "detached": True}
+        ctx = {"root": self.root, "main": self.root, "default": "origin/main", "exclude": [], "prs": r.pr_index(None), "prs_read": False, "now": time.time(), "cwds": None, "all": []}
+        def merged(root, tip, default, detached):
+            return detached  # on no default branch, but a remote branch holds it
+        with patch.object(r, "tip_merged", side_effect=merged):
+            self.assertIn("PR list unavailable", r.judge(dict(wt), ctx))
+
     def test_superseded_source_needs_live_replacement(self):
         self.prs["state"][123] = "OPEN"
         self.info["labels"] = {"queue.state": "superseded", "queue.resume": "t3"}
@@ -828,7 +900,7 @@ class Fleet(unittest.TestCase):
             return 0, {}
         for wrap in (patch.dict(os.environ, WORKER_LIVENESS_STATE=folder + "/live", AGENT_DOOR_STATE=folder + "/door"),
                      patch.object(r, "STATE", Path(folder) / "reaper"), patch.object(r, "hc", side_effect=hc), patch.object(r, "labelled", return_value=[]),
-                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="": "t17y" if profile == "p" else "")):
+                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="", role="orchestrator": "t17y" if profile == "p" else "")):
             wrap.start()
             self.addCleanup(wrap.stop)
         return sent
@@ -940,6 +1012,57 @@ class Fleet(unittest.TestCase):
             self.assertEqual(r.relay_lost(1000 + r.LOST_LATE_S + 60)["late"], [], "it waits for nobody")
             self.assertEqual(len(sent), 3)
             self.assertIn('"hello"', (wl.lost_dir() / "t8.json").read_text(), "it stays kept")
+
+    def test_a_kept_text_for_a_role_goes_to_that_role_only(self):
+        """A server keeps what it wrote to the Orchestrator; the home machine finds that one, and never gives it to the starter instead."""
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            rows = {"t2": dict(address="t2", state="live", name="worker-a", parent="t3"), "t3": dict(address="t3", state="live"), "t17y": dict(address="t17y", state="live")}
+            sent = self.fleet_of(folder, rows)
+            text = dict(to="orchestrator", role="orchestrator", text="RISK: the plan is wrong", at=1000)
+            wl.keep_texts("t2", [dict(text, profile="gone")])
+            r.relay_lost(1100)
+            self.assertEqual(sent, [], "with no such role live it waits")
+            wl.keep_texts("t2", [dict(text, profile="p")])
+            wl.keep_texts("t99", [dict(text, profile="p", text="from one hc has forgotten")])
+            rows["t17y"]["status"] = dict(state="blocked")
+            r.relay_lost(1100)
+            self.assertEqual(sent, [], "nothing is typed into an open dialog")
+            rows["t17y"]["status"] = dict(state="idle")
+            r.relay_lost(1200)
+            r.relay_lost(1300)
+            self.assertEqual(sorted((to, words.rsplit("\n\n", 1)[1]) for to, words in sent), [("t17y", "RISK: the plan is wrong"), ("t17y", "from one hc has forgotten")])
+            with patch.object(r, "arrived", side_effect=lambda addr, *_: addr == "t17y"):
+                wl.keep_texts("t2", [dict(text, profile="p", at=1400)])
+                r.relay_lost(1500)
+            self.assertEqual(len(sent), 2, "it had arrived there after all")
+
+    def test_real_git_ties_a_checkout_to_the_pull_request_that_holds_its_commits(self):
+        with tempfile.TemporaryDirectory() as folder:
+            up, tree = folder + "/up.git", folder + "/tree"
+            def g(*args, at=tree):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", at, *args], check=True, capture_output=True, text=True).stdout.strip()
+            def commit(name):
+                g("commit", "-q", "--allow-empty", "-m", name)
+                return g("rev-parse", "HEAD")
+            os.makedirs(tree)
+            g("init", "-q", "--bare", "-b", "main", up, at=folder)
+            g("init", "-q", "-b", "main")
+            g("remote", "add", "origin", up)
+            commit("base")
+            g("push", "-q", "origin", "main")
+            g("remote", "set-head", "origin", "main")
+            index = lambda head: r.pr_index([{"number": 415, "state": "OPEN", "headRefOid": head, "headRefName": "fix-the-rest"}])  # noqa: E731
+            g("checkout", "-q", "-b", "local/voice-rest-a")
+            first = commit("one")
+            g("push", "-q", "origin", "HEAD:fix-the-rest")
+            self.assertEqual(r.open_prs_at(tree, index(first)), {415})
+            self.assertEqual(r.open_prs_at(tree, index("0" * 40)), {415}, "somebody pushed on top: the branch there still holds it")
+            commit("two, not pushed")
+            self.assertEqual(r.open_prs_at(tree, index(first)), {415})
+            g("checkout", "-q", "--detach", "origin/main")
+            self.assertEqual(r.open_prs_at(tree, index(first)), set(), "the default branch itself is no pull request's work")
+            self.assertIsNone(r.open_prs_at(folder, index(first)), "no repository there: unread, not none")
 
     def test_a_count_that_cannot_be_written_costs_no_hand_over(self):
         import orchestrator_log

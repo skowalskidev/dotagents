@@ -176,11 +176,12 @@ def parse_lsof(text: str) -> dict:
     return out
 
 
-def holders_of(paths: list) -> dict:
+def holders_of(paths: list):
+    """{path: pids that hold it open}, None when nobody could look."""
     if not paths:
         return {}
     rc, text = run(["lsof", "-F", "pn", "--", *[str(p) for p in paths]], timeout=30)
-    return parse_lsof(text) if rc in (0, 1) else {}
+    return parse_lsof(text) if rc in (0, 1) else None
 
 
 def cwd_of(pid: int) -> str:
@@ -1036,7 +1037,7 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         files = task_files(t)
         procs = ps_table()
         candidates = [f for f in files if t - f["changed"] > 60]  # a file written this minute is working
-        holders = holders_of([f["path"] for f in candidates])
+        holders = holders_of([f["path"] for f in candidates]) or {}
         beacons = live_beacons(procs, t)
         live = live_sessions()
         lease_pids, stack_ws = lease_guard()
@@ -1132,7 +1133,7 @@ def apply(pid_: str, t: float = None, observe=None, stop=None, kill_term=None) -
             except OSError:
                 ok = False
             members = {p["pid"] for p in group_members(procs, g["pgid"])}
-            held = set(holders_of([path]).get(path, []))
+            held = set((holders_of([path]) or {}).get(path, []))
             ok = ok and bool(held & (members | {d["pid"] for m in members for d in descendants(procs, m)}))
         if ok and prop["kind"] == "lander":
             ok = prop["proof"]["pid"] in procs and procs[prop["proof"]["pid"]]["pgid"] == g["pgid"]

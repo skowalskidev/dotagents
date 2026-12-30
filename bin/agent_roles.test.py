@@ -760,6 +760,70 @@ def test_a_question_goes_one_level_up_on_its_own_row():
                 check(("Simon" in str(why)) == (ident == "a-3"), str(why))
 
 
+def test_a_message_from_a_server_reaches_the_role_or_is_kept():
+    """30 Dec 2026: a server has no Herdr app, so `send orchestrator` there ended in a FileNotFoundError and the report went through another chat."""
+    import tempfile
+
+    import worker_liveness as wl
+    lead = {"address": "home/t2", "state": "live", "parent": "home/t1", "status": {"app": "claude-code", "state": "idle"}, "labels": {"role": ar.SUB, "profile": "p"}}
+    boss = {"address": "home/t1", "state": "live", "status": {"app": "claude-code", "state": "idle"}, "labels": {"role": "orchestrator", "profile": "p"}}
+    fleet, sent, labels, answer = {}, [], [], {}
+
+    def run(cmd, **_):
+        if cmd[0] == "herdr-app":
+            raise FileNotFoundError(2, "No such file or directory", "herdr-app")
+        labels.append(cmd)
+        return subprocess.CompletedProcess(cmd, answer["label"], "", "")
+
+    def dispatch(address, text, **_):
+        sent.append((address, text))
+        return dict(answer["send"], address=address, next="look")
+
+    def send(role="orchestrator", me="t5", typed=True, **fleet_now):
+        fleet.clear()
+        fleet.update({"t5": {"address": "t5", "state": "live", "parent": "home/t2"}, "home/t2": lead, "home/t1": boss}, **fleet_now)
+        sent.clear(), labels.clear()
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, WORKER_LIVENESS_STATE=folder, HC_TERMINAL_ID=me), \
+                patch.object(ar, "profile_here", return_value=("p", False)), patch.object(ar, "find", return_value=None), patch.object(ar, "_run", side_effect=run), \
+                patch.object(ar, "own_login", side_effect=lambda _p, argv, ident=None: argv), patch.object(ar, "_terminals", return_value=[]), \
+                patch("machine_allocator.run_hc", side_effect=lambda cmd, *_a, **_k: run(cmd)), patch("agent_door._get", side_effect=lambda a: fleet.get(a) or {}), \
+                patch("agent_door.across_profiles", return_value=""), patch.object(wl, "dispatch", side_effect=dispatch), patch.object(wl, "hand_over_now"):
+            code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed)
+            kept = [k for f in wl.lost_dir().glob("*.json") for k in json.loads(f.read_text())]
+        return code, line, [(k["to"], k.get("role"), k.get("profile"), k["text"]) for k in kept]
+
+    answer.update(label=0, send={"delivered": True})
+    check(send() == (0, "home/t1", []) and sent == [("home/t1", "RISK: the plan is wrong")], f"the Orchestrator above the worker is not reached: {sent}")
+    row = ("orchestrator", "p", "RISK: the plan is wrong")
+    for name, given in (("nobody above can be read", {"home/t2": {}}), ("the one above leads another profile", {"home/t1": dict(boss, labels={"role": "orchestrator", "profile": "q"})}),
+                        ("the one above has ended", {"home/t1": dict(boss, state="finished")})):
+        code, line, kept = send(**given)
+        check(code == 0 and line.startswith("KEPT") and "Don't send it again" in line and kept == [("orchestrator", *row)] and not sent, f"{name}: {code} {line} {kept} {sent}")
+        check(labels and labels[-1][:4] == ["hc", "label", "t5", "report.lost=1"], f"{name}: not marked for the home machine: {labels}")
+    check(send(typed=False, **{"home/t2": {}})[2] == [("orchestrator", *row)], "a program's message is dropped")
+    code, line, kept = send("reviewer")
+    check(code == 0 and kept == [("reviewer", "reviewer", *row[1:])], f"a message to the Reviewer: {code} {line} {kept}")
+    answer["send"] = {"delivered": False}
+    code, line, kept = send()
+    check(code == 0 and line.startswith("KEPT") and kept == [("home/t1", *row)] and len(sent) == 1, f"a send that fails: {code} {line} {kept}")
+    answer["send"] = {"delivered": False, "pending": True}
+    check(send()[0] == 2 and not send()[2], "one that waits in a busy chat is not kept beside it")
+    answer["send"] = {"delivered": True}
+    code, line, kept = send(**{"home/t1": dict(boss, status={"app": "claude-code", "state": "blocked"})})
+    check(code == 3 and kept == [("home/t1", *row)] and not sent, f"an open dialog: {code} {line} {kept}")
+    check(send(me="", **{"home/t2": {}})[::2] == (2, []) and "NOT SENT" in send(me="")[1], "without a terminal nobody would find a kept text, so none is promised")
+    answer["label"] = 1
+    code, line, kept = send(**{"home/t2": {}})
+    check(code == 2 and line.startswith("NOT SENT") and "final message" in line, f"a text the home machine cannot see is promised: {code} {line}")
+    with patch.object(ar, "_run", side_effect=run):
+        try:
+            ar._spaces()
+            check(False, "no Herdr app, and spaces were read")
+        except SystemExit as why:
+            check("no Herdr app" in str(why), f"a start on a server: {why}")
+
+
+test_a_message_from_a_server_reaches_the_role_or_is_kept()
 test_a_question_goes_one_level_up_on_its_own_row()
 test_one_table_says_who_decides()
 test_a_message_to_another_profiles_reviewer_is_not_sent()
