@@ -4492,7 +4492,7 @@ def forward_list_contract():
                 apart.reset_mock()
                 turn = dict(hook_event_name='Stop', session_id='s1', cwd=str(root), transcript_path=typed['transcript_path'], last_assistant_message='Done.')
                 for worker in ('', '1'):
-                    with patch.dict(os.environ, AGENT_DELEGATED_WORKER=worker):
+                    with patch.dict(os.environ, AGENT_DELEGATED_WORKER=worker, AGENT_HOME=str(root)), patch('config_events.STATE', root / 'events'):
                         ob.hook(turn)
                 check([(c[0][0][-1], c[0][1]['reply']) for c in apart.call_args_list] == [('replied', 'Done.')], "the end of a turn hands its reply over, a worker's does not")
     with patch.object(ob, 'list_in_background') as began:
