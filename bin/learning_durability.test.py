@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 os.environ["CLAUDE_HAIKU_JUDGE"] = "off"  # offline: the cue fallback, no model call
@@ -70,6 +71,54 @@ check(p.returncode == 1 and p.stdout.startswith("SITUATIONAL:") and "PERMANENT:"
 p = subprocess.run([sys.executable, str(HERE / "learning_durability.py"), "classify", "--json"], input=json.dumps([{"text": LINK}]),
                    capture_output=True, text=True, env=env)
 check(p.returncode == 0 and json.loads(p.stdout)[0]["class"] == "PERMANENT", f"cli json: {p.returncode} {p.stdout}")
+
+
+def inside(home, code):
+    """Code run on a home of its own."""
+    p = subprocess.run([sys.executable, "-c", f"import sys; sys.path.insert(0, {str(HERE)!r}); " + code], capture_output=True, text=True, cwd=home, env={
+        **{k: v for k, v in os.environ.items() if not k.startswith("AGENT")}, "HOME": str(home), "AGENT_HOME": str(home / ".agents"),
+        "AGENT_OBLIGATION_EVENTS": str(home / ".agents/state/obligation-events.jsonl"),
+        "AGENT_SUBSCRIPTIONS_FILE": str(home / "subs.json"), "AGENT_MACHINE_REGISTRY": str(home / "machines.json")})
+    check(p.returncode == 0, f"{code[:60]}: {p.stderr[-400:]}")
+    return p.stdout
+
+
+def swept(home, *args, days=0):
+    return inside(home, f"import time; now = time.time; time.time = lambda: now() + {days * 86400}; "
+                        f"import learning_durability as l; sys.exit(l.main(['l', 'sweep', *{list(args)!r}]))")
+
+
+with tempfile.TemporaryDirectory() as temp:
+    # A limit said for one plan and one week still stood three weeks later. A merge hold of the same day must stand.
+    home = Path(temp)
+    repo = home / "repo"
+    (repo / ".context").mkdir(parents=True)
+    (home / ".agents/state").mkdir(parents=True)
+    (repo / ".context/intent-ledger.md").write_text("")
+    (home / ".agents/state/obligation-ledgers.txt").write_text(f"{repo}/.context/intent-ledger.md\n")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    held = {"t": "decision", "id": "h1", "session": "s", "action": "hold", "target": "12", "target_text": "", "exclude": [],
+            "condition": "now", "quote": "don't merge 12 yet", "supersedes": [], "open_before": []}
+    inside(home, f"import decision_ledger as d; from pathlib import Path; d.append(Path({str(repo)!r}), {held!r})")
+    memory = home / ".claude/projects/p/memory"
+    memory.mkdir(parents=True)
+    (memory / "a.md").write_text("---\nname: a\ndescription: use the other provider for today\n---\n")
+    (home / "sleep-order.json").write_text(json.dumps({"quiet": True, "until": None, "ordered_at": 1, "machine": "box"}))
+    plans = {"note": "only use to 50%", "switch_orders": "off", "subscriptions": [
+        {"provider": "anthropic", "plan": "A", "floor_pct_left": 50, "workers_floor_pct_left": 100, "reserve_role": "reviews"}, {"provider": "openai", "plan": "B"}]}
+    (home / "subs.json").write_text(json.dumps(plans))
+    said = swept(home)
+    ends = [line for line in said.splitlines() if line.startswith("ENDS")]
+    check(len(ends) == 4 and all("plan" in line for line in ends), f"only what limits our own work ends: {said}")
+    check(all(any(line.startswith("STAYS " + kind) for line in said.splitlines()) for kind in ("decision hold", "quiet order", "memory", "chats stay")), said)
+    check(json.loads((home / "subs.json").read_text()) == plans and "Nothing was changed" in said, "the first run only prints")
+    swept(home, "--end")
+    after = json.loads((home / "subs.json").read_text())
+    check(after == {"switch_orders": "off", "subscriptions": [{"provider": "anthropic", "plan": "A"}, {"provider": "openai", "plan": "B"}]}, f"{after}")
+    kept = list((home / ".local/state/agents/backups").glob("*.json"))
+    check(len(kept) == 1 and json.loads(kept[0].read_text()) == plans and kept[0].stat().st_mode & 0o777 == 0o600, f"a copy is kept: {kept}")
+    late = swept(home, "--end", days=31)
+    check("STAYS decision hold" in late and "don't merge 12 yet" in late and "0 end" in late, f"a merge hold stands a month later: {late}")
 
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

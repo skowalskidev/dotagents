@@ -105,6 +105,7 @@ means (`--runtime`, `--account`; default the one signed in) and ends when its we
 His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
 An order for an occasion ends with it, after 7 days at most (`OCCASION_S`), and passes to nothing else. One that holds back a merge,
 money, access, a message or production stands until he lifts it, and so does an unclear one.
+`learning_durability.py sweep` lists every order that stands on a machine.
 The hooks enforce it, so no session polls the meter:
 - A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
   commit and push it, write the return point into the living plan, run
