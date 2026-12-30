@@ -193,7 +193,7 @@ DO let `bin/connector_fallback.py hook` record actual connector outcomes after P
 PermissionDenied records classifier failures without retry permission. Logs contain only
 route identifiers and error classes, never arguments, queries or returned data. An ambiguous connector
 alias requires an explicit record of the exact route, never a guessed success for every candidate.
-DO continue the same requested capability on the next authorized route; keep a quiet-window or policy
+DO continue the same requested capability on the next authorized route; keep a policy
 restriction on every route it covers. Before retrying a send, verify delivery to prevent duplicates.
 The hook performs no service call and grants no login, spend or production-write approval.
 DO finish with a blocked read/send only after the usable route ladder is exhausted. The agent names the exact next step when a usable route remains. A read success does
@@ -276,39 +276,12 @@ Fields:
 - `boundary` — filled in from the root; the guard enforces it. Omit it in a route.
 - `readOnly` — true = must not mutate (e.g. prod read). `gated` — writes require explicit per-write ok.
 - `enabledOnDemand` — NOT provisioned by default; only enabled when required (e.g. a prod-write pathway).
-- `quietWindow` — `{ "minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?, "clis"? }`: minutes of every hour,
-  UTC, both ends inclusive (`[55, 5]` wraps), when the route must not be used, e.g. a project's own
-  monitor sweeps then and shares the provider's rate limit, so a 429 would blind it. Inside it
-  `connector_registry.py run` exits 75 naming the resume minute before any key is read (`--wait`
-  sleeps it out, then runs), a vault-pointer run also honours its `via` reader's window, and
-  `hooks/work-resource-guard.sh` denies the route's MCP tools (reads included) through `guard-facts`,
-  and shell calls to the provider through `quiet-command`: a network-capable invocation naming one of
-  `hosts`, invoking one of `clis`, or consuming the route's key variable. DO let offline searches,
-  Git reads and proven text-only Python edits pass when they merely mention that text. DO gate on the
-  target, never the key's name: a key variable counts only when consumed (`$VAR`, `VAR=`, an env read)
-  in a statement not aimed only at localhost/127.0.0.1; a CLI's local-stack subcommands (`LOCAL_CLI`,
-  e.g. `supabase status`, `db reset`) pass unless a remote flag (`--linked`, `--project-ref`) is set;
-  a `cat` heredoc write and a non-executing `sed` edit are text (the fix for a local-stack diagnostic,
-  a notes write and a launcher edit refused at :2x with no production request). Keep unknown
-  scripts, substitutions and each network-capable sibling in a compound command gated; only the
-  actual `connector_registry.py run` invocation delegates to its own check. DO let a proven local
-  target pass: `psql` naming a loopback server itself (`-h 127.0.0.1`, a loopback `postgres://` URL)
-  or running in a local container; a variable, service, tunnel or other host keeps it refused. A CLI
-  word that is a `git ... --` path or an imported name is no call. A file edit (`cat` or a proven
-  Python heredoc) is data only while nothing else in the command can run a file. The refusal names
-  the allowed way in its own line. TEST: the registry and
-  boundary-guard suites cover offline text, curl, SDK calls, substitutions and compound commands.
-  DO list `hosts` and `clis` on every windowed route: a window with only MCP
-  coverage lets a direct curl or script through (the fix for a production logs-API read at :34 inside
-  a :20-:35 window).
-  `projects` limits it to sessions in those projects (a shared token route); `tools` to those MCP
-  tools. `resolve` prints the window on the route's line. No window, no change. Dry check:
-  `AGENT_QUIET_NOW=2026-11-20T21:25:00Z connector_registry.py quiet-check mcp__<name>__<tool>` exits 75.
-  For a command: `echo "curl https://<host>/..." | AGENT_QUIET_NOW=... connector_registry.py quiet-command` exits 75.
-  DON'T route around a window (a raw `curl` with the key file, another route to the same project):
-  wait for the minute it names.
-- `quietWindow.scripts` — package scripts that reach the route through a file nobody sees in the command, e.g. `["local:up"]`: a start of
-  the local stack that reads production on the way. `npm run`, `pnpm`, `yarn` and `bun` calls of that whole name wait like a `clis` call.
+- `quietWindow` — `{ "minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?, "clis"?, "scripts"? }`: minutes of every
+  hour, UTC, both ends inclusive (`[55, 5]` wraps), in which the project's own hourly monitor runs and shares the provider's rate
+  limit. Keep heavy or repeated reads out of it, by any route: a 429 there blinds the monitor. It is a fact, not a stop: `resolve`
+  and `connector_registry.py run` print it with the minute it ends, and nothing refuses, because a read in it is undone an hour
+  later while the refusal cost chats up to 15 minutes each. `run --wait` sleeps it out (a vault pointer also honours its `via` reader's window).
+  The scheduled readers (`bin/data_broker.py`, `bin/guarded_rollback.py`) still wait it out by themselves.
 - `ephemeral` — torn down after use (materialized key removed).
 - `mcp` — for `mcp-*` kinds, the canonical transport object (stdio: command/args/env;
   http: type+url). `~` in `env` values and `args` is expanded to `$HOME` at provision time.
@@ -335,7 +308,7 @@ Each `kind` implements the same five behaviors:
 1. **provision** — make it available (Claude mcp-*: `claude mcp add-json -s local`; Codex: native launch-time projection; api/cli/env/claude-connector/codex-app: no-op).
 2. **readiness** — is it usable now? (mcp-*: registered + not needs-auth; cli: logged-in profile; api/env: key/secret present; claude-connector: `account` — loaded from claude.ai settings for the signed-in account; codex-app: present in the Codex apps cache).
 3. **auth-steps** — the numbered fix (from `auth.steps`), which is also how the key gets created.
-4. **boundary-guard** — deny in the wrong boundary; deny writes when `readOnly`/`gated`, and every tool and shell route to the provider inside a `quietWindow` (handled data-driven in the guard).
+4. **boundary-guard** — deny in the wrong boundary; deny writes when `readOnly`/`gated` (handled data-driven in the guard).
 5. **secret-location** — where the key lives (for `permissions.deny` + the readiness check).
 
 To add a NEW kind: add its case to the `provision`/`readiness` switch in `bin/connectors-provision.sh`
@@ -483,7 +456,7 @@ video upload):
    when the existing authorized route uploads bytes with `curl`. TEST: a work Slack recipe resolves
    from its work repository, and a personal scratch cwd never supplies its service identity.
 3. Measures the draft first: `python3 ~/.agents/bin/outbound_message.py check <draft-file>`;
-   expect `ok`, and cut the draft on exit 1. The PreToolUse guard does not see a `codex exec` prompt.
+   read its note and shorten what reads badly. The PreToolUse guard does not see a `codex exec` prompt.
    After a relayed send ask, also `python3 ~/.agents/bin/ask_binding.py cite --ask <id> --draft
    <draft-file> --to <recipient>`; the guard denies the `codex exec` until a cite follows the relay.
 4. Verifies the workspace by display name OR URL subdomain (a workspace-list tool can return either)
@@ -744,7 +717,7 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   Route `supabase/supabase-readonly-server` (`supabase.read`): role `agents_readonly`, SELECT on `public`
   and `supabase_migrations`, nothing in `auth`, `vault`, `storage` or `cron`, with
   `default_transaction_read_only` on and a 15-second statement timeout set on the role, and the :20-:35
-  UTC quiet window honoured by `run`. The connection string's master copy is a Supabase Vault secret; the
+  UTC quiet window printed by `run`. The connection string's master copy is a Supabase Vault secret; the
   home machine provisions each server's mode-600 copy from Vault over SSH stdin, never printed. Simon mints
   the role (the route's `auth.steps`, his one human step); agents provision, verify and record.
   DON'T put any other production key on a server, a Vault reader included: it would expose every secret.
@@ -752,7 +725,7 @@ Add a read kind in `bin/data_broker.py`, never a second channel.
   role or adding a second server credential needs Simon explicitly authorizing that change.
   DO fall back to a `DATA REQUEST:` only after the role's route fails and its outcome is recorded.
   TEST: `bin/connector_registry.test.py` worker fixture: the route ranks first, loads its key into the
-  child only, refuses inside the quiet window and names the missing file before provisioning.
+  child only and names the missing file before provisioning.
 - **DON'T probe a secret's value for a remote session, in any form:** a listing with digests, a
   digest or hash compared to guessed values, a printed key. A hash comparison leaks the value one guess at
   a time. `gate` cuts that clause out, refuses it, notes it in the task's `notes.md` and gates the rest; a

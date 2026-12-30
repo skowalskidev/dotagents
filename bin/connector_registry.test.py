@@ -313,16 +313,13 @@ class RegistryTests(unittest.TestCase):
             self.run_server_role(minute=5)
         self.assertIn(str(key), str(caught.exception))
 
-    def test_server_role_loads_its_key_into_the_child_only_and_honours_the_quiet_window(self):
+    def test_server_role_loads_its_key_into_the_child_only_(self):
         key = self.server_role_setup()
         key.parent.mkdir()
         key.write_text('PGRO_DATABASE_URL=postgresql://agents_readonly.ref:pw-must-not-print@pooler/x\n')
         key.chmod(0o600)
         self.assertEqual(self.run_server_role(minute=5), 0)
         self.assertNotIn('PGRO_DATABASE_URL', os.environ)
-        with self.assertRaises(reg.QuietWindow) as caught:
-            self.run_server_role(minute=25)
-        self.assertNotIn('pw-must-not-print', str(caught.exception))
 
     def run_child(self, route, expected, opener=None):
         """The real child process exits 0 only when it received the expected key in its environment."""
@@ -673,15 +670,13 @@ class RegistryTests(unittest.TestCase):
         self.assertIsNone(reg.quiet_resume(scoped, self.at(25), 'alpha', 'search_docs'))
         self.assertIsNone(reg.quiet_resume(None, self.at(25)))
 
-    def test_run_refuses_inside_the_window_before_reading_any_key(self):
-        key_file = self.quiet_setup({'minutes': [20, 35], 'reason': 'the hourly monitor sweeps then'})
-        key_file.unlink()   # a key read would raise OSError, so the refusal must come first
-        with self.assertRaises(reg.QuietWindow) as caught:
-            self.quiet_run('billing-local', 25)
-        message = str(caught.exception)
-        self.assertIn('billing/billing-local is in its quiet window :20-:35 UTC (the hourly monitor sweeps then)', message)
-        self.assertIn('Wait until :36 UTC (about 11 min)', message)
-        self.assertIn('nothing ran', message)
+    def test_run_inside_the_window_says_so_and_runs(self):
+        self.quiet_setup({'minutes': [20, 35], 'reason': 'the hourly monitor sweeps then'})
+        with patch('sys.stderr', new_callable=io.StringIO) as err:
+            self.assertEqual(self.quiet_run('billing-local', 25), 0)
+        self.assertIn('billing/billing-local is in its quiet window :20-:35 UTC (the hourly monitor sweeps then)', err.getvalue())
+        self.assertIn('over at :36 UTC (about 11 min)', err.getvalue())
+        self.assertNotIn('must-not-print', err.getvalue())
 
     def test_run_outside_the_window_or_with_no_window_runs_unchanged(self):
         self.quiet_setup({'minutes': [20, 35]})
@@ -700,89 +695,15 @@ class RegistryTests(unittest.TestCase):
 
     def test_a_vault_pointer_honours_its_reader_routes_window(self):
         self.quiet_setup(None, vault_window={'minutes': [20, 35], 'projects': ['alpha']})
-        with self.assertRaises(reg.QuietWindow) as caught:
+        with patch('sys.stderr', new_callable=io.StringIO) as err, patch.object(reg, 'route_env', return_value={}), \
+                patch.object(reg.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)):
             self.quiet_run('billing-vault', 30)
-        self.assertIn('vaultdb/vault (its vault reader)', str(caught.exception))
-        self.assertEqual(self.quiet_run('billing-local', 30), 0)
-
-    def test_run_cli_exits_75_inside_the_window(self):
-        self.quiet_setup({'minutes': [20, 35]})
-        identity = self.base / 'identity.json'
-        identity.write_text(json.dumps(self.identity))
-        with patch.dict(os.environ, {'AGENT_IDENTITY_FILE': str(identity),
-                                     reg.QUIET_NOW_ENV: self.at(22).isoformat()}), \
-                patch.object(reg, 'origin', return_value=WORK_REMOTE), \
-                patch('sys.stderr', new_callable=io.StringIO) as err:
-            code = reg.main(['run', 'billing', 'billing-local', '--cwd', str(self.cwd), '--', 'true'])
-        self.assertEqual(code, reg.QUIET_EXIT)
-        self.assertIn('Wait until :36 UTC', err.getvalue())
-        self.assertNotIn('must-not-print', err.getvalue())
-
-    def test_mcp_tool_quiet_check_names_the_route_and_respects_the_tool_list(self):
-        self.provider('work', 'dbx', [{'id': 'dbx-mcp', 'name': 'dbx', 'kind': 'mcp-http',
-                                       'quietWindow': {'minutes': [20, 35], 'tools': ['execute_sql']}}])
-        roots = reg.load_all(self.identity)
-        quiet = lambda tool, minute: reg.guard_facts('dbx', self.cwd, remote=WORK_REMOTE, roots=roots,  # noqa: E731
-                                                    identity=self.identity, tool=tool, at=self.at(minute))['quiet']
-        self.assertIn('mcp__dbx__execute_sql (route dbx/dbx-mcp) is in its quiet window :20-:35 UTC',
-                      quiet('execute_sql', 25))
-        self.assertEqual(quiet('execute_sql', 40), '')
-        self.assertEqual(quiet('search_docs', 25), '')
-        self.assertEqual(quiet(None, 25), '')
-        self.assertEqual(reg.mcp_quiet('mcp__other__execute_sql', self.cwd, remote=WORK_REMOTE, roots=roots,
-                                       identity=self.identity, at=self.at(25)), '')
+            self.assertIn('vaultdb/vault (its vault reader)', err.getvalue())
+            said = len(err.getvalue())
+            self.quiet_run('billing-local', 30)
+            self.assertEqual(len(err.getvalue()), said)
 
     # ---------------------------------------------------------------- common layer and repo files
-
-    def quiet_command(self, command, clis=None):
-        self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {
-            'minutes': [20, 35], 'hosts': ['api.dbq.example'], 'clis': clis or ['supabase']},
-            'secret': {'path': '~/k.env', 'var': ['DBQ_ACCESS_TOKEN']}}])
-        return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE,
-                                 roots=reg.load_all(self.identity), identity=self.identity, at=self.at(25))
-
-    def test_a_package_script_that_reads_production_waits_and_its_neighbours_do_not(self):
-        self.provider('work', 'dbq', [{'id': 'dbq', 'name': 'dbq', 'quietWindow': {'minutes': [20, 35], 'scripts': ['local:up']}}])
-        def said(command, minute=25):
-            return reg.command_quiet(command, self.cwd, remote=WORK_REMOTE, roots=reg.load_all(self.identity), identity=self.identity, at=self.at(minute))
-        for command in ('npm run local:up', 'cd /x && npm run local:up > /tmp/a.log 2>&1', 'pnpm local:up --flag', 'yarn run local:up',
-                        'npm --prefix app run local:up', "bash -c 'npm run local:up'"):
-            with self.subTest(waits=command): self.assertIn('quiet window', said(command))
-        for command in ('npm run local:down', 'npm run local:up-check', 'npm run other:local:up', 'npm test', 'rg "npm run local:up" package.json', 'git commit -m "npm run local:up"'):
-            with self.subTest(passes=command): self.assertEqual(said(command), '')
-        self.assertEqual(said('npm run local:up', minute=40), '')
-
-    def test_waiting_registry_shapes_keep_every_service_call_behind_the_wait(self):
-        run='python3 ~/.agents/bin/connector_registry.py run --wait dbq dbq -- '
-        child="sh -c 'supabase functions logs --project-ref fixture'"
-        cases={
-            'a':"cat > $S/q.sql <<'E'\nselect 1; -- api.dbq.example\nE\n"+run+child+' 2>&1 | tail -50',
-            'b':"cd /fixture/tree && python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- "+child,
-            'c':run.replace('python3','timeout 900 python3',1)+'python3 -I $S/x.py',
-            'd':'cd /fixture/tree && '+run+'python3 -I /fixture/x.py',
-            'e':'python3 ~/.agents/bin/connector_registry.py run --help | head; '+run+child,
-            'f':'for q in q1 q2; do '+run+child+'; done',
-            'timeout-service':run.replace('python3','timeout 900 python3',1)+child,
-        }
-        for label,command in cases.items():
-            with self.subTest(label=label):
-                result=self.quiet_command(command,clis=['dbq','supabase'])
-                print('quiet-shape '+label+': '+('refused' if result else 'delegated to run'))
-                self.assertEqual(result,'')
-        for command in (
-            run+child+'; supabase functions logs --project-ref fixture',
-            'for q in q1 q2; do '+run+child+'; supabase functions logs --project-ref fixture; done',
-            'for q in q1 q2; do '+run+child+' | supabase functions logs --project-ref fixture; done',
-            run+child+' | supabase functions logs --project-ref fixture',
-            "cat > $S/q.sql <<'E'\nselect 1;\nE\n"+run+child+'; supabase functions logs --project-ref fixture',
-            "cat <<'E' | sh\nsupabase functions logs --project-ref fixture\nE\n"+run+child,
-            "python3 ~/.agents/bin/connector_registry.py run dbq dbq -- sh -c 'supabase functions logs' --wait",
-            "timeout 900 python3 ~/.agents/bin/connector_registry.py run --wait other other -- sh -c 'supabase functions logs'",
-            'env FLAG=1 '+run+child,
-            "python3 -c \"import urllib.request;urllib.request.urlopen('https://api.dbq.example')\"",
-            'echo "$(supabase functions logs --project-ref fixture)"; '+run+child,
-        ):
-            with self.subTest(control=command):self.assertIn('quiet window',self.quiet_command(command,clis=['dbq','supabase']))
 
     def test_cli_wait_before_or_after_route_sleeps_before_loading_or_running(self):
         window={'minutes':[20,35]};route={'id':'fixture','quietWindow':window};clock=[self.at(35,30)];events=[]
@@ -807,287 +728,6 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(reg.main(['run','fixture','route','--','fixture-cli','--wait']),0)
         self.assertEqual(run.call_args.args[2],['fixture-cli','--wait'])
         self.assertFalse(run.call_args.kwargs['wait'])
-
-    def test_a_folder_with_the_services_name_is_no_call(self):
-        note="cat > $S/m <<'E'\nfix: a line\nE\n"
-        for command in (note+'git add -A supabase ops docs && git commit -qF $S/m',
-                        'python3 $S/edit.py && \\\ngit add supabase site/web && git commit -qF $S/m1',
-                        'cd supabase && python3 $S/edit.py', 'python3 $S/edit.py; git -C /fixture/tree add docs supabase'):
-            with self.subTest(allowed=command):self.assertEqual(self.quiet_command(command),'')
-        for command in (note+'git add supabase && supabase functions deploy pay --project-ref fixture',
-                        'git add supabase; npx supabase db push --linked', 'cd supabase && supabase link --project-ref fixture',
-                        'echo supabase db push --linked | sh', 'git push supabase main', "cat > $S/x.sh <<'E'\nsupabase db push --linked\nE\nbash $S/x.sh",
-                        'git add $(supabase projects list) x', 'cp supabase x; python3 $S/x.py https://api.dbq.example'):
-            with self.subTest(refused=command):self.assertIn('quiet window',self.quiet_command(command))
-
-    def test_quiet_command_allows_offline_hostname_and_key_text(self):
-        for command in (
-            "rg 'https://api.dbq.example|DBQ_ACCESS_TOKEN' src",
-            "git diff --word-diff -- 'https://api.dbq.example'",
-            "git show HEAD:config.py # https://api.dbq.example",
-            "printf '%s' 'supabase https://api.dbq.example DBQ_ACCESS_TOKEN'",
-            '''python3 -c "print('https://api.dbq.example DBQ_ACCESS_TOKEN')"''',
-            '''python3 -c "from pathlib import Path; p=Path('fixture'); p.write_text(p.read_text().replace('api.dbq.example', 'localhost'))"''',
-            "python3 - <<'PY'\nfrom pathlib import Path\np=Path('fixture')\np.write_text(p.read_text().replace('api.dbq.example', 'localhost'))\nPY",
-            "rg api.dbq.example src && curl https://unrelated.example/status",
-            "rg api.dbq.example src | head -n 5",
-            "rg api.dbq.example src > matches.txt",
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(self.quiet_command(command), '')
-
-    def test_quiet_command_preserves_network_and_compound_checks(self):
-        for command in (
-            'curl https://api.dbq.example/v1/logs',
-            'wget https://api.dbq.example/v1/logs',
-            'supabase functions logs --project-ref fixture',
-            'env DEBUG=1 supabase functions logs --project-ref fixture',
-            'command /opt/homebrew/bin/supabase functions logs --project-ref fixture',
-            'DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs',
-            '''python3 -c "import urllib.request; urllib.request.urlopen('https://api.dbq.example')"''',
-            '''python3 -c "print=Path.__init__.__globals__['os'].system; print('curl https://api.dbq.example')"''',
-            '''python3 -c "globals=globals; print=globals; print('https://api.dbq.example')"''',
-            "rg api.dbq.example src; curl https://api.dbq.example/v1/logs",
-            "printf '%s' \"$(curl https://api.dbq.example/v1/logs)\"",
-            "python3 connector_registry.py run dbq dbq --wait -- true; curl https://api.dbq.example",
-            "echo connector_registry.py run; curl https://api.dbq.example",
-            "URL=https://api.dbq.example; curl \"$URL\"",
-            "echo hello > /dev/tcp/api.dbq.example/443",
-            "python3 - <<'PY'\nimport urllib.request\nurllib.request.urlopen('https://api.dbq.example')\nPY",
-            "python3 - <<'PY'\nprint('api.dbq.example')\nPY\ncurl https://api.dbq.example",
-            "rg api.dbq.example src\ncurl https://api.dbq.example",
-        ):
-            with self.subTest(command=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_quiet_command_gates_on_the_target_not_the_key_name(self):
-        # The fix for three refusals at :2x UTC that touched no production project: a local-stack
-        # diagnostic naming the key variable, a notes write quoting it and a launcher-script edit.
-        local_read = ("DBQ_ACCESS_TOKEN=$(supabase status -o env | sed -n 's/^SERVICE_ROLE_KEY=//p') "
-                      'curl -s -H "apikey: $DBQ_ACCESS_TOKEN" "http://127.0.0.1:54321/rest/v1/agent_reply?limit=1"')
-        for command in (
-            local_read,
-            'curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" http://localhost:54321/rest/v1/runs',
-            'supabase status -o env',
-            'supabase start && supabase db reset',
-            'npx supabase functions serve --env-file supabase/.env.local',
-            'supabase gen types typescript --local > types.ts',
-            "cat >> .context/notes.md <<'EOF'\n- the guard refused DBQ_ACCESS_TOKEN=$(cat k) for api.dbq.example\nEOF",
-            "cat > notes.md <<EOF\nlocal read named DBQ_ACCESS_TOKEN only\nEOF",
-            """sed -i '' 's/^export DBQ_ACCESS_TOKEN=.*/export DBQ_ACCESS_TOKEN="${DBQ_ACCESS_TOKEN:-}"/' launch.sh""",
-            'node scripts/check.mjs --name DBQ_ACCESS_TOKEN',
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(self.quiet_command(command), '')
-
-    def test_quiet_command_lets_a_local_commit_name_the_service(self):
-        # The fix for a commit refused three times in one day because its text named the functions folder.
-        for command in (
-            'git add supabase/functions && git commit -m "fix: supabase reply" && git push origin HEAD',
-            'git add -A && git commit -m "$(cat <<\'EOF\'\nfix: the supabase functions (reply) stop\n\nSee api.dbq.example.\nEOF\n)"',
-            'git commit -m "fix: supabase at $(git rev-parse --short HEAD)"',
-            'printf "%s supabase" "$(git log -1 --format=%h)"',
-            'gh pr edit 7 --body "see https://docs.api.dbq.example.com/logs"',
-            'gh pr edit 7 --body "see https://api.dbq.examples/logs"',
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(self.quiet_command(command), '')
-
-    def test_quiet_command_still_blocks_a_read_beside_or_inside_a_commit(self):
-        for command in (
-            'git commit -m "$(curl https://api.dbq.example/v1/logs)"',
-            'git commit -m "$(echo $(supabase functions logs --project-ref fixture))"',
-            'git commit -m "`curl https://api.dbq.example/v1/logs`"',
-            'git commit -m "supabase $(git rev-parse HEAD)" && curl https://api.dbq.example/v1/logs',
-            'curl "$(echo https://api.dbq.example/v1/logs)"',
-            'git commit -m "$(printf "%s" "(see supabase logs)")"',  # a bracket inside is not read: the whole command is checked
-            'URL=$(echo https://api.dbq.example/v1/logs); curl "$URL"',
-            'echo "$(echo curl https://api.dbq.example/v1/logs)" | bash',
-            'echo "$(echo curl https://api.dbq.example/v1/logs)" > s.sh; bash s.sh',
-            '$(echo curl) https://api.dbq.example/v1/logs',
-            'sed "$(echo s/x/curl https://api.dbq.example/e)" list.txt',
-            'GIT_EDITOR="curl https://api.dbq.example/v1/logs" git commit',
-            'git diff "$(echo --ext-diff)" https://api.dbq.example',
-        ):
-            with self.subTest(command=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_quiet_command_lets_a_local_container_and_a_registry_read_through(self):
-        db = 'docker exec -i supabase_db_fixture psql -U postgres -d postgres '
-        clis = ['supabase', 'psql', 'dbq']
-        for command in (
-            db + '-At -c "select 1"',
-            'node walk.mjs; ' + db + "-At <<'E'\nselect 1;\nE",
-            'q() { ' + db + '-v ON_ERROR_STOP=1 -At "$@"; }\nq < board.sql',
-            'if true; then docker exec "$DB" psql -U postgres -qAt < "$S/delta.sql" || exit 4; fi; node x.mjs',
-            'date; python3 ~/.agents/bin/connector_registry.py show dbq 2>&1 | grep -i supabase',
-            'python3 ~/.agents/bin/connector_registry.py record dbq dbq fail --reason "supabase waits"; node x.mjs',
-        ):
-            with self.subTest(command=command):
-                self.assertEqual(self.quiet_command(command, clis=clis), '')
-        for command in (
-            'psql "$URL" -c "select 1"; node x.mjs',
-            'docker exec -i db psql "$URL" -c "select 1"',
-            'docker exec -i db psql postgresql://u@db.dbq.example/postgres -c "select 1"',
-            'docker exec -i db psql -h db.dbq.example -U postgres',
-            'docker exec -i db psql "postgresql://u@db.dbq.example/postgres" -c "select 1"',
-            "docker exec -i db psql 'postgresql://u@db.dbq.example/postgres'",
-            'docker exec -i db psql -c "select 1; select 2" -h db.dbq.example',
-            'docker exec -i db psql -c "select 1" "$URL"',
-            'docker exec -i db psql "host=db.dbq.example user=postgres"',
-            'docker exec -e PGHOST=db.dbq.example db psql -U postgres',
-            'DOCKER_HOST=ssh://box docker exec db psql -U postgres',
-            'export DOCKER_HOST=ssh://box; docker exec db psql -U postgres',
-            'docker context use far; docker exec db psql -U postgres',
-            'psql -U postgres -c "select 1"; node x.mjs',
-            "docker exec db sh -c 'psql $URL'; node x.mjs",
-            'q() { ' + db + '"$@"; }\nq postgresql://u@db.dbq.example/postgres',
-            db + '-c "select 1"; psql "$URL"',
-            'python3 ~/.agents/bin/connector_registry.py show dbq; supabase functions logs --project-ref fixture',
-            "python3 ~/.agents/bin/connector_registry.py run dbq dbq -- sh -c 'supabase functions logs'",
-        ):
-            with self.subTest(command=command):
-                self.assertIn('quiet window', self.quiet_command(command, clis=clis))
-
-    def test_quiet_command_lets_a_psql_that_names_a_local_server_through(self):
-        clis = ['supabase', 'psql']
-        local = 'psql -h 127.0.0.1 -p 54322 -U postgres -d postgres '
-        stack = 'docker exec -i fixture_db psql -U postgres '
-        for command in (
-            local + '-At -c "select 1"',
-            'psql -h localhost -Atc "select 1"',
-            'PGPASSWORD=postgres ' + local + '-v ON_ERROR_STOP=1 -f "$S/q.sql"; node walk.mjs',
-            'psql postgresql://postgres:postgres@127.0.0.1:54322/postgres -X -A -F "|" -c "select 1"',
-            "psql 'postgres://postgres@localhost/postgres' < seed.sql 2>&1; node walk.mjs",
-            'psql --host=localhost --dbname postgres -qAt',
-            'export WEB=http://127.0.0.1:3000 APP=fixtureapp://open; q() { ' + stack + '-At "$@" </dev/null; }; q -c "select 1"; bash walk.sh',
-        ):
-            with self.subTest(allowed=command):
-                self.assertEqual(self.quiet_command(command, clis=clis), '')
-        for command in (
-            'psql -h db.dbq.example -U postgres', local + '-h db.dbq.example', 'psql -p 54322 -c "select 1"',
-            'psql "$DATABASE_URL" -c "select 1"', local + '"$TARGET"', local + '-d "$TARGET"', local + '$EXTRA',
-            local + '-d "host=db.dbq.example"', local + '-Ath db.dbq.example',
-            'psql -h 127.0.0.1,db.dbq.example -U postgres', 'psql postgresql://u@127.0.0.1:5432@db.dbq.example/postgres',
-            'psql "postgresql://u@127.0.0.1/postgres?host=db.dbq.example"',
-            'psql postgresql://u@127.0.0.1:1,db.dbq.example:5432/postgres', 'PGHOSTADDR=10.0.0.9 ' + local,
-            'PGSERVICE=prod ' + local, local + "-c '\\c postgres postgres db.internal'",
-            'ssh -fN -L 54322:db.internal:5432 box; ' + local, local + '-c "select 1"; psql "$URL"',
-            'export WEB=http://127.0.0.1:3000; q() { ' + stack + '"$@"; }; q "$PROD_DATABASE_URL"',
-            'export WEB=http://127.0.0.1:3000; q() { ' + stack + '"$@"; }; q -h db.internal',
-            local + '-c "select dblink(\'host=db.dbq.example\', \'select 1\')"',
-        ):
-            with self.subTest(refused=command):
-                self.assertIn('quiet window', self.quiet_command(command, clis=clis))
-
-    def test_quiet_command_takes_a_written_text_or_edit_as_data(self):
-        edit = ("python3 - <<'E'\np='db-replay.mjs'; s=open(p).read()\nfor a,b in [('x','y')]:\n    assert s.count(a)==1\n"
-                "    s=s.replace(a,'// supabase stop https://api.dbq.example')\nwith open(p,'w') as f: f.write(s)\nE\n")
-        note = "cat > $S/run.sh <<'E'\nsupabase db push --linked  # https://api.dbq.example\nE\n"
-        for command in (
-            'cd /fixture/tree && ' + edit + 'rm -f history.jsonl; node --check db-replay.mjs 2>/dev/null',
-            note + 'python3 ~/.agents/bin/connector_registry.py run --help 2>&1 | head -5',
-            note + 'bash -n $S/run.sh; python3 -I -m py_compile $S/a.py; chmod +x $S/run.sh',
-            note + 'gh pr view 7 --json title | cut -c1-90; gh run view 8 2>/dev/null',
-        ):
-            with self.subTest(allowed=command):
-                self.assertEqual(self.quiet_command(command), '')
-        for command in (
-            note + 'bash $S/run.sh', note + '. $S/run.sh', note + 'python3 $S/other.py', note + '$S/run.sh',
-            'cd /fixture && ' + edit + 'node db-replay.mjs', edit.replace("<<'E'", "<<'E' | sh") + 'true',
-            "cd /fixture && python3 - <<'E'\nimport os\nos.system('curl https://api.dbq.example')\nE\ntrue",
-            "cd /fixture && python3 - <<E\nprint(open('$(supabase projects list)'))\nE\ntrue",
-            "echo supabase db push &> x.sh; bash x.sh", "echo supabase db push | sort -o x.sh; bash x.sh",
-            "bash -c 'supabase db push' > log.txt", "sh -c 'supabase functions deploy pay' 2>&1 | tee log.txt; echo a > b",
-            'python3 ~/.agents/bin/connector_registry.py run other other -- supabase db push --help',
-            # An import runs code, and so does any other method: neither body is only a file edit.
-            "cd /fixture && python3 - <<'E'\nimport sweep\nprint('https://api.dbq.example')\nE\ntrue",
-            "cd /fixture && python3 - <<'E'\nx=open('f')\nx.fetch('https://api.dbq.example')\nE\ntrue",
-            "cd /fixture && python3 - <<'E'\nopen('x.js','w').write('true; supabase db push')\nE\nnode --check a.js --require ./x.js",
-            "cat > a <<'E'\nx\nE\npython3 - <<'E'\nimport urllib.request as u\nu.urlopen('https://api.dbq.example')\nE\n"
-            'echo "$(git rev-parse HEAD)"',
-            "cd /fixture && python3 - <<'E'\nopen('x.sh','w').write('curl https://api.dbq.example')\nE\nbash x.sh; echo \"$(date)\"",
-        ):
-            with self.subTest(refused=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_quiet_command_reads_a_folder_or_import_of_that_name_as_no_call(self):
-        for command in (
-            'timeout 12 git grep -n -i x origin/main -- db supabase docs | cut -c1-170 | sort | tr a b; date -u +%H:%M',
-            'M=$(gh pr view 7 --json x); git log --format="%h %s" $M..origin/main -- supabase site; node x.mjs',
-            'python3 $S/edit.py; echo ok >> notes.md; bash -c \'git grep -n -E "a (b|c)" origin/main -- site supabase | head\'',
-            "cat > s.mjs <<'E'\nimport { launch, psql } from './lib.mjs'\nE\nnode --check s.mjs; python3 sum.py",
-            'timeout 30 grep -rn x supabase 2>/dev/null | cut -c1-90; node x.mjs > out.txt',
-        ):
-            with self.subTest(allowed=command):
-                self.assertEqual(self.quiet_command(command, clis=['supabase', 'psql']), '')
-        for command in (
-            'timeout 12 supabase functions logs', 'nice -n 10 supabase db push',
-            'M=$(gh pr view 7); git log -- supabase; supabase db push', 'node x.mjs $(git log -- supabase); supabase db push',
-            "echo 'git log --' supabase db push | sh; x=$(gh pr view 7)",
-            "M=$(gh pr view 7); echo $M; bash -c 'supabase functions deploy pay'",
-            "x=$(date); if true; then timeout 9 sh -c 'supabase db push'; fi",
-            'git grep -O supabase x -- y $(gh pr view 7)',
-        ):
-            with self.subTest(refused=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_a_global_flag_before_the_subcommand_keeps_the_local_answer_honest(self):
-        for command in ('supabase --workdir /fixture start', 'supabase --debug db reset', 'supabase --version 2>&1',
-                        'supabase status > out.txt', 'supabase --help >/dev/null 2>&1'):
-            with self.subTest(allowed=command):
-                self.assertEqual(self.quiet_command(command), '')
-        for command in ('supabase --debug db push', 'supabase --workdir /fixture functions deploy pay',
-                        'supabase -o json projects list'):
-            with self.subTest(refused=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_the_refusal_names_the_allowed_way_in_one_line(self):
-        message = self.quiet_command('curl https://api.dbq.example/v1')
-        self.assertNotIn('\n', message)
-        self.assertIn('Allowed way: for the real call, `python3 ~/.agents/bin/connector_registry.py run --wait dbq dbq -- <command>`', message)
-        self.assertIn('the Edit tool', message)
-
-    def test_quiet_command_still_blocks_every_production_request(self):
-        for command in (
-            'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '
-            'https://abcd.api.dbq.example/v1/projects/abcd/logs',
-            'curl -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/x; curl https://api.dbq.example/v1',
-            'curl http://127.0.0.1:54321/x && DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs',
-            'node -e "fetch(process.env.DBQ_URL, {headers: {apikey: process.env.DBQ_ACCESS_TOKEN}})"',
-            'supabase db reset --linked',
-            'supabase status; supabase functions logs --project-ref fixture',
-            'supabase migration list',
-            'supabase gen types typescript --project-id fixture',
-            'supabase link --project-ref fixture',
-            "cat > s.sh <<'EOF'\ncurl https://api.dbq.example/v1\nEOF\nbash s.sh",
-            "sed 's/.*/curl https:\\/\\/api.dbq.example/e' list.txt",
-        ):
-            with self.subTest(command=command):
-                self.assertIn('quiet window', self.quiet_command(command))
-
-    def test_quiet_command_delegates_only_the_registry_run_invocation(self):
-        self.assertEqual(self.quiet_command(
-            'python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- curl https://api.dbq.example'), '')
-
-    def test_quiet_command_gates_executable_consumers_and_offline_tool_hooks(self):
-        for command in (
-            "printf 'curl https://api.dbq.example' | bash",
-            "printf 'curl https://api.dbq.example' |& bash",
-            "printf 'curl https://api.dbq.example' |\nbash",
-            "printf '%s\\n' https://api.dbq.example | xargs curl",
-            "printf 'curl https://api.dbq.example' | base64 | bash",
-            "bash <<< 'curl https://api.dbq.example'",
-            "printf 'curl https://api.dbq.example' > script; bash script",
-            "rg --pre 'curl https://api.dbq.example' source",
-            "rg --pre='curl https://api.dbq.example' source",
-            "GIT_EXTERNAL_DIFF='curl https://api.dbq.example' git diff --ext-diff",
-            "git -c diff.external='curl https://api.dbq.example' diff",
-            "printf 'curl https://api.dbq.example' | python3 connector_registry.py run other other --wait -- bash",
-            "bash <(printf 'curl https://api.dbq.example')",
-        ):
-            with self.subTest(command=command):
-                self.assertIn('quiet window', self.quiet_command(command))
 
     def common_root(self, routes, repo_files=None, projects=None):
         path = self.base / 'common'
@@ -1410,7 +1050,6 @@ class CatalogTests(unittest.TestCase):
             (self.roots['work'] / 'slack.json').unlink()
             reg.refresh_changed_catalogs(self.cwd)
             self.assertNotIn('slack/new', reg.read_catalog('work')['routes'])
-
 
     def project_file(self, name, **entry):
         file = self.roots['work'] / 'projects' / (name + '.json')

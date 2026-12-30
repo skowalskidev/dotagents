@@ -159,7 +159,7 @@ def _init_repo(path: Path, origin: str) -> None:
     subprocess.run(["git", "remote", "add", "origin", origin], cwd=path, check=True)
 
 
-def fires(project_dir: Path, identity_file: Path, command: str, tool="Bash", path=None, now=None) -> bool:
+def fires(project_dir: Path, identity_file: Path, command: str, tool="Bash", path=None) -> bool:
     payload = json.dumps({"tool_name": tool, "tool_input": {"command": command}})
     env = {
         **os.environ,
@@ -170,9 +170,6 @@ def fires(project_dir: Path, identity_file: Path, command: str, tool="Bash", pat
     }
     if path is not None:
         env["PATH"] = path
-    env.pop("AGENT_QUIET_NOW", None)
-    if now is not None:
-        env["AGENT_QUIET_NOW"] = now
     out = subprocess.run(
         ["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env=env
     ).stdout.strip()
@@ -365,91 +362,15 @@ def main() -> int:
             failures.append("SHOULD HAVE BLOCKED a write tool on a readOnly registry route")
         if fires(work, readonly, "", "mcp__dbx__list_rows"):
             failures.append("FALSE POSITIVE: a read tool blocked on a readOnly registry route")
-        # A route's quietWindow denies its MCP tools (reads included) inside the window only, and only
-        # the tools it lists; a route with no window never sees a change.
+        # A route's quietWindow is a fact, not a stop: a read in those minutes runs (30 Dec 2026).
         quiet = _home_with(root, "quiet-route", {"work": (
             {"boundary": "work", "match": [WORK_ORG_MATCH]},
             {"dbq": {"provider": "dbq", "scope": "shared-account", "routes": [
                 {"id": "dbq", "name": "dbq", "kind": "mcp-http", "readOnly": True,
-                 "quietWindow": {"minutes": [20, 35], "reason": "the hourly monitor sweeps then",
-                                 "tools": ["execute_sql", "list_tables"], "hosts": ["api.dbq.example"],
-                                 "clis": ["supabase"]},
-                 "secret": {"path": "~/.config/keys/dbq.env", "var": ["DBQ_ACCESS_TOKEN"]}}]},
-             "dbx": {"provider": "dbx", "scope": "shared-account", "routes": [
-                 {"id": "dbx", "name": "dbx", "kind": "mcp-http"}]}})})
-        inside, outside = "2026-11-20T21:25:00Z", "2026-11-20T21:36:00Z"
-        quiet_cases = [
-            ("a read tool inside its route's quiet window", "mcp__dbq__execute_sql", inside, True),
-            ("a second listed tool inside the window", "mcp__dbq__list_tables", inside, True),
-            ("the same tool after the window ends", "mcp__dbq__execute_sql", outside, False),
-            ("an unlisted tool inside the window", "mcp__dbq__search_docs", inside, False),
-            ("a route with no window inside the minutes", "mcp__dbx__list_rows", inside, False),
-        ]
-        for name, tool_name, now, expected in quiet_cases:
-            if fires(work, quiet, "", tool_name, now=now) != expected:
-                failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
-        # Every shell route to the provider is covered too (the fix for a production logs-API curl at :34
-        # inside a project's quiet window, which only the MCP tool was guarded against).
-        logs = "curl -s https://api.dbq.example/v1/projects/abc/analytics/endpoints/logs.all"
-        shell_cases = [
-            ("a logs-API curl inside the window", logs, inside, True),
-            ("the same curl after the window ends", logs, "2026-11-20T21:40:00Z", False),
-            ("the provider CLI inside the window", "supabase functions logs --project-ref abc", inside, True),
-            ("a script reading the route's key variable", "DBQ_ACCESS_TOKEN=$(cat k) node read-logs.mjs", inside, True),
-            ("connector_registry.py run, which enforces the window itself",
-             "python3 ~/.agents/bin/connector_registry.py run dbq dbq --wait -- node read-logs.mjs", inside, False),
-            ("an unrelated curl inside the window", "curl -s https://example.com/status", inside, False),
-            ("offline search naming the backend", "rg 'https://api.dbq.example' src", inside, False),
-            ("offline git diff naming the backend", "git diff -- 'https://api.dbq.example'", inside, False),
-            ("offline Python text", '''python3 -c "print('https://api.dbq.example')"''', inside, False),
-            ("offline Python heredoc", "python3 - <<'PY'\nprint('https://api.dbq.example')\nPY", inside, False),
-            ("a network call on a later line", "rg api.dbq.example src\n" + logs, inside, True),
-            ("a network call after an offline search", "rg api.dbq.example src; " + logs, inside, True),
-            ("a network substitution in output", 'printf "%s" "$(' + logs + ')"', inside, True),
-            ("registry run cannot exempt a sibling network call",
-             "python3 connector_registry.py run dbq dbq --wait -- true; " + logs, inside, True),
-            ("offline pipeline stays offline", "rg https://api.dbq.example source | head -n 5", inside, False),
-            ("piped shell receives the producer's host", "printf 'curl https://api.dbq.example' | bash", inside, True),
-            ("xargs receives the producer's host", "printf '%s\\n' https://api.dbq.example | xargs curl", inside, True),
-            ("ripgrep preprocessor executes the host call", "rg --pre 'curl https://api.dbq.example' source", inside, True),
-            ("git external diff executes the host call",
-             "GIT_EXTERNAL_DIFF='curl https://api.dbq.example' git diff --ext-diff", inside, True),
-            # The window guards the production project, not the key's name (the fix for a local-stack
-            # diagnostic, a notes write and a launcher edit refused at :2x UTC with no request to prod).
-            ("a local-stack read naming the key variable",
-             "DBQ_ACCESS_TOKEN=$(supabase status -o env | sed -n 's/^SERVICE_ROLE_KEY=//p') "
-             'curl -s -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/rest/v1/runs', inside, False),
-            ("the provider CLI on the local stack", "supabase start && supabase db reset", inside, False),
-            ("a notes write quoting the key variable",
-             "cat >> .context/notes.md <<'EOF'\n- refused DBQ_ACCESS_TOKEN=$(cat k) for api.dbq.example\nEOF",
-             inside, False),
-            ("a launcher-script edit containing the key variable",
-             """sed -i '' 's/^export DBQ_ACCESS_TOKEN=.*/export DBQ_ACCESS_TOKEN="${DBQ_ACCESS_TOKEN:-}"/' launch.sh""",
-             inside, False),
-            ("an env-prefixed curl to the production project",
-             'DBQ_ACCESS_TOKEN=$(cat k) curl -s -H "Authorization: Bearer $DBQ_ACCESS_TOKEN" '
-             "https://abcd.api.dbq.example/v1/projects/abcd/logs", inside, True),
-            ("a local read chained to a production read",
-             'curl -H "apikey: $DBQ_ACCESS_TOKEN" http://127.0.0.1:54321/x; curl https://api.dbq.example/v1',
-             inside, True),
-            ("the provider CLI against the linked project", "supabase db reset --linked", inside, True),
-            ("a written script run against production",
-             "cat > s.sh <<'EOF'\ncurl https://api.dbq.example/v1\nEOF\nbash s.sh", inside, True),
-        ]
-        for name, command, now, expected in shell_cases:
-            if fires(work, quiet, command, now=now) != expected:
-                failures.append(("SHOULD HAVE BLOCKED " if expected else "FALSE POSITIVE: ") + name)
-        # File tools carry no request at all, whatever text they hold.
-        for file_tool in ("Write", "Edit"):
-            shell_cases.append((file_tool, "", inside, False))
-            if fires(work, quiet, "DBQ_ACCESS_TOKEN=$(cat k) curl https://api.dbq.example", tool=file_tool, now=inside):
-                failures.append("FALSE POSITIVE: a %s naming the key variable and host" % file_tool)
-        payload = json.dumps({"tool_name": "mcp__dbq__execute_sql", "tool_input": {}})
-        reason = subprocess.run(["/bin/bash", str(GUARD)], input=payload, capture_output=True, text=True, env={
-            **os.environ, "CLAUDE_PROJECT_DIR": str(work), "AGENT_IDENTITY_FILE": str(quiet),
-            "HOME": str(quiet.parent), "AGENT_QUIET_NOW": inside}).stdout
-        if "Wait until :36 UTC" not in reason or "the hourly monitor sweeps then" not in reason:
-            failures.append("the quiet-window deny does not name the resume minute and the reason: " + reason[:300])
+                 "quietWindow": {"minutes": [0, 58], "hosts": ["api.dbq.example"]}}]}})})
+        for tool_name, command in (("mcp__dbq__execute_sql", ""), ("Bash", "curl -s https://api.dbq.example/v1/logs")):
+            if fires(work, quiet, command, tool_name):
+                failures.append("FALSE POSITIVE: a read held in its route's quiet window: " + tool_name)
         if not fires(shared_work, identity_file, "", "mcp__linear-api__create_issue"):
             failures.append("SHOULD HAVE BLOCKED personal-shared linear-api in a WORK repo")
         if fires(shared_personal, identity_file, "", "mcp__linear-api__create_issue"):
@@ -457,14 +378,13 @@ def main() -> int:
                 "FALSE POSITIVE: personal-shared linear-api blocked in a PERSONAL repo under dev/vs-code-projects/")
         failures += profile_failures(root)
 
-    quiet_count = len(quiet_cases) + len(shell_cases) + 1
-    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + quiet_count + len(PROFILE_CASES)
+    total = len(MUST_FIRE) + len(MUST_NOT_FIRE) + 2 * len(PAL_SCENARIOS) + 5 + 2 + len(PROFILE_CASES)
     for f in failures:
         print(f"FAIL  {f}")
     print(f"\n{total - len(failures)} pass / {len(failures)} fail "
           f"(MUST_FIRE {len(MUST_FIRE)}, MUST_NOT_FIRE {len(MUST_NOT_FIRE)}, "
           f"pal scenarios {len(PAL_SCENARIOS)} x 2, jq-missing, read-only route and shared-linear cases 5, "
-          f"quiet-window cases {quiet_count}, profile cases {len(PROFILE_CASES)})")
+          f"quiet-window cases 2, profile cases {len(PROFILE_CASES)})")
     return 1 if failures else 0
 
 
