@@ -12,15 +12,13 @@ and work/personal boundaries remain in force for every reader.
 
 Human exceptions have one owner, `bin/agent_door.py HUMAN_EXCEPTIONS`: a typed skill's tables and
 lists, status tables, requested full text, plans, prompts to paste and decision options stay whole.
-The cap measures only surrounding prose. Doubt passes; excessive length earns only a quiet note
-to the agent, never a refusal or a second message to the person.
+No program judges the length of a reply.
 
 Simon reads line 1 on a phone and acts on it. Shape the surrounding reply before you send it:
 
 1. **Line 1 answers what he asked, or states his part:** `Your part: <the exact step>` or
    `Nothing needed from you.` When line 1 is the answer, line 2 states his part.
-2. **Then only what he needs to act or decide.** At most 5 bullets and 5 steps, 20 words each,
-   120 words in all before the closing ask block. Most replies need 2 to 4 lines.
+2. **Then only what he needs to act or decide,** as short as lets him act. Most replies need 2 to 4 lines.
 3. **Never drop a failure, a risk, a cost or a decision he must make.** Each gets one line. Cut
    progress, background, method and recap instead.
 4. **An unanswered ask is written in full once.** After that it is one short line naming the thing

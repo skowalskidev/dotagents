@@ -394,9 +394,7 @@ the config's glossary: this repository is public.
 ([NN/g](https://www.nngroup.com/articles/match-system-real-world/),
 [Apple HIG Writing](https://developer.apple.com/design/human-interface-guidelines/writing)).
 **DO keep a product repository's existing term unless it misleads,** and rename nothing there in passing.
-**DO check each new name where it appears:** `bin/config-land-check.py` refuses a landing that adds a `bin/`,
-`hooks/`, skill, reference or agent role name no glossary row covers; `/sk:ship-review` checks the new names
-in product code.
+**DO check each new name where it appears;** `/sk:ship-review` checks the new names in product code.
 
 **DO research the term online before the first name exists,** never from memory. Read how at least
 4 major vendors in the category name it on their own product or docs pages, plus a vendor-neutral

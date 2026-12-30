@@ -389,8 +389,8 @@ class OnlyProofChangesAnAsk(unittest.TestCase):
         self.assertIn("nobody counts", rule("no action required for me goes first in every reply"))
         self.assertEqual(rule("no action required for me goes first in every reply", doc("count")), "")
         self.assertEqual(rule("name every new branch after its ticket"), "")
-        with mock.patch.object(aa.noticed, "holding", return_value=[("part-missing", T, "0 of 9")]):
-            self.assertEqual([(d["id"], d["kind"]) for d in aa.counts(NOW)], [("COUNT part-missing", "count")])
+        with mock.patch.object(aa.noticed, "holding", return_value=[("missing-links", T, "0 of 9")]):
+            self.assertEqual([(d["id"], d["kind"]) for d in aa.counts(NOW)], [("COUNT missing-links", "count")])
 
     def test_a_hold_for_one_occasion_is_done_when_that_occasion_is_over(self):
         self.assertEqual(verdict("done", [doc("his", "the calendar export button is back, go on")], kind="hold"), "done")

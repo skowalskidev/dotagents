@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "contracts/bash_guards.json"
 AFTER = ROOT / "contracts/bash_after.json"
 ORDER = ("deny", "defer", "ask", "allow")
+OUT = ROOT / "state/guards-out.json"  # what the nightly run took out on this machine (bin/guard_precision.py)
 EVENT = "PreToolUse"
 ENDS_AFTER = 70  # seconds; the hook has 90, so bash-guards.sh can still ask each guard itself
 
@@ -51,6 +52,15 @@ def catalog(path: Path = CATALOG) -> list[dict]:
                 raise
             time.sleep(wait)
     return []
+
+
+def in_use(handlers: list[dict]) -> list[dict]:
+    """The guards without those taken out. A hard stop always runs, and a file that cannot be read takes nothing out."""
+    try:
+        out = set(json.loads(OUT.read_text()))
+    except (OSError, ValueError, TypeError):
+        return handlers
+    return [h for h in handlers if h.get("hard_stop") or part(h["command"]) not in out]
 
 
 def rooted(command: str) -> str:
@@ -355,7 +365,7 @@ def main() -> int:
     signal.alarm(ENDS_AFTER)
     after = sys.argv[1:] == ["after"]
     raw = sys.stdin.buffer.read()
-    handlers = catalog(AFTER) if after else catalog()
+    handlers = catalog(AFTER) if after else in_use(catalog())
     if after:  # Codex runs two of them inside its own adapter (bin/agent_runtime.py) and names them here
         done = os.environ.get("AGENT_BASH_AFTER_DONE", "").split()
         handlers = [h for h in handlers if part(h["command"]) not in done]

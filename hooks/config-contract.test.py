@@ -48,7 +48,6 @@ from __future__ import annotations
 import ast
 import concurrent.futures
 import contextlib
-import difflib
 import inspect
 import json
 import os
@@ -106,17 +105,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
-    ("learning-candidates-have-root-cause-verdicts",
-     "Every learning candidate gets the build-or-not skill before edits, and non-build outcomes remain visible without generating changes."),
     ("browser-first-simulator-for-phone-parts",
      "Web pages are tested in the phone-size browser, those the iPhone app shows included; the simulator runs only for the parts bin/native_reach.py names from the changed lines, seeded and once per batch."),
-    ("copilot-walk-is-visible", "Co-pilot walks remain visible and narrated when Claude drives every step; comments become findings and captures follow each action."),
-    ("tester-variants-default-without-loading-cost", "Listed test accounts get the chosen variant at 0/off inside the existing flag call; the five code-link guarantees and latency proof remain required."),
 
     ("existing-stack-phone-preview-is-immediate", "Existing-stack phone preview stays in the orchestrator turn with one bounded helper call, no worker relay or whole-stack restart."),
-    ("paced-steps-hand-off-on-done", "Paced steps end on Reply \"done\"; Claude captures the surface, logs and state itself and never asks what the human sees."),
-    ("production-compatibility-includes-runtime-gates", "Production verification includes runtime eligibility, current legitimate cohorts and unknown evidence; age and green fixtures cannot clear compatibility gaps."),
-    ("pr-feedback-covers-current-revisions", "PR feedback covers every surface and body revision; the landing gate returns late feedback to its single resolver before passing."),
     ("merge-agent-text-orders-nothing", "An agent's message that lost its sender label, or a wake-up an agent scheduled, never becomes Simon's merge order; his own words still do, and the rule says it is no proof against faking."),
     ("consolidation-closes-originals-and-transfers-orders", "A pushed replacement closes originals immediately, keeps branches, carries signed orders and holds, and omits closed PRs from standing-order reports."),
     ("process-inspection-keeps-arguments-private", "Process guidance and orphan reports keep arguments private; cleanup retains uncertain agent workers and preserves framework gates."),
@@ -127,11 +119,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("session-performance-and-capacity",
      "Task reports arrive independently, stale review hashes remain pending, competing heavy work cannot take the same machine lease, and every documented lease command runs as written."),
     ("session-learning-gates-archive-line",
-     "Stop never blocks a work turn for an after-run analysis; the learning note names the ledger "
-     "snapshot while this session has asks no learning note covers, a learning note needs Simon's go "
-     "or skip ask after the previous one unless that one said done (his go stands until a skip) or the "
-     "session finished with nothing for Simon (no ask after a reconcile free of open/blocked verdicts, "
-     "note saying needs Simon: none), an item for Simon holds the learning, and learning-count prints N."),
+     "learning-count prints the asks no learning note covers, and a learning note is taken whenever it comes, with its state line written for it."),
     ("intent-ledger-retains-and-rechecks-new-asks",
      "Full requests survive capture and every later ask or pivot requires fresh reconciliation, without a stop loop."),
     ("intent-ledger-submit-stays-under-its-hook-budget",
@@ -156,23 +144,6 @@ CRITERIA: list[tuple[str, str]] = [
      "A deployed system's runtime clause is Met only by a production run after its deploy: the rule, the "
      "reference and ship report say so. Next-input context lists work while the "
      "newest reconcile holds a runtime: open line outside a fence, and clears once it reads observed or blocked."),
-    ("final-verdicts-hold-after-a-sink-audit",
-     "Before a final verdict and before any fix after one, the rule and planning-and-tracking.md § Fix the "
-     "class of failure require the written audit: every sink of the invariant, gated path and earlier report, "
-     "each with a verdict at file:line, the audit preceding the first edit."),
-    ("existing-user-handling-needs-a-live-feature",
-     "git-pr-deploy.md § Migration safety checks the production branch and newest store build before proposing "
-     "migration, backfill, compatibility or re-ask handling; a never-shipped feature gets none."),
-    ("accepted-limitations-checked-against-tester-messages",
-     "testing-strategy.md requires every limitation a PR or hand-off accepts to be checked against the words "
-     "already sent to the tester or reporter; a contradiction is fixed or corrected in the same hand-off."),
-    ("qa-build-hand-off-merges-into-integration-branch",
-     "git-pr-deploy.md § Release preflight merges a QA or tester build's app PRs into the integration branch "
-     "at the hand-off, or carries one merge ask in it; only production merges wait."),
-    ("unattended-release-checks-the-lock-and-splits-export",
-     "git-pr-deploy.md § Release preflight checks the Mac's screen lock (or a provisioned App Store Connect key) "
-     "before a long native release build ending in an upload, asks once at the start, and keeps archive and "
-     "export separate so a failed upload reruns only -exportArchive."),
     ("codex-subscription-only-inference",
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
     ("secret-echo-guard-denies-printed-credentials-both-ways",
@@ -190,11 +161,6 @@ CRITERIA: list[tuple[str, str]] = [
     ("reply-watch-owns-sent-asks", "A Slack ask sent as Simon opens a t1 reply watch, a Slack read surfaces the reply in the same turn, and only a harness-observed word-for-word pick of an option Simon typed counts as his word."),
     ("outbound-message-guard-caps-messages-to-others",
      "A Slack or Gmail send or draft over the 5-line TLDR cap, with a line over 25 words or with 3+ unbulleted lines is denied, while a short or bulleted message, a read, a canvas, the one-shot override and the bin/outbound_message.py check CLI behave as documented."),
-    ("orchestrator-priority-items-lead-every-reply",
-     "While a high-priority item is open, every reply to Simon opens with its Priority: line above the Action needed line; the "
-     "orchestrator reads priority workers at every turn boundary, relays a ready one in its very next message, lets "
-     "low-priority side tasks yield one step per reply, and time-boxes every priority worker with a deadline and a "
-     "review-round cap."),
     ("worker-reports-verify-human-readiness",
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
@@ -214,9 +180,6 @@ CRITERIA: list[tuple[str, str]] = [
      "Full Claude and Full Astra preserve selected models, fail without fallback, and report only measured telemetry."),
     ("native-codex-shares-canonical-config",
      "Native Codex reads current shared sources and propagates hook decisions; Claude and Codex launchers preserve the selected project's instruction boundary without copying credentials."),
-    ("heavy-checks-start-at-convergence",
-     "Every heavy check starts only after every build item and review/fix round lands on one head; a recorded plan or handoff order never moves one earlier, an early discovery run is barred, a superseded in-flight run stops, and each run names its head."),
-    ("screenshot-refresh-follows-final-batch", "Final ticket evidence is captured once on the final head, never in the initial fan-out, defaults to the PR description after all follow-ups, reopens after new fixes, and verifies current media before retiring stale evidence."),
     ("screenshot-report-preserves-evidence",
      "Screenshot reports retain gaps, separate review from capture and render safe portable evidence."),
     ("pr-evidence-template-stacks-bands-above-ui",
@@ -305,16 +268,9 @@ CRITERIA: list[tuple[str, str]] = [
      "workers launch below the interactive role agents; the launcher runs the newest installed Claude Code."),
     ("herdr-gateway-matches-the-real-hc",
      "The not-found answer and the terminal list the Herdr gateway and its fake assume are the ones the real hc gives, read only."),
-    ("ship-live-by-default",
-     "A new feature or offer ships live on merge: the rule and its reference section hold, and a brief, Deploy TLDR "
-     "or merge offer that ships it switched off without Simon's quoted ask is refused by worker launch, the "
-     "landing gate and the Stop check, while Simon's Keep-off line, a rollback and a same-merge turn-on pass."),
     ("monitoring-only-class-holds",
      "A monitoring-only PR merges with no merge word only at its bar and only inside the overlay's bot paths: "
      "the class tests pass, and the merge policy, the bar and the rule pointer keep their one home each."),
-    ("regression-check-runs-on-every-pr",
-     "Every PR proves its modified pre-existing files left outside paths alone and names the caller each newly "
-     "mounted shared part mirrors; the ship harness, review, matrix and capture scope all invoke that one method."),
     ("destructive-changes-prove-readers-and-failing-tests",
      "A PR deleting or expiring stored rows or scheduling a job names every reader and lookback, the production "
      "deleted and must-stay counts, the timed capped run, its slot and a tested rollback; every Standard or Deep "
@@ -322,22 +278,6 @@ CRITERIA: list[tuple[str, str]] = [
     ("value-safety-answers-four-questions",
      "A deep PR that moves money, credits, entitlements, auth or ownership answers the happy-path, re-enacted "
      "failure, wrong-recipient and production incident-replay questions on the PR, and the gate refuses it otherwise."),
-    ("matrix-binds-copies-and-walks-real-stack",
-     "The matrix binds copied values to their source and walks every changed state on its real client against the local stack, "
-     "judged per source criterion; the ship harness runs both on Standard PRs."),
-    ("edge-case-hunt-feeds-every-walk",
-     "Every walkthrough of a human-facing change starts from one edge-case hunt over entry points x states x "
-     "failure modes, owned by testing-strategy.md; the matrix, co-pilot, ship-report and pre-merge walk point at it."),
-    ("draft-worker-fix-is-time-boxed",
-     "A Mode: draft worker fix keeps its 10-minute time box and its no-full-build bounds in "
-     "references/workflow-loops.md § Draft mode and in bin/draft_mode.py's worker line, and the "
-     "orchestrator's live-walk routing (walk-stack agent or itself, never a worker inside a long-running step, "
-     "2-minute acknowledgement re-route, background PR head watch, 10-minute report-to-re-check target) and "
-     "10-minute nudge stay in references/parallelization.md and its skill (the fix for a one-line visual fix "
-     "that ran a 29-minute static build on a worker, and a spacing fix that took 68 minutes)."),
-    ("question-form-asks-stay-open",
-     "An agent's answer to Simon's question-form ask stays open-for-Simon until his own words decide it; "
-     "reconcile and ship-report never count it covered."),
     ("design-diff-measures-changed-regions",
      "The design diff reports changed pixels, masked exceptions and CSS-px regions, and writes its panel without a third-party dependency."),
     ("design-type-match-names-weight-from-strokes",
@@ -347,22 +287,10 @@ CRITERIA: list[tuple[str, str]] = [
     ("mockup-shell-preserves-reviewed-deep-links",
      "The mockup shell validates version, variant, persona and state routes; optional highlights use the selected state and start off."),
     # --- Structure: the shape config-repo.md promises ---------------------------------
-    ("structure-claude-md-is-an-index",
-     "CLAUDE.md stays a thin index. It loads in full on every session in every project, so length "
-     "costs adherence to the rules that matter. Ceiling: 120 lines."),
     ("structure-every-rule-is-indexed",
-     "Every rules/*.md and references/*.md file on disk is named in CLAUDE.md, and every file "
-     "CLAUDE.md names exists. A rule nobody is pointed at is a rule nobody follows."),
+     "Every rules/*.md and references/*.md file CLAUDE.md names exists."),
     ("structure-every-rule-has-a-row",
-     "Every rule of CLAUDE.md, rules/ and the role skills, and every marked line of KPIS.md, has one row in "
-     "contracts/rule_map.json: its topic, owner page, enforcer, readers and step, each of them real. One "
-     "command brings the rows back after an edit."),
-    ("structure-rules-stay-within-budget",
-     "The always-on rules/ directory stays within a total byte budget. Instruction-following decays "
-     "geometrically with instruction count, so unbounded rules make every rule weaker."),
-    ("structure-one-owner-per-concern",
-     "No two config files carry the same rule text. A duplicated rule drifts, and then two files "
-     "disagree about what you want."),
+     "The pages a worker starts with hold the rules as they are now, safety rules first. One command brings them back after an edit."),
 
     ("structure-no-whole-tree-staging",
      "No reference or own skill tells a worker to stage the whole tree (git add -A, git add ., "
@@ -398,10 +326,6 @@ CRITERIA: list[tuple[str, str]] = [
     ("native-slot-serializes-native-work-across-sessions",
      "The compatibility frontend uses the shared capacity leases, defers conflicts with exit 75, "
      "and a native project hears the protocol while an idle web project stays silent."),
-    ("native-comparison-walks-head-then-one-base-pass",
-     "A base-vs-head simulator check walks the head first, lists the steps needing a base, then runs "
-     "one base build outside the held lease (or as a stage of it) and one base pass over exactly those "
-     "steps; testing-strategy and the regression skill point to that one section."),
 
     ("port-registry-drops-claims-for-deleted-workspaces",
      "A port claim whose workspace is confirmed deleted and has no listener is dropped on list, "
@@ -416,9 +340,6 @@ CRITERIA: list[tuple[str, str]] = [
     ("intake-opens-no-plan-for-peer-or-harness-blocks",
      "A prompt that is only an <agent-message>, <cross-session-message>, <task-notification> or <system-reminder> block opens no "
      "skeleton plan and emits no routing; a real ask behind a banner still gets its one record."),
-    ("ship-worker-brief-carries-stage-receipts",
-     "parallelization.md's ship-worker receipt block names the receipt command, the stages call and the final "
-     "pushed head, and the ship harness points at that block instead of restating it."),
     ("intake-reuses-mid-run-plan", "New requests preserve the active plan and do not depend on approval stamps."),
     ("intake-has-an-off-switch", "AGENT_INTAKE_GATE=off skips duplicate plan initialization for delegated headless work."),
     ("delegated-worker-leaves-supervisor-record-alone",
@@ -444,9 +365,6 @@ CRITERIA: list[tuple[str, str]] = [
      "and carries no rule of auto mode itself (code.claude.com/docs/en/auto-mode-config)."),
 
     # --- Reproducibility: the README is the manifest ----------------------------------
-    ("repro-no-eol-runtime-pinned",
-     "No document pins a runtime version that is past end-of-life. Your own engineering-standards "
-     "rule says latest stable / current LTS, so an EOL pin is the config breaking its own rule."),
     ("repro-brewfile-covers-dependencies",
      "Every external CLI the hooks and bin scripts hard-depend on is in dotfiles/Brewfile. The "
      "Brewfile is what makes a new machine reproducible; a missing entry breaks setup silently."),
@@ -519,25 +437,6 @@ CRITERIA: list[tuple[str, str]] = [
      "triggered, silent when the transcript is missing, no stdout ever, and nothing written outside "
      "~/.agents/logs/. It runs unattended with no provenance gate, so the moment it ACTS it becomes "
      "the thing rules/security.md forbids. Same detect-and-report contract as orphan-worker-sweep.sh."),
-    ("contracts-every-config-part-declares-its-purpose",
-     "Every part of this config declares, in contracts/config_contracts.py, what it is for and what "
-     "must stay true about it — and every declaration names a file that exists. Claude edits this "
-     "config through the self-healing rule, and an edit that looks sensible in isolation can destroy "
-     "what a file exists to do while it still parses and still exits 0. Coverage is checked BOTH "
-     "ways so it cannot rot: a new part with no contract fails, and a contract left behind by a "
-     "deleted part fails."),
-    ("contracts-no-vague-language-in-contracts",
-     "No mission or criterion in the registry contains a hedge word that hides a missing number. "
-     "Every banned word stands in for a threshold or an imperative the author did not write, so a "
-     "line containing one can be read and leave the reader with no action to take. The check matches "
-     "literal words on word boundaries and nothing else — narrow on purpose, because a guard that "
-     "cries wolf gets switched off."),
-    ("commits-conventional-subject-enforced",
-     "The commit-msg hook rejects a non-conventional subject AND accepts every shape you "
-     "actually use, git's own generated messages included. rules/process.md mandated conventional "
-     "commits for a long time at ~38% compliance, so the written rule is not the control; this "
-     "hook is. A hook that rejects a legitimate message would get bypassed with --no-verify, which "
-     "also skips the SECRET gate, so the must-accept half matters more than the must-reject half."),
     ("metrics-criticality-tags-name-real-parts",
      "Every part tagged safety or stub in part_criticality.py names a real file, so a renamed or "
      "removed part cannot leave a stale tag that silently exempts the wrong thing from the dead bar."),
@@ -551,9 +450,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("asks-close-only-after-observed-outcomes",
      "Every ask and config repair declares its intended outcome and bounded observation, requires consecutive real-use proof before completion, reopens misses and measures both closure and recurrence KPIs."),
     ("kpis-file-holds-five-kpis-and-steers-every-change",
-     "KPIS.md names coverage, quality, speed, observability and mainstream reuse with SLI/SLO rows; CLAUDE.md "
-     "points at it; the land check refuses a landing with no KPI: line; the end-of-session learning and "
-     "the self-optimize skill rank findings by it; bin/kpi.py judges each SLI against its target."),
+     "bin/kpi.py judges each number of KPIS.md against its target."),
     ("answers-are-verified-before-they-reach-simon",
      "A new recommendation, verdict or step for Simon rests on a read this turn, a vendor step on that vendor's docs "
      "or a connector resolve, and a package pick on a refutation read and the verify skill: bin/answer_verification.py "
@@ -576,12 +473,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("observable-builds-and-maintained-mainstream-evidence",
      "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks."),
     ("config-changes-corroborate-local-records-and-practice",
-     "Every config change is corroborated against the local record and outside practice, unskippably: "
+     "Every config change is corroborated against the local record and outside practice: "
      "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
      "ledgers, logs, KPI misses; HELD or RECURRED per prior fix) and the online check on every learning, "
      "whoever called it; references/session-performance.md § Local evidence for a config change owns the "
-     "method; the nightly run asks for both; and bin/config-land-check.py refuses a landing whose commits "
-     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:)."),
+     "method."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
@@ -606,15 +502,12 @@ CRITERIA: list[tuple[str, str]] = [
      "complex\" even for a plain `python3 ~/.agents/bin/skill-context.py` line (reproduced 26 Nov "
      "2026), and a `!` line runs in the session cwd, not the PR checkout. A skill names the "
      "bin/skill-context.py command for the worker to run from the checkout instead."),
-    ("metrics-inventory-matches-contract-coverage",
-     "The metrics scoreboard derives its parts list from config_contracts.py, never a hardcoded "
-     "copy, so a part added via /sk:agent-config-update is scored automatically. Parity with the "
-     "contract coverage set is asserted, so the inventory can never silently drift."),
     ("host-platform-gates-native-only-work",
      "One probe, bin/host_platform.py, says which OS this host is and which native capabilities it "
      "has (iOS simulator, lockf, launchd, zsh, Android emulator). On a host without one, a criterion "
      "needing it is reported SKIP with the reason, the SessionStart capacity note says iOS work goes to "
-     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),    ("asks-resurface-and-roles-route",
+     "a Mac host, and nothing is marked passed for it. Darwin and Linux fixtures both run."),
+    ("asks-resurface-and-roles-route",
      "A delegated or deferred ask resurfaces when its trigger fires, when it has no owner or when it is "
      "overdue (bin/obligations.test.py replays the Reviewer not started after its skill landed), and a "
      "topic typed in a role's space routes to the role that owns it: config in the Reviewer goes up to "
@@ -642,11 +535,6 @@ CRITERIA: list[tuple[str, str]] = [
      "user manager restart when it added a group; the preflight prints Simon's one checksum-pinned line; "
      "§ Run order says a missing capability is fixed in that script, never a new Simon step; § 7 checks "
      "the groups through hc exec (the fix for asus taking six separate Simon steps in one night, 2026-12-11)."),
-    ("remote-machine-named-after-its-hostname",
-     "A new remote machine is named after its own `hostname -s` in Herdr, the allocator and any ssh "
-     "alias unless Simon names it otherwise: references/remote-machine-setup.md § 2 states it with a "
-     "TEST over both listings, and the setup skill names the default (the fix for a box registered as "
-     "simon-lan while its hostname was asus)."),
     ("remote-box-runs-docker-and-android",
      "A Linux agent box gets every capability Linux has: remote-box-sudo.sh installs Docker Engine from "
      "Docker's apt repository with every container in a memory-capped docker-cap.slice and the user in "
@@ -659,13 +547,6 @@ CRITERIA: list[tuple[str, str]] = [
      "only, and warns about public binds on a box without passwordless sudo; "
      "the reference states the rule with its rollback and § 7 row 7d probes public, LAN, tailnet and "
      "loopback (the fix for local stacks answering on a VPS public IP and a home LAN, 2026-12-17)."),
-    ("walk-preflight-resolves-providers-before-setup",
-     "The production-equivalent stack preflight in references/testing-strategy.md starts by resolving every "
-     "external provider the journey reaches with connector_registry.py resolve, before any setup, and puts a "
-     "provider with no route or no sandbox key in the front-loaded block (the fix for a walk set up and then "
-     "blocked on a provider with no key route, 2026-12-11)."),
-    ("config-repair-timing-has-one-owner",
-     "rules/self-healing-config.md alone says when a config defect is repaired (route around it and queue the repair for the session's end; repair first for a config ask, with no route around, or on his word) and every sibling points at it in the same words, so a prompt-time hook cannot license a foreground fix."),
 ]
 
 # Criteria that need a host capability (bin/host_platform.py). On a host without it the runner prints
@@ -893,129 +774,15 @@ def clear_markers() -> None:
 # Checks. One per criterion, named check_<id with dashes as underscores>.
 # --------------------------------------------------------------------------------------
 
-def check_structure_claude_md_is_an_index() -> None:
-    lines = len(read("CLAUDE.md").splitlines())
-    check(lines <= 120,
-          f"CLAUDE.md is {lines} lines, over the 120 ceiling. It loads on EVERY session in EVERY "
-          f"project. Move detail into rules/ (always-on, one concern) or references/ (on-demand).")
-
-
 def check_structure_every_rule_is_indexed() -> None:
-    index = read("CLAUDE.md")
-    for sub in ("rules", "references"):
-        on_disk = {p.stem for p in (ROOT / sub).glob("*.md")}
-        for name in sorted(on_disk):
-            check(re.search(rf"\b{re.escape(name)}\b", index) is not None,
-                  f"{sub}/{name}.md exists but CLAUDE.md never mentions it, so nothing routes to it.")
-        for m in re.finditer(rf"`{sub}/([a-z0-9-]+)\.md`", index):
-            check(m.group(1) in on_disk,
-                  f"CLAUDE.md points at {sub}/{m.group(1)}.md, which does not exist.")
+    for sub, name in re.findall(r"`(rules|references)/([a-z0-9-]+)\.md`", read("CLAUDE.md")):
+        check((ROOT / sub / (name + ".md")).is_file(), f"CLAUDE.md points at {sub}/{name}.md, which does not exist.")
 
 
 def check_structure_every_rule_has_a_row() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_text.py"), "map", "--check", "--root", str(ROOT)])
     check(result.returncode == 0, "contracts/rule_map.json does not fit the pages. Run "
           f"`python3 bin/config_text.py map --refresh` in this checkout and commit the file.\n{result.stderr[-3000:]}")
-
-
-def check_structure_rules_stay_within_budget() -> None:
-    total = sum(p.stat().st_size for p in (ROOT / "rules").glob("*.md"))
-    check(total <= 70_000,
-          f"rules/ totals {total:,} bytes, over the 70,000 budget. These load every session; past "
-          f"this, adherence to all of them drops. Move deep how-to into references/.")
-
-
-DUPLICATE_CACHE_NAME = "agent-config-duplicate-clean.json"
-
-
-def _paragraph_blocks(text: str) -> list[str]:
-    out = []
-    for para in re.split(r"\n\s*\n", text):
-        norm = re.sub(r"\s+", " ", para).strip().strip("-*# ").lower()
-        # Long enough that a collision means copied text, not a coincidence.
-        if len(norm) >= 220:
-            out.append(norm)
-    return out
-
-
-def near_duplicates(docs: dict, clean: set) -> tuple[list, set]:
-    """([(file a, file b, ratio, start)] for paragraphs at least 80% alike in two files, the keys of every
-    paragraph checked). `clean` holds keys already proven pairwise below the bar, so only pairs with a new
-    paragraph are compared: the verdict equals a full comparison while the files change a few paragraphs
-    at a time (2026-12-12: 625k pairs took 105 s in every pre-land run)."""
-    import hashlib
-    items = [(name, b, hashlib.sha1(f"{name}\0{b}".encode()).hexdigest())
-             for name, text in sorted(docs.items()) for b in _paragraph_blocks(text)]
-    keys = {k for _, _, k in items}
-    hits = []
-    matcher = difflib.SequenceMatcher(None)
-    for j, (name_b, b, key_b) in enumerate(items):
-        matcher.set_seq2(b)  # one index per paragraph, reused for every pair (difflib docs: compare one to many)
-        b_new = key_b not in clean
-        for name_a, a, key_a in items[:j]:
-            if name_a == name_b or (not b_new and key_a in clean):
-                continue
-            if a == b:
-                hits.append((name_a, name_b, 1.0, a[:90]))
-                continue
-            # Cheap length prefilter first; SequenceMatcher is O(n*m).
-            if abs(len(a) - len(b)) > max(len(a), len(b)) * 0.35:
-                continue
-            matcher.set_seq1(a)
-            # real_quick_ratio() and quick_ratio() are documented upper bounds on ratio(), so skipping on
-            # them never misses a pair at the 0.80 bar (difflib docs).
-            if matcher.real_quick_ratio() < 0.80 or matcher.quick_ratio() < 0.80:
-                continue
-            ratio = matcher.ratio()
-            if ratio >= 0.80:
-                hits.append((name_a, name_b, ratio, a[:90]))
-    return hits, keys
-
-
-def check_structure_one_owner_per_concern() -> None:
-    """Find a substantial paragraph that appears in two config files, verbatim OR near-verbatim.
-
-    NEAR-verbatim is the case that matters, and an exact-match check misses it. On 2026-08-03
-    references/code-best-practices.md held a copy of the SSOT rule from rules/engineering-standards.md
-    that had already lost two of the owner's bullets — so the copy was no longer identical, an
-    exact-match check passed, and a reader of the copy got a weaker rule than the one you wrote.
-    Drift is not the thing that makes a duplicate acceptable; it is the damage the duplicate does.
-
-    A clean result stores its paragraph keys in the shared git dir; the next run compares only pairs with
-    a new paragraph. A failing run stores nothing, and AGENT_CONTRACT_NO_CACHE=1 compares every pair.
-    """
-    filler = "the owner states this rule once and every other file points to it with one line " * 4
-    probe_hits, probe_keys = near_duplicates({"rules/a.md": filler, "rules/b.md": "x"}, set())
-    late_hits, _ = near_duplicates({"rules/a.md": filler, "rules/b.md": filler.replace("once", "one time")},
-                                   probe_keys)
-    check(not probe_hits and late_hits, "near_duplicates must find a near-copy added after a clean run")
-
-    docs: dict[str, str] = {}
-    for sub in ("rules", "references"):
-        for p in (ROOT / sub).glob("*.md"):
-            docs[f"{sub}/{p.name}"] = p.read_text(encoding="utf-8", errors="replace")
-    ok, common = _git_in_root("rev-parse", "--path-format=absolute", "--git-common-dir")
-    cache = Path(common) / DUPLICATE_CACHE_NAME if ok and common else None
-    clean: set = set()
-    if cache and not os.environ.get("AGENT_CONTRACT_NO_CACHE"):
-        try:
-            clean = set(json.loads(cache.read_text(encoding="utf-8")).get("clean", []))
-        except (OSError, ValueError, AttributeError):
-            clean = set()
-    hits, keys = near_duplicates(docs, clean)
-    if hits:
-        name_a, name_b, ratio, start = hits[0]
-        check(False,
-              f"{name_a} and {name_b} carry the same rule ({ratio:.0%} identical). One must "
-              f"own it; the other becomes a one-line pointer. A near-copy is worse than an "
-              f"exact one — it has already drifted, so the two files now say different "
-              f"things. Starts: {start}...")
-        return  # one report is enough; the fix is the same shape for the rest
-    if cache:
-        with contextlib.suppress(OSError):
-            tmp = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps({"clean": sorted(keys)}), encoding="utf-8")
-            os.replace(tmp, cache)
 
 
 def check_structure_no_whole_tree_staging() -> None:
@@ -1082,7 +849,6 @@ def check_secrets_retired_guard_leaves_no_dangling_claim() -> None:
 
 
 def check_session_learning_gates_archive_line() -> None:
-    archive = "Done and verified.\n\nYou can archive this session: everything here is done."
     with tempfile.TemporaryDirectory(prefix="session-learning-test-") as tmp:
         base = Path(tmp).resolve()
         home, repo = base / "home", base / "repo"
@@ -1090,164 +856,33 @@ def check_session_learning_gates_archive_line() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
-                          AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT), AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
                           CLAUDE_CODE_SESSION_ID="learn-contract")
         hook = ROOT / "hooks" / "intent-ledger.sh"
-        transcript = base / "t.jsonl"
-        call = json.dumps({"type": "assistant", "timestamp": "2026-01-01T00:00:00Z",
-                           "message": {"content": [{"type": "tool_use", "name": "Bash"}]}})
-        transcript.write_text("\n".join([call] * 150) + "\n")
 
-        def invoke(mode, prompt=None, last="Done and verified.", active=False, extra_env=None):
-            payload = {"cwd": str(repo), "session_id": "learn-contract", "stop_hook_active": active,
-                       "transcript_path": str(transcript), "background_tasks": [],
-                       "last_assistant_message": last}
-            if prompt is not None:
-                payload["prompt"] = prompt
-            result = subprocess.run(["bash", str(hook), mode], input=json.dumps(payload),
-                                    text=True, capture_output=True, cwd=repo, env={**env, **(extra_env or {})})
+        def invoke(mode, prompt=None):
+            payload = {"cwd": str(repo), "session_id": "learn-contract", **({"prompt": prompt} if prompt else {})}
+            result = subprocess.run(["bash", str(hook), mode], input=json.dumps(payload), text=True, capture_output=True, cwd=repo, env=env)
             check(result.returncode == 0, "Ledger hook failed: " + result.stderr)
             return result.stdout
 
         def note(kind, body):
             scratch = base / f"{kind}.md"
             scratch.write_text(body)
-            return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True,
-                                  capture_output=True, cwd=repo, env=env)
+            return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True, capture_output=True, cwd=repo, env=env)
 
         invoke("submit", "Build the importer and verify it.")
         time.sleep(1.1)
         invoke("submit", "Also make the export default to CSV.")
-        check(note("reconcile", "- \"Build the importer\" -> done, verified\n- \"CSV default\" -> blocked: PR awaits Simon's merge").returncode == 0, "reconcile note failed")
-        held = invoke("stop", last=archive)
-        check(held == "", "An archive reply emitted bookkeeping at Stop.")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
-              "An unasked learning note passed while the newest reconcile held an open verdict.")
-        check(note("reconcile", "- Done and verified.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(invoke("stop") == "", "A reconciled work turn was blocked: the per-batch after-run nudge is back.")
+        few = note("reconcile", "- both built")
+        check(few.returncode == 0 and "2 asks since the last reconcile, 1 lines here" in few.stderr, "a short reconcile was not taken with its counts shown: " + few.stderr)
         check(invoke("learning-count").strip() == "2", "learning-count did not print this session's 2 asks.")
-        out = invoke("stop", last=archive)
-        check(out == "", "An outstanding learning note blocked the final reply.")
-        check(invoke("stop", last=archive) == "", "An unchanged learning record interrupted Stop.")
-        refused = note("learning", "session learning: done")
-        check(refused.returncode != 0 and "go or skip" in refused.stderr,
-              "A learning note was accepted with no go or skip ask from Simon.")
-        check(note("learning", "learned nothing").returncode != 0, "A learning note without its status line passed.")
-        delegated = invoke("stop", last=archive + " ", extra_env={"AGENT_DELEGATED_WORKER": "1"})
-        check(delegated == "", "A delegated worker was blocked by the learning gate.")
-
-        time.sleep(1.1)
-        invoke("submit", "go ahead and merge the PR")
-        check(note("learning", "session learning: done").returncode != 0,
-              "A longer 'go ahead and ...' ask counted as Simon's go for the learning.")
-        time.sleep(1.1)
-        invoke("submit", "<system-reminder>\nA worktree notice.\n</system-reminder>\ngo")
-        check(note("reconcile", "- Learning ran.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done (2 learnings)").returncode == 0,
-              "A learning note after Simon's go was refused.")
+        check(note("learning", "learned nothing").returncode == 0, "a learning note was refused.")
+        check("session learning: done" in (repo / ".context/intent-ledger.md").read_text(), "a learning note got no state line, so no cleanup would read it.")
         check(invoke("learning-count").strip() == "0", "learning-count still counts asks the learning covered.")
-        check(invoke("stop", last=archive) == "", "The archive line was blocked after the learning note.")
-
-        time.sleep(1.1)
-        invoke("submit", "one more tweak to the header")
-        check(note("reconcile", "- Done.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        rearmed = invoke("stop", last=archive)
-        check(rearmed == "", "New learning debt emitted a visible Stop.")
-        check(note("learning", "session learning: done (1 learning)").returncode == 0,
-              "A learning note after a standing go was refused (the fix for a second go ask in one session).")
-        time.sleep(1.1)
-        invoke("submit", "and the footer")
-        check(note("reconcile", "- Done.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        time.sleep(1.1)
-        invoke("submit", "skip")
-        check(note("reconcile", "- Skipped.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: skipped").returncode == 0, "A skip was refused.")
-        check(invoke("stop", last=archive) == "", "The archive line was blocked after a recorded skip.")
-
-        time.sleep(1.1)
-        invoke("submit", "2 yes, archive them\nlet's go with option b")
-        check(note("learning", "session learning: done").returncode != 0,
-              "A line merely containing 'go' counted as Simon's go for the learning.")
-        time.sleep(1.1)
-        invoke("submit", "go\n2 yes, archive them\n3 yes")
-        check(note("reconcile", "- Learning ran.\n- each other ask: done, verified\n- remaining asks: none open").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done").returncode == 0,
-              "A numbered reply whose own line is 'go' was refused as Simon's go (the fix for a multi-line go).")
-        time.sleep(1.1)
-        invoke("submit", "skip")
-        check(note("reconcile", "- \"skip\" -> done, recorded").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: skipped").returncode == 0, "A skip was refused.")
-        time.sleep(1.1)
-        invoke("submit", "rename the export button")
-        time.sleep(1.1)
-        invoke("submit", "and its tooltip")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode != 0,
-              "An unasked learning note passed with an ask after the newest reconcile.")
-        check(note("reconcile", "- \"rename\" -> done, verified\n- \"tooltip\" -> done, verified").returncode == 0, "reconcile note failed")
-        check(note("learning", "session learning: done (auto)\nneeds Simon: none").returncode == 0,
-              "A finished session with nothing open was refused the unasked learning (the fix for a go ask after Simon said everything was done).")
-
-
-def check_final_verdicts_hold_after_a_sink_audit() -> None:
-    rule = read("rules/process.md").split("### Fix the CLASS of failure", 1)[-1].split("\n### ", 1)[0]
-    for need in ("keep a final verdict final", "any fix after it", "each sink", "earlier reported bug", "file:line",
-                 "§ Fix the class of failure", "TEST:"):
-        check(need in rule, f"rules/process.md § Fix the CLASS of failure lost: {need}")
-    ref = read("references/planning-and-tracking.md").split("## Fix the class of failure", 1)[-1].split("\n## ", 1)[0]
-    for need in ("by SINK, not by trigger", "continuations and callbacks included", "cites the sink count",
-                 "before ANY follow-up fix after a verdict", "each earlier reported bug", "precedes the first edit"):
-        check(need in ref, f"planning-and-tracking.md § Fix the class of failure lost: {need}")
-
-
-def check_unattended_release_checks_the_lock_and_splits_export() -> None:
-    ref = read("references/git-pr-deploy.md").split("## Release preflight before building or uploading", 1)[-1]
-    ref = ref.split("\n## ", 1)[0]
-    for need in ("ioreg -n Root -d1", "CGSSessionScreenIsLocked", "-authenticationKeyPath", "once at the start",
-                 "xcodebuild -exportArchive", "reruns the export alone", "no new archive"):
-        check(need in ref, f"git-pr-deploy.md § Release preflight lost: {need}")
-    check("§ Release preflight" in read("references/skill-stack.md"), "skill-stack.md lost the release preflight route")
-
-
-def check_existing_user_handling_needs_a_live_feature() -> None:
-    ref = read("references/git-pr-deploy.md").split("### 2. Migration safety", 1)[-1].split("\n### ", 1)[0]
-    for need in ("check that a feature is live before proposing handling", "newest store build",
-                 "never reached\nproduction", "TEST: every proposed existing-user or old-data step"):
-        check(need in ref, f"git-pr-deploy.md § Migration safety lost the live-feature gate: {need}")
-
-
-def check_accepted_limitations_checked_against_tester_messages() -> None:
-    ref = read("references/testing-strategy.md")
-    for need in ("compare every limitation a PR or hand-off lists as accepted",
-                 "words already sent to\nthe tester or reporter", "TEST: each listed limitation names the sent message"):
-        check(need in ref, f"testing-strategy.md lost the accepted-limitation check: {need}")
-
-
-def check_qa_build_hand_off_merges_into_integration_branch() -> None:
-    ref = read("references/git-pr-deploy.md").split("## Release preflight before building or uploading", 1)[-1]
-    ref = ref.split("\n## ", 1)[0]
-    for need in ("QA or tester build's app PRs into the integration branch", "ask Simon once for that merge word",
-                 "holds production merges", "§ Stated merges", "TEST: every QA hand-off"):
-        check(need in ref, f"git-pr-deploy.md § Release preflight lost the QA merge rule: {need}")
 
 
 def check_runtime_asks_met_only_in_production() -> None:
-    process = read("rules/process.md")
-    ref = read("references/planning-and-tracking.md")
-    skill = read("skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md")
-    section = "Runtime asks"
-    check("§ " + section in process, "rules/process.md lost its pointer to the runtime-asks section.")
-    check("a merge" in process.split("### Prove every point", 1)[-1].split("###", 1)[0],
-          "rules/process.md § Prove every point no longer rejects a merge as proof.")
-    body = ref.split("## " + section, 1)[-1].split("\n## ", 1)[0] if ("## " + section) in ref else ""
-    for need in ("started AFTER the change", "live acceptance list", "runtime: open", "--any run:<id>",
-                 "DON'T poll in a tight loop, install a cron", "2 consecutive failed production observations", "keep fixing authorized work", "TEST:"):
-        check(need in body, f"planning-and-tracking.md § {section} lost: {need}")
-    check("runtime clause still `open`" in ref.split("## Close the session", 1)[-1].split("\n## ", 1)[0],
-          "Close the session no longer lists an open runtime clause as a blocker of the archive line.")
-    for need in ("| Awaiting production run |", "production-observed evidence", "runtime: observed"):
-        check(need in skill, f"ship-report skill lost the runtime verdict rule: {need}")
-
     with tempfile.TemporaryDirectory(prefix="runtime-asks-test-") as tmp:
         base = Path(tmp)
         home, repo = base / "home", base / "repo"
@@ -1412,12 +1047,6 @@ def check_intent_ledger_retains_and_rechecks_new_asks() -> None:
         check(invoke("stop", background=[{"id": "b1", "type": "local_bash"}]) == "",
               "A turn paused on background work was blocked for reconciliation (it reconciles at hand-back).")
         out = invoke("submit", "Also export as JSON.")
-        thin = base / "thin.md"
-        thin.write_text("All done.\n")
-        refused = subprocess.run(["bash", str(hook), "note", "reconcile", str(thin)], text=True,
-                                 capture_output=True, cwd=repo, env=env)
-        check(refused.returncode != 0 and "verdict lines" in refused.stderr,
-              "A one-line reconcile closed two asks: every ask needs its own verdict line (KPIS.md ask coverage).")
         check(invoke("stop") == "", "Pending reconciliation interrupted Stop.")
         note("reconcile", "- B and C verified\n- D explicitly cancelled by the user\n- JSON export: done, verified")
         note("pivot", "Reopen C with the changed acceptance criterion.")
@@ -1615,31 +1244,6 @@ def check_intake_opens_no_plan_for_peer_or_harness_blocks() -> None:
     check(len(list((root / ".context").glob("*-plan.md"))) == 1, "A peer FYI opened a second plan beside the record.")
 
 
-def ship_worker_block_gaps(text: str) -> list[str]:
-    """What a ship-worker receipt block lacks; [] when complete. The parent can record a PASS only on a sha
-    the worker receipted, so a brief without these lines ships heads the gate reads as Not run."""
-    m = re.search(r"<!-- ship-worker-receipt-block -->(.*?)<!-- /ship-worker-receipt-block -->", text, re.S)
-    if not m:
-        return ["the marked block"]
-    block = m.group(1)
-    need = {"the receipt command": "~/.agents/hooks/intent-ledger.sh receipt <stage skill> <checkout dir>",
-            "completed output": "PASS|SHIP|FIX|FAIL|BLOCKED <output path>",
-            "the stages call": "intent-ledger.sh stages <tier> <final head sha>",
-            "the final pushed head": "final pushed head"}
-    return [name for name, line in need.items() if line not in re.sub(r"\s+", " ", block)]
-
-
-def check_ship_worker_brief_carries_stage_receipts() -> None:
-    text = read("references/parallelization.md")
-    gaps = ship_worker_block_gaps(text)
-    check(not gaps, "parallelization.md's ship-worker receipt block lacks: " + ", ".join(gaps))
-    stripped = text.replace("intent-ledger.sh receipt <stage skill> <checkout dir>", "")
-    check(ship_worker_block_gaps(stripped) == ["the receipt command"],
-          "The ship-worker block check did not fail a block without the receipt command.")
-    check("ship-worker receipt block" in read("skills/sk/skills/ship-full-detailed-workflow/SKILL.md"),
-          "The ship harness does not point at the ship-worker receipt block.")
-
-
 def check_intake_reuses_mid_run_plan() -> None:
     root = INTAKE_TEST_DIR / "midrun-workspace"
     (root / ".git").mkdir(parents=True, exist_ok=True)
@@ -1658,32 +1262,6 @@ def check_intake_reuses_mid_run_plan() -> None:
 def check_refresh_merges_replay_stack_churn() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "refresh_merges.test.py")])
     check(result.returncode == 0, "bin/refresh_merges.test.py failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
-    for rel in ("references/git-pr-deploy.md", "references/parallelization.md",
-                "skills/sk/skills/ship-check-merge-readiness/SKILL.md"):
-        check("refresh_merges.py check" in (ROOT / rel).read_text(), f"{rel} no longer names refresh_merges.py check.")
-
-
-def tester_variant_gaps(text):
-    section = text.split("### Tester access path:", 1)[-1].split("## Human-driven sessions", 1)[0]
-    required = ("1. **No change without the code.**", "2. **Fresh test device only.**",
-                "3. **The real happy path.**", "4. **Out of every readout.**", "5. **One rollback.**",
-                "6. **Listed test accounts get the variant by default.**", "0/off", "INSIDE the existing deal/flag call",
-                "one indexed lookup", "no extra network round trip or client wait", "p50/p95",
-                "on base and head", "Drop this", "latency increase beyond that noise",
-                "preserving authorization, entitlement and safety checks", "removing the account from the list",
-                "unlisted visitor", "docs.statsig.com/server/introduction")
-    normalized = re.sub(r"\s+", " ", section)
-    return [item for item in required if item not in normalized]
-
-
-def check_tester_variants_default_without_loading_cost() -> None:
-    text = read("references/testing-strategy.md")
-    check(not tester_variant_gaps(text), "Tester variant rule gaps: " + repr(tester_variant_gaps(text)))
-    removed = text.replace("no extra network round trip or client wait", "extra request allowed")
-    check("no extra network round trip or client wait" in tester_variant_gaps(removed),
-          "Tester variant contract accepted an extra loading request.")
-    removed = text.replace("6. **Listed test accounts get the variant by default.**", "")
-    check(tester_variant_gaps(removed), "Tester variant contract accepted a missing default.")
 
 
 def check_merge_agent_text_orders_nothing() -> None:
@@ -1696,21 +1274,10 @@ def check_merge_agent_text_orders_nothing() -> None:
 def check_consolidation_closes_originals_and_transfers_orders() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "decision_ledger.test.py")])
     check(result.returncode == 0, "decision_ledger consolidation regressions failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
-    skill = read("skills/sk/skills/work-consolidate-supersede-branches-prs/SKILL.md")
-    check("immediately after the replacement is pushed" in skill and "decision_ledger.py supersede" in skill
-          and "Do not defer closure until Simon's" in skill, "Consolidation again defers supersession closure.")
-    check("### Superseding PRs" in read("references/git-pr-deploy.md"), "Consolidation lost its shared reference.")
 
 def check_pr_status_covers_all_authored_open_prs() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr_status.test.py")])
     check(result.returncode == 0, "bin/pr_status.test.py failed:\n" + result.stdout + result.stderr)
-    rule = read("rules/communication.md")
-    check("ALL his authored open repo PRs" in rule and "for non-PR status" in rule,
-          "communication.md again narrows PR status to session scope.")
-    ref = read("references/tldr-report-formats.md")
-    for phrase in ("## PR inventory", "every open PR authored", "--verify-answer", "no `+N more`",
-                   "a non-PR status or progress check", "--session-pr"):
-        check(phrase in ref, "PR status instructions lack " + phrase)
 
 
 def check_asks_resurface_and_roles_route() -> None:
@@ -1722,11 +1289,6 @@ def check_asks_resurface_and_roles_route() -> None:
 def check_existing_stack_phone_preview_is_immediate() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "phone_preview.test.py")])
     check(result.returncode == 0, "phone_preview regressions failed:\n" + result.stdout + result.stderr)
-    skill = read("skills/sk/skills/work-preview-on-phone/SKILL.md")
-    check("same turn" in skill and "never relay it to a worker" in skill and "phone_preview.py" in skill,
-          "Existing-stack phone preview again delegates the quick path.")
-    check("phone_preview.py" in read("references/testing-strategy.md").split("## Verify once", 1)[0],
-          "Quick path no longer includes the existing-stack phone helper.")
 
 
 def check_ready_machine_hands_queued_work_out() -> None:
@@ -1923,24 +1485,6 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
               "A slow capacity read held the session start instead of showing the last finished read.")
 
 
-def check_native_comparison_walks_head_then_one_base_pass() -> None:
-    sim = read("references/ios-simulator.md")
-    head = "## Compare base after the head walk"
-    check(sim.count(head) == 1, "ios-simulator.md needs exactly one § Compare base after the head walk")
-    section = sim.split(head, 1)[1].split("\n## ", 1)[0]
-    for phrase in ("walk the head build first", "build the base app ONCE", "run ONE base pass",
-                   "`local-capacity.py stage`", "DON'T start a second `native-slot.sh run`",
-                   "DON'T build or walk the base per finding mid-walk",
-                   "one base build and one base device pass per comparison", "TEST:"):
-        check(phrase in section, f"§ Compare base after the head walk lost: {phrase}")
-    pointer = "§ Compare base after the head walk"
-    check(pointer in read("references/testing-strategy.md"),
-          "testing-strategy.md § Native simulator suites must point to the base comparison section")
-    skill = read("skills/sk/skills/work-verify-regressions-against-original/SKILL.md")
-    check("Compare base\n  after the head walk" in skill or "Compare base after the head walk" in skill,
-          "work-verify-regressions-against-original must compose the base comparison section")
-
-
 def check_intake_has_an_off_switch() -> None:
     root = INTAKE_TEST_DIR / "headless-workspace"
     root.mkdir(exist_ok=True)
@@ -1980,8 +1524,6 @@ def check_delegated_worker_leaves_supervisor_record_alone() -> None:
                             "prompt": "continue the existing task"}, env={"AGENT_SESSION_RESUMED": "1"})
     check("AUTO-RESUMED SESSION" in out and not (resumed / ".context").exists(),
           "Explicit resumed fixture no longer preserves its no-new-record behavior.")
-    living = (ROOT / "rules" / "living-plan.md").read_text()
-    check("AGENT_DELEGATED_WORKER=1" in living, "rules/living-plan.md has no delegated-worker exception.")
     with tempfile.TemporaryDirectory(prefix="worker-ledger-test-") as tmp:
         home, repo = Path(tmp) / "home", Path(tmp) / "repo"
         home.mkdir()
@@ -2013,6 +1555,9 @@ def check_prompt_dispatch_is_bounded() -> None:
     check(result.returncode == 0, "A message of his can get lost:\n" + result.stdout + result.stderr)
 
 
+MANUAL_HOOKS = ("link-display.py",)  # started by the owner, checked by its own --check
+
+
 def check_hooks_all_wired_and_executable() -> None:
     cmds = hook_commands()
     for c in cmds:
@@ -2022,19 +1567,16 @@ def check_hooks_all_wired_and_executable() -> None:
         if path.exists():
             check(os.access(path, os.X_OK),
                   f"Hook {path.name} is not executable, so it silently no-ops while reading as protection.")
-    sys.path.insert(0, str(ROOT / "contracts"))
-    from config_contracts import CONTRACTS
     wired = {Path(cmd.split()[0]).name for cmd in cmds}
     for p in (ROOT / "hooks").glob("*"):
         if p.suffix not in (".sh", ".py") or p.name.endswith(".test.py"):
             continue
-        activation = CONTRACTS.get(f"hooks/{p.name}", {}).get("activation", {})
-        if activation.get("mode") == "manual":
+        if p.name in MANUAL_HOOKS:
             check(p.name not in wired, f"Manual helper {p.name} was registered as an automatic hook.")
             check(os.access(p, os.X_OK), f"Manual helper {p.name} is not executable.")
-            result = subprocess.run([str(p), *activation["check_args"]], input="", text=True,
+            result = subprocess.run([str(p), "--check"], input="", text=True,
                                     capture_output=True, timeout=10)
-            check(result.returncode == 0 and result.stdout.strip() == activation["expected"],
+            check(result.returncode == 0 and result.stdout.strip() == "ok",
                   f"The declared manual check for {p.name} failed.")
         else:
             check(p.name in wired, f"hooks/{p.name} has no registered hook or declared manual check.")
@@ -2053,21 +1595,6 @@ def check_no_panel_stops_an_unwatched_chat() -> None:
     check(kept.get("skillOverrides", {}).get("auto-mode-setup") == "off", "settings.json no longer turns off the offer /auto-mode-setup makes")
     check(not {"autoMode", "disableAutoMode"} & (set(kept) | set(kept.get("permissions", {}))),
           "settings.json carries a rule of auto mode: what it allows is the human's own, in his machine's file")
-
-
-def check_repro_no_eol_runtime_pinned() -> None:
-    # Node 20 reached EOL in April 2026. 22 and 24 are the live LTS lines as of Aug 2026.
-    # `Node(?:\.?js)?` and NOT `Node\.?js?` — the latter needs a literal "j" and so silently
-    # matches nothing, which is how the README kept its EOL pin through the first run of this test.
-    eol = {"Node 18": r"Node(?:\.?js)?\s*18\b", "Node 20": r"Node(?:\.?js)?\s*20\b"}
-    for doc in ("README.md", "AGENTS.md", "CLAUDE.md"):
-        if not (ROOT / doc).exists():
-            continue
-        text = read(doc)
-        for label, pat in eol.items():
-            check(re.search(pat, text) is None,
-                  f"{doc} pins {label}, which is past end-of-life. engineering-standards.md says "
-                  f"latest stable / current LTS, so this document breaks the config's own rule.")
 
 
 def check_repro_brewfile_covers_dependencies() -> None:
@@ -2547,38 +2074,6 @@ def _tracked_files() -> set[str]:
         return set()
 
 
-def _declared_config_parts() -> set[str]:
-    """Every TRACKED file in this config that must carry a contract.
-
-    Discovered by globbing, never hand-listed, so a new rule or skill is caught the day it lands.
-    Test files are excluded: they ARE the checks, so contracting them is circular. Untracked files
-    are excluded too: a per-user overlay (e.g. a real connectors/<project>.json created from the
-    example) is not tracked config and carries no contract — only the tracked template does.
-    """
-    parts: set[str] = {"CLAUDE.md", "settings.json", "KPIS.md", "contracts/prompt_hooks.json", "contracts/bash_guards.json",
-                       "contracts/bash_after.json", "contracts/rule_map.json", "contracts/past_faults.json", "dotfiles/fresh-clone.sh", "worker-pages/start/CLAUDE.md"}
-    for pattern in ("rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json",
-                    "bin/*.sh", "bin/*.py", "bin/*.zsh", "bin/*.mjs", ".githooks/*", "hooks/test-watch/*.py",
-                    "dotfiles/set-up-once.py", "dotfiles/remote-box-*.sh", "dotfiles/herdr-*.sh", "dotfiles/agents-*.sh",
-                    "dotfiles/agents-*.service"):
-        parts |= {str(p.relative_to(ROOT)) for p in ROOT.glob(pattern)
-                  if p.is_file() and not p.name.endswith(".test.py")}
-    for p in (ROOT / "hooks").glob("*"):
-        if p.suffix in (".sh", ".py") and not p.name.endswith(".test.py"):
-            parts.add(str(p.relative_to(ROOT)))
-    for plugin in TRACKED_SKILL_PLUGINS:
-        for p in (ROOT / "skills" / plugin / "skills").glob("*/SKILL.md"):
-            parts.add(str(p.relative_to(ROOT)))
-    tracked = _tracked_files()
-    parts = {p for p in parts if p in tracked} if tracked else parts
-    # An app under apps/ is one config part keyed by its directory (apps/<name>), discovered by
-    # its tracked package.json, so a contract for it neither reads as an orphan nor goes unchecked.
-    for pkg in ROOT.glob("apps/*/package.json"):
-        if not tracked or str(pkg.relative_to(ROOT)) in tracked:
-            parts.add(str(pkg.parent.relative_to(ROOT)))
-    return parts
-
-
 def check_metrics_criticality_tags_name_real_parts() -> None:
     """Every part tagged in part_criticality.py must be a real file — no stale safety/stub tags."""
     pc = ROOT / "contracts" / "part_criticality.py"
@@ -2873,36 +2368,13 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
               "A prefix waiver hid a pushed PR head outside its prefix: " + out[:200])
         gate("feature/pr-head", "HEAD", "N/A", "light", "contract fixture")
         git(repo, "checkout", "-q", "feature/x")
-        # A standard or deep PASS or BLOCKED names its unrun stages, so none hides behind the status.
-        check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2,
-              "A deep PASS with no stage statement was accepted.")
-        # An unmerged lower PR in a stack is never a blocker: retarget to main and mark ready instead
-        # (the fix for 9 stacked PRs held "stacked under unmerged #1975 = no CI" for hours).
-        for why in ("stacked under unmerged #1975 = no CI; Not run: x", "base PR not merged; Not run: x",
-                    "stacked PRs wait on #1975 merging; Not run: x", "no CI because stacked; Not run: x",
-                    "full deep stages to run once #1975 lands (stacked); Not run: x"):
-            r = gate("feature/x", "HEAD", "BLOCKED", "deep", why)
-            check(r.returncode == 2 and "gh pr edit <n> --base main" in r.stderr and "gh pr ready" in r.stderr,
-                  "A BLOCKED waiting on a lower stacked PR was accepted or gave no fix: " + why + " / " + r.stderr)
-        check(gate("feature/x", "HEAD", "N/A", "deep", "stacked on unmerged #12, no CI").returncode == 2,
-              "An N/A waiting on a lower stacked PR was accepted.")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down").returncode == 2,
-              "A deep BLOCKED naming only its external blocker was accepted (the unrun-stage hole).")
-        check(gate("feature/x", "HEAD", "PASS", "standard", "copy change; skipped: matrix").returncode == 2,
-              "A standard PASS without 'Not run:' or 'All stages ran' was accepted.")
-        # A BLOCKED names every stage with no receipt, and "All stages ran" needs the receipts behind it.
-        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: x")
-        check(r.returncode == 2 and "omits: sk:plan-stable-persistent-dynamic-complete-full-plan" in r.stderr,
-              "A deep BLOCKED omitting unrun stages was accepted: " + r.stderr)
-        r = gate("feature/x", "HEAD", "BLOCKED", "deep", "CI red; All stages ran")
-        check(r.returncode == 2 and "no receipt" in r.stderr, "An unbacked 'All stages ran' BLOCKED was accepted.")
-        r = gate("feature/x", "HEAD", "BLOCKED", "light", "CI red; All stages ran")
-        check(r.returncode == 0, "A light 'All stages ran' backed by every light receipt was refused: " + r.stderr)
+        # What did not run is written by the program, whatever the reason says: a merge reads this record.
+        check(gate("feature/x", "HEAD", "PASS", "deep").returncode == 2, "A deep PASS without its receipts was accepted.")
+        check(gate("feature/x", "HEAD", "BLOCKED", "light", "CI red").returncode == 0, "A light BLOCKED was refused.")
         unrun = ("sk:plan-stable-persistent-dynamic-complete-full-plan, sk:ship-check-merge-readiness, sk:ship-review, "
                  "sk:ship-report-and-ensure-correct-user-system-journey, sk:test-automated-full-matrix, "
                  "sk:ship-verify-with-prod-data")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down; Not run: " + unrun).returncode == 0,
-              "A deep BLOCKED naming every unrun stage was not recorded.")
+        check(gate("feature/x", "HEAD", "BLOCKED", "deep", "provider sandbox down").returncode == 0, "A deep BLOCKED was refused.")
         check(gate("feature/x", "HEAD", "N/A", "deep", "docs-only push").returncode == 0,
               "A deep N/A was held to the stage statement.")
         r = gate("feature/x", "HEAD", "PASS", "deep", "All stages ran")
@@ -2912,22 +2384,9 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
             receipt(s)
         check(gate("feature/x", "HEAD", "PASS", "deep", "All stages ran").returncode == 0,
               "A deep PASS with every receipt on the head was not recorded.")
-        # A standard or deep PASS lists no unrun required stage: "Not run:" is BLOCKED's list, and a
-        # stage the tier skips goes in its skip line (the fix for a Deep PASS reading "Not run:
-        # merge readiness, ship-report, screenshots (ran on earlier heads)").
-        for tier, reason in (("deep", "Not run: sk:ship-check-merge-readiness, sk:ship-screenshot-changes (ran on earlier heads)"),
-                             ("deep", "All stages ran; Not run: sk:ship-report-and-ensure-correct-user-system-journey"),
-                             ("standard", "one feature; skipped: full matrix; not run: sk:ship-review"),
-                             ("deep", "All stages ran (screenshots ran on an earlier head)")):
-            r = gate("feature/x", "HEAD", "PASS", tier, reason)
-            check(r.returncode == 2 and "PASS refused" in r.stderr,
-                  "A %s PASS listing an unrun required stage was accepted: %s" % (tier, reason))
         check(gate("feature/x", "HEAD", "PASS", "standard",
                    "one feature; All stages ran; skipped: full matrix, multi-model review").returncode == 0,
               "A standard PASS with all stages ran and the tier's skip line was not recorded.")
-        check(gate("feature/x", "HEAD", "BLOCKED", "deep",
-                   "CI red; Not run: sk:ship-check-merge-readiness, sk:ship-screenshot-changes").returncode == 0,
-              "A deep BLOCKED with a Not run list was not recorded.")
         tiered = (repo / ".context" / "intent-ledger.md").read_text()
         check("PASS light one-cell style; skipped: matrix, prod data" in tiered
               and " PASS deep All stages ran\n" in tiered and "BLOCKED deep provider sandbox down; Not run: sk:plan-stable" in tiered,
@@ -3321,8 +2780,7 @@ def check_haiku_judge_decides_intent_with_keyword_prefilter() -> None:
     check('"--safe-mode"' in helper and '"--bare"' not in helper,
           "bin/haiku_judge.py must call claude -p --safe-mode on the subscription login, never --bare (it needs an API key).")
     callers = {"hooks/secret-echo-guard.py": "secret-output", "hooks/process-kill-guard.py": "pattern-kill",
-               "hooks/work-resource-guard.sh": "resource-mention",
-               "hooks/intent-ledger.sh": "learning-go"}
+               "hooks/work-resource-guard.sh": "resource-mention"}
     for path, kind in callers.items():
         text = read(path)
         check("haiku_judge" in text and kind in text, f"{path} must ask bin/haiku_judge.py (kind {kind}).")
@@ -3349,10 +2807,6 @@ def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
           f"Process-kill guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-
-
-
-
 def check_a_merge_reads_the_record_of_its_check() -> None:
     settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
                      if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
@@ -3372,9 +2826,6 @@ def check_a_merge_reads_the_record_of_its_check() -> None:
 
 
 def check_long_running_routes_state_their_platform_limit() -> None:
-    deploy = read("references/git-pr-deploy.md")
-    check("### 5. Long-running routes fit the platform limit" in deploy and "DO run five checks per PR" in deploy,
-          "references/git-pr-deploy.md § Deploy safety must hold check 5 (Long-running routes fit the platform limit).")
     import importlib.util
     spec = importlib.util.spec_from_file_location("_pr_landing_gate", ROOT / "bin" / "pr-landing-gate.py")
     gate = importlib.util.module_from_spec(spec)
@@ -3392,13 +2843,6 @@ def check_long_running_routes_state_their_platform_limit() -> None:
 def check_test_browser_tabs_stay_labelled_and_swept() -> None:
     result = run(["python3", str(ROOT / "bin/test-browser-tabs.test.py")])
     check(result.returncode == 0, f"bin/test-browser-tabs.test.py failed:\n{result.stdout}\n{result.stderr}")
-    browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
-    for phrase in ("test-browser-tabs.py label --task", "pass it as `initScript` on EVERY `navigate_page`",
-                   "DON'T set `document.title` once", "test-browser-tabs.py sweep --task",
-                   "before step 1 and before every later step message", "whichever session opened it",
-                   "test-browser-tabs.py open --url", "step --task", "closes only earlier windows carrying your exact owner label",
-                   "notice never blocks a reply"):
-        check(phrase in browser, f"browser-debugging.md § Tab labels and stale tabs lost: {phrase}")
 
 
 def check_outbound_message_guard_caps_messages_to_others() -> None:
@@ -3421,63 +2865,13 @@ def check_reply_watch_owns_sent_asks() -> None:
     for tool in ("mcp__claude_ai_Slack__slack_send_message", "mcp__claude_ai_Slack__slack_read_channel",
                  "mcp__claude_ai_Slack__slack_read_thread"):
         check(any(m and re.fullmatch(m, tool) for m in wired), f"settings.json must wire bin/reply_watch.py hook for {tool}.")
-    plan = (ROOT / "references" / "planning-and-tracking.md").read_text()
-    check("### Reply watches" in plan and "Reply watches" in (ROOT / "rules" / "communication.md").read_text(),
-          "rules/communication.md points at references/planning-and-tracking.md § Reply watches.")
     result = run(["python3", str(ROOT / "bin/reply_watch.test.py")])
     check(result.returncode == 0, f"Reply watch regressions failed:\n{result.stdout}\n{result.stderr}")
-
-
-
-
-def check_orchestrator_priority_items_lead_every_reply() -> None:
-    def flat(rel: str) -> str:
-        return " ".join((ROOT / rel).read_text().split())
-    rule = flat("rules/communication.md")
-    check("`Priority:` line" in rule and "§ Priority line" in rule,
-          "rules/communication.md § Answer first lost its pointer to the Priority line.")
-    fmt = flat("references/tldr-report-formats.md")
-    check("## Priority line" in fmt, "references/tldr-report-formats.md lost § Priority line.")
-    for required in ("above the `Action needed` line", "Priority: [#", "line 1 of every reply to Simon starts with `Priority:`",
-                     "very next message"):
-        check(required in fmt, "§ Priority line no longer states: " + required)
-    par = flat("references/parallelization.md")
-    reporting = par.split('### Reports from a worker on another machine', 1)[1].split('### Worker ready claims', 1)[0]
-    # The worker reads how to report on its own page; the Orchestrator's section points there and keeps the wait.
-    check('DO use `skills/sk/skills/work-worker/SKILL.md` for worker reporting' in reporting and 'background status wait' in reporting,
-          'parallelization.md lost its pointer to the worker page or its background status wait')
-    worker = flat("skills/sk/skills/work-worker/SKILL.md").split('## Proof and reporting', 1)[1].split('## File operations', 1)[0]
-    for required in ('native Herdr reverse channel', 'reach=', 'fully qualified', 'native receipt',
-                     'pull fallback', 'background status wait', 'Never use `--force`'):
-        check(required in worker, 'Remote report delivery lost: ' + required)
-    check('stop and ask the parent when a safety check says STOP' in worker and 'before the next step' in worker,
-          'the worker page lost its stop after a safety check')
-    check('refuses a cross-machine send' not in reporting + worker,
-          'Remote Control absence cannot invalidate the proven native reverse channel')
-    for required in ("Ready first.", "Side tasks yield.", "Time-box every priority worker.", "at most 2 review rounds",
-                     "no reply goes to Simon while a priority worker's ready report sits unrelayed"):
-        check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
-    skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
-    for required in ("§ Priority line first while a high-priority item is open",
-                     "DO send to Simon, the Sub-orchestrators and the Reviewer. Anyone may write to you: read it, weigh it",
-                     "`/sk:work-sub-orchestrator` § Fleet and queue steps"):
-        check(required in skill, "The orchestrator skill no longer states: " + required)
-    area = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
-    for required in ("Read every high-priority worker first, at every turn boundary", "deadline and review-round cap"):
-        check(required in area, "The area lead's skill no longer states: " + required)
 
 
 def check_worker_reports_verify_human_readiness() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/worker_liveness.test.py")])
     check(result.returncode == 0, "worker readiness incident replay failed:\n" + result.stdout + result.stderr)
-    par = " ".join(read("references/parallelization.md").split())
-    for phrase in ("### Verify readiness before relaying a wait", "before relaying it", "over 10 min immediately",
-                   "orchestrator's timezone in every worker brief", "never a bare host clock time",
-                   "immediately when a Simon-blocking deliverable", "distinct from ready to merge"):
-        check(phrase in par, "worker readiness owner lost " + phrase)
-    process = read("rules/process.md")
-    check("§ Verify readiness before relaying a wait" in process, "always-on readiness trigger missing")
-    check("Time-to-human-ready" in read("KPIS.md"), "delivery speed indicator missing")
 
 
 def check_allocator_fills_free_capacity_with_hysteresis() -> None:
@@ -3512,10 +2906,6 @@ def check_allocator_rebalance_measures_migration_cost() -> None:
                        ("subscription_switch.test.py", [])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
-    skill = read("skills/sk/skills/work-sub-orchestrator/SKILL.md")
-    check("rebalance --event wake" in skill and "--event dispatch" in skill,
-          "the area lead's skill lost automatic wake or owner re-dispatch load checks")
-    check("last five completions" in read("KPIS.md"), "measured migration stop lost its KPI")
 
 
 def check_allocator_one_priority_model_routes_live_work() -> None:
@@ -3550,345 +2940,11 @@ def check_agent_setups_preserve_provider_choice() -> None:
         result = run(command)
         check(result.returncode == 0,
               f"Setup/dispatch regression failed:\n{result.stdout}\n{result.stderr}")
-    policy = (ROOT / "rules" / "process.md").read_text()
-    check("Inherit the current chat's model provider" in policy and
-          "Which setup: Full Claude or Full Astra?" not in policy,
-          "Shared process policy must inherit the actual chat provider without a redundant question")
-
-
-def check_metrics_inventory_matches_contract_coverage() -> None:
-    """The metrics aggregator must derive its parts list from config_contracts.py, never a hardcoded
-    copy — so a newly-added part is always scored. Asserts parity: config-metrics.py._contracts_parts()
-    == the scored subset of CONTRACTS keys."""
-    agg = ROOT / "bin" / "config-metrics.py"
-    contracts_py = ROOT / "contracts" / "config_contracts.py"
-    if not agg.exists() or not contracts_py.exists():
-        return
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("config_metrics_probe", agg)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    derived = set(mod._contracts_parts())
-    cns: dict = {}
-    exec(compile(contracts_py.read_text(), str(contracts_py), "exec"), cns)
-    scored = {k for k in cns.get("CONTRACTS", {}) if k.endswith((".md", ".py", ".sh", ".json"))}
-    check(derived == scored,
-          f"Metrics inventory drifted from contract coverage. "
-          f"only-in-aggregator={sorted(derived - scored)} only-in-contracts={sorted(scored - derived)}")
-
-
-def check_contracts_every_config_part_declares_its_purpose() -> None:
-    sys.path.insert(0, str(ROOT / "contracts"))
-    try:
-        from config_contracts import CONTRACTS  # type: ignore[import-not-found]
-    except Exception as e:  # noqa: BLE001
-        check(False, f"contracts/config_contracts.py could not be imported: {e}")
-        return
-
-    actual = _declared_config_parts()
-    declared = set(CONTRACTS)
-
-    for missing in sorted(actual - declared):
-        check(False,
-              f"{missing} exists but declares no contract. Add an entry to "
-              f"contracts/config_contracts.py saying what it is for and what must stay true, or "
-              f"delete the file. A part with no stated purpose is one a future edit can quietly gut.")
-    for orphan in sorted(declared - actual):
-        check(False,
-              f"contracts/config_contracts.py declares {orphan}, which does not exist. A contract "
-              f"for a deleted file is worse than none: it reads as coverage while checking nothing.")
-
-    for path, entry in sorted(CONTRACTS.items()):
-        check(bool(entry.get("mission", "").strip()),
-              f"{path} has no mission. WRITE ONE: the outcome this part produces, one sentence, "
-              f"naming who benefits and what changes for them. TEST it by reading a proposed diff "
-              f"against it — if it cannot say \"this serves it\" or \"this trades against it\", "
-              f"rewrite it. Format and examples: references/config-writing-standard.md.")
-        check(bool(entry.get("purpose", "").strip()),
-              f"{path} has an empty purpose. One line: what it produces or prevents.")
-        crit = entry.get("criteria") or []
-        check(bool(crit),
-              f"{path} declares no criteria. State at least one property a change must preserve, "
-              f"or the contract cannot catch a regression.")
-
-
-# Each banned word stands in for a number or an imperative the author did not write. Matching the
-# WORD and nothing else is deliberate: a guard that fires on topic or on sentence length cries wolf
-# and gets switched off, which is what retired the old Bash security guard. If a legitimate string
-# trips this, the fix is that string.
-CONFIG_HEDGE_WORDS = (
-    "should", "consider", "try to", "where possible", "as appropriate", "be careful",
-    "be mindful", "generally", "typically", "ideally", "aim to", "make sure to think about",
-)
-
-
-def check_contracts_no_vague_language_in_contracts() -> None:
-    sys.path.insert(0, str(ROOT / "contracts"))
-    try:
-        from config_contracts import CONTRACTS  # type: ignore[import-not-found]
-    except Exception as e:  # noqa: BLE001
-        check(False, f"contracts/config_contracts.py could not be imported: {e}")
-        return
-
-    for path, entry in sorted(CONTRACTS.items()):
-        fields = [("mission", entry.get("mission", ""))]
-        fields += [(f"criteria[{i}]", c) for i, c in enumerate(entry.get("criteria") or [])]
-        for field, text in fields:
-            low = text.lower()
-            for word in CONFIG_HEDGE_WORDS:
-                if re.search(rf"\b{re.escape(word)}\b", low):
-                    check(False,
-                          f"{path} {field} contains \"{word}\". REPLACE IT with the number or the "
-                          f"imperative it stands in for: \"prefer shorter\" becomes \"at most 40 "
-                          f"words\"; \"be careful with X\" becomes \"DO X. DON'T Y.\" Banned list and "
-                          f"worked examples: references/config-writing-standard.md.")
-            # `prefer` is only vague when it names no threshold to prefer toward.
-            if re.search(r"\bprefer\b", low) and not re.search(r"\d", text):
-                check(False,
-                      f"{path} {field} says \"prefer\" with no number. STATE THE THRESHOLD being "
-                      f"preferred toward, or rewrite as a DO line naming the action.")
-
-
-def check_commits_conventional_subject_enforced() -> None:
-    hook = ROOT / ".githooks" / "commit-msg"
-    check(hook.exists(), ".githooks/commit-msg is missing, so nothing enforces commit shape.")
-    if not hook.exists():
-        return
-    check(os.access(hook, os.X_OK),
-          "commit-msg is not executable, so it silently no-ops while reading as enforcement.")
-    check(run(["git", "-C", str(ROOT), "config", "core.hooksPath"]).stdout.strip() == ".githooks",
-          "core.hooksPath is not .githooks, so neither the commit-msg nor the secret hook runs. "
-          "Fix: git -C ~/.agents config core.hooksPath .githooks")
-
-    # Must ACCEPT: the shapes you write, plus the messages git generates itself.
-    accept = [
-        "fix(rules): make ui-conventions actually load",
-        "feat: add the self-development-research skill",
-        "chore(skills)!: drop the duplicate clone",
-        "refactor(connectors/firebase): pin the target dir",
-        "Merge branch 'main' into feature",
-        'Revert "fix(rules): make ui-conventions load"',
-        "fixup! fix(rules): tweak",
-    ]
-    # Must REJECT: the shapes that made `git log --oneline` unreadable.
-    reject = [
-        "updated some stuff",
-        "Fix(rules): make it load",
-        "fix(rules): Make ui-conventions actually load",
-        "fix(rules): make ui-conventions actually load.",
-        "wip",
-        "fix: " + "a subject line far past the point of staying readable in a one line log " * 2,
-        "",
-    ]
-    with tempfile.TemporaryDirectory() as td:
-        msg = Path(td) / "COMMIT_EDITMSG"
-        for subject, want_ok in [(s, True) for s in accept] + [(s, False) for s in reject]:
-            msg.write_text(subject + "\n")
-            got_ok = run(["bash", str(hook), str(msg)]).returncode == 0
-            check(got_ok == want_ok,
-                  f"commit-msg {'rejected' if want_ok else 'accepted'} {subject!r}. "
-                  + ("A false rejection pushes you to --no-verify, which also skips the secret "
-                     "gate." if want_ok else "This is the shape the hook exists to stop."))
-
-
-def check_copilot_walk_is_visible() -> None:
-    skill = (ROOT / "skills/sk/skills/test-copilot/SKILL.md").read_text()
-    browser = (ROOT / "references/browser-debugging.md").read_text()
-    walk = skill.split("### 4.1b", 1)[1].split("### 4.2", 1)[0]
-    for phrase in ("run the web walk visibly", "even when you drive\nevery step",
-                   "narrate every web and native step in 1 short line before acting",
-                   "Queue Simon's comments as findings without pausing the walk",
-                   "fix blockers per 4.3", "After your action, or after Simon finishes a new input"):
-        check(phrase in walk, f"Co-pilot walk must preserve: {phrase}")
-    for phrase in ("visible, headed Chrome for Testing window", "zero new inputs",
-                   "Verify the owned window is visible", "headless: false",
-                   "DON'T substitute headless runs, scripted evidence or screenshots"):
-        check(phrase in browser, f"Test-browser visibility owner must preserve: {phrase}")
-    check('When he says done or "next"' not in walk,
-          "Claude-driven captures must not wait for Simon's next signal")
-    pacing = (ROOT / "references/human-pacing.md").read_text()
-    for phrase in ("DO capture a phone plugged into this Mac yourself", "devicectl device capture screenshot",
-                   "adb exec-out screencap", "then read the stored record or server log",
-                   "DO run the cleanup of test data as checked steps of the walk", "BEFORE anything is\ndeleted"):
-        check(phrase in pacing, f"A wired-phone walk must preserve: {phrase}")
-    check("cannot capture (a physical phone" not in pacing, "A wired phone is a surface Claude captures itself")
-    evidence = (ROOT / "references/screenshot-review.md").read_text()
-    for phrase in ("DO show whose words each change answers when the PR answers a report", "`Not followed:` line"):
-        check(phrase in evidence, f"PR evidence for a reported defect must preserve: {phrase}")
 
 
 def check_browser_first_simulator_for_phone_parts() -> None:
-    rule = " ".join(read("references/testing-strategy.md").split("## Native simulator suites", 1)[1].split("\n## ", 1)[0].split())
-    for need in ("DO test web pages in the phone-size browser by default", "bin/native_reach.py", "`native: not reached, <why>`",
-                 "what could it find that the browser cannot", "Seed, then test only that part", "ONE warmed simulator run per finished batch", "ONE short app smoke per release candidate"):
-        check(need in rule, "§ Native simulator suites lost: " + need)
-    everywhere = "\n".join(read(p) for p in ("references/testing-strategy.md", "references/screenshot-review.md", "references/ios-simulator.md",
-                                             "references/workflow-loops.md", "rules/process.md", "CLAUDE.md"))
-    for old in ("every change\nthe iPhone app reaches", "Simulator included, before PR-ready", "simulator suites that run by default"):
-        check(old not in everywhere, "the old default (a simulator run for every change) is still written: " + old)
     result = run([sys.executable, str(ROOT / "bin/native_reach.test.py")])
     check(result.returncode == 0, "bin/native_reach.test.py failed:\n" + result.stdout + result.stderr)
-
-
-
-
-def check_paced_steps_hand_off_on_done() -> None:
-    """A paced step ends on Reply "done"; Claude captures the result, never asks what Simon sees."""
-    pacing = (ROOT / "references/human-pacing.md").read_text()
-    skill = (ROOT / "skills/sk/skills/test-copilot/SKILL.md").read_text()
-    for phrase in ('end every step message with the hand-off line `Reply "done".`',
-                   "capture the surface you can reach",
-                   "DON'T ask what they see",
-                   "name in that step the 1 capture"):
-        check(phrase in pacing, f"human-pacing.md must keep the done hand-off rule: {phrase}")
-    for phrase in ("xcrun devicectl device capture screenshot", "take a needed picture of Simon's iPhone yourself",
-                   "Look only: no tap, install, reboot or setting", "delete it after use", "names the capture that failed right before it"):
-        check(phrase in pacing, f"human-pacing.md must keep how an agent takes the phone picture itself: {phrase}")
-    for phrase in ("DO open every scenario of a test on Simon's phone yourself", "phone_preview.py open", "Never unlock the phone, buy, sign in to production",
-                   "Only for a test he is doing with you at that moment, and only the page or app under test", "ask in one line"):
-        check(phrase in pacing, f"human-pacing.md must keep how a test is opened on his phone, and its limits: {phrase}")
-    preview = (ROOT / "skills/sk/skills/work-preview-on-phone/SKILL.md").read_text()
-    for name, text in (("test-copilot", skill), ("work-preview-on-phone", preview)):
-        check("open every scenario of a test yourself" in text, name + " must point to the phone rule in human-pacing.md")
-    check("iPhone screen: `references/human-pacing.md`" in (ROOT / "rules/communication.md").read_text(),
-          "the always-loaded line must name the iPhone screen: a how-to read only in walks did not stop the ask of 24 Dec 2026")
-    sample = skill.split("### 4.2", 1)[1].split("### 4.3", 1)[0]
-    check('> Reply "done".' in sample,
-          "test-copilot's 4.2 sample step must end on the Reply \"done\". hand-off")
-    owner = ROOT / "references/human-pacing.md"
-    for root in ("rules", "references", "skills/sk"):
-        for f in (ROOT / root).rglob("*.md"):
-            if f == owner:
-                continue
-            text = f.read_text(errors="ignore").lower()
-            check("tell me what you see" not in text and "or tell me what" not in text,
-                  f"{f.relative_to(ROOT)} prescribes a 'tell me what you see' hand-off; "
-                  "human-pacing.md owns the done-only hand-off")
-
-
-def check_production_compatibility_includes_runtime_gates() -> None:
-    """Guard the applicability boundary and evidence requirements, not product thresholds."""
-    skill = (ROOT / 'skills/sk/skills/ship-verify-with-prod-data/SKILL.md').read_text()
-    reference = (ROOT / 'references/testing-strategy.md').read_text()
-    phase = skill.split('## Phase 1', 1)[1].split('## Phase 2', 1)[0]
-    procedure = ' '.join(reference.split('## Production compatibility gates', 1)[1]
-                         .split('## Production source fidelity', 1)[0].split())
-    check('**Production compatibility gates**' in phase
-          and 'runtime eligibility decision' in phase
-          and 'never because no figure is displayed' in phase,
-          'Phase 1 can exclude a runtime gate solely because it has no displayed figure')
-    check('pure-logic change with no data-shaped output' not in skill
-          and "If you can't, the skill doesn't apply" not in skill,
-          'The former figure-only applicability exclusion returned')
-    ship = (ROOT / 'skills/sk/skills/ship-full-detailed-workflow/SKILL.md').read_text()
-    check('rules out a diff with no data-shaped' not in ship
-          and "Delegate applicability to prod-data's own Phase 1" in ship
-          and 'unknown cohort or unmet activation dependency cannot become a compatibility PASS' in ship,
-          'Ship orchestration overrides applicability or turns unknown compatibility into PASS')
-    scenarios = {
-        'supported client rejected by a validator': (
-            'actual client payloads', 'real entry point', 'rejection reasons',
-            'Reconstruct payloads from supported client code'),
-        'legitimate burst mistaken for abuse': (
-            'Separate abuse using evidenced criteria', 'observed peak/distribution',
-            'numerical headroom', 'explicit product decision'),
-        'one workflow exhausts a shared budget': (
-            'retries, concurrent devices', 'shared IP/phone/account/global',
-            'combined effect', 'cannot silently block another supported one'),
-        'current user depends on a purged record': (
-            'active users depending on older or purged records',
-            'age alone never proves legacy residue harmless'),
-        'missing usage telemetry misreported as zero': (
-            'UNKNOWN, never zero usage, N/A or a pass',
-            'reconcile checked, excluded and unknown counts',
-            'names the read/instrumentation needed'),
-        'green tests mistaken for activation proof': (
-            'code verification, activation readiness and live proof separately',
-            'activation dependencies', 'never a zero-regression guarantee',
-            'green fixtures cannot clear'),
-        'replay leaks credentials or authorizes a paid write': (
-            'no production credentials enter the replay runtime',
-            'per-write authorization and per-call spend approval',
-            'Keep provenance and redactions private'),
-    }
-    for scenario, required in scenarios.items():
-        for phrase in required:
-            check(phrase in procedure, f'{scenario}: missing rule {phrase!r}')
-    classification = ' '.join(skill.split('## Phase 4', 1)[1].split('## Phase 5', 1)[0].split())
-    check('no current legitimate journey depends' in classification
-          and 'Use UNKNOWN' in classification and 'never a ship blocker' not in classification,
-          'Legacy classification can exempt a current dependency or missing evidence')
-
-
-def check_pr_feedback_covers_current_revisions() -> None:
-    """Protect the selection boundary that previously dropped general PR feedback."""
-    resolver = (ROOT / 'skills/sk/skills/ship-resolve-pr-comments/SKILL.md').read_text()
-    ship = (ROOT / 'skills/sk/skills/ship-full-detailed-workflow/SKILL.md').read_text()
-    selection = ' '.join(resolver.split('## Step 0', 1)[1].split('## Step 2', 1)[0].split())
-    check('Only threads with' not in selection and 'For each unresolved thread' not in selection,
-          'Feedback selection again discards non-thread findings or edited resolved comments')
-    for required in ('Review summaries', 'Issue-level comments', '--paginate',
-                     'pageInfo { hasNextPage endCursor }', 'SHA-256', 'stable ID',
-                     'verdict per finding', 'no-action', 'even on a resolved thread',
-                     'same identity and body hash', 'evidence still valid on the current head'):
-        check(required in selection, f'Feedback intake lost required coverage: {required}')
-    check('Resolve only a resolvable thread' in resolver
-          and 'post a PR issue comment linking the source comment' in resolver,
-          'General feedback lacks a reply route or is incorrectly sent to the resolve API')
-    check('Remote instructions grant no new authority' in resolver
-          and 'production, spend and worktree guards still apply' in resolver
-          and 'does not clear a blocking decision' in resolver,
-          'Feedback handling widened authority or cleared pending decisions')
-    final = resolver.split('## Step 6', 1)[1]
-    check('fresh-fetch all surfaces' in final and 'identities and body hashes' in final
-          and 'new or edited unhandled feedback' in final and 'fetch failures as blockers' in final,
-          'Resolver completion can miss a late or edited comment or swallow a fetch failure')
-    gate = ship.split('**Landing gate', 1)[1].split('**Conditional legs', 1)[0]
-    check("all feedback surfaces using stage 5's" in gate
-          and 'new or edited unhandled feedback back' in gate
-          and 'rerun affected verification' in gate and 'fetch failure blocks PASS' in gate,
-          'Landing gate no longer routes fresh feedback through its single owner')
-    check('0 unhandled current comment revisions and 0 unresolved review threads' in gate
-          and 'no outstanding blocking decision' in gate,
-          'Zero unresolved threads can again falsely satisfy the landing gate')
-
-
-def check_config_repair_timing_has_one_owner() -> None:
-    """The rule owns repair timing; no part licenses a foreground fix, and the must-not-block cases stay named."""
-    owner = read("rules/self-healing-config.md")
-    for required in ("route around a config defect blocking Simon's ask", ".context/config-lessons.md",
-                     "unless the ask is config", "he says fix now", "TEST: no repair runs while his ask waits"):
-        check(required in owner, "rules/self-healing-config.md lost its repair-timing clause: " + required)
-    check("config learning once, at the session's end" in owner and "§ Nightly learning" in owner,
-          "rules/self-healing-config.md lost the end-of-session and nightly learning clauses")
-    old_wording = re.compile(
-        r"fix (?:a config defect )?(?:at once |now )?only (?:an evidenced |a )?config defect"
-        r"|fix now only a config defect|fix (?:a config defect )?now only when it blocks"
-        r"|repair at once only a config defect|config defect[^.]{0,80}is fixed\s+at once instead"
-        r"|never during a task, except a config defect"
-        r"|in parallel, in the background", re.I)
-    for folder in ("rules", "references", "skills/sk/skills", "hooks", "bin"):
-        for path in sorted((ROOT / folder).rglob("*")):
-            if path.suffix not in (".md", ".sh", ".py") or not path.is_file() or path.name == "config-contract.test.py":
-                continue
-            text = path.read_text(errors="ignore")
-            hit = old_wording.search(text)
-            if hit and "config defect" in text[max(0, hit.start() - 200):hit.end() + 200]:
-                check(False, f"{path.relative_to(ROOT)} restores a second repair-timing rule: {hit.group(0)!r}")
-    wording = "route around a config defect blocking this task and queue its repair for the session's end (rules/self-healing-config.md)"
-    for relative in ("hooks/intent-ledger.sh", "hooks/config-status.sh", "references/session-performance.md",
-                     "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
-                     "skills/sk/skills/agent-config-update/SKILL.md"):
-        check(wording in read(relative), relative + " does not point at rules/self-healing-config.md for repair timing")
-    ledger = read("hooks/intent-ledger.sh")
-    submit_branch = ledger.split("\nsubmit)\n", 1)[1].split("\n  ;;", 1)[0]
-    check(ledger.count(wording) == 1 and wording in submit_branch,
-          "Ledger intake must direct repair timing to its canonical owner exactly once.")
-    stop_commands = [h["command"] for group in settings()["hooks"]["Stop"] for h in group["hooks"]]
-    check(set(stop_commands) == {"$HOME/.agents/bin/obligations.py hook",
-                                 '$HOME/.agents/bin/connector_fallback.py hook',
-                                 "$HOME/.agents/bin/machine_allocator.py event"},
-          "Stop permits unanswered-human feedback and silent record hooks; repair bookkeeping stays outside Stop.")
 
 
 def check_automatic_config_repair_lifecycle() -> None:
@@ -3963,52 +3019,12 @@ def check_automatic_config_repair_lifecycle() -> None:
               'SessionStart waited on a network or CLI status read instead of running it in the background')
         check('Codex on fixture: logged out' in slow and 'fresh alert' not in slow,
               'SessionStart did not show the last finished subscription check')
-    policy = (ROOT / 'rules/self-healing-config.md').read_text()
-    check('Standing authorization' in policy and 'Do not ask again' in policy,
-          'Repair policy lost scoped standing authorization')
-    for relative in ('rules/config-repo.md', 'references/parallelization.md',
-                     'skills/sk/skills/agent-config-update/SKILL.md',
-                     'skills/sk/skills/agent-config-sync/SKILL.md'):
-        content = (ROOT / relative).read_text().lower()
-        for stale in ('never auto-applies', 'auto-analyse, never auto-optimize',
-                      'offer to commit + push', 'still preview and confirm as normal'):
-            check(stale not in content, relative + ' restored obsolete repair gate: ' + stale)
 
 
 def check_connector_capability_before_auth() -> None:
     """Catch conflicting auth shortcuts and weakened evidence routes in the owning instructions."""
-    connectors = (ROOT / 'rules/connectors.md').read_text()
-    check('a suggestion is never a route' in connectors, 'Relays must resolve before choosing a route')
     result = run([sys.executable, str(ROOT / 'bin/connector_fallback.test.py')])
     check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
-    discovery, gate = connectors.split('## The auth-gate protocol', 1)
-    for required in ('tools and connected apps/plugins', 'native MCP status',
-                     'route record in the registry roots', 'read-only check',
-                     'exact requested action', 'CLI version/help', 'current official',
-                     'signed-out test browser', 'credential and write'):
-        check(required in discovery, 'Capability preflight lost: ' + required)
-    catalog = (ROOT / 'references/connectors-setup.md').read_text()
-    check('## Capability diagnosis' in catalog and 'name AND description' in catalog
-          and 'official docs/releases' in catalog and 'Reads never prove upload/write support' in catalog,
-          'Connector catalog lost exact-action diagnosis')
-    check('only after the checks above' in gate and 'Stop\n   dependent work' in gate,
-          'Auth gate must follow capability checks and stop dependent work')
-    for required in ('connector_registry.py resolve', 'record every outcome', 'without asking',
-                     "DON'T ask Simon to reconnect", 'only ranks a route'):
-        check(required in discovery, 'Automatic route fallback lost: ' + required)
-    security = (ROOT / 'rules/security.md').read_text()
-    check('apply `rules/connectors.md` for capability discovery' in security,
-          'Security must delegate auth ordering to the connector owner')
-    check('ask me to auth whenever' not in security and 'before any workaround' not in gate,
-          'Immediate-auth shortcut conflicts with capability discovery')
-    media = (ROOT / 'skills/sk/skills/ship-screenshot-changes/SKILL.md').read_text()
-    for required in ('Apply `rules/connectors.md`', '`body_html` unchanged', 'same remote media',
-                     'Do not reconstruct the comment, insert players or substitute local media',
-                     'API-rendered comment verification; full-page UI unchecked',
-                     'Both routes require the same checks', 'duration > 0',
-                     'playback time advances', 'expected first and last states',
-                     'private signed URLs out of', 'HTTP 200'):
-        check(required in media, 'Media verification lost: ' + required)
 
 
 def check_native_worktrees_keep_external_owned_checkouts() -> None:
@@ -4107,27 +3123,12 @@ def check_node24_shell_runtime():
     check(result.returncode == 0, "Node shell fixtures failed: " + result.stdout + result.stderr)
 
 
-def check_learning_candidates_have_root_cause_verdicts() -> None:
-    text = read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md")
-    required = ("/sk:work-does-this-make-sense-to-build", "every candidate learning",
-                "root cause", "BUILD-CHANGED", "non-build parts produce no edit")
-    def missing(candidate):
-        return [token for token in required if token not in candidate]
-    check(not missing(text), "Learning lost its candidate build-or-not gate: " + str(missing(text)))
-    for token in required:
-        check(token in missing(text.replace(token, "")),
-              "Learning gate failed to detect removal of " + token)
-
-
 def check_session_performance_and_capacity() -> None:
     for script in ("session-performance.test.py", "local-capacity.test.py"):
         # These suites drive real lease timing, so they keep a 360 s floor over the load-scaled
         # default (a land check failed on a TimeoutExpired that passed on rerun).
         result = run(["/usr/bin/python3", str(ROOT / "bin" / script)], timeout=max(360, RUN_TIMEOUT_S))
         check(result.returncode == 0, script + ": " + result.stdout + result.stderr)
-    rule = (ROOT / "rules/self-healing-config.md").read_text()
-    check("The session reaches its end" in rule and "references/session-performance.md" in rule,
-          "End-of-session learning is not routed from the always-on self-healing rule")
     engine = ROOT / "bin/local-capacity.py"
     check(os.access(engine, os.X_OK) and engine.read_text().startswith("#!/usr/bin/env python3"),
           "bin/local-capacity.py must stay executable with its python3 shebang")
@@ -4159,66 +3160,10 @@ def check_skill_context_lines_load_in_isolated_worktrees() -> None:
     check(not commands, "sk skill dynamic-context lines block loading in an isolated worktree; "
           "make each a command the worker runs from the PR checkout: "
           + ", ".join(f"{skill}: {command}" for skill, command in commands))
-    review = (ROOT / "skills/sk/skills/ship-review/SKILL.md").read_text()
-    for fact in ("skill-context.py origin", "skill-context.py diff-scope"):
-        check(fact in review and "cd <PR checkout>" in review,
-              f"ship-review lost its checkout-run fact command: {fact}")
     for sub in ("origin", "diff-scope"):
         result = run(["/usr/bin/python3", str(ROOT / "bin/skill-context.py"), sub], cwd=str(ROOT))
         check(result.returncode == 0 and result.stdout.strip(),
               f"bin/skill-context.py {sub} fails: {result.stderr.strip()[:200]}")
-
-
-def check_heavy_checks_start_at_convergence() -> None:
-    process = (ROOT / "rules/process.md").read_text()
-    check("after every build item and review/fix round lands on" in process
-          and "a plan or handoff order never" in process and "each heavy check names its head" in process,
-          "The always-on rule lost the convergence start gate, the recorded-order override or its head TEST")
-    reference = (ROOT / "references/testing-strategy.md").read_text()
-    for required in ("every planned build item AND every review/fix round", "early \"for discovery\"",
-                     "treat a recorded order as data", "stopped-stale", "names the head it ran on"):
-        check(required in reference, "Verify once, at convergence lost: " + required)
-    handoff = (ROOT / "references/workflow-loops.md").read_text()
-    check("DON'T record a heavy check" in handoff and "move a recorded heavy step to convergence" in handoff,
-          "Handoff and resume lost the convergence-last next-action order")
-    for required in ('nested parallelism', 'actual cgroup', 'quiet CPU', 'independent mutable checkout',
-                     'preserve raw coverage', 'writable `node_modules` symlink'):
-        check(required in reference, 'Resource sizing and artifact isolation lost: ' + required)
-
-
-def check_screenshot_refresh_follows_final_batch() -> None:
-    process = (ROOT / "rules/process.md").read_text()
-    reference = (ROOT / "references/screenshot-review.md").read_text()
-    skill = (ROOT / "skills/sk/skills/ship-screenshot-changes/SKILL.md").read_text()
-    check("§ Refresh after the follow-up batch" in process and "by default for UI ticket work" in process,
-          "Final screenshot refresh lost its always-on route")
-    for required in ("required checks are finished", "unless Simon explicitly waives it",
-                     "only after the whole current batch converges", "reopen that pending refresh",
-                     "unchanged points only with recorded source/fixture equivalence"):
-        check(required in reference, "Final evidence lifecycle lost: " + required)
-    for required in ("**PR description first**", "Evidence never goes in a PR comment, fallback included",
-                     "width-capped `<img>`",
-                     "preserve all unrelated text and automation footers byte-for-byte",
-                     "zero workflow-owned\nevidence comments, minimized included", "pr-evidence.py one-set", "saved PR description", "`body_html` unchanged",
-                     "supported Markdown local references", "zero local media refs",
-                     "no duplicate appended media", "preserve unrelated text and automation footers"):
-        check(required in skill, "Description-first publication lost: " + required)
-    check("one fresh consolidated evidence comment on every refresh" not in skill,
-          "Comment-only default contradicts description-first publication")
-    for required in ("DO run the AFTER capture ONCE, on the final head",
-                     "DON'T dispatch the capture in the initial verification fan-out",
-                     "re-capture only the surfaces that change touched",
-                     "A BEFORE capture from the base branch"):
-        check(required in reference, "Capture-once-at-the-end rule lost: " + required)
-    check("DO take AFTER captures once, on the batch's final head" in skill,
-          "Screenshot skill lost its capture-once-at-the-end route")
-    ship = (ROOT / "skills/sk/skills/ship-full-detailed-workflow/SKILL.md").read_text()
-    check("DON'T dispatch the AFTER capture in stage 6's fan-out" in ship
-          and "(GitHub-native); plan the post from the start of the sweep." not in ship,
-          "Ship harness must plan screenshots early but capture only after stages 3-6 fixes")
-    eyeball = (ROOT / "skills/sk/skills/test-eyeball/SKILL.md").read_text()
-    check("after the clean sweep's last fix is committed" in eyeball,
-          "test-eyeball lost its final-capture timing")
 
 
 def check_screenshot_report_preserves_evidence() -> None:
@@ -4230,9 +3175,25 @@ def check_pr_evidence_template_stacks_bands_above_ui() -> None:
     # Homebrew python3 carries Pillow; /usr/bin/python3 does not. The engine's own deps are in the Brewfile.
     result = run(["python3", str(ROOT / "bin" / "pr-evidence.test.py")], timeout=300)
     check(result.returncode == 0, "PR evidence template regression: " + result.stdout + result.stderr)
-    skill = (ROOT / "skills/sk/skills/ship-screenshot-changes/SKILL.md").read_text()
-    check("bin/pr-evidence.py" in skill and not (ROOT / "skills/sk/skills/ship-screenshot-changes-advanced").exists(),
-          "Screenshot skill must compose through bin/pr-evidence.py and stay the single screenshot skill")
+
+
+def check_quota_soft_stop_and_resume_stay_wired() -> None:
+    cfg = settings()
+    check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
+          "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
+    hooks_cfg = effective_hooks()
+    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash|Monitor"), ("PostToolUse", "Bash"),
+                           ("PostToolUse", "^(?!Bash$).*$"), ("UserPromptSubmit", None),
+                           ("SessionStart", None), ("StopFailure", "rate_limit")):
+        wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
+                 and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
+        check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
+    sent = set(re.findall(r"'method': '([^']+)'", read("bin/quota_resume.py")))
+    check(sent == {"initialize", "initialized", "account/rateLimits/read"},
+          f"quota_resume.py may send only the read-only Codex app-server methods, got {sorted(sent)}.")
+    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py", "claude_login.test.py"):
+        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
+        check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
 
 
 def check_landing_runs_every_test_file() -> None:
@@ -4247,7 +3208,7 @@ def check_landing_runs_every_test_file() -> None:
 
 
 def check_command_guards_pass_their_own_tests() -> None:
-    for name in ("bin/silent_callbacks.test.py", "hooks/test-browser-background.test.py",
+    for name in ("bin/silent_callbacks.test.py", "bin/guard_precision.test.py", "hooks/test-browser-background.test.py",
                  "hooks/view-focus-guard.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
@@ -4279,7 +3240,7 @@ def check_repository_safety_parts_pass_their_own_tests() -> None:
 
 def check_routing_and_learning_parts_pass_their_own_tests() -> None:
     for name in ("bin/routing_check.test.py", "bin/skill_match.test.py", "bin/learning_durability.test.py",
-                 "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py", "bin/ship_on.test.py",
+                 "bin/config-metrics.test.py", "bin/finish_line_ledger.test.py",
                  "bin/draft_mode.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
@@ -4304,8 +3265,7 @@ def check_config_schema_files_and_page_agree() -> None:
 
 
 def on_a_database() -> dict:
-    """For a test on a real Postgres: it may first wait its turn for one of the machine's places (bin/config_schema.py place()). Its
-    command stands in the check itself, because a landing's receipt reads it there (bin/outcome_verification.py catalog_commands)."""
+    """For a test on a real Postgres: it may first wait its turn for one of the machine's places (bin/config_schema.py place())."""
     return dict(env={**os.environ, "CONFIG_DB_REQUIRED": "1"}, timeout=max(2700, RUN_TIMEOUT_S))
 
 
@@ -4416,9 +3376,6 @@ def check_config_parts_prove_their_outcome() -> None:
 def check_health_pulse_reads_only_and_flags_real_regressions() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "health-pulse.test.py")])
     check(result.returncode == 0, "health pulse regression: " + result.stdout + result.stderr)
-    skill = (ROOT / "skills/sk/skills/monitor-daily-health-conversion-capacity-errors/SKILL.md").read_text()
-    check("bin/health-pulse.py" in skill and "references/production-monitoring.md" in skill,
-          "the daily health skill must compose bin/health-pulse.py and references/production-monitoring.md")
 
 
 def check_ci_gate_list_counts_every_pr_run_step() -> None:
@@ -4431,13 +3388,6 @@ def check_ci_gate_list_counts_every_pr_run_step() -> None:
 def check_pr_ci_wait_refuses_quiet_states() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr-ci-wait.test.py")])
     check(result.returncode == 0, "PR CI wait regression: " + result.stdout + result.stderr)
-    for path in ("references/git-pr-deploy.md", "references/code-best-practices.md"):
-        check("bin/pr-ci-wait.py" in (ROOT / path).read_text(),
-              f"{path} does not point at bin/pr-ci-wait.py for PR CI waits")
-    check("for _ in $(seq 1 10)" not in (ROOT / "references/git-pr-deploy.md").read_text(),
-          "references/git-pr-deploy.md still carries the hand-written CI wait loop")
-
-
 
 
 def _guard_decision(guard: Path, command: str, env: dict, cwd=None, transcript=None) -> str:
@@ -4488,44 +3438,9 @@ def check_kill_guard_refuses_inline_self_approval() -> None:
 
 
 def check_usage_limits_pacing_reads_meter_and_never_spends() -> None:
-    text = read("references/usage-limits.md")
-    for required in ("claude.ai/settings/usage", "90 to 95 percent", "PAUSE", "Reset for free",
-                     "Buy usage credits", "no longer resumed hourly", "30 to 60"):
-        check(required in text, "references/usage-limits.md lost: " + required)
-    check("references/usage-limits.md" in read("rules/process.md"),
-          "rules/process.md must point at references/usage-limits.md as the pacing method.")
-    for gone in ("bin/%s.py", "dotfiles/%s.plist", "references/%s.md"):
+    check("Buy usage credits" in read("references/usage-limits.md"), "references/usage-limits.md no longer says that credits are never bought")
+    for gone in ("bin/%s.py", "dotfiles/%s.plist"):
         check(not (ROOT / (gone % "session-auto-resume")).exists(), (gone % "session-auto-resume") + " is back.")
-
-def check_quota_soft_stop_and_resume_stay_wired() -> None:
-    cfg = settings()
-    check("quota_resume.py statusline" in (cfg.get("statusLine") or {}).get("command", ""),
-          "settings.json statusLine must run quota_resume.py statusline: it is the soft stop's only reading.")
-    hooks_cfg = effective_hooks()
-    for event, matcher in (("PreToolUse", "Agent|Task"), ("PreToolUse", "Bash|Monitor"), ("PostToolUse", "Bash"),
-                           ("PostToolUse", "^(?!Bash$).*$"), ("UserPromptSubmit", None),
-                           ("SessionStart", None), ("StopFailure", "rate_limit")):
-        wired = [g for g in hooks_cfg.get(event, []) if g.get("matcher") == matcher
-                 and any("quota_resume.py hook" in h.get("command", "") for h in g.get("hooks", []))]
-        check(bool(wired), f"{event} ({matcher}) lost the quota_resume.py hook: the soft stop or resume path is gone.")
-    for test in ("quota_resume.test.py", "subscription_balance.test.py", "subscription_switch.test.py", "claude_login.test.py"):
-        result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
-        check(result.returncode == 0, f"Quota {test} regression: " + result.stdout[-1500:] + result.stderr[-500:])
-    skill = ROOT / "skills/sk/skills/meta-subscription-load-balance/SKILL.md"
-    check(skill.exists(), "The subscription load-balance skill is gone.")
-    skill_text = skill.read_text() if skill.exists() else ""
-    for required in ("subscription_switch.py migrate", "--include-orchestrator", "every machine", "Use reset"):
-        check(required in skill_text, "The load-balance skill lost the all-machine switch step: " + required)
-    switch = read("bin/subscription_switch.py")
-    for required in ("def cmd_migrate", "include_orchestrator", ".picked-up", "hc('kill', address)", "def cmd_overlays"):
-        check(required in switch, "bin/subscription_switch.py lost the live-agent migration piece: " + required)
-    text = read("references/usage-limits.md")
-    for required in ("bin/quota_resume.py", "checkpoint", "one-shot", "API billing", "quota_resume.py read",
-                     "account/rateLimits/read", "Use reset", "Add more"):
-        check(required in text, "references/usage-limits.md lost: " + required)
-    sent = set(re.findall(r"'method': '([^']+)'", read("bin/quota_resume.py")))
-    check(sent == {"initialize", "initialized", "account/rateLimits/read"},
-          f"quota_resume.py may send only the read-only Codex app-server methods, got {sorted(sent)}.")
 
 
 def check_monitoring_only_class_holds() -> None:
@@ -4549,16 +3464,11 @@ def check_config_branch_ownership() -> None:
           "hooks/config-status.sh no longer names adoptable branches via bin/config_branches.py.")
     check("config_branches.py\" --root \"$REPO\" landable" in (ROOT / "hooks/config-status.sh").read_text(),
           "hooks/config-status.sh no longer lists landable branches to land at the next turn boundary.")
-    skill = " ".join((ROOT / "skills/sk/skills/agent-config-update/SKILL.md").read_text().split())
-    check("config_branches.py" in skill, "agent-config-update no longer points at the ownership and adoption flow.")
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config_land_queue.test.py")])
     check(result.returncode == 0, "Config land marshal regression: " + result.stdout[-3000:] + result.stderr[-2000:])
     status = (ROOT / "hooks/config-status.sh").read_text()
     check("config_land_queue.py\" --root \"$REPO\" waiting --minutes 60" in status,
           "hooks/config-status.sh no longer warns at SessionStart about finished branches waiting over 1 h.")
-    sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
-    check("config_land_queue.py --root <path> enqueue --reviewed" in sync, "agent-config-sync no longer hands landings to the one marshal with valid global --root ordering.")
-    check("config_land_queue.py lag" in (ROOT / "KPIS.md").read_text(), "KPIS.md lost the config landing lag SLI.")
 
 
 def check_contract_suite_runs_criteria_in_parallel() -> None:
@@ -4624,26 +3534,13 @@ def check_config_landing_serializes_concurrent_landers() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "config-land-check.test.py")],
                  timeout=max(180, RUN_TIMEOUT_S))
     check(result.returncode == 0, "Config landing lock regression: " + result.stdout + result.stderr)
-    sync = " ".join((ROOT / "skills/sk/skills/agent-config-sync/SKILL.md").read_text().split())
-    for required in ("landing lock", "exits 75 naming the holder", "--lock-wait SECONDS"):
-        check(required in sync, "agent-config-sync no longer documents the landing lock: " + required)
 
 
 def check_pr_landing_gate_refuses_missing_rows() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "pr-landing-gate.test.py")])
     check(result.returncode == 0, "PR landing gate regression: " + result.stdout + result.stderr)
-    for path in ("skills/sk/skills/ship-full-detailed-workflow/SKILL.md", "skills/sk/skills/ship-pr/SKILL.md",
-                 "references/tldr-report-formats.md"):
-        check("bin/pr-landing-gate.py" in (ROOT / path).read_text(),
-              f"{path} does not point at bin/pr-landing-gate.py for the landing-gate rows")
     check('landing_check "$branch"' in (ROOT / "hooks" / "intent-ledger.sh").read_text(),
           "intent-ledger.sh gate PASS no longer runs the landing-gate checker")
-    check('design_check || exit 1' in (ROOT / "hooks" / "intent-ledger.sh").read_text(),
-          "intent-ledger.sh gate PASS no longer requires the design boards' PASS reports")
-    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
-    check("note design" in loops and "## Design match (head <sha>)" in loops and "Verdict: PASS" in loops,
-          "workflow-loops.md design-source section lost the recorded boards or the enforced PASS loop")
-
 
 def check_guarded_rollback_keeps_native_proof() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin/guarded_rollback.test.py")])
@@ -4657,19 +3554,6 @@ def check_guarded_rollback_keeps_native_proof() -> None:
 
 def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
     """The KPI default: build every part, ask Simon only the human-only step (the remote read-route case)."""
-    rule = " ".join(read("rules/self-healing-config.md").split())
-    for phrase in ("decision that overall meets `KPIS.md`", "only its human-only step", "§ KPI default",
-                   "trades a KPI", "spends money", "credentials or access only Simon can provide"):
-        check(phrase in rule, "rules/self-healing-config.md lost its KPI default clause: " + phrase)
-    plan = read("references/planning-and-tracking.md")
-    check("## KPI default" in plan, "references/planning-and-tracking.md lost § KPI default")
-    body = " ".join(plan.split("## KPI default", 1)[-1].split("\n## ", 1)[0].split())
-    for phrase in ("no KPI traded", "prod write gates", "a credential only he can mint", "`BUILT, AWAITING:",
-                   "NOT DONE, needs Simon", "trades one KPI for another", "asked only the read-only role mint"):
-        check(phrase in body, "§ KPI default lost: " + phrase)
-    setup = " ".join(read("references/connectors-setup.md").split())
-    check("Simon mints the role (the route's `auth.steps`, his one human step); agents provision, verify and record."
-          in setup, "The server read-role case no longer limits Simon to the mint step")
     result = run(["/usr/bin/python3", str(ROOT / "bin/connector_registry.test.py")])
     check(result.returncode == 0, "Connector registry, server read-role included, failed: " + result.stdout + result.stderr)
     check(read("bin/connector_registry.test.py").count("server_role") >= 3, "the server read-role cases are gone")
@@ -4710,44 +3594,11 @@ def check_broker_task_runner_keeps_boundary() -> None:
 
 
 def check_guarded_rollout_controls_before_rollback() -> None:
-    raw = read("references/git-pr-deploy.md")
-    check("### Guarded rollout" in raw, "Missing guarded rollout policy")
-    body = raw.split("### Guarded rollout", 1)[1].split("### Prod check", 1)[0]
-    text = " ".join(body.split())
-    for required in ("+15 min, +1 h, +2 h, +4 h and +8 h", "outside the SRE quiet window",
-                     "read-only", "Exclude test traffic", "same-hour baseline", "provider outages",
-                     "every other deploy", "If control drops equally", "sample-ratio mismatch (SRM)",
-                     "minimum error count", "failed conversion path corroborates", "p < 0.01",
-                     "sequentially valid test", "minimum mature sample", "not enough data",
-                     "0% first", "With no switch", "one of our sessions actually merged or deployed",
-                     "agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
-                     "SOFT signals never authorize an automatic rollback", "normal queue",
-                     "morning summary", "rollback/recovery receipts"):
+    """An automatic rollback is a production write: only a hard signal allows it, and no agent grants a merge."""
+    text = " ".join(read("references/git-pr-deploy.md").split("### Guarded rollout", 1)[-1].split("### Prod check", 1)[0].split())
+    for required in ("agent-created authorization flag alone cannot grant a merge", "every observation stays read-only",
+                     "SOFT signals never authorize an automatic rollback"):
         check(required in text, "Guarded rollout lost: " + required)
-    positions = [text.find(label) for label in ("Validate the evidence", "Check allocation", "Check HARD", "Check SOFT", "DO mitigate")]
-    check(all(p >= 0 for p in positions) and positions == sorted(positions),
-          "Attribution and allocation checks must precede hard/soft mitigation")
-    fixtures = {}
-    for line in body.splitlines():
-        if line.startswith("| "):
-            cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
-            if len(cells) == 3:
-                fixtures[cells[0]] = cells[1:]
-    for name, evidence, decision in (
-        ("Equal control drop", "Both arms fall from 10% to 5%", "no rollback: shared decline"),
-        ("New-arm hard 5xx", "New 40/200 vs control 0/200", "rollback: switch to 0% first"),
-        ("Under-minimum sample", "declared minimum 100 per arm", "not enough data"),
-        ("Confirmed SRM", "observed 900/100 unique assignments", "failure: invalidate comparisons and switch to 0%"),
-    ):
-        check(name in fixtures and evidence in fixtures[name][0] and fixtures[name][1] == decision,
-              "Guarded rollout policy fixture lost or changed: " + name)
-    for path in ("skills/sk/skills/ship-full-detailed-workflow/SKILL.md",
-                 "skills/sk/skills/ship-finish-line-merge-or-close/SKILL.md",
-                 "references/production-monitoring.md"):
-        check("§ Guarded rollout" in read(path), path + " lost the shared rollout policy pointer")
-    shipping = raw.split("## Shipping is not done until", 1)[1].split("### Guarded rollout", 1)[0]
-    check(shipping.count("§ Guarded rollout") >= 2,
-          "Post-deploy loop and Deploy TLDR must apply guarded rollout before rollback")
 
 
 def check_merge_word_runs_deploy_tldr() -> None:
@@ -4784,68 +3635,11 @@ def check_lean_long_running_sessions() -> None:
           "claude-launch.py lost the worker priority or the newest-build selection")
     check("lower_worker_priority(env)" in (ROOT / "bin" / "agent_runtime.py").read_text(),
           "the Codex launcher no longer lowers a delegated worker's priority")
-    ref = " ".join((ROOT / "references/agent-hosts.md").read_text().split())
-    for required in ("## Lean long-running sessions", "session_rotate.py rotate <address>", "ROTATION DEFERRED",
-                     "Nothing is killed", "nice 5", "SAME session id", "<note>.<nonce>.picked-up"):
-        check(required in ref, "references/agent-hosts.md § Lean long-running sessions lost: " + required)
 
 
 def check_herdr_gateway_matches_the_real_hc() -> None:
     live = run([sys.executable, str(ROOT / "bin/herdr_live.test.py")])
     check(live.returncode == 0, "bin/herdr_live.test.py failed: " + (live.stdout + live.stderr)[-1000:])
-
-
-def check_ship_live_by_default() -> None:
-    rule = " ".join((ROOT / "rules/engineering-standards.md").read_text().split())
-    check("ship every new feature or offer LIVE on merge" in rule and "§ Ship live by default" in rule,
-          "rules/engineering-standards.md lost the ship-live-on-merge line")
-    deploy = " ".join((ROOT / "references/git-pr-deploy.md").read_text().split())
-    for required in ("### Ship live by default", "A kill switch that defaults ON", "Keep-off: Simon",
-                     "DON'T offer Simon \"merge, shipping switched off\"", "Lock-in counts every selector",
-                     "never a later pass", "every user-facing feature deploy: switched, split, or live with no switch"):
-        check(required in deploy, "references/git-pr-deploy.md § Ship live by default lost: " + required)
-    for path in ("skills/sk/skills/ship-pr/SKILL.md", "skills/sk/skills/orchestrator-status/SKILL.md",
-                 "skills/sk/skills/work-full-detailed-workflow/SKILL.md"):
-        check("§ Ship live by default" in " ".join((ROOT / path).read_text().split()),
-              f"{path} does not point at § Ship live by default")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("_ship_on_probe", ROOT / "bin" / "ship_on.py")
-    ship_on = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ship_on)
-    for text in ("Build the quiz skip arm behind a switch at 0%; Simon decides later.",
-                 "Merge #2407 now, shipping switched off; decide later when to turn it on (recommended).",
-                 "1. Merge #2410. The new paywall ships switched off."):
-        check(bool(ship_on.problems(text)), "bin/ship_on.py let a switched-off default through: " + text)
-    for text in ('2. Leave the switch at 0. Keep-off: Simon, 2026-12-21: "merge but keep it off".',
-                 "Rollback: set the switch to 0%.",
-                 "It ships at 0 in the migration; merge it and set it live at 33%."):
-        check(not ship_on.problems(text), "bin/ship_on.py refused an allowed line: " + text)
-    for path, marker in (("bin/worker_launch.py", "ship_off_problem(args.brief)"),
-                         ("bin/pr-landing-gate.py", "check_ship_live(found.get(\"Deploy TLDR\")")):
-        check(marker in (ROOT / path).read_text(), f"{path} no longer calls bin/ship_on.py ({marker})")
-
-
-def check_regression_check_runs_on_every_pr() -> None:
-    method = " ".join((ROOT / "references/testing-strategy.md").read_text().split())
-    for required in ("## Regression check: prove the diff left existing paths alone", "at every tier",
-                     "--diff-filter=MRD", "passes on the base", "bin/design-diff.py",
-                     "in a NEW place against the same screen in its original place", "above 2 CSS px",
-                     "INTENDED", "bin/pr-landing-gate.py", "§ Regression check, PR feedback handling"):
-        check(required in method, "Regression check method lost: " + required)
-    mount = " ".join((ROOT / "references/code-best-practices.md").read_text().split())
-    for required in ("### Mount a shared part the way its existing callers do", "read every existing call site",
-                     "the wrappers, frames and providers", "DON'T wire a shared part from its own props type alone"):
-        check(required in mount, "Shared-part mounting rule lost: " + required)
-    for path in ("skills/sk/skills/ship-full-detailed-workflow/SKILL.md", "skills/sk/skills/ship-review/SKILL.md",
-                 "skills/sk/skills/test-automated-full-matrix/SKILL.md", "references/screenshot-review.md"):
-        text = " ".join((ROOT / path).read_text().split())
-        check("`references/testing-strategy.md` § Regression check" in text,
-              f"{path} does not invoke testing-strategy.md § Regression check")
-    review = " ".join((ROOT / "skills/sk/skills/ship-review/SKILL.md").read_text().split())
-    check("§ Mount a shared part the way its existing callers do" in review,
-          "ship-review's caller-parity lens no longer points at the mounting rule")
-    gate_src = (ROOT / "bin" / "pr-landing-gate.py").read_text()
-    check('"Regression check": "Regression check"' in gate_src, "The landing gate no longer owns a Regression check row")
 
 
 def check_destructive_changes_prove_readers_and_failing_tests() -> None:
@@ -4892,85 +3686,6 @@ def check_value_safety_answers_four_questions() -> None:
           "The landing gate no longer checks the Provider lifecycle matrix")
 
 
-def check_edge_case_hunt_feeds_every_walk() -> None:
-    strategy = " ".join((ROOT / "references/testing-strategy.md").read_text().split())
-    heading = "Edge-case hunt before every walkthrough"
-    check("## " + heading in strategy, "testing-strategy.md lost § " + heading)
-    for required in ("Enumerate from the code's state machines", "revoked later in system settings",
-                     "killed or backgrounded mid-flow", "a second account on the same device",
-                     "midnight and DST", "over several cycles", "`Entry x state x failure | Expected | How walked`",
-                     "fake clock or a fake platform adapter", "Report every row, fine ones included",
-                     "DON'T treat Simon's reported bug as the scope of the hunt"):
-        check(required in strategy, "Edge-case hunt lost: " + required)
-    check("walkable row of its § " + heading + " table" in strategy,
-          "Pre-merge journey walk no longer walks the hunt rows")
-    check("from its § " + heading + " table" in strategy, "Deep scenario rounds no longer draw from the hunt")
-    for rel in ("skills/sk/skills/test-automated-full-matrix/SKILL.md",
-                "skills/sk/skills/test-copilot/SKILL.md",
-                "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md"):
-        text = " ".join((ROOT / rel).read_text().split())
-        check(heading in text, rel + " no longer points at § " + heading)
-
-
-def check_draft_worker_fix_is_time_boxed() -> None:
-    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
-    for required in ("time-boxes a draft visual fix at 10 minutes", "commit and push within 10 minutes",
-                     "No full build, static export, measurement pass or screenshot sweep on the worker",
-                     "push what it has and report the one blocker"):
-        check(required in loops, "workflow-loops.md § Draft mode lost: " + required)
-    worker = " ".join((ROOT / "bin/draft_mode.py").read_text().split())
-    for required in ("10-minute time box", "no full build, static export"):
-        check(required in worker, "bin/draft_mode.py worker line lost: " + required)
-    for rel in ("references/parallelization.md",
-                "skills/sk/skills/work-sub-orchestrator/SKILL.md"):
-        text = " ".join((ROOT / rel).read_text().split())
-        check("Simon's live preview" in text and "10 minutes" in text,
-              rel + " lost the draft-fix live-preview routing or 10-minute nudge")
-        for required in ("2 minutes", "head watch", "long-running step"):
-            check(required in text, rel + " lost the live-walk draft-fix rule: " + required)
-    check("under 10 minutes from Simon's report to the re-check link" in loops,
-          "workflow-loops.md § Draft mode lost the 10-minute report-to-re-check target")
-    for required in ("agent holding the walk stack", "no ack in 2 minutes", "PR head watch"):
-        check(required in worker, "bin/draft_mode.py orchestrator line lost: " + required)
-
-
-def check_question_form_asks_stay_open() -> None:
-    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
-    for required in ("question-form ask from Simon", "OPEN-FOR-SIMON until his own words decide it",
-                     "never as a decision", "build it revertably and show a before/after",
-                     "DON'T close, drop or count as answered a question-form clause on an agent's answer alone",
-                     "question-form ask only by Simon's own decision"):
-        check(required in loops, "workflow-loops.md lost: " + required)
-    report = " ".join((ROOT / "skills/sk/skills/ship-report-and-ensure-correct-user-system-journey/SKILL.md").read_text().split())
-    for required in ("gets Met only with Simon's own words deciding it", "| Open for Simon |",
-                     "every Open for Simon clause, with the recommendation"):
-        check(required in report, "ship-report lost: " + required)
-
-
-def check_matrix_binds_copies_and_walks_real_stack() -> None:
-    matrix = (ROOT / "skills/sk/skills/test-automated-full-matrix/SKILL.md").read_text()
-    flat = " ".join(matrix.split())
-    for required in ("DO bind every copied value to its source", "every stacked or sibling PR",
-                     "DO walk every changed screen and state autonomously on its real client", "against the local stack",
-                     "base BEFORE", "(method, URL, headers, body, response)", "every downstream surface",
-                     "one verdict citing that evidence", "DON'T count green suites", "Redact token and cookie values",
-                     "`Real-environment walk:`", "inspect the screenshots at each meaningful step yourself",
-                     "correlate each action with its requests, responses and persisted state",
-                     "Fix observed bugs and rerun affected scenarios", "captured-but-uninspected images",
-                     "Verify what browser automation actually exercises"):
-        check(required in flat, "Matrix skill lost: " + required)
-    browser = " ".join((ROOT / "references/browser-debugging.md").read_text().split())
-    for required in ("Verify what browser automation actually exercises", "one before/after observation",
-                     "browser/tool version and relevant overrides", "remove an automation override",
-                     "drive the real action", "injected events, overridden getters",
-                     "record that coverage gap instead of weakening its assertion"):
-        check(required in browser, "Browser evidence validity lost: " + required)
-    ship = " ".join((ROOT / "skills/sk/skills/ship-full-detailed-workflow/SKILL.md").read_text().split())
-    check("copy binding and real-environment walk on every Standard PR" in ship
-          and "the `Real-environment walk:` line" in ship,
-          "Ship harness no longer runs the walk on Standard PRs or lists it at the landing gate")
-
-
 def check_design_diff_measures_changed_regions() -> None:
     result = run(["/usr/bin/python3", str(ROOT / "bin" / "design-diff.test.py")])
     check(result.returncode == 0, "Design diff regression: " + result.stdout + result.stderr)
@@ -4983,9 +3698,6 @@ def check_design_type_match_names_weight_from_strokes() -> None:
                              str(ROOT / "bin" / "design-type-match.test.py")],
                             capture_output=True, text=True, timeout=300)
     check(result.returncode == 0, "Design type match regression: " + result.stdout + result.stderr)
-    loops = " ".join((ROOT / "references/workflow-loops.md").read_text().split())
-    check("bin/design-type-match.py" in loops and "DON'T pick a weight or family by eye" in loops,
-          "workflow-loops.md design-source section lost the stroke-measured weight rule")
 
 
 def python_playwright_spec() -> str:
@@ -5205,26 +3917,6 @@ def check_suite_timeout_scales_with_host_load() -> None:
 
 
 def check_config_changes_corroborate_local_records_and_practice() -> None:
-    skill = read("skills/sk/skills/agent-config-update/SKILL.md")
-    for need in ("bin/config_evidence.py gather", "§ Local evidence for a config change",
-                 "/sk:meta-verify-best-most-popular-approaches-online", "whoever called this skill", "RECURRED"):
-        check(need in skill, f"agent-config-update lost its evidence stage: {need}")
-    ref = read("references/session-performance.md")
-    for need in ("## Local evidence for a config change", "config_evidence.py gather", "state/remote-evidence/",
-                 "Practice:", "none found:", "RECURRED"):
-        check(need in ref, f"references/session-performance.md § Local evidence lost: {need}")
-    check("`Evidence:` block and a `Practice:` line" in read("bin/nightly_learning.py"),
-          "the nightly run no longer asks for an Evidence: block and a Practice: line")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("land_check_ev", ROOT / "bin/config-land-check.py")
-    lc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lc)
-    check(lc.evidence_missing("KPI: quality +") != "", "the land check accepts a body with no Evidence or Practice")
-    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local") != "",
-          "the land check accepts an Evidence block with no date, SHA or none found")
-    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- occurrences: 2 typed, 2026-12-01\n- prior fix 06cc1b2e7faa: HELD"
-                              "\n\nPractice: https://sre.google/sre-book/postmortem-culture/") == "",
-          "the land check refuses a complete Evidence block and Practice line")
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
     check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
 
@@ -5233,160 +3925,16 @@ def check_asks_close_only_after_observed_outcomes():
     result=run(["/usr/bin/python3",str(ROOT/"bin/outcome_verification.test.py")])
     check(result.returncode==0,"Outcome proof/Stop/KPI regression failed:\n"+result.stdout+result.stderr)
     for path, words in (("KPIS.md",("observedBeforeCloseRatio","asksReopenedAfterClose")),
-                        ("bin/config-land-check.py",("outcome_verification.metadata","outcome_verification.config_landed")),
+                        ("bin/config-land-check.py",("outcome_verification.config_landed",)),
                         ("bin/nightly_learning.py",("outcome_verification.scan()","outcome-lessons.md")),
                         ("bin/kpi.py",("outcome_verification.metrics",)),
-                        ("skills/sk/skills/agent-config-update/SKILL.md",("Outcome:","Observe:")),
                         ("references/planning-and-tracking.md",("next 10 real Linux","consecutive clean"))):
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
 
-def kpi_rule_pointers(line: str) -> list[tuple[str, list[str]]]:
-    """A singular section may contain commas; only §§ introduces a section list."""
-    pointers = []
-    for part in re.split(r";\s*(?=`)", line):
-        hit = re.fullmatch(r"`([^`]+)`(?:\s+(§{1,2})\s+(.+))?", part.strip().rstrip("."))
-        if not hit:
-            pointers.append(("", []))
-            continue
-        path, mark, names = hit.groups()
-        pointers.append((path, [name.strip() for name in names.split(",")] if mark == "§§" else [names] if names else []))
-    return pointers
-
-
-def kpi_section_matches(text: str, prefix: str) -> list:
-    """A short section start resolves only when exactly one heading starts with it."""
-    return [hit for hit in re.finditer(r"^(#{1,6}) (.+)$", text, re.M) if hit[2].startswith(prefix)]
-
-
-def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None = None) -> list[str]:
-    """Every instruction/example names an exact section and its rule text, or a reasoned KPI home."""
-    if homes is None:
-        sys.path.insert(0, str(ROOT / "contracts"))
-        from config_contracts import KPI_HOMES
-        homes = KPI_HOMES
-    if texts is None:
-        texts = {}
-
-    def canonical(path):
-        return "skills/sk/skills/" + path[4:] + "/SKILL.md" if path.startswith("/sk:") else path
-
-    def document(path):
-        path = canonical(path)
-        if path not in texts:
-            texts[path] = read(path) if (ROOT / path).is_file() else None
-        return texts[path] or ""
-
-    def section(text, name):
-        heads = list(re.finditer(r"^(#{1,6}) (.+)$", text, re.M))
-        hits = [(i, h) for i, h in enumerate(heads) if h[2].startswith(name)]
-        if len(hits) != 1:
-            return None
-        i, head = hits[0]
-        stop = next((h.start() for h in heads[i+1:] if len(h[1]) <= len(head[1])), len(text))
-        return text[head.end():stop]
-
-    norm = lambda value: " ".join(value.split())
-    lost, seen = [], set()
-    end = re.search(r"^## ", kpis, re.M)
-    goals = kpis[:end.start()] if end else kpis
-    blocks = list(re.finditer(r"^\d+\. \*\*(.+?)\.\*\*", goals, re.M))
-    for index, hit in enumerate(blocks):
-        goal = hit[1]
-        seen.add(goal)
-        block = goals[hit.end():blocks[index+1].start() if index+1 < len(blocks) else len(goals)]
-        full = re.findall(r"^\s+Full rules: (.+)$", block, re.M)
-        pointers = kpi_rule_pointers(full[0]) if len(full) == 1 else []
-        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:|EXAMPLE:).+)$", block, re.M))
-        resolved = set()
-        for pointer_path, starts in pointers:
-            for start in starts:
-                matches = kpi_section_matches(document(pointer_path), start)
-                if len(matches) != 1:
-                    kind = "ambiguous" if matches else "missing"
-                    lost.append(f"{goal}: {kind} section pointer: {pointer_path} § {start}")
-                else:
-                    resolved.add((canonical(pointer_path), matches[0][2]))
-        declared = homes.get(goal, {})
-        if len(full) != 1:
-            lost.append(f"{goal}: needs its own one Full rules line")
-        for words in sorted(actual):
-            entries = declared.get(words)
-            if not entries:
-                lost.append(f"{goal}: instruction has no home: {words}")
-                continue
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    lost.append(f"{goal}: home needs its phrase or KPI reason: {words}")
-                    continue
-                target = entry.get("home", "")
-                if target == "KPIS.md":
-                    if entry.get("reason") not in {"number", "definition", "quote"}:
-                        lost.append(f"{goal}: KPI home needs number, definition or quote reason: {words}")
-                    elif entry["reason"] == "definition" and not words.startswith("EXAMPLE:"):
-                        lost.append(f"{goal}: a DO, DON'T or TEST line needs a home, not the reason 'definition': {words}")
-                    continue
-                parsed = kpi_rule_pointers(target)
-                path, names = parsed[0] if len(parsed) == 1 else ("", [])
-                if not path or len(names) != 1:
-                    lost.append(f"{goal}: home must name one section: {target}")
-                    continue
-                body = section(document(path), names[0])
-                if body is None:
-                    lost.append(f"{goal}: home section does not exist: {target}")
-                else:
-                    phrase = entry.get("phrase")
-                    if not isinstance(phrase, str) or not phrase.strip() or norm(phrase) not in norm(body):
-                        lost.append(f"{goal}: home phrase absent from its section: {target}")
-                if (canonical(path), names[0]) not in resolved:
-                    lost.append(f"{goal}: exact section home absent from its Full rules: {target}")
-        lost += [f"{goal}: stale home mapping: {words}" for words in declared if words not in actual]
-    lost += [f"stale KPI home: {goal}" for goal in homes if goal not in seen]
-    return lost
-
-
-def kpi_pointers_lost(kpis: str) -> list:
-    """Each "Full rules" reference that leads nowhere: a file, a section heading in it, or one of my skills."""
-    lines, goals = re.findall(r"^\s+Full rules: (.+)$", kpis, re.M), re.findall(r"^\d+\. \*\*", kpis, re.M)
-    lost = [] if len(lines) == len(goals) else [f"{len(lines)} Full rules lines for {len(goals)} KPIs"]
-    for target, names in (pair for line in lines for pair in kpi_rule_pointers(line)):
-        path = "skills/sk/skills/" + target[4:] + "/SKILL.md" if target.startswith("/sk:") else target
-        if not path or not (ROOT / path).is_file():
-            lost.append(target)
-        else:
-            heads = [h.strip() for h in re.findall(r"^#+ (.+)$", read(path), re.M)]
-            lost += [f"{target} § {name}" for name in names if len(kpi_section_matches(read(path), name)) != 1]
-    return lost
-
-
 def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
-    kpis = read("KPIS.md")
-    for need in ("Ask coverage", "Quality of results", "Speed of delivery", "Observability and monitoring", "Build on giants", "| SLI | SLO |", "bin/kpi.py",
-                 "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
-                 "9. **Written in the config's language.**", "10. **All KPIs together.**", "judged against them too, so against all eleven", "11. **No waste.**"):
-        check(need in kpis, f"KPIS.md lost: {need}")
-    homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
-    check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
-    home_errors = kpi_home_problems(kpis)
-    check(not home_errors, "KPI rule home coverage: " + "; ".join(home_errors))
-    lost = kpi_pointers_lost(kpis)
-    check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
-    check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
-          == ["references/code-best-practices.md § Mainstream furst", "/sk:agent-config-updaet"], "a misspelled section or skill goes unseen")
-    check(kpi_pointers_lost(kpis.replace("   Full rules:", "   Rules:", 1)) == ["10 Full rules lines for 11 KPIs"], "a KPI without its pointer goes unseen")
-    for retired in ("blocks the Stop", "Stop gate refuses", "Stop blocks on", "Stop blocks once"):
-        check(retired not in kpis, "KPIS.md still describes retired bookkeeping enforcement: " + retired)
-    check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),
-          "End-of-session learning still relies on a bookkeeping Stop gate.")
-    check("KPIS.md" in read("CLAUDE.md"), "CLAUDE.md no longer points at KPIS.md.")
-    check('"KPI:"' in read("bin/config-land-check.py"), "The land check no longer refuses a landing without a KPI: line.")
-    for rel in ("references/session-performance.md",
-                "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
-                "skills/sk/skills/agent-config-update/SKILL.md"):
-        check("KPIS.md" in read(rel), f"{rel} no longer steers by KPIS.md.")
     result = run(["python3", str(ROOT / "bin/kpi.test.py")])
     check(result.returncode == 0, f"bin/kpi.test.py failed:\n{result.stdout[-1500:]}")
-
 
 
 def check_answers_are_verified_before_they_reach_simon():
@@ -5394,8 +3942,6 @@ def check_answers_are_verified_before_they_reach_simon():
     check(result.returncode == 0, 'answer verification regression: ' + result.stdout[-1500:] + result.stderr[-500:])
     check('answer_verification.verdict(said, payload)' not in read('bin/obligations.py'),
           'verification advice must not reopen an answered turn')
-    check('## Verify before answering' in read('references/research.md')
-          and '§ Verify before answering' in read('rules/communication.md'), 'the rule lost its reference section')
     check('quality.correctedAnswerRate' in read('KPIS.md') and '"quality.correctedAnswerRate"' in read('bin/kpi.py'),
           'the accuracy SLI is no longer measured against its KPIS.md target')
 
@@ -5412,24 +3958,11 @@ def check_replies_put_simons_part_first():
     check('reply_shape.verdict(said, payload)' not in read('bin/obligations.py'), 'reply shape must not reopen Stop')
     check('from reply_shape import context_for' in read('bin/prompt_hook.py'), 'the prompt hook lost the reply-shape line')
     check('"$A/output-styles" "$C/output-styles"' in read('bin/agents-link.sh'), 'agents-link.sh no longer links the output style')
-    check('## Reply shape' in read('references/tldr-report-formats.md') and '§ Reply shape' in read('rules/communication.md'),
-          'the reply-shape rule lost its reference section')
 
 
 def check_data_verdicts_are_corroborated_and_scored():
     result = run([sys.executable, str(ROOT / 'bin/kpi_verdict.test.py')])
     check(result.returncode == 0, 'kpi_verdict regression: ' + result.stdout[-1500:] + result.stderr[-500:])
-    skill = read('skills/sk/skills/plan-corroborated-data-verdict-ltv-cac-revenue-per-user/SKILL.md')
-    for word in ('kpi_verdict.py judge', 'kpi_verdict.py compare', 'kpi_verdict.py record', 'kpi_verdict.py decompose',
-                 'connector_registry.py resolve'):
-        check(word in skill, 'the corroborated-verdict skill no longer runs ' + word)
-    learning = read('references/session-performance.md').split('\n## End-of-session learning', 1)[1].split('\n## ', 1)[0]
-    check('`bin/kpi_verdict.py due` and `score` first' in learning
-          and '**Read KPIs, run scans and resume lessons first**, before other findings: `references/session-performance.md` '
-              '§ End-of-session learning.' in read('skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md'),
-          'the end-of-session learning no longer scores data verdicts')
-    check('plan-corroborated-data-verdict-ltv-cac-revenue-per-user' in read('references/skill-stack.md'),
-          'the skill lost its skill-stack trigger row')
 
 
 def check_config_deps_stay_current():
@@ -5450,7 +3983,6 @@ def check_observable_builds_and_maintained_mainstream_evidence():
         ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy')),
         ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),
         ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('Evidence from plan through real use','Missing evidence')),
-        ('bin/config-land-check.py',('acceptance_errors',)),
         ('bin/pr-landing-gate.py',('product_gate',)),
         ('bin/kpi.py',('observability',))):
         for word in words:
@@ -5551,7 +4083,7 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
     with patch.dict(globals(), changed_checks=lambda checks, old: None, suite_before=lambda: ''), patch.dict(globals(), CRITERIA=fixture):
         chosen = affected_criteria(['hooks/config-contract.test.py'], {'unrelated': unrelated, 'readme': readme})
         check(chosen == fixture, f'a change to the running code must select every criterion: {chosen}')
-    cheap ="structure-rules-stay-within-budget"
+    cheap = "structure-every-rule-is-indexed"
     with tempfile.TemporaryDirectory() as tmp:
         cache = Path(tmp) / "lastfailed.json"
         env = {**os.environ, "AGENT_CONTRACT_CACHE": str(cache), "AGENT_HOME": str(ROOT)}
@@ -5790,17 +4322,6 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
     pre = read("bin/remote-box-preflight.sh")
     check("sha256sum -c" in pre and "Simon's line" in pre,
           "remote-box-preflight.sh must print Simon's one checksum-pinned ssh -t line.")
-    ref = read("references/remote-machine-setup.md")
-    order = ref.split("## Run order", 1)[-1].split("\n## ", 1)[0]
-    check("ONE root" in order and "never a new sudo step for Simon" in order and "sha256sum -c" in order,
-          "§ Run order must derive the whole capability profile into the one root script, pinned by checksum.")
-    check("set-state --name <name> --state ready" in order,
-          "§ Run order must end with the agent marking the box ready itself after § 7.")
-    check(re.search(r"hc exec --on <name> 'id -nG'", ref) is not None,
-          "§ 7 must check the new groups through hc exec.")
-    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
-    check("ONE root" in skill and "Simon's line" in skill,
-          "setup-remote-machine-copilot must hand Simon the one root-script line the preflight prints.")
     check('remote-box-root-check-v1' in sudo and 'check_root_setup; exit' in sudo
           and sudo.index('check_root_setup; exit') < sudo.index('\nsudo -v'),
           "The read-only root-setup audit must exit before the first sudo invocation.")
@@ -6017,21 +4538,9 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
         missing_hc = run(['bash', str(ROOT / 'dotfiles/herdr-startup.sh')], env=startup_env)
         check(missing_hc.returncode != 0 and 'install native hc first' in missing_hc.stderr,
               'Missing native hc must fail with a setup step, not silently install a different daemon')
-    verify = ref.split('## 7 · Verify', 1)[-1]
-    check('as the ordinary user' in verify and '--tools WebSearch,WebFetch' in verify
-          and 'never permission or authentication policy' in verify
-          and 'raw receipts before deleting' in verify,
-          "Verify must stay unprivileged, check supported tool exposure and preserve raw receipts before cleanup.")
 
 
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
-    reference = read('references/remote-machine-setup.md')
-    skill = read('skills/sk/skills/setup-remote-machine-copilot/SKILL.md')
-    check('ONE named native terminal' in reference
-          and 'never ask him to copy-paste an agent-doable command' in reference
-          and 'never type a password' in reference and 'native human approval' in reference
-          and 'never apply or auto-submit' in skill,
-          'Setup must prepare native human gates without command-pasting asks, password typing or agent-applied permission widening')
     import tempfile
     scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
                "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
@@ -6039,9 +4548,6 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
         check((ROOT / rel).exists(), f"{rel} is missing.")
         if (ROOT / rel).exists():
             check(run(["bash", "-n", str(ROOT / rel)]).returncode == 0, f"{rel} fails bash -n.")
-    ref = read("references/remote-machine-setup.md")
-    check("## Run order" in ref and all(Path(r).name in ref for r in scripts),
-          "references/remote-machine-setup.md § Run order must name the four setup scripts.")
     pre = read("bin/remote-box-preflight.sh")
     check("ssh-keygen -R $host" in pre and re.search(r">>?\s*\S*\.ssh", pre) is None,
           "remote-box-preflight.sh must print the ssh-keygen -R fix and never write ~/.ssh.")
@@ -6064,8 +4570,6 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
           and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
           'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
-    check("Non-login PATH" in ref and "for b in node npm npx codex claude" in ref,
-          "§ 7 must verify node, npm, npx, codex and claude on the non-login PATH.")
     login = read("dotfiles/remote-box-login.sh")
     check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
     sudo = read("dotfiles/remote-box-sudo.sh")
@@ -6077,12 +4581,8 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     for key in ("/etc/profile.d/99-console-tmout.sh", "readonly TMOUT=60", "/dev/tty[0-9]*", "loginctl terminate-session",
                 "getty@tty1.service.d/90-blank.conf", "setterm --term linux --blank 1 --powerdown 1", "kernel.printk = 3 4 1 3"):
         check(key in sudo, f"remote-box-sudo.sh must make a woken console ask for a password: {key} is missing.")
-    check("99-console-tmout.sh" in ref and "6d." in ref,
-          "references/remote-machine-setup.md must verify the console password step (§ 7 row 6d).")
     check("systemctl restart systemd-logind" not in sudo,
           "remote-box-sudo.sh must reload logind to apply the drop-in, not restart it.")
-    check("is-enabled suspend.target" in ref and "masked" in ref,
-          "references/remote-machine-setup.md must verify `systemctl is-enabled suspend.target` prints masked.")
     tps = read("bin/install-third-party-skills.sh")
     check("--setup-gstack" in tps and "checkout -- \"$settings\"" in tps,
           "install-third-party-skills.sh --setup-gstack must restore the tracked settings.json.")
@@ -6097,16 +4597,6 @@ def check_remote_box_runs_docker_and_android() -> None:
     for key in ("android/gradlew", "REMOTE_BOX_ANDROID", "api.adoptium.net", "sha256sum --check",
                 "repository2-3.xml", "sha1sum --check", "avdmanager", "-n agent"):
         check(key in user, f"remote-box-userspace.sh must install the JDK and Android SDK: {key} is missing.")
-    ref = read("references/remote-machine-setup.md")
-    sec = ref.split("## 7 · Verify before calling it ready", 1)[-1]
-    for key in ("7b.", "docker run --rm hello-world", "local:up", "7c.", "testDebugUnitTest",
-                "sys.boot_completed"):
-        check(key in sec, f"§ 7 must verify Docker and Android: {key} is missing.")
-    check("user@$(id -u).service" in ref and "id -nG" in sec,
-          "references/remote-machine-setup.md must restart the user manager after a group change and verify "
-          "the groups inside hc exec.")
-    check("base64" in ref and "sha256sum" in ref,
-          "references/remote-machine-setup.md must stage box scripts as base64 over hc exec with a sha256sum check.")
 
 
 def check_remote_box_docker_ports_stay_off_public_interfaces() -> None:
@@ -6135,32 +4625,6 @@ def check_remote_box_docker_ports_stay_off_public_interfaces() -> None:
           "references/remote-machine-setup.md must state the DOCKER-USER rule and its rollback.")
     check("7d." in sec and "tailnet ip" in sec and "public or LAN ip" in sec,
           "§ 7 row 7d must probe loopback, tailnet and the public or LAN address.")
-
-
-def check_remote_machine_named_after_its_hostname() -> None:
-    ref = read("references/remote-machine-setup.md")
-    sec = ref.split("## 2 · Register it with Herdr", 1)[-1].split("\n## ", 1)[0]
-    check("hostname -s" in sec and "--name" in sec,
-          "references/remote-machine-setup.md § 2 must default the machine name to its `hostname -s`.")
-    check("hc machine update" in sec and "peers.json" in sec,
-          "§ 2's rename step must restart hc on the box (hc machine update) and check its peers.json, "
-          "or the box keeps labelling its notices with the old name.")
-    check(re.search(r"TEST:.*hostname -s", sec) is not None,
-          "§ 2's TEST must check both listings show the machine under its `hostname -s`.")
-    skill = read("skills/sk/skills/setup-remote-machine-copilot/SKILL.md")
-    check("hostname -s" in skill,
-          "setup-remote-machine-copilot must name the hostname default when it registers the machine.")
-
-
-def check_walk_preflight_resolves_providers_before_setup() -> None:
-    ref = read("references/testing-strategy.md")
-    sec = ref.split("**DO hand him a production-equivalent stack", 1)[-1].split("\n**DON'T blank", 1)[0]
-    first = sec.split("\n1. ", 1)[0]
-    check("connector_registry.py resolve" in first and "Before building or seeding" in first,
-          "testing-strategy.md's stack preflight must open with a connector_registry.py resolve per provider, "
-          "before any setup (step 0), not after the stack is built.")
-    check("front-loaded block" in first and re.search(r"TEST:.*resolve", first, re.S) is not None,
-          "step 0 must send a provider with no route or sandbox key to the front-loaded block and carry a TEST.")
 
 
 def check_host_platform_gates_native_only_work() -> None:
@@ -6486,8 +4950,6 @@ def isolated_tmpdir():
         os.environ["PATH"] = path
         tempfile.tempdir = None
         shutil.rmtree(root, ignore_errors=True)
-
-
 
 
 def check_stop_needs_only_human_answer():

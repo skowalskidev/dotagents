@@ -4,8 +4,7 @@
 The engine behind /sk:agent-config-metrics-self-analysis. Deterministic, stdlib only, no model calls,
 no network. It:
 
-  - loads the canonical parts list from contracts/config_contracts.py (never a hardcoded copy — so a
-    part added via /sk:agent-config-update appears here automatically; a parity check enforces it),
+  - takes the parts from the tracked files, so a new one appears here by itself,
   - reads part_criticality.py (safety / planned-stub tags),
   - derives usage from the event log bin/config_events.py extracts from Claude Code's transcripts
     (~/.claude/projects/**/*.jsonl, subagent transcripts included), brought up to date first, the ONE
@@ -32,6 +31,7 @@ import importlib.util
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 from collections import Counter
@@ -61,18 +61,14 @@ def _load_module(path: str, name: str):
     return mod
 
 
-def _contracts_parts() -> list[str]:
-    """The canonical inventory: the keys of CONTRACTS, filtered to real config parts (the same set
-    the coverage test enforces). Single source — never a hardcoded list here."""
-    path = os.path.join(_ROOT, "contracts", "config_contracts.py")
-    try:
-        mod = _load_module(path, "config_contracts")
-        keys = list(getattr(mod, "CONTRACTS", {}).keys())
-    except Exception:
-        return []
-    # Only score the scored part types (skills, rules, references, hooks, bin, githooks, connectors).
-    scored = (".md", ".py", ".sh", ".json")
-    return [k for k in keys if k.endswith(scored)]
+PART_PATTERNS = ("CLAUDE.md", "KPIS.md", "settings.json", "rules/*.md", "references/*.md", "output-styles/*.md", "connectors/*.json*",
+                 "hooks/*.sh", "hooks/*.py", "bin/*.sh", "bin/*.py", ".githooks/*", "contracts/*.json", "skills/sk/skills/*/SKILL.md")
+
+
+def _parts() -> list[str]:
+    """Every tracked config file that is a part of its own; a test belongs to the part it runs."""
+    done = subprocess.run(["git", "-C", _ROOT, "ls-files", "--", *(":(glob)" + p for p in PART_PATTERNS)], capture_output=True, text=True)
+    return [p for p in done.stdout.splitlines() if ".test." not in p and os.path.exists(os.path.join(_ROOT, p))]
 
 
 def _criticality():
@@ -361,9 +357,9 @@ def main(argv: list[str]) -> int:
     root = _flag(argv, "--projects", PROJECTS)
     html_path = _flag(argv, "--html", DASHBOARD) if "--html" in argv else None
 
-    parts = _contracts_parts()
+    parts = _parts()
     if not parts:
-        print("Could not load the parts list from contracts/config_contracts.py.", file=sys.stderr)
+        print("git lists no config files here.", file=sys.stderr)
         return 1
     counts, reasons, n_files = collect(root, days)
     rows = score(parts, counts, _reachability(parts), _criticality())

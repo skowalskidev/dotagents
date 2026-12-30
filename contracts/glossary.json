@@ -33,6 +33,7 @@
     {"term": "machine policy", "means": "a machine decides itself which jobs it starts now, and others read only its yes or no", "source": "https://htcondor.readthedocs.io/en/latest/admin-manual/ep-policy-configuration.html", "names": ["provider_hostinger", "provider_file"]},
     {"term": "raw data", "means": "his messages word for word and whole, kept beside the work they are about and passed on with it", "source": "https://www.nngroup.com/articles/thematic-analysis/", "names": ["raw_words"]},
     {"term": "directly responsible individual", "means": "the one that has the final word on a decision; the others give input, object once and then go with it. Here an agent or a tool", "source": "https://handbook.gitlab.com/handbook/people-group/directly-responsible-individuals/", "names": ["decision_owner"]},
+    {"term": "precision", "means": "the share of a guard's stops that were right", "source": "https://sre.google/workbook/alerting-on-slos/", "names": ["guard_precision"]},
     {"term": "uncensored", "means": "nothing held back by a limit an agent made up: all connected data, full strength; his word of 28 Dec 2026", "source": "https://en.wiktionary.org/wiki/uncensored", "names": ["work-uncensored"]},
     {"term": "backlog refinement", "means": "one pass over old open items that drops what is double or no longer relevant and keeps the rest; here each drop has its reason and can be taken back", "source": "https://www.agilealliance.org/glossary/backlog-refinement/", "names": ["backlog"]}
   ]

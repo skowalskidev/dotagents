@@ -245,6 +245,28 @@ class GateTests(unittest.TestCase):
         gate.release(self.root, other)
         gate.release(self.root, token)
 
+    def test_a_start_time_reads_the_same_in_every_zone_and_language(self):
+        seen = set()
+        for zone, language in (("Asia/Bangkok", "de_DE.UTF-8"), ("America/New_York", "C"), ("UTC", "en_US.UTF-8")):
+            with mock.patch.dict(os.environ, TZ=zone, LC_ALL=language):
+                seen.add(gate.pid_start(os.getpid()))
+        self.assertEqual(len(seen), 1, seen)
+        mine = seen.pop()
+        self.assertTrue(gate.same_start(os.getpid(), mine))
+        self.assertFalse(gate.same_start(os.getpid(), "UTC Sat Dec  5 22:00:12 2026"))
+        env = {**os.environ, "LC_ALL": "C"}
+        old = subprocess.run(["/bin/ps", "-p", str(os.getpid()), "-o", "lstart="], capture_output=True, text=True, env=env).stdout.strip()
+        self.assertTrue(gate.same_start(os.getpid(), old), "a lease from before this change keeps its live owner")
+        self.assertFalse(gate.same_start(os.getpid(), "Sat Dec  5 22:00:12 2026"))
+        with mock.patch.object(gate, "pid_start", return_value=None):
+            self.assertIsNone(gate.same_start(1, mine), "a process that cannot be read is unknown, not reused")
+
+    def test_an_unread_memory_level_on_a_mac_is_not_room(self):
+        for memory, want in (({}, "memory is unread"), ({"memory_pressure_level": 4}, "critical"), ({"memory_pressure_level": 1}, None)):
+            with mock.patch.object(gate, "load_counts_io", return_value=True), mock.patch.object(gate, "memory_now", return_value=memory):
+                said = gate.background_hold(self.root, sample=(90, 0, 8, None))[0]
+            self.assertIn(want, said) if want else self.assertIsNone(said)
+
     def test_pid_reuse_is_visible(self):
         gate.acquire(self.root, "mine", os.getpid(), None)
         lease = gate.read_state(self.root)

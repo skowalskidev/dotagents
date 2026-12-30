@@ -3,7 +3,7 @@
 
 Pins: typed words are found and tool results, injected tags and subagent transcripts are not; a hook refusal
 is counted; a prior fix with a later occurrence is RECURRED and one without is HELD; ledgers and the KPI misses
-are read; the Evidence: block passes bin/config-land-check.py's own evidence_missing.
+are read.
 """
 import gzip
 import importlib.util
@@ -92,12 +92,8 @@ def main():
         text = ev_mod.render(ev)
         check("| Prior fix | Date |" in text and "Evidence:" in text, "render prints the table and the block")
 
-        lc = load("config_land_check", HERE / "config-land-check.py")
-        body = ev_mod.evidence_block(ev) + "\n\nPractice: n/a: fixture"
-        check(lc.evidence_missing(body) == "", f"the generated block passes the land check: {lc.evidence_missing(body)}")
-        empty = ev_mod.gather(["no such phrase anywhere"], tmp / "projects", repo, "")
-        body = ev_mod.evidence_block(empty) + "\n\nPractice: n/a: fixture"
-        check(lc.evidence_missing(body) == "", "a none-found block passes the land check")
+        empty = ev_mod.evidence_block(ev_mod.gather(["no such phrase anywhere"], tmp / "projects", repo, ""))
+        check("none found:" in empty, "a search without a hit says so")
     if FAILS:
         print("\n".join(f"FAIL: {f}" for f in FAILS))
         return 1

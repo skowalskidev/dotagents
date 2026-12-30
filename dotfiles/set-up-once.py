@@ -267,7 +267,7 @@ def by_hand():
             continue
         if words(folder) and nightly_landing.loosens(folder):
             why = "" if any(nightly_landing.LOOSENS.search(c) for c in words(folder)) else "no commit says what it lets through"
-            why = why or queue.landing_lines_missing(folder) or queue.unchecked(folder)
+            why = why or queue.unchecked(folder)
             building.append(f"{branch}: {why}") if why else ready.append((branch, folder))
     return ready, building
 

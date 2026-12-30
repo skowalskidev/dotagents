@@ -10,6 +10,7 @@ import tempfile
 import threading
 
 ENV = 'LOCAL_CAPACITY_PROBE_SOCKET'
+PLAIN = {'LC_ALL': 'C', 'TZ': 'UTC'}  # the start time of a process reads the same from every shell
 IOSTAT = ['/usr/sbin/iostat', '-d', '-C', '-n', '0', '-c', '2', '-w', '1']
 
 
@@ -35,7 +36,7 @@ def probe(args, **kwargs):
     """
     path = os.environ.get(ENV)
     if not path:
-        return subprocess.run(args, **kwargs)
+        return subprocess.run(args, env={**os.environ, **PLAIN}, **kwargs)
     if not allowed(args):
         raise OSError('capacity bridge rejected probe')
     with socket.socket(socket.AF_UNIX) as client:
@@ -67,7 +68,7 @@ def bridge(root):
                     args = json.loads(self.rfile.readline(4096))
                     if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args) or not allowed(args):
                         raise ValueError('unapproved probe')
-                    result = subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
+                    result = subprocess.run(args, env={**os.environ, **PLAIN}, capture_output=True, text=True, timeout=5, check=False)
                     payload = dict(returncode=result.returncode, stdout=result.stdout, stderr=result.stderr)
                 except (ValueError, OSError, subprocess.TimeoutExpired):
                     payload = dict(error='probe unavailable')

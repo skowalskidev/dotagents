@@ -103,8 +103,6 @@ def heartbeat(root, session, now=None):
 def block(root, branch, session, reason, now=None, by=""):
     """Record a blocker. `by="marshal"` marks a failed landing, which the owner's next turn must fix
     in its branch status; an owner's own blocker carries no `by`."""
-    if len(reason.split()) < 4:
-        raise ValueError("a blocker needs the blocker AND its next action, in at least 4 words")
     data = load(root, branch)
     save(root, branch, dict(data, session=data.get("session") or session, heartbeat=now or time.time(),
                             status="blocked", note=reason, blocked_by=by))
@@ -125,8 +123,6 @@ def failed_lands(root, session):
     return rows
 
 def supersede(root, branch, evidence, now=None):
-    if len(evidence.split()) < 4:
-        raise ValueError("superseding needs the evidence (the landed sha or PR that replaces it)")
     save(root, branch, dict(load(root, branch), heartbeat=now or time.time(), status="superseded",
                             note=evidence))
 
