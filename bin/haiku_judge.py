@@ -277,7 +277,13 @@ def _stub(kind: str, data):
 
 
 def needed_part(kind: str, data) -> str:
-    return NEEDED_PART.get(kind) or ("numbers" if kind == "decision-extract" and data.get("numbers") else "")
+    return NEEDED_PART.get(kind) or (("numbers" if data.get("numbers") else "decisions") if kind == "decision-extract" else "")
+
+
+def lacks_part(kind: str, data, verdict: dict) -> bool:
+    """An answer without its needed part is no answer. "No" may leave out an empty list of decisions."""
+    part = needed_part(kind, data)
+    return bool(part) and not (part == "decisions" and verdict.get("ok") is False) and not (verdict.get("data") or {}).get(part)
 
 
 LATER = ("\n\nDATA.later is what he typed after the message. When it takes back, stops or doubts a merge of the message, that merge is no "
@@ -339,12 +345,11 @@ def judge(kind: str, data, timeout: float = None) -> dict:
             # The answer belongs to the question too: a reworded question asks the model again.
             key = hashlib.sha256((digest + SYSTEM + KINDS[kind]).encode()).hexdigest()
             cached = _cache_get(key)
-            if cached:
+            if cached and not lacks_part(kind, data, cached):
                 verdict = {**cached, "source": "cache"}
             else:
                 verdict = _call_model(kind, data, TIMEOUT_S if timeout is None else timeout)
-                part = needed_part(kind, data)  # an answer without it is no answer: the next try asks again
-                if isinstance(verdict.get("ok"), bool) and (not part or (verdict.get("data") or {}).get(part)):
+                if isinstance(verdict.get("ok"), bool) and not lacks_part(kind, data, verdict):  # else the next try asks again
                     _cache_put(key, verdict)
         _log(kind, digest, data, verdict, int((time.monotonic() - started) * 1000))
         return verdict

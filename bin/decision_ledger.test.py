@@ -1818,6 +1818,18 @@ def test_a_message_goes_only_after_it_was_read(dl):
         check(asked and not dl.words_waiting(root), "the place of the waiting reader stays taken")
 
 
+def test_a_yes_without_details_is_no_reading(dl):
+    """30 Dec 2026: "he holds all merging" came back with no decision in it, and his words counted as read."""
+    from unittest.mock import patch
+    import haiku_judge
+    row, each = dict(action="hold", target="101", quote="x"), dict(n="101", verdict="none", words="x")
+    for answer, asked, failed in (({"ok": True}, {}, True), ({"ok": True, "data": {"decisions": []}}, {}, True), ({"ok": True, "data": {"decisions": [row]}}, {}, False),
+                                  ({"ok": False}, {}, False), ({"ok": False, "data": {"decisions": []}}, {}, False), ({"ok": None}, {}, True),
+                                  ({"ok": False, "data": {"numbers": [each]}}, {"numbers": ["101"]}, False)):
+        with patch.object(haiku_judge, "judge", return_value={"reason": "r", "source": "model", **answer}):
+            check(dl._extract({"message": "better leave all merging until i am back", **asked})[1] is failed, f"{answer} counts as {'a reading' if failed else 'no answer'}")
+
+
 def test_words_read_late_never_beat_his_newer_ones(dl):
     """30 Dec 2026: "hold all" typed while the model was dead held at once; after his "merge 101" the watch read it again and held everything."""
     from unittest.mock import patch
@@ -4153,6 +4165,7 @@ def main() -> int:
     test_a_wait_reaches_every_machine_and_is_read_again(dl)
     test_no_receipt_is_left_without_a_reader(dl)
     test_a_message_goes_only_after_it_was_read(dl)
+    test_a_yes_without_details_is_no_reading(dl)
     test_words_read_late_never_beat_his_newer_ones(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
     test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)

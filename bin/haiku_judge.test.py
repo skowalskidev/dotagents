@@ -129,12 +129,16 @@ def test_helper() -> None:
         v = hj.judge("secret-output", {"command": "pgrep -fl docker", "rule": "x"})
         hj.KINDS["secret-output"] = asked
         check(v["source"] == "model", "a reworded question was answered from the old question's cache")
+        from unittest.mock import patch
         for _ in range(2):
             v = hj.judge("sleep-words", {"message": "worker-a is loud", "machines": ["worker-a"]})
             check(v["source"] == "model", "an answer without its needed part was remembered")
             v = hj.judge("decision-extract", {"message": "merge 101 and close 102", "numbers": ["101", "102"]})
             check(v["source"] == "model", "an answer without a verdict on each number was remembered")
-        from unittest.mock import patch
+            v = hj.judge("decision-extract", {"message": "better leave all merging until i am back"})
+            check(v["source"] == "model", "a yes with no decision in it was remembered")
+        with patch.object(hj, "_cache_get", return_value={"ok": True, "reason": "holds all"}):
+            check(hj.judge("decision-extract", {"message": "leave all merging"})["source"] == "model", "a yes with no decision, remembered before, is still served")
         for more in ({}, {"later": ["nah"]}, {"ordered": [{"number": "101", "words": "merge #101"}]}, {"timed": True}):
             with patch.object(hj.subprocess, "run", side_effect=OSError) as run:
                 hj._call_model("decision-extract", {"message": "merge 101", **more}, 1)

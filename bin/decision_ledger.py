@@ -4242,9 +4242,11 @@ def _extract(data: dict, timeout=HAIKU_S) -> tuple:
         v = haiku_judge.judge("decision-extract", data, timeout=_budget(timeout))
     except Exception:
         return {}, True
-    if (v.get("ok") or data.get("numbers") and v.get("ok") is False) and isinstance(v.get("data"), dict):  # no order in it: still a verdict on each number
+    found = v.get("data") if isinstance(v.get("data"), dict) else {}
+    if v.get("ok") and (found.get("decisions") or found.get("numbers")) or data.get("numbers") and v.get("ok") is False and found:  # no order in it: still a verdict on each number
         return v, False
-    return {}, v.get("ok") is None and v.get("source") not in ("off",)
+    # "yes, he holds all merging" with no details is no "nothing in it": the words are kept and read again.
+    return {}, bool(v.get("ok")) or v.get("ok") is None and v.get("source") not in ("off",)
 
 
 def unextracted(root: Path) -> tuple:
