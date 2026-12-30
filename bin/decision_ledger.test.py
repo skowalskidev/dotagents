@@ -1947,7 +1947,10 @@ def test_a_time_beside_a_merge_is_a_not_before(dl):
                 chat.wait(before, watch=False)
                 check(chat.free() == [], f"{text!r} ({verdict}) merges {before} min later")
                 chat.wait(after, watch=False)
-                check(chat.free() == ["101"] and dl.given([row]) == [row] and not dl.conditional(row), f"{text!r} ({verdict}) still waits {before + after} min later: {dl.order_waits(row, {}, True)!r}")
+                state = dl.replay(chat.root)
+                checks = "" if verdict == "order" else dl.THE_PASS  # a condition as the model read it keeps asking for the checks
+                check(dl.order_waits(row, state).startswith(checks) and bool(dl.order_waits(row, state)) == bool(checks), f"{text!r} ({verdict}) without a passed check: {dl.order_waits(row, state)!r}")
+                check(chat.free() == ["101"] and not dl.conditional(row), f"{text!r} ({verdict}) still waits {before + after} min later: {dl.order_waits(row, {}, True)!r}")
     with typed_chat(dl) as chat:  # read late: counted from when he typed it
         text = "merge 101 in 5"
         chat.model = None
@@ -2022,32 +2025,38 @@ def test_another_one_instead_holds_the_first(dl):
         check(chat.free() == ["101", "102"], f"{text!r}: the model says #101 stands, and free are {chat.free()}")
 
 
-def test_his_go_after_a_no_is_his_newest_word(dl):
+def test_a_go_after_a_no_leaves_the_hold_and_names_the_way_out(dl):
+    """A "go" lifts no hold that a short "no" made, nor does "resume merging" give an order back that a stop set aside: he hears which words do."""
+    out = 'only his new "merge #101"'
     for no in ("no", "nah not yet", "never mind", "not that one"):
         for alive in (True, False):
             with typed_chat(dl) as chat:
                 chat.say("merge 101")
                 chat.model = {no: {"101": ("hold", no)}} if alive else None
                 chat.say(no, reply="I merge #101 as soon as the checks are green.")
-                check(chat.free() == [], f"{no!r} (model {alive}) holds nothing")
                 chat.say("go ahead", reply="Okay, I leave it.")
-                check(chat.free() == ["101"], f"{no!r} (model {alive}), then \"go ahead\", stays held")
-                chat.model = {no: {"101": ("hold", no)}}
-                chat.wait(15)
-                check(chat.free() == ["101"], f"{no!r}, read late, beats the newer \"go ahead\"")
-    with typed_chat(dl) as chat:  # a "go" that answers something else lifts nothing
+                check(chat.free() == [] and sum(out in line for line in chat.notes()) == 1, f"{no!r} (model {alive}), then \"go ahead\": free {chat.free()}, {chat.notes()}")
+                chat.say("merge 101")
+                check(chat.free() == ["101"], f"{no!r} (model {alive}): his new order does not free it")
+    with typed_chat(dl) as chat:
         chat.say("merge 101")
         chat.model = {"no": {"101": ("hold", "no")}}
         chat.say("no")
         chat.say("go ahead", reply="Shall I write the new tests?")
-        check(chat.free() == [], "a go for the tests gave the merge back")
-    for stop in ("dont merge anything", "stop all merges", "hold off on merging for now"):
+        check(chat.free() == [] and not any(out in line for line in chat.notes()), "a go for the tests is taken for the hold")
+    for stop in ("dont merge anything", "hold off on merging for now"):
         with typed_chat(dl) as chat:
             chat.say("merge 101")
             chat.say(stop)
-            check(chat.free() == [], f"{stop!r} holds nothing")
             chat.say("resume merging")
-            check(chat.free() == ["101"], f"{stop!r}, then \"resume merging\": #101 has no order again")
+            check(chat.free() == [] and any(out in line for line in chat.notes()), f"{stop!r}, then \"resume merging\": free {chat.free()}, {chat.notes()}")
+            chat.say("merge 101")
+            check(chat.free() == ["101"], f"{stop!r}, resumed: his new order does not count")
+    with typed_chat(dl) as chat:
+        chat.say("merge 101")
+        chat.say("stop all merges")
+        chat.say("resume merging")
+        check(chat.free() == ["101"] and not any(out in line for line in chat.notes()), "a bare stop that ended names an order that stands")
 
 
 def test_the_asking_about_a_wait_ends(dl):
@@ -2061,7 +2070,9 @@ def test_the_asking_about_a_wait_ends(dl):
         notes = [line for line in chat.notes() if "not asked again" in line]
         check(len(chat.asked) == dl.WORDS_MOST == 6 and len(notes) == 1 and chat.free() == [], f"an unread no: {len(chat.asked)} tries, {notes}, free {chat.free()}")
         chat.say("go ahead", reply="Held #101.")
-        check(chat.free() == ["101"], "his go does not end it")
+        check(chat.free() == [], "a go frees what nobody read")
+        chat.say("merge 101")
+        check(chat.free() == ["101"], "his new order does not end it")
     for state in ("MERGED", "CLOSED"):
         with typed_chat(dl) as chat:
             chat.say("merge 101")
@@ -3744,7 +3755,7 @@ def grounded_binding_and_withdrawal_cases(dl):
                     told.return_value = True
                 dl.sync(root)
                 check(delivered.call_args.args[1]["action"]=="hold", "cancel did not replace the merge token by a hold")
-                check(told.call_args.args==(owner, "[from decision ledger] The merge order for #731 is withdrawn: do not merge it."),
+                check(told.call_args.args==(owner, "[from decision ledger] The merge order for #731 is withdrawn: do not merge it. His new \"merge #731\" orders it again."),
                       "withdrawal did not reach the same worker with the exact line")
                 count = told.call_count
                 dl.sync(root)
@@ -4467,7 +4478,7 @@ def main() -> int:
     test_a_time_beside_a_merge_is_a_not_before(dl)
     test_the_worker_hears_a_time_and_hears_again_when_it_is_there(dl)
     test_another_one_instead_holds_the_first(dl)
-    test_his_go_after_a_no_is_his_newest_word(dl)
+    test_a_go_after_a_no_leaves_the_hold_and_names_the_way_out(dl)
     test_the_asking_about_a_wait_ends(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
     test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)

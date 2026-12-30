@@ -633,7 +633,7 @@ def old_stops(repo, cwd):
 
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
-    and the words that may name a condition nobody wrote down. `time`: his "not before", which a passed check does not end. id "" without one. Read in the ledger of the folder and of every
+    and the words that may name a condition nobody wrote down. `first`: his "not before" or the pull request he puts first, which no passed check ends. id "" without one. Read in the ledger of the folder and of every
     followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
     An order for a class of changes is not read here."""
     import decision_ledger
@@ -656,10 +656,16 @@ def his_order(repo, pr, head, folders, passed=False):
             continue
     try:
         *_, order, state = max(said.values(), key=lambda s: s[:2])
+        first = decision_ledger.merged_first(order, state, merged)
+        for n in first:  # one that no record knows as merged yet is asked for, up to the first that is not
+            if decision_ledger._gh_pr(Path(folders[0]) if folders else Path.cwd(), n, repo).get("state") != "MERGED":
+                break
+            merged.add(n)
+        first = decision_ledger.his_time(order) or " and ".join(f"#{n} to be merged" for n in first if n not in merged)
         why = decision_ledger.order_waits(order, state, passed, merged)
-        return SimpleNamespace(id=str(order["id"]), waits=why, time=decision_ledger.his_time(order), doubt="" if why else decision_ledger.order_doubt(order))
+        return SimpleNamespace(id=str(order["id"]), waits=why, first=first, doubt="" if why else decision_ledger.order_doubt(order))
     except ValueError:  # none
-        return SimpleNamespace(id="", waits="", time="", doubt="")
+        return SimpleNamespace(id="", waits="", first="", doubt="")
 
 
 def changed_files(gate, repo, pr, head, folders, until):
@@ -702,13 +708,13 @@ def trouble(gate, mine, texts):
             or t.startswith("Stages:") and not only_progress(t)]
 
 
-def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None):
+def with_his_order(found, repo, pr, head, open_, folders, passed=False, until=None, order=None):
     """What his order does for this merge: `order` its id or "", `waits` what a conditional one waits for, `why` what holds the merge
     all the same or "", `note` what stays open, failures first, `alert` what somebody must look at now, `files` those that hold it.
 
     Only on files of money, access or data does something hold: a failure somebody saw or a reader's open finding. Missing evidence
     never does, nor a commit without a result that can be read: that goes out as an alert at once. Nor does the name of a row."""
-    order = his_order(repo, pr, head, folders, passed)
+    order = order or his_order(repo, pr, head, folders, passed)
     said = SimpleNamespace(order=order.id, waits=order.waits, why="", note=[], alert="", files=[])
     if not order.id or order.waits:
         return said

@@ -287,7 +287,7 @@ def lacks_part(kind: str, data, verdict: dict) -> bool:
 
 
 LATER = ("\n\nDATA.later is what he typed after the message. When it takes back, stops or doubts a merge of the message, that merge is no "
-         "decision and its number's verdict is hold. When his last word there lets the merge go on, the verdict of a number of DATA.ordered is none. "
+         "decision and its number's verdict is hold. "
          "Words about other work change nothing.")
 
 

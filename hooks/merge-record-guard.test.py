@@ -110,7 +110,7 @@ class TheDatabaseOnlyHolds(Case):
                 patch.object(mr, "his_order") as order, patch.object(mr, "changed_files") as files, patch.object(guard, "from_database") as there:
             for n in range(400):
                 file.write_text("".join(json.dumps(row(n)) + "\n" for _ in range(dice.randint(0, 3))))
-                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", doubt="")
+                order.return_value = mr.SimpleNamespace(id=dice.choice(["", "", "o7"]), waits="", first="", doubt="")
                 files.return_value = dice.choice([["docs/a.md"], ["billing/charge.py"], None])
                 there.return_value = {}, {}
                 alone = self.held()
@@ -249,7 +249,7 @@ class TheDatabaseOnlyHolds(Case):
         self.gate("Review: FAIL here", seen=["Review: FAIL here"], red=["Review: FAIL here"])
         notes = []
         with self.far("Walk: FAIL there", seen=["Walk: FAIL there"], red=["Walk: FAIL there"]), patch.object(mr, "changed_files", return_value=["docs/a.md"]), \
-                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", doubt="")), patch.object(mr, "leave_note") as left:
+                patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="o7", waits="", first="", doubt="")), patch.object(mr, "leave_note") as left:
             self.assertEqual(guard.held(MERGE, str(self.dir), notes), [])
         alert, open_ = left.call_args.kwargs["alert"], left.call_args.kwargs["note"]
         for row in ("Review: FAIL here", "Walk: FAIL there"):
@@ -660,6 +660,22 @@ class Ordered(Case):
         past = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=1)
         self.order(ident="o10", quote="merge #7 in 5", not_before=past.isoformat(timespec="seconds"), time_words="in 5")
         self.assertEqual(self.merge()[0], "")
+
+    def test_a_passed_commit_waits_for_the_pull_request_he_puts_first(self):
+        """30 Dec 2026: "merge #7 once #8 is merged" merged before #8 when the checks of #7 had passed."""
+        self.gate()
+        self.order(ident="o8", quote="merge #7 once #8 is merged", condition="when_ready", condition_text="once #8 is merged")
+        for state in ("OPEN", "CLOSED", ""):
+            with patch.object(decision_ledger, "_gh_pr", return_value={"state": state} if state else {}):
+                why = self.merge()[0]
+                self.assertIn("waits for #8 to be merged", why, state)
+                self.assertIn('A new "merge #7"', why)
+        with patch.object(decision_ledger, "_gh_pr", return_value={"state": "MERGED"}) as asked:
+            self.assertEqual(self.merge()[0], "")
+            self.assertEqual(asked.call_args.args[1:], ("8", "o/shop"))
+        self.order(ident="o9")
+        with patch.object(decision_ledger, "_gh_pr", side_effect=AssertionError("asked")):
+            self.assertEqual(self.merge()[0], "")
 
     def test_holds_that_cannot_be_read_refuse_the_merge(self):
         """29 Dec 2026: a ledger nobody could read passed as "no hold", so a merge he had stopped went through."""
