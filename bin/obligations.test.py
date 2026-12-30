@@ -189,9 +189,10 @@ def test_the_daily_list_names_a_dated_part_once():
          patch.object(ob, 'held_rows', return_value=[row]), patch.object(ob, 'take_in'), patch.object(ob, 'settle_parts'), \
          patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=True), \
          patch.object(ob, 'closed_parts', return_value=[]), patch.object(ob, 'older_asks', return_value=0), \
-         patch.object(asked_questions, 'daily', return_value=[]):
+         patch.object(asked_questions, 'daily', return_value=[]), patch('worker_liveness.nobody_kept', return_value=2, create=True):
         ob.typed_daily('.', lambda _, text: sent.append(text) or True, now)
     check(len(sent) == 1 and sent[0].count('part-once') == 1, 'a dated part appears in one group, once')
+    check('for nobody: 2.' in sent[0], 'the texts kept for nobody are counted in the daily list')
     check('Dated: 1' in sent[0], 'its dated group remains visible')
 
 

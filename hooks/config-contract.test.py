@@ -643,7 +643,9 @@ def watched(run_one):
             # A test that is held back leaves a mark beside the hold file, and a check waits for such a mark: on 28 Dec 2026 one waited 30 minutes for its own test.
             for name, own in (("AGENT_HEAVY_HOLD_FILE", "/heavy-hold.json"), ("AGENT_KPI_CACHE", "/kpi-sessions")):
                 env.setdefault(name, notes + own)
-            env.update(LIVE_WRITES=notes + "/live", LIVE_ROOTS=os.pathsep.join(str(Path.home() / x) + "/" for x in LIVE_STATE),
+            # A worktree's own folder of kept texts is live too: its hand-over sends them on with the real hc (30 Dec 2026, a test's 'hello').
+            roots = [str(Path.home() / x) + "/" for x in LIVE_STATE] + [str(ROOT / "state/worker-liveness/lost-reports") + "/"]
+            env.update(LIVE_WRITES=notes + "/live", LIVE_ROOTS=os.pathsep.join(roots),
                        PYTHONPATH=os.pathsep.join(filter(None, (str(ROOT / "hooks/test-watch"), env.get("PYTHONPATH")))))
             try:
                 return run_one(cmd, **{**kw, "env": env})
@@ -4002,6 +4004,10 @@ def check_agent_roles_have_one_source_and_mark_only_role_spaces() -> None:
 
 
 def check_a_test_stays_out_of_live_state() -> None:
+    seen = []
+    watched(lambda cmd, **kw: seen.append(kw["env"]["LIVE_ROOTS"].split(os.pathsep)))(["x.test.py"])
+    kept = str(ROOT / "state/worker-liveness/lost-reports/t1.json")
+    check(any(kept.startswith(root) for root in seen[0]), "a text a test keeps in this checkout, which its hand-over sends on, is not watched")
     with tempfile.TemporaryDirectory() as tmp:
         live, own, note = Path(tmp, "live"), Path(tmp, "own"), Path(tmp, "note")
         live.mkdir(), own.mkdir()

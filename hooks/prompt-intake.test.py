@@ -167,6 +167,31 @@ class TypedNeverLost(unittest.TestCase):
                 break
         self.assertEqual(self.orders(), ["101"])
 
+    def test_a_second_timer_signal_cannot_stick_the_hook(self):
+        """The script's timer signals the group and then the process. The second signal met the first one's wait, and the hook never
+        ended: his prompt stood until the host gave up."""
+        code = '''import os, signal, subprocess, sys, time
+sys.path.insert(0, sys.argv[1])
+import prompt_hook
+def dispatch(payload):
+    child = subprocess.Popen(["/bin/sleep", "20"], start_new_session=True)
+    prompt_hook.ACTIVE.add(child)
+    reap = child._try_wait
+    def again(flags):  # the second signal, while the first one waits for the child
+        child._try_wait = reap
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(0.2)
+        return reap(flags)
+    child._try_wait = again
+    os.kill(os.getpid(), signal.SIGTERM)
+    time.sleep(5)
+prompt_hook.dispatch = dispatch
+sys.exit(prompt_hook.main(["dispatch"]))
+'''
+        done = subprocess.run(["/usr/bin/python3", "-c", code, str(self.there / "bin")], input="{}", text=True, capture_output=True,
+                              timeout=15, env=self.env)
+        self.assertEqual(done.returncode, 143, done.stderr)
+
     def test_a_hold_is_recovered_the_same_way(self):
         self.lost("don't merge #101")  # with the #: a bare "don't merge 101" is left to the model step, here as when typed
         self.next_pass()
@@ -236,7 +261,7 @@ class TypedNeverLost(unittest.TestCase):
         self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
                 "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
                 "print(decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'}))"
-                % (str(self.project), json.dumps(self.payload("x"))))
+                % (str(self.project), json.dumps(self.payload("merge 101"))))
         self.assertEqual(self.orders(), ["101"])
         self.next_pass()
         self.assertEqual((self.orders(), self.left()), (["101"], []))
@@ -383,6 +408,65 @@ class TypedNeverLost(unittest.TestCase):
         said = self.py("import decision_ledger as d\nfrom pathlib import Path\n"
                        "print(d.unproven_rows(d.signed_rows(Path(%r), ('unproven',)))[0][1])" % str(self.project))
         self.assertIn("Not an order yet: it was read back after he typed more in that chat", said)
+
+    def pairs(self, newest, sid="s1"):
+        """What the next hook's catch-up logs from the chat (bin/decision_ledger.py pair_orders)."""
+        self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
+                "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
+                "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload(newest, sid))))
+
+    def test_the_catch_up_from_the_chat_orders_nothing_he_typed_something_after(self):
+        self.says("merge #101", at=time.time() - 200, queued=True)  # typed while an agent worked: no hook at all
+        self.says("actually cancel that", at=time.time() - 190)
+        self.pairs("actually cancel that")
+        self.pairs("actually cancel that")
+        self.assertEqual((self.orders(), [r["quote"] for r in self.refused()]), ([], ["merge #101"]))
+        self.lost("merge 101", sid="s2", at=time.time() - 200)  # read from the chat before its saved file is
+        self.says("leave it", "s2", at=time.time() - 190)
+        self.pairs("leave it", "s2")
+        self.next_pass()
+        self.says("merge #101", "s3", at=time.time() - 200)
+        self.pairs("park that one", "s3")  # the hook runs before the chat has its row
+        self.assertEqual(self.orders(), [])
+        self.says("merge #101", "s4", at=time.time() - 200)
+        self.says("add the export button", "s4", at=time.time() - 190)
+        self.says("you asked: add the export button", "s5", at=time.time() - 200)
+        self.says("merge #101", "s5", at=time.time() - 190)
+        self.pairs("merge #101", "s5")  # nothing after it: it is logged as before
+        self.assertEqual(self.orders(), ["101"])
+
+    def test_a_dictated_or_repeated_word_after_an_order_counts(self):
+        """Most of his messages are dictated, and those arrive as a paste."""
+        paste = '<pasted_content id="1">cancel that</pasted_content id="1">'
+        now = time.time()
+        self.lost("merge #101", at=now - 100)
+        self.says(paste, at=now - 90)  # dictated, in the chat
+        self.next_pass()
+        self.says("merge #101", "s2", at=now - 250, queued=True)
+        self.pairs(paste, "s2")  # dictated, the chat has no row of it yet
+        self.says("cancel that", "s3", at=now - 500)
+        self.says("merge #101", "s3", at=now - 220, queued=True)
+        self.pairs("cancel that", "s3")  # the same words as an earlier cancel
+        self.assertEqual((self.orders(), len(self.refused())), ([], 3))
+        self.says("merge #101", "s4", at=now - 180, queued=True)
+        self.pairs('<hc from="t4">cancel that</hc>', "s4")  # an agent's line is no word of his
+        self.assertEqual(self.orders(), ["101"])
+
+    def test_a_recovered_mixed_message_goes_through_the_same_reading(self):
+        """No model answers here, so what nobody has read waits: a recovered "hold this, merge that" is read like a live one."""
+        self.says("merge #101 but leave #102 alone", "s2", at=time.time() - 200, queued=True)
+        self.pairs("carry on", "s2")
+        self.assertEqual((self.orders(), [r["t"] for r in self.rows("decisions")]), ([], ["stop-note"]))
+        self.lost("merge #101 and hold #102")
+        self.next_pass()
+        self.assertEqual((self.orders(), sorted(self.orders("hold"))), ([], ["101", "102"]))
+
+    def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
+        self.lost("merge when ready v")
+        self.says(self.LINK + "101")
+        self.next_pass()
+        self.pairs(self.LINK + "101")
+        self.assertEqual((self.orders(), [r for r in self.refused() if r.get("held")]), (["101"], []))
 
     def test_an_order_read_back_after_five_minutes_goes_past_the_lead(self):
         self.lost("merge 101", at=time.time() - 400)

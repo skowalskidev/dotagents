@@ -925,6 +925,20 @@ class Fleet(unittest.TestCase):
             look("home", 1310 + r.CLAIM_KEEP_S)
             self.assertEqual(sent[4:], ["a fourth"], "a machine that stopped before it sent keeps the text for ever")
 
+    def test_a_text_between_two_that_hc_does_not_know_wakes_nobody(self):
+        """30 Dec 2026: a test's 'hello' from one made-up terminal to another woke the Orchestrator."""
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            sent = self.fleet_of(folder, {"t1": dict(address="t1", state="live"), "t3": dict(address="t3", state="finished")})
+            wl.keep_texts("t8", [dict(to="t9", text="hello", at=1000, profile="p"), dict(to="t1", text="for a reader hc knows", at=1001, profile="p")])
+            wl.keep_texts("t3", [dict(to="t9", text="DONE: by a worker that ended", at=1002, profile="p")])
+            got = r.relay_lost(1100)
+            self.assertEqual([(to, text.rsplit("\n\n", 1)[1]) for to, text in sent], [("t17y", "DONE: by a worker that ended"), ("t1", "for a reader hc knows")])
+            self.assertEqual((got["late"], wl.nobody_kept()), ([], 1))
+            self.assertEqual(r.relay_lost(1000 + r.LOST_LATE_S + 60)["late"], [], "it waits for nobody")
+            self.assertEqual(len(sent), 2)
+            self.assertIn('"hello"', (wl.lost_dir() / "t8.json").read_text(), "it stays kept")
+
     def test_a_count_that_cannot_be_written_costs_no_hand_over(self):
         import orchestrator_log
         import worker_liveness as wl
