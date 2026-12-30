@@ -285,7 +285,10 @@ def plan_key(runtime: str, folder: str | None = None) -> dict:
 def said_stops() -> list:
     """The limits Simon typed for one plan each (`stop-at`) whose time is not over."""
     rows = read_json(state() / 'stop-at.json', [])
-    return [r for r in rows if r['until'] > now()] if isinstance(rows, list) else []
+    number = lambda value: type(value) in (int, float)  # noqa: E731
+    return [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict) and number(r.get('until')) and number(r.get('pct'))
+            and all(isinstance(r.get(k), str) for k in ('runtime', 'account', 'organization', 'words'))
+            and r['until'] > now() and 0 < r['pct'] <= CREDIT_GUARD]   # a broken row is no limit of his: STOP_PCT holds
 
 
 def threshold(runtime: str = 'claude', folder: str | None = None, plan: dict | None = None) -> float:

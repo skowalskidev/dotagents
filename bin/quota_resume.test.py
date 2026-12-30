@@ -836,6 +836,20 @@ def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
         check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
+def test_a_broken_limit_of_his_leaves_the_one_number():
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    good = dict(runtime='codex', account='', organization='', pct=50, until=T0 + 60, words='x')
+    with patch.dict(os.environ, AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), QUOTA_LOGIN_FILE=str(e.tmp / 'none.json')):
+        for broken in ({}, 'x', None, dict(good, until='soon'), dict(good, pct=None), dict(good, pct='50'), dict(good, pct=0), dict(good, pct=100),
+                       dict(good, account=None), {k: v for k, v in good.items() if k != 'words'}):
+            qr.write_json(qr.state() / 'stop-at.json', [broken])
+            check(qr.threshold('codex') == 95 and qr.said_stops() == [], 'a broken row counts for nothing: %s' % broken)
+        qr.write_json(qr.state() / 'stop-at.json', ['x', good])
+        check(len(qr.said_stops()) == 1, 'and hides no sound one')
+
+
 def test_the_linux_timer_is_there_after_a_reboot():
     """30 Dec 2026: a server restarted, its in-memory timer was gone and the saved chats waited."""
     import quota_resume as qr
@@ -1250,6 +1264,7 @@ def main():
                test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
                test_the_stop_names_the_number_of_the_plan_it_speaks_of, test_an_idle_lead_gets_its_saved_restart,
                test_the_notice_reaches_a_lead_that_has_a_saved_restart, test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt,
+               test_a_broken_limit_of_his_leaves_the_one_number,
                test_the_linux_timer_is_there_after_a_reboot,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
