@@ -1006,8 +1006,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   TEST: `bin/work_queue.test.py SourceSettlesRow` (the fix for 694 rows on 2026-12-22: 73 for merged or closed
   PRs, 386 of 389 running rows with no live worker, and 267 rows held by a 5-second read limit).
 - **DO launch a row only from a check in its own project, and run again on `QUEUE BUSY`.** `work_queue.py check`
-  previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
-  launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
+  previews the settled rows, names its own project's (a product's also those nobody can place), and counts another
+  project's unlaunched rows in one `OTHER PROJECT` line with no launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
   (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
   (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`

@@ -2266,6 +2266,28 @@ class SourceSettlesRow(unittest.TestCase):
             self.assertEqual(len(self.settle([other])[0]), 1)     # another repository's #100
         self.assertEqual(len(self.settle([dict(made)], prs=None)[0]), 1)     # no open list: a cached state may be stale
 
+    def test_an_ask_is_judged_by_the_one_list_that_holds_it(self):
+        """30 Dec 2026: a row stayed after its ask was closed, because the check read another project's list."""
+        import obligations
+        with tempfile.TemporaryDirectory() as temp:
+            root, other = Path(self.row['cwd']), Path(temp) / 'other'
+            here = Path(temp) / 'here'
+            for home, asks in ((other, {'gone': True, 'both': True, 'open': False}), (here, {'both': False})):
+                (home / '.context').mkdir(parents=True)
+                (home / obligations.STORE).write_text(''.join(json.dumps(r) + '\n' for ident, shut in asks.items() for r in [
+                    dict(t='open', id=ident, ts=self.NOW - 90, item='x', next='y', owner='t1'),
+                    *([dict(t='close', id=ident, ts=self.NOW - 60, evidence='seen')] if shut else [])]))
+            rows = [dict(row('ob gone'), cwd=str(root)), row('ob gone'), dict(row('ob both'), cwd=str(root)),
+                    dict(row('ob open'), cwd=str(root)), dict(row('ob gone'), cwd='/p/third', at=1), row('gone by name')]
+
+            def left():
+                with patch('obligations.store_roots', return_value=[here, other]), patch('obligations.pr_states', return_value={}):
+                    return [(r['label'], r.get('cwd')) for r in wq.settle_rows([dict(r) for r in rows], root, self.UP, (), {}, self.NOW)[0]]
+            kept = [(r['label'], r.get('cwd')) for r in rows]
+            self.assertEqual(left(), kept[2:])      # in two lists, open, another project's row and a plain name all stay
+            (other / obligations.STORE).write_bytes(b'\xff\xfe not a list')
+            self.assertEqual(left(), kept)          # a list nobody can read deletes nothing
+
     def test_hand_work_naming_a_finished_pr_waits_by_name_and_is_never_deleted(self):
         root = self.row['cwd']
         job = dict(row('#200 backup email', at=self.NOW - 60), cwd=root, brief='do it in #201, then close #200')
@@ -3375,6 +3397,38 @@ class NoDuplicateLaunch(unittest.TestCase):
                 patch('worker_launch.launch', side_effect=AssertionError('second launch')), patch('sys.stdout', out):
             wq.cmd_check(args)
         return out.getvalue(), started
+
+    def test_each_project_hears_of_its_own_rows_and_one_product_of_those_nobody_can_place(self):
+        """30 Dec 2026: the check of the config repo named five rows, all of a product, and both leads were told."""
+        folders = [self.root / name for name in ('config', 'product')]
+        for folder in folders:
+            folder.mkdir()
+        config, product = map(str, folders)
+        held = dict(state='queued', at=990, discovery_hold=wq.RESULT_HOLD, boundary='work')
+        wait = dict(state='waiting-human', at=990, boundary='work')
+        rows = [dict(row('config main'), **held, cwd=config), dict(row('config tree'), **held, cwd=config + '/.claude/worktrees/x'),
+                dict(row('product main'), **held, cwd=product), dict(row('from afar'), **held, cwd='/far/box/product'),
+                dict(row('placeless'), **held), dict(row('personal one'), **dict(held, boundary='personal')),
+                dict(row('unnamed wait'), **wait, cwd=product), dict(row('fits a machine', at=990), cwd=product, boundary='work')]
+
+        def named(home):
+            wq.write([dict(r) for r in rows])
+            args = self.argparse.Namespace(root=home, apply=False, json=True)
+            out, loads = io.StringIO(), {m: {'load_per_core': 0} for m in MACHINES}
+            with patch('obligations.collect', return_value=([], None)), patch('obligations._ledger_text', return_value=''), \
+                    patch('obligations.config_repo', side_effect=lambda r: str(r) == str(Path(config).resolve())), \
+                    patch('obligations.named_roots', return_value={Path(product)}), patch.object(wq.alloc, 'agents_home', return_value=Path(config)), \
+                    patch.object(wq, 'open_prs', return_value=[]), patch.object(wq, 'quota_hold', return_value=False), \
+                    patch('worker_launch.repo_boundary', return_value='work'), patch('worker_launch.identity', return_value={}), \
+                    patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'fleet_loads', return_value=loads), \
+                    patch.object(wq, 'machine_activity', return_value={'mac': 0, 'box': 0}), \
+                    patch.object(wq.alloc, 'merge_order_prs', return_value=set()), \
+                    patch.object(wq, 'provider_hold', return_value=False), patch('sys.stdout', out):
+                wq.cmd_check(args)
+            told = '\n'.join(json.loads(out.getvalue())['actionable'])
+            return [r['label'] for r in rows if r['label'] in told]
+        self.assertEqual(named(config), ['config main', 'config tree'])
+        self.assertEqual(named(product), ['product main', 'from afar', 'placeless', 'unnamed wait', 'fits a machine'])
 
     def test_the_check_hands_out_no_second_watch_of_a_merged_pr(self):
         """The same rule at `check --apply`: it reads who is bound and never trusts a binding it could not read."""

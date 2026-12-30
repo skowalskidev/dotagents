@@ -2719,7 +2719,7 @@ def terminal_detail(address):
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
-             boundary=None, cwd=None, merge_prs=None, ours=None):
+             boundary=None, cwd=None, merge_prs=None, ours=None, named=lambda row: True):
     """(findings, rows, workers) at a turn boundary: a worker (its slot) idle IDLE_MIN+ minutes while an item fits
     its machine, a running row no worker took, a wait with no named step. With apply, each idle finding is fixed
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
@@ -2747,7 +2747,8 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     if capacity_only and machines:
         slots.append((None, next(iter(machines))))
     for addr, name in slots:
-        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in rows):
+        offered = rows if apply else [r for r in rows if named(r)]   # a start takes any row, a report names its own
+        if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in offered):
             break
         if apply:
             row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
@@ -2759,7 +2760,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         else:
             if loads is None:
                 loads = fleet_loads(machines, rows, ts)
-            row, result, why = select(rows, machines, loads, ts)
+            row, result, why = select(offered, machines, loads, ts)
             if row is None:
                 out.append('HELD: ' + why.removeprefix('held: '))
                 break
@@ -2794,11 +2795,11 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
             out.append('NOT LAUNCHED: %s was handed to %s %d min ago and no worker took it; launch it, then '
                        'work_queue.py started --label "%s" --worker <address>' % (
                            r['label'], r.get('to'), (ts - r['started_at']) / 60, r['label']))
-        if r.get('state') == 'waiting-human' and not (r.get('on') or '').strip():
+        if r.get('state') == 'waiting-human' and not (r.get('on') or '').strip() and named(r):
             out.append('UNNAMED WAIT: %s waits with no named human-only step; name it (work_queue.py report '
                        '--label "%s" --status blocked --on "<step>") or requeue it' % (r['label'], r['label']))
     for r in rows:
-        if r.get('state', 'queued') in alloc.FILLABLE and brief_hold(r, ts):
+        if r.get('state', 'queued') in alloc.FILLABLE and named(r) and brief_hold(r, ts):
             why = r['brief_refused']['reason'][:200]
             out.append('%s waits, retried within %d min: %s' % (r['label'], BRANCH_RETRY_S // 60, why))
     out += ['OTHER PROJECT: %d unlaunched row(s) belong to %s; run work_queue.py check there, launch none from here'
@@ -4270,6 +4271,21 @@ def project_rows(root):
             row.get('cwd') and {row['cwd'], str(Path(row['cwd']).resolve())} & {root, common}))
 
 
+def reported_rows(root, boundary):
+    """A test for the rows the check of root names: its project's, and at a product of the row's boundary those whose project nobody
+    can tell. So each row has one reader; the config's check named five rows of a product, and both were told (30 Dec 2026)."""
+    import obligations
+    mine, config, name = project_rows(root), obligations.config_repo(root), repo_name(root)
+    known = {name, *map(repo_name, (*obligations.named_roots(), alloc.agents_home()))}
+
+    def named(row):
+        key, folder = row_project(row), repo_name(row.get('cwd') or row.get('project_root'))
+        if mine(row) or key and not key.startswith('/'):
+            return mine(row)
+        return folder == name if folder in known else not config and row.get('boundary') in (None, boundary)
+    return named
+
+
 def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
     """(rows, notes): retire each row whose source is confirmed finished, and requeue each running row whose worker
     is confirmed gone while its source is still open. prs is the open list just read, or None; items are this
@@ -4298,6 +4314,19 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
         return mine(row) and (not home or str(Path(home).resolve()) == str(Path(root).resolve())
                               or not (Path(home) / obligations.STORE).exists())
 
+    lists = {}
+
+    def ended_in_its_list(row, ident):
+        """How the ask ended in the one list that holds it, which can be another project's than the row's folder. An ask in no
+        list, in two or in one that can't be read changes nothing."""
+        if not ob_row(row) or not mine(row) and (row_project(row) or row.get('cwd') or row.get('project_root')):
+            return None
+        if not lists:
+            lists.update({home: (obligations.settled(home)[0], {o.get('id') for o in obligations.store_rows(home)})
+                          for home in obligations.store_roots()})
+        holding = [done for done, ids in lists.values() if ident in ids]
+        return holding[0].get(ident) if len(holding) == 1 else None
+
     def source_pr(row):
         made = generated_repair(row)
         if not mine(row) or made and made[1] and made[1].lower() != slug:
@@ -4315,7 +4344,7 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
         over = prs is not None and bool(number) and number not in open_now and states.get(number) in ('MERGED', 'CLOSED')
         by_hand = number is not None and number == hand_pr(row) or row.get('state') == 'waiting-human'
         item = items.get(ident) if mine(row) else None
-        why = (ended.get(ident) if ident and not item and journalled_here(row) else None) or (
+        why = ((journalled_here(row) and ended.get(ident) or ended_in_its_list(row, ident)) if ident and not item else None) or (
             'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None) or (
             SMOKE_FAILED if item and item.get('smoke_failed') else None)
         running = row.get('state') == 'running'
@@ -4924,12 +4953,12 @@ def cmd_check(args):
     found += ['MERGE WAIT: #%s %s' % (pr['number'], notice) for pr in prs if (notice := merge_wait_notice(pr))]
     found += stalled(terms, prs, now_ts(), apply=args.apply, hold=hold,
                     rows=rows, boundary=boundary, cwd=str(root), pr_holds=holds)
-    orders = alloc.merge_orders(root)
+    orders, named = alloc.merge_orders(root), reported_rows(root, boundary)
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
-                                            merge_prs=orders, ours=project_rows(root))
+                                            merge_prs=orders, ours=project_rows(root), named=named)
     queue_findings += make_room(queue_findings, terms, orders, root)
-    found = bound + found + queue_findings + [line for line in [held_line(rows), waits_line(rows)] if line]
+    found = bound + found + queue_findings + [line for tell in (held_line, waits_line) if (line := tell([r for r in rows if named(r)]))]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).
     watch_state = ask_watch.read_state()
