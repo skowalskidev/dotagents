@@ -5070,6 +5070,40 @@ def event_key(payload):
     return hashlib.sha256(json.dumps([event, native], sort_keys=True).encode()).hexdigest()
 
 
+SUCCESSOR_S = 600  # a branch started 11 s after its session ended; closing a chat and resuming it by hand takes minutes
+
+
+def left_subscription(marker):
+    """Where a session that ends in this terminal leaves its subscription for the chat that goes on there; None outside Herdr."""
+    terminal = os.environ.get('HC_TERMINAL_ID', '')
+    return marker.parent.parent / ('left-' + terminal + '.json') if re.fullmatch(r't[0-9a-z]+', terminal) else None
+
+
+def leave_subscription(sid, root, marker):
+    left = left_subscription(marker)
+    if left:
+        atomic_file.write_text(left, json.dumps(dict(sid=sid, root=str(root), at=time.time())), mode=0o600)
+
+
+def take_over_subscription(payload, cwd, marker):
+    """A chat that is branched or cleared goes on under a new session id, and a resumed one under its old id, after SessionEnd dropped
+    the subscription. 29 Dec 2026: the Orchestrator branched, so the five-minute watch and the health passes stopped for the night.
+    A new chat in the same terminal gets nothing."""
+    left = left_subscription(marker)
+    try:
+        row = json.loads(left.read_text()) if left else None
+    except (OSError, ValueError):
+        return
+    if not row or payload.get('source') == 'compact':
+        return
+    left.unlink(missing_ok=True)
+    root = Path(row['root'])
+    goes_on = payload.get('source') in ('fork', 'clear') or payload.get('source') == 'resume' and payload['session_id'] == row['sid']
+    if goes_on and 0 <= time.time() - row['at'] < SUCCESSOR_S and (cwd == root or root in cwd.parents):
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_file.write_text(marker, str(root), mode=0o600)
+
+
 def trigger_event(payload):
     import prompt_hook
     if isinstance(payload, dict):
@@ -5089,13 +5123,16 @@ def trigger_event(payload):
         return
     cwd, directory = session
     marker = directory / 'subscription'
+    event = payload['hook_event_name']
+    if event == 'SessionStart' and event_leader():
+        take_over_subscription(payload, cwd, marker)
     if not marker.is_file() or not event_leader():
         return
     root = Path(marker.read_text())
     if cwd != root and root not in cwd.parents:
         return
-    event = payload['hook_event_name']
     if event == 'SessionEnd':
+        leave_subscription(sid, root, marker)
         marker.unlink(missing_ok=True)
         import scheduled_tasks
         scheduled_tasks.stop_fleet(directory)
