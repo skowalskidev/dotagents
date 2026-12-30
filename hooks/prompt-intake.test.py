@@ -334,6 +334,14 @@ class TypedNeverLost(unittest.TestCase):
         self.assertIn("recorded 2, late 1, missing 1", read)
         self.assertIn("of the recorded: 0 on this Mac only", read)
         self.assertIn("database not read for shop", self.py(shared % (silent, now - 4000, str(self.project))))
+        self.chats = home  # he resumes the chat: a copy under a new id, and the rows stand under the first one
+        (home / "s0.jsonl").write_text((home / "s1.jsonl").read_text().replace('"sessionId":"s1"', '"sessionId":"s0"'))
+        asked = "import ask_audit\nsys.exit(ask_audit.main(['count', '--since', %r, %r, %r]))"
+        since = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now - 4000))
+        for flag, where, why in (("--folder", self.project, "one message in two copies is counted once"),
+                                 ("--chat", home / "s0.jsonl", "the copy alone: its rows stand under the first chat's id")):
+            said = self.py(asked % (since, flag, str(where)))
+            self.assertIn("typed 3, recorded 2, late 1, missing 1", said, why)
 
     def test_many_prompts_on_a_busy_machine_are_all_recorded(self):
         """Two processes keep the processor busy for under a minute; whatever the hook's 1.7 s cut off is taken up afterwards."""

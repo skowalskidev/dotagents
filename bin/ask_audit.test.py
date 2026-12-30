@@ -177,6 +177,25 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 self.assertEqual(aa.missed_when_typed(said, [], NOW), 2)
                 self.assertEqual(self.open_rows()[1:], ["change the label to Voice", "fix the import"], "his words, never the brief")
 
+    def test_a_resumed_copy_of_a_chat_gets_no_second_row(self):
+        stamp = aa.dt.datetime.fromtimestamp(T + 120, aa.dt.timezone.utc).isoformat()
+        words = ["change the label to Voice", "fix the import"]
+        chats = self.root / "chats/-x-shop-worktree"
+        chats.mkdir(parents=True)
+        self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+        for name in ("first", "resumed"):  # the resumed chat starts with a copy of the first one's rows
+            (chats / (name + ".jsonl")).write_text("".join(json.dumps({"type": "user", "timestamp": stamp, "origin": {"kind": "human"},
+                "message": {"role": "user", "content": text}}, separators=(",", ":")) + "\n" for text in words))
+            os.utime(chats / (name + ".jsonl"), (NOW, NOW))
+        for sid, text in zip(("first", "resumed"), words):  # one listed under each id, so either file read first would list one again
+            aa.obligations.write_message(self.root, sid, T + 120, text)
+        with patch.object(aa, "PROJECTS", self.root / "chats"), patch.object(aa, "CONFIG", self.root / "agents"):
+            said, _ = aa.read_chats(self.root / "shop", T, NOW)
+        rows = len(self.open_rows())
+        self.assertEqual(aa.missed_when_typed([{**m, "origin_root": self.root} for m in said], [], NOW), 0, "listed under one copy is listed")
+        self.assertEqual(len(self.open_rows()), rows)
+        self.assertEqual([(m["text"], sorted(m["sids"])) for m in sorted(said, key=lambda m: m["text"])], [(t, ["first", "resumed"]) for t in words])
+
     def test_the_words_around_a_quote_are_not_lost(self):
         def items(text, *quotes):
             self.assertEqual(aa.every_sentence(text, []), ([], True))

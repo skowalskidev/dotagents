@@ -338,6 +338,19 @@ def other_logins():
     return [Path(home).expanduser() / "projects" for home in boundaries.claude_homes()]
 
 
+def once(messages, seen):
+    """The messages not met before. A resumed or forked chat starts with a copy of the old one under an id of its own, so one message
+    stands in several files: it is kept once, with the id of each (`sids`), because its row may stand under any of them."""
+    new = []
+    for m in messages:
+        if first := seen.get((round(m["t"]), m["text"])):
+            first["sids"].add(m["sid"])
+        else:
+            seen[round(m["t"]), m["text"]] = dict(m, sids={m["sid"]})
+            new.append(seen[round(m["t"]), m["text"]])
+    return new
+
+
 def read_chat(path, since, until, origin_root, workers, sends, offset=0):
     """One chat file from `offset`: (his messages, the replies and reports, the briefs that only look like his words, where its last
     whole line ends). `sends` collects what the chat sent into other terminals (typed_by_a_chat)."""
@@ -395,17 +408,13 @@ def read_chats(root, since, until):
     config = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (CONFIG, CONFIG.with_name(".claude"))}  # he asks for config work in both
     dirs = [d for d in PROJECTS.iterdir() if d.is_dir() and (name in d.name or d.name in config)]
     dirs += [d for d in {folder / each for folder in other_logins() for each in config} if d.is_dir() and d not in dirs]
-    workers, said, replies, seen, sends = worker_chats(), [], [], set(), {}
+    workers, said, replies, seen, sends = worker_chats(), [], [], {}, {}
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
         origin_root = str(CONFIG if path.parent.name in config else root)
         got, answers, briefs, _ = read_chat(path, since, until, origin_root, workers, sends)
-        mine = []
-        for m in got:
-            if (round(m["t"]), m["text"]) not in seen:  # a resumed chat repeats its history
-                seen.add((round(m["t"]), m["text"]))
-                mine.append(m)
+        mine = once(got, seen)
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
     for mine, answers in codex_chats(root, since, until):
@@ -1347,15 +1356,17 @@ def listed_rows(root, unread=None):
 
 
 def rows_for(said, rows):
-    """[the row of each message, or None], one row for one message: first the row of the same moment, then of the same words."""
+    """[the row of each message, or None], one row for one message. First by the message itself, its moment and its words, under whatever
+    chat id: a resumed or forked chat carries a copy. Then within its chats: the same moment with other words, the same words written later."""
     out, used = [None] * len(said), set()
-    for near in (True, False):
+    for near, words in ((True, True), (True, False), (False, True)):
         for i, m in enumerate(said):
             if out[i]:
                 continue
-            key = obligations.message_key(m["sid"], m["text"])
-            fit = [r for r in rows if r[0] not in used and r[1].get("session") == m["sid"]
-                   and (abs(r[1]["at"] - m["t"]) <= SAME_S if near else r[1].get("key") == key and abs(r[1]["at"] - m["t"]) <= obligations.LATE_S)]
+            sids = m.get("sids") or {m["sid"]}
+            fit = [r for r in rows if r[0] not in used and abs(r[1]["at"] - m["t"]) <= (SAME_S if near else obligations.LATE_S)
+                   and (near and words or r[1].get("session") in sids)
+                   and (not words or r[1].get("key") == obligations.message_key(str(r[1].get("session")), m["text"]))]
             if fit:
                 out[i] = min(fit, key=lambda r: abs(r[1]["at"] - m["t"]))
                 used.add(out[i][0])
@@ -1545,18 +1556,15 @@ def count(since, folders=(), chats=(), now=None):
         with open(chat, "rb") as f:
             cwd = next((row["cwd"] for row in map(record_sync.row_of, (line.decode("utf-8", "replace") for line in f)) if row and row.get("cwd")), "")
         files[Path(chat)] = cwd
-    workers, sends, said, seen = worker_chats(), {}, [], set()
+    workers, sends, said = worker_chats(), {}, []
     for path, folder in sorted(files.items()):
         if path.stat().st_mtime >= since:
             said += read_chat(path, since, now, folder, workers, sends)[0]
     for folder in (str(Path(f).expanduser().resolve()) for f in folders):
         for mine, _ in codex_chats(folder, since, now):
             said += [m for m in mine if m["origin_root"] == folder]
-    mine = []
-    for m in sorted(said, key=lambda m: m["t"]):
-        if (round(m["t"]), m["text"]) not in seen and obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief()) and not typed_by_a_chat(m, sends):
-            seen.add((round(m["t"]), m["text"]))
-            mine.append(m)
+    mine = [m for m in once(sorted(said, key=lambda m: m["t"]), {})
+            if obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief()) and not typed_by_a_chat(m, sends)]
     rows, unread = {}, []
     roots = {str(obligations._root(f, explicit=True)) for f in {*files.values(), *(str(Path(f).expanduser().resolve()) for f in folders)} if f}
     for root in sorted(roots):  # two folders of one project share its record: one read
@@ -1577,7 +1585,8 @@ def count_lines(since, got):
     untimed = sum(m["state"] == "recorded" and not m["timed"] for m in said)
     lines = [f"since {local(since)}: typed {len(said)}, recorded {n('recorded', 'late')}, late {n('late')}, missing {n('missing')}, "
              f"younger than 5 min {n('waiting')}",
-             f"of the recorded: {here} on this Mac only, not in the database yet; {untimed} with no write time, so nobody knows if late",
+             f"of the recorded: {here} on this Mac only (waiting to be sent, or held back by the privacy rule); "
+             f"{untimed} with no write time, so nobody knows if late",
              f"pasted with nothing typed beside it, not counted: {len(got['pasted'])}, of them missing "
              f"{sum(m['state'] == 'missing' for m in got['pasted'])}"]
     if got["unread"]:
@@ -1602,7 +1611,8 @@ def without_row(m, kept, now):
     have = kept[root]
     if not have or m["t"] < min(t for times in have.values() for t in times):
         return False
-    return not any(abs(t - m["t"]) <= obligations.LATE_S for t in have.get(obligations.message_key(m["sid"], m["text"]), []))
+    return not any(abs(t - m["t"]) <= obligations.LATE_S
+                   for sid in m.get("sids") or [m["sid"]] for t in have.get(obligations.message_key(sid, m["text"]), []))
 
 
 def to_read(said, mine, now, kept=None):
