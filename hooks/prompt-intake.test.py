@@ -452,6 +452,15 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.pairs('<hc from="t4">cancel that</hc>', "s4")  # an agent's line is no word of his
         self.assertEqual(self.orders(), ["101"])
 
+    def test_a_recovered_mixed_message_goes_through_the_same_reading(self):
+        """No model answers here, so what nobody has read waits: a recovered "hold this, merge that" is read like a live one."""
+        self.says("merge #101 but leave #102 alone", "s2", at=time.time() - 200, queued=True)
+        self.pairs("carry on", "s2")
+        self.assertEqual((self.orders(), [r["t"] for r in self.rows("decisions")]), ([], ["stop-note"]))
+        self.lost("merge #101 and hold #102")
+        self.next_pass()
+        self.assertEqual((self.orders(), sorted(self.orders("hold"))), ([], ["101", "102"]))
+
     def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
         self.lost("merge when ready v")
         self.says(self.LINK + "101")
