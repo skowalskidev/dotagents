@@ -1400,16 +1400,17 @@ def closed_since(row: dict) -> str:
 
 
 def one_per_terminal() -> None:
-    """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out."""
+    """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out. A helper that
+    saved itself in the terminal of its lead never stands in for the lead."""
     newest = {}
-    for row in sorted(checkpoints(), key=lambda r: r.get('created_at', 0)):
+    for row in sorted(checkpoints(), key=lambda r: (not r.get('worker_environment'), r.get('created_at', 0))):
         if row.get('status') != 'pending' or row.get('machine') != machine() or not row.get('terminal'):
             continue
         seat = (row['terminal'], row.get('runtime'))
         old, newest[seat] = newest.get(seat), row
         if old:
-            save_checkpoint(dict(old, status='replaced', outcome='a newer chat is in terminal %s' % row['terminal']))
-            if old.get('next') and not row.get('next'):
+            save_checkpoint(dict(old, status='replaced', outcome='another chat goes on in terminal %s' % row['terminal']))
+            if old.get('next') and not row.get('next') and bool(old.get('worker_environment')) == bool(row.get('worker_environment')):
                 row['next'] = old['next']
                 save_checkpoint(row)
 

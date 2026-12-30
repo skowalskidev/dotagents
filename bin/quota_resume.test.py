@@ -841,6 +841,9 @@ def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
             check(resumed([codex], {}) == ([], {'c0': 'pending'}), 'Codex waits for a fresh read')
             read.side_effect = lambda **kw: qr.codex_windows()
             check(resumed([codex], {})[0] == [('c0', None)], 'and starts once it is read')
+        helper = dict(lead, reason='checkpoint', next='count the files', worker_environment={'AGENT_DELEGATED_WORKER': '1'})
+        check(resumed([dict(lead, reason='checkpoint'), helper], {'t2': {'live': True}}) == ([('c0', None)], {'c0': 'resumed', 'c1': 'replaced'}),
+              'a helper saved later in the terminal takes neither the place nor the return point of its lead')
         check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
