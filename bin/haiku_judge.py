@@ -287,11 +287,12 @@ def lacks_part(kind: str, data, verdict: dict) -> bool:
 
 
 LATER = ("\n\nDATA.later is what he typed after the message. When it takes back, stops or doubts a merge of the message, that merge is no "
-         "decision and its number's verdict is hold. Words about other work change nothing.")
+         "decision and its number's verdict is hold. When his last word there lets the merge go on, the verdict of a number of DATA.ordered is none. "
+         "Words about other work change nothing.")
 
 
-ORDERED = ("\n\nDATA.ordered are merge orders he gave before, and here the message orders no merge: it may take them back or not. The verdict of "
-           "a number is hold when the message takes that order back, stops it or closes that pull request, and none when it answers something "
+ORDERED = ("\n\nDATA.ordered are merge orders he gave before, and the message orders none of them again: it may take them back or not. The verdict of "
+           "each of those numbers is hold when the message takes that order back, stops it, closes that pull request or orders another one instead of it, and none when it answers something "
            "else that DATA.previous_assistant asked or said, or speaks of other work. \"words\" are words of the message in both cases.")
 
 

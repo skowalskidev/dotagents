@@ -649,6 +649,20 @@ class Ordered(Case):
         self.assertEqual(why, "")
         self.assertIn("old-all", note)
 
+    def test_a_passed_commit_waits_for_the_time_he_named(self):
+        """30 Dec 2026: "merge #7 at 17:00" merged at any hour once the gate had passed on the commit."""
+        self.gate()
+        soon = datetime.datetime.now().astimezone() + datetime.timedelta(hours=1)
+        self.order(ident="o8", quote="merge #7 in an hour", not_before=soon.isoformat(timespec="seconds"), time_words="in an hour")
+        why = self.merge()[0]
+        self.assertIn(f"not before {soon:%d %b %H:%M}", why)
+        self.assertIn("in an hour", why)
+        self.order(ident="o9", quote="merge #7 later", not_before="?", time_words="later")
+        self.assertIn("one question", self.merge()[0])
+        past = datetime.datetime.now().astimezone() - datetime.timedelta(minutes=1)
+        self.order(ident="o10", quote="merge #7 in 5", not_before=past.isoformat(timespec="seconds"), time_words="in 5")
+        self.assertEqual(self.merge()[0], "")
+
     def test_holds_that_cannot_be_read_refuse_the_merge(self):
         """29 Dec 2026: a ledger nobody could read passed as "no hold", so a merge he had stopped went through."""
         self.gate()

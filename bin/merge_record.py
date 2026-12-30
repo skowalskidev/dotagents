@@ -632,7 +632,7 @@ def old_stops(repo, cwd):
 
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
-    and the words that may name a condition nobody wrote down. id "" without one. Read in the ledger of the folder and of every
+    and the words that may name a condition nobody wrote down. `time`: his "not before", which a passed check does not end. id "" without one. Read in the ledger of the folder and of every
     followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
     An order for a class of changes is not read here."""
     import decision_ledger
@@ -656,9 +656,9 @@ def his_order(repo, pr, head, folders, passed=False):
     try:
         *_, order, state = max(said.values(), key=lambda s: s[:2])
         why = decision_ledger.order_waits(order, state, passed, merged)
-        return SimpleNamespace(id=str(order["id"]), waits=why, doubt="" if why else decision_ledger.order_doubt(order))
+        return SimpleNamespace(id=str(order["id"]), waits=why, time=decision_ledger.his_time(order), doubt="" if why else decision_ledger.order_doubt(order))
     except ValueError:  # none
-        return SimpleNamespace(id="", waits="", doubt="")
+        return SimpleNamespace(id="", waits="", time="", doubt="")
 
 
 def changed_files(gate, repo, pr, head, folders, until):

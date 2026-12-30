@@ -304,12 +304,14 @@ def verdict(merge, found, repo, pr, head, unread, until, broken, by=""):
     late = merge_record.not_read(unread)
     passed, open_ = (False, [broken]) if broken else merge_record.judge(found, repo, number, head)
     gap = feature_gap(merge_record.about(found, repo, number, head), merge) if passed and merge["cwd"] is not None else ""
+    followed = [d["root"] for d in obligations.product_inventories(merge_record.path().parent) if d["repo"].casefold() == repo.casefold()]
+    folders = list(dict.fromkeys(f for f in [merge["cwd"], *followed] if f and os.path.isdir(f)))
+    if time := merge_record.his_order(repo, number, head, folders, passed).time:  # his "not before" holds a passed commit too
+        return f"{short}: it waits for {time}", None, None
     if passed and not gap:
         quiet = merge_record.silent(repo, unread) if unread else {}
         return "", dict(pr=number, passed=quiet) if quiet else None, None
     open_ = [gap] if gap else open_
-    followed = [d["root"] for d in obligations.product_inventories(merge_record.path().parent) if d["repo"].casefold() == repo.casefold()]
-    folders = list(dict.fromkeys(f for f in [merge["cwd"], *followed] if f and os.path.isdir(f)))
     his = merge_record.with_his_order(found, repo, number, head, open_, folders, passed, until)
     kept = dict(repo=repo, pr=number, head=head, order=his.order, reason=his.why or f"it waits until a record shows: {his.waits}", files=his.files) if his.order else None
     ends = ending(by, repo, pr, head, open_, found) if by else ""
