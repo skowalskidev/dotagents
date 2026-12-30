@@ -375,6 +375,8 @@ def test_host_hand_backs_start_here_while_the_host_runs():
         repo = Repo(tmp)
         script = repo.config / "hooks/config-contract.test.py"
         script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        (repo.config / "contracts").mkdir(exist_ok=True)
+        (repo.config / "contracts/skill_naming.py").write_bytes((HERE.parent / "contracts/skill_naming.py").read_bytes())
         cache = repo.config / ".git" / mod.HOST_GAPS
         args = ["--only", "skills-frontmatter", "--only", "repro-readme"]
         cache.write_text(json.dumps({"criteria": [retired, first, unrelated, "unknown-old-id"]}))
@@ -415,6 +417,8 @@ def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
         repo = Repo(tmp)
         script = repo.config / "hooks/config-contract.test.py"
         script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        (repo.config / "contracts").mkdir(exist_ok=True)
+        (repo.config / "contracts/skill_naming.py").write_bytes((HERE.parent / "contracts/skill_naming.py").read_bytes())
         cache = repo.config / ".git" / mod.HOST_GAPS
         failed = repo.config / ".git" / "failure-fixture.json"
         cid = "repro-readme-counts-are-live"
@@ -481,6 +485,8 @@ def test_protocol_attempts_require_complete_current_verdicts():
         root = str(repo.config)
         script = repo.config / "hooks/config-contract.test.py"
         script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        (repo.config / "contracts").mkdir(exist_ok=True)
+        (repo.config / "contracts/skill_naming.py").write_bytes((HERE.parent / "contracts/skill_naming.py").read_bytes())
         receipt = repo.config / "state/orchestrator-log.jsonl"
         cache = repo.config / ".git" / mod.HOST_GAPS
         def collect(root, *extra, timeout):
@@ -585,6 +591,8 @@ def test_out_of_time_on_the_host_is_no_host_gap():
         repo = Repo(tmp)
         script = repo.config / "hooks/config-contract.test.py"
         script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        (repo.config / "contracts").mkdir(exist_ok=True)
+        (repo.config / "contracts/skill_naming.py").write_bytes((HERE.parent / "contracts/skill_naming.py").read_bytes())
         real_local, calls = mod.local_suite, []
 
         def local(root, *extra, timeout):
@@ -612,6 +620,8 @@ def test_reference_scope_fallback_and_foreign_outer_verdict():
         root = str(repo.config)
         script = repo.config / "hooks/config-contract.test.py"
         script.write_bytes((HERE.parent / "hooks/config-contract.test.py").read_bytes())
+        (repo.config / "contracts").mkdir(exist_ok=True)
+        (repo.config / "contracts/skill_naming.py").write_bytes((HERE.parent / "contracts/skill_naming.py").read_bytes())
         cache = repo.config / ".git" / mod.HOST_GAPS
         receipt = repo.config / "state/orchestrator-log.jsonl"
         for remote_result, foreign in ((None, False), (subprocess.CompletedProcess([], 1, "", "transport broke"), False),

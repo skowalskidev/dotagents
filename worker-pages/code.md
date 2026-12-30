@@ -18,11 +18,6 @@ difference.
   without breaking a real flow, say so plainly — what's still open, why, and what closing it would cost.
   Don't quietly leave it, and don't quietly break the app.
 
-### Build for realistic use
-
-A product throttle, guard, limit or edge path is only for a case real use hits, or to prevent data loss, a security hole or a real
-cost. A money case counts when one normal buyer can reach it, else note its count (`references/code-best-practices.md`, same section). [`rules/engineering-standards.md`]
-
 ### Non-essential work runs in the background
 
 Telemetry, logging, analytics, prefetch, monitoring and sync never slow or break what the person does: start them early, don't wait for

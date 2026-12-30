@@ -75,6 +75,9 @@ def records(home: str):
              "error": f"ENOENT: no such file or directory, posix_spawn '{home}/tools/pal/.venv/bin/python'"}]}},
         {"type": "assistant", "uuid": "u6", "timestamp": ts(6), "message": {"content": [
             {"type": "tool_use", "id": "t1", "name": "Skill", "input": {"skill": "sk:agent-config-update"}},
+            {"type": "tool_use", "id": "old1", "name": "Skill", "input": {"skill": "sk:claude-config-update"}},
+            {"type": "tool_use", "id": "old2", "name": "Skill", "input": {"skill": "/claude-config-sync"}},
+            {"type": "tool_use", "id": "manual", "name": "Read", "input": {"file_path": f"{home}/.agents/skills/sk/skills/agent-config-self-development-research/SKILL.md"}},
             {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": f"{home}/.agents/references/research.md"}},
             {"type": "tool_use", "id": "t3", "name": "Bash", "input": {"command": "python3 ~/.agents/bin/kpi.py --days 1"}}]}},
         {"type": "data-flow-records", "records": [{"tool_name": "Bash", "tool_use_id": "t3"}]},  # not a result
@@ -172,7 +175,8 @@ def main() -> int:
         check("skill, reference and script runs", ("skill_run", "agent-config-update") in by
               and ("reference_read", "references/research.md") in by and ("config_script_run", "bin/kpi.py") in by)
         check("api-request-blob copies are not counted twice",
-              sum(1 for e in ev if e["kind"] == "skill_run") == 1)
+              sum(1 for e in ev if e["kind"] == "skill_run") == 2
+              and ("skill_run", "agent-config-self-development-research") in by)
         check("input_shape holds lengths only", by[("config_script_run", "bin/kpi.py")]["input_shape"]
               == {"command": len("python3 ~/.agents/bin/kpi.py --days 1")})
         check("tool error lands on the part, past a data-flow record naming its call",

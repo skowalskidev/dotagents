@@ -70,6 +70,8 @@ os.environ["CLAUDE_HAIKU_JUDGE"] = "off"
 
 # The checkout this file sits in. A worktree then tests its own files, never the live config.
 ROOT = Path(os.environ.get("AGENT_HOME", Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contracts"))
+from skill_naming import OLD_NAMES
 _INTAKE_TEMP = tempfile.TemporaryDirectory(prefix="claude-intake-tests-")
 INTAKE_TEST_DIR = Path(_INTAKE_TEMP.name)
 INTAKE_WORK_DIR = INTAKE_TEST_DIR / "workspace"
@@ -1742,6 +1744,8 @@ def _skill_descriptions() -> dict[str, str]:
     out: dict[str, str] = {}
     for plugin in TRACKED_SKILL_PLUGINS:
         for p in (ROOT / "skills" / plugin / "skills").glob("*/SKILL.md"):
+            if plugin + ":" + p.parent.name in OLD_NAMES:
+                continue
             text = p.read_text()
             m = re.search(r"^description:\s*(.+?)(?=\n[a-z-]+:\s|\n---)", text, re.S | re.M)
             out[p.parent.name] = " ".join(m.group(1).split()).lower() if m else ""
@@ -1778,6 +1782,7 @@ def _fm_value_ok(val: str) -> str:
 def check_skills_frontmatter_is_portable() -> None:
     for plugin in TRACKED_SKILL_PLUGINS:
         for f in sorted((ROOT / "skills" / plugin / "skills").glob("*/SKILL.md")):
+            # Old command names keep the same portable minimum; they add no flow fields.
             m = re.match(r"---\n(.*?)\n---\n", f.read_text(encoding="utf-8"), re.S)
             where = f.relative_to(ROOT)
             if not m:
@@ -1858,6 +1863,8 @@ def check_naming_no_pre_dotagents_names() -> None:
     for rel, text in _tracked_text():
         if rel == me:
             continue
+        for name, target in OLD_NAMES.items():
+            text = re.sub(r"(?<![\w-])" + re.escape(name.split(":",1)[1]) + r"(?![\w-])", target.split(":",1)[1], text)
         for m in old.finditer(text):
             line = text.count("\n", 0, m.start()) + 1
             check(False, f"{rel}:{line} still says {m.group(0)!r}; the config is dotagents (agent-config-*).")
@@ -1877,7 +1884,8 @@ def check_naming_skills_carry_a_declared_group_prefix() -> None:
         return
 
     names = {p.parent.name for plugin in TRACKED_SKILL_PLUGINS
-             for p in (ROOT / "skills" / plugin / "skills").glob("*/SKILL.md")}
+             for p in (ROOT / "skills" / plugin / "skills").glob("*/SKILL.md")
+             if plugin + ":" + p.parent.name not in OLD_NAMES}
 
     for name in sorted(names):
         if name in UNPREFIXED:

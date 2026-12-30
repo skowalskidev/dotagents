@@ -81,8 +81,11 @@ BASH_AFTER = "hooks/bash-after.sh"
 BASH_LISTS = {BASH_GUARDS: "contracts/bash_guards.json", BASH_AFTER: "contracts/bash_after.json"}  # what each one runs
 BASH_RUNNER = (BASH_GUARDS, "hooks/bash-guards.py", BASH_AFTER)  # one failure of these is a broken part: all Bash guards depend on it
 CODE_ROOT = HERE.parent  # the hooks whose message text attributes a deny
+sys.path.insert(0, str(CODE_ROOT / "contracts"))
+from skill_naming import OLD_NAMES
 sys.path.insert(0, str(HERE))
 from data_broker import REDACT  # noqa: E402  the one Python list of credential and secret-value patterns
+import skill_event
 
 HOME = str(Path.home())
 STATE = Path(os.environ.get("CONFIG_EVENTS_HOME") or os.path.join(HOME, ".agents", "state", "config-events"))
@@ -379,11 +382,18 @@ class FileReader:
         parts, kind = [], None
         if name == "Skill":
             arg = str(inp.get("skill") or inp.get("command") or "")
-            skill = (arg.split(":", 1)[1] if ":" in arg else arg).strip()
+            full = arg.strip().lstrip('/')
+            full = full if ':' in full else 'sk:'+full
+            skill = full.split(':',1)[1]
             parts, kind = ([skill] if skill else []), "skill_run"
+            if full in OLD_NAMES:
+                kind = None  # keep failure attribution, but a forwarder is no skill-run proof
         elif name == "Read":
             fp = str(inp.get("file_path") or "")
-            if "/references/" in fp and fp.endswith(".md"):
+            ran = skill_event.invoked(name, inp)
+            if ran:
+                parts, kind = [s.split(":", 1)[1] for s in ran], "skill_run"
+            elif "/references/" in fp and fp.endswith(".md"):
                 parts, kind = ["references/" + os.path.basename(fp)], "reference_read"
         elif name == "Bash":
             parts = sorted({m.group(1) for m in PART_IN_CMD.finditer(str(inp.get("command") or ""))})

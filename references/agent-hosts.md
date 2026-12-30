@@ -47,6 +47,8 @@ The native entrypoint explicitly loads `CLAUDE.md` and `rules/*.md`. The Session
 also reads them from disk, so new rule files need no copied index or generated instruction bundle.
 Follow the host's higher-priority instructions when a shared rule names another host's tools.
 
+Old skill command names live as short forwarding folders, classified by `contracts/skill_naming.py` OLD_NAMES. The host discovery and open-chat fallback rules are in `references/skill-stack.md` § Where my own skills live.
+
 ## Launch and refresh
 
 `bin/codex_print.py` supplies the launcher's local `codex -p` print mode using the same native runtime and

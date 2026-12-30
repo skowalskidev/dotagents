@@ -117,6 +117,8 @@ then present the top options and let him pick. Candidates:
 
 **Catalog-first for deep rules; skills stay thin.** The `sk` skills are now thin: SKILL.md is a short pointer that tells the agent which `~/.agents/references/*.md` catalog(s) to read. So when a learning is a detailed process/how-to, fold it into the CATALOG, not into the skill body — adding prose to a skill that should just point is the anti-pattern. Reserve edits to a SKILL.md itself for its trigger `description`, its pointer list, or genuinely skill-specific orchestration. Always-on behavioral rules go to CLAUDE.md; deep task-only detail goes to a `references/` catalog.
 
+When renaming, merging or removing a skill, leave its old folder as a forwarding SKILL.md in the same change and record its canonical successor in `contracts/skill_naming.py` OLD_NAMES.
+
 **Resolving a skill target.** Discover the user's own skills by globbing ONLY their two plugin dirs, so
 newly-created skills are found automatically. Read each SKILL.md's `name:` — never work from memory:
 ```bash

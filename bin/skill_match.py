@@ -26,6 +26,8 @@ from pathlib import Path
 
 CONFIG = Path(os.environ.get("AGENT_HOME") or Path.home() / ".agents")
 CODE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(CODE / "contracts"))
+from skill_naming import OLD_NAMES
 SKILL_ROOTS = (("sk", CODE / "skills" / "sk" / "skills"), ("sk-work", CONFIG / "skills" / "sk-work" / "skills"))
 ACTIONS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "Bash", "Agent", "Task", "Skill"}
 WORKER = re.compile(r"worker_launch\.py|codex-launch\.py|claude-launch\.py|\bhc send\b")
@@ -94,7 +96,7 @@ def _frontmatter(path):
         return {}
     head = text.split("\n---", 2)[0] if text.startswith("---") else ""
     out = {}
-    for key in ("name", "description"):
+    for key in ("name", "description", "disable-model-invocation"):
         hit = re.search(r"^" + key + r":\s*(.+)$", head, re.M)
         if hit:
             out[key] = hit.group(1).strip().strip("'\"")
@@ -124,6 +126,8 @@ def _read_skills():
         for path in sorted(Path(os.path.realpath(root)).glob("*/SKILL.md")):
             meta = _frontmatter(path)
             name = meta.get("name") or path.parent.name
+            if plugin + ":" + name in OLD_NAMES:
+                continue
             desc = meta.get("description", "")
             usage = desc.split("Use for", 1)[1] if "Use for" in desc else ""
             phrases = [w for w in (words(p) for p in re.findall(r"[\"“]([^\"”]{6,90})[\"”]", usage)) if len(w) >= MIN_WORDS]
@@ -180,6 +184,7 @@ def match(prompt, catalog=None):
             seen.add(skill)
             found.append({"skill": skill, "why": why, **({"signal": signal} if signal else {})})
     for name in re.findall(r"/(sk(?:-work)?:[\w-]+)", prompt):
+        name = OLD_NAMES.get(name, name)
         if name in known:
             add(name, "named in the prompt")
     for signal in SIGNALS:

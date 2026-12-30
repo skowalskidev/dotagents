@@ -998,6 +998,9 @@ class RuntimeTests(unittest.TestCase):
         for cmd in ('head -80 ' + md, 'nl -ba ' + md, 'FOO=1 cat ' + md, 'cat ~/.agents/work/sk-work/skills/x/SKILL.md'):
             self.assertEqual(len(runtime.adapted_payloads({'tool_name': 'exec_command', 'tool_input': {'cmd': cmd}})),
                              2, cmd)
+        old = '~/.agents/skills/sk/skills/claude-config-update/SKILL.md'
+        self.assertEqual([p['tool_name'] for p in runtime.adapted_payloads(
+            {'tool_name':'exec_command','tool_input':{'cmd':'cat '+old}})],['Bash'])
 
     def test_skill_read_receipt_lands_in_the_commands_checkout(self):
         pr = self.base / 'belt-1670'
