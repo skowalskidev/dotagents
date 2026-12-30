@@ -1237,7 +1237,8 @@ def every_sentence(text, parts):
         return [], True
     sentences = [s.strip() for s in typed_messages.SENTENCE_SPLIT_RE.split(text)]
     words = [(flat(w), n, w) for n, said in enumerate(sentences) for w in IMAGE_MARK.sub(" ", said).split() if flat(w)]
-    parts, spans = [dict(p) for p in parts], []
+    # "said" is set below from his words; a judged ask brings its verdict there ("done"), which once became the text of its row
+    parts, spans = [{k: v for k, v in p.items() if k != "said"} for p in parts], []
     for part in parts:
         want = flat(IMAGE_MARK.sub(" ", part["quote"])).split()
         spans.append({i + k for i in range(len(words)) if [w for w, _, _ in words[i:i + len(want)]] == want for k in range(len(want))})

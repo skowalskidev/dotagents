@@ -148,6 +148,12 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 self.assertEqual([(r["item"], r.get("unlisted", False)) for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"],
                                  [(first, False), (left, True)])
 
+    def test_a_judged_ask_brings_no_verdict_into_the_text_of_its_row(self):
+        judged = dict(ask("add the menu"), state="done", said="done")  # the audit's verdict stands in `said`
+        parts, _ = aa.every_sentence("add the menu", [dict(judged, quote="add the menu"), dict(judged, quote="words he never typed")])
+        self.assertEqual([p.get("said") or p["quote"] for p in parts], ["add the menu", "words he never typed"])
+        self.assertEqual(judged["said"], "done", "the audit's own verdict is left as it was")
+
     def test_neighbours_share_a_part_and_an_ask_or_a_fault_stands_alone(self):
         text = "add the menu\nwhat a week. It rains.\n---\nWe had tea. please paint the page blue. The sun is back. the link doesn't work"
         self.type(text, lambda *_: ({"asks": [ask("add the menu")]}, {}))
