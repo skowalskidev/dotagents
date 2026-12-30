@@ -718,6 +718,7 @@ def printed_is_clean(root, text):
         return scanned(root, folder, "HEAD~1..HEAD", identity)
 
 
+GITHUB_LOG_WAITS_S = (5, 10, 20)
 PART_LINE = re.compile(r"^\ufeff?\S+Z SUITE-PART (\{.*\})\r?$", re.M)  # the one line of verdicts a runner reports (suite_part)
 SAID_LINE = re.compile(r"^\ufeff?\S+Z SUITE-SAID ([a-z0-9-]+) \| (.*?)\r?$", re.M)  # what a failed criterion printed there
 SAID_MAX = 60
@@ -922,8 +923,13 @@ def github_suite(root, extra, timeout):
                     log.flush()
                 time.sleep(poll_s)
         jobs = json.loads(gh_read(root, poll_s, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]
-        logs = [gh_read(root, poll_s, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
-                for job in jobs if job["conclusion"] != "skipped"]
+        ran = [job for job in jobs if job["conclusion"] != "skipped"]
+        for wait_s in (*GITHUB_LOG_WAITS_S, None):  # a run can end some seconds before its last logs are readable
+            logs = [gh_read(root, poll_s, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
+                    for job in ran]
+            if wait_s is None or run["conclusion"] not in ("success", "failure") or sum(bool(PART_LINE.search(text)) for text in logs) >= len(ran):
+                break
+            time.sleep(wait_s * poll_s / GITHUB_POLL_S)
         if not printed_is_clean(root, "\n".join(logs)):
             kept = os.path.join(common_dir(root), GITHUB_REFUSED)
             with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as private:

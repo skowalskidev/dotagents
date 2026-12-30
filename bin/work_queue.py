@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import machine_allocator as alloc  # noqa: E402
 import ask_watch  # noqa: E402
+import overview  # noqa: E402
 import pr_status  # noqa: E402
 import ci_checks  # noqa: E402
 import record_sync  # noqa: E402
@@ -1629,6 +1630,8 @@ def open_prs(root, timeout=20, fresh=False):
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(held))
+        if not why:
+            overview.share(root)  # the same read, for the overview on every machine
     except OSError:
         pass
     return held['prs'] if held['ok'] else (None if fresh else [])

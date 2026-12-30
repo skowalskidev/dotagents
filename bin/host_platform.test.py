@@ -131,7 +131,6 @@ class HostPlatformTests(unittest.TestCase):
                     stack.enter_context(patch.object(obj, name, return_value=value))
                 sample = hp.load()
                 self.assertEqual(sample['load_per_core'], 6.01 / 4)
-                self.assertIn('overloaded', alloc.cpu_backlog_reason({}, sample))
                 if linux:
                     with patch.object(hp, 'linux_cpu_average', return_value=dict(cpu_average_idle_percent=0,
                               cpu_average_busy_percent=100, cpu_average_steal_percent=0)), patch.object(

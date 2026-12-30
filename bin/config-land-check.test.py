@@ -2293,7 +2293,7 @@ class GitHubFixture:
         self.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets"]}))
         self.calls, self.visibility, self.conclusion, self.states = [], "PUBLIC", "success", ["queued", "in_progress", "completed"]
         self.broken, self.change, self.printed, self.carrier, self.message = False, lambda parts: parts, "", "", ""
-        self.logs, self.left, self.kept, self.blips = [], {}, False, 0
+        self.logs, self.left, self.kept, self.blips, self.late = [], {}, False, 0, 0
 
     def write(self, name, text):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2341,7 +2341,8 @@ class GitHubFixture:
             self.logs = self.job_logs()
             return json.dumps({"jobs": [{"id": i, "conclusion": "success"} for i in range(len(self.logs))]})
         if args[1].endswith("/logs"):
-            return self.logs[int(args[1].split("/")[-2])]
+            self.late -= 1
+            return "2026-01-01T00:00:00Z setting up\n" if self.late >= 0 else self.logs[int(args[1].split("/")[-2])]
         carrier = args[1].partition("head_sha=")[2]
         if carrier in self.left:  # a run a killed lander left behind
             return json.dumps({"workflow_runs": [{"id": 9, "head_sha": carrier, "status": self.left[carrier]}]})
@@ -2494,6 +2495,13 @@ def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branc
             check(result is None, f"{label}: {result and result.stdout}")
             check(fx.pushed() == ["refs/heads/main"], f"{label}: a branch is left: {fx.pushed()}")
             check(fx.calls[0][:2] == ("repo", "view") and len(fx.calls) > 1, f"{label}: GitHub was never asked: {fx.calls}")
+
+
+def test_logs_that_are_not_there_yet_when_the_run_ends_are_read_again():
+    with github_fixture() as fx:  # 30 Dec 2026: every criterion had passed, and the suite ran once more on the overloaded Mac
+        fx.late = 1
+        result = fx.run()
+        check(result is not None and result.returncode == 0, f"a late log cost the whole run: {fx.said}")
 
 
 def test_a_finished_run_is_read_again_after_a_failed_read():
