@@ -100,7 +100,7 @@ def check(ok, msg):
         FAILS.append(msg)
 
 
-check(day_said == "1 production reads, 2 worker messages, 3 rows of another area, 4 lines before an answer",
+check(day_said == "1 production reads, 2 messages sent to workers, 3 rows of another area, 4 lines before an answer",
       f"the night says the Orchestrator's four counts: {day_said}")
 check(noticed_said == "long: 1 of 3", f"the night names only what he would notice: {noticed_said}")
 NOW = nl.now()

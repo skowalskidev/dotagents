@@ -352,6 +352,7 @@ with _tf.TemporaryDirectory() as _td:
     check((ar.find(roles, "reviewer", rev, "acme", False, IDENT, cwd=str(repo)) or {}).get("address") == "t95",
           "an unlabelled agent in the repo space's Reviewer tab is found from that repo")
 
+from types import SimpleNamespace
 from unittest.mock import patch
 with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar,'find',return_value={
         'address':'box/t7','status':'blocked','where':'shop / Reviewer'}), patch.object(ar,'_run') as ran:
@@ -359,6 +360,17 @@ with patch.object(ar,'profile_here',return_value=('work',True)), patch.object(ar
     check(code==3 and '"shop / Reviewer"' in notice and 'hc attach' not in notice,
           'a blocked role is named by its tab and its permission choice is left to Simon')
     check(not ran.called, 'a blocked role leaves the view unchanged: no command is run')
+    with _tf.TemporaryDirectory() as kept_dir, patch.dict(os.environ, WORKER_LIVENESS_STATE=kept_dir, HC_TERMINAL_ID='t9'), \
+            patch('machine_allocator.run_hc', return_value=SimpleNamespace(returncode=0, stdout='')) as hc_run, patch('worker_liveness.hand_over_now') as handed:
+        import worker_liveness
+        ar.send(roles,'reviewer','/repo','a list a program sends again')
+        check(not worker_liveness.lost_dir().exists(), "a program's own message is not kept twice")
+        code, notice = ar.send(roles,'reviewer','/repo','the brief contradicts the plan',typed=True)
+        kept = json.loads((worker_liveness.lost_dir() / 't9.json').read_text())
+        check(hc_run.call_args.args[0][:4]==['hc','label','t9','report.lost=1'] and handed.call_count==1,
+              f'a kept text is not marked for the home machine or not handed over: {hc_run.call_args} {handed.call_count}')
+        check(code==3 and 'goes out by itself' in notice and [(k['to'],k['text']) for k in kept]==[('box/t7','the brief contradicts the plan')],
+              f'an agent that writes into an open dialog loses its text: {notice} {kept}')
 
 # 22 Dec 2026: every hand-off ended in space.select, so Simon's view jumped while he typed. The whole hand-off runs
 # against stand-ins for Herdr that keep the selected space and tab, live role and new role alike.
@@ -602,6 +614,7 @@ def test_one_resolver_says_who_is_handed_a_row():
             row('his', 't21', 'ask', status='simon'), row('config', scope='config'), row('asked', source='ask'),
             row('loose', 't60', 'handoff'), row('far', 'box/t4', 'handoff', pr=900), row('mine', 't11', 'handoff'),
             row('risk', 't11', 'handoff', report='RISK: the backfill lost rows'),
+            row('said', 't11', 'handoff', report='the live page contradicts the brief'),
             row('two', 't11', 'handoff', **{'from': 't21'}), row('timer', source='scheduled')]
     def given(me, rows=rows, fleet=fleet):
         with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
@@ -609,10 +622,11 @@ def test_one_resolver_says_who_is_handed_a_row():
         return {r['id']: r.get('up', '') for r in ar.handed(rows, live)}
     pay, standing, top = given('t20'), given('t10'), given('t1')
     check(set(pay) == {'merged-pay', 'his'}, f"a merged PR's live check goes to its area's session: {pay}")
-    check(set(standing) == {'merged-none', 'far', 'mine', 'risk'}, f"a PR no area holds goes to the standing area: {standing}")
+    check(set(standing) == {'merged-none', 'far', 'mine', 'risk', 'said'}, f"a PR no area holds goes to the standing area: {standing}")
     check(set(given('t30')) == {'config'}, f"the config row goes to config: {given('t30')}")
     check(top.get('gone') == 'its owner t99 is gone', f"an owner that is gone comes up with the reason: {top}")
     check(top.get('his') == 'needs Simon' and top.get('risk') == 'a risk', f"his rows and risks come up: {top}")
+    check('said' not in top, f"no set of phrases decides what comes up: {top}")
     check(top.get('loose') == 'its worker t60 is in no area' and top.get('two') == 'it crosses pay and pr-checks',
           f"a row no area holds, or two hold, comes up: {top}")
     check(top.get('asked') == '' and top.get('timer') == '', f"his own asks and the session's timers stay: {top}")

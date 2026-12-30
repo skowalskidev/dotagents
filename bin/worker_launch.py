@@ -1166,7 +1166,7 @@ REPORT_STEP = '\n\nWhere you report: '
 
 def report_step(parent, run):
     """Where a worker of an area lead or of the Orchestrator reports, as the last line of its brief: its parent's own
-    terminal. An area's lead starts its own workers, so its brief never names the Orchestrator."""
+    terminal. A finding that changes the plan, a risk or a parent that doesn't answer goes to the Orchestrator too."""
     import agent_roles
     live = agent_roles.seats(run=run) if os.environ.get('HC_TERMINAL_ID') else None
     me = (live or {}).get('me') or {}
@@ -1175,7 +1175,8 @@ def report_step(parent, run):
     boss = parent or me['address']
     if me['role'] == agent_roles.SUB:
         return (REPORT_STEP + f'your parent, the lead of area {me["area"]}, with `hc send {boss}` (from a server, the '
-                'full `parent` address that `hc get` shows). Never report to the Orchestrator or to Simon.')
+                'full `parent` address that `hc get` shows). A finding that changes the plan, a risk, or no answer in '
+                '10 minutes also goes to the Orchestrator (`agent_roles.py send orchestrator`). Never to Simon.')
     if not any(s['profile'] == me.get('profile') for s in live['subs'].values()):
         return ''
     return (REPORT_STEP + f'your parent, the Orchestrator, with `hc send {boss}`. It started you itself, an exception '

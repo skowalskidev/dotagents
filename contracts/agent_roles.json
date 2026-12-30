@@ -120,25 +120,22 @@
     "config": {"prefix": "Config", "owns": ["config changes", "config faults, wishes, contradictions and lessons"]}
   },
   "messages": {
-    "_doc": "Facts, results and questions may go between all agents of one profile; between profiles the existing Orchestrator route holds. Orders bind only the native parent; only native human input is Simon's. bin/agent_door.py reader() exempts agent, bot, job and file readers from length, shape and wording limits. Kinds are optional metadata inferred when possible. Missing labels and unclear urgency always go now. Known routine reports retain their existing summary times. Human exceptions live beside reader(), not in separate guards.",
+    "_doc": "Facts, results and questions may go between all agents of one profile; between profiles the existing Orchestrator route holds. Orders bind only the native parent; only native human input is Simon's. bin/agent_door.py reader() exempts agent, bot, job and file readers from length, shape and wording limits. Kinds are optional metadata inferred when possible. Every message goes at once. Human exceptions live beside reader(), not in separate guards.",
     "mode": "count",
-    "quiet_reports": {"enabled": true, "mode": "label-or-summary", "areas": ["config", "pr-checks", "after-merge"], "windows": ["11:45-12:30", "15:45-16:30", "19:45-20:30"]},
     "kinds": {
       "done": {
         "labels": [
           "DONE"
         ],
-        "description": "Finished with a proof link and nothing for the Top to do; it waits for the summary.",
-        "priority": 50,
-        "routine": true
+        "description": "Finished with a proof link and nothing for the Top to do.",
+        "priority": 50
       },
       "ready": {
         "labels": [
           "READY"
         ],
         "description": "A result the Top must act on now: merge, put to Simon, or release something or someone that waits; it still opens and checks the proof.",
-        "priority": 55,
-        "routine": false
+        "priority": 55
       },
       "blocked": {
         "labels": [
@@ -146,8 +143,7 @@
           "BLOCKER"
         ],
         "description": "Work cannot continue without a named missing action or dependency.",
-        "priority": 80,
-        "routine": false
+        "priority": 80
       },
       "question": {
         "labels": [
@@ -155,32 +151,28 @@
           "NEEDS SIMON"
         ],
         "description": "A human choice or input is required; name what is missing.",
-        "priority": 70,
-        "routine": false
+        "priority": 70
       },
       "risk": {
         "labels": [
           "RISK"
         ],
         "description": "A possible loss or harm that the Top must know about now.",
-        "priority": 90,
-        "routine": false
+        "priority": 90
       },
       "conflict": {
         "labels": [
           "CONFLICT"
         ],
         "description": "Two areas or orders need the Top to resolve their conflict.",
-        "priority": 85,
-        "routine": false
+        "priority": 85
       },
       "progress": {
         "labels": [
           "PROGRESS"
         ],
         "description": "Routine progress with no done proof, blocker, human question, risk or conflict.",
-        "priority": 10,
-        "routine": true
+        "priority": 10
       },
       "answer": {
         "labels": [
@@ -188,17 +180,15 @@
         ],
         "description": "The fact, verdict or choice the Orchestrator asked this sender for since its last ANSWER, or a question back.",
         "priority": 60,
-        "opening": true,
-        "routine": false
+        "opening": true
       },
       "summary": {
         "labels": [
           "SUMMARY"
         ],
-        "description": "Everything else since the last one, in one message per window; it names how many kept texts it covers.",
+        "description": "Several finished things in one message.",
         "priority": 100,
-        "opening": true,
-        "routine": false
+        "opening": true
       }
     }
   },

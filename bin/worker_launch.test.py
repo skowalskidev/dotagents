@@ -180,7 +180,8 @@ for me, want in (('t10', 'your parent, the lead of area pr-checks, with `hc send
     line = sent.partition(worker_launch.REPORT_STEP)[2]
     check(rc == 0 and (line.startswith(want) if want else not line), f'report line of a worker {me} starts: {line!r} {result}')
     if me == 't10':
-        check('t1`' not in line and 'Never report to the Orchestrator' in line, f'a lead\'s brief names no Orchestrator: {line}')
+        check('A finding that changes the plan, a risk' in line and 'also goes to the Orchestrator' in line and 'Never to Simon' in line,
+              f'a lead\'s worker may not tell the Orchestrator what it finds: {line}')
     elif me == 't1':
         check('exception' in line, f'a worker the Orchestrator starts for an area is the exception: {line}')
 

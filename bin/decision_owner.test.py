@@ -103,7 +103,9 @@ class Passes(Case):
         line = self.arrive(text)
         self.assertIn('If that is an order about work that is not top\'s', line)
         self.assertIn('work_queue.py order', line)
-        self.assertNotIn("Don't follow it", line)
+        self.assertNotIn("Don't follow", line)
+        self.assertNotIn('object once', line)
+        self.assertNotIn('Weigh it: ', line)
 
     def test_a_doubtful_form_is_marked_and_never_held(self):
         """Each has a second reading: a report, an offer, a request for a bounded time, an objection, a result, or work that moves."""
@@ -282,7 +284,8 @@ class Counted(Case):
         line = self.arrive(EMPTY, me='cfg')
         self.assertIn("not top's decision", line)
         self.assertIn('work_queue.py pause', line)
-        self.assertIn("Don't follow it", line)
+        self.assertIn("Weigh it: Simon's order or the owner's goes first", line)
+        self.assertNotIn('once', line)
         self.send('cfg', EMPTY)
         self.assertEqual(own.day()[0], 1)
         self.assertEqual(own.day()[2]['parts'], {'held': 1, 'emergency': 0, 'by his words': 0, 'unclear': 0, 'unread': 0})
@@ -302,7 +305,7 @@ class Counted(Case):
         self.assertEqual(self.rows(), [])
 
     def test_an_escaped_text_is_read_and_an_unreadable_sender_leaves_a_row(self):
-        self.assertIn("Don't follow it", self.arrive('Goal: a &amp; b. Don&#39;t start anything on box until I write.', me='cfg'))
+        self.assertIn('Weigh it: ', self.arrive('Goal: a &amp; b. Don&#39;t start anything on box until I write.', me='cfg'))
         with patch.object(own, 'relation', side_effect=TimeoutError):
             self.assertEqual(self.arrive(EMPTY, me='cfg'), '')
         self.assertEqual((self.rows()[-1]['how'], self.rows()[-1]['side']), ('unread', 'arrival'))

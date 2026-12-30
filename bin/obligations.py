@@ -286,15 +286,9 @@ NEXT_PLACEHOLDERS = {''.join(c for c in step.lower() if c.isalpha())
                      for step in ('later', TYPED_NEXT, LEDGER_NEXT, SYMPTOM_NEXT)}
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
 TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
-QUIET_LISTS = True  # an Orchestrator gets the "rows new or changed" list in the windows of bin/quiet_reports.py; its `off` command ends that
-RISK_WORDS = (r'money|passwords?|secrets?|credentials?|api keys?|leak(?:s|ed|ing)?|data loss|locked out|outage|'
-              r'lost (?:\d+ )?(?:orders?|rows?|records?|data|customers?|users?|payments?)|(?:orders?|rows?|records?|users?|payments?|files?) (?:was|were|got|are) (?:deleted|lost|wiped)|'
-              r'tokens? (?:was |were |is |are |got )?(?:printed|exposed|public)|'
-              r"(?:sees?|saw|shows?|shown|reads?|opens?|gets?)\b[^.;\n]{0,40}\b(?:another|other|someone else's) (?:customer|user|account|client)'?s?|"
-              r"(?:site|app|server|api|database|checkout|login|production|prod|page|service)\b[^.;\n]{0,20}\b(?:is|are|was|were|went|goes) down")  # with agent_setup.deep_text, for live_risk
 REPORT_MAX = 4000  # retired truncation marker, used only to recover/protect historical cut rows; new reports stay whole
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
-ALERT_NAMED = (20, 5)  # of one summary: his asks, then the rest
+ALERT_NAMED = 20  # of his asks and of the rest, in one summary; it says how many more there are and where
 WINDOW_H = 48  # ledger threads untouched longer than this are counted, listed with --all
 SELF = {"t1", "me", "self", "orchestrator", "claude", "this session"}
 SIMON = {"simon", "you"}
@@ -3248,30 +3242,15 @@ def rehome(root, rows, live, now):
     return wrote
 
 
-def quiet_hours(root, now):
-    """What holds the list to an Orchestrator back (25 Dec 2026: three lists in two hours held nothing new): (start of the open window of
-    bin/quiet_reports.py or None, his sleep order stands, ids of his dropped asks). None when nothing may be held, a fault in here included."""
-    import datetime as dt
+def his_sleep(root, now):
+    """(his sleep order stands, ids of his dropped asks): while he sleeps, a row that only waits for his answer stays off an Orchestrator's
+    list. (False, set()) when either cannot be read: a row too many costs less than a lost one."""
     try:
-        import agent_door, machine_allocator, quiet_reports
-        rules = agent_door.table()
-        if not (QUIET_LISTS and quiet_reports.enabled(rules)):
-            return None
-        tz = quiet_reports.zone() or dt.datetime.fromtimestamp(now).astimezone().tzinfo
-        span = quiet_reports.windows(now, rules, tz)[0]
+        import machine_allocator
         asleep = machine_allocator.quiet_active(machine_allocator.read_quiet(machine_allocator.quiet_order_path()), now)
-        return span[0].timestamp() if span else None, asleep, {r['id'] for r in dropped_parts(root, now)}
-    except (Exception, SystemExit):  # noqa: BLE001  a list too many costs less than a lost one
-        return None
-
-
-def live_risk(row):
-    """Does the row name money, access, data or production? The Deep words (bin/agent_setup.py) and the ones they miss. A PR's own check
-    names production by its form, so there the word alone says nothing."""
-    import agent_setup
-    text = f"{row.get('item') or ''}\n{row.get('next') or ''}"
-    words = RISK_WORDS if row.get('source') == 'product' else RISK_WORDS + '|prod|production'
-    return bool(agent_setup.deep_text(text) or re.search(r'(?i)\b(?:' + words + r')\b', text))
+        return (True, {r['id'] for r in dropped_parts(root, now)}) if asleep else (False, set())
+    except (Exception, SystemExit):  # noqa: BLE001
+        return False, set()
 
 
 # The step itself opens with the wait. A wait named later in it is one part of work somebody has to do, and that row goes out.
@@ -3331,8 +3310,8 @@ def alert_overdue(root, send, now=None, mine=None):
     Orchestrator of the profile of the chat it came from, else the root's own (bin/agent_roles.py home). A row an area
     was told and left unchanged for agent_roles.SILENT_S goes to the Orchestrator. It tells what is new or changed: his asks first, and one of his is receipted only when
     a delivered summary named it, in the same journal. `open --all` keeps every row.
-    An Orchestrator's list waits for a window (quiet_hours); one of his asks that was dropped and a row with a live risk go at once, and
-    what waits for his answer stays off while he sleeps. What is held has no receipt, so the next list counts it. Leads get theirs as before.
+    While he sleeps, what waits for his answer stays off an Orchestrator's list, one of his asks that was dropped excepted. It has no
+    receipt, so the next list counts it.
     send(root, text[, profile]) answers True (delivered), False (nothing was typed) or anything else (it may have gone out).
     `mine` names the profiles this pass may write for (bin/supervisor.py overdue_pass), None for all: what another one hears is left as it
     is, with no receipt, for a pass of that profile, and the ledger's own upkeep is left to the profile it belongs to."""
@@ -3422,32 +3401,24 @@ def alert_overdue(root, send, now=None, mine=None):
             elif item[0].get('source') == 'product':
                 continue
         groups.setdefault(target,[]).append(item)
-    attempted, unconfirmed = {}, {}
+    attempted = {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
         if r.get('t') == 'overdue-alert':
             attempted[r.get('to','')] = max(attempted.get(r.get('to',''),0),r.get('ts',0))
-            unconfirmed[r.get('to','')] = bool(r.get('unconfirmed'))
     told = _confirm_alerts(root,send,now,out,heard)
     # Whoever got a message in this pass gets the rest in the next one.
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
-    quiet = quiet_hours(root, now)
+    asleep, dropped = his_sleep(root, now)
     for target, items in sorted(groups.items()):
         if not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
-        if quiet and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
-            window, asleep, dropped = quiet
-            try:
-                kept = [i for i in items if i[0]['id'] in dropped  # what waits for his answer names money or production more often than not
-                        or (window is not None and not asleep if waits_for_his_answer(i[0]) else window is not None or live_risk(i[0]))]
-            except Exception:  # noqa: BLE001  a row the filter cannot read stops no list: all of it goes, as before
-                kept = items
+        if asleep and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
+            kept = [i for i in items if i[0]['id'] in dropped or not waits_for_his_answer(i[0])]
             if len(kept) < len(items): out['held'] = 1
             if not kept: continue
             items = kept
-            if window is not None:  # one list in each window; one sent before it opened takes nothing from it
-                gap = gap and (last >= window or unconfirmed[target])
         if target in busy or gap:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
@@ -3572,20 +3543,21 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    shown = his[:ALERT_NAMED[0]] + rest[:ALERT_NAMED[1]]
+    shown = his[:ALERT_NAMED] + rest[:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
     lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
              + f"; {len(his)} of the {due} are asks he typed; {unknown} with unknown fields."]
     for row,_,known in shown:
-        ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=100).split()[:12])
+        ask = ' '.join(scrub(str(row.get('item') or 'unknown ask'),limit=300).split())
         missing = row['note'] if row.get('note') else 'unknown evidence or next check' if not known else 'no proof yet; check overdue' if not row.get('evidence') else 'check overdue'
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
-    lines.append('List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
+    more = due - len(shown)
+    lines.append((f'{more} more are not named here. ' if more else '')+'List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
-    named = {row['id']:version for row,version,_ in his[:ALERT_NAMED[0]] + rest}  # the rest of his asks wait for the next one
+    named = {row['id']:version for row,version,_ in his[:ALERT_NAMED] + rest}  # the rest of his asks wait for the next one
     last = last_sent(store_rows(root), 'overdue-alert').get(target, {})
     if last.get('unconfirmed'): _log_alert(now,False,len(last['waiting']),0)  # typed a whole gap ago, and never taken
     reached = False; out['attempts'] += 1
@@ -4898,6 +4870,7 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
     if reports is None:
         reports = handoffs(prompt)
     if not reports:return []
+    import agent_roles
     orders = None
     made, existing = [], None
     for sender, text in reports:
@@ -4948,6 +4921,84 @@ def record_handoffs(root, prompt, session="", reports=None, _request_mode=None):
         if existing is not None:
             existing.append(row)
     return made
+
+
+FINDINGS = Path(".context") / "findings.jsonl"
+FINDINGS_SHOWN = 9000  # characters with the rest of the start context: past 10,000 Claude Code hands over 2,000 and a file's name
+
+
+def agent_messages(prompt):
+    """[(sender, text)] of every message another agent wrote into this prompt. The daily lists and a subagent's own hand-back are none."""
+    out = []
+    for m in BLOCK_RE.finditer(report_prompt(prompt)) if '<' in (prompt or '') else ():
+        body, sender = m.group(3).strip(), FROM_RE.search(m.group(2) or "")
+        if m.group(1).lower() != 'task-notification' and body and not NET_LIST.match(body) and not body.startswith('[Subagent hand-back]'):
+            out.append((sender.group(1) if sender else m.group(1).lower(), body))
+    return out
+
+
+def findings_store(root, change):
+    """Run `change` over the kept messages of this root under their lock and write what it returns. They are no rows of the store: nobody is
+    reminded of each, and a day with hundreds of them never slows the reading of open work."""
+    import fcntl
+    path = Path(root) / FINDINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        rows = []
+        for line in path.read_text(encoding='utf-8').splitlines() if path.exists() else ():
+            with contextlib.suppress(ValueError):
+                rows.append(json.loads(line))
+        kept = change(rows)
+        if kept is not None:
+            import atomic_file
+            atomic_file.write_text(path, ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in kept), mode=0o600, encoding='utf-8')
+        return rows
+
+
+def note_findings(root, session, messages):
+    """Keep each message whole for the WINDOW_H hours it is news: after a compaction it was gone, whatever it said."""
+    if not messages:
+        return
+    import fcntl
+    path = Path(root) / FINDINGS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [dict(id='f' + uuid.uuid4().hex[:6], ts=_now(), session=session, owner=os.environ.get('HC_TERMINAL_ID') or 'orchestrator',
+                 **{'from': sender}, text=text) for sender, text in messages]
+    with open(path.with_name(path.name + '.lock'), 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with open(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), 'a', encoding='utf-8') as out:
+            out.write(''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in rows))
+
+
+def told_whole(row):
+    return f"[{row['id']}] {row['from']} to {row['owner']}, {time.strftime('%d %b %H:%M %Z', time.localtime(row['ts']))}\n{row['text']}\n"
+
+
+def recent_findings(root):
+    """The messages of the last WINDOW_H hours; an older one drops off here, and nobody has to close any."""
+    fresh = lambda rows: [r for r in rows if _now() - r['ts'] < WINDOW_H * 3600]  # noqa: E731
+    return fresh(findings_store(root, fresh))
+
+
+def findings_note(root, session, terminal='', room=FINDINGS_SHOWN):
+    """What other agents wrote to this chat in the last WINDOW_H hours, whole, newest first, for a chat that starts again with less memory."""
+    if not (Path(root) / FINDINGS).exists():
+        return ''
+    mine = [r for r in recent_findings(root) if r['session'] == session or terminal and r['owner'] == terminal][::-1]
+    if not mine:
+        return ''
+    import shlex
+    shown, size = [], 0
+    for text in map(told_whole, mine):
+        size += len(text)
+        if size > room:
+            break
+        shown.append(text)
+    left = len(mine) - len(shown)
+    return '\n'.join([f"WHAT OTHER AGENTS WROTE TO YOU in the last {WINDOW_H} hours: {len(mine)}, newest first. Any may change the plan, the order or a decision."]
+                     + ([f"{left} do not fit here; read them whole: `python3 ~/.agents/bin/obligations.py findings {' '.join(r['id'] for r in mine[len(shown):])}"
+                         f" --root {shlex.quote(str(root))}`"] if left else []) + shown)
 
 
 def scan_worker_requests(snapshot):
@@ -5674,14 +5725,18 @@ def capture_prompt(payload):
     program = typed_messages.headless()  # a program's words are no ask, symptom or cancellation of his
     if not program:
         list_in_background(payload)
-    reports = handoffs(prompt)
+    reports, heard = handoffs(prompt), [] if program else agent_messages(prompt)
     cancel = sid and not program and CANCEL_SYMPTOM.fullmatch(prompt.strip())
     symptom = reported_symptom(prompt) if sid and not cancel and not program else ""
-    if not (reports or symptom or cancel):
+    if not (reports or heard or symptom or cancel):
         return
     root = _root(payload.get("cwd"))
     if reports:
         record_handoffs(root, prompt, sid, reports)
+    try:
+        note_findings(root, sid, heard)
+    except OSError:
+        pass  # the message itself is in the chat; only its copy is missing
     if symptom:
         capture_symptom(root, sid, os.environ.get("HC_TERMINAL_ID"), symptom)
     elif cancel:
@@ -6055,7 +6110,12 @@ def prompt_context(payload):
         shown = '\n'.join(filter(None,(landing_result,footer)))
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': shown}}) if shown else ''
     context = quiet_context(root, sid, "obligations", findings)
-    context = "\n".join(filter(None, (context, inbox_note, pending_context(root, sid), footer, landing_result)))
+    heard, waiting = '', pending_context(root, sid)
+    if ev == "SessionStart":
+        with contextlib.suppress(OSError):
+            rest = sum(len(part or '') + 1 for part in (context, inbox_note, waiting, footer, landing_result))
+            heard = findings_note(root, sid, os.environ.get("HC_TERMINAL_ID", ""), FINDINGS_SHOWN - rest)
+    context = "\n".join(filter(None, (context, heard, inbox_note, waiting, footer, landing_result)))
     if context:
         return json.dumps({"hookSpecificOutput": {"hookEventName": ev, "additionalContext": context}})
     return ""
@@ -8009,6 +8069,9 @@ def main(argv):
     o.add_argument("--all", action="store_true")
     o.add_argument("--json", action="store_true")
     o.add_argument("--session", default="")
+    heard = sub.add_parser("findings", help="what other agents wrote to a chat here in the last 48 hours, whole")
+    heard.add_argument("ids", nargs="*")
+    heard.add_argument("--root")
     ad = sub.add_parser("add")
     ad.add_argument("item")
     ad.add_argument("--next", required=True)
@@ -8375,6 +8438,11 @@ def main(argv):
         root = _root(a.root, explicit=True)
         transcript = a.transcript or session_transcript(a.session, root)
         print(json.dumps(register_relayed(root, a.session, a.ask, transcript, a.after, a.next)))
+        return 0
+    if a.cmd == "findings":
+        for r in recent_findings(_root(a.root, explicit=True)):
+            if not a.ids or r['id'] in a.ids:
+                print(told_whole(r))
         return 0
     if a.cmd in ("open", "add", "close", "block"):
         root = _root(a.root, explicit=True)

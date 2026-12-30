@@ -672,13 +672,13 @@ def health_pass(root, owner):
     return ()
 
 
-def kept_reports(root, sid):
-    """Kept reports that no SUMMARY took in go out by themselves (bin/quiet_reports.py flush). An alert that holds comes back at each
-    look in the same words; the staged context hands it out once, and tries again when it could not be staged."""
+def lost_messages(root, sid):
+    """Messages between agents that did not get through go out again (bin/session-reaper.py relay_lost). One that stays undelivered is
+    told in the same words at each look; the staged context hands it out once, and tries again when it could not be staged."""
     import obligations
-    import quiet_reports
-    for text in quiet_reports.flush():  # a producer each: a later alert must not replace one that nobody has read yet
-        obligations.queue_context(root,sid,'kept-reports '+text,[text])
+    reaper = obligations._sibling('_session_reaper','session-reaper.py')
+    for text in reaper.relay_lost(time.time()).get('late') or ():  # a producer each: a later alert must not replace one that nobody has read yet
+        obligations.queue_context(root,sid,'lost-messages '+text,[text])
     return ()
 
 
@@ -721,10 +721,15 @@ def fleet_command(cmd, root, sid):
             import session_rotate
             session_rotate.start_finish()
             return ()
+        def orders():
+            import decision_ledger
+            decision_ledger.retry_sync(root)
+            return ()
         collectors = [('fleet',sample_fleet)]
         if cmd=='fleet-sample':
-            # First: with nothing due it reads a few small files, and a slow fleet reading must not cost a kept report its turn.
-            collectors.insert(0,('kept-reports',lambda:kept_reports(root,sid)))
+            # First: with nothing lost it is one short read, and a slow fleet reading must not cost a message its turn.
+            collectors.insert(0,('lost-messages',lambda:lost_messages(root,sid)))
+            collectors.insert(1,('orders',orders))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
                                ('restarts',restarts)])

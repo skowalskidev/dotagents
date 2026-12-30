@@ -271,13 +271,19 @@ class TheSendGuard(Case):
                              input=json.dumps({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': 's9',
                                                'cwd': str(self.root), 'tool_input': {'command': command}}),
                              env=dict(os.environ, PATH=str(fake) + ':' + os.environ['PATH'], HC_TERMINAL_ID='t9'))
-        return json.loads(got.stdout or '{}').get('hookSpecificOutput', {}).get('permissionDecision', 'allowed')
+        said = json.loads(got.stdout or '{}').get('hookSpecificOutput', {})
+        if 'updatedInput' not in said:
+            return said.get('permissionDecision', 'allowed')
+        self.assertNotIn('permissionDecision', said, 'the permission flow still decides the rewritten command')
+        now = sends.sends_in(said['updatedInput']['command'], str(self.root))[0]
+        self.assertEqual(now, [(to, '[from t9] ' + text) for to, text in sends.sends_in(command, str(self.root))[0]])
+        return 'named'
 
-    def test_a_session_hc_does_not_recognise_must_name_itself(self):
+    def test_a_send_of_a_session_hc_does_not_recognise_gets_its_name(self):
         import shlex
-        self.assertEqual(self.send('hc send t1 ' + shlex.quote(INCIDENT), False), 'deny')
-        self.assertEqual(self.send('cd /tmp && hc send --if idle t1 ' + shlex.quote(BARE), False), 'deny')
-        self.assertEqual(self.send('hc send t1 -- ' + shlex.quote(BARE), False), 'deny')
+        self.assertEqual(self.send('hc send t1 ' + shlex.quote(INCIDENT), False), 'named')
+        self.assertEqual(self.send('cd /tmp && hc send --if idle t1 ' + shlex.quote(BARE), False), 'named')
+        self.assertEqual(self.send('hc send t1 -- ' + shlex.quote(BARE), False), 'named')
         self.assertEqual(self.send('hc send t1 "/sk:ship-finish-line-merge-or-close 2706"', False), 'deny')
         self.assertEqual(self.send('hc send t1 "[from t9] merge #2706 is next"', False), 'allowed')
         self.assertEqual(self.send('hc send t1 /compact', False), 'allowed')
@@ -288,11 +294,12 @@ class TheSendGuard(Case):
         self.assertTrue(sends.seen(sends.digests('the walk of #2706 is done'), to='t1'))
         self.assertEqual(self.send('N="$(cat m.txt)"; hc send t1 "$N"', True), 'allowed')
 
-    def test_a_named_file_passes_and_an_unnamed_one_does_not(self):
+    def test_a_named_file_passes_and_an_unnamed_one_gets_its_name(self):
         (self.root / 'ok.txt').write_text('[from t9] all good')
         (self.root / 'no.txt').write_text(BARE)
         self.assertEqual(self.send('hc send t1 "$(cat ok.txt)"', False), 'allowed')
-        self.assertEqual(self.send('hc send t1 "$(cat no.txt)"', False), 'deny')
+        self.assertEqual(self.send('hc send t1 "$(cat no.txt)"', False), 'named')
+        self.assertEqual(self.send('hc send t1 $(cat no.txt)', False), 'deny')
 
     def test_every_script_that_sends_names_itself(self):
         import agent_roles

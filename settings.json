@@ -76,7 +76,7 @@
           {
             "type": "command",
             "command": "$HOME/.agents/hooks/merge-record-guard.py",
-            "timeout": 15
+            "timeout": 30
           }
         ]
       }

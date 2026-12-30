@@ -36,6 +36,7 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import functools
 import datetime as dt
 import json
@@ -530,23 +531,23 @@ def taken(address, text, since, session=None):
 
 def dispatch(address, text, typed=False, **kwargs):
     """Pending receipts deduplicate retries. Recovery stays a normal native-reviewed command. `typed`: an agent wrote this text
-    into a command, so the label rule of bin/quiet_reports.py holds; a program's own message always goes."""
+    into a command, so it is read for an order past its owner (bin/decision_owner.py)."""
     import atomic_file
     path = pending_path(address, text)
     try:
         pending = json.loads(path.read_text())
     except (OSError, ValueError):
         pending = {}
+    label = pending.get('label') or ''  # a retry looks for the words as they went out
+    text = label + text
     if pending:
         kwargs.update(before=pending.get('before'), already_sent=True, observe_only=True, receipt=pending.get('receipt'))
-    unnamed = [] if pending or kwargs.get('already_sent') else untagged_sender(text, to=address)
-    if unnamed:
-        return {'delivered': False, 'address': address, 'next': unnamed[0]}
+    if not (pending or kwargs.get('already_sent')) and untagged_sender(text, to=address):
+        if text.lstrip().startswith('/'):  # a label would turn the command into plain text
+            return {'delivered': False, 'address': address, 'next': untagged_sender(text, to=address)[0]}
+        label = sender_label()
+        text = label + text
     if typed and not pending:
-        import quiet_reports
-        waits = quiet_reports.refusal(address, text)
-        if waits:
-            return {'delivered': False, 'refused': True, 'address': address, 'next': waits}
         import decision_owner
         beside = decision_owner.refusal(address, text, seconds=decision_owner.SEARCH_S)  # a command may wait for the search of his words; a hook may not
         if beside:
@@ -575,16 +576,12 @@ def dispatch(address, text, typed=False, **kwargs):
             agent_door.check(address,text,get=metadata)
         except Exception:
             pass  # Counter failure cannot lose a send or its pending receipt.
-    if typed and not pending and (result.get('delivered') or result.get('pending')):
-        waiting = quiet_reports.settle(address, text, proved=bool(result.get('delivered') or result.get('receipt')))
-        if waiting:
-            result['kept_texts'] = waiting
     if result.get('pending'):
         at = pending.get('at', time.time())
         # Send age says nothing about progress. The shared observer owns WEDGED deadlines.
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_file.write_text(path, json.dumps(dict(at=at, before=result.get('before'),
-                                                   created_ms=result.get('created_ms'), receipt=result.get('receipt'))), mode=0o600)
+                                                   created_ms=result.get('created_ms'), receipt=result.get('receipt'), label=label)), mode=0o600)
         return result
     path.unlink(missing_ok=True)
     if not result['delivered']:
@@ -637,6 +634,27 @@ def untagged_sender(text, get=None, to=''):
         f'hc does not recognise the session in {to}' if to and (get or hc_json)(['get', to]).get('reported') is False else ''
     return why and [UNTAGGED + ': ' + why + ', so the receiver would read this as typed by Simon. Start the text '
                     'with "[from <your session name>] " and send it again.'] or []
+
+
+def sender_label(session='', get=None):
+    """'[from <name>] ' of this session: its terminal's name, else its address, else its session."""
+    terminal = os.environ.get('HC_TERMINAL_ID') or ''
+    name = (get or hc_json)(['get', terminal]).get('name') if terminal else ''
+    name = re.sub(r'[^\w.:/ -]+', ' ', str(name or terminal or 'session ' + (session[:8] or 'unknown'))).strip()
+    return f'[from {name or "session"}] '
+
+
+SEND_TEXT = re.compile(r'''\bhc\s+send\s+(?:--(?:if|timeout)\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*(?:"[^"\s]+"|'[^'\s]+'|[^\s"'-]\S*)\s+(?:--(?:if|timeout)\s+\S+\s+|--?[\w-]+(?:=\S+)?\s+)*["'](?!\s*(?:\[from |/))''')
+
+
+def with_label(command, sent, label, cwd=''):
+    """The command with the label at the head of each `hc send` text that has none, or '' when it can't be proven that exactly those
+    texts changed and nothing else."""
+    import agent_sends
+    new, count = SEND_TEXT.subn(lambda m: m.group() + label, command)
+    wanted = [(to, text if NAMED.match(text) else label + text) for to, text in sent]
+    changed = sum(not NAMED.match(text) for _, text in sent)
+    return new if count == changed and agent_sends.sends_in(new, cwd)[0] == wanted else ''
 
 
 def report_flags(text, timezone=None):
@@ -721,32 +739,97 @@ def is_lost_file(path):
     return path.startswith('/') and '..' not in parts and parts[-4:-1] == ('state', 'worker-liveness', 'lost-reports') and path.endswith('.json')
 
 
-def lost_report(payload, run=subprocess.run, get=None):
-    """A worker's message that hc refused is kept and marked on its own terminal, so the home machine's cleanup pass hands
-    it to whoever leads now. WHY (22 Dec 2026): asus/t9c finished #1757, hc there would not send to the Orchestrator's new
-    address, and nobody knew until its terminal had ended. A leader's failed send to its own worker is no report."""
+LOST_KEEP_S = 30 * 86400  # as long as bin/state_retention.py keeps a file here
+
+
+def lost_dir():
+    return state_dir() / 'lost-reports'
+
+
+def lost_rows(data):
+    """The kept texts of one file. A worker's machine that is behind still writes a single one."""
+    return data if isinstance(data, list) else [data] if isinstance(data, dict) else []
+
+
+def keep_texts(sender, texts):
+    """Keep messages that did not get through, [{to, text, at}], whole, in the sender's own file. bin/session-reaper.py relay_lost hands
+    each one over once. Returns the file."""
+    import atomic_file
+    path = lost_dir() / (re.sub(r'[^\w-]', '_', sender) + '.json')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with open(path.parent / '.lock', 'a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            rows = lost_rows(json.loads(path.read_text(encoding='utf-8')))
+        except (OSError, ValueError):
+            rows = []
+        rows = [r for r in rows if time.time() - r.get('at', 0) < LOST_KEEP_S]
+        rows += [r for r in (dict(t, **{'from': sender}) for t in texts) if r not in rows]
+        atomic_file.write_text(path, json.dumps(rows, ensure_ascii=False), mode=0o600, encoding='utf-8')
+    return path
+
+
+def take_over_kept():
+    """The texts the summary windows still held when they ended (30 Dec 2026) go the way of every undelivered message. Each file
+    ends once its texts stand there. Returns a line for each file that could not be read; that one stays."""
+    import agent_door
+    unread = []
+    for path in sorted((agent_door.state_dir() / 'kept').glob('*.json')):
+        with open(path.with_suffix('.lock'), 'a') as lock:  # an older program may still be sending from it
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            try:
+                box = json.loads(path.read_text(encoding='utf-8'))
+                texts = [dict(to=k['to'], text=k['text'], at=k['at'], profile=box.get('profile') or '') for k in box['kept']]
+                if texts:
+                    keep_texts(box['sender'], texts)
+                path.unlink()
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                unread.append(f'the kept reports in {path} cannot be read ({type(error).__name__}); they stay there')
+    return unread
+
+
+def hand_over_now(start=subprocess.Popen):
+    """One hand-over in the background; the five-minute watch does the same."""
+    try:
+        start([sys.executable, str(Path(__file__).with_name('session-reaper.py')), 'relay-lost'], start_new_session=True,
+              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        pass
+
+
+def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
+    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. Returns what the sender is told: without
+    the mark only this machine's own look finds them, and a server has none."""
+    path = keep_texts(me or 'program', texts)
+    try:
+        import machine_allocator
+        marked = bool(me) and machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True,
+                                                       text=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        marked = False
+    hand_over_now(start)
+    return ("It is saved and goes out by itself: to that terminal once it takes input, else to whoever leads now. Don't send it again."
+            if marked else 'It is saved, but its terminal could not be marked for the home machine.')
+
+
+def lost_report(payload, run=subprocess.run, get=None, start=subprocess.Popen):
+    """Every message of a command that hc refused is kept, marked on its sender's terminal and handed over at once: to the same terminal
+    when it takes input again, else to whoever leads now. WHY (22 Dec 2026): a worker on another machine finished a pull request, hc
+    there would not send to the Orchestrator's new address, and nobody knew until its terminal had ended. Which of two sends failed is
+    unknown, so both are kept; the hand-over skips one that arrived. A leader's word to its own worker is no report."""
     me, error = os.environ.get('HC_TERMINAL_ID'), str(payload.get('error') or payload.get('tool_response') or '')
     if not me or not NOT_DELIVERED.search(error):
         return ''
     import agent_sends
-    import atomic_file
     get = get or (lambda address: hc_json(['get', address], timeout=3))
     sent, _ = agent_sends.sends_in((payload.get('tool_input') or {}).get('command', ''), payload.get('cwd') or '')
-    lost = [(to, text) for to, text in sent if text.strip()]
-    if len(lost) != 1 or not get(me).get('parent') or get(lost[0][0]).get('parent') == me:  # with two sends, which failed is unknown
+    lost = [(to, text) for to, text in sent if text.strip() and get(to).get('parent') != me]
+    if not lost:
         return ''
-    path = state_dir() / 'lost-reports' / (re.sub(r'[^\w-]', '_', me) + '.json')
-    path.parent.mkdir(parents=True, exist_ok=True)
-    atomic_file.write_text(path, json.dumps({'to': lost[0][0], 'text': lost[0][1], 'at': time.time()}), mode=0o600)
-    try:
-        import machine_allocator
-        marked = machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True, text=True,
-                                          timeout=5).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        marked = False
-    return ('REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
-        lost[0][0], 'It is saved, and the cleanup pass on the home machine hands it to the Orchestrator within about 30 minutes.'
-        if marked else 'It could not be marked for a later hand-over.'))
+    now = time.time()
+    kept = keep_and_hand_over(me, [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(lost)], run, start)
+    return 'REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
+        ', '.join(dict.fromkeys(to for to, _ in lost)), kept)
 
 
 def count_sends(sent, budget_s=2):
@@ -765,13 +848,12 @@ def count_sends(sent, budget_s=2):
 
 
 def native_message_result(payload):
-    """Bookkeeping after SendMessage; no label rule, length rule, note or refusal."""
+    """The count after SendMessage; no label rule, length rule, note or refusal."""
     if payload.get('hook_event_name')!='PostToolUse' or payload.get('is_error'):
         return
     try:
         import agent_roles
         import agent_door
-        import quiet_reports
         me=os.environ.get('HC_TERMINAL_ID')
         if not me or agent_roles.role_of(me)!=agent_roles.SUB:
             return
@@ -782,13 +864,7 @@ def native_message_result(payload):
         text=str(given.get('message') or given.get('content') or '')
         if not to or not text:
             return
-        response=payload.get('tool_response')
-        if isinstance(response,str):
-            try:response=json.loads(response)
-            except ValueError:response={}
-        proved=isinstance(response,dict) and (response.get('success') is True or response.get('delivered') is True)
         agent_door.check(to,text)
-        quiet_reports.settle(to,text,proved=proved,transcript=str(payload.get('transcript_path') or ''))
     except Exception as error:
         from config_events import record_hook_error
         record_hook_error('bin/worker_liveness.py',error)
@@ -803,30 +879,24 @@ def send_hook(payload):
         return lost_report(payload) if 'hc send' in command else ''
     if payload.get('hook_event_name') == 'PreToolUse' and 'hc send' in command:
         import agent_sends
-        read, others = agent_sends.sends_read(command, payload.get('cwd') or '')
-        sent = [(to, text) for to, text, _ in read]
+        sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
-            return unnamed
+            # Codex runs the command as it was typed: its adapter (bin/agent_runtime.py) passes no rewrite on.
+            new = '' if os.environ.get('AGENT_HOOK_HOST') == 'codex' else \
+                with_label(command, sent, sender_label(str(payload.get('session_id') or '')), payload.get('cwd') or '')
+            if not new:
+                return unnamed
+            agent_sends.note(sent)  # should another hook's rewrite win, the bare text is still known as an agent's
+            payload['relabelled'] = command = new
+            sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
         import machine_allocator
         held = next((why for to, _ in sent for why in [machine_allocator.restart_holds([to])] if why), '')
         if held:
             return held + ' Nothing of this command ran.'
-        import quiet_reports
-        waits = [why for to, text, computed in read for why in [quiet_reports.refusal(to, text, computed=computed)] if why]
-        if waits:  # before the note: a text that never left is no agent's message
-            return '\n'.join(waits) + ' Nothing of this command ran.'
         agent_sends.note(sent + [('', text) for text in others])  # first: it tells an agent's text from Simon's words
         count_sends(sent)
-    said, waiting = str(payload.get('tool_response') or ''), []
-    if payload.get('hook_event_name') == 'PostToolUse' and 'hc send' in command and not NOT_DELIVERED.search(said):
-        import agent_sends
-        import quiet_reports
-        sent = agent_sends.sends_in(command, payload.get('cwd') or '')[0]
-        # one receipt per send, or the kept texts stay kept: a background or silenced send proves nothing
-        waiting = [quiet_reports.settle(to, text, proved=len(re.findall(r'"turn"\s*:\s*\d', said)) >= len(sent),
-                                        transcript=str(payload.get('transcript_path') or '')) for to, text in sent]
-    return '\n'.join(filter(None, [*waiting[-1:], observed(payload, command)]))
+    return observed(payload, command)
 
 
 def observed(payload, command):
@@ -986,7 +1056,14 @@ def main(argv: list) -> int:
         try:
             payload = json.loads(sys.stdin.read() or "{}")
             out = send_hook(payload)
-            if out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
+            new = payload.get('relabelled')
+            if new and not out.startswith('NOT SENT: '):
+                # No permissionDecision: the normal permission flow still decides the rewritten call.
+                out = '\n'.join(filter(None, ['Your name was put in front of the message, because the receiver could not see who sends it. '
+                                                  'If auto mode denies the call for that change, send it again with the name in front: ' + new[:2000], out]))
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'additionalContext': out,
+                                                         'updatedInput': {**payload['tool_input'], 'command': new}}}))
+            elif out and payload.get('hook_event_name') in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
                 body = {'additionalContext': out}
                 if out.startswith((UNTAGGED, 'NOT SENT: ')):
                     body = {'permissionDecision': 'deny', 'permissionDecisionReason': out}

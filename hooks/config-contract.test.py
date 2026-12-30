@@ -1714,7 +1714,7 @@ def check_pr_status_covers_all_authored_open_prs() -> None:
 
 
 def check_asks_resurface_and_roles_route() -> None:
-    for test in ("obligations.test.py", "raw_words.test.py", "agent_roles.test.py", "agent_door.test.py", "decision_owner.test.py", "quiet_reports.test.py", "auditor.test.py", "observed_progress.test.py", "ask_binding.test.py", "ask_audit.test.py", "ask_score.test.py"):
+    for test in ("obligations.test.py", "raw_words.test.py", "agent_roles.test.py", "agent_door.test.py", "decision_owner.test.py", "auditor.test.py", "observed_progress.test.py", "ask_binding.test.py", "ask_audit.test.py", "ask_score.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)])
         check(result.returncode == 0, f"bin/{test} failed:\n" + result.stdout[-2000:] + result.stderr[-1000:])
 
@@ -3459,7 +3459,7 @@ def check_orchestrator_priority_items_lead_every_reply() -> None:
         check(required in par, "parallelization.md § Orchestrate from the top no longer states: " + required)
     skill = flat("skills/sk/skills/orchestrator-status/SKILL.md")
     for required in ("§ Priority line first while a high-priority item is open",
-                     "DO talk to Simon, the Sub-orchestrators and the Reviewer, nobody else",
+                     "DO send to Simon, the Sub-orchestrators and the Reviewer. Anyone may write to you: read it, weigh it",
                      "`/sk:work-sub-orchestrator` § Fleet and queue steps"):
         check(required in skill, "The orchestrator skill no longer states: " + required)
     area = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
