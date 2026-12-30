@@ -5,7 +5,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 Every rule here binds you as it stands. The rules below are the ones for the whole task. Those of one step are on that step's page.
 
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
-- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.3 KB: proof, mainstream, research, judges, skills)
+- `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.9 KB: proof, mainstream, research, judges, skills)
 - `~/.agents/worker-pages/build.md`: before the first edit (4.2 KB: config, proof, commits, worktree, machines, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (3.5 KB: hardening, design)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (1.4 KB: ui)
