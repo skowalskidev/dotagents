@@ -17,7 +17,7 @@ headless, the launcher's default; open a visible window with `--front` only for 
 look at or click.** A visible Chrome brings itself in front of his work on every new window, even started
 with `open -g`; Chrome's new headless mode is the same browser with no window
 (https://developer.chrome.com/docs/chromium/headless). `hooks/test-browser-background.py` opens each
-new tab in the background when a visible window is up. Never test this on his screen.
+new tab in the background when a visible window is up: a tab in front covers what he is working on. Open one in front only when he is about to use it. Never test this on his screen.
 (the fix for test windows covering what he was working on, 2026-12-14)
 **DON'T open, attach to, or drive Simon's everyday Chrome, with any profile or isolated context.** He
 cannot tell which window is his, and he clicks in the wrong one. (the fix for a co-pilot walk opened in
@@ -190,7 +190,7 @@ and a page the extension refuses stay his. TEST: a prompt for him to paste names
 
 ## Test/QA account login and scaffolding
 
-Moved from `rules/process.md` § Test/QA accounts (the rule keeps a one-line summary).
+Moved from `rules/process.md` § Test/QA accounts (the rule keeps the stop).
 
 - Store test-account credentials and any machine-local secret an agent shouldn't commit ONLY in a
   **gitignored `CLAUDE.local.md`** at the repo root. Add `CLAUDE.local.md` to `.gitignore`, and commit

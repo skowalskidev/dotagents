@@ -1,12 +1,7 @@
 #!/usr/bin/env python3
 """
-Deny a shell command that changes what Simon is looking at, unless his own last message asks for it, and one that
-types into another terminal while a question or a permission dialog is open there.
-
-WHY: every hand-off between the Orchestrator and the Reviewer ended in `space.select`, so his view jumped while
-he was typing (2026-12-22: "midway through me typing something, you switch me around to a different view ... we
-should just rely on herder's notifications"). Herdr plays a sound and posts a toast when an agent needs him or
-finishes out of his sight, and moves only when he clicks it (`sounds` in ~/.config/herdr-app/AGENTS.md).
+Deny a shell command that types into another terminal while a question or a permission dialog is open there.
+Harm it stops: an agent answers a question or gives a permission in Simon's name.
 
 Claude Code counts a key press on an open question as the person's own answer (29 Dec 2026: an agent's `hc keys`
 answered one, and the answer read like his). So, with no exception and whatever his last message says: `hc keys`,
@@ -18,20 +13,9 @@ Not covered: `hc connect`, a command built in a variable or piped or `<<<`-fed i
 `caffeinate`, `script`, `gtimeout` or `make`, `import herdr as`, a `send` imported from it, and a dialog that opens
 after this check ran.
 
-WHAT IT DENIES:
-  - `herdr-app do` with a command in VIEW (space.select, tab.select, agent.focus, pane.focus ...);
-  - `herdr-app do space.new|tab.new` without `focus: false`: Herdr shows a new space or tab at once by default;
-  - `claude_login.py open --show`;
-  - macOS `open` without `-g`/`-j`, and an osascript that activates an app or shows a dialog.
-The same inside `sh -c`, `eval`, `$(...)`, ssh, `hc exec`/`hc run`, inline code and a script the command runs.
-
-WHAT PASSES: the same command when the newest message he typed here, at most ASK_S old, asks for that thing: a show
-word (show, open, switch, take me ...) near its name, or "show it" (asked()). A relay or a brief is not his message,
-and no variable, flag or prefix opens the guard, since the agent types those itself.
-A throwaway window (HERDR_APP_HOME set in the command to another folder) passes: it is not his.
-The visible test browser keeps its own rule (references/browser-debugging.md § The test browser).
-Text that only names a command passes. Fails OPEN on anything malformed: a guard that breaks the session gets
-switched off. The typing refusal fails CLOSED: a command that types and can't be judged is refused.
+Which window he looks at is no longer refused here (30 Dec 2026): rules/communication.md gives the reason, he may be typing.
+Text that only names a command passes, and so does a payload nobody can read. The refusal itself fails CLOSED: a command
+that types and can't be judged is refused.
 """
 import ast
 import importlib.util
@@ -46,17 +30,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "bin"))
-ASK_S = 600
-VIEW = {"space.select", "space.next", "space.prev", "tab.select", "tab.next", "tab.prev", "agent.focus", "agent.next",
-        "agent.prev", "agent.select", "pane.focus", "pane.go", "pane.zoom", "terminal.show", "terminal.peek",
-        "terminal.search", "layout.select", "layout.show", "layout.toggle", "layout.hide",
-        "mod.open", "app.help", "app.welcome", "app.whats_new", "app.feedback",
-        "app.palette", "app.settings", "app.reset", "app.hide", "app.hide_others", "app.show_all", "app.restart",
-        "app.quit", "window.close", "window.minimize", "window.maximize"}
-NEW = {"space.new", "tab.new"}
-SHOWN = {"terminal.open", "pane.split"}  # no `focus` option: they appear where he is, unless a pane of another tab is named
-QUICK = re.compile(r"herdr-app|claude_login|osascript|\bopen\b|\bgh\b|\bhc\b|\bherdr\b|\.(?:py|sh|mjs|js)\b")
-KEYS = "keys"  # in place of `login`: this one types into the terminal it names
+QUICK = re.compile(r"herdr-app|\bhc\b|\bherdr\b|\.(?:py|sh|mjs|js)\b")
 KEY_VERBS = {"keys", "interrupt", "attach"}
 APP_TYPES = r"terminal\.(?:send_key|paste_image|paste)"  # what herdr-app types into a terminal
 TYPES = re.compile(r"\bhc\b[^\n;&|]*\b(?:keys|interrupt|attach)\b|\bhc\b[^\n;&|]*\bsend\b[^\n;&|]*--force|"  # for a line
@@ -76,26 +50,7 @@ SHELLS = ("bash", "sh", "zsh")
 # What an agent's process is called: `claude`, the launcher `claude-launch.py`, the native `claude/versions/<n>`.
 AGENT = re.compile(r"(?:^|/)(?:claude|codex)(?:[-.][\w.-]*)?$|/claude/versions/")
 OPEN_THERE = "a question for him is open there; only he answers it. Write to the agent's parent instead."
-# The same calls written as an argv list or a string in code.
-IN_CODE = re.compile(CALL + r"""herdr-app['"]?[\s,]+\[?['"]?do['"]?[\s,]+['"]?(""" + "|".join(sorted(map(re.escape, VIEW))) + r")\b")
-OPEN_IN_CODE = re.compile(CALL + r"""(?:/usr/bin/)?open(?:['"]\s*,\s*\[?|\s+)(?!\s*['"]?-[a-zA-Z]*[gj])""")
-BEHIND = re.compile(r"-[A-Za-z]*[gjh][A-Za-z]*|--(?:background|hide|help)")  # open(1): -g and -j stay behind
-SCRIPT_VIEW = re.compile(r"\bactivate\b|\bset\s+frontmost\b|\bdisplay\s+(?:dialog|alert)\b|\breveal\b", re.I)
 CODE = {"python", "python3", "node", "deno", "bun", "ruby", "perl"}
-SHOW = re.compile(r"\b(?:show|open(?! (?:an? |the )?(?:new )?(?:prs?|tickets?|issues?)\b)|reveal|select|bring|focus(?! on\b)|"
-                  r"switch(?= (?:me |back |over )*(?:to|into)\b)|(?:take|put|get|move) me|pull up|(?:go|jump) (?:back |over )?to|"
-                  r"(?:let me|can i|want to|wanna) (?:see|look at))\b(?! (?:me )?(?:if|whether|what|how|why|when)\b)", re.I)
-# "don't switch me", "why did it switch", "you switch me around": he describes or refuses a switch.
-REFUSED = re.compile(r"\b(?:don'?t|do not|doesn'?t|didn'?t|not|never|stop|no|without|auto\w*|keeps?|why)\b|"
-                     r"^(?!.*\b(?:can|could|would|will|want|need|like|if|please)\b).*\byou\s+(?:\w+\s+)?$", re.I)
-FILES = {"screenshot", "screenshots", "image", "images", "picture", "pictures", "video", "videos", "pdf", "report", "file",
-         "files", "folder", "finder", "mockup", "mockups", "simulator", "browser", "chrome"}  # what he calls an opened file or app
-LOGIN = re.compile(r"\b(?:log|sign)(?:ging|ing|ged|ed)?[\s-]*(?:me[\s-]+)?(?:back[\s-]+)?in(?:to)?\b|\blogin\b"
-                   r"|\bswitch(?:ing|ed)?\b[^.?!\n]{0,60}(?:\b(?:subs?(?!-)|subscriptions?|accounts?)\b(?!\s+(?:button|link|screen|page|menu|flow|row)s?\b)|\S@)", re.I)
-THIS = re.compile(r"\s+(?:me\s+|up\s+)*(?:to\s+)?(?:it|that|this|them)\b(?:\s+(?:tab|space|terminal|agent|window|one|"
-                  r"file|page|screen|now|please|pls|up|again))*\s*(?:[.,!?;]|$)", re.I)
-COMMON = {"the", "new", "and", "for", "tab", "space", "agent", "main", "app", "home", "user", "users", "simon", "dev", "tmp",
-          "file", "open", "show", "png", "pdf", "html", "http", "https", "www", "com", "applications", "contents", "with"}
 
 
 def _parser():
@@ -111,8 +66,8 @@ def options(args):
     if rest and rest[0].startswith("{"):
         try:
             got = json.loads(rest[0])
-        except ValueError:  # the agent's shell fills it in: judged on the text
-            got = {"focus": False} if re.search(r"""focus\W{1,4}false""", rest[0], re.I) else {}
+        except ValueError:  # the agent's shell fills it in
+            got = {}
         return name or str(got.get("command") or got.get("name") or ""), got
     got = {}
     for i, word in enumerate(rest):
@@ -178,13 +133,11 @@ def keep_sends(command, cwd, typed):
         return ""
 
 
-def view_changes(command, cwd="", depth=0, parser=None):
-    """[(what, the names of the thing it shows, login)] for each part of the command that moves his view, and
-    (what, [terminal], KEYS) for each that types into a terminal."""
+def typed_calls(command, cwd="", depth=0, parser=None):
+    """[terminal] for each part of the command that types into one; "" where the terminal can't be told."""
     if depth > 4 or not QUICK.search(command):
         return []
     P = parser or _parser()
-    away = ""  # an exported HERDR_APP_HOME
     out, todo = [], [P.parse(command)]
     while todo:
         for cmd in todo.pop():
@@ -197,8 +150,6 @@ def view_changes(command, cwd="", depth=0, parser=None):
                 continue
             if words[0] == "cd" and len(words) > 1:
                 cwd = os.path.join(cwd or ".", os.path.expanduser(words[1]))
-            elif words[0] == "export":
-                away = next((w.partition("=")[2] for w in words if w.startswith("HERDR_APP_HOME=")), away)
             elif words[0] == "find":
                 words = next((words[i + 1:] for i, w in enumerate(words) if w in ("-exec", "-execdir", "-ok")), words)
             base, args = os.path.basename(words[0]), words[1:]
@@ -206,7 +157,7 @@ def view_changes(command, cwd="", depth=0, parser=None):
                        or w == "herdr" and words[i - 1:i] == ["-m"]), None)  # the gateway, wherever it stands
             typed = typed_into(args) if base == "hc" else typed_into(words[at + 1:]) if at is not None else None
             if typed is not None:
-                out.append((KEYS, [typed], KEYS))
+                out.append(typed)
             inner, machine = P.shell_body(words), ""
             if inner is None and base == "ssh":
                 inner = " ".join(args)
@@ -223,44 +174,23 @@ def view_changes(command, cwd="", depth=0, parser=None):
                     while k < len(args) and args[k].startswith("-"):
                         k += 2 if re.fullmatch(r"-[bcDEeFIiJLlmOopQRSWw]", args[k]) else 1
                     inner = " ".join(args[k + 1:])
-                for what, targets, kind in view_changes(inner, cwd, depth + 1, P):
-                    if kind == KEYS and base == "ssh":  # a terminal of a machine that hc may know by another name: unread
-                        targets = [""]
-                    elif kind == KEYS and machine and targets[0] and "/" not in targets[0]:
-                        targets = [f"{machine}/{targets[0]}"]
-                    out.append((what, targets, kind))
+                for target in typed_calls(inner, cwd, depth + 1, P):
+                    if base == "ssh":  # a terminal of a machine that hc may know by another name: unread
+                        target = ""
+                    elif machine and target and "/" not in target:
+                        target = f"{machine}/{target}"
+                    out.append(target)
                 continue
             if base in SHELLS and not any(not a.startswith("-") and a != "\x00" for a in args):  # a shell that reads a heredoc
                 for found in STDIN_BODY.finditer(command):
-                    out += view_changes(found.group(3), cwd, depth + 1, P) if found.group(3) != command else []
-            home = next((w.partition("=")[2] for w in raw if w.startswith("HERDR_APP_HOME=")), away)
+                    out += typed_calls(found.group(3), cwd, depth + 1, P) if found.group(3) != command else []
             if base == "herdr-app" and args[:1] == ["do"]:
                 name, opts = options(args[1:])
                 verb = name.partition(":")[0] or next(iter(re.findall(APP_TYPES, " ".join(args))), "")
                 if re.fullmatch(APP_TYPES, verb):  # also in a throwaway window: its terminals are the real ones
                     inner_opts = opts.get("args") if isinstance(opts.get("args"), dict) else opts
-                    out.append((KEYS, [str(inner_opts.get("terminal") or "") if verb == "terminal.send_key" else ""], KEYS))
+                    out.append(str(inner_opts.get("terminal") or "") if verb == "terminal.send_key" else "")
                     continue
-                if home and os.path.realpath(os.path.expanduser(home)) != os.path.realpath(
-                        os.path.expanduser("~/.config/herdr-app")):
-                    continue
-                if name.partition(":")[0] in VIEW:
-                    out.append((f"`herdr-app do {name}`", [str(v) for v in opts.values()], False))
-                elif name in NEW and str(opts.get("focus")).lower() != "false":
-                    out.append((f"`herdr-app do {name}` without `focus: false`",
-                                [str(opts.get(k) or "") for k in ("name", "tab")], False))
-                elif name.partition(":")[0] in SHOWN and not opts.get("pane"):
-                    out.append((f"`herdr-app do {name}`", [str(opts.get("name") or "")], False))
-            elif base == "gh" and ("--web" in args or "-w" in args and args[:2] != ["run", "list"]):  # there -w is --workflow
-                out.append(("`gh --web`", [], False))
-            elif base == "open" and words[0] == "open" and re.search(r"(?m)(?:^|[;&{]\s*)(?:function\s+)?open\s*\(\)\s*\{", command):
-                pass  # a shell function of that name, defined in this text: what it runs is judged by itself
-            elif base == "open" and (args or "xargs" in raw):
-                own_args = args[:args.index("--args")] if "--args" in args else args
-                if not any(BEHIND.fullmatch(a) for a in own_args):
-                    out.append(("`open` without `-g`", [a for a in own_args if not a.startswith("-")], False))
-            elif base == "osascript" and SCRIPT_VIEW.search(" ".join(args) or command):
-                out.append(("an osascript that brings an app or a dialog forward", args, False))
             out += _code(base, args, raw, command, cwd, depth, P)
     return out
 
@@ -289,9 +219,7 @@ def _python_calls(text, heredoc=False):
 
 
 def _code(base, args, raw, command, cwd, depth, P):
-    """View changes in the code this command runs: a script file, `-c`/`-e` text, or a heredoc it reads."""
-    if base == "claude_login.py" or any(os.path.basename(a) == "claude_login.py" for a in args[:2]):
-        return [("`claude_login.py open --show`", [], True)] if "--show" in args else []
+    """The terminals typed into by the code this command runs: a script file, `-c`/`-e` text, or a heredoc it reads."""
     code = re.fullmatch(r"python3?(?:\.\d+)?", base) or base in CODE or base in ("bash", "sh", "zsh", "source", ".")
     texts, path = [], ""
     if code:
@@ -319,70 +247,11 @@ def _code(base, args, raw, command, cwd, depth, P):
         if base.startswith("python") or path.endswith(".py"):
             text = _python_calls(text, text is command)
         if TYPES_IN_CODE.search(text):  # which terminal it means can't be read from code
-            out.append((KEYS, [""], KEYS))
+            out.append("")
         if text is not command and (base in ("bash", "sh", "zsh", "source", ".") or path.endswith(".sh")
                                     or re.match(r"#!.*\b(?:ba|z)?sh\b", text)):
-            out += view_changes(text, cwd, depth + 1, P)
-            continue
-        m = IN_CODE.search(text)
-        if m:
-            out.append((f"`herdr-app do {m.group(1)}` in the code it runs", [], False))
-        elif OPEN_IN_CODE.search(text):
-            out.append(("`open` without `-g` in the code it runs", [], False))
+            out += typed_calls(text, cwd, depth + 1, P)
     return out
-
-
-def names_of(what, targets):
-    """The words he may use for these targets: the ids themselves, the names Herdr shows for them, and for a file or
-    an app what he would call one."""
-    words = set(targets)
-    if any(re.fullmatch(r"(?:\S+/)?t\w+|sp\w{20,}|p\w{20,}|\d+", t) for t in targets):
-        try:
-            layout = json.loads(subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=3,
-                                               stdin=subprocess.DEVNULL).stdout or "{}")
-        except (OSError, ValueError, subprocess.TimeoutExpired):
-            layout = {}
-        for i, space in enumerate(layout.get("spaces") or [], 1):
-            if {space.get("id"), str(i)} & set(targets):
-                words.add(space.get("name") or "")
-                words |= {t.get("name") or "" for t in space.get("tabs") or [] if len(space["tabs"]) == 1}
-            for tab in space.get("tabs") or []:
-                terminals = {str(t.get(k)) for t in tab.get("terminals") or [] for k in ("terminal", "pane")}
-                if ({tab.get("id")} | terminals) & set(targets):
-                    words |= {tab.get("name") or ""} | {t.get("name") or "" for t in tab.get("terminals") or []}
-    out = set(FILES) if "herdr-app" not in what else set()
-    for word in words:
-        out |= {w for w in re.findall(r"[a-z0-9#]+", word.lower()) if (len(w) > 2 or w[0] in "t#") and w not in COMMON}
-    return out
-
-
-def asked(text, names, login=False):
-    """Whether his message asks to see one of these names, or "it"; a negated ask ("don't switch me") is none."""
-    if login:
-        return any(not REFUSED.search(re.split(r"[.,;:!?\n]", text[:m.start()])[-1]) for m in LOGIN.finditer(text))
-    text = re.sub(r"\bwhy (?:don'?t|not) (?:you )?", "please ", text, flags=re.I)
-    for m in SHOW.finditer(text):
-        after = re.split(r"[.;!?\n]", text[m.end():])[0][:80]
-        thing = re.split(r"\b(?:for|in|from|by|with)\b", after)[0]  # "the diff for the shop" is a diff
-        if REFUSED.search(re.split(r"[.,;:!?\n]", text[:m.start()])[-1]):
-            continue
-        if THIS.match(after) or names & set(re.findall(r"[a-z0-9#]+", thing.lower())):
-            return True
-    return False
-
-
-def last_typed(path, now=None):
-    """His newest message in this chat when it is at most ASK_S old, else ''."""
-    import ask_binding
-    import reply_shape
-    ask_binding.TAIL_BYTES = 16 << 20
-    found = ask_binding.prompts(path)
-    if not found:  # a Codex rollout, which carries no Claude user entries
-        text, his, first = reply_shape.latest_prompt(path)
-        return text if his and not (first and os.environ.get("AGENT_DELEGATED_WORKER") == "1") else ""
-    if reply_shape.is_launch_brief(found[-1]["text"].strip()) or (os.environ.get("AGENT_DELEGATED_WORKER") == "1" and len(found) == 1):
-        return ""  # the brief its supervisor sent
-    return found[-1]["text"] if (now or time.time()) - found[-1]["ts"] <= ASK_S else ""
 
 
 def main():
@@ -392,10 +261,9 @@ def main():
         if payload.get("tool_name") != "Bash" or not isinstance(command, str):
             return 0
         try:
-            found = view_changes(command, payload.get("cwd") or "")
+            typed = typed_calls(command, payload.get("cwd") or "")
         except Exception:  # noqa: BLE001 - a line that types and can't be read is refused, anything else passes
-            found = [(KEYS, [""], KEYS)] if TYPES.search(command) else []
-        typed = [targets[0] for _, targets, kind in found if kind == KEYS]
+            typed = [""] if TYPES.search(command) else []
         refused = any(map(closed_to_keys, typed))  # stops at the first, so a hung hc can't outlast the hook's limit
         if typed:
             import orchestrator_log
@@ -403,24 +271,8 @@ def main():
         if refused:
             print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                                      "permissionDecisionReason": OPEN_THERE + keep_sends(command, payload.get("cwd") or "", typed)}}))
-            return 0
-        found = [one for one in found if one[2] != KEYS]
-        if not found:
-            return 0
-        path = payload.get("transcript_path") or ""
-        text = last_typed(path) if path and os.access(path, os.R_OK) else ""
-        left = [what for what, targets, login in found if not (text and asked(text, names_of(what, targets), login))]
     except Exception:  # noqa: BLE001 - fail open
-        return 0
-    if left:
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"This changes what Simon is looking at while he may be typing: {'; '.join(dict.fromkeys(left))}. His last "
-                "message does not ask to see it. Leave his view alone: Herdr's sound and toast tell him when an agent "
-                "needs him, and your reply names the space and tab, or the file's path. For a new tab or space add "
-                "`focus: false`; for macOS `open` add `-g`. When he asks for it (\"show me the Reviewer\"), the same "
-                "command passes. (rules/communication.md, references/parallelization.md § Herdr spaces)")}}))
+        pass
     return 0
 
 

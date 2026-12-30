@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Open every test-browser tab in the background unless the call says otherwise.
+Open every test-browser tab in the background unless the call says otherwise: a tab in front covers what Simon is working on.
 
 WHY: Simon works in his own apps while agents drive the test browser (Chrome for Testing); a new tab
 opened in front covered whatever he was looking at, again and again (2026-12-14: "it keeps overlaying the
