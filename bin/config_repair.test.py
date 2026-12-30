@@ -506,6 +506,123 @@ class Queue(Case):
         self.assertEqual(said, [("server-lesson", dict(kept=3, left=1))], "no line while no server reported anything")
 
 
+class Ready(Case):
+    """30 Dec 2026: three finished branches stood for 4 to 6 hours, because nobody was told."""
+    def setUp(self):
+        super().setUp()
+        import agent_roles
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root, self.lead, self.sent, self.answer = Path(tmp.name), {"address": "t9"}, [], (0, "t9")
+        self.git("init", "-q", "-b", "main")
+        self.commit()
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+        def find(roles, role, **where):
+            self.assertEqual((role, where["scope"]), ("sub-orchestrator", "config"))
+            return self.lead
+
+        def send(roles, role, cwd, text, **how):
+            self.assertEqual((role, how), ("sub-orchestrator", {"scope": "config", "wake": False}), "it starts nobody")
+            self.sent.append(text)
+            if isinstance(self.answer, BaseException):
+                raise self.answer
+            return self.answer
+        for patch in (mock.patch.object(cr, "BIN", self.root / "bin"), mock.patch.object(agent_roles, "load", return_value={}),
+                      mock.patch.object(agent_roles, "find", side_effect=find), mock.patch.object(agent_roles, "send", side_effect=send),
+                      mock.patch.object(cr, "may_start", return_value="")):
+            patch.start()
+            self.addCleanup(patch.stop)
+        cr.fault("parts-hook x", "mac: the hook\nis broken")
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, branch=""):
+        if branch:
+            self.git("checkout", "-q", "-B", branch)
+        self.git("commit", "-q", "--allow-empty", "-m", f"fix: {self.git('rev-list', '--all', '--count')}")
+        return self.git("rev-parse", "HEAD")
+
+    def repair(self, branch="config-update/repair-parts-hook-x"):
+        def start(prompt, folder, login=None):
+            if branch:
+                self.head = self.commit(branch)
+            self.agent("branch ready")(prompt, folder, login)
+        return cr.work(start=start)
+
+    def hours(self, n):
+        self.at(T0 + n * 3600)
+
+    def test_a_finished_branch_is_one_line_to_the_live_config_lead_once_per_head(self):
+        self.assertIn("branch ready", self.repair())
+        self.assertEqual(len(self.sent), 1)
+        for part in ("[from config-repair] ", "parts-hook-x", "a wrong path", "config-update/repair-parts-hook-x", self.head[:12], "read good"):
+            self.assertIn(part, self.sent[0])
+        self.assertNotIn("\n", self.sent[0])
+        self.assertIn("told", [r["what"] for r in cr.runs(1)])
+        self.hours(2)
+        cr.work()
+        self.assertEqual(len(self.sent), 1, "the same head is told once")
+        self.hours(31)
+        self.repair()
+        self.assertEqual(len(self.sent), 2, "the second try made a new head")
+        self.assertIn(self.head[:12], self.sent[1])
+
+    def test_a_send_that_failed_is_tried_again_an_hour_later_with_the_same_words(self):
+        for n, bad in enumerate(((2, "PENDING t9"), (3, "BLOCKED"), (4, "held"), SystemExit("hc ls failed"), subprocess.TimeoutExpired("hc", 60))):
+            self.answer = bad
+            self.hours(n)
+            self.assertTrue(self.repair() if not n else cr.work())
+            self.assertEqual(len(self.sent), n + 1, bad)
+        cr.write("again.json", {"at": cr.now() + 600, "until": cr.now() + 3600})
+        self.at(cr.now() + 601)
+        cr.work(again=True)
+        self.assertEqual(len(self.sent), 5, "a look ten minutes later is no hourly run")
+        self.answer = (0, "t9")
+        self.hours(5)
+        cr.work()
+        self.hours(6)
+        cr.work()
+        self.assertEqual((len(self.sent), len(set(self.sent))), (6, 1), "one text, so a send still under way is recognised and not doubled")
+
+    def test_without_a_live_lead_nothing_is_sent_and_a_landed_branch_is_forgotten(self):
+        self.lead = None
+        self.assertIn("branch ready", self.repair())
+        self.assertEqual((self.sent, self.base.tasks and next(iter(self.base.tasks.values()))["status"]), ([], "open"))
+        self.git("update-ref", "refs/remotes/origin/main", self.head)  # the nightly run landed it
+        self.lead = {"address": "t9"}
+        self.hours(5)
+        cr.work()
+        self.assertEqual((self.sent, cr.read("ready.json", None)), ([], {}))
+
+    def test_a_line_that_went_out_is_noted_under_a_clock_that_runs(self):
+        """now() gives another number at each call in real use; the frozen clock of the other tests hides a note that rests on equal times."""
+        ticks = iter(range(10 ** 6))
+        with mock.patch.object(cr, "now", lambda: T0 + next(ticks) / 1000):
+            self.repair()
+            self.assertIn("told", next(iter(cr.read("ready.json", {}).values())))
+            for _ in range(3):
+                cr.tell_ready()
+        self.hours(3)
+        cr.tell_ready()
+        self.assertEqual(len(self.sent), 1)
+
+    def test_a_ready_without_its_branch_is_said_as_such(self):
+        self.repair(branch="")
+        self.assertIn("no commit found", self.sent[0])
+
+    def test_no_message_trouble_ends_the_repair_run(self):
+        self.repair()
+        for broken in ("[]", '{"a": 1}', "{"):
+            (cr.state() / "ready.json").write_text(broken)
+            self.hours(1)
+            self.assertIn("no fault is due", cr.work())
+        with mock.patch.object(cr.subprocess, "run", side_effect=OSError("no git")):
+            self.hours(31)
+            self.assertIn("branch ready", self.repair(branch=""))
+
+
 class Trials(Case):
     def setUp(self):
         super().setUp()
