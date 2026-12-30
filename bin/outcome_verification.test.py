@@ -794,9 +794,9 @@ class PastTheirDate(unittest.TestCase):
         self.assertEqual(self.lists(now,seats=gone)[0],3)
         self.assertEqual(outcome.read()[kept]['owner'],'sub-orchestrator:exports')
         by={target:(root,text) for root,target,text in self.sent}
-        self.assertEqual(set(by),{None,'area:personal:exports','sub-orchestrator'})
+        self.assertEqual(set(by),{None,'area:personal:exports','config-lead'})
         named={t:[i for i in (kept,person,landed,lost) if i[:12] in text] for t,(_,text) in by.items()}
-        self.assertEqual(named,{None:[person,lost],'area:personal:exports':[kept],'sub-orchestrator':[landed]})
+        self.assertEqual(named,{None:[person,lost],'area:personal:exports':[kept],'config-lead':[landed]})
         self.assertEqual(by[None][0],self.shop,'sent from the project, where its lead stands')
         self.assertTrue(all(outcome.read()[i].get('listed') for i in (kept,person,landed,lost)))
         counted=[json.loads(l) for l in (self.home/'state/orchestrator-log.jsonl').read_text().splitlines()]
@@ -1044,7 +1044,7 @@ class PastTheirDate(unittest.TestCase):
         live=agent_roles.area_seats(me='')
         run(now);self.assertEqual((len(self.sent),single()),(1,[]),'a delivered list holds them')
         run(now+3600,unread=True);self.assertEqual(single(),[],'so does the list of this morning when the terminals are unread')
-        run(now+90000,refuse=True);self.assertEqual(len(single()),1);self.assertTrue(all('landed '+str(n)*8 in single()[0] for n in range(3)),single())
+        run(now+90000,refuse=True);self.assertEqual(len(single()),1);self.assertIn('- 3 rows a program made: outcome 3',single()[0])
         rows=[json.loads(l) for l in log.read_text().splitlines() if '"outcome-list"' in l]
         self.assertEqual([(r['lists'],r['undelivered'],r['past'],r['on_no_list']) for r in rows],[(1,0,3,0),(0,'unread',3,0),(0,1,3,0)])
         run(now+3*86400,refuse=True)

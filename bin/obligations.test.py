@@ -273,6 +273,109 @@ def test_a_settled_summary_keeps_a_row_for_each_waiting_pr():
 test_a_settled_summary_keeps_a_row_for_each_waiting_pr()
 
 
+def settled_after(report, step, owner='lead', state='open', written=500, ends=('MERGED', 300), twice=False):
+    """(rows, what was closed) after the closer read one made-up report of pull request 101."""
+    from unittest.mock import patch
+    events = [dict(t='open', id='r', source='handoff', ts=written, pr='101', session='s', owner=owner, item='node/t3: ' + report.split('\n')[0],
+                   report=report, next=step, **{'from': 'node/t3'})]
+    if state == 'blocked':
+        events.append(dict(t='block', id='r', ts=written, reason=step))
+    def add(root, row, **kw):
+        events.append({'ts': 900, **row})
+        return events[-1]
+    with patch.object(ob, 'store_state', side_effect=lambda root: ob.state_of(events)), patch.object(ob, 'store_add', side_effect=add), \
+         patch.object(ob, 'pr_ends', return_value={'101': ends}), patch.object(ob, '_decisions', return_value=[]), \
+         patch.object(ob, 'owner_alive', return_value=True), \
+         patch.object(ob, '_pr_facts', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}):
+        count = ob.settle_reports('/unused', 900, [])
+        if twice:
+            count += ob.settle_reports('/unused', 901, [])
+    return ob.state_of(events)[0], count
+
+
+def test_a_report_of_a_merged_pull_request_closes_itself():
+    auto = "hand #101 at abc1234 to the Reviewer for Simon's look, or queue it on his logged word"
+    rows, n = settled_after('DEPLOYED #101 run 5, functions and site deployed.', auto)
+    check(n == 1 and rows['r']['state'] == 'closed', 'a DEPLOYED report written after the merge stayed open')
+    check('#101 merged' in rows['r'].get('evidence', '') and 'abcdef012' in rows['r'].get('evidence', ''), 'the proof names no merge time and commit')
+    rows, n = settled_after('READY #101 at abc1234, needs the merge word.', "waits for Simon's 'merge 101'", owner='simon', state='blocked', written=200)
+    check(n == 1 and rows['r']['state'] == 'closed', 'a READY report that only waited for the merge word stayed open after the merge')
+    rows, n = settled_after('[from x] READY #101, for Simon\'s merge word: \'merge 101\'.', "Simon's words 'merge 101', deadline 31 Dec", state='blocked', written=200)
+    check(n == 1 and len(rows) == 1, 'the wait for the merge word was taken for something beyond the merge')
+    rows, n = settled_after('REPORT: final head #101 is green.', 'Checks green; waits for \'merge 101\'', state='blocked', written=200)
+    check(n == 1, 'a row that waits for nothing but the merge word stayed open after the merge')
+
+
+def test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row():
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    rows, n = settled_after('DONE #101: merged abc1234, live, smoke PASS. No failures. OPEN FOR SIMON: add the credits text, or keep texts off?', auto, twice=True)
+    rest = [r for r in rows.values() if r.get('summary') == 'r']
+    check(n == 1 and rows['r']['state'] == 'closed' and len(rest) == 1 and rest[0]['state'] == 'open', 'the open point closed with the merge, or twice')
+    check(rest and rest[0]['item'].endswith('OPEN FOR SIMON: add the credits text, or keep texts off?') and 'smoke PASS' not in rest[0]['item'],
+          'the row kept is not the part beyond the merge')
+    check(rest and rest[0]['next_check_at'] > 901 and rest[0]['id'] in rows['r']['evidence'], 'the part that stays would wake somebody today, or is not named')
+
+
+def test_a_report_that_waits_for_more_than_the_merge_stays():
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    for why, report, step, more in (
+            ('a fault found after the merge', 'DEPLOYED #101, the smoke failed on the pay page.', auto, {}),
+            ('a next step that is a live check', 'DEPLOYED #101, site deployed.', 'live check of the pay page tomorrow', {}),
+            ('READY written after the merge', 'READY: follow-up of #101, new head.', auto, {}),
+            ('the first sentence asks', 'DEPLOYED #101, please send the two counts back.', auto, {}),
+            ('a PR closed without a merge', 'READY #101.', "waits for 'merge 101'", dict(state='blocked', written=200, ends=('CLOSED', 300))),
+            ('a data request', 'REPORT: request DATA REQUEST: #101 current body.', "waits for 'merge 101'", dict(state='blocked', written=200)),
+            ('an ask of his', 'READY #101. Simon asked for a second button.', "waits for 'merge 101'", dict(state='blocked', written=200)),
+            ('a blocked row that is no such report', 'REPORT: #101 waits for the walk.', 'walk on the phone', dict(state='blocked', written=200))):
+        rows, n = settled_after(report, step, **more)
+        check(n == 0 and rows['r']['state'] != 'closed' and len(rows) == 1, f'closed although there is {why}')
+
+
+def test_only_routine_words_close_with_the_merge():
+    """Every sentence a report says beyond the known routine stays open: no list of danger words decides it (outside read, 30 Dec 2026)."""
+    auto = "hand #101 at abc1234 to the Reviewer for Simon's look, or queue it on his logged word"
+    before = dict(state='blocked', written=200)
+    for said in ('Needs the API key rotated', 'Run the migration by hand', 'Three members need a refund', 'The price change needs his yes',
+                 'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?', 'Merge 102',
+                 'And waits for merge 102'):
+        for owner in ('lead', 'simon'):
+            rows, _ = settled_after(f'READY #101. {said}.', "waits for 'merge 101'", owner=owner, **before)
+            kept = [r for r in rows.values() if r['state'] in ('open', 'blocked') and said in str(r.get('report'))]
+            check(len(kept) == 1 and kept[0]['owner'] == owner, f'lost with the merge ({owner}): {said!r}')
+    for said in ('Sign in returns 500 for new users', '12 members lost their plan', 'Migration still has to run', 'Rollback needed',
+                 'Needs the store login typed on the box'):
+        rows, n = settled_after(f'DEPLOYED #101. {said}.', auto)
+        kept = [r for r in rows.values() if r['state'] == 'open' and said in str(r.get('report'))]
+        check(len(kept) == 1 and (kept[0]['id'] == 'r' or kept[0]['next_check_at'] <= 900 + ob.DEFAULT_WITHIN_H * 3600),
+              f'a report written after the merge lost, or put off for a day: {said!r}')
+    for said in ('READY #101 at abc1234, needs the merge word.', "[from x] READY #101 (ABC-12), for Simon's merge word: 'merge 101'. CI green.",
+                 'READY #101. Checks are green; both readers SHIP on this head. No findings.'):
+        rows, n = settled_after(said, "waits for 'merge 101'", **before)
+        check(n == 1 and len(rows) == 1, f'routine words left a row behind: {said!r}')
+
+
+def test_a_link_to_another_repository_closes_nothing():
+    from unittest.mock import patch
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    for text, here, closes in (
+            ('READY #101. https://github.com/made-up/other/pull/101', ('made-up', 'shop'), False),
+            ('REPORT: made-up/other#101 is ready.', ('made-up', 'shop'), False),
+            ('REPORT: other-app#101 is ready.', ('made-up', 'shop'), False),
+            ('REPORT: https://github.com/made-up/shop/pull/101 is ready.', None, False),
+            ('REPORT: https://github.com/Made-Up/shop/pull/101 is ready.', ('made-up', 'shop'), True),
+            ('REPORT: shop#101 is ready.', ('made-up', 'shop'), True)):
+        with patch.object(ob, 'origin_repo', return_value=here, create=True):
+            rows, n = settled_after(text, 'look at it', written=200)
+        check((n == 1) == closes, f'{"left open" if closes else "closed"}: {text!r} in {here}')
+
+
+test_a_report_of_a_merged_pull_request_closes_itself()
+test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
+test_only_routine_words_close_with_the_merge()
+test_a_link_to_another_repository_closes_nothing()
+test_a_report_that_waits_for_more_than_the_merge_stays()
+
+
 def product_observation_contract(*, unread_rotation=False):
     import datetime as dt
     import json
@@ -2646,12 +2749,14 @@ def delivery_contract():
             ob.product_smoke(root,1,'fail','edge logs 17:08 UTC show no deal step',merged+4*3600)
             check(False,'a failed smoke was recorded without saying whether our own logging is at fault')
         except ValueError as e: check('logging fault' in str(e),f'the refusal does not name the three words: {e}')
-        for number,evidence in ((5,'the screen opened and showed the list'),(1,'ok')):
-            try:
-                ob.product_smoke(root,number,'pass',evidence,merged+4*3600)
-                check(False,f'#{number} passed without a Smoke line or without evidence')
-            except ValueError:
-                pass
+        def refused(number,evidence,at,**read):  # what a pass is told when the text is read at that moment
+            with patch.object(guarded_rollback,'github',**(read or dict(return_value=route))):
+                try: ob.product_smoke(root,number,'pass',evidence,at); return ''
+                except ValueError as e: return str(e) or 'refused'
+        check('its text was read now' in refused(5,'the screen opened and showed the list',merged+4*3600),'#5 passed without a Smoke line')
+        unreadable=refused(5,'the screen opened and showed the list',merged+4*3600,side_effect=subprocess.TimeoutExpired('gh',1))
+        check('could not be read now (TimeoutExpired)' in unreadable,f'an unreadable text was called empty: {unreadable}')
+        check(refused(1,'ok',merged+4*3600),'#1 passed without evidence')
         ob.product_smoke(root,1,'pass','edge logs 17:08 UTC show each of the five steps twice',merged+8*3600)
         check(states()['1']=='closed','a recorded passing smoke left the merge open')
         ob.product_smoke(root,3,'fail','real: edge logs 17:08 UTC show no deal step',merged+8*3600)
@@ -2677,11 +2782,11 @@ def delivery_contract():
         tick(merged+39*3600)
         check([r for r in ob.store_rows(root) if r['t']=='product-delivery']==quiet,'an unchanged reading was written again')
         runs[2]=[run(2,merged)]
-        bodies[5]=body
         tick(merged+40*3600)
+        bodies[5]=body  # written after the last reading: the pass itself reads it, no round comes between
         for number in (2,5):
-            ob.product_smoke(root,number,'pass','edge logs 17:08 UTC show each step twice',merged+40*3600)
-            check(states()[str(number)]=='closed',f'#{number}: a repaired deploy or an added Smoke line could not close')
+            check(refused(number,'edge logs 17:08 UTC show each step twice',merged+40*3600)=='' and states()[str(number)]=='closed',
+                  f'#{number}: a repaired deploy or an added Smoke line could not close')
         flows[:]=[dict(name='tests',path='.github/workflows/tests.yml')]
         named=ids(tick(merged+40*3600+600))
         check('#6 no deploy workflow in its repository' in named and '#6 has no deploy result' not in named,f'a repository without a deploy workflow: {named}')
@@ -3444,6 +3549,13 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
                 reading=ob.observe_due_products(root,time.monotonic()+30)
                 ob.deploy_rows(root,dict(reading,red=[]),now+n*600)
             return reading
+        with patch.object(ob.time,'time',return_value=now):
+            with patch.object(guarded_rollback,'github',return_value=slow):
+                late=ob.observe_due_products(root,time.monotonic())
+        check((late['tried'],late['read'],late['heartbeat'])==(3,0,'unknown') and late['errors'][0].startswith('nothing read') and not asked,f'a round that read nothing did not say so: {late}')
+        ob.deploy_rows(root,dict(late,red=[]),now)
+        check(json.loads((root/'.context'/'deploy-reading.json').read_text())['fails']==1,'a round that read nothing counted as a good one')
+        (root/'.context'/'deploy-reading.json').unlink()
         firsts=[]
         for n in range(5):
             asked.clear(); got=tick(n,slow); firsts.append(list(asked))
@@ -4328,7 +4440,7 @@ def put_off_contract():
         root, until = fresh(**more), at + 3 * day
         cli(at + hour, 'block', 'w1', 'the numbers of Saturday are not in yet, read them then', '--until', iso(until))
         check([status(t) for t in (at + 6 * hour, until - 60, until + 60)] == ['blocked', 'blocked', 'overdue'], f'its owner hears of it at the date: {more}')
-        check(not alerted(at + 6 * hour) and not alerted(until - 60) and alerted(until + 60), f'and so does its lead: {more}')
+        check(not alerted(at + 6 * hour) and not alerted(until - 60) and not alerted(until + 60) and alerted(until + 31 * 60), f'its lead half an hour later: {more}')
         check(ob.record_counts(root, 1, until - 60)['past deadline'] == 0, f'nor is it counted as late before: {more}')
 
     # 2. without --until nothing changes, also on a row that had one
@@ -4347,7 +4459,7 @@ def put_off_contract():
             root = fresh(source=source, due=at + day)
             check(status(late) == 'overdue', 'its first deadline is over')
             cli(late, 'block', 'w1', step)
-            check([status(t) for t in (late + 60, end - 60, end + 60)] == ['blocked', 'blocked', 'overdue'] and not alerted(late + 60) and alerted(end + 60), f'{source}, {step}: {row()}')
+            check([status(t) for t in (late + 60, end - 60, end + 60)] == ['blocked', 'blocked', 'overdue'] and not alerted(late + 60) and alerted(end + 31 * 60), f'{source}, {step}: {row()}')
     root = fresh(source='request', due=at + day)
     for n in (0, 1):
         cli(late + n * hour, 'block', 'w1', 'ask the vendor')
@@ -4434,13 +4546,113 @@ def put_off_contract():
         for n in (1, 2):  # moved once by the same hand: who had it before him is not forgotten
             cli(at + n * hour, 'block', 'w1', f'he picks the colour, look {n}', '--owner', 'simon', '--until', iso(until))
         check([status(t) for t in (at + 2 * day, until - 60, until + 60)] == ['simon', 'simon', 'overdue'], f'it waits for him until the date: {source}')
-        check(not told(until - 60) and told(until + 60) == [('area:fixture:pr-checks', True)], f'then the lead of its area hears of it: {source}')
+        check(not told(until - 60) and not told(until + 60) and told(until + 31 * 60) == [('area:fixture:pr-checks', True)], f'then the lead of its area hears of it: {source}')
         check(next(r for r in ob.collect(root, '', '', until + 60, facts={})[0])['owner'] == 't11' and ob.record_counts(root, 1, until + 60)['past deadline'] == 1, f'it is its last holder\'s again: {source}')
         ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + 2 * day)
         check(len(sent) == 1 and '1 of them wait for him' in sent[0] and 'he picks the colour, look 2 | waits for him' in sent[0], f'the daily list names it: {sent}')
     root = fresh()
     cli(at + hour, 'block', 'w1', 'he picks the colour', '--owner', 'simon')
     check(status(at + 9 * day) == 'simon' and not told(at + 9 * day), 'without a date it is his until he answers, as before')
+
+
+def dated_rows_and_holds_contract():
+    """A dated row is its owner's until half an hour after its date, and a hold of his is never overdue."""
+    from unittest.mock import patch
+    import agent_roles
+    now, hour = ob._stamp('2026-12-25T05:00:00Z'), 3600
+    root = Path(tempfile.mkdtemp(dir=_T))
+    (root / '.context').mkdir()
+    def add(ident, **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, ts=now, source='promise', owner='orchestrator', item=f'row {ident}', next='read it',
+                                     evidence='', next_check_at=now + hour), **more))
+    def told(at):
+        sent = []
+        with patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), patch.object(agent_roles, 'area_seats', return_value={}):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append(text) or True, at)
+        return sorted(i for text in sent for i in re.findall(r'(?m)^- (\S+) \|', text))
+    add('dated', due=now + 25 * hour)
+    add('put-off', quiet_until=now + 25 * hour, due=now + 25 * hour, next_check_at=now + 25 * hour)
+    add('hold', source='request', part=1, kind_of='hold', source_message={'at': now}, next="no merge without a later word", due=now + 2 * hour)
+    add('hold-part', source='request', part=1, kind_of='hold', source_message={'at': now}, due=now + 2 * hour)
+    add('plain', source='handoff')
+    check(told(now + 3 * hour) == ['plain'], 'a row was named before its date, or a hold was named')
+    check(not {'dated', 'put-off', 'hold', 'hold-part'} & set(told(now + 25 * hour + 60)), 'a due row went past its owner in its first half hour')
+    check(told(now + 25 * hour + 31 * 60 + ob.ALERT_GAP_S) == ['dated', 'put-off'], 'a due row left for half an hour was not named, or a hold was')
+    status = {r['id']: r['status'] for r in ob.collect(root, '', '', now + 30 * hour, facts={})[0]}
+    check(status.get('hold') not in ('overdue', None) and status.get('hold-part') not in ('overdue', None) and status.get('dated') == 'overdue',
+          f'a hold is shown as overdue, or is not shown: {status}')
+    add('moved', owner='orchestrator', due=now + 90 * hour, handed_at=now + 40 * hour, next_check_at=now + 40 * hour)
+    check(told(now + 41 * hour) == ['moved'], 'a row handed over because its owner is gone waited for its date')
+    # A hold runs out like any row once it has a date or a wait, and one whose text or step was written again is no hold any more.
+    hold = dict(source='request', part=1, kind_of='hold', source_message={'at': now}, due=now + 41 * hour)
+    add('dated-hold', quiet_until=now + 50 * hour, next_check_at=now + 50 * hour, **hold)
+    add('waited-hold', after={'prs': ['101'], 'kind': 'merged'}, **hold)
+    add('reworded-hold', **hold)
+    add('stepped-hold', **hold)
+    add('phone', next='Standing holder for the phone: order it')
+    ob.store_add(root, dict(t='update', id='reworded-hold', ts=now + 41 * hour, evidence='', changes={'next': 'merge 101 now'}))
+    ob.store_add(root, dict(t='block', id='stepped-hold', ts=now + 41 * hour, reason='merge it'))
+    with patch.object(ob, 'pr_states', return_value={'101': 'MERGED'}):
+        named = told(now + 75 * hour)
+        status = {r['id']: r['status'] for r in ob.collect(root, '', '', now + 75 * hour, facts={})[0]}
+    check({'dated-hold', 'waited-hold', 'reworded-hold', 'stepped-hold', 'phone'} <= set(named), f'a hold that ran out, or a row no hold, was not named: {named}')
+    check(status.get('dated-hold') == 'overdue', f'a hold past its date is not shown as overdue: {status.get("dated-hold")}')
+
+
+def program_rows_contract():
+    """A row a program made stays with the config's lead: one line of counts there, never an Orchestrator's list."""
+    from unittest.mock import patch
+    import agent_roles
+    now = ob._stamp('2026-12-25T05:00:00Z')
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    (root / '.context').mkdir()
+    def add(ident, **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, ts=now - 3600, source='real-use', owner=ob.CONFIG_CONTACT, scope='config', item=f'row {ident}', next='read it',
+                                     evidence='', next_check_at=now - 1), **more))
+    def told(at):
+        sent = []
+        with patch.dict(os.environ, AGENT_HOME=str(root)), patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), \
+                patch.object(agent_roles, 'area_seats', return_value={}):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append((target or '', text)) or True, at)
+        return dict(sent)
+    add('outcome-1'); add('outcome-2'); add('refused-3', source='config-check', owner='config'); add('check-4', source='config-check')
+    add('promise-5', source='promise', due=now - 3600); add('asked-6', source='request', part=1, source_message={'at': now - 3600}, owner='orchestrator', scope='')
+    first = told(now)
+    lead, top = first.get(ob.CONFIG_LEAD, ''), first.get('', '')
+    check(re.search(r'- 4 rows a program made: outcome 2, \w+ 1, \w+ 1\n', lead) and 'outcome-1' not in lead and '- promise-5 |' in lead, f'the lead got no one line of counts: {lead}')
+    check('- asked-6 |' in top and not re.search(r'promise-5|outcome|refused-|check-4', top), f'the Orchestrator heard more than what he typed: {top}')
+    later = told(now + ob.ALERT_GAP_S + 60)
+    check('- promise-5 |' in later.get('', '') and not re.search(r'outcome|refused-|check-4', str(later)), f'a promise its lead left did not go up, or a program row did: {later}')
+
+
+def no_lead_contract():
+    """With no config lead for five hours, what a program did not make goes to the Orchestrator."""
+    from unittest.mock import patch
+    import agent_roles
+    now, hour = ob._stamp('2026-12-25T05:00:00Z'), 3600
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    (root / '.context').mkdir()
+    def add(ident, **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, ts=now - hour, source='promise', owner=ob.CONFIG_CONTACT, scope='config', item=f'row {ident}', next='read it',
+                                     evidence='', next_check_at=now - 1, due=now - hour), **more))
+    def told(at, lead=False):
+        sent = []
+        def send(_root, text, target=None):
+            if target == ob.CONFIG_LEAD and not lead:
+                return False
+            sent.append((target or '', sorted(re.findall(r'(?m)^- (\S+) \|', text))))
+            return True
+        with patch.dict(os.environ, AGENT_HOME=str(root)), patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), \
+                patch.object(agent_roles, 'area_seats', return_value={}):
+            ob.alert_overdue(root, send, at)
+        return sent
+    add('promise-1'); add('check-with-the-bank', source='handoff'); add('check-disk', source='config-check')
+    check(told(now) == [] and told(now + 4 * hour) == [], 'it went up before five hours without a lead')
+    check(told(now + 5 * hour + 60) == [('', ['check-with-the-bank', 'promise-1'])], f'it did not go up after five hours')
+    check(told(now + 6 * hour) == [], 'told twice')
+    check(told(now + 7 * hour, lead=True) == [(ob.CONFIG_LEAD, [])], 'the program row stays with the lead')
+    add('promise-2')
+    check(told(now + 8 * hour) == [] and told(now + 9 * hour) == [], 'a lead that was there restarts the five hours')
 
 
 def quiet_lists_contract():
@@ -4549,6 +4761,9 @@ real = ob.dropped_parts
 forward_list_contract()
 put_off_contract()
 quiet_lists_contract()
+dated_rows_and_holds_contract()
+program_rows_contract()
+no_lead_contract()
 findings_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
