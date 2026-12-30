@@ -117,7 +117,7 @@ def origin(cwd):
 
 def _origins(places):
     """origin() of each folder, in their order. Each repository is asked once, and all side by side: one after the other, 20 questions took 1 to
-    5 s of the 12 s the merge guard has on a busy machine (30 Dec 2026). A caller that is stopped waits for none of them, and what git
+    5 s of what a hook has on a busy machine (30 Dec 2026). A caller that is stopped waits for none of them, and what git
     answered by then stays known."""
     from concurrent.futures import ThreadPoolExecutor
     named = [_shared_config(Path(place)) or str(place) for place in places]

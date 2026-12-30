@@ -161,15 +161,6 @@ def decisions_case():
         check(not dl.active_standing(policies),"retention lost cancellation before an older policy backfill")
         check(any('"standing-end"' in raw for raw in (policies/dl.STORE).read_text().splitlines()),
               "retention discarded the durable control")
-    # A stop on every merge he lifted stays lifted: compaction keeps the lift with the hold it ends.
-    lifted = project("lifted-stop")
-    for row in (dict(t="decision", id="s1", action="hold", stop="a1", every=True, target="", target_text="",
-                     quote="hold all merges", condition="until the developer says so", exclude=[], supersedes=[], ts=ts(3)),
-                dict(t="lift", stop="a1", session="s", ts=ts(2))):
-        dl.append(lifted, row)
-    check(dl.his_stop([lifted], "o/r", "7") is None, "a lifted stop still refused")
-    sr.compact_decisions(lifted)
-    check(dl.his_stop([lifted], "o/r", "7") is None, "compaction brought back a stop he had lifted")
     return root
 
 

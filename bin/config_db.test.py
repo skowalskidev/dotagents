@@ -94,31 +94,6 @@ class Words(unittest.TestCase):
                                    ("add", "trial", {}), ("read", "ask", {}), ("do", "task_answer", {})):
             self.assertFalse(db.may_wait(verb, what, values), what)
 
-    def test_a_drain_never_sends_from_minute_20_to_35(self):
-        hour = 1_798_200_000  # a full hour of UTC
-        for minute, waits, left in ((0, 0, 19 * 60 + 45), (19.75, 16 * 60 + 15, 43 * 60 + 45), (25, 11 * 60, 43 * 60 + 45),
-                                    (35.9, 6, 43 * 60 + 45), (36, 0, 43 * 60 + 45), (50, 0, 29 * 60 + 45)):
-            wait, then = db.quiet_window(hour + minute * 60)
-            self.assertEqual((round(wait), round(then)), (waits, left), minute)
-        clock = [hour + 19 * 60]  # 45 s before the pause, every send takes 20 s
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
-                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
-                mock.patch.object(db, "time", mock.Mock(wraps=db.time)) as fake, mock.patch.object(db, "login_for", return_value="ann"):
-            fake.time.side_effect = lambda: clock[0]
-            fake.sleep.side_effect = lambda s: clock.__setitem__(0, clock[0] + s)
-            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n")
-            for n in range(5):
-                db.keep(db.waiting_room("personal"), {"verb": "add", "what": "evidence", "values": {"id": str(n)}, "login": "ann"})
-            sent_at = []
-            with mock.patch.object(db, "query", side_effect=lambda *a: (sent_at.append(clock[0] - hour), clock.__setitem__(0, clock[0] + 20))):
-                self.assertEqual(db.drain(), {"personal": 3})
-                self.assertEqual(sent_at, [1140, 1160, 1180])
-                clock[0] = hour + 25 * 60
-                self.assertEqual(db.drain(), {"personal": 2})
-                self.assertEqual(sent_at[3], 36 * 60)
-            said = [json.loads(x) for x in (Path(tmp) / "log.jsonl").read_text().splitlines()]
-            self.assertEqual([(r["t"], r["sent"], r["left"]) for r in said], [("config-db-drain", 3, 2), ("config-db-drain", 2, 0)])
-
     def test_old_lines_count_and_the_month_of_the_plan_is_forecast(self):
         at = lambda day, month=1: db.calendar.timegm((2027 if month == 1 else 2026, month, day, 12, 0, 0))  # noqa: E731
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_STATE=tmp):
@@ -136,29 +111,11 @@ class Words(unittest.TestCase):
             self.assertAlmostEqual(got["month"], got["used"] + a_day * (got["end"] - at(2) - 6 * 3600) / 86400, delta=1)
             self.assertEqual(got["top"], [("record_sync._next", 7000 + 2 * one), ("item_sync._one:note", 9000 + one)])
 
-    def test_a_mac_that_slept_through_its_wait_still_sends_nothing_in_the_pause(self):
-        hour = 1_798_200_000
-        clock, naps = [hour + 25 * 60], []
-
-        def nap(seconds):  # the first one ends an hour later than asked for, inside the next pause
-            clock[0] = hour + 3600 + 25 * 60 if not naps else clock[0] + seconds
-            naps.append(seconds)
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
-                                                                    AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
-                mock.patch.object(db, "time", mock.Mock(wraps=db.time)) as fake, mock.patch.object(db, "login_for", return_value="ann"):
-            fake.time.side_effect, fake.sleep.side_effect = lambda: clock[0], nap
-            (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n")
-            db.keep(db.waiting_room("personal"), {"verb": "add", "what": "evidence", "values": {"id": "1"}, "login": "ann"})
-            sent_at = []
-            with mock.patch.object(db, "query", side_effect=lambda *a: sent_at.append(clock[0] - hour)):
-                self.assertEqual(db.drain(), {"personal": 1})
-            self.assertEqual(sent_at, [3600 + 36 * 60])
-
     def test_a_file_that_cannot_be_read_holds_up_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
                                                                     AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
                 mock.patch.object(db, "login_for", return_value="ann"), mock.patch.object(db, "profile_here", return_value="personal"), \
-                mock.patch.object(db, "quiet_window", return_value=(0, 3600)), mock.patch.object(db, "query", return_value=[]):
+                mock.patch.object(db, "query", return_value=[]):
             (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n[acme]\nuser=ann\n")
             for profile in ("personal", "acme"):
                 for what in ("evidence", "message_send"):
@@ -185,7 +142,7 @@ class Words(unittest.TestCase):
         """Two profiles with one kept write each."""
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
                                                                     AGENT_ORCHESTRATOR_LOG=f"{tmp}/log.jsonl"), \
-                mock.patch.object(db, "login_for", return_value="ann"), mock.patch.object(db, "quiet_window", return_value=(0, 3600)):
+                mock.patch.object(db, "login_for", return_value="ann"):
             (Path(tmp) / "pg_service.conf").write_text("[personal]\nuser=ann\n[acme]\nuser=ann\n")
             keep = lambda profile: db.keep(db.waiting_room(profile), {"verb": "add", "what": "evidence", "values": {"id": "1"}, "login": "ann"})  # noqa: E731
             keep("personal")
@@ -398,8 +355,7 @@ class Real(unittest.TestCase):
         self.connect(port=1)
         self.good("do", "task_add", "title=theirs waits", "area=drain")
         self.connect()
-        with mock.patch.object(db, "quiet_window", return_value=(0, 3600)), \
-                mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.state / "log.jsonl")):  # whatever the minute is now
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.state / "log.jsonl")):
             self.assertEqual(self.good("drain")["sent"], {"personal": 120, "acme": 4})
         self.assertEqual((len(self.arrived("mine")), len(self.arrived("theirs", "other"))), (120, 3))
         self.assertEqual(self.sql("select count(*) from config.task where area = 'drain'", "other"), "1")

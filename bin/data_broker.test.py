@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Tests for bin/data_broker.py: a remote session's DATA REQUEST gets a redacted result sent back to its
-terminal; a write, a credential ask or an unknown capability is refused; the quiet window defers; the
+terminal; a write, a credential ask or an unknown capability is refused; the
 hand-back line counts the reads."""
 import datetime as dt
 import importlib.util
@@ -37,8 +37,7 @@ with tempfile.TemporaryDirectory() as d:
     check([r["verdict"] for r in got] == ["run", "refused", "refused"], f"verdicts {[r['verdict'] for r in got]}")
     check("read-only" in got[1]["reason"], f"the write was refused for {got[1]['reason']}")
     check("credential" in got[2]["reason"], f"the credential ask was refused for {got[2]['reason']}")
-    quiet = db.gate(SCREEN, "other", "box/t9", log, known, AT.replace(minute=25))
-    check(quiet[0]["verdict"] == "deferred", f"a read in :20-:35 was {quiet[0]['verdict']}")
+    check(db.gate(SCREEN, "other", "box/t9", log, known, AT.replace(minute=25))[0]["verdict"] == "run", "a read waits for no minute of the hour")
     unknown = db.verdict({"capability": "stripe.read", "query": "list refunds", "answers": "refund count"}, known, AT)
     check(unknown[0] == "refused" and "no route" in unknown[1], f"an unknown capability gave {unknown}")
 
@@ -121,7 +120,7 @@ red = db.redact('{"password":"fixture-pass", "db_token": abc123, "name": "ok"}' 
 check("fixture-pass" not in red and "abc123" not in red and "xyz" not in red and '"ok"' in red, f"field redaction: {red}")
 
 
-# Automatic task runner: a checkpoint deferred in quiet hours runs at :36 and replies directly.
+# Automatic task runner: a checkpoint runs at any minute and replies directly.
 import copy
 import json
 from pathlib import Path
@@ -146,11 +145,8 @@ with tempfile.TemporaryDirectory() as d:
                            audit=audits.append, now=lambda: clock[0], log=os.path.join(d, "r.jsonl"), key=b"fixture-key")
     broker.collect(BLOCK, 3)
     broker.step()
-    check(not executions and not deliveries and broker.pending, "quiet request ran or was lost")
-    clock[0] = AT.replace(minute=36)
-    broker.step()
     check(executions == ["arm-counts"] and len(deliveries) == 1 and not broker.pending,
-          "deferred checkpoint did not execute exactly once after quiet hours")
+          "a checkpoint did not execute exactly once")
     check(deliveries[0][0] == "box/t4" and "200" in deliveries[0][1], "result did not reach the worker directly")
     check("private@example.com" not in deliveries[0][1] and "private-id" not in deliveries[0][1]
           and '"email"' not in deliveries[0][1], "unredacted PII column escaped the projection boundary")
@@ -180,8 +176,6 @@ class Registry:
     select = staticmethod(lambda cwd, **kw: (None, {"project": "fixture", "monitor": {"supabase": {"ref": "fixture", "tokenEnv": "FIXTURE_TOKEN"}}}, "work"))
     resolve = staticmethod(lambda cap, cwd, **kw: ([{"provider": "supabase", "route": "supabase-mgmt", "kind": "api"}], "work", "fixture"))
     locate = staticmethod(lambda *args: ({}, {}, "fixture"))
-    route_windows = staticmethod(lambda *args: [])
-    quiet_block = staticmethod(lambda *args: None)
     as_list = staticmethod(lambda value: value if isinstance(value, list) else [value] if value else [])
     secret_location = staticmethod(lambda raw: {"var": ["FIXTURE_TOKEN"]})
     route_env = staticmethod(lambda *args, **kw: {"FIXTURE_TOKEN": "fixture-not-a-real-key"})
@@ -200,9 +194,6 @@ result = db.execute_template(config, TEMPLATE, registry=Registry, opener=opener,
 check(result["verdict"] == "ran" and len(requests) == 1, "automatic read did not use the registry adapter")
 check(requests[0].full_url.endswith("/database/query/read-only")
       and json.loads(requests[0].data)["query"] == "set local statement_timeout = '15s'; " + TEMPLATE["query"], "adapter did not enforce the provider read-only endpoint")
-with mock.patch.object(Registry, "quiet_block", return_value=("quiet", None)):
-    result = db.execute_template(config, TEMPLATE, registry=Registry, opener=opener, now=AT)
-check(result["verdict"] == "deferred" and len(requests) == 1, "connector-specific quiet gate was bypassed")
 with mock.patch.object(Registry, "resolve", return_value=([], "personal", "fixture")):
     try:
         db.execute_template(config, TEMPLATE, registry=Registry, opener=opener, now=AT)

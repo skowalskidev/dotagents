@@ -79,7 +79,6 @@ def quick_inventory_fixture(delay=0, *, timeout=False, viewer='owner', repo='org
     with patch('monitoring_only.origin_slug', return_value='org/repo'), \
             patch.object(cr, 'resolve', return_value=([dict(provider='github', route='fixture')], None, None)), \
             patch.object(cr, 'locate', return_value=({}, dict(cli=dict(name='gh', profile='owner')), None)), \
-            patch.object(cr, 'route_windows', return_value=[]), patch.object(cr, 'quiet_block', return_value=False), \
             patch.object(cr, 'record') as records, patch.object(gr.subprocess, 'run', side_effect=native) as calls, \
             patch.object(orchestrator_log, '_append') as events:
         yield calls, records, events, steps

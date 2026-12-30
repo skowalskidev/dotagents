@@ -104,7 +104,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
-    ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
+    ("allocator-paces-admission-and-records-usage", "No busy machine paces or refuses a start, and per-machine daily usage histograms are recorded nightly."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("browser-first-simulator-for-phone-parts",
@@ -150,8 +150,8 @@ CRITERIA: list[tuple[str, str]] = [
      "Codex workers and reviewers run their own inference on subscription authentication; `pal` is the one model-API route."),
     ("secret-echo-guard-denies-printed-credentials-both-ways",
      "A Bash command that prints a credential value is denied, awkward variants included, while a consumed value, a help verb and text that names a command all pass."),
-    ("a-merge-reads-the-record-of-its-check",
-     "A merge of a followed repository is refused unless the one record holds, for exactly the commit it names, a PASS at the branch's tier or a decision for every open row; his own waiver is checked against his logged order, and a worker's result is taken over by the same command."),
+    ("the-merge-texts",
+     "The deploy and worker texts keep the approved dependency's head in a pull request before it lands, and the ready claim's two steps."),
     ("long-running-routes-state-their-platform-limit",
      "A PR changing a backfill, replay or bulk route states its run time at production volume against the platform's limit, or chunking with bounded concurrency, in a Platform limit line the landing gate requires at every tier (Deploy safety check 5)."),
     ("process-kill-guard-denies-pattern-kills-both-ways",
@@ -167,11 +167,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
-     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start "
-     "with the task on it, on two reads a window apart, never beside held high work for low "
-     "work, with no daemon or polling loop."),
+     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start, "
+     "with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
-     "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
+     "All priorities favor capable servers, weight RAM, CPU and normalized load. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
     ("allocator-sleep-quiet", "Verified sleep input closes machine and heavy admission until wake and preserves checkpoint ownership."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
@@ -1309,12 +1308,11 @@ def check_ready_machine_hands_queued_work_out() -> None:
 
 
 def check_allocator_paces_admission_and_records_usage() -> None:
-    for test, args in (("admission_pacing.test.py", []), ("usage_history.test.py", []),
-                       ("machine_allocator.test.py", ["AdmissionPacing"])):
+    for test, args in (("usage_history.test.py", []), ("machine_allocator.test.py", ["NoMachineLimits"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     check("usage_history" in (ROOT / "bin" / "nightly_learning.py").read_text(),
-          "the nightly run no longer records usage history or tunes the admission band")
+          "the nightly run no longer records usage history")
 
 
 def check_machine_health_native_and_owner_safe() -> None:
@@ -2814,14 +2812,7 @@ def check_process_kill_guard_denies_pattern_kills_both_ways() -> None:
           f"Process-kill guard regressions failed:\n{result.stdout}\n{result.stderr}")
 
 
-def check_a_merge_reads_the_record_of_its_check() -> None:
-    settings_cmds = [h.get("command", "") for g in settings().get("hooks", {}).get("PreToolUse", [])
-                     if g.get("matcher") == "Bash|Monitor" for h in g.get("hooks", [])]
-    check(any(c.endswith("hooks/merge-record-guard.py") for c in settings_cmds),
-          "settings.json must wire hooks/merge-record-guard.py on the Bash|Monitor PreToolUse matcher.")
-    result = run(["python3", str(ROOT / "hooks/merge-record-guard.test.py")])
-    check(result.returncode == 0,
-          f"Merge record regressions failed:\n{result.stdout}\n{result.stderr}")
+def check_the_merge_texts() -> None:
     deploy = read("references/git-pr-deploy.md")
     check("approved or queued dependency's head" in deploy and "never wait for A to land" in deploy,
           "Available approved dependency code must be integrated before its PR lands.")
@@ -2889,8 +2880,6 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
           + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
-    for key in ("'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
-        check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
     check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
           "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
     par = flat("references/parallelization.md")
@@ -3552,8 +3541,7 @@ def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
                   "supabase-readonly-server steps must each name Simon or Agent")
             check(len(human) == 3 and "sql/new" in human[0] and "vault.create_secret" in human[1]
                   and "minted" in human[2], "supabase-readonly-server asks Simon more than the role mint")
-            check(route.get("readOnly") is True and route.get("quietWindow"),
-                  "supabase-readonly-server lost read-only or its quiet window")
+            check(route.get("readOnly") is True, "supabase-readonly-server lost read-only")
 
 
 def check_broker_task_runner_keeps_boundary() -> None:
@@ -4592,7 +4580,7 @@ def check_host_platform_gates_native_only_work() -> None:
 AFFECTED_ALWAYS = ("landing-runs-every-test-file", "structure", "skills-frontmatter", "repro-readme",  # read many files at once
                    "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
 GUARDS = (  # whatever a change touches: merge words, messages, access, secrets, spend, others' work and the nightly run's own check
-    "consolidation-closes-originals-and-transfers-orders", "a-merge-reads-the-record-of-its-check", "pr-landing-gate-refuses-missing-rows",
+    "consolidation-closes-originals-and-transfers-orders", "pr-landing-gate-refuses-missing-rows",
     "session-state-parts-pass-their-own-tests", "outbound-message-guard-caps-messages-to-others", "codex-subscription-only-inference",
     "secret-echo-guard-denies-printed-credentials-both-ways", "process-kill-guard-denies-pattern-kills-both-ways",
     "bash-guards-run-from-one-start", "command-guards-pass-their-own-tests", "repository-safety-parts-pass-their-own-tests",

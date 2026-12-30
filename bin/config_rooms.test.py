@@ -45,25 +45,20 @@ class Machine(Case):
         """26 Dec 2026: a first version read through live_loads with only this machine in hand, and the servers' rows were gone."""
         before = self.registry.read_bytes()
         with mock.patch.object(alloc, "fill_reason", return_value=None), \
-                mock.patch.object(alloc, "write_registry", side_effect=AssertionError("wrote the registry")), \
-                mock.patch.object(alloc, "_write_pacing", side_effect=AssertionError("wrote the pacing state")):
+                mock.patch.object(alloc, "write_registry", side_effect=AssertionError("wrote the registry")):
             room = rooms.machine_room()
         self.assertEqual((room["name"], room["free"]), ("machine/box-one", True))
-        with mock.patch.object(alloc, "fill_reason", side_effect=lambda *a, **k: str(k)):
-            self.assertEqual((rooms.machine_room()["why"], rooms.machine_room(2)["why"]), ("{}", "{'ram_gib': 2}"))
         self.assertEqual(room["offers"], sorted({"docker", "macos" if sys.platform == "darwin" else "linux"}))
         self.assertEqual(self.registry.read_bytes(), before)
 
-    def test_a_missing_hc_is_no_failed_list(self):
-        """The queue asks over ssh, whose PATH need not hold hc: that must not shut a server for good; a list that failed does."""
-        seen = []
-        with mock.patch.object(alloc, "fill_reason", side_effect=lambda m, load, fleet: seen.append(load.get("agents_unread")) and None), \
-                mock.patch("work_queue.log_line") as log, mock.patch.dict(os.environ):
+    def test_no_list_of_agents_shuts_no_machine(self):
+        """The queue asks over ssh, whose PATH need not hold hc; a list that failed is no memory at the edge either."""
+        with mock.patch("work_queue.log_line") as log, mock.patch.dict(os.environ):
             os.environ.pop("AGENT_ALLOCATOR_HERDR_FIXTURE", None), os.environ.pop("AGENT_ALLOCATOR_PROBE_FIXTURE", None)
             for found in (None, "/x/hc"):
                 with mock.patch.object(rooms.shutil, "which", return_value=found):
-                    rooms.machine_room()
-        self.assertEqual((seen, log.call_count), ([None, True], 1))
+                    self.assertTrue(rooms.machine_room()["free"])
+        self.assertEqual(log.call_count, 1)
 
     def test_it_is_shut_with_the_allocators_reason(self):
         with mock.patch.object(alloc, "fill_reason", return_value="machine quiet by verified sleep order"):

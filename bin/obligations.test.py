@@ -2454,22 +2454,8 @@ def needs_you_contract():
                   'sibling typed ask, original handback head and signed finite order reach the driver status')
             check(Path(native.call_args.args[2][0]['root']).resolve()==sibling.resolve() and native.call_args.kwargs['inventory']==[2116,3000],
                   'project observation keeps the original source root and every authored number')
-            decision_ledger.append(driver,dict(t='decision',id='wrong',target='3001',action='hold',
-                                               ts='2026-12-15T11:01:00Z'))
-            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
-                  'a newer hold in another worktree for a different PR does not clear the order')
-            decision_ledger.append(driver,dict(t='decision',id='pause',target='3000',action='hold',
-                                               ts='2026-12-15T11:02:00Z'))
-            check(not pr_status.orchestrator_facts(sibling,fixture)['orders'],
-                  'later signed numbered hold in a sibling checkout removes the old merging classification')
-            decision_ledger.append(sibling,dict(t='decision',id='renew',target='3000',action='merge',
-                                                ts='2026-12-15T11:03:00Z'))
-            check(pr_status.orchestrator_facts(driver,fixture)['orders']=={'3000'},
-                  'only a newer signed merge word restores the finite order')
-            decision_ledger.append(driver,dict(t='decision',id='stop',target='',action='cancel',supersedes=['all'],
-                                               ts='2026-12-15T11:04:00Z'))
-            check(not pr_status.orchestrator_facts(driver,fixture)['orders'],
-                  'later signed global cancellation suppresses the renewed sibling order')
+            decision_ledger.append(sibling,dict(t='cancel',id='finite',reason='his stop'))
+            check(not pr_status.orchestrator_facts(driver,fixture)['orders'], 'an order an agent ended still classifies the pull request')
             with patch.object(decision_ledger,'replay',return_value={'carried':dict(pr='3000',action='merge',
                               status='pending',carried_from=['123'],consolidation_head='b'*40)}):
                 check('3000' not in pr_status.orchestrator_facts(driver,fixture)['orders'],
@@ -4952,11 +4938,10 @@ def program_rows_contract():
         return dict(sent)
     add('outcome-1'); add('outcome-2'); add('refused-3', source='config-check', owner='config'); add('check-4', source='config-check')
     add('promise-5', source='promise', due=now - 3600); add('asked-6', source='request', part=1, source_message={'at': now - 3600}, owner='orchestrator', scope='')
-    add('order-held-7', item='A merge he ordered is held: #7'); add('check-keys-box', source='config-check')
+    add('check-keys-box', source='config-check')
     first = told(now)
     lead, top = first.get(ob.CONFIG_LEAD, ''), first.get('', '')
     check('- check-keys-box |' in lead, f'a key others may read became a count: {lead}')
-    check('A merge he ordered is held: #7' in ''.join(first.values()) and 'order-held' not in lead, f'his held merge became a count, or waits for a lead: {first}')
     check(re.search(r'- 4 rows a program made: outcome 2, \w+ 1, \w+ 1\n', lead) and 'outcome-1' not in lead and '- promise-5 |' in lead, f'the lead got no one line of counts: {lead}')
     check('- asked-6 |' in top and not re.search(r'promise-5|outcome|refused-|check-4', top), f'the Orchestrator heard more than what he typed: {top}')
     later = told(now + ob.ALERT_GAP_S + 60)

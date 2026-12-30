@@ -446,7 +446,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_a_full_codex_plan_starts_no_work_and_stops_a_running_chat(self):
         self.meter(95)
-        patch.object(runtime, 'review_guard').start()   # it asks for a checkout of the change, which this case is not about
+        patch.object(runtime, 'review_note', return_value='').start()   # it asks for a checkout of the change, which this case is not about
         for argv in (['exec', 'x'], ['review'], ['resume', '--last'], ['fork'], ['-m', 'a-model', 'fix it'], ['--', 'fix it']):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
                 self.launched(argv)
@@ -627,24 +627,20 @@ class RuntimeTests(unittest.TestCase):
         head = git('rev-parse', 'HEAD').stdout.strip()
         other = 'deadbeef1234567'
         with patch.object(runtime.Path, 'cwd', return_value=self.cwd):
-            # No -C: the review would read the shell's checkout, not the change.
-            with self.assertRaisesRegex(ValueError, 'pass -C'):
-                runtime.review_guard(['review', '--base', 'main', 'check ' + head[:9]], runtime.launch_cwd(['review']))
-            with self.assertRaisesRegex(ValueError, 'pass -C'):
-                runtime.review_guard(['exec', 'review', '-'], runtime.launch_cwd(['exec', 'review', '-']))
-            with self.assertRaisesRegex(ValueError, 'not a git checkout'):
-                runtime.review_guard(['-C', str(self.cwd), 'review', '-'], self.cwd.resolve())
+            # No -C: the review may read the shell's checkout, not the change, so the launcher says so and starts it.
+            self.assertRegex(runtime.review_note(['review', '--base', 'main', 'check ' + head[:9]], runtime.launch_cwd(['review'])), 'with -C')
+            self.assertRegex(runtime.review_note(['exec', 'review', '-'], runtime.launch_cwd(['exec', 'review', '-'])), 'with -C')
+            self.assertRegex(runtime.review_note(['-C', str(self.cwd), 'review', '-'], self.cwd.resolve()), 'not a git checkout')
             # The brief names a sha that is not the pinned checkout's HEAD.
             args = ['-C', str(repo), 'review', '--base', 'main', 'Review the PR head ' + other]
-            with self.assertRaisesRegex(ValueError, 'brief names ' + other):
-                runtime.review_guard(args, runtime.launch_cwd(args))
+            self.assertRegex(runtime.review_note(args, runtime.launch_cwd(args)), 'brief names ' + other)
             for args in (['-C', str(repo), 'review', '--base', 'main', 'Review head ' + head[:7] + ' first'],
                          ['--cd=' + str(repo), 'review', '--commit', other, 'Review ' + other],
                          ['-C', str(repo), 'review', '-'],
                          ['-C', str(repo), 'review', '--uncommitted', 'decade is a word, 1234567 a number'],
                          ['exec', 'not-a-review'], ['app-server']):
                 with self.subTest(args=args):
-                    self.assertIsNone(runtime.review_guard(args, runtime.launch_cwd(args)))
+                    self.assertEqual(runtime.review_note(args, runtime.launch_cwd(args)), '')
 
     def test_toml_round_trip_special_characters(self):
         value = {'quoted.key': 'line\n"quoted" \\ path $HOME `literal` café',

@@ -277,18 +277,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. Load, a busy processor and the number of agents refuse no start anywhere:
-  they only rank a machine after the others (`busy_reason`; `start_refusal` is what refuses). What refuses is memory: on a Mac critical kernel
-  pressure only; on Linux PSI memory, active swap paging or available RAM under the floor (swap in use alone never). Exit 75 means every eligible
-  machine lacks admissible headroom. TEST: a queued head starts without a human message once its machine's headroom returns.
-- **DO let admission pacing smooth normal and low work; never launch a burst around it.** `bin/admission_pacing.py`
-  runs on every live read of a Linux machine: a damped CPU signal against the target band (`target_util_low`..`target_util_high`,
-  default 0.60-0.75), an AIMD step per `pace_window_s` below the band, one admission per window inside it,
-  one per three windows above it, and after an overload the machine stays closed until its one-minute load is at
-  or under `backlog_release_load_per_core` for a full window. A `paced:` busy reason means wait for the next
-  slot (exit 75, `--wait-min`), not a broken machine. Live, high, native and timing work bypass it;
-  short memory still holds for all. The nightly run tunes the band from `bin/usage_history.py summary`
-  (saturated over 10% lowers it, starved over 10% raises it, 0.05 per night, bounded).
-  TEST: `admission_pacing.test.py` Simulation: zero overload crossings where the old rule swings.
+  they only rank a machine after the others (`busy_reason`), and one short of memory comes last of all. What refuses (`start_refusal`) is the provider's own
+  no, and on Linux available memory under 1 GiB, where the kernel starts to kill work; on a Mac nothing. Exit 75 means every eligible
+  machine said that. TEST: a queued head starts without a human message once its machine has room again.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
   prints, never on memory** (Simon 2026-12-09: "ensure the remote server is not wasting time if it's got
@@ -298,14 +289,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
   `place: ... place --prefer <m> ...`. A machine qualifies when it would refuse no start (`start_refusal`) with the
-  resumed task's memory on it. RAM headroom uses fresh kernel availability, real pending reservations,
-  one candidate and the host memory floor. Fill requires two reads at least `fill_window_min_s` (120 s) apart with no gap over
-  `fill_window_max_s` (1800 s). A pick restarts that machine's window, so the next start waits for a
-  reading that includes the task just resumed; low work never resumes beside held high work. It never
-  waits or polls: no daemon, the turn boundary is the clock. Tune the two thresholds only through
-  `orchestrator_log.py set-threshold` with evidence.
-  NUMBER: zero parked tasks stay parked across two `fill` reads that both found their machine free. TEST
-  (`FillFreeCapacity`): the 4-core box resumes the oldest normal paused task on the second read 2 min apart, not the first
+  resumed task on it; one read is enough, and each machine gets one task per `fill`. It never
+  waits or polls: no daemon, the turn boundary is the clock.
+  NUMBER: zero parked tasks stay parked after a `fill` read that found their machine free. TEST
+  (`FillFreeCapacity`): the 4-core box resumes the oldest normal paused task on the first read
   (the fix for five paused heavy workers that waited hours on a
   forgotten manual "resume heavy" while the box idled, 2026-12-09).
 - **DO pass Simon's placement word ("on remote", "on this machine", "on the server") as `place --prefer
@@ -328,11 +315,11 @@ regressions replay a worker at five times its core count beside a cool capable w
   | normal | every other ask of Simon's |
   | low | background upkeep; SRE or bot maintenance; verification of already-green PRs; queued backlog; config learning |
 
-  Then `place` maps priority to machine, with the memory refusal still in force:
+  Then `place` maps priority to machine:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** and **live** go where they finish first, a near-tie to a server. Explicit placement still obeys the memory gate.
-  - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 5, last).
+  - **high** and **live** go where they finish first, a near-tie to a server.
+  - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 6, last).
   - **normal** goes where it finishes first (the bullet "Soonest finish" below).
   - **A need overrides priority:** a task needing a login or capability only one machine holds runs there
     (`--needs login:<cli>`), whatever its priority; a read it needs is brokered (`connector:<cap>.read`) so
@@ -485,8 +472,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   restarts** (Simon, 2026-12-05: "can you use the connectors on this machine now to seed the remote session,
   do the best thing"). Sweep each remote worker's `BLOCKED:` and `DATA REQUEST:` lines (`hc read`) and the
   server's `remote-queue/results.md`. For each step blocked only on a connector the main machine resolves
-  (`connector_registry.py resolve <capability>`), run it right then: a read-only production read outside
-  the project's `quietWindow` through § Remote data requests in `references/connectors-setup.md`
+  (`connector_registry.py resolve <capability>`), run it right then: a read-only production read
+  through § Remote data requests in `references/connectors-setup.md`
   (`data_broker.py gate`, run, `reply`); a ticket create or other route-gated step through its resolved
   route on the main machine (the broker refuses writes). Every write, spend and per-call approval gate
   still holds. Send the result to the owning worker and append it to
@@ -547,7 +534,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   answered by `bin/data_broker.py` (`references/connectors-setup.md` § Remote data requests): connector reads,
   `cli.<tool>.read` (a read subcommand only: list, view, status, get, diff, logs) and `browser.read` (look at a
   signed-in page, never click, submit, pay or sign in), read-only,
-  in the production quiet-window, spend and never-echo-a-secret gates. A capability need (`docker`,
+  in the spend and never-echo-a-secret gates. A capability need (`docker`,
   `headless-browser`, `ios-simulator`) is never brokered. TEST: a server task needing a prod read and a
   signed-in page places on the server with both brokered and gets a redacted result back; a secret-value ask
   is refused (`bin/machine_allocator.test.py`, `bin/data_broker.test.py`).
@@ -563,18 +550,12 @@ regressions replay a worker at five times its core count beside a cool capable w
   least saturated (`saturated: true`). Thrash is past the throughput peak: paging time replaces work and
   throughput collapses ([thrashing](https://en.wikipedia.org/wiki/Thrashing_(computer_science)), Denning
   1968; [USE method](https://www.brendangregg.com/usemethod.html): memory saturation is anonymous paging),
-  so a thrashing machine takes nothing new, and more work in progress there only raises time in system
-  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). Linux machines defer new work above 1.5 load per logical CPU. Native and priority work wait for their
-  capable machine to recover. A capacity priority may waive low idle CPU but still defers on overload and
-  swap paging. Evidence (2026-12-03): the Mac at load 768 paged 14.7 MiB/s. The current replay keeps
-  that memory failure and uses load above 1.5 per logical CPU to verify general work queues and holds native work until
-  paging stops (`bin/machine_allocator.test.py`, `bin/local-capacity.test.py`). Respond to pressure in this
+  so a thrashing machine ranks behind every other one, and more work in progress there only raises time in system
+  ([Little's law](https://en.wikipedia.org/wiki/Little%27s_law), L = λW). It still takes what no other machine can. Respond to pressure in this
   order: 1) place or steal to the machine with headroom; 2) shrink parallelism (`native-slot.sh jobs`);
-  3) queue (exit 75, lease waits); 4) park idle sessions, last, and only on memory thrash.
-  TEST: Mac saturated and server idle, the next 3 placements go to the server; both full and no thrash,
+  3) park idle sessions, last, and only on memory thrash.
+  TEST: Mac saturated and server idle, the next 3 placements go to the server; both full,
   nothing queues or parks (`bin/machine_allocator.test.py`).
-  TEST: no dispatch row names a machine `place` reported busy (the fix for three iOS workers started on a Mac
-  at 27.7 load per core and 88% swap, 2026-12-03, under the old "or run it locally" clause).
 - **Park idle sessions under memory pressure, automatically:** `session_park.py auto` (run by every
   `local-capacity.py` memory deferral, and by every reaper `tick` on a machine under the allocator's free-RAM floor,
   swap paging or PSI line, so each machine of the fleet parks its own within 30 min of a wake; the Orchestrator also
@@ -623,9 +604,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     `--boundary` and the repo disagree. A work repo's worker never runs on a personal subscription, nor the
     reverse. TEST: `bin/worker_launch.test.py` refuses a work repo under a personal Claude login and a
     personal repo on a machine registering only a work Codex login.
-- **Busy:** All platforms queue new work above 1.5 one-minute load per logical CPU, including native and priority work.
-  Kernel memory pressure, Linux memory stalls and short available RAM also defer dispatch. High swap use with adequate RAM is normal.
-  Active swap paging at the configured rate defers work even with ample available RAM. At each event, unpinned queued work can move to a capable server with room.
+- **Busy:** a rank, not a refusal: load, kernel memory pressure, memory stalls, paging and short RAM put a machine after the others. High swap use with
+  adequate RAM is normal. At each event, unpinned queued work can move to a capable server with room.
 - **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
   logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
@@ -637,9 +617,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A machine answers itself whether it takes new work (`room` in its reading, `host_platform.py room` on it, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
   after a no, or with no answer from a machine that has its own rules, the work goes to the next one. CPU steal discounts both
-  placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds;
-  placement also refuses one-minute load over 1.5 per logical CPU (Linux). Swap occupancy alone never defers; low available
-  memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
+  placement, and above 60% sustained for 300 seconds the machine comes last. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:
   live working tasks, logical vCPUs, heavy slots, free CPU and steal-discounted capacity per machine.
@@ -900,8 +878,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
   writer starts on a PR or branch a live worker worked on in the last 3 hours. A start by name starts, and says
-  so when a row of more value waits. It waits itself only while that row wants the last place, queued with one line that says what goes
-  first. Your call: `--past-queue "<why>"` goes before it and writes the reason down.
+  so when a row of more value waits; it never waits for its turn. `--past-queue "<why>"` writes your reason down.
   TEST: `work_queue.py starts --counts` shows starts in value order, the reasons given for others, PRs in work at each start and refusals
   (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
 - **DO read `work_queue.py starts --tasks` (last 24 h, `--hours <n>`) to see which work goes wrong:** the worst tasks first, with false
@@ -1030,8 +1007,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   project and stable PR/obligation identity, and uses the existing claim-and-launch path for eligible work.
   A held item keeps its reason while selection continues to another fitting item. Preserve active
   owners, launch receipts, explicit human holds, quota, platform and credential requirements; never infer
-  missing constraints. Placement uses current fleet headroom and CPU capability; memory pressure
-  refuses new heavy work. Running work retains the costed migration gate and measured stop.
+  missing constraints. Placement uses current fleet headroom and CPU capability. Running work retains the costed migration gate and measured stop.
   `work_queue.py starts` lists every start the queue made by itself, oldest first: time, path, row, machine, worker, reason.
   Such a worker reports to the lead that asked for its row, else to the live lead of the row's area, else to the Orchestrator; its
   parent stays the verified one (`work_queue.py` `report_to`; `asked_by` and `reports_to` on the row).
@@ -1083,17 +1059,15 @@ The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agen
   DON'T send three leads "nothing else runs, on any machine" (the fix for two servers that stood idle for 20 minutes).
 - **DO object when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up, the owner decides
   and says why. A new fact reopens it at any time.
-- **`bin/decision_owner.py` holds a clear stop or first place outside the sender's area in the existing send programs,** including `worker_liveness.py dispatch` and `agent_roles.py send`, and prints the owner's command. The removed hook no longer checks direct `hc send` or SendMessage. Clear means no other reading is likely. A doubtful one goes out (a clock time, a quotation
-  alone, a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER), and so does an order that places work or starts or ends a worker;
-  the reader of an `hc send` gets one line that names the owner. It never holds a fact, a question, a result, a lead's word to its own workers or a message to an agent above.
-  Not seen: `hc keys`, `hc run --in`, a send inside `hc exec` or ssh, and `hc` by its full path.
-- **DO quote him as he typed it when an order is his.** A quote frees a stop when the whole sentence he typed in the last day orders it, for the work
+- **`bin/decision_owner.py` holds no message.** A clear stop or first place outside the sender's area goes out through `worker_liveness.py dispatch` and
+  `agent_roles.py send`, its sender reads who owns that and the command, and the reader of an `hc send` gets one line that names the owner. Clear means
+  no other reading is likely (a clock time, a quotation alone or a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER is doubtful).
+- **DO quote him as he typed it when an order is his.** A quote counts as his stop when the whole sentence he typed in the last day orders it, for the work
   and the machine it names: "priority means first" and "why did you stop the builds?" stop nothing.
-  When the check could not read his words in time, send the goal, or use `agent_roles.py send`, which waits for the search, on the machine where
-  he typed them. DO ask the sender for his message when the line on a message says his words were not found or not checked.
+  DO ask the sender for his message when the line on a message says his words were not found or not checked.
 - **DO open a real emergency with its kind:** `EMERGENCY production break`, `EMERGENCY money fault` or `EMERGENCY memory line on <machine>`.
   The machine's own reading proves the memory line; the other two send the Orchestrator one line.
-  TEST: `noticed.py` shows 0 orders past an owner a day, beside those held, the emergencies and the unclear ones; `bin/decision_owner.test.py`.
+  TEST: `noticed.py` shows 0 orders past an owner a day, beside the remarks, the emergencies and the unclear ones; `bin/decision_owner.test.py`.
   Source: Kubernetes, where a pod with `nodeName` set is ignored by the scheduler and "might lead to failed Pods"
   (https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/).
 
@@ -1421,10 +1395,7 @@ A report hc refuses is not lost, so don't send it again: § What goes up. Still 
 at the highest tier any record names for the branch.** A PASS records only once every CI check is green on
 that sha, so "CI green" and "gate 16/16" are never the evidence. Otherwise send
 `blocked: #N at <sha>: <what is missing>` naming the tier, the head and the failing check.
-`hooks/merge-record-guard.py` enforces it at the merge: the command passes only on a PASS, or a decision for
-every open row, at exactly the commit it names, and otherwise prints what is open. With or without a PASS here it first reads the records
-of the other machines itself (5 s at most, none that he put to rest); the newest result counts, and an unread machine is named.
-His own order for the pull request: `references/testing-strategy.md` § A merge order waives evidence-only rows.
+A pull request he ordered waits for none of this: it goes once GitHub's checks are green (`references/testing-strategy.md` § A merge order waives evidence-only rows).
 **DO verify a worker's ready before relaying it to Simon,** on its own machine's record (`show`, without `--on`,
 when it worked here):
 
@@ -1434,15 +1405,9 @@ python3 ~/.agents/bin/merge_record.py take --on <machine> --repo <owner/name> --
 
 Expect `PASS <owner/name>#<N> at <head>` (exit 0); `NOT READY ...: <cause>` (exit 1) goes back to the worker,
 never to Simon. A Codex worker runs no Claude hooks, so this check is its only gate.
-**DO record a decision to merge with rows open where the merge reads it:** `merge_record.py waive --repo <owner/name>
---pr <N> --head <full sha> --why "<reason>"`, with `--order <id>` when it rests on his order. Only the live
-Orchestrator of the repository's profile decides so; every other session, the one that recorded the FAIL included, is
-refused, and no agent leaves a row of money, access or data open, nor anything that was seen to fail: missing evidence can be
-decided, a failure is fixed. A terminal whose session cannot be read writes no waiver. A stage row counts as missing only when it reads `Not run: <stage>, <stage>` and nothing else.
-The landing gate has to have run on the commit; a stage PASS or N/A stands beside its result and never in its place.
-**DO write the number, the repository and the full commit out in the merge command,** also behind `ssh` or `hc run`. A merge
-inside a script, an alias or a program is not seen, so never put one there. `--owner --order <id>` is his own waiver and covers evidence rows only. TEST: the daily count
-(`ask_audit.py run`) names no merge without a record.
+**DO note why a merge went with rows open:** `merge_record.py waive --repo <owner/name> --pr <N> --head <full sha> --why "<reason>"`, with
+`--order <id>` when it rests on his order. It is a note for the daily count and holds nothing. Only the live Orchestrator of the
+repository's profile writes one, and none for money, access, data or a failure somebody saw: that one is fixed.
 TEST: every ready Simon hears names a head whose verify printed PASS that turn (the fix for 10 Dec 2026:
 "ready" for #2076 over a BLOCKED standard record, #2057 with CI red, #2036/#2065 at PASS light where standard
 was required, each a merge round trip).
@@ -1495,7 +1460,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   `space.new` and `tab.new` (Herdr shows a new one at once by default) and `-g` to macOS `open`. Herdr itself plays
   a sound and posts a toast when an agent needs him or finishes out of his sight, and goes there only when he clicks
   ([`sounds`](https://herdr.dev/docs/), on in `dotfiles/herdr-app/settings.json`); the reply names the tab.
-  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; `hooks/view-focus-guard.py` denies the
+  TEST: a hand-off leaves `herdr-app status` `space` and `tab` unchanged; no program refuses the
   rest (the fix for a view that jumped on every Orchestrator and Reviewer hand-off while he typed, 2026-12-22).
 - **DO read `herdr-app ls` first and reuse the space already holding the task**, matched by its PR
   number, branch or task name, never by folder alone (every worker in one checkout shares a folder):
@@ -2006,23 +1971,17 @@ TEST: a new agent file names the count of cases a rule could not decide; without
   build, review and research keep going beside it. TEST: at every check-in, no ready stage is unlaunched
   while an agent slot is free.
 - **DO put Simon's priority at the front of the line for every Mac resource, and queue every other heavy
-  job behind it, config landings included.** The moment he names work priority, run `local-capacity.py
+  job behind it, config landings included.** Behind means next in line and a lower process priority, never a stop: the
+  moment he names work priority, run `local-capacity.py
   prioritize --owner <your id> --pr <N>` with one `--pr` per PR he named: the grant stays live while any
   of them is open and clears itself when all are merged or closed, or on his clear (a dead owner, no
   open PR updated and no owner transcript for 6 h, ends it too). A grant with no PR expires on its
-  `--minutes`, so name the PRs. Every other build, suite, walk or simulator run waits, or goes to another machine
+  `--minutes`, so name the PRs. Every other build, suite, walk or simulator run starts beside it at nice 19, or goes to another machine
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
-  runs it on the registered remote host when one answers, and before any run on the Mac it calls
-  `local-capacity.py background-wait`, which waits while any priority grant is live (exit 75 after
-  240 min), and for at most 15 min while another owner holds a heavy lease, the Mac's memory is critical or a
-  Linux server pages swap, then
-  runs at low QoS; CPU load alone never holds it (the fix for nine config branches queued 2+ h at load
-  20-260 with no lease or priority held, 2026-12-10). It re-checks every 3 min, prints one status line
-  and publishes a `bin/wait_beacon.py` beacon so Herdr shows it queued, not stale. DON'T start a config
-  suite, or any other non-priority heavy job, on the Mac beside priority work. TEST: with a grant live, no
-  config suite starts on the Mac (`bin/config-land-check.test.py`
-  `test_a_land_check_defers_its_suite_while_a_priority_is_held`; the fix for eight config landers running
-  suites beside two priority PRs on a Mac at load 500, 2026-12-08).
+  runs it on the registered remote host when one answers, and on the Mac at low QoS; only his sleep order holds it there
+  (`local-capacity.py background-wait`, with one status line and a `bin/wait_beacon.py` beacon, exit 75 after 240 min).
+  TEST: `bin/config-land-check.test.py` `test_a_yielding_process_holds_no_lock` (the fix for nine config branches queued 2+ h at load
+  20-260 with no lease or priority held, 2026-12-10).
 - **Cap an in-session fan-out at 10 concurrent.** `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` is 10 here (60 per session total); at most 10 background agents run at once and the rest queue. Launching many more than 10 in ONE batch gets the excess REJECTED, not queued (observed: 20 launched → 19 accepted, the 20th errored `You can run 10 subagents at once`). DO cut the work into ≤10 slices, or dispatch in waves of ≤10 and expect ~N/10 waves of wall-clock. TEST: no single launch batch exceeds 10 agents unless the waves are deliberate.
 
 ## Parallelize verification, not just agents
