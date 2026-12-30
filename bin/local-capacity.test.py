@@ -5130,77 +5130,41 @@ esac
         self.assertFalse(self.claims.exists())
 
 
-class MisplacedTests(unittest.TestCase):
-    """KPIS.md 3, 25 Dec 2026: tests GitHub can run and steps over an hour kept the first item waiting."""
+class AdviceTests(unittest.TestCase):
+    """30 Dec 2026: a type check ordered because GitHub's was red was refused on an idle server, so it ran from inside a script."""
 
-    def test_only_a_build_bound_to_a_local_backend_stays_here(self):
-        import argparse
+    def test_a_step_github_runs_or_nobody_needs_or_a_long_one_gets_a_line_and_runs(self):
         import finish_time
-        def placed(command):
-            return gate.misplaced(argparse.Namespace(command=command, owner='probe', simulator=None, max_min=30, long=None, here=None))
-        with mock.patch.object(finish_time, 'on_github', return_value='ci.yml'), mock.patch.object(finish_time, 'only_shows', return_value=False):
-            for command in (['env', 'VITE_API_URL=http://127.0.0.1:8080', 'npm', 'run', 'build'],
-                            ['bash', '-lc', 'BACKEND_URL=http://localhost:8080 npm run build'],
-                            ['bash', '-lc', "BACKEND_URL='http://localhost:8080' npm run build -- --mode=preview"],
-                            ['env', 'API_URL=http://[::1]:8080', 'npm', 'run', 'build']):
-                self.assertIsNone(placed(command), command)
-            for command in (['env', 'API_URL=http://127.0.0.1:8080', 'npm', 'test'],
-                            ['env', 'API_URL=http://127.0.0.1:8080', 'npm', 'run', 'build-and-test'],
-                            ['env', 'API_URL=https://api.example.invalid', 'npm', 'run', 'build'],
-                            ['env', 'SITE_URL=http://localhost:8080', 'npm', 'run', 'build'],
-                            ['env', 'API_URL=http://localhost.example.invalid:8080', 'npm', 'run', 'build'],
-                            ['bash', '-lc', 'echo API_URL=http://localhost:8080 && npm run build'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label="$(ssh node npm run build)"'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label="`ssh node npm run build`"'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --file=<(ssh node npm run build)'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build -- --label=$OTHER'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build\nnpm test'],
-                            ['env', 'API_URL=http://localhost:8080', 'npm', 'run', 'build', '--', '--label=$(ssh node npm run build)'],
-                            ['env', 'API_URL=http://localhost:8080', 'API_URL=https://api.example.invalid', 'npm', 'run', 'build'],
-                            ['env', 'API_URL=http://localhost:8080', 'API_URL=', 'npm', 'run', 'build'],
-                            ['env', 'API_URL=http://localhost:8080', 'SERVER_URL=https://api.example.invalid', 'npm', 'run', 'build'],
-                            ['bash', '-lc', 'API_URL=http://localhost:8080 npm run build && npm test'],
-                            ['bash', '-lc', "API_URL='http://localhost:8080 npm run build"]):
-                self.assertEqual(placed(command)[0], 'github', command)
-            args = argparse.Namespace(command=['env', 'API_URL=http://localhost:8080', 'npm', 'run', 'build'],
-                                      owner='probe', simulator=None, max_min=90, long=None, here=None)
-            self.assertEqual(gate.misplaced(args)[0], 'long', 'a local backend waived the duration guard')
-
-    def test_a_step_that_belongs_elsewhere_is_refused_before_it_waits(self):
-        import finish_time
-        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, mock.patch.object(finish_time, "on_github", lambda c, cwd: "gh workflow run x.yml" if "npm" in c else ""):
+        import machine_allocator
+        film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
+        with tempfile.TemporaryDirectory(dir=os.path.realpath(tempfile.gettempdir())) as tmp, \
+                mock.patch.object(finish_time, "on_github", lambda c, cwd: "ci.yml runs them" if "npm" in c else ""), \
+                mock.patch.object(machine_allocator, "read_hold", lambda: {}), \
+                mock.patch.object(machine_allocator, "item_place", lambda hold, cwd, **words: (1, item)):
             def ran(*argv):
-                err = io.StringIO()
-                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), \
-                        contextlib.redirect_stderr(err):
-                    return gate.main(["--root", tmp, "run", "--owner", "t", *argv]), err.getvalue()
-            calls, holds = [], []
-            for argv, words in ((("--", "npm", "test"), "gh workflow run x.yml"), (("--max-min", "90", "--", "true"), "--long"),
-                                (("--max-min", "90", "--here", "x", "--", "true"), "--long"), (("--here", " ", "--", "npm", "test"), "GitHub runs")):
-                code, said = ran(*argv)
-                self.assertNotEqual(code, 0, argv)
+                err, calls, holds = io.StringIO(), [], []
+                with mock.patch.object(gate, "run_command", lambda *a, **k: calls.append(a[-1]) or 0), \
+                        mock.patch.object(gate, "heavy_hold_wait", lambda *a, **k: holds.append(k) or 0), contextlib.redirect_stderr(err):
+                    self.assertEqual(gate.main(["--root", tmp, "run", "--owner", "t", *argv]), 0, argv)
+                return err.getvalue(), calls, holds
+            item = {"pr": "7", "ordered": True}
+            for argv, words, row, hold in (
+                    (("--", "npm", "test"), "GitHub runs these too: ci.yml", {"here": "advised"}, {}),
+                    (("--here", "the red case", "--", "npm", "test"), "GitHub runs these too", {"here": "the red case"}, {}),
+                    (("--max-min", "90", "--", "true"), "over 60 minutes", {"long": "advised"}, {"gap": 3600}),
+                    (("--max-min", "90", "--long", "one film", "--", "true"), "over 60 minutes", {"long": "one film"}, {"gap": 3600}),
+                    (film, "Simon ordered this merge", {"here": "advised"}, {}),
+                    (("--", "true"), "", {}, {}), (("--", "node", "walk.mjs"), "", {}, {}),
+                    (("--simulator", "u", "--max-min", "960", "--", "npm", "hold"), "", {}, {})):
+                said, calls, holds = ran(*argv)
+                self.assertEqual((calls, holds), ([row], [hold]), argv)
                 self.assertIn(words, said)
-            self.assertEqual((calls, holds), ([], []), "a refused step ran or waited")
-            for argv in (("--", "true"), ("--here", "the red case", "--", "npm", "test"), ("--max-min", "90", "--long", "one film", "--", "true"),
-                         ("--simulator", "u", "--max-min", "960", "--", "npm", "hold")):
-                self.assertEqual(ran(*argv)[0], 0, argv)
-            self.assertEqual(calls, [{}, {"here": "the red case"}, {"long": "one film"}, {}])
-            self.assertEqual(holds, [{}, {}, {"gap": 3600}, {}])
-            with mock.patch.object(finish_time, "on_github", side_effect=OSError):
-                self.assertEqual(ran("--", "npm", "test")[0], 0, "an unreadable workflow stopped a step")
-            import machine_allocator
-            film = ("--", "python3", "x/pr-evidence.py", "compare", "--out", "a.mp4")
-            with mock.patch.object(machine_allocator, "read_hold", lambda: {}), mock.patch.object(machine_allocator, "item_place", lambda hold, cwd, **words: (1, item)):
-                item = {"pr": "7", "ordered": True}
-                self.assertIn("are waived", ran(*film)[1])
-                for argv in (("--here", "small screen", *film), ("--", "npx", "playwright", "test", "record.ts"), ("--", "node", "walk.mjs")):
-                    self.assertEqual(ran(*argv)[0], 0, argv)
-                item = {"pr": "7"}
-                self.assertEqual(ran(*film)[0], 0, "a film was refused without his merge word")
-            with mock.patch.object(finish_time, "only_shows", side_effect=OSError):
-                self.assertEqual(ran(*film)[0], 0, "an unreadable order stopped a step")
-            rows = [json.loads(line) for line in (Path(tmp) / "telemetry.jsonl").read_text().splitlines()]
-            self.assertEqual([r["reason"] for r in rows], ["github", "long", "long", "github", "shown"])
+                self.assertEqual(said.count("\n"), int(bool(words)), said)
+            item = {"pr": "7"}
+            self.assertEqual(ran(*film)[0], "", "advice about a film without his merge word")
+            for name in ("on_github", "only_shows"):
+                with mock.patch.object(finish_time, name, side_effect=OSError):
+                    self.assertEqual(ran("--", "npm", "test")[0], "", "an unreadable workflow or order stopped a step")
 
 
 class HeavyHoldTests(unittest.TestCase):

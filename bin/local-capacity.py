@@ -3906,56 +3906,24 @@ def first_step(command=(), owner=None):
         return nullcontext()
 
 
-def misplaced(args):
-    """(kind, what to do instead) for a step that belongs elsewhere or is too long, else None. A simulator session a person sits at
-    is neither."""
+def advice(args):
+    """{'long' or 'here': one line} for a step over an hour and for one GitHub or nobody needs here; the step runs all the same, room
+    alone decides. The keys go on its row, so the daily line counts such steps. A simulator session a person sits at gets none."""
     if args.simulator:
-        return None
-    if args.max_min > 60 and not (args.long or "").strip():
-        return "long", ("a step over 60 minutes holds this machine from everything of higher value: cut it into parts, or name why it "
-                        "cannot be cut with --long \"<why>\"")
-    if (args.here or "").strip():
-        return None
+        return {}
+    said = {"long": "a step over 60 minutes keeps other work off this machine: in parts it would let that in between"} if args.max_min > 60 else {}
     try:
         import finish_time
         import machine_allocator
         if finish_time.only_shows(args.command, os.getcwd()) and (machine_allocator.item_place(
                 machine_allocator.read_hold(), os.getcwd(), **step_words(args.command, args.owner))[1] or {}).get("ordered"):
-            return "shown", ("Simon ordered this merge, so its film and pictures are waived: go on with the next step to live. Is this the "
-                             "proof of money, access, the way to pay or a small screen? Pass --here \"<which>\"")
-    except Exception:  # noqa: BLE001 - an unreadable order keeps the step
+            said["here"] = ("Simon ordered this merge, so it needs a film or pictures only as the proof of money, access, the way to pay or "
+                            "a small screen")
+        elif route := finish_time.on_github(args.command, os.getcwd()):
+            said["here"] = "GitHub runs these too: " + route
+    except Exception:  # noqa: BLE001 - advice nobody can work out is left out
         pass
-    try:
-        import finish_time
-        from urllib.parse import urlsplit
-        words = [str(w) for w in args.command if w != '--']
-        if len(words) == 3 and Path(words[0]).name in ('bash', 'sh', 'zsh') and words[1] in ('-c', '-lc'):
-            # Only plain words: an operator, a variable, a substitution or a second line can start something else.
-            words = shlex.split(words[2]) if re.fullmatch(r'''[\w./:=@%+,\[\]'" -]*''', words[2]) else []
-        if words and words[0] == 'env':
-            words = words[1:]
-        backends = {}  # the last value counts, and one remote backend beside a local one makes it a remote build
-        while words and re.fullmatch(r'[A-Za-z_]\w*=.*', words[0]):
-            key, value = words.pop(0).split('=', 1)
-            address = urlsplit(value)
-            if re.search(r'API|BACKEND|GRAPHQL|SERVER', key, re.I) and address.scheme in ('http', 'https'):
-                backends[key] = address.hostname in ('localhost', '127.0.0.1', '::1', '0.0.0.0', '10.0.2.2', 'host.docker.internal')
-            else:
-                backends.pop(key, None)
-        build = ' '.join(words)
-        if (backends and all(backends.values()) and re.fullmatch(
-                r'(?:(?:npm|pnpm|yarn) (?:run )?build|(?:npx )?(?:vite|next) build)(?: --[\w./:=@%+, -]*)?', build)
-                and not any(kind != 'build' and re.search(pattern, finish_time.said_by(args.command, os.getcwd()))
-                            for kind, pattern in finish_time.KINDS)):
-            return None
-    except Exception:  # noqa: BLE001 - what cannot be read never grants the local-build exception
-        pass
-    try:
-        route = finish_time.on_github(args.command, os.getcwd())
-    except Exception:  # noqa: BLE001 - a workflow that cannot be read keeps the step here
-        return None
-    return ("github", "GitHub runs these tests: %s. To diagnose, name up to three test files, or pass --here \"<what you "
-            "diagnose>\". The one build a phone check needs for a head passes with --here \"phone check of <head sha>\"" % route) if route else None
+    return said
 
 
 def heavy_hold_wait(priority, command, owner=None, gap=None):
@@ -4042,9 +4010,8 @@ def main(argv=None):
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
                             help="this step's priority for a capped machine's heavy-step hold (machine_allocator.py "
                             "hold-wait); default: AGENT_TASK_PRIORITY, the worker's row in the hold, else normal")
-    run_parser.add_argument("--here", metavar="WHY", help="why this step runs here: what you diagnose, or which proof the film of an ordered merge is")
-    run_parser.add_argument("--long", metavar="WHY", help="why a step over 60 minutes cannot be cut into parts; it starts only while the first item "
-                            "has not used this machine for an hour")
+    for name in ("--here", "--long"):
+        run_parser.add_argument(name, metavar="WHY", help="a reason for the step's row; nothing asks for it")
     run_parser.add_argument("command", nargs=argparse.REMAINDER)
     stage_parser = sub.add_parser("stage")
     stage_parser.add_argument("--timeout-seconds", type=float, required=True)
@@ -4190,17 +4157,16 @@ def main(argv=None):
             refuse_nested_lease(root)
             if not math.isfinite(args.max_min) or args.max_min <= 0:
                 raise GateError("--max-min must be a positive number")
-            refused = misplaced(args)
-            if refused:
-                telemetry(root, event="refused", owner=args.owner, result=2, reason=refused[0])
-                raise GateError(refused[1])
-            held = heavy_hold_wait(args.priority, args.command, args.owner, **({"gap": 3600} if args.long else {}))
+            said = advice(args)
+            for line in said.values():
+                print("advice: %s. The step goes on." % line, file=sys.stderr)
+            held = heavy_hold_wait(args.priority, args.command, args.owner, **({"gap": 3600} if "long" in said else {}))
             if held:
                 return held
             with first_step(args.command, args.owner):
                 return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
                                    args.wait_min * 60, args.pause_safe, args.resource,
-                                   {k: v[:200] for k, v in (("here", args.here), ("long", args.long)) if v})
+                                   {k: (getattr(args, k) or "advised")[:200] for k in ("here", "long") if getattr(args, k) or k in said})
         elif args.action == "stage":
             if not math.isfinite(args.timeout_seconds):
                 raise GateError("--timeout-seconds must be finite")
