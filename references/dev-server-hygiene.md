@@ -996,9 +996,9 @@ of tool output, logs and artifacts, even for owned processes (e.g. a launcher ar
 **DON'T print full command lines with `pgrep -fl`, `pgrep -af`, `ps aux`, or `ps` args/command fields.**
 `hooks/secret-echo-guard.py` rewrites a bare full-argument `pgrep` search or `ps aux | grep X` in place to
 a `ps -o <columns>` of what `pgrep -f X` finds. Every column stays where the typed command has it (the pid too, for a later `awk`), and
-no match still ends with 1; the short program name stands for the arguments and the age for the start time. It denies any other such form,
-a later step that chooses by text included (`| grep -v Y`), unless the output is consumed (`| wc -l`, a file); that refusal holds a list for
-the typed pattern, ready to run.
+no match still ends with 1; the short program name stands for the arguments and the age for the start time. Any other such form,
+a later step that chooses by text included (`| grep -v Y`), runs as typed, so choosing the names-only form is yours. A list with each program's
+environment (`ps eww`) is denied like `env`.
 When exact arguments are required for an existing ownership check, capture them inside a local
 checker and emit only the match verdict and safe metadata; never weaken that check to a name match.
 Before signalling, verify the launch receipt, start time, parent/group and cwd against this task;

@@ -182,25 +182,25 @@ def guard(script: str, command: str, env: dict) -> str:
 
 
 def test_secret_echo() -> None:
-    stub({"secret-output:docker": {"ok": True, "reason": "Docker Desktop paths only"},
-          "secret-output": {"ok": False, "reason": "node servers take tokens"}})
-    check(guard("secret-echo-guard.py", "pgrep -l -f docker | head -5", judged_env()) == "",
-          "pgrep -fl for Docker names stayed denied after the Haiku step cleared it")
-    out = guard("secret-echo-guard.py", "pgrep -l -f node | head -5", judged_env())
-    check('"deny"' in out and "Haiku check: node servers take tokens" in out,
-          "a Haiku-confirmed process-argument hit was not denied with the Haiku reason")
-    # the bare form is rewritten to a private listing before any judge (secret-echo-guard.safe_process_listing),
-    # also as a step of a longer command, so the judged path is exercised with a spelling the rewrite leaves alone
+    stub({"secret-output:docker": {"ok": True, "reason": "a path, no key"},
+          "secret-output": {"ok": False, "reason": "this name holds a key"}})
+    check(guard("secret-echo-guard.py", "printenv docker_auth_path", judged_env()) == "",
+          "a printenv the Haiku step cleared stayed denied")
+    out = guard("secret-echo-guard.py", "printenv node_token", judged_env())
+    check('"deny"' in out and "Haiku check: this name holds a key" in out,
+          "a Haiku-confirmed printenv was not denied with the Haiku reason")
+    # a list of programs is rewritten to names or runs as typed (secret-echo-guard.safe_process_listing) and never reaches the judge
     for form in ("pgrep -fl docker", "pgrep -fl docker | head -5"):
         check('"updatedInput"' in guard("secret-echo-guard.py", form, judged_env()),
               f"{form} reached the Haiku step instead of the private rewrite")
+    check(guard("secret-echo-guard.py", "pgrep -l -f node | head -5", judged_env()) == "", "a list of programs was refused")
     check('"deny"' in guard("secret-echo-guard.py", "gh auth token", judged_env()),
           "a definite printer (gh auth token) was sent to the Haiku step and cleared")
     for failure in ("timeout", "error"):
         stub({"secret-output": failure})
-        check('"deny"' in guard("secret-echo-guard.py", "pgrep -l -f docker | head -5", judged_env()),
-              f"a Haiku {failure} let a process-argument hit through: the guard must fail closed")
-    check('"deny"' in guard("secret-echo-guard.py", "pgrep -l -f docker | head -5", {**judged_env(), "CLAUDE_HAIKU_JUDGE": "off"}),
+        check('"deny"' in guard("secret-echo-guard.py", "printenv docker_auth_path", judged_env()),
+              f"a Haiku {failure} let a printenv hit through: the guard must fail closed")
+    check('"deny"' in guard("secret-echo-guard.py", "printenv docker_auth_path", {**judged_env(), "CLAUDE_HAIKU_JUDGE": "off"}),
           "with the judge off the keyword deny did not stand")
 
 
