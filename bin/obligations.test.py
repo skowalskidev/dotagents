@@ -14,6 +14,10 @@ os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the te
 
 
 _T = tempfile.mkdtemp()
+# No chat of this machine: a test that read them took over 200 of its 330 seconds on them (30 Dec 2026), and more on a busy day.
+for _name in ("CLAUDE_PROJECTS_DIR", "CODEX_HOME"):
+    os.environ[_name] = str(Path(_T) / _name.lower())
+    os.mkdir(os.environ[_name])
 os.environ["AGENT_OUTCOME_STATE"] = str(Path(_T) / "outcomes.json")
 os.environ["AGENT_SENDS_STORE"] = str(Path(_T) / "sends.jsonl")
 os.environ["WORKER_LIVENESS_STATE"] = str(Path(_T) / "worker-liveness")
