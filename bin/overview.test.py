@@ -81,24 +81,25 @@ class Groups(unittest.TestCase):
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[*order, said("c", -2, f"don't merge {link}1", prs=[1])])[1], NOW), "he took it back")
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[said("a", -5, f"should we merge {link}1?", prs=[1])])[1], NOW), "a question is no order")
 
-    def test_old_pictures_keep_it_out_of_merge_unless_he_ordered_it(self):
+    def test_old_pictures_or_video_keep_it_out_of_merge_unless_he_ordered_it(self):
         half = lambda found=0, **commits: {"found": found, "commits": commits}  # noqa: E731
         newest = {"commit": "c", "behind": 3, "at": at(-30), "file": "web/a.tsx"}
         old = f"(a page changed after, {ov.clock(NOW - dt.timedelta(minutes=30), NOW)})"
-        for pictures, video, last, key, words in (
-                (half(2, a=0), half(1, a=0), None, "merge", "Pictures and video of the newest version."),
-                (half(2, a=3), half(), newest, "merge", "Pictures of the newest version, no video."),
-                (half(2, a=5), half(), None, "merge", "Pictures of the newest version, no video."),
-                (half(2, a=9, b=4), half(1, b=0), newest, "wait", f"Video of the newest version, old pictures {old}."),
-                (half(2, a=4), half(1, a=4), newest, "wait", f"Old pictures and video {old}."),
-                (half(2), half(), None, "wait", "Pictures that name no version, no video."), (half(), half(), None, "wait", "No pictures or video.")):
+        for pictures, video, last, left, words in (
+                (half(2, a=0), half(1, a=0), None, "", "Pictures and video of the newest version."),
+                (half(2, a=3), half(1, a=3), newest, "", "Pictures and video of the newest version."),
+                (half(2, a=3), half(), newest, "video", "Pictures of the newest version, no video."),
+                (half(2, a=5), half(1, b=4), newest, "pictures and video", f"Old pictures and video {old}."),
+                (half(2, a=5), half(), None, "video", "Pictures of the newest version, no video."),
+                (half(2, a=9, b=4), half(1, b=0), newest, "pictures", f"Video of the newest version, old pictures {old}."),
+                (half(2), half(), None, "pictures and video", "Pictures that name no version, no video."), (half(), half(), None, "pictures and video", "No pictures or video.")):
             row = pr(1, screens={"files": ["web/a.tsx"], "count": 1, "newest": last, "pictures": pictures, "video": video})
             got, one = self.one(row, picks=[pick(1)])
-            self.assertEqual((got, one["shown"], one["holds"]), (key, words, "" if key == "merge" else "pictures of the newest version"))
+            self.assertEqual((got, one["shown"], one["holds"]), ("wait" if left else "merge", words, left and f"{left} of the newest version"))
             self.assertIn(f" {words}", ov.line(one, NOW))
             ordered = self.one(row, picks=[pick(1)], said=[said("b", -5, "merge https://github.com/o/r/pull/1", prs=[1])])[1]
             self.assertTrue(ordered["ordered"])
-            self.assertNotIn("pictures", ordered["holds"], "his order stands")
+            self.assertNotRegex(ordered["holds"], "pictures|video", "his order stands")
         self.assertEqual(self.one(pr(1, screens={"unread": True}), picks=[pick(1)])[1]["shown"], "Its pictures could not be read this time.")
         self.assertEqual(self.one(pr(1, screens=None), picks=[pick(1)])[1]["shown"], "", "no screen, no word about it")
 

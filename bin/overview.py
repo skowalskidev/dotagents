@@ -11,8 +11,8 @@ which choice is his, which to close. No chat is opened and nobody writes a state
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
 
 Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
-One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when the
-pictures do. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
+One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when
+both do. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
 
 Facts: `config.pr` (what GitHub said) and `config.fact` (what he typed, the answers, our questions, picks), supabase/migrations/0016_facts.sql.
 In a folder of a work profile: the pull requests of that profile alone. Anywhere else: those of every profile set up on this machine.
@@ -282,12 +282,12 @@ def trouble(pr):
 
 
 def shown(data, now):
-    """(what its pictures and video show, in words, whether the pictures are of the newest version); nothing to say without a changed screen."""
+    """(what its pictures and video show, in words, what of them a merge still needs or ""); nothing to say without a changed screen."""
     screens = data.get("screens")
     if not screens:
-        return "", True
+        return "", ""
     if screens.get("unread"):
-        return "Its pictures could not be read this time.", False
+        return "Its pictures could not be read this time.", "our next read of its pictures and video"
     newest, is_ = screens["newest"], {}
     for half in ("pictures", "video"):
         found, at = screens[half]["found"], screens[half]["commits"].values()
@@ -300,7 +300,8 @@ def shown(data, now):
             if state == "old":
                 words[-1] += f" ({next(kind for rule, kind in KINDS if re.search(rule, newest['file']))} changed after, {clock(when(newest['at']), now)})"
     text = ", ".join(words)
-    return stop(text[0].upper() + text[1:]), is_["pictures"] == "new"
+    left = " and ".join(half for half in is_ if is_[half] != "new")
+    return stop(text[0].upper() + text[1:]), left and f"{left} of the newest version"
 
 
 def item(answer, pr, now):
@@ -311,8 +312,7 @@ def item(answer, pr, now):
     out = {"number": number, "url": data["url"], "title": re.sub(r"^\s*\[[^\]]+\]\s*", "", data["title"]), "data": data, "words": words, "holds": "", "until": None,
            "old": False, "by": "", "options": [], "ours": "", "ask": "", "at": "", "alone": False, "ordered": False, "effect": data.get("effect") or 0}
     out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
-    out["shown"], fresh = shown(data, now)
-    stale = "" if fresh else "pictures of the newest version"
+    out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
     asked = [q for q in last if not any(when(s["at"]) > when(q["at"]) for s, _ in words) and (not pick or when(q["at"]) > when(pick["at"]))]
     if not pick:
