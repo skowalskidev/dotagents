@@ -98,7 +98,7 @@ REFUSED = 3
 # 2 concurrent sessions is its clean ceiling = cores / 2 = ram / 8 rounded down, floor 1.
 SLOT_CORES = 1  # expected CPU per placed agent session: the server ran ~11 claude sessions at 92-98% idle on 4 cores (2026-12-02)
 SLOT_RAM_GIB = 4
-# macOS counts I/O-blocked threads in its load average (bin/local-capacity.py LOAD_PER_CORE = 1.5);
+# macOS counts I/O-blocked threads in its load average, so it ranks later there;
 # Linux load tracks runnable work, so 1.0 per core already means a full machine.
 BUSY_LOAD_PER_CORE = {'macos': 1.5, 'linux': 1.0}
 BUSY_STEAL_PERCENT = 15  # clean timing samples only; admission uses sustained unusable contention
