@@ -3179,10 +3179,21 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         rc, data = (hc("file", "read", *(["--on", machine] if machine else []), path) if wl.is_lost_file(path) else (1, None))
         work.append((addr, info, wl.lost_rows(data) if rc == 0 else None, path))
     marked, nobody = {addr for addr, *_ in work}, []
+    import config_home
+    home = config_home.is_home()[0]
+    for machine in [name for name, why in config_home.others().items() if not why]:  # no terminal there carries the mark of a program's text
+        path = f".agents/state/worker-liveness/lost-reports/{wl.PROGRAM}.json"
+        rc, data = hc("file", "read", "--on", machine, path, timeout=10)
+        addr = f"{machine}/{wl.PROGRAM}"
+        with contextlib.suppress(KeyError, TypeError, ValueError, AttributeError):
+            entries = [e for e in wl.lost_rows(data) if e.get("role") and now - e["at"] < wl.LOST_KEEP_S and key(addr, e) not in told]
+            if rc == 0 and entries:
+                work.append((addr, {}, entries, f"{machine}: {path}"))
     for path in sorted(wl.lost_dir().glob("*.json")):  # a text kept without a mark: its terminal is of this machine, or none at all
         try:
             entries = [e for e in wl.lost_rows(json.loads(path.read_text(encoding="utf-8"))) if e.get("from") and e["from"] not in marked]
-            entries = [e for e in entries if now - e["at"] < wl.LOST_KEEP_S and key(e["from"], e) not in told]
+            entries = [e for e in entries if now - e["at"] < wl.LOST_KEEP_S and key(e["from"], e) not in told
+                       and (home or e["from"] != wl.PROGRAM or not e.get("role"))]  # the home machine reads and sends those
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if entries:
@@ -3225,7 +3236,7 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         if ready and addr in marked:  # one kept without a mark is seen by this machine alone
             mine = claim(addr, mine, now)
         for entry, given in ready:
-            who, answer = (("A program without a terminal", "") if addr == wl.PROGRAM else
+            who, answer = (("A program without a terminal", "") if addr.rpartition("/")[2] == wl.PROGRAM else
                            ("%s (%s)" % (addr, info.get("name") or "unnamed"), " Answer it there with `hc send %s`:" % addr))
             text = "[from lost-report] %s could not deliver this to %s at %s.%s\n\n%s" % (
                 who, entry["to"], time.strftime("%H:%M %Z", time.localtime(entry["at"])), answer, entry["text"])

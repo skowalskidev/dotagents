@@ -726,8 +726,10 @@ def fleet_command(cmd, root, sid):
             return ()
         def replies():
             # The reader of live conversations has no end time: one that a restart or a changed program ended starts again.
+            # On the other machines, where no such clock runs, each look is started from here.
             import reply_watch
             reply_watch.wake()
+            reply_watch.start("reply-watch-far", "far")
             return ()
         def missed():
             # Messages to him that nobody answered, counted apart from the reader that should have brought them.

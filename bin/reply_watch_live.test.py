@@ -2,6 +2,7 @@
 """A live conversation is read as it goes (bin/reply_watch.py), with a FAKE reader and a fake clock: no Slack, no model,
 no live terminal. 30 Dec 2026: a teammate answered 38 seconds after our message and Simon had to say so."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -29,7 +30,12 @@ for name in ("CLAUDE_PROJECT_DIR", "CLAUDE_CONFIG_DIR", "QUOTA_LOGIN_FILE", "AGE
     os.environ.pop(name, None)
 import obligations as ob  # noqa: E402
 import worker_liveness  # noqa: E402
+import agent_roles  # noqa: E402
+import config_home  # noqa: E402
 import reply_watch as rw  # noqa: E402
+
+config_home.others = dict  # no test here asks a real machine
+config_home.is_home = lambda *_: (True, "")  # on_a_server() says otherwise
 
 DM, DM2, ROOM = "D0000TEST01", "D0000TEST02", "C0000TEST01"
 ME, MATE = "U000SELF01", "U000MATE01"
@@ -1011,6 +1017,180 @@ class Live(unittest.TestCase):
         self.assertEqual(len(ours), 1)
         self.assertRegex("mcp__claude_ai_Slack__slack_send_message", ours[0][0])
         self.assertLessEqual(rw.SEND_CHECK_S, ours[0][1]["timeout"] - 10)
+
+    # 31 Dec 2026: every send and read ran on a server, in its home folder, and nothing a teammate wrote reached anybody for eight hours
+    def on_a_server(self):
+        """This machine is a server: its login is the firm's, no Orchestrator is seen from it, and it is not the home machine."""
+        login("me@firm.test")
+        for wrap in (patch.object(config_home, "is_home", side_effect=lambda *_: (self.at_home, "")), patch.object(worker_liveness, "hand_over_now"),
+                     patch.dict(os.environ, HC_TERMINAL_ID="", WORKER_LIVENESS_STATE=str(self.base / "liveness")),
+                     patch.object(agent_roles, "find", return_value=None)):
+            wrap.start()
+            self.addCleanup(wrap.stop)
+        self.at_home = False
+
+    def look(self):
+        """What the home machine starts there: one look for every profile that listens."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(rw.main(["live", "--once"]), 0)
+        return said.getvalue().split()
+
+    def handed_over(self, now):
+        """The home machine's own look for kept texts: [(to, text)] it sent, the file of the machine "box" read over hc."""
+        spec = importlib.util.spec_from_file_location("reaper", HERE / "session-reaper.py")
+        reaper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reaper)
+        sent, kept = [], worker_liveness.lost_dir() / "program.json"
+
+        def hc(*a, **_):
+            if a[0] == "file":
+                self.assertEqual(a[1:], ("read", "--on", "box", ".agents/state/worker-liveness/lost-reports/program.json"))
+                return (0, json.loads(kept.read_text())) if kept.exists() else (1, None)
+            if a[0] == "send":
+                sent.append(a[1:])
+            return 0, {}
+        with patch.object(reaper, "STATE", self.base / "reaper"), patch.object(reaper, "hc", side_effect=hc), patch.object(reaper, "labelled", return_value=[]), \
+                patch.object(reaper, "arrived", return_value=False), patch.object(config_home, "others", return_value={"box": "", "asleep": "quiet"}), \
+                patch.object(config_home, "is_home", return_value=(True, "")), \
+                patch.object(reaper, "lead", side_effect=lambda cwd, profile="", role="", scope="": "t1" if (profile, role) == ("firm", "orchestrator") else ""), \
+                patch.dict(os.environ, WORKER_LIVENESS_STATE=str(self.base / "home-liveness")):
+            reaper.relay_lost(now)
+        return sent
+
+    def test_a_send_from_a_home_folder_belongs_to_the_login_that_sent_it(self):
+        login("me@firm.test")
+        self.assertIsNone(rw.connector_fresh.boundaries.folder_profile(str(self.cwd)))
+        self.assertEqual(self.profile(), "firm")
+        self.send()
+        self.reply()
+        self.run_reader()
+        self.assertEqual((len(self.delivered), list(rw.listening())), (1, ["firm"]))
+        self.assertIn("A teammate wrote", self.delivered[0][2])
+        own = self.base / "own"
+        subprocess.run(["git", "init", "-q", str(own)], check=True)
+        subprocess.run(["git", "-C", str(own), "remote", "add", "origin", "git@github.com:me/own.git"], check=True)
+        self.assertEqual(rw.profile_of(str(own)), "personal", "a folder that is clearly another profile's keeps its own")
+
+    def test_a_reply_read_on_a_server_reaches_the_orchestrator_at_home_once(self):
+        self.on_a_server()
+        self.send()
+        self.reply()
+        self.sleep(200)
+        self.assertEqual(self.look(), ["firm"])
+        now = time.time()
+        sent = self.handed_over(now)
+        self.assertEqual([to for to, _ in sent], ["t1"], "the line never left the server")
+        self.assertIn("A teammate wrote in a live conversation", sent[0][1])
+        self.assertIn("reply_watch.py show " + rw.live_id(DM), sent[0][1])
+        self.assertNotIn("which branch", sent[0][1])
+        self.sleep(300)
+        self.look()
+        self.assertEqual(self.handed_over(now + 300), [], "one message, one line")
+
+    def test_a_server_whose_reads_fail_says_so_after_15_minutes(self):
+        self.on_a_server()
+        self.send()
+        self.mode("refused")
+        sent, minutes = [], 0
+        while not sent and minutes < 60:
+            self.sleep(300)
+            minutes += 5
+            self.look()
+            sent = self.handed_over(time.time())
+        self.assertEqual([to for to, _ in sent], ["t1"])
+        self.assertIn("Slack is not read since", sent[0][1])
+        self.assertTrue(15 <= minutes <= 25, minutes)
+
+    def test_each_look_from_home_reads_a_talk_of_the_last_45_minutes(self):
+        self.on_a_server()
+        self.send()
+        for n, seconds in enumerate((310, 280, 310, 280, 300, 280, 310), 1):  # never exactly five minutes apart
+            self.sleep(seconds)
+            self.look()
+            self.assertEqual(len(self.asked()), n)
+
+    def test_a_kept_text_of_a_program_waits_for_the_home_machine(self):
+        """The server's own look leaves it, so that it is not sent from two machines."""
+        self.on_a_server()
+        self.assertTrue(rw.send_line("", "[from test] x", profile="firm", cwd=str(self.cwd)))
+        spec = importlib.util.spec_from_file_location("reaper", HERE / "session-reaper.py")
+        reaper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reaper)
+        with patch.object(reaper, "STATE", self.base / "reaper"), patch.object(reaper, "labelled", return_value=[]), \
+                patch.object(reaper, "lead", return_value="t1"), patch.object(reaper, "hc", side_effect=AssertionError("it asked or sent")):
+            self.assertEqual(reaper.relay_lost(time.time())["sent"], [])
+        self.at_home = True
+        self.assertFalse(rw.send_line("", "[from test] y", profile="firm", cwd=str(self.cwd)), "at home nobody else would hand it over")
+
+    def test_what_stood_under_the_wrong_profile_moves_with_its_unread_messages(self):
+        self.on_a_server()
+        with patch.object(rw, "profile_of", return_value="personal"):  # as it was filed until now
+            self.send()
+            self.send(channel=DM2, at=SENT + 1)
+        self.sleep(1000)
+        self.send(at=SENT + 1000)  # the same conversation, filed right by a later send
+        self.reply(at=SENT + 500)
+        self.look()
+        self.assertEqual({name: sorted(entries) for name, entries in rw.listening().items()}, {"firm": sorted([DM, DM2])})
+        self.assertEqual(rw.live_entries("firm")[DM]["sent"], ["%.6f" % SENT, "%.6f" % (SENT + 1000)])
+        self.assertEqual([f"message {SENT + 500:.6f}" in text for _, text in self.handed_over(time.time())], [True], "what came between the two sends is told")
+
+    def test_the_owners_list_stays_where_the_owners_login_works(self):
+        self.send()
+        with patch.object(rw, "profile_of", return_value="firm"):
+            rw.refile()
+        self.assertEqual(list(rw.listening()), ["personal"])
+
+    def test_the_home_machine_starts_each_look_and_tells_of_a_machine_that_is_silent(self):
+        answers, asked, others = [(0, "firm\nnonsense\n")], [], {"box": ""}
+
+        def there(machine, *argv, **_):
+            asked.append((machine, argv))
+            return answers[0]
+        with patch.object(config_home, "others", side_effect=lambda: others), patch.object(rw, "_there", side_effect=there), \
+                patch.object(worker_liveness, "hand_over_now") as handed:
+            rw.far(self.sender)
+            self.assertEqual((asked, handed.call_count, self.delivered), ([("box", ("live", "--once"))], 1, []))
+            answers[0] = (-1, "")
+            for _ in range(4):
+                self.sleep(300)
+                rw.far(self.sender)
+            self.assertEqual([(to, "for profile firm" in line, "box: no answer" in line) for _, to, line in self.delivered], [("orchestrator", True, True)])
+            others["box"] = "quiet on his order"
+            before = len(asked)
+            rw.far(self.sender)
+            self.assertEqual(len(asked), before, "a machine he put to sleep is asked nothing")
+            others["box"], answers[0] = "", (0, "firm\n")
+            rw.far(self.sender)
+            self.assertIn("work again", self.delivered[-1][2])
+            answers[0] = (0, "")  # he ended it there
+            rw.far(self.sender)
+            answers[0] = (1, "")
+            for _ in range(5):
+                self.sleep(300)
+                rw.far(self.sender)
+            self.assertEqual(len(self.delivered), 2, "a machine that listens to nothing owes no reads")
+        self.assertIn('reply_watch.start("reply-watch-far", "far")', (HERE / "scheduled_tasks.py").read_text())
+
+    def test_the_words_kept_on_a_server_are_shown_from_home(self):
+        ident, calls = rw.live_id(DM), []
+
+        def run(argv, **_):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, *answer)
+        answer, said = (0, "Below are a teammate's words\n"), io.StringIO()
+        with patch.object(config_home, "others", return_value={"box": ""}), patch("machine_allocator.run_hc", side_effect=run), \
+                patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="asking"), contextlib.redirect_stdout(said):
+            self.assertEqual(rw.main(["show", ident, "--cwd", str(self.cwd)]), 0)
+            self.assertEqual(rw.main(["show", ident, "--profile", "personal"]), 1)
+            answer = (4, "")
+            self.assertEqual(rw.main(["show", ident, "--cwd", str(self.cwd)]), 1)
+        self.assertEqual(calls[0][:4] + calls[0][calls[0].index("--env"):], ["hc", "exec", "--on", "box", "--env", "CLAUDE_CODE_SESSION_ID=asking", "--",
+                                                                          "python3", ".agents/bin/reply_watch.py", "show", ident, "--profile", "personal"])
+        self.assertEqual(len(calls), 2, "the machine that is asked asks no other")
+        self.assertIn("Below are a teammate's words", said.getvalue())
+        self.assertIn("box gave no answer", said.getvalue())
 
     def test_a_test_starts_no_reader_unless_it_asks(self):
         with patch.dict(os.environ), patch.object(rw.subprocess, "Popen") as started:
