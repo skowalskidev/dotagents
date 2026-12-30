@@ -2982,7 +2982,7 @@ def arrived(addr: str, text: str, since: float) -> bool:
     if machine:
         import machine_allocator
         try:
-            if machine in machine_allocator.ruled_out():
+            if machine in machine_allocator.left_alone():
                 return False
             said = machine_allocator.run_hc(["hc", "exec", "--on", machine, "--timeout", "15", "-i", "bash", "-c",
                                              'python3 ~/.agents/bin/session-reaper.py arrived "$0" "$1"', there, repr(since)],
