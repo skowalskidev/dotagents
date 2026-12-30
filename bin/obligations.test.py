@@ -336,7 +336,8 @@ def test_only_routine_words_close_with_the_merge():
     auto = "hand #101 at abc1234 to the Reviewer for Simon's look, or queue it on his logged word"
     before = dict(state='blocked', written=200)
     for said in ('Needs the API key rotated', 'Run the migration by hand', 'Three members need a refund', 'The price change needs his yes',
-                 'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?'):
+                 'But login fails on the iPad', 'Nobody tried it on a small phone', 'Not deployed', 'Merge #101 first?', 'Merge 102',
+                 'And waits for merge 102'):
         for owner in ('lead', 'simon'):
             rows, _ = settled_after(f'READY #101. {said}.', "waits for 'merge 101'", owner=owner, **before)
             kept = [r for r in rows.values() if r['state'] in ('open', 'blocked') and said in str(r.get('report'))]

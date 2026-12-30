@@ -3091,11 +3091,13 @@ ROUTINE = re.compile('(?i)' + '|'.join((
     r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
 
 
-def beyond_merge(text):
-    """(the sentences of a report that are known routine, every other one). A question is never routine."""
+def beyond_merge(text, merged):
+    """(the sentences of a report that are known routine, every other one). A question is never routine, nor is "merge 102"
+    while 102 is not among the `merged` ones."""
     routine, more = [], []
     for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
-        (more if '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+        other = set(re.findall(r"(?i)\bmerge #?(\d+)", said)) - set(merged)
+        (more if other or '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
     return ' '.join(routine), ' '.join(more)
 
 
@@ -3153,7 +3155,7 @@ def settle_reports(root, now=None, terms=None):
         ended = {n for n in prs if n in ends and (ends[n][1] > written or landed and ends[n][0] == 'MERGED')}
         if prs & ordered or not ended or held and any(ends[n][0] != 'MERGED' for n in ended):
             continue
-        before, asked = beyond_merge(said) if row['id'] in merge_only and all(ends[n][0] == 'MERGED' for n in ended) else (said, '')
+        before, asked = beyond_merge(said, ended) if row['id'] in merge_only and all(ends[n][0] == 'MERGED' for n in ended) else (said, '')
         if asked and not before:
             continue  # no routine sentence: the report stays as it is
         if ended != prs:
