@@ -5221,7 +5221,9 @@ def drain_intakes(root, prs):
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        for path in waiting_receipts(directory):
+        # A hook's reader has model time for what waits now. What he types meanwhile stays queued for a reader under no timer:
+        # taken after that time is over, a short "yes do it" would be dropped unread.
+        for path in waiting_receipts(directory) if _HOOK_DEADLINE is None else sorted(directory.glob("*.json")):
             try:
                 receipt = json.loads(path.read_text())
                 signature = receipt.pop("sig")
