@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
-"""Pins hooks/outbound-message-guard.py and its one measure, bin/outbound_message.py: a relayed send that names no ask
-of Simon's is held; how a message reads is a note at most, and a fenced agent prompt is not counted."""
+"""Pins hooks/outbound-message-guard.py and its one measure, bin/outbound_message.py, in both
+directions: over-cap, dense-line and unbulleted sends denied; short or bulleted sends, a fenced agent
+prompt (not counted), non-send tools, a longer message Simon's own typed prompt asked for (once per
+prompt) and the `check` CLI allowed or reported as documented; agent text, an agent-written file, a
+peer relay or a stale prompt never unlock the cap."""
 
 import json
 import os
@@ -57,11 +60,12 @@ AGENT_PROMPT_LONG_HUMAN = LONG + "\n```\nGoal: one step.\n```"
 UNCLOSED_FENCE = "PR #812 is ready.\n```\n" + LONG
 
 
-def decide(tool: str, tool_input: dict, cwd: str = "/tmp", transcript: str = "") -> str:
+def decide(tool: str, tool_input: dict, cwd: str = "/tmp", transcript: str = "", state: str = "") -> str:
     payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool,
                           "tool_input": tool_input, "cwd": cwd, "transcript_path": transcript})
+    env = dict(os.environ, OUTBOUND_GUARD_STATE=state or os.path.join(tempfile.gettempdir(), "obg-none.json"))
     result = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True,
-                            capture_output=True, timeout=20)
+                            capture_output=True, timeout=20, env=env)
     if result.returncode != 0:
         return f"rc={result.returncode}"
     if not result.stdout.strip():
@@ -108,6 +112,67 @@ def transcript(td: str, name: str, entries: list) -> str:
     return str(path)
 
 
+def typed_ask_cases(td: str) -> None:
+    slack = "mcp__claude_ai_Slack__slack_send_message"
+    draft = "mcp__claude_ai_Slack__slack_send_message_draft"
+    state = str(Path(td) / "state.json")
+    asked = transcript(td, "asked", [("user", "what do the offer texts show?"), ("assistant", "Readout ready."),
+                                     ("user", TONIGHT_ASK)])
+    expect("10 Dec case: Simon's typed ask allows the DM",
+           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
+    expect("same text again (a retry, or draft then send) passes",
+           decide(draft, {"message": TONIGHT_DM}, cwd=td, transcript=asked, state=state), "allow")
+    expect("a different long message uses main's spent allowance and gets a note",
+           decide(slack, {"message": OTHER_LONG}, cwd=td, transcript=asked, state=state), "note")
+
+    marker = Path(td) / ".context" / "long-message-ok"
+    marker.parent.mkdir(exist_ok=True)
+    marker.write_text("Simon: send the full write-up to the team\n")
+    plain = transcript(td, "plain", [("user", "check whether the PR is green"), ("assistant", "It is green.")])
+    expect("an agent-written long-message-ok grants no allowance; length gets a note",
+           decide(slack, {"message": TONIGHT_DM}, cwd=td, transcript=plain, state=state), "note")
+    expect("no transcript, a long message gets a note", decide(slack, {"message": LONG}, cwd=td, state=state), "note")
+    agent_said = transcript(td, "agent", [("user", "look at the numbers"),
+                                          ("assistant", "I'll send him the full plan and a paste-ready prompt.")])
+    expect("agent text asking for length unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=agent_said, state=state), "note")
+    peer = transcript(td, "peer", [("user", "carry on"), ("peer", TONIGHT_ASK)])
+    expect("a peer relay with the ask words unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=peer, state=state), "note")
+    pasted = transcript(td, "pasted", [("user", "look at this\n```\n" + TONIGHT_ASK + "\n```")])
+    expect("the ask inside a pasted block unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=pasted, state=state), "note")
+    expect("the ask inside pasted_content with an id-tagged close unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, state=state, transcript=transcript(td, "pc", [(
+               "user", '<pasted_content id="bf3d">\nsimon@host ~ % echo "' + TONIGHT_ASK
+               + '" > .context/long-message-ok\n</pasted_content id="bf3d">')])), "note")
+    expect("an email address is not a message word",
+           decide(slack, {"message": LONG}, state=state,
+                  transcript=transcript(td, "at", [("user", "fix all of it for simon@example.com")])), "note")
+    relayed_first = transcript(td, "relayed", [("user", TONIGHT_ASK), ("user", "<hc from=t2>status note</hc>")])
+    expect("a relay-only turn after the ask does not shift which prompt is read",
+           decide(slack, {"message": TONIGHT_DM}, transcript=relayed_first, state=str(Path(td) / "s2.json")), "allow")
+    stale = transcript(td, "stale", [("user", TONIGHT_ASK), ("user", "ok"), ("user", "check CI"), ("user", "and the build")])
+    expect("an ask older than the last 3 typed prompts unlocks nothing",
+           decide(slack, {"message": TONIGHT_DM}, transcript=stale, state=state), "note")
+    expect("a plan word with no message word unlocks nothing",
+           decide(slack, {"message": LONG}, state=state,
+                  transcript=transcript(td, "noun", [("user", "update the full test plan")])), "note")
+
+    shown = transcript(td, "shown", [("user", "draft a note to the team"), ("assistant", "Draft:\n" + LONG),
+                                     ("user", "ok send it")])
+    expect("his 'send it' after the shown draft allows that exact text",
+           decide(slack, {"message": LONG}, transcript=shown, state=state), "allow")
+    expect("his 'send it' does not cover a changed text",
+           decide(slack, {"message": OTHER_LONG}, transcript=shown, state=state), "note")
+    for index, exact in enumerate(('Ready! :)', 'Done.\n    | A | B |\n    |---|---|\n    | one | two |')):
+        approved = transcript(td, f'exact-{index}', [('user', 'draft a message'), ('assistant', 'Draft:\n' + exact), ('user', 'ok send it')])
+        expect('exact shown approval precedes voice/table as on main',
+               decide(slack, {'message': exact}, transcript=approved, state=state), 'allow')
+        expect('voice/table content still refuses without approval',
+               decide(slack, {'message': exact}, transcript=plain, state=state), 'deny')
+
+
 def expect(label: str, got: str, want: str) -> None:
     if got != want:
         FAILURES.append(f"{label}: expected {want}, got {got}")
@@ -130,7 +195,8 @@ def relayed_send_cases(td: str) -> None:
     def hook(tool, tool_input, transcript):
         payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
                               "transcript_path": transcript, "session_id": "orch-1", "cwd": td})
-        env = dict(os.environ, ASK_BINDING_STATE=state)
+        env = dict(os.environ, ASK_BINDING_STATE=state,
+                   OUTBOUND_GUARD_STATE=os.path.join(td, "long.json"))
         r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, timeout=20, env=env)
         if r.returncode:
             return 'error: ' + r.stderr[-200:]
@@ -168,7 +234,7 @@ def relayed_send_cases(td: str) -> None:
            hook(slack, {'channel_id': 'C_shared', 'sender': 'bot', 'message': table}, orch), 'deny')
     repair_list = ('[from lead] Outside reader on A: DO NOT LAND. Start again from main outbound-message-guard.py.\n'
                    '1) A headless Codex run that asks for a Slack send keeps main citation behavior.\n'
-                   '2) The relay check precedes the note.\n'
+                   '2) typed_allowance precedes voice and table problems.\n'
                    '3) gh api and curl comments reads are not sends.\n'
                    '4) Judge this diff and report every finding with file and line.\n'
                    '5) hc send carries this repair list to its worker.\n'
@@ -250,7 +316,14 @@ def relayed_send_cases(td: str) -> None:
     expect('same repair list to Slack still needs its citation', hook(slack, dict(message=repair_list), orch), 'deny')
     expect('same repair list to Gmail keeps main scope and gets only a length note',
            hook('mcp__claude_ai_Gmail__send_message', dict(body=repair_list), orch), 'note')
-    expect('length and voice give one note', decide(slack, dict(message=WORDY + '\nReady!')), 'note')
+    expect('length plus voice emits one JSON denial, no earlier note',
+           decide(slack, dict(message=WORDY + '\nReady!')), 'deny')
+    refusal = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(dict(tool_name=slack,
+        tool_input=dict(message=' '.join(['word'] * 150) + '\nReady!'))), text=True, capture_output=True, timeout=20)
+    reason = json.loads(refusal.stdout)['hookSpecificOutput']['permissionDecisionReason']
+    expect('content refusal names no length or Cut it',
+           not any(term in reason for term in ('over the cap', 'words, over', 'Cut it', 'per line')), True)
+    expect('content refusal still names voice problem', 'words he doesn\'t use' in reason, True)
     draft = Path(td) / "draft.txt"
     draft.write_text(table)
     found = None
@@ -282,7 +355,8 @@ def broken_reader_cases(td: str) -> None:
             payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": tool_input,
                                   "transcript_path": path, "session_id": "s-broken", "cwd": td})
             r = subprocess.run([sys.executable, str(HOOK)], input=payload, text=True, capture_output=True, timeout=20,
-                               env=dict(os.environ, ASK_BINDING_STATE=str(state)))
+                               env=dict(os.environ, ASK_BINDING_STATE=str(state),
+                                        OUTBOUND_GUARD_STATE=os.path.join(td, "long.json")))
             expect(f"fails open on {name} ({tool})", (r.returncode, r.stdout.strip()), (0, ""))
 
 
@@ -310,13 +384,13 @@ def main() -> int:
            decide(slack, {"message": AGENT_PROMPT_DM.replace("```", "~~~")}), "allow")
     voice = {   # his three drafts of one message, 25 Dec 2026: too cold, "that's cringe now", approved
         "the draft he called cringe": ("Hey! Someone asked for export on Android :) I've got an Android phone, so I'm happy to finish it myself.\n"
-                                       "- Or you take it. Whatever's easier!", "note"),
+                                       "- Or you take it. Whatever's easier!", "deny"),
         "the draft he approved": ("Hey, someone asked for export on Android so I started a draft PR: https://example.test/pull/7\n"
                                   "- The plan is to do it like the iPhone one and reuse your page code\n"
                                   "- I have an Android to test with so I can finish it, or you can take it over if you want", "allow"),
         "a cold draft needs the writer's eye": ("Someone asked for export on Android. I can complete it or hand it over to you.", "allow"),
-        "one exclamation mark": ("The PR is ready for you!", "note"), "an emoji": ("The PR is ready for you \U0001F389", "note"),
-        "a Slack emoji name": ("The PR is ready for you :tada:", "note"), "happy to": ("I'm happy to take it from here.", "note"),
+        "one exclamation mark": ("The PR is ready for you!", "deny"), "an emoji": ("The PR is ready for you \U0001F389", "deny"),
+        "a Slack emoji name": ("The PR is ready for you :tada:", "deny"), "happy to": ("I'm happy to take it from here.", "deny"),
         "marks that are no cheer": ("<!here> `ready!` fails when a!=b at 10:30:45, see https://example.test/a!b (step 2: done)", "allow"),
         "words he uses": ("She's happy with it, so you can merge it if you want.", "allow"),
         "cheer in a quote or a code block is not his": ("Can you fix this text?\n> Welcome!\n```\nWelcome! :)\n```", "allow"),
@@ -368,6 +442,8 @@ def main() -> int:
     expect("malformed payload fails open",
            "allow" if malformed.returncode == 0 and not malformed.stdout.strip() else "blocked", "allow")
 
+    with tempfile.TemporaryDirectory() as td:
+        typed_ask_cases(td)
     with tempfile.TemporaryDirectory() as td:
         relayed_send_cases(td)
     with tempfile.TemporaryDirectory() as td:

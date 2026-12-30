@@ -99,6 +99,9 @@ HUMAN_EXCEPTIONS = {
     'plan-or-prompt': r'\b(?:plan|prompt|script|paste[- ]ready|ready to paste|checklist|specification)\b',
     'requested-list': r'\b(?:all|every|complete|full|detailed)\b.{0,60}\b(?:update|status|list|table|steps|report|options)\b',
     'decision-options': r'\b(?:options|choices)\b',
+    # Main's content-allowance vocabulary, distinct from whether a human length default applies.
+    'send-content': r'\b(?:plans?|prompts?|scripts?|write-?ups?|full|in full|detailed|details|everything|every|all(?!\s+(?:ok|okay|good|done|set|fine|right|green|clear|passing|merged|clean)\b)|paste(?:-?ready|able)?|steps?|step[- ]by[- ]step|checklist|spec|template|instructions|long(?:er)?)\b',
+    'send-target': r'\b(?:send|dm|message|msg|tell|ask|reply|respond|email|e-mail|slack|draft|post|him|her|(?:give|send|tell|ask|show) them|the team|channel)\b|(?<!\S)@\w',
 }
 
 
@@ -112,7 +115,16 @@ def human_exception(prompt):
     if not own:
         return ''
     return next((kind for kind, pattern in HUMAN_EXCEPTIONS.items()
-                 if re.search(pattern, own, re.I | re.S)), '')
+                 if not kind.startswith('send-') and re.search(pattern, own, re.I | re.S)), '')
+
+
+def human_send_allowance(prompt):
+    """Main's existing typed content allowance, kept beside the human exceptions without widening it."""
+    import typed_messages
+    own = typed_messages.own_text(str(prompt or ''))
+    content = re.search(HUMAN_EXCEPTIONS['send-content'], own, re.I)
+    target = re.search(HUMAN_EXCEPTIONS['send-target'], own, re.I)
+    return f'{content[0]} / {target[0]}' if content and target else ''
 
 
 def limited_text(text, prompt=''):
