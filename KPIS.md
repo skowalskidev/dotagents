@@ -2,7 +2,7 @@
 
 Eleven KPIs govern this config and every product or PR its agents build. The first three retain their
 priority order; observability and reuse strengthen them. Every change is judged against all of them, and none is ever
-dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails when this file loses one.
+dropped, renamed or traded away silently: the second reader of a landing reads every removed line.
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
    him asking twice or running a journey check himself.
@@ -166,7 +166,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.
    - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
    - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
-   - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
+   - TEST: config changes that remove or reword a line without a named reason = 0, read by the reader of the landing. A guard or a rule text leaves with one line of reason and no more (30 Dec 2026, § Guards).
    - DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.
    - DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.
    - EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.
@@ -273,7 +273,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Build on giants | Custom-over-upstream review findings (hand-rolled logic a model feature, SDK or library covers) per PR, last 7 days | ≤ 0.1 | `/sk:ship-review` records each with `kpi.py reuse-finding`; `bin/kpi.py reuse` → `findingsPerPr`, recorded as `t=reuse-findings` |
 | Ask coverage | Asks whose intended outcome was observed in real use before close / asks declared done | = 100% | `bin/kpi.py units` → `outcomes.observedBeforeCloseRatio`, intent-ledger per-ask verdicts joined to private `outcome`/`observe` records; the observed-outcome hand-back check in `bin/obligations.py` |
 | Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
-| Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
+| Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | the session itself: it compares every ask with the result before it finishes |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` records matches; `bin/routing_check.py` supplies deferred context; `bin/kpi.py` measures it per session and per window |
 | Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | intent-ledger reconciliation and the close-session workflow verify each verdict; unresolved work remains in deferred next-input context |
@@ -299,13 +299,24 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `bin/kpi.py` → `speed.repeatedChecks` (the practice: an input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
 | Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
 | Speed | Minutes the first item waited for a machine, last day | = 0 | `bin/finish_time.py` summary per machine → `kpi.py day line`; the hold is `machine_allocator.first_here` |
-| Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them; `bin/reply_shape.py` holds a time for the first item that was never added up |
+| Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them |
 | Business | Share of heavy-step time used by the first three items | up | `bin/finish_time.py` summary → `kpi.py day line` |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |
 
 Baseline (7 days to 2026-11-27, 947 requests): turns median 5 and p90 33, Stop blocks 0.98 per request, 79
 polls, 0.38 subagents per small request. A transcript audit of 894 requests found background
 verify/test subagents held 33% of active time and full-harness requests a 71-minute median.
+
+## Guards
+
+Simon, 30 Dec 2026: guards are "almost always bad".
+
+- DO give the goal and its reason, and let the agent judge the case.
+- DO add a guard only when the harm really happened, can't be undone, and an agent holding the reason still got it wrong. Otherwise repair the cause or write the goal down.
+- DO treat "repair" or "remove" as the full lesson; taking a guard or a rule text out needs one line of reason.
+- A guard leaves by itself in the nightly run: no right stop in 90 days, or more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it.
+- Hard stops never leave: lost data, money, access and secrets, production, messages to people, his merge word.
+- The number is good work stopped by our own guards, goal 0, and per guard the share of its judged stops that were right (`bin/guard_precision.py report`). It is shown and refuses nothing.
 
 ## Units
 
@@ -354,9 +365,8 @@ above keep headroom instead of maximising busy time.
 
 ## How the config steers toward them
 
-- **Every landing names its KPI effect.** `bin/config-land-check.py` refuses a landing whose commits
-  carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
-  Since 24 Dec 2026 the line names all ten, `=` for no effect, and the check prints one to copy.
+- **Every landing says which goal it serves and what it makes worse,** in plain words in its commit text. Its reader judges it
+  against the whole list.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
   `/sk:agent-config-self-optimize-analysis-after-run` first repairs missed intended-outcome or recurrence SLOs from `kpi.py units`, then ranks findings by KPI (coverage, then quality,

@@ -1,15 +1,11 @@
 #!/usr/bin/env python3
-"""Every reply Simon reads: his part first, then only what he needs to act or decide.
+"""Every reply the owner reads: the answer first, then his part, as short as lets him act.
 
-rules/communication.md § Answer first owns the rule. Two layers carry it, in this order:
-  1. output-styles/tldr.md, the Claude Code output style, sent with every request (before he sees anything);
-  2. CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex (before he sees anything);
-Stop never applies these writing checks after a final reply. Draft checks, prompt context and replay metrics remain.
+rules/communication.md § Answer first owns the rule. Two layers carry it: output-styles/tldr.md, sent with every request, and
+CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex. No program judges a reply.
+This file also reads who woke a turn and which reply answered him (agent_door.py, kpi.py, noticed.py).
 
-CLI: `reply_shape.py check <file|->` judges a draft; `reply_shape.py replay [--days N] [--since ISO]` prints the
-share of replies to his typed prompts over the cap and without his part first, per host.
-`reply_shape.py kinds [--days N] [--chat ID]` prints median words and the share over the cap per day, by what woke
-the turn (Claude chats).
+CLI: `reply_shape.py kinds [--days N] [--chat ID]` prints the median words per day, by what woke the turn (Claude chats).
 """
 import json
 import os
@@ -19,135 +15,40 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from outbound_message import BULLET, human_lines
+from outbound_message import human_lines
 from agent_door import reader, human_exception, limited_text
 
-BODY_WORDS = 120  # line 1 plus 5 bullets of 20 words (rules/communication.md § Answer first)
-ASK_WORDS = 100   # 5 steps of 20 words
-DECISION_WORDS = 40  # a decision with its options, consequences, pick and reply words; no option is cut to fit
-ITEMS = 5         # bullets, and steps
-SLACK = 1.25      # the block starts here, as outbound_message's 25-for-20 line cap does
-SHORT = 60        # a reply this short needs no part line: he reads all of it
 MAX_BYTES = 32 * 1024 * 1024
 
 # One line per turn, the one thing to do first. output-styles/tldr.md, sent with every request, owns the rest of the shape.
 PICK = ("Before a new pick or step, read its source this turn; before a sign-in or dashboard, resolve its "
         "route. A question names your pick, a visible change its picture. On tests, prices, offers: LTV:CAC and "
         "revenue per user, or why not (KPIS.md 7).")
-# 24 to 27 Dec 2026: 21 of 36 answers to him passed the cap, by 25 words in the middle: words are not counted while writing, lines are.
-CONTEXT = ("REPLY SHAPE (person or unknown reader only): aim for 60 words, 120 words by default. "
-           "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole, "
-           "outside the cap (bin/agent_door.py HUMAN_EXCEPTIONS). Doubt passes; length gets only a quiet note. Line 1 answers him, naming each "
-           "order if several; then his part. Keep each workaround, failure, "
-           "risk, cost, decision, one line each. " + PICK)
+CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short as lets him act. Line 1 answers him, naming each "
+           "order if several; then his part. Keep each workaround, failure, risk, cost, decision, one line each. "
+           "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole. " + PICK)
 # The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
 AGENT_CONTEXT = CONTEXT  # a main chat's audience stays human, regardless of who woke it
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
 
-PART = re.compile(
-    r"\baction needed\b|\bno action\b|\byour (?:part|move|turn|call|next step|only step|step)\b|"
-    r"\bnothing (?:else |more |new |further |here |is |now )*(?:needed|required|for you|to do|needs you|waits? on you|you need)|\bnothing\b[^.]{0,30}\b(?:you\b|your (?:end|side)|else\b)|\byou(?:'re| are) all set\b|"
-    r"\b(?:needs?|need) (?:nothing|you\b|your\b)|\byou(?:'ll| will)? (?:(?:don'?t|do not|won'?t) )?(?:need|have) to\b|\byou (?:should|must)\b|"
-    r"^\W*you can\b|\bso you can\b|(?:^|[.;:!]\W+)\W*please (?!note)\w+|\bready (?:for you )?to (?:re)?test\b|\b(?:reply|type|say)\s+[`'\"‘“]", re.I)
-# His part under its own label counts wherever it stands: he can see it, so no second message.
-LABELLED = re.compile(r"^\W*(?:(?:your (?:part|call|move|turn|next step|decision|review|ok)|action (?:needed|required)|"
-                      r"(?:next (?:step )?)?for you|over to you|what you do|you)\b[^:\n]{0,30}:|(?:questions|your call|over to you)\W*$)", re.I)
-WAITS_ON_HIM = re.compile(r"\b(?:wait(?:s|ing)?|blocked) (?:on|for) (?:you\b|your\b)|\bneeds? your (?:ok|yes|answer|reply|decision|go)\b|"
-                          r"\b(?:from|until) you\b", re.I)
-YES_NO = re.compile(r"^\W*(?:short answer\W+)?(?:yes|yep|yeah|no|nope|nay|yay|not yet|agreed|correct|right|you're right)(?=\s*(?:[,.:;!*]|$))", re.I)
-# A yes/no question; on a phone it often has no question mark.
-QUESTION = re.compile(r"^\W*(?:so |and |ok |but |also )*(?:should|shall|do|does|did|can|could|is|are|was|were|will|would|have|has|safe to)\b", re.I)
-ANSWER_WORDS = 8  # a first line this short under his question is the answer ("Live since 10:02.")
-# A numbered step in words only a person at a screen acts on. Agent work ("Rerun the suite") has none of them first.
-HIS_STEP = re.compile(r"^\d{1,2}[.)] \W*(?:(?:then|now|next|please|first|(?:on|in) (?:the |your )?[\w ]{1,20},) )*\W*"
-                      r"(?:tap|press|click|swipe|scroll|scan|type|reply|say|tell me|send me|sign (?:in|up|out|on)|log (?:in|out|on)|"
-                      r"open|install|uninstall|reinstall|download|buy|subscribe|choose|pick|select|plug|unplug|unlock|enter|paste|"
-                      r"allow|approve|accept|go to|visit|turn (?:on|off)|switch (?:on|off)|restart|archive|quit)\b", re.I)
-# The same with no number, kept to an act on a thing ("Paste this"), never a status that opens alike ("Scan finished").
-TELLS_HIM = re.compile(r"^\W*(?:just |please )?(?:tap|press|click|swipe|scan|paste|reply|sign in|log in|go to|bring|plug|unplug|drag|merge|"
-                       r"restart|open|say|approve)\W+(?:the|this|that|these|it|in|to|on|with|your|yes|no|forward|#\d+|\d+)\b", re.I)
-IS_STATUS = re.compile(r"\b(?:is|are|was|were|now|fixed|finished|merged)\b", re.I)
-SPOKEN_TO = re.compile(r"\b(?:you|your|yours|yourself)\b|\?", re.I)
-STEP_BY = 4  # the lines he sees first
-MATCH_CHARS = 400  # each line is judged on its start, so a pasted wall of text costs nothing
-ASK_BLOCK = re.compile(r"^[#*\s]*(?:questions|your call|needs you|needs your ok|pr status)\b", re.I)
-PRIORITY = re.compile(r"^\W*priority:", re.I)
-# One line per pending PR or ticket is an inventory he asked for, not prose.
-INVENTORY = re.compile(r"^(?:[-*•]|\d{1,2}[.)])\s+\**\[(?:#\d+|[A-Z]{2,6}-\d+)")
-INVENTORY_WORDS = 30
 LINK = re.compile(r"\]\([^)\s\]]*\)")
-# His own words asking for the long text in the chat itself.
-FULL_ASK = re.compile(r"\b(?:paste|print|show|write|give|explain|tell)\b.{0,60}\b(?:in full|in chat|full (?:text|detail|version)|in detail)\b|"
-                      r"\bverbose\b|\bfull detail\b", re.I | re.S)
 BRIEF = re.compile(r"^(?:read and do the brief\b|worker file operations:|this session is being continued|"
                    r"<artifact-content-authored-by-others/>|post-merge suite |run /sk:|read-only\b|simon \([^)]*typed)", re.I)
 
 CODEX_CONTEXT = re.compile(r"\s*(?:# AGENTS\.md instructions|<(?:environment_context|INSTRUCTIONS|user_instructions|turn_aborted|hook_prompt)\b)")
 
 
-def names_his_part(lines, brief=True):
-    """Whether these lines say, or might say, what he does. Doubt counts as yes: a false stop costs him a message.
-    No phrase list holds every way to say it, so a BRIEF reply that speaks to him at all near its top passes."""
-    lines = [ln[:MATCH_CHARS] for ln in lines]
-    if any(PART.search(ln) for ln in lines[:2]) or any(LABELLED.match(ln) or WAITS_ON_HIM.search(ln) for ln in lines):
-        return True
-    if any(TELLS_HIM.match(ln) for ln in lines[:2]):
-        return True
-    if any(re.match(r"\W*step \d+ of \d+\b", ln, re.I) for ln in lines[:STEP_BY]):
-        return True
-    if brief and any(SPOKEN_TO.search(ln) for ln in lines[:STEP_BY]):
-        return True
-    first = next((ln for ln in lines[:STEP_BY] if re.match(r"\d{1,2}[.)]\s", ln)), "")
-    return bool(HIS_STEP.match(first) and not IS_STATUS.search(first[:60]))
-
-
-def measure(text, prompt=''):
-    """Counts over what he reads: fenced blocks, quotes, tables, link URLs and one-line PR inventory left out."""
+def words(text, prompt=''):
+    """How many words he reads: fenced blocks, quotes, tables and link addresses left out."""
     from pr_status import split_glance_table
     try:
         _, text = split_glance_table(text or '')
     except ValueError:
         pass  # Invalid/repeated headers do not earn an exemption.
-    lines = [" ".join(LINK.sub("]", ln).split()) for ln in human_lines(limited_text(text, prompt)) if ln and not ln.startswith(">")]
-    lines = [ln for ln in lines if re.search(r"\w", ln)]
-    if lines and PRIORITY.match(lines[0]):
-        lines = lines[1:]
-    end = next((i for i, ln in enumerate(lines) if ASK_BLOCK.match(ln)), len(lines))
-    prose = [ln for ln in lines[:end] if not (INVENTORY.match(ln) and len(ln.split()) <= INVENTORY_WORDS)]
-    ask = [ln for ln in lines[end:] if not (INVENTORY.match(ln) and len(ln.split()) <= INVENTORY_WORDS)]
-    items = [ln for ln in prose if BULLET.match(ln)]
-    steps = sum(ln[0].isdigit() for ln in items)
-    return {"words": sum(len(ln.split()) for ln in prose), "bullets": len(items) - steps, "steps": steps,
-            "ask_words": sum(len(ln.split()) for ln in ask),
-            "ask_steps": sum(bool(re.match(r"\d", ln)) for ln in ask),
-            "part": names_his_part(lines, sum(len(ln.split()) for ln in prose) <= BODY_WORDS * SLACK),
-            "yes_no": any(YES_NO.match(ln) for ln in lines[:2]), "first": len(lines[0].split()) if lines else 0}
-
-
-def problems(text, prompt="", audience='unknown'):
-    """{'long': why, 'part': why}: over the cap, and his part missing from the first two lines."""
-    if reader(audience=audience) == 'agent':
-        return {}
-    m, out = measure(text, prompt), {}
-    part = measure(text) if human_exception(prompt) else m
-    over = []
-    if m["words"] > BODY_WORDS * SLACK:
-        over.append(f"{m['words']} words (cap {BODY_WORDS})")
-    # A sixth short bullet in a small reply is not worth a second message.
-    if m["words"] > BODY_WORDS and max(m["bullets"], m["steps"]) > ITEMS:
-        over.append(f"{m['bullets']} bullets and {m['steps']} steps (cap {ITEMS} each)")
-    room = max(ASK_WORDS, DECISION_WORDS * min(m["ask_steps"], ITEMS))
-    if m["ask_words"] > room * SLACK or m["ask_steps"] > ITEMS:
-        over.append(f"an ask block of {m['ask_words']} words and {m['ask_steps']} steps (cap {room} and {ITEMS})")
-    if over:
-        out["long"] = "; ".join(over)
-    # His own prompt, answered: "should I buy it?" "Yes, buy it now."; "is it live?" "Live since 10:02."
-    answered = (prompt or "").strip() and (m["yes_no"] or m["first"] <= ANSWER_WORDS and QUESTION.search(prompt))
-    if not part["part"] and not answered and part["words"] + part["ask_words"] > SHORT:
-        out["part"] = "neither of the first two lines says what Simon has to do, or that nothing is needed"
-    return out
+    lines = [LINK.sub("]", ln) for ln in human_lines(limited_text(text, prompt)) if ln and not ln.startswith(">")]
+    return sum(len(ln.split()) for ln in lines if re.search(r"\w", ln))
 
 
 def is_launch_brief(text):
@@ -231,14 +132,14 @@ def closings(stream):
             if ids and ids[-1][0] == message.get("id") and not woke:  # one message written as two entries
                 ident, previous, audience, prompt = ids[-1]
                 ids[-1] = (ident, previous + "\n" + text, audience, prompt)
-                out[-1] = out[-1][:2] + (_read_words(ids[-1][1], prompt) if audience != 'agent' else 0,)
+                out[-1] = out[-1][:2] + (words(ids[-1][1], prompt) if audience != 'agent' else 0,)
                 continue
             his = [prompt for kind, prompt in woke if kind == "his"]
             kind = (("asked in full" if any(human_exception(p) for p in his) else "answer") if his else
                     "agent or job" if woke else "other")
             audience = reader(delegated=launched, human=bool(his), first=not out)
             ids.append((message.get("id"), text, audience, his[-1] if his else ''))
-            out.append((str(e.get("timestamp", "")), kind, _read_words(text, his[-1] if his else '') if audience != 'agent' else 0))
+            out.append((str(e.get("timestamp", "")), kind, words(text, his[-1] if his else '') if audience != 'agent' else 0))
             woke = []
             continue
         got = _woke(e)
@@ -250,22 +151,17 @@ def closings(stream):
     return out
 
 
-def _read_words(text, prompt=''):
-    m = measure(text, prompt)
-    return m["words"] + m["ask_words"]
-
-
 def per_day(rows):
-    """{(local day, kind): (messages, median words, how many over the cap)}."""
+    """{(local day, kind): (messages, median words)}."""
     from datetime import datetime
     groups = {}
-    for iso, kind, words in rows:
+    for iso, kind, count in rows:
         try:
             day = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date().isoformat()
         except ValueError:
             continue
-        groups.setdefault((day, kind), []).append(words)
-    return {key: (len(w), sorted(w)[len(w) // 2], sum(n > BODY_WORDS for n in w)) for key, w in sorted(groups.items())}
+        groups.setdefault((day, kind), []).append(count)
+    return {key: (len(w), sorted(w)[len(w) // 2]) for key, w in sorted(groups.items())}
 
 
 def recent_closings(days, now=None, chat="*"):
@@ -341,12 +237,6 @@ def latest_prompt(path):
     return (found or ("", False)) + (True,)
 
 
-
-
-
-
-
-
 def finals(path, since):
     """[(iso, reply, prompt)] for replies to prompts Simon typed, from one Claude or Codex transcript."""
     from transcript_index import content_text
@@ -394,7 +284,7 @@ def _scan(job):
 
 
 def replay(days, since=""):
-    """Per host: replies to his typed prompts, share over the cap, share without his part first."""
+    """{host: [(iso, reply, prompt, chat)]}: the replies to prompts he typed."""
     from multiprocessing import Pool
     cut = time.time() - days * 86400
     since = since or time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
@@ -406,39 +296,19 @@ def replay(days, since=""):
     with Pool(min(4, os.cpu_count() or 1)) as pool:
         for host, found, chat in pool.imap_unordered(_scan, jobs):
             rows[host] += [(*row, chat) for row in found]
-    out = {}
-    for host, found in rows.items():
-        judged = [problems(reply, prompt) for _, reply, prompt, _ in found]
-        words = sorted(measure(reply, prompt)["words"] for _, reply, prompt, _ in found)
-        n = len(judged)
-        out[host] = {"replies": n, "over_cap": sum("long" in j for j in judged), "no_part": sum("part" in j for j in judged),
-                     "median_words": words[n // 2] if n else 0}
-    return since, out, rows
+    return rows
 
 
 def main(argv):
-    if len(argv) == 2 and argv[0] == "check":
-        text = sys.stdin.read() if argv[1] == "-" else Path(argv[1]).read_text(encoding="utf-8")
-        found = problems(text)
-        print("\n".join(f"{k}: {v}" for k, v in found.items()) or "ok")
-        return 1 if found else 0
-    if argv and argv[0] == "kinds":  # words per day by what woke the turn; a delegated worker's chats count too
-        opts = dict(zip(argv[1::2], argv[2::2]))
-        chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", "*"))
-        for (day, kind), (n, median, over) in per_day(rows).items():
-            print(f"{day} {kind}: {n} messages, median {median} words, {over} over {BODY_WORDS} ({100 * over / n:.0f}%)")
-        print(f"{chats} chats. Target for answers: median at most 60 words, at most 10% over {BODY_WORDS}.")
-        return 0
-    if argv and argv[0] == "replay":
-        opts = dict(zip(argv[1::2], argv[2::2]))
-        since, out, _ = replay(float(opts.get("--days", 7)), opts.get("--since", ""))
-        for host, r in out.items():
-            n = r["replies"] or 1
-            print(f"{host}: {r['replies']} replies since {since}, over cap {r['over_cap']} ({100 * r['over_cap'] / n:.0f}%), "
-                  f"his part missing {r['no_part']} ({100 * r['no_part'] / n:.0f}%), median {r['median_words']} words")
-        return 0
-    print(__doc__.split("CLI:")[1], file=sys.stderr)
-    return 2
+    if not argv or argv[0] != "kinds":
+        print(__doc__.split("CLI:")[1], file=sys.stderr)
+        return 2
+    opts = dict(zip(argv[1::2], argv[2::2]))  # a delegated worker's chats count too
+    chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", "*"))
+    for (day, kind), (n, median) in per_day(rows).items():
+        print(f"{day} {kind}: {n} messages, median {median} words")
+    print(f"{chats} chats")
+    return 0
 
 
 if __name__ == "__main__":

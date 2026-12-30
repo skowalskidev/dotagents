@@ -94,13 +94,15 @@ Trade-offs between KPIs: ask Simon, never land it as a repair (`references/plann
 
 The failure mode of this skill is inventing plausible improvements, so:
 
-- **DO read the MISSION of every part you propose changing, from `contracts/config_contracts.py`,
+- **DO read the MISSION of every part you propose changing, in its own first lines,
   BEFORE proposing — and state how the change serves it.** Rank by mission impact first, seconds
   recoverable second.
 - **DON'T report a change that improves a local metric while working against the mission as an
   improvement.** `references/config-writing-standard.md` § Missions.
   WHY: two consecutive runs got optimised for wall-clock and report tidiness because nothing above
   those metrics was written down.
+- **DO start from repair or remove.** The default of a lesson is a repaired cause, a goal written down or a wrong rule taken out,
+  with one line of reason. A new guard or rule is the last choice (`KPIS.md` § Guards).
 - **Every suggestion names the evidence**: the file, the number, the log line. No evidence, no finding.
 - **Every suggestion names the change**: the slice to split, the file to move between `owns` lists, the
   contract to freeze before dispatch. "Improve the partition" is not a suggestion.
@@ -132,7 +134,7 @@ Lead with the one number that mattered, then the ranked suggestions:
 
 ```
 Run: .superspeed/run-3 — 4 slices, 466s fan-out, $7.50
-Mission of the part being changed: <one line, quoted from config_contracts.py>
+Mission of the part being changed: <one line, quoted from its first lines>
 
 Biggest loss: 62% idle capacity. 'dates' took 451s while the other three
 finished inside 90s and then sat idle.

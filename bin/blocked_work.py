@@ -22,7 +22,6 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 TAIL = 8 * 1024 * 1024  # as much of a transcript as one look reads
-ENDS = {"done": "the same result by an allowed way", "not needed": "why", "right": "the refusal was right", "repaired": "its cause"}
 WRITERS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 
 
@@ -136,13 +135,6 @@ def prompt_note(payload):
     items = [(hashlib.sha256(row['target'].encode()).hexdigest()[:16],
               'Refused '+describe(row)+' still missing; read it with blocked_work.py show <transcript>.') for row in left]
     return obligations.quiet_context(obligations._root(payload.get('cwd')), str(payload.get('session_id') or ''), 'refused-work', items)
-
-
-def wrong_end(ident, evidence):
-    """Why this is no end for a row of refused work, or ''. "Done smaller" is none: the row goes on."""
-    if not ident.startswith("refused-") or re.match(r"(?:%s)\b\s*[:,(]" % "|".join(ENDS), evidence.strip(), re.I):
-        return ""
-    return f"{ident} is refused work: start the evidence with " + ", ".join(f"`{k}:` ({v})" for k, v in ENDS.items())
 
 
 def report(days=1, now=None):

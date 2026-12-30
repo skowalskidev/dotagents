@@ -15,14 +15,14 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (1.1 KB: merge, research)
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.5 KB: design, merge, commits, config)
 - `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (1.0 KB: proof, merge)
-- `~/.agents/worker-pages/end.md`: before your last report and the cleanup (2.7 KB: index, cleanup, learning)
-- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.4 KB)
+- `~/.agents/worker-pages/end.md`: before your last report and the cleanup (2.6 KB: index, cleanup, learning)
+- `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (27.3 KB)
 
 DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. A path without a folder in front, such as `references/x.md`, is under `~/.agents`.
 
 ## From `CLAUDE.md`
 
-- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, quality and speed retain their priority; observability and maintained mainstream reuse govern the config and its products, as SLI/SLO rows. Accuracy, business result, preserving existing words and the config’s language govern them too. Every change states its `KPI:` effect; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
+- **What this config optimizes** → `~/.agents/KPIS.md`: ask coverage, quality and speed retain their priority; observability and maintained mainstream reuse govern the config and its products, as SLI/SLO rows. Accuracy, business result, preserving existing words and the config’s language govern them too. Every change says which goal it serves; the end-of-session learning measures sessions with `bin/kpi.py` and repairs the SLO furthest from target.
 
 - **Always-on behavioral rules** → `~/.agents/rules/*.md` (auto-loaded every session, same priority as this file). One concern per file:
 

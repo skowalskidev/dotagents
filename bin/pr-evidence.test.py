@@ -604,10 +604,6 @@ def test_one_set(tmp: Path):
     engine("one-set", str(body))
     out = body.read_text()
     check(out == top + evidence_set("ccc3333") + foot, f"one-set kept more than the latest set:\n{out}")
-    gate = importlib.util.module_from_spec(spec := importlib.util.spec_from_file_location("g", HERE / "pr-landing-gate.py"))
-    spec.loader.exec_module(gate)
-    check(not [m for m in gate.check_one_evidence_set(out, gate.headings(out)[0]) if m],
-          "the one-set body still fails the landing gate's one-set row")
     fresh = tmp / "fresh.md"
     fresh.write_text(evidence_set("ddd4444"))
     body.write_text(top + evidence_set("aaa1111") + "\n" + evidence_set("bbb2222") + foot)

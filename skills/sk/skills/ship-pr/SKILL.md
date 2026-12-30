@@ -35,7 +35,7 @@ then the deployment TLDR, before any template sections.
   off only when Simon said to keep it off, quoted on that step as `Keep-off: Simon, <date>: "<words>"`.
   DON'T write "only on Simon's word", "not part of this merge" or "separate approval" on a step: the
   merge then ships the feature switched off. TEST: `bin/pr-landing-gate.py` fails a Deploy TLDR
-  holding a second-approval phrase or a ship-off default (`bin/ship_on.py`) (the fix for a 50/50 test
+  holding a second-approval phrase (the fix for a 50/50 test
   whose turn-on step waited on a second yes, and for features shipped at 0%).
 - Cover, in this order, only the items the diff actually needs:
   1. Cross-repo merges/deploys and their order, linking companion PRs

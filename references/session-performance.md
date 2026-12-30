@@ -36,9 +36,7 @@ identify synthetic handlers, host load and whether the measured path included in
 ## End-of-session learning
 
 Check learning coverage with `intent-ledger.sh learning-count` before archiving.
-The `note learning` command requires an ask since the previous learning note that
-is a bare go or skip, or the newest reconcile note has no `open:`/`blocked:` verdict and the note says
-`needs Simon: none` (`references/planning-and-tracking.md` § Close the session).
+When it runs unasked and when on his go: `references/planning-and-tracking.md` § Close the session.
 
 **Config lands only on the home machine.** `bin/config_home.py is-home` decides (identity
 `configHomeHost`, else the macOS machine); `bin/config-land-check.py` refuses anywhere else, so
@@ -117,7 +115,8 @@ repair.
    of the public repo: carry his raw words with each learning he gave, and make only the sensitive parts generic
    (`references/config-writing-standard.md` § Simon's raw words stand beside the rule). Land through
    `/sk:agent-config-sync` under `rules/self-healing-config.md`.
-   Sharpen means add to it; the existing words stay.
+   Sharpen means add to it; the existing words stay. The default of a lesson is repair or remove (`KPIS.md` § Guards): a guard or a
+   rule text goes with one line of reason.
 4. **Measure the session against `KPIS.md`, then publish.** Run `python3 ~/.agents/bin/kpi.py session
    <sid> --record` and `python3 ~/.agents/bin/kpi.py trend`; every SLO the session or the trend misses
    is a finding, ranked ask coverage, then quality, then speed. Repair the missed SLO's mechanism in
@@ -485,12 +484,12 @@ A number no log or chat holds reads `unread` with its reason, never 0 and never 
 | 5 | 100 × (1 − custom-over-upstream findings per standard or deep PR), floored at 0 | at least 90% | the newest `reuse-findings` row |
 | 6 | points marked match by someone else | 100% | the marks of `ask_audit.py works`, which refuses the builder's own; an unmarked point is no match |
 | 7 | business picks showing LTV:CAC and revenue per user | 100% | the newest `kpi_verdict.py replies` row |
-| 8 | lines removed or reworded without a reason | 0 | the land history (the land check refuses them) |
-| 9 | rules written twice | 0 | rows of `contracts/rule_map.json` with two owners (`config_text.py map --list two-owners`) |
-| 10 | landed changes naming all ten | 100% | the land history and the commit bodies |
+| 8 | words lost without a reason | 0 | no number: the reader of each landing judges it |
+| 9 | rules written twice | 0 | rules every session loads that stand whole on a second page (`config_text.py map`) |
+| 10 | the whole list held together | all | no number: the reader of each landing judges it |
 | 11 | tool calls that repeat a check on unchanged files, or ask a running job again | at most 1% | the chat |
 
-Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
+Beside the ten, per chat: words of a middle answer to him (`reply_shape.py`), replies with a bare PR
 number, own corrections, stop holds, production reads by command; for the Orchestrator, direct worker sends
 (`state/agent-door`). `kpi.py day line` prints the line with `works in real use: X of Y`
 (`references/contracts-and-outcomes.md` § Works in real use). It reaches the Orchestrator's chat at the first
@@ -597,25 +596,15 @@ DO write one evidence table per learning: occurrences with dates, prior fixes wi
 for each, and the root cause as an evidence chain (failure, why the earlier fix did not hold, what enforces
 it now). The script marks a fix RECURRED when a matching typed word or refusal is dated after it; read the
 dated snippets and confirm each recurrence is the same failure before relying on it.
-DO treat a confirmed RECURRED fix as wrong or unenforced: the new change names which, and moves the
-concern from prose to enforcement (a hook, a land-check refusal, a contract test) when prose already failed.
+DO treat a confirmed RECURRED fix as wrong or unenforced: say which, then repair the cause or take the wrong rule out.
+A new guard is the last choice (`KPIS.md` § Guards).
 DO pair it with the online check every time: `/sk:meta-verify-best-most-popular-approaches-online` for the
-practice the change adopts, or `n/a: <why>` for a local preference with no outside practice.
-DO carry both into a landing commit body; `bin/config-land-check.py` refuses a landing without them:
-
-```
-Evidence:
-- occurrences: 4 typed, 2 refusals, 2026-11-20 to 2026-12-09 (terms: ...)
-- prior fix 06cc1b2e7faa 2026-12-04: RECURRED 6x, last 2026-12-10
-- root cause: <failure> -> <why the earlier fix did not hold> -> <what enforces it now>
-Practice: <source URLs> | n/a: <why>
-```
-`none found: <queries run>` stands in for occurrences or prior fixes the search did not find.
-TEST: `python3 ~/.agents/bin/config_evidence.test.py`; `bin/config-land-check.test.py` refuses a landing
-whose commits carry no `Evidence:` block holding a date and a SHA (or `none found:`), or no `Practice:`
-line holding a URL or `n/a:`.
+practice the change adopts; a local preference has no outside practice.
+DO say in the landing's commit text what the search found, so that a reader can check it: what happened and when, the earlier
+fix and whether it held, the cause. The form is free.
+TEST: `python3 ~/.agents/bin/config_evidence.test.py`.
 WHY: Simon, 10 Dec 2026, asked that every config update check what has and has not worked locally
-(session, log and chat history) so each fix hits the accurate root cause, automatically and unskippably;
+(session, log and chat history) so each fix hits the accurate root cause, automatically;
 the 4 Dec prose rule to validate root causes (06cc1b2e) recurred within a week.
 
 ## Reconcile asynchronous reports

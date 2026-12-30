@@ -403,9 +403,7 @@ matches, and only the measurement report below can say a screen matches.
 
 DO finish these five steps at intake, before any layout is written or briefed:
 1. **Read the source end to end:** every board, state variant, size, colour, radius, gap and string.
-   Write its absolute path into the plan and into every builder brief, and record it with
-   `~/.agents/hooks/intent-ledger.sh note design <scratch.md>`: one `board: <absolute path>` line per
-   board.
+   Write its absolute path into the plan and into every builder brief.
 2. **Render every board in every state to its own image** at the board's viewport and device scale
    (an image 2x the frame's CSS width is a 2x frame), one target per board and state, at a versioned
    path. Open a board's own file when it sits in a cross-origin frame. Reject a blank render (one

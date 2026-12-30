@@ -45,6 +45,18 @@ class Runner(unittest.TestCase):
         self.runs = (way or bg.run_forked)(list(handlers), raw)
         return bg.combine(self.runs, given)
 
+    def test_a_guard_taken_out_does_not_run_and_a_hard_stop_always_does(self):
+        out = self.state / "guards-out.json"
+        soft, hard = (dict(command=f"$HOME/.agents/hooks/{n}.py", timeout=5) for n in ("soft", "hard"))
+        hard["hard_stop"] = "lost data"
+        with patch.object(bg, "OUT", out):
+            self.assertEqual(bg.in_use([soft, hard]), [soft, hard], "no file takes nothing out")
+            out.write_text(json.dumps({"hooks/soft.py": {}, "hooks/hard.py": {}}))
+            self.assertEqual(bg.in_use([soft, hard]), [hard])
+            for broken in ("{", "7", "null"):
+                out.write_text(broken)
+                self.assertEqual(bg.in_use([soft, hard]), [soft, hard], broken)
+
     def test_a_crash_a_hang_and_a_missing_guard_leave_the_refusal_standing(self):
         handlers = (self.guard("crash.py", "raise KeyError('x')"), self.guard("hang.py", "time.sleep(60)", limit=0.5),
                     dict(type="command", command=f"'{self.dir}/hooks/gone.py'", timeout=5),
@@ -445,7 +457,7 @@ class Wiring(unittest.TestCase):
     def test_the_catalog_reads_the_same_for_the_shell_and_starts_with_the_two_boundary_guards(self):
         text = (HERE.parent / "contracts/bash_guards.json").read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")
-        self.assertEqual({tuple(h) for h in bg.catalog()}, {("type", "command", "timeout")})
+        self.assertEqual({tuple(h) for h in bg.catalog()}, {("hard_stop", "type", "command", "timeout")})
         self.assertEqual([bg.part(h["command"]) for h in bg.catalog()[:2]], ["hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py"])
 
     def test_the_whole_hook_refuses_and_passes_from_the_real_catalog(self):

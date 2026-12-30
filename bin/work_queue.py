@@ -253,14 +253,13 @@ REFUSALS_KEPT = 400
 
 
 # --- One order by value --------------------------------------------------------------------------------------------
-# 24 Dec 2026: 70 of 91 rows were `normal`, so age decided, and 31 of 60 starts since 23 Dec went past the queue by name. The
-# score is WSJF, value and urgency over the work left (https://framework.scaledagile.com/wsjf/). How many pull requests are in
-# work is counted, never limited: a machine and a plan with room decide a start.
+# Start the most valuable work first; start other work when you can say why. The score is WSJF, value and urgency over the work
+# left (https://framework.scaledagile.com/wsjf/). How many pull requests are in work is counted, never limited: the machine and
+# the plan say how many fit.
 READING_S = 10 * 60     # a reading of the workers or the pull requests counts for this long
 ORDER_H = 24            # the lead's written order ends by itself
 SEATS = ('orchestrator', 'sub-orchestrator', 'reviewer')
-PAST_QUEUE = ('production-break', 'money-fault', 'his-word', 'deadline')   # why a start by name may go past the queue
-BREAKS = PAST_QUEUE[:2]
+BREAKS = ('production-break', 'money-fault')   # they go before everything
 STEP_NAMES = ('payment', 'sign-up', 'first result', 'upgrade', 'messages or settings')   # pr_status.EFFECT_STEPS in words
 
 
@@ -735,7 +734,7 @@ def holders(ts, known, root):
     lead that sent it the most messages about it. It stays the holder however long both are silent: until the pull request is
     merged or closed, another worker gets it, or its machine answers without it. Only the queue's own picks ask this; a start by
     name is somebody's word."""
-    places, out, told = folders(ts), {}, {}
+    places, out, told, on_branch = folders(ts), {}, {}, {}
     for address, place in places.items():
         if place.get('role') in SEATS:
             machine = address.rpartition('/')[0]
@@ -748,6 +747,8 @@ def holders(ts, known, root):
             kind, what = folder_work(place, known) or (None, None)
             if kind == 'pr':
                 out.setdefault(what, address)
+                if place.get('branch') and place['branch'] == ((prs_of(place['repo'], known) or {'prs': {}})['prs'].get(what) or {}).get('headRefName'):
+                    on_branch.setdefault(what, address)
     now = {**{number: sent.most_common(1)[0][0] for number, sent in told.items()}, **out}
     path, repo, own = folders_path().with_name('pr-holders.json'), repo_at(root, known), prs_of(root, known)
     try:
@@ -761,10 +762,27 @@ def holders(ts, known, root):
     was = kept.get(repo) or {}
     held = {number: address for number, address in {**was, **now}.items()
             if not ended(address) and (number in own['prs'] or not fresh(own, ts))} if own else {**was, **now}
-    if held != was:
+    # Who sat in the folder of its branch, and which of them ended. One a lead only told about it did not open it.
+    open_ = lambda number: not own or number in own['prs'] or not fresh(own, ts)
+    had, gone = kept.get(repo + BRANCH_SEEN) or {}, kept.get(repo + ENDED) or {}
+    seen = {n: a for n, a in {**had, **on_branch}.items() if open_(n)}
+    left = {n: a for n, a in {**gone, **{n: a for n, a in seen.items() if ended(a)}}.items() if n not in held and open_(n)}
+    if (held, seen, left) != (was, had, gone):
         with suppress(OSError):
-            atomic_file.write_text(path, json.dumps({**kept, repo: held}))
+            atomic_file.write_text(path, json.dumps({**kept, repo: held, repo + BRANCH_SEEN: seen, repo + ENDED: left}))
     return held
+
+
+BRANCH_SEEN, ENDED = ' on its branch', ' ended'
+
+
+def owner_gone(number, known, root):
+    """Whether the worker in the folder of this pull request's branch was seen here and has ended. One nobody saw (in the cloud, on a machine that is not
+    asked) is not known to be gone."""
+    try:
+        return str(number) in json.loads(folders_path().with_name('pr-holders.json').read_text()).get(repo_at(root, known) + ENDED, {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def last_folders(name):
@@ -833,10 +851,11 @@ def folder_work(place, known):
     return ('pr', named) if named else ('branch', branch) if branch else None
 
 
-def in_work(terms, rows, ts, root, known, skip=None):
+def in_work(terms, rows, ts, root, known, own_label=None):
     """({(repository, number): who}, what could not be read) for every open pull request a live worker works on now, on any
     machine, and every start under way. A branch without a pull request yet counts as one: it will be one. Left out: one that
-    only waits in GitHub's merge queue, and read-only helpers. `terms` None = the worker list could not be read."""
+    only waits in GitHub's merge queue, read-only helpers, and the place the job of `own_label` booked itself. `terms` None = the
+    worker list could not be read."""
     read_folders(terms, ts)
     out, own, places = {}, prs_of(root, known), folders(ts)
     unread = 'the worker list' if terms is None else '' if fresh(own, ts) else 'the pull request list'
@@ -866,13 +885,13 @@ def in_work(terms, rows, ts, root, known, skip=None):
         for number in filter(None, held):
             add(t.get('cwd'), number, t['address'])
     for r in rows:
-        if r is not skip and r.get('state') == 'running' and not r.get('worker') and ts - r.get('started_at', 0) < READING_S:
+        if r.get('state') == 'running' and not r.get('worker') and ts - r.get('started_at', 0) < READING_S:
             number = job_pr(r, known)
             if number:
                 add(r.get('cwd') or r.get('project_root'), number, 'starting')
     for booked in alloc._reserved(ts):
         name, label = (booked.get('task') or {}).get('worker_name'), booked.get('label')
-        if name and not (skip and label == skip.get('label')):
+        if name and not (own_label and label == own_label):
             number = job_pr(dict(label=label or name, name=name, cwd=root), known)
             if number:
                 add(root, number, 'starting')
@@ -885,107 +904,84 @@ def work_line(prs, unread):
         ' (%s is unread, so there may be more)' % unread if unread else '')
 
 
-def unranked(job, prs, known):
-    """Why this job takes no turn behind other work, or ''. `prs`: what is in work."""
-    if job.get('past_queue') or (job.get('priority') == 'live' and not asked_by_name(job) and not job.get('by_name')):
-        return str(job.get('past_queue') or 'live')
-    if job.get('lost') or (job.get('state') == 'paused' and job.get('worker')):
-        return 'a restart of a worker that ran'
-    path = job.get('cwd') or job.get('project_root')
-    if repo_name(path) and repo_name(path) in ('.agents', repo_name(alloc.agents_home())):
-        return 'the config repository'
-    number = job_pr(job, known)
-    if number:
-        return 'its pull request is in work already' if (repo_at(path, known), number) in prs else ''
-    return '' if checkouts(job.get('brief'), job.get('cwd')) else 'no pull request and no project branch'
+def takes_a_turn(job, prs, known):
+    """Whether this job can wait for its turn. A restart of a worker that ran, config work, another worker on a pull request that
+    is in work (`prs`) and a job without a pull request or project branch never wait."""
+    path, number = job.get('cwd') or job.get('project_root'), job_pr(job, known)
+    if job.get('lost') or repo_name(path) and repo_name(path) in ('.agents', repo_name(alloc.agents_home())):
+        return False
+    return (repo_at(path, known), number) not in prs if number else bool(checkouts(job.get('brief'), job.get('cwd')))
 
 
-def better_ready(job, rows, machines, ts, known, loads):
-    """(row, why) of the first row of this project that is worth more than the job and can start now, or None. Waiting time
-    counts in the queue, not here: in the replay of 23 and 24 Dec 2026 one old row without a number stopped 10 of 22 starts
-    by name that were worth the same."""
-    repo = repo_at(job.get('cwd') or job.get('project_root'), known)
-    order = lead_order(ts)
+def worth_more(job, rows, ts, known):
+    """[(row, why)] of the waiting rows of this project that are worth more than the job, best first. Waiting time counts in the
+    queue, not here: one old row without a number once stood before 10 of 22 starts that were worth the same."""
+    repo, order = repo_at(job.get('cwd') or job.get('project_root'), known), lead_order(ts)
     key = value_of(job, known, order, ts, aged=False)[0][:3]
-    above = [(r, why) for r, _, why in by_value(
+    return [(r, why) for r, _, why in by_value(
                 [r for r in rows if r.get('state', 'queued') == 'queued' and repo_at(r.get('cwd') or r.get('project_root'), known) == repo
                  and not r.get('discovery_hold') and not r.get('owner') and r.get('label') != job.get('label')], ts, known)
-             if value_of(r, known, order, ts, aged=False)[0][:3] < key]
-    if not above:
+            if value_of(r, known, order, ts, aged=False)[0][:3] < key]
+
+
+def wants_last_place(ahead, job, rows, ts):
+    """(row, why) of the first of these rows that can start now, when the job finds no place once that row has taken the one it
+    would start on; else None. A paused queue starts nothing by itself, so nothing waits for it."""
+    if not ahead or quota_hold():
         return None
-    row, _, _ = select([r for r, _ in above], machines, loads, ts)
-    return next(((r, why) for r, why in above if r is row), None)
-
-
-def room_for_both(first, job, machines, loads, ts):
-    """Whether the job still finds a place once `first` has taken the one it would start on. Both are of one project."""
-    taken = select([first], machines, loads, ts)[1]['placements'][0]['name']
+    machines = machines_by_name()
+    loads = fleet_loads(machines, rows, ts)
+    first, got, _ = select([r for r, _ in ahead], machines, loads, ts)
+    if not first:
+        return None
+    taken = got['placements'][0]['name']
     alloc.charge(loads[taken], machines[taken]['audit']['hardware'])
-    return select([dict(job, boundary=job.get('boundary') or first.get('boundary'))], machines, loads, ts)[0] is not None
+    if select([dict(job, boundary=job.get('boundary') or first.get('boundary'))], machines, loads, ts)[0]:
+        return None
+    return next((r, why) for r, why in ahead if r is first)
 
 
-def past_queue_problem(reason, words, number):
-    """Why this reason does not carry a start past the queue, or ''. His word is his only when he typed or dictated it."""
-    if reason != 'his-word':
-        return ''
-    import human_record
-    import typed_messages
-    text = human_record.typed_message(words, hours=24)
-    if text and (not number or typed_messages.names_pr(text, number)):
-        return ''
-    return 'his-word was not accepted: no message he typed in the last 24 h holds the words of --his-words' + (
-        ' and names #%s' % number if number else '')
-
-
-def by_name_gate(job, terms, reason=None, words='', claim=None):
-    """(why this start by name waits or '', the evidence its log row carries, the accepted reason). It waits only while a row
-    of more value wants the last place there is, and goes past that one too for one of PAST_QUEUE."""
+def start_by_name(job, terms, reason=None, claim=None):
+    """(why it waits or '', the evidence its log row carries, the reason it goes before other work, a line for who started it or
+    ''). It waits only while a row of more value wants the last place there is; a reason in words goes past that one too."""
     ts, root = now_ts(), job['cwd']
     rows = alloc.read_parked()
-    own = next((r for r in rows if claim and (r.get('hand_claim') or {}).get('token') == claim), None)
-    rows = [r for r in rows if r is not own]
-    job = {**(own or {}), 'at': ts, **{k: v for k, v in job.items() if v}, 'state': 'queued', 'by_name': True, 'worker': None}
-    if own:
-        job.update(at=own.get('at', ts), lost=own.get('lost'))
+    own = next((r for r in rows if claim and (r.get('hand_claim') or {}).get('token') == claim), None) or {}
     known = refresh_prs(job, root, ts, 10)
+    reason = reason or own.get('past_queue')
+    job = {**own, 'at': own.get('at', ts), **{k: v for k, v in job.items() if v}, 'state': 'queued', 'past_queue': reason,
+           **({'priority': 'live'} if reason in BREAKS else {})}
     number = job_pr(job, known)
     job['merge_lane'] = bool(number and number in alloc.merge_order_prs(root))
-    problem = past_queue_problem(reason, words, number) if reason and not (reason == 'his-word' and job['merge_lane']) else ''
-    accepted = reason if reason and not problem else (own or {}).get('past_queue')
-    if accepted:
-        job.update(past_queue=accepted, **({'priority': 'live'} if accepted in BREAKS else {}))
-    prs, unread = in_work(terms, rows, ts, root, known, job)
-    _, why = value_of(job, known, lead_order(ts), ts)
-    evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=accepted, in_value_order=None)
-    if unranked(job, prs, known):
-        return '', evidence, accepted
-    machines, ahead = machines_by_name(), None
-    if not quota_hold():
-        loads = fleet_loads(machines, rows, ts)
-        ahead = better_ready(job, rows, machines, ts, known, loads)
-    evidence['in_value_order'] = not ahead
-    if not ahead or room_for_both(ahead[0], job, machines, loads, ts):
-        return '', evidence, accepted
-    first = '"%s" (%s)' % (ahead[0]['label'], ahead[1])
-    refused = '%s goes first; this one: %s; %s' % (
-        first, why, problem or 'only a production break, a money fault, his own word or a deadline goes past it (--past-queue)')
-    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind='order', path='worker_launch', label=job.get('label'), reason=refused[:400],
+    others = [r for r in rows if r is not own]
+    ahead, why = worth_more(job, others, ts, known), value_of(job, known, lead_order(ts), ts)[1]
+    prs, unread = in_work(terms, others, ts, root, known, job.get('label'))
+    evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=reason, in_value_order=not ahead)
+    if not ahead or reason:
+        return '', evidence, reason, ''
+    first = wants_last_place(ahead, job, others, ts) if takes_a_turn(job, prs, known) else None
+    if not first:
+        return '', evidence, reason, '"%s" waits and is worth more (%s); this one: %s' % (ahead[0][0]['label'], ahead[0][1], why)
+    first = '"%s" (%s)' % (first[0]['label'], first[1])
+    waits = '%s is worth more and takes the last place; this one: %s; --past-queue "<why>" goes before it' % (first, why)
+    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind='order', path='worker_launch', label=job.get('label'), reason=waits[:400],
                          first=first, prs_in_work=evidence['prs_in_work'])])
-    return refused, evidence, accepted
+    return waits, evidence, reason, ''
 
 
 def trial_counts():
-    """The three measures of the trial, from the event log: starts in value order, pull requests in work at each start, and
-    refusals and starts past the queue by kind."""
+    """From the event log: starts in value order and the reasons given for the others, pull requests in work at each start, and
+    refusals by kind."""
     out = dict(starts=0, ordered=0, in_order=0, in_work=Counter(), past_queue=Counter(), refused=Counter())
-    for r in logged(('"start-refused"', '"prs_in_work"')):
+    for r in logged(('"start-refused"', '"in_value_order"')):
         if r.get('t') == 'start-refused':
             out['refused'][str(r.get('kind'))] += 1
         elif r.get('t') == 'placement' and r.get('phase') == 'started':
+            if r.get('prs_in_work') is not None:
+                out['in_work'][r['prs_in_work']] += 1
             out['starts'] += 1
             out['ordered'] += r.get('in_value_order') is not None
             out['in_order'] += r.get('in_value_order') is True
-            out['in_work'][str(r['prs_in_work'])] += 1
             if r.get('past_queue'):
                 out['past_queue'][r['past_queue']] += 1
     return out
@@ -994,10 +990,9 @@ def trial_counts():
 def counts_lines(got):
     def listed(counter):
         return ', '.join('%s: %d' % pair for pair in sorted(counter.items())) or 'none'
-    return ['starts in value order: %d of %d%s (%d starts, the rest had no pull request to rank)' % (
-                got['in_order'], got['ordered'], ', %d%%' % (100 * got['in_order'] / got['ordered']) if got['ordered'] else '', got['starts']),
+    return ['starts in value order: %d of %d%s' % (got['in_order'], got['ordered'], ', %d%%' % (100 * got['in_order'] / got['ordered']) if got['ordered'] else ''),
             'pull requests in work at a start: ' + listed(got['in_work']),
-            'refused: %s; past the queue: %s' % (listed(got['refused']), listed(got['past_queue']))]
+            'before work worth more, by reason: %s; refused: %s' % (listed(got['past_queue']), listed(got['refused']))]
 
 
 # ---------- counts per task and per role ----------
@@ -1868,7 +1863,7 @@ HIS_ANSWER = 'waits for his answer'
 PAUSED_OWNER = 'a paused session owns its branch'
 LISTED_OWNER = 'its owner has it, in the list of open questions'
 OTHER_AUTHOR = 'another person opened it'
-YOUNG_PULL = 'opened less than a day ago: the agent that opened it finishes it'
+YOUNG_PULL = 'opened less than a day ago, and nobody here can see whether its agent still works on it'
 LIVE_BRANCH = 'an agent may still be on its branch'
 HELD_PULL = 'a live worker holds it: '
 AFTER_PULL = 'its brief starts it after a merge that is open: '
@@ -2040,8 +2035,8 @@ def hold_waiting(rows, root, prs, waits=None):
     rows = [r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and mine(r)]
     own = [p['number'] for p in prs]
     waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
-    fresh = {str(p['number']) for p in prs if young(p)}
     held = holders(now_ts(), known_prs(), str(root))
+    unseen = {n for p in prs if young(p) and not owner_gone(n := str(p['number']), known_prs(), str(root))}
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS) and (own or not r['discovery_hold'].startswith(AFTER_PULL)):   # an empty list may be a failed read
             r.pop('discovery_hold')
@@ -2052,10 +2047,10 @@ def hold_waiting(rows, root, prs, waits=None):
         # A hold a later step of the same pass takes off again would leave the row free although his question is open.
         if why and (not r.get('discovery_hold') or str(r['discovery_hold']).startswith(REDONE_HOLDS)):
             r['discovery_hold'] = why
-        elif own_pick(r) and str(row_about(r)) in fresh and not r.get('discovery_hold'):
-            r['discovery_hold'] = YOUNG_PULL
         elif own_pick(r) and str(row_about(r)) in held and not r.get('discovery_hold'):
             r['discovery_hold'] = HELD_PULL + held[str(row_about(r))]
+        elif own_pick(r) and str(row_about(r)) in unseen and not r.get('discovery_hold'):
+            r['discovery_hold'] = YOUNG_PULL
     return waits
 
 
@@ -2064,6 +2059,8 @@ def no_room(reading, machine=None):
     at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
     must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
     if machine and alloc.on_mac(machine) and reading:
+        if reading.get('memory_pressure_level') is None:
+            return 'its memory level cannot be read'
         return alloc.next_start_reason(reading.get('young_unseen'), reading)
     loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
     if not loads:
@@ -2501,9 +2498,6 @@ def machine_activity(machines):
     return counts
 
 
-PAUSE_MAX_H = 24
-
-
 def pause_path():
     return workers_path().with_name('queue-pause.json')
 
@@ -2517,8 +2511,7 @@ def paused():
             return ''
         until = time.strftime('%d %b %H:%M %z', time.localtime(kept['until']))
         but = '; except ' + ', '.join('#' + n for n in kept['except']) if kept.get('except') else ''
-        keeps = ''.join('; %s %s' % (word, kept[k]) for k, word in (('protects', 'protects'), ('for', 'for'), ('lets', 'goes on:')) if kept.get(k))
-        return 'paused until %s by %s: %s%s%s' % (until, kept['by'], kept['reason'], keeps, but)
+        return 'paused until %s by %s: %s%s' % (until, kept['by'], kept['reason'], but)
     except FileNotFoundError:
         return ''
     except (OSError, ValueError, KeyError, TypeError) as why:
@@ -2589,72 +2582,53 @@ def home_machine():
         return ''
 
 
-def pause_allowed(his_words, says, named, told=False):
-    """(may it stand, is it his own order, why not). An agent's pause stops everybody's starts, so it names what it protects, for which work and what
-    goes on. One on his words stands when he typed them and they order a stop by the whole sentence (decision_owner.his_order, the one
-    judge of that); words nobody finds in his messages are refused, a record that cannot be read lets the pause stand without calling it his.
-    A machine that is told, and a person's own shell, are no agent. `told`: another machine found his words and says the pause is his; an agent's
-    own command can't claim that, one over ssh without the agent's environment still can."""
+def his_pause(his_words):
+    """'' when he typed these words in the last 24 h and they order a stop by the whole sentence (decision_owner.his_order), else why
+    this pause is not called his: only his own silences the alarm of a calm server."""
     import decision_owner
-    agent = bool(os.environ.get('HC_TERMINAL_ID') or os.environ.get('CLAUDECODE'))
-    if told:
-        return not agent, not agent, 'only another machine that found his words says that a pause is his; give them with --his-words'
-    if his_words:
-        how, why = 'held', 'these words order no stop'
-        try:
-            if decision_owner.his_stop(his_words) is not None:
-                said = decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(his_words))
-                order = said and decision_owner.his_order(his_words, said)
-                if not said:
-                    home = home_machine()
-                    why = 'no message he typed in the last 24 h holds these words; only the messages of this machine were read' + (
-                        f', so run it on {home}, where he types' if home else '')
-                elif not order:
-                    why = 'the whole sentence he typed orders no stop'
-                elif pause_place(order[0]):
-                    why = pause_place(order[0])
-                else:
-                    how, why = 'his-words', ''
-        except (Exception, SystemExit):  # noqa: BLE001 - a record that cannot be read never refuses his order
-            how = 'unread'
-        decision_owner.row(how, 'pause', side='queue')
-        return how != 'held', how == 'his-words', why
-    whole = not agent or {'protects', 'for'} <= set(says) and bool('lets' in says or named)
-    if agent:
-        decision_owner.row('owner' if whole else 'held', 'pause', side='queue')
-    return whole, False, ''
+    why = 'these words order no stop'
+    try:
+        if decision_owner.his_stop(his_words) is not None:
+            said = decision_owner.within(decision_owner.SEARCH_S, lambda: decision_owner.typed_by_him(his_words))
+            order = said and decision_owner.his_order(his_words, said)
+            if not said:
+                home = home_machine()
+                why = 'no message he typed in the last 24 h holds these words; only the messages of this machine were read' + (
+                    f', so run it on {home}, where he types' if home else '')
+            else:
+                why = pause_place(order[0]) if order else 'the whole sentence he typed orders no stop'
+    except (Exception, SystemExit):  # noqa: BLE001 - a record that cannot be read never refuses his order
+        why = 'his messages cannot be read'
+    return why
 
 
 def cmd_pause(args):
-    if not args.reason.strip() or not 0 < args.hours <= PAUSE_MAX_H:
-        print(f'pause needs a reason and at most {PAUSE_MAX_H} hours')
+    """Pause another's work only to protect something. Say what, and lift it when done."""
+    if not args.reason.strip() or args.hours <= 0:
+        print('pause needs a reason: what it protects')
         return 2
     named = [n.removeprefix('#') for n in re.split(r'[\s,]+', ' '.join(args.let or [])) if n]
     if args.let is not None and (not named or not all(re.fullmatch(r'[1-9]\d*', n) for n in named)):
         print('--except takes pull request numbers; nothing was changed')
         return 2
     named = list(dict.fromkeys(named))
-    says = {k: ' '.join(v.split())[:200] for k, v in (('protects', args.protects), ('for', args.work), ('lets', args.lets)) if v and v.strip()}
-    allowed, his, why = pause_allowed(args.his_words, says, named, args.is_his)
-    if not allowed and why:
-        print(f'{"--is-his" if args.is_his else "--his-words"} was not accepted: {why}; nothing was changed')
-        return 2
-    if not allowed:
-        print('This pause says not what it protects, for which work, or what goes on, so nothing was changed. To put work first, order it: '
-              '`work_queue.py order <PR> <PR> --reason "<his words>"` stops nothing. To start nothing new: `work_queue.py pause "<why>" '
-              '--protects "<what>" --for "<which work>" --lets "<what goes on>"` (or --except <PR>). Simon ordered it: --his-words "<as he typed it>".')
-        return 2
-    atomic_file.write_text(pause_path(), json.dumps({'reason': ' '.join(args.reason.split())[:200], 'until': now_ts() + args.hours * 3600, **says,
+    agent = bool(os.environ.get('HC_TERMINAL_ID') or os.environ.get('CLAUDECODE'))
+    not_his = his_pause(args.his_words) if args.his_words else '' if args.is_his and not agent else 'nobody gave his words'
+    if not_his and (args.his_words or args.is_his):
+        print(f'It stands as a pause of {os.environ.get("HC_TERMINAL_ID") or "a session"}, not as his: {not_his}')
+    reason = '; '.join(' '.join(t.split()) for t in (args.reason, args.protects and 'protects ' + args.protects, args.work and 'for ' + args.work,
+                                                     args.lets and 'goes on: ' + args.lets) if t)[:400]
+    atomic_file.write_text(pause_path(), json.dumps({'reason': reason, 'until': now_ts() + args.hours * 3600,
                                                      'by': os.environ.get('HC_TERMINAL_ID') or 'a session', 'at': now_ts(),
                                                      **({'except': named} if named else {}),
-                                                     **({'his': True, 'his_words': args.his_words or ''} if his else {})}))
+                                                     **({} if not_his else {'his': True, 'his_words': args.his_words or ''})}))
     log_line('queue ' + paused())
     print(paused())
     if named:
         mine = [r['label'] for r in alloc.read_parked() if r.get('state', 'queued') in alloc.FILLABLE and row_pr(r) in named]
         print('Queued rows it lets start now: ' + (', '.join(mine) or 'none. A row counts by its own pull request (merge-N or a row the queue made), not by a number in its name'))
-    more = [w for k, v in says.items() for w in ('--' + k, v)] + ['--is-his'] * his  # the mark, never his words
-    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), args.reason, *more, *(['--except', *named] if named else [])), 'pause')
+    more = [] if not_his else ['--is-his']  # the mark, never his words
+    return 0 if args.here else say_missed(on_every_machine('pause', '--hours', str(args.hours), reason, *more, *(['--except', *named] if named else [])), 'pause')
 
 
 def cmd_resume(args):
@@ -3399,12 +3373,12 @@ def prepare_launch(args):
         wait = pr_waits(near, [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
-            wait = YOUNG_PULL if young(pr) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
+            wait = YOUNG_PULL if young(pr) and not owner_gone(number, known_prs(), str(near)) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
         if wait:
             return release_claim(rows, row, wait)
     root = near
     known, others = refresh_prs(row, root, ts, 4), [r for r in rows if r is not row]
-    prs, unread = in_work(getattr(args, 'terms', None), others, ts, root, known, row)
+    prs, unread = in_work(getattr(args, 'terms', None), others, ts, root, known, row.get('label'))
     path = alloc.reservations_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(str(path) + '.lock', 'a') as lock:
@@ -3435,9 +3409,9 @@ def prepare_launch(args):
     if not result:
         return release_claim(rows, row, '; '.join([reason or 'no machine takes it', *(f'{n}: {why}' for n, why in crowded.items())]))
     result['refused'] = {**result.get('refused', {}), **crowded}
-    ranked, value = not unranked(row, prs, known), value_of(row, known, lead_order(ts), ts)[1]
+    value = value_of(row, known, lead_order(ts), ts)[1]
     evidence = dict(prs_in_work=None if unread else len(prs), value=value, past_queue=row.get('past_queue'),
-                    in_value_order=not better_ready(row, others, machines, ts, known, loads) if ranked else None)
+                    in_value_order=not worth_more(row, others, ts, known))
     with alloc.migration_log(history=False) as (_, append):
         append(dict(t='queue-launch-placement', decision_id=args.claim, at=alloc.now(), label=row['label'], far=bool(row.get('cwd')) and near != row['cwd'], waited_s=int(ts - (row.get('at') or ts)),
                     to=p['name'], unavailable_checkouts=excluded, load_before=alloc.load_snapshot(loads),
@@ -4198,6 +4172,7 @@ SENDER_HOLD = 'its sender is gone; nobody is left to answer'
 CHAT_HOLD = 'a chat message that names no task on its own; answer it in your reply, then close it'
 ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK_HOLD, READER_HOLD, ANSWERED_HOLD, ASKER_HOLD, CONFIG_HOLD, CUT_HOLD,
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
+# A row that keeps failing, is old or already has an owner goes to the lead with why; the lead decides and starts it by name.
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
 REDONE_HOLDS = (*ITEM_HOLDS, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
@@ -4433,16 +4408,13 @@ def restart_ownerless(rows, root, hc_state, prs, terms, holds, ts):
 
 
 def held_line(rows):
-    """One line for the rows that wait for a look rather than a machine, or None."""
+    """One line for the lead with the rows that wait for a judgement rather than a machine, or None."""
     held = {}
     for r in rows:
         if r.get('state') in ('queued', 'waiting-human') and r.get('discovery_hold') in LOOK_HOLDS:
             held.setdefault(r['discovery_hold'], []).append(r['label'])
-    def part(hold, labels):    # a row with no obligation is listed nowhere else, so it is named here
-        named = ' [%s]' % ', '.join(labels) if hold in (RESULT_HOLD, PR_DONE_HOLD) else ''
-        return '%d %s%s' % (len(labels), hold, named)
-    return held and 'WAITS FOR A LOOK: %d row(s), none launched: %s' % (
-        sum(map(len, held.values())), '; '.join(part(*kv) for kv in held.items())) or None
+    return held and 'WAITS FOR A LOOK: %d row(s), you decide; start one by name or take it off: %s' % (sum(map(len, held.values())), '; '.join(
+        '%s [%s%s]' % (hold, ', '.join(labels[:8]), ' and %d more' % (len(labels) - 8) if labels[8:] else '') for hold, labels in held.items())) or None
 
 
 def waits_line(rows):
@@ -4875,7 +4847,7 @@ def cmd_reconcile(args):
 
 
 ACTIONABLE_FINDINGS = ('ORDER NOT MOVING ', 'QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
-                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:')
+                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:', 'WAITS FOR A LOOK:')
 
 
 def actionable_findings(lines):
@@ -5003,8 +4975,7 @@ def main(argv=None):
     p = sub.add_parser('starts', help='read-only: every start the queue made by itself, oldest first: time, path (clock, '
                        'worker event: a finished worker or another session event, check --apply), row, machine, worker, reason')
     p.add_argument('--json', action='store_true')
-    p.add_argument('--counts', action='store_true', help='starts in value order, pull requests in work at each start, refusals, and '
-                   'starts past the queue by reason, then the totals of --tasks')
+    p.add_argument('--counts', action='store_true', help='starts in value order and the reasons given for others, then the totals of --tasks')
     p.add_argument('--tasks', action='store_true', help='per task, the worst first: false starts, stopped work, minutes over and waited, work '
                    'started again; per role: open work and answer times; then the totals and what no log holds')
     p.add_argument('--hours', type=float, default=24, help='the window of --tasks (default 24)')
@@ -5035,12 +5006,12 @@ def main(argv=None):
     p.set_defaults(fn=cmd_check)
     p = sub.add_parser('pause', help='start nothing from the queue on any path, and ask nobody to, until `resume` or the end')
     p.add_argument('reason')
-    p.add_argument('--hours', type=float, default=4, help=f'at most {PAUSE_MAX_H} (default 4)')
+    p.add_argument('--hours', type=float, default=4, help='it ends by itself after this (default 4)')
     p.add_argument('--except', dest='let', nargs='+', metavar='PR', help='after the reason: the rows of these pull requests may start; a new pause replaces the list')
-    p.add_argument('--protects', help='what the pause keeps safe; an agent names it, --for and --lets or --except')
+    p.add_argument('--protects', help='what the pause keeps safe')
     p.add_argument('--for', dest='work', help='the work it is for')
     p.add_argument('--lets', help='what goes on all the same')
-    p.add_argument('--his-words', help='Simon ordered this pause: his words as he typed them, in place of the three above; only then a calm server beside waiting work raises no alarm')
+    p.add_argument('--his-words', help='Simon ordered this pause: his words as he typed them; only then a calm server beside waiting work raises no alarm')
     p.add_argument('--is-his', action='store_true', help=argparse.SUPPRESS)  # on_every_machine() alone gives it, after his words were found
     p.add_argument('--here', action='store_true', help='this machine alone; without it every machine of the list')
     p.set_defaults(fn=cmd_pause)

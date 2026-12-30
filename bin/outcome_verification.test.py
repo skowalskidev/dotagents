@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Fresh-use proof, reopening, KPI history and hand-back enforcement, isolated from live state."""
 import datetime
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -86,7 +85,7 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(stats['observedBeforeCloseRatio'],1) # historical closure proof remains real
         outcome.reset(ident,108)
         self.assertEqual(outcome.read()[ident]['successes'],0)
-    def test_deadline_reopens_lesson_and_land_metadata_required(self):
+    def test_deadline_reopens_lesson(self):
         row=self.register(within_h=1)
         rows=outcome.scan(3700)
         self.assertEqual(rows[0]['state'],'reopened')
@@ -95,8 +94,7 @@ class Outcomes(unittest.TestCase):
         self.assertIn(row['id'],(self.root/'outcome-lessons.md').read_text())
         self.assertEqual(outcome.metadata('Outcome: metric\nObserve: next 3 events within 24 hours'),
                          dict(outcome='metric',observe='next 3 events within 24 hours'))
-        with self.assertRaises(ValueError):outcome.config_landed(self.root,'sha','Outcome: green tests')
-        self.assertNotIn('observe',outcome.metadata('Outcome: usable\nObserve: later'))
+        self.assertEqual(outcome.metadata('fix(x): y\n\nplain words'),{})
     def test_placement_windows_are_real_distinct_events_and_later_miss_reopens(self):
         row=self.register(required=2,placement=dict(events=10,machine='fast',min_share=.6))
         self.append(json.dumps(dict(t='placement',os='linux',epoch=101,machine='fast')))
@@ -273,40 +271,23 @@ class Outcomes(unittest.TestCase):
         self.register()
         with self.assertRaises(ValueError):outcome.register('session','ask','different','later')
 
-    def test_acceptance_native_source_and_isolated_failure(self):
-        test = self.root/'example.test.py'
-        test.write_text('def test_count(): pass\ndef test_logging_failure(): pass\ntest_count()\ntest_logging_failure()\n')
-        suite = self.root/'hooks/config-contract.test.py'
-        suite.parent.mkdir()
-        suite.write_text("CRITERIA=[('count','observed count')]\ndef check_count(): return run(['python', 'example.test.py'])\n")
+    def reads(self, *checks, **over):
+        """A landing read by these checks instead of the full suite."""
+        got=mock.patch.object(outcome,'SUITE_READS',[dict(dict(id='count',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600),**c,**over) for c in checks])
+        got.start();self.addCleanup(got.stop)
+
+    def test_a_check_reads_its_own_event_after_the_landing(self):
         source = self.root/'orchestrator-log.jsonl'
         source.write_text(json.dumps(dict(t='observation-sample',epoch=90,count=8))+'\n')
-        criterion = dict(id='count',catalog='count',test='example.test.py#test_count',
-                         isolation_test='example.test.py#test_logging_failure',signal='measured count',
-                         source=source.name,check=dict(where={'t':'observation-sample'},field='count',op='ge',value=3),
-                         cadence_seconds=300,deadline_seconds=1800)
-        def body(c):return 'Outcome: reads live counts\nObserve: within 30 minutes\nAcceptance: '+json.dumps([c])
-        self.assertEqual(outcome.acceptance_errors(body(criterion),self.root),[])
-        self.assertEqual(outcome.acceptance_errors(body(dict(criterion,capability='counts')),self.root),[])
-        old = dict(criterion,capability='counts')
-        replaced = body(criterion)+'\n'+body(old)+'\nAcceptance replaces: ["count"]'
-        self.assertEqual(outcome.acceptance_rows(replaced),[criterion])
-        suite.write_text(suite.read_text()+"\ndef check_isolated(): return run(['python', 'example.test.py'])\n")
-        alternate=dict(criterion,isolation_catalog='isolated')
-        # The registry uses a literal catalog; extend its literal declaration as the real owner does.
-        suite.write_text(suite.read_text().replace("CRITERIA=[('count','observed count')]","CRITERIA=[('count','observed count'),('isolated','isolation')]"))
-        self.assertEqual(outcome.acceptance_errors(body(alternate),self.root),[])
-        self.assertTrue(outcome.acceptance_errors(body(dict(alternate,isolation_catalog='missing')),self.root))
-        for invalid in (dict(source='../outcomes.json'),dict(test='example.test.py#unseen'),
-                        dict(catalog='other'),dict(cadence_seconds=0)):
-            self.assertTrue(outcome.acceptance_errors(body(dict(criterion,**invalid)),self.root))
-        prepared=outcome.arm_config_observation(self.root,'abc',body(criterion),now=95)
+        self.reads(dict(deadline_seconds=1800,check=dict(where={'t':'observation-sample'},field='count',op='ge',value=3)))
+        body='Outcome: reads live counts'
+        prepared=outcome.arm_config_observation(self.root,'abc',body,now=95)
         self.assertTrue(prepared['staged'])
         with source.open('a') as fh:
             fh.write(json.dumps(dict(t='observation-sample',epoch=98,count=100))+'\n')
         outcome.scan_acceptance(now=99)
         self.assertEqual(outcome.read()[prepared['id']]['criteria'][0]['checks'],[])
-        row=outcome.config_landed(self.root,'abc',body(criterion),now=100)
+        row=outcome.config_landed(self.root,'abc',body,now=100)
         outcome.scan_acceptance(now=110)
         self.assertEqual(outcome.read()[row['id']]['criteria'][0]['checks'],[])
         with source.open('a') as fh:
@@ -318,7 +299,7 @@ class Outcomes(unittest.TestCase):
         check=parsed['criteria'][0]['checks'][0]
         self.assertEqual((check['event_at'],check['at'],check['result']),(155,411,'fail'))
         self.assertEqual(parsed['state'],'reopened')
-        self.assertEqual(parsed['first_due_at'],1900)
+        self.assertEqual(parsed['first_due_at'],100+24*3600)
 
     def test_acceptance_scan_budget_preserves_next_offset(self):
         self.log.write_text('{"t":"other","epoch":101}\n{"t":"real","epoch":102,"count":1}\n')
@@ -336,15 +317,6 @@ class Outcomes(unittest.TestCase):
         with outcome.transaction():
             self.assertEqual(outcome.scan_acceptance()['reason'],'outcome store busy')
 
-    def test_executed_test_attribution_rejects_comments_and_wrong_selection(self):
-        import ast
-        command=[['python','./bin/a.test.py','Other']]
-        tree=ast.parse('import unittest\nclass Real(unittest.TestCase):\n def test_x(self): pass\nunittest.main()\n')
-        self.assertFalse(outcome.test_is_executed(tree,'test_x',command,'bin/a.test.py'))
-        command[0][-1]='Real'
-        self.assertTrue(outcome.test_is_executed(tree,'test_x',command,'bin/a.test.py'))
-        self.assertFalse(outcome.test_is_executed(ast.parse('# test_x\n'), 'test_x',command,'bin/a.test.py'))
-
     def test_window_dedup_and_later_failure_replace_success(self):
         self.log.write_text('')
         c=dict(live_log=str(self.log),source='orchestrator-log.jsonl',registered_at=100,cycle_at=100,offset=0,
@@ -356,9 +328,8 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(c['checks'][0]['checked_at'],500)
 
     def test_delayed_failure_in_previous_window_reopens_and_preserves_reader_time(self):
-        body='Outcome: observed result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
-            id='count',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
-            check=dict(where={'t':'live'},field='n',op='ge',value=1))])
+        body='Outcome: observed result'
+        self.reads(dict(check=dict(where={'t':'live'},field='n',op='ge',value=1)))
         row=outcome.config_landed(self.root,'a'*40,body,now=100)
         log=Path(outcome.read()[row['id']]['criteria'][0]['live_log'])
         for event,detected,value in [(101,105,1),(401,405,1),(110,705,0)]:
@@ -371,9 +342,7 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(state['criteria'][0]['checks'][0]['first_read']['at'],105)
 
     def test_prearm_missing_producer_busy_store_and_native_recovery(self):
-        body='Outcome: actual result\nObserve: within 1 hour\nAcceptance: '+json.dumps([dict(
-            id='delayed',source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,
-            check=dict(where={'t':'real'},field='count',op='ge',value=1))])
+        body='Outcome: actual result'
         with outcome.transaction(), mock.patch.object(outcome,'LANDING_WAIT_S',0):
             with self.assertRaises(BlockingIOError):outcome.arm_config_observation(self.root,'a'*40,body,now=100)
         held,free=threading.Event(),threading.Event()
@@ -402,9 +371,9 @@ class Outcomes(unittest.TestCase):
         with log.open('a') as f:
             f.writelines(json.dumps(e)+'\n' for e in events)
 
-    REVERT='revert(config): x\n\nOutcome: main is usable\nObserve: within 24 hours\n'
+    REVERT='revert(config): x\n\nMain is usable again.\n'
 
-    def test_a_landing_without_its_own_criterion_is_read_by_the_next_full_suite(self):
+    def test_a_landing_that_names_nothing_to_watch_is_read_by_the_next_full_suite(self):
         self.native(dict(t='post-merge-suite',epoch=900,result='fail'))
         with mock.patch.object(outcome,'own_misses'):
             good,bad=self.armed(self.REVERT),self.armed(self.REVERT,'b'*40,5000)
@@ -459,31 +428,15 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(outcome.judge(read,'superseded','read again by '+landed)['state'],'observed')
         self.assertEqual(outcome.judge(old,'holds','40 of 40 pull requests, report.md:3',now=9)['state'],'observed')
 
-    def test_a_landing_that_takes_out_the_last_writer_of_a_read_signal_carries_or_ends_its_criterion(self):
-        home=self.root/'config';home.mkdir();on_main(home);(home/'bin').mkdir()
+    def test_a_landing_that_says_a_criterion_ended_settles_the_row_that_waited_for_it(self):
+        home=self.root/'config';home.mkdir();on_main(home)
         git=lambda *a:subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
-        def commit(text,**files):
-            for name,body in files.items():(home/'bin'/f'{name}.py').write_text(body)
-            git('add','-A');git('commit','-q','--allow-empty','-m',text);return git('rev-parse','HEAD')
-        base=commit('one',night='signal("night-copy", failed=0)\nsignal("other")\n');(home/'bin'/'night.test.py').write_text('"night-copy"\n')
-        head=commit('two',night='signal("night-tidy", failed=0)\nsignal("other")\n')
-        reads=lambda name,kind:dict(id=name,source='orchestrator-log.jsonl',check=dict(where=dict(t=kind),field='failed',op='eq',value=0))
-        rows={'r':dict(session='config',state='pending',criteria=[reads('copied','night-copy'),reads('kept','other')]),
-              'closed':dict(session='config',state='observed',criteria=[reads('done','night-copy')])}
-        gone=lambda bodies='',a=base,b=head:outcome.signals_gone(home,a,b,bodies,rows)
-        self.assertEqual([p.split(' reads ')[0] for p in gone()],['copied'],'a test that names it writes nothing')
-        self.assertEqual((gone(a=head),gone(b=base)),([],[]),'a landing answers only for what it takes out itself')
-        carry=lambda kind:'Acceptance: '+json.dumps([reads('copied',kind)])
-        with mock.patch.object(outcome,'acceptance_rows',lambda bodies:json.loads(bodies.partition(': ')[2])):
-            self.assertEqual((gone(carry('night-tidy')),len(gone(carry('night-copy'))),len(gone(carry('nowhere')))),([],1,1))
-        ends='Ends: copied: the copy went, his words of 27 Dec\n'
-        self.assertEqual((gone(ends),len(gone(ends+'Ends: kept: I would like it to be over\n')),len(gone(ends+'Ends: nobody: there is no such criterion\n')),
-                          len(gone('Ends: copied: short\n'))),([],1,1,1))
-        # The landing that ends one replaces its row, and only that one.
-        last=commit('three\n\n'+ends)
+        base=git('rev-parse','HEAD')
+        git('commit','-q','--allow-empty','-m','two\n\nEnds: copied: the copy went, his words of 27 Dec\n')
+        last=git('rev-parse','HEAD')
         with mock.patch.dict(os.environ,AGENT_HOME=str(home)):
             row=dict(sha='a'*40,required=3,criteria=[dict(id='copied')])
-            later=dict(session='config',root=str(home),sha=last,range_base=head,criteria=[])
+            later=dict(session='config',root=str(home),sha=last,range_base=base,criteria=[])
             again=lambda **over:outcome.reads_again(dict(row,**over),{'l':later},'ended by '+last)
             self.assertEqual((again(),again(criteria=[dict(id='copied'),dict(id='kept')])),(True,False))
 
@@ -732,7 +685,7 @@ class OneCallParking(unittest.TestCase):
     def test_register_park_and_park_by_ask_id(self):
         wait=['--owner','t1','--by',str(datetime.date.today()+datetime.timedelta(days=5)),'--trigger','t1 reports back','--next-observation','t1 report','--reason','forwarded, delivered']
         missing=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park','--owner','t1')
-        self.assertNotEqual(missing.returncode,0);self.assertIn('--trigger',missing.stderr)
+        self.assertNotEqual(missing.returncode,0);self.assertIn('--by',missing.stderr)
         done=self.run_cli('register','--session','s','--ask','ask-a','--outcome','o','--observe','b','--park',*wait)
         self.assertEqual(done.returncode,0,done.stderr)
         self.assertEqual(json.loads(done.stdout)['waiting']['trigger'],'t1 reports back')
@@ -746,7 +699,6 @@ class OneCallParking(unittest.TestCase):
 
 class PastTheirDate(unittest.TestCase):
     """25 Dec 2026: 128 records were past their date in silence, 48 of them as a wait nobody had to look at again."""
-    GENERIC="the ask's intended result holds in real use"
     WAIT=dict(trigger='the next export',next_observation='read the export page',reason='no export ran yet')
 
     def setUp(self):
@@ -772,33 +724,11 @@ class PastTheirDate(unittest.TestCase):
         send=send or (lambda root,text,target=None:self.sent.append((Path(root),target,text)) or True)
         return outcome.daily_list(self.home,send,now,live,profile_here=lambda root:('personal',True))
 
-    def test_a_record_must_name_its_result(self):
-        for text in (self.GENERIC,'Requested result holds.','the intended outcome works as asked','Delivered as asked: '):
-            with self.assertRaisesRegex(ValueError,'names no result'):self.add('a',text)
-        self.assertEqual(outcome.read(),{})
-        for text in ('the export opens in 2 s','all work of the night is on main','the result page shows 3 rows','Delivered as asked: the blue button'):
-            self.assertTrue(outcome.names_result(text),text)
-        with self.assertRaisesRegex(ValueError,'names no result'):
-            outcome.arm_config_observation(str(self.home),'a'*40,'Outcome: '+self.GENERIC+'\nObserve: within 1 hour',now=1)
-
-    def test_an_unnamed_result_closes_apart_and_never_as_a_pass(self):
-        ident=self.add('a');self.old(ident,outcome=self.GENERIC,waiting=dict(trigger='x',next='y',reason='z'))
-        outcome.scan(200);self.assertEqual(outcome.read()[ident]['state'],'pending','its date has not passed')
-        outcome.scan(100+90000)
-        row=outcome.read()[ident]
-        self.assertEqual((row['state'],row['history'][-1]['result']),('unnamed','no result was named'))
-        self.assertFalse(outcome.verdict('chat','a'))
-        stats=outcome.metrics([dict(verdict='done',session='chat',id='a',closed_at=10**10)])
-        self.assertEqual((stats['asksObservedBeforeClose'],stats['outcomesNoResultNamed']),(0,1))
-        self.assertEqual(outcome.pending_context('chat',''),[])
+    def test_only_a_reading_counts_as_read_in_time(self):
         import kpi
-        self.old(ident,history=[dict(result='parked',at=150)]+row['history'])
-        self.assertEqual(kpi.checks_read(outcome.read(),0,10**6),(0,1),'neither the wait nor the closing is a reading')
         waits=dict(state='pending',due_at=500,history=[dict(result='parked',at=150)])
         self.assertEqual(kpi.checks_read(dict(a=waits),0,1000),(0,1),'a check put off is due and not read')
         self.assertEqual(kpi.checks_read(dict(a=dict(waits,history=waits['history']+[dict(result='pass',at=400)])),0,1000),(1,1))
-        named=outcome.register('chat','a','the export opens','read the export page',now=100000)
-        self.assertEqual((named['state'],named['first_due_at'],named['history'][-1]['was']),('pending',100+86400,self.GENERIC))
 
     def test_a_wait_has_a_date_and_an_owner_that_lives(self):
         ident=self.add('a');bad=lambda words,owner='orchestrator',by=90000:self.assertRaisesRegex(ValueError,words,outcome.park,ident,owner,now=200,by=by,**self.WAIT)
@@ -879,23 +809,14 @@ class PastTheirDate(unittest.TestCase):
             for step in range(3):obligations.alert_overdue(self.home,send,100+90000+7300*step)
         self.assertEqual([t.count('\n- ') for t in self.sent],[3])
 
-    def test_a_wait_ends_within_14_days_and_the_third_one_stays_on_the_list(self):
+    def test_how_often_and_how_far_is_for_whoever_leads_it(self):
         ident=self.add('a');day=86400
-        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by='2099-01-01',**self.WAIT)
-        with self.assertRaisesRegex(ValueError,'at most 14 days'):outcome.park(ident,'orchestrator',now=200,by=201+14*day,**self.WAIT)
         for n in range(3):
-            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+10)*day,**self.WAIT)
-            self.assertEqual(outcome.list_date(row,201+n*day),None if n<2 else 200+2*day,n)
-            if n==1:
-                self.assertEqual(outcome.list_date(row,200+11*day),200+11*day)
-                self.assertIn('; first due '+outcome.local_time(100+day)+', put off 2 times |',outcome.list_text([row],200+11*day))
-                self.assertNotIn('every day until',outcome.list_text([row],200+11*day))
-        for n in (3,4,5):self.assertEqual(self.lists(300+n*day)[0],1,'each day until it is closed')
-        self.assertIn(', put off 3 times |',self.sent[-1][2]);self.assertIn('every day until it is read or closed',self.sent[-1][2])
-        self.old(ident,outcome=self.GENERIC);outcome.scan(300+6*day)
-        self.assertEqual(outcome.read()[ident]['state'],'pending','standing on the list never closes a row before its date')
-        (self.home/'report.md').write_text('the export opened\n');outcome.judge(ident,'holds','report.md:1')
-        self.assertEqual(self.lists(300+7*day)[0],0)
+            row=outcome.park(ident,'orchestrator',now=200+n*day,by=200+(n+40)*day)
+            self.assertIsNone(outcome.past_date(row,201+n*day),n)
+        self.assertEqual(outcome.past_date(row,200+43*day),200+42*day)
+        self.assertIn('; first due '+outcome.local_time(100+day)+', put off 3 times |',outcome.list_text([row],200+43*day))
+        self.assertEqual([self.lists(300+n*day)[0] for n in (3,43)],[0,1],'it stands on the list once its date is over')
 
     def test_evidence_must_exist(self):
         ident=self.add('a');mine=on_main(self.home)
@@ -929,16 +850,6 @@ class PastTheirDate(unittest.TestCase):
         records=outcome.read()
         self.assertEqual((kpi.checks_read(records,0,10**6),kpi.checks_judged(records,0,10**6)),((0,3),2),'judged in time is still no reading')
 
-    def test_waiting_to_see_whether_he_says_it_again_is_no_observation(self):
-        ident=self.add('watch',within_h=48)
-        for words in ('whether he repeats or corrects the question','see whether Simon asks again.','if he complains about it','Whether the user corrects the answer'):
-            with self.assertRaisesRegex(ValueError,'only watches the person'):
-                outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
-        self.assertNotIn('waiting',outcome.read()[ident])
-        for words in ('read the export page','whether checkout asks for it again','whether onboarding repeats the question','the next 3 messages that repeat a decision ask restate it in full','whether he repeats the export, read in the access log'):
-            outcome.park(ident,'orchestrator',now=200,by=200+86400,**{**self.WAIT,'next_observation':words})
-            self.assertEqual(outcome.read()[ident]['waiting']['next'],words)
-
     def test_a_row_without_a_date_stops_no_writer(self):
         ident=self.add('dated',within_h=48);first=outcome.read()[ident]['first_due_at']
         with outcome.transaction() as data:
@@ -948,7 +859,7 @@ class PastTheirDate(unittest.TestCase):
         self.assertEqual(outcome.read()[ident]['first_due_at'],first,'the others keep theirs')
         self.assertNotIn('first_due_at',outcome.read()['bare'])
 
-    def test_no_verb_moves_the_first_date_and_only_a_reading_takes_a_row_off_the_list(self):
+    def test_no_verb_moves_the_first_date(self):
         day=86400
         for verbs in (['reset']*3,['park','resume','reset'],['park','park','park','resume'],['later']*3):
             ident=self.add('-'.join(verbs),within_h=48);first=outcome.read()[ident]['first_due_at']
@@ -962,16 +873,9 @@ class PastTheirDate(unittest.TestCase):
                         data[ident].update(state='pending',due_at=at+5*day,first_due_at=at+5*day);data[ident]['history'].append(dict(result=verb,at=at))
                 row=outcome.read()[ident]
                 self.assertEqual(row['first_due_at'],first,verbs)
-                self.assertEqual(outcome.list_date(row,at+1),200+day if n>=2 else None,(verbs,n))
         silent=self.add('silent')
-        with outcome.transaction() as data:data[silent].update(due_at=10**9)
-        self.assertEqual([outcome.list_date(outcome.read()[silent],100+n*day) for n in (14,15,16)],[None,100+15*day,100+15*day],'a verb without an entry falls under the 14 days')
-        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='pass',at=400)])
-        self.assertIsNone(outcome.list_date(outcome.read()[silent],500),'a reading takes it off')
-        self.old(silent,history=[dict(result='reset',at=300)]*3+[dict(result='fail',at=400,reason='observation deadline missed')])
-        self.assertEqual(outcome.list_date(outcome.read()[silent],500),300,'a missed date is no reading')
         old=outcome.read()[silent];old.pop('first_due_at')
-        self.assertEqual(outcome.first_due(dict(old,history=[dict(result='reset',at=50*day)])),51*day,'an old row has it from its first entry')
+        self.assertEqual(outcome.first_due(dict(old,due_at=10**9,history=[dict(result='reset',at=50*day)])),51*day,'an old row has it from its first entry')
 
     def test_a_closing_needs_a_running_session_and_evidence_the_closer_did_not_just_write(self):
         import session_park
@@ -1139,8 +1043,8 @@ class PastTheirDate(unittest.TestCase):
         with log.open('a') as f:f.write(json.dumps(dict(t='seed',epoch=1))+'\n')
         rows=[dict(id='c'+str(n),source='orchestrator-log.jsonl',cadence_seconds=300,deadline_seconds=3600,required_observations=2,
                    check=dict(where=where,field=field,op='ge',value=1)) for n,(where,field) in enumerate(checks)]
-        body='Outcome: exports are counted\nObserve: within 1 hour\nAcceptance: '+json.dumps(rows)
-        with mock.patch.object(outcome,'plan_behaviour'),mock.patch.object(outcome,'activate_behaviour'):
+        body='Outcome: exports are counted'
+        with mock.patch.object(outcome,'SUITE_READS',rows),mock.patch.object(outcome,'plan_behaviour'),mock.patch.object(outcome,'activate_behaviour'):
             return outcome.config_landed(str(self.home),sha,body,now=1000)['id']
 
     def test_a_check_without_a_reading_says_which_kind_of_nothing_it_was(self):

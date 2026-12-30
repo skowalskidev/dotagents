@@ -45,7 +45,6 @@ import agent_setup  # noqa: E402
 import machine_allocator  # noqa: E402
 import boundaries  # noqa: E402
 import connector_fallback  # noqa: E402
-import ship_on  # noqa: E402  references/git-pr-deploy.md § Ship live by default
 
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
@@ -105,15 +104,12 @@ def only_evidence(head, written):
                                for before, after in sides)
 
 
-def brief_files(brief, judged=False, too_large=None):
-    """[(path as written, text)] for each local text file under $HOME the brief names; judged leaves out the evidence.
-    A file over the limit refuses the launch when it is handed over as the brief. Another one is listed in too_large
-    and kept only for judging, where its size does not matter."""
+def brief_files(brief, too_large=None):
+    """[(path as written, text)] for each local text file under $HOME the brief names.
+    A file over the limit refuses the launch when it is handed over as the brief. Another one is listed in too_large."""
     found, home = [], Path.home().resolve()
     head = task_brief(brief or '').split(INLINE_MARK)[0]
     for written in dict.fromkeys(BRIEF_FILE.findall(head)):
-        if judged and only_evidence(head, written):
-            continue
         path = Path(written).expanduser()
         try:
             real = path.resolve()
@@ -126,8 +122,7 @@ def brief_files(brief, judged=False, too_large=None):
                                      'or place the worker on this machine')
                 if too_large is not None:
                     too_large.append(written)
-                if not judged:
-                    continue
+                continue
             found.append((written, real.read_text(errors='replace')))
         except (OSError, RuntimeError):
             continue
@@ -1335,17 +1330,6 @@ def launch(args, run=subprocess.run, sleep=time.sleep, *, placement=None, before
         release_launch_reservation(args)
 
 
-def ship_off_problem(brief):
-    """A brief, or a brief file it names, that ships a new feature switched off without Simon asking for it. A file
-    that is plainly evidence is not judged."""
-    head = task_brief(brief or '').split(INLINE_MARK)[0]
-    for where, text in [('the brief', head)] + [(f'brief file {w}', t) for w, t in brief_files(head, judged=True)]:
-        found = ship_on.problems(text)
-        if found:
-            return ship_on.message(found, where)
-    return None
-
-
 PR_NAMED = re.compile(r'https://github\.com/[\w.-]+/[\w.-]+/pull/\d+|(?<![\w/#])#\d{2,5}\b|\bPR[ -]?\d{2,5}\b')
 PR_IN_NAME = re.compile(r'(?<=-)\d{3,5}\b')
 PR_READS = 6
@@ -1423,12 +1407,6 @@ def launch_worker(args, run, sleep, placement, before_start):
         args.needs = 'any'
         print('worker_launch: --needs macos names no Mac-only operation or home-only login; use normal fleet placement', file=sys.stderr)
     args.placement_needs = platform_need(args)
-    try:
-        dark = ship_off_problem(args.brief)
-    except ValueError as exc:
-        return 2, {'name': args.name, 'error': str(exc)}
-    if dark:
-        return 2, {'name': args.name, 'error': dark}
     requested_repo = getattr(args,'repo',None)
     cwd = str(Path(args.cwd or '.').expanduser())
     args.cwd = cwd
@@ -1464,7 +1442,7 @@ def launch_worker(args, run, sleep, placement, before_start):
     if getattr(args, 'boundary', None) and args.boundary != boundary:
         return 2, {'name': args.name, 'error': f'--boundary {args.boundary} but the repo at {args.cwd} is {boundary}'}
     if placement is None:
-        waits = queue_gate(args)
+        waits = by_name(args)
         rc, pick, reason = (machine_allocator.BUSY, None, waits) if waits else place_worker(args, boundary)
     else:
         # Supplied only by work_queue's locked, freshly scored claim. The CLI cannot inject a pick.
@@ -1716,17 +1694,19 @@ def launch_worker(args, run, sleep, placement, before_start):
 
 
 
-def queue_gate(args):
-    """Why a start by name waits its turn in the queue, or ''. A restart, a takeover and machine setup are no new work."""
+def by_name(args):
+    """Why a start by name waits for its turn, or ''; where it stands in the order of value is noted and said. A restart, a takeover
+    and machine setup are no new work."""
     if not getattr(args, 'by_name', None) or getattr(args, 'setup', False) or os.environ.get('WORKER_SUCCEEDS'):
         return ''
     import work_queue
-    waits, args.value_evidence, accepted = work_queue.by_name_gate(
+    waits, args.value_evidence, args.past_queue, note = work_queue.start_by_name(
         dict(label=args.label or args.name, name=args.name, brief=args.brief, cwd=args.cwd, priority=args.priority),
-        args.by_name['terms'], args.past_queue, args.his_words, args.by_name['claim'])
-    args.past_queue = accepted
-    if accepted in work_queue.BREAKS:
+        args.by_name['terms'], args.past_queue, args.by_name['claim'])
+    if args.past_queue in work_queue.BREAKS:
         args.priority = 'live'
+    if note:
+        print('worker_launch: ' + note, file=sys.stderr)
     return waits
 
 
@@ -1797,9 +1777,8 @@ def main(argv=None):
                    help="the placement's login boundary; refused when the repo's own boundary differs")
     p.add_argument('--priority', choices=machine_allocator.PRIORITIES,
                    help="the task's class from place; a capped machine's heavy-step hold lets higher classes go first")
-    p.add_argument('--past-queue', choices=('production-break', 'money-fault', 'his-word', 'deadline'),
-                   help='why this start may go before work of more value when only one place is left; logged and counted')
-    p.add_argument('--his-words', default='', help='with --past-queue his-word or --provider: his own typed words, found again in his messages')
+    p.add_argument('--past-queue', help='why this goes before waiting work worth more, in a few words; logged. production-break and money-fault go first of all')
+    p.add_argument('--his-words', default='', help='with --provider: his own typed words, found again in his messages')
     p.add_argument('--provider', choices=('openai', 'anthropic'),
                    help='only with --his-words that name it: else the balance between the subscriptions decides')
     p.add_argument('--required-provider', choices=('openai', 'anthropic'), help=argparse.SUPPRESS)  # subscription_switch.py's successor

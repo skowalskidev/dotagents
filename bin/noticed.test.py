@@ -37,7 +37,7 @@ class Noticed(unittest.TestCase):
         def missing(*rows):
             shown.write_text("".join(json.dumps(r) + "\n" if isinstance(r, dict) else r for r in rows))
             kept = []
-            with mock.patch.object(reply_shape, "replay", return_value=("", {}, {"claude": [(stamp, said, "is it live?", "a")]})):
+            with mock.patch.object(reply_shape, "replay", return_value={"claude": [(stamp, said, "is it live?", "a")]}):
                 noticed.replies(1, NOW, kept)
             return [r["unlinked"] for r in kept]
         both = dict(at=at - 5, chat="a", linked=["#4100", "#4101"])
@@ -62,37 +62,34 @@ class Noticed(unittest.TestCase):
         noticed.save_list([], NOW)
         self.assertEqual([json.loads(x) for x in shown.read_text().splitlines()], [both])
 
-    def test_long_replies_and_missing_links_are_read_from_the_replies(self):
+    def test_missing_links_are_read_from_the_replies(self):
         import reply_shape
         good = "Nothing needed from you. [#4100](https://github.com/o/r/pull/4100) is live."
         rows = {"claude": [("t1", good, "is it live?", "a"), ("t2", "Nothing needed from you. #4100 is live.", "is it live?", "b")],
                 "codex": [("t3", "Nothing needed from you.\n" + "many words follow here " * 90, "status", "c")]}
         kept = []
-        with mock.patch.object(reply_shape, "replay", return_value=("", {}, rows)):
-            self.assertEqual(noticed.replies(1, NOW, kept), (1, 1, 0, 3))
-        buried = "The export button is on the page now. " * 9
-        with mock.patch.object(reply_shape, "replay", return_value=("", {}, {"claude": [("t1", buried, "carry on", "a"), ("t2", good, "carry on", "a")]})):
-            self.assertEqual(noticed.replies(1, NOW), (0, 0, 1, 2), "72 words and not one on his part")
-        self.assertEqual([(r["at"], r["chat"], bool(r["long"]), r["unlinked"]) for r in kept], [("t2", "b", False, ["#4100"]), ("t3", "c", True, [])])
+        with mock.patch.object(reply_shape, "replay", return_value=rows):
+            self.assertEqual(noticed.replies(1, NOW, kept), (1, 3))
+        self.assertEqual([(r["at"], r["chat"], r["unlinked"]) for r in kept], [("t2", "b", ["#4100"])])
         noticed.save_list(kept, NOW)
-        noticed.save_list(kept[:1], NOW + 15 * 86400)
+        noticed.save_list(kept, NOW + 15 * 86400)
         saved = noticed.list_path()
         self.assertEqual([json.loads(x)["chat"] for x in saved.read_text().splitlines()], ["b"], "two weeks are kept")
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("many words", saved.read_text())
 
-    def test_answers_to_him_are_held_to_their_length_and_their_median(self):
+    def test_answers_to_him_are_read_by_their_median(self):
         import reply_shape
         closing = lambda *words: (1, [("t", "answer", n) for n in words] + [("t", "agent or job", 900), ("t", "asked in full", 900)])  # noqa: E731
         with mock.patch.object(reply_shape, "recent_closings", return_value=closing(30, 40, 50, 60, 130)):
-            self.assertEqual(noticed.long_answers(1, NOW), (1, 5, {"median": 50}), "only answers count; a long one he asked for does not")
-        for words, holds in (((40,) * 9 + (130,), True), ((40,) * 8 + (130,) * 2, False), ((80,) * 10, False)):
+            self.assertEqual(noticed.long_answers(1, NOW), (0, 5, {"median": 50}), "only answers count; a long one he asked for does not")
+        for words, holds in (((40,) * 9 + (130,), True), ((40,) * 8 + (130,) * 2, True), ((80,) * 10, False)):
             with mock.patch.object(reply_shape, "recent_closings", return_value=closing(*words)), \
-                    mock.patch.object(noticed, "replies", return_value=(0, 0, 0, 1)), mock.patch.object(noticed, "asked_again", return_value=(0, 1)), \
+                    mock.patch.object(noticed, "replies", return_value=(0, 1)), mock.patch.object(noticed, "asked_again", return_value=(0, 1)), \
                     mock.patch.object(noticed, "late_merges", return_value=(0, 1)), mock.patch.object(noticed, "wrong_machine", return_value=(0, 1)):
                 row = {r["result"]: r for r in noticed.measure(1, NOW)}["long-answers"]
             self.assertEqual(row["holds"], holds, words)
-        self.assertEqual(noticed.text(row), "answers to him over 120 words: 0 of 10, median 80 words")
+        self.assertEqual(noticed.text(row), "answers to him: 10, median 80 words")
 
     def test_orders_typed_twice_or_still_waiting_are_late(self):
         import decision_ledger
@@ -180,7 +177,7 @@ class Noticed(unittest.TestCase):
         (root / ".context").mkdir(parents=True)
         row = lambda result, holds: dict(result=result, missed=30, total=1440, holds=holds)  # noqa: E731
         state = lambda: {k: v["state"] for k, v in obligations.store_state(str(root))[0].items()}  # noqa: E731
-        missed = [row("calm-beside-work", False), row("long-replies", False), dict(row("misjudged-runs", False), unread="OSError")]
+        missed = [row("calm-beside-work", False), row("missing-links", False), dict(row("misjudged-runs", False), unread="OSError")]
         self.assertEqual(noticed.balancer_faults(missed, root, NOW), ["balancer-calm-beside-work"])
         self.assertEqual(noticed.balancer_faults(missed, root, NOW + 60), [], "an open one is not opened twice")
         self.assertEqual(state(), {"balancer-calm-beside-work": "open"})
@@ -188,7 +185,7 @@ class Noticed(unittest.TestCase):
         self.assertEqual(state(), {"balancer-calm-beside-work": "closed"})
 
     def measured(self, **over):
-        reads = dict(replies=(1, 0, 0, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
+        reads = dict(replies=(1, 10), long_answers=(0, 20, {"median": 40}), asked_again=(0, 50), late_merges=(0, 3), lost_orders=(0, 3), open_records=(0, 9, {"parts": {"no owner": 0}}), wrong_machine=(0, 9), calm_beside_work=(3, 1440), misjudged_runs=(1, 40), **over)
         day = mock.patch("decision_owner.day", return_value=(0, 4, {"parts": {"held": 3}}))
         day.start()
         self.addCleanup(day.stop)
@@ -201,12 +198,12 @@ class Noticed(unittest.TestCase):
 
     def test_each_result_has_its_own_row_and_the_day_line_names_only_misses(self):
         rows = self.measured()
-        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-replies": False, "long-answers": True, "missing-links": True, "part-missing": True, "asked-again": True,
+        self.assertEqual({r["result"]: r["holds"] for r in rows}, {"long-answers": True, "missing-links": False, "asked-again": True,
                                                                   "late-merges": True, "lost-orders": True, "open-records": True, "wrong-machine": True, "calm-beside-work": True, "misjudged-runs": True, "owner-bypassed": True})
         noticed.record(rows, NOW)
         kept = [json.loads(x) for x in self.log.read_text().splitlines()]
         self.assertEqual([r["t"] for r in kept], ["noticed"] * len(noticed.LIMITS))
-        self.assertEqual(noticed.line(NOW + 60), "What he would notice, last day: replies over the length he set: 1 of 10.")
+        self.assertEqual(noticed.line(NOW + 60), "What he would notice, last day: replies with an item that has no link: 1 of 10.")
         self.assertIn("not measured", noticed.line(NOW + 3 * 86400))
 
     def test_orders_past_an_owner_are_one_line(self):
@@ -225,7 +222,7 @@ class Noticed(unittest.TestCase):
                 mock.patch.object(noticed, "lost_orders", return_value=(0, 0)), \
                 mock.patch.object(noticed, "wrong_machine", return_value=(0, 0)), mock.patch.object(noticed, "long_answers", side_effect=OSError("gone")):
             rows = {r["result"]: r for r in noticed.measure(1, NOW)}
-        self.assertEqual((rows["long-replies"]["holds"], rows["long-replies"]["unread"]), (False, "OSError"))
+        self.assertEqual((rows["missing-links"]["holds"], rows["missing-links"]["unread"]), (False, "OSError"))
         self.assertIn("not readable", noticed.text(rows["missing-links"]))
 
     def test_the_records_of_every_store_are_one_line(self):
