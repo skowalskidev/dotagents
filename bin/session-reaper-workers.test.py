@@ -1452,7 +1452,7 @@ class OrphanTests(unittest.TestCase):
         import session_park
         import shutil
         import signal
-        runner = "import subprocess, sys, time\nprint(subprocess.Popen(['bash', '-c', 'while :; do sleep 0.2; done'], start_new_session=True).pid, flush=True)\ntime.sleep(60)"
+        runner = "import subprocess, sys, time\nprint(subprocess.Popen(['bash', '-c', 'while :; do sleep 5; done'], start_new_session=True).pid, flush=True)\ntime.sleep(60)"
         made = []
         for kill in (True, False):
             folder = os.path.join(tempfile.gettempdir(), f"reaper-test-{os.getpid() * 10 % 10 ** 7 + kill:08d}")
