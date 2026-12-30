@@ -3377,6 +3377,8 @@ def typed_daily(root, send, now=None):
         rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
+        import worker_liveness
+        nobody = worker_liveness.nobody_kept()
         dropped += [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
         named = {r['id'] for r in dropped}
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
@@ -3395,6 +3397,7 @@ def typed_daily(root, send, now=None):
                             for r in waits[:TYPED_NAMED]]
                          + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
                          + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
+                         + ([f'Messages between agents kept for nobody: {nobody}. hc knows neither end; they stay in {worker_liveness.lost_dir()}.'] if nobody else [])
                          + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
     try:
         got = send(root, text)
