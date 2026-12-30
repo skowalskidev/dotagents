@@ -123,7 +123,7 @@ def doubles(msgs):
     for keep, *copies in same_messages(msgs):
         for copy in copies:
             for ident, row in msgs[copy]["rows"].items():
-                if row["state"] not in LIVE:
+                if row["state"] not in LIVE or verdict_word(row, msgs[copy]):  # the audit's word is not his: nothing is its twin
                     continue
                 opened, closed = holders(row["item"], msgs[keep], LIVE), shut(row["item"], msgs[keep])
                 if opened and not closed:
@@ -386,7 +386,9 @@ def reports(items):
 def hold_test(items, memory):
     """Whether words are a hold of his, or hold one: a row marked so, or an ask the audit's reading agent listed as one. A row of the
     intent ledger carries no mark of its own."""
-    holds = {ask_audit.flat(r.get("item") or "") for r in items.values() if r.get("kind_of") == "hold"}
+    holds = {ask_audit.flat(r.get("item") or "") for r in items.values() if r.get("kind_of") == "hold"
+             # not a part that holds only the audit's verdict word: its mark belongs to the sentence that word replaced, never to "done"
+             and not (r.get("part") and str(r.get("item") or "").strip() in ask_audit.STATES)}
     holds |= {ask_audit.flat(a.get("quote") or "") for got in memory.lists.values() for a in got.get("asks", ()) if a.get("type") == "hold"}
     long = [f" {h} " for h in holds if len(h.split()) >= 3]  # a short one only as the whole text: "wait" stands in any message
 

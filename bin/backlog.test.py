@@ -193,16 +193,28 @@ class OnePass(unittest.TestCase):
             stream.write(json.dumps(line, separators=(",", ":")) + "\n")
 
     def test_his_one_word_report_of_a_step_is_offered_and_closes_on_a_readers_line(self):
+        other = self.say("hold the export until friday please", at=T - 500, sid="third")
+        ob.write_parts(self.root, other, [{"quote": "hold the export until friday", "type": "hold", "prs": [], "said": "done"}], now=T - 499)
+        self.assertEqual([(r["item"], r.get("kind_of")) for r in self.items().values() if r.get("part")], [("done", "hold")], "the shape the old audit left")
         self.reply("Your part: tap Calendar, then Export. Step 2 of 9.", T)
         step = self.say("done", at=T + 100)
         self.reply("Seen. Step 3 of 9: open the file.", T + 200)
         untaken = self.say("done", at=T + 5000, sid="other")  # no step before it and no reply after it: nothing shows what it was
         _, closes, look = self.listed()
-        self.assertEqual(closes, {}, "no word decides a close")
-        self.assertEqual(list(look), [step])
+        self.assertNotIn(step, closes, "no word decides a close")
+        self.assertIn(step, look, "a hold mark on the audit's own word is no mark on his")
         self.assertIn("Step 2 of 9", look[step]["found"]["one word"])
         _, closes, _ = self.listed([{"id": step, "why": "he reports the step taken", "proof": ""}, {"id": untaken, "why": "x", "proof": ""}])
-        self.assertEqual([(i, e["kind"]) for i, e in closes.items()], [(step, "one word")])
+        self.assertEqual({i: e["kind"] for i, e in closes.items() if i in (step, untaken)}, {step: "one word"})
+
+    def test_a_verdict_word_in_a_second_listing_is_no_twin_of_anything(self):
+        said = "please add the calendar export button to the menu"
+        kept, copy = self.say(said, sid="one"), self.say(said, at=T + 1, sid="two")
+        for n, ident in enumerate((kept, copy)):
+            ob.write_parts(self.root, ident, [{"quote": "add the calendar export button", "type": "do", "prs": [], "said": "done"}], now=T + 2 + n)
+        ob.store_add(self.root, {"t": "close", "id": f"{kept}-1", "ts": T + 10, "evidence": "merged #101", "shows": "merged"})
+        _, closes, look = self.listed()
+        self.assertEqual({i: e["kind"] for i, e in closes.items()}, {f"{copy}-1": "verdict word"}, look)
 
     def test_a_fragment_goes_only_while_its_message_stands_in_another_row(self):
         two = self.say("fix the export on the phone. And.", [("fix the export on the phone.", "do"), ("And.", "do")])
