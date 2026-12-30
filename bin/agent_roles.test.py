@@ -28,23 +28,6 @@ def check(cond, msg):
 roles = ar.load()
 
 
-def lesson_from_a_server():
-    import config_home
-    import config_repair
-    kept, names = [], lambda text, profile: "Acme" in text
-    with patch.object(ar, "profile_here", return_value=("personal", True)), patch.object(ar, "find", return_value=None), \
-            patch.object(ar, "start", side_effect=AssertionError("a server starts no config lead")), patch.object(config_home, "is_home", return_value=(False, "")), \
-            patch.object(ar.boundaries, "names_other", names), patch.object(config_repair, "fault", lambda key, text: kept.append((key, text)) or "r1"):
-        said = [ar.send(roles, ar.SUB, "/repo", text, scope="config") for text in ("the lamp check lies", "the lamp check lies", "Acme's lamp")]
-        config_repair.fault = lambda key, text: None
-        away = ar.send(roles, ar.SUB, "/repo", "the lamp check lies", scope="config")
-    check([c for c, _ in said] == [0, 0, 2] and "row r1" in said[0][1], f"a server's lesson: {said}")
-    check(len(kept) == 2 and kept[0] == kept[1], f"the same words are one row: {kept}")
-    check(away[0] == 2 and "again later" in away[1], f"no database: {away}")
-
-
-lesson_from_a_server()
-
 # No case here reaches the live fleet: these addresses can be real terminals, and a label move on them would strip
 # a running orchestrator's role. The suite machine may also have no hc on its PATH.
 _hc = []
@@ -825,7 +808,105 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
             check("no Herdr app" in str(why), f"a start on a server: {why}")
 
 
+def test_a_message_from_a_server_reaches_the_config_lead_or_is_kept():
+    """30 Dec 2026: on a server it went into a database that server does not have, and "send it again later" could never work there. It goes the
+    way of every other message; a text that names another profile's work is in no database."""
+    import tempfile
+
+    import config_home
+    import config_repair
+    import worker_liveness as wl
+    lead = {"address": "home/t8", "state": "live", "status": {"app": "claude-code", "state": "idle"}, "labels": {"role": ar.SUB, "scope": "config", "profile": "q"}}
+    fleet, sent, text = {}, [], "Acme's lamp check lies"
+
+    def send(me="t5", above="home/t2", label="work", delivered=True, marks=0, **more):
+        fleet.clear()
+        fleet.update({"t5": {"address": "t5", "state": "live", "parent": above, "labels": {"profile": label} if label else {}},
+                      "home/t2": {"address": "home/t2", "state": "live", "labels": {"role": ar.SUB, "profile": "work"}}, "home/t8": lead}, **more)
+        sent.clear()
+        run = lambda cmd, *_, **_k: subprocess.CompletedProcess(cmd, marks, "", "")  # noqa: E731
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, WORKER_LIVENESS_STATE=folder, HC_TERMINAL_ID=me), \
+                patch.object(config_home, "is_home", return_value=(False, "")), patch.object(ar, "find", return_value=None), \
+                patch.object(ar, "profile_here", side_effect=lambda cwd, *_: ("work" if cwd == "/repo" else "personal", False)), \
+                patch.object(ar, "start", side_effect=AssertionError("a server starts no config lead")), \
+                patch.object(ar.boundaries, "names_other", side_effect=lambda words, profile: profile == "personal" and "Acme" in words), \
+                patch.object(config_repair, "ask", side_effect=AssertionError("a report went to a database")), \
+                patch("machine_allocator.run_hc", side_effect=run), patch("agent_door._get", side_effect=lambda a: fleet.get(a) or {}), \
+                patch.object(wl, "dispatch", side_effect=lambda to, words, **_: sent.append((to, words)) or dict(delivered=delivered, address=to, next="look")), \
+                patch.object(wl, "hand_over_now"):
+            code, line = ar.send(roles, ar.SUB, "/repo", text, scope="config", typed=True)
+            kept = [{k: v for k, v in row.items() if k not in ("at", "from")} for f in wl.lost_dir().glob("*.json") for row in json.loads(f.read_text())]
+        return code, line, kept
+
+    row = lambda to: dict(to=to, text=text, role=ar.SUB, scope="config", profile="work")  # noqa: E731
+    check(send(above="home/t8") == (0, "home/t8", []) and sent == [("home/t8", text)], f"the config lead above its own worker is not reached: {sent}")
+    for name, given in (("no config lead above", {}), ("no label on the terminal", dict(label=""))):
+        code, line, kept = send(**given)
+        check(code == ar.KEPT and line.startswith("KEPT") and "again later" not in line and kept == [row("config Sub-orchestrator")] and not sent, f"{name}: {code} {line} {kept}")
+    code, line, kept = send(above="home/t8", delivered=False)
+    check(code == ar.KEPT and kept == [row("home/t8")], f"a send that fails: {code} {line} {kept}")
+    code, line, kept = send(above="home/t8", **{"home/t8": dict(lead, status={"app": "claude-code", "state": "blocked"})})
+    check(code == 3 and kept == [row("home/t8")] and not sent, f"an open dialog: {code} {line} {kept}")
+    for name, given in (("no terminal", dict(me="")), ("a terminal that cannot be marked", dict(marks=1))):
+        code, line, kept = send(**given)
+        check(code == 4 and line.startswith("NOT SENT") and "final message" in line and "again later" not in line and not kept, f"{name}: {code} {line} {kept}")
+
+
+def test_the_command_from_a_workers_shell_on_a_server():
+    """The real command in a process of its own, with a stand-in for hc and no Herdr app on its path: what a worker on a server sees."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        top = Path(folder)
+        (top / "bin").mkdir()
+        (top / "repo").mkdir()
+        fake = top / "bin" / "hc"
+        fake.write_text(f"""#!{sys.executable}
+import json, sys
+a = sys.argv[1:]
+open({str(top / "calls")!r}, "a").write(json.dumps(a) + "\\n")
+fleet = json.load(open({str(top / "fleet.json")!r}))
+if a[0] == "ls":
+    print(json.dumps({{"terminals": []}}))
+elif a[0] == "get":
+    if a[1] not in fleet: sys.exit(3)
+    taken = any(json.loads(line)[:2] == ["send", a[1]] for line in open({str(top / "calls")!r}))
+    print(json.dumps(dict(fleet[a[1]], turn=7 if taken else 6)))
+elif a[0] == "send":
+    print(json.dumps({{"turn": 6}}))
+elif a[0] == "read":
+    print(json.dumps({{"text": "> ready"}}))
+""")
+        fake.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("HC_", "HERDR", "AGENT_", "CLAUDE"))}
+        env.update(HOME=folder, PATH=f"{top / 'bin'}:/usr/bin:/bin", HC_TERMINAL_ID="t5", WORKER_LIVENESS_STATE=str(top / "state"), AGENT_DOOR_STATE=str(top / "door"),
+                   AGENT_ORCHESTRATOR_LOG=str(top / "log.jsonl"), AGENT_MACHINE_REGISTRY=str(top / "machines.json"), CONFIG_DB_HOME=str(top / "db"))
+        (top / "machines.json").write_text(json.dumps({"machines": []}))
+        profile = ar.boundaries.profile_of("", str(top / "repo"), {})
+        boss = {"address": "home/t1", "state": "live", "agent": "claude-code", "created_ms": 1, "status": {"app": "claude-code", "state": "idle"},
+                "labels": {"role": "orchestrator", "profile": profile}}
+        worker = {"address": "t5", "state": "live", "parent": "home/t1", "labels": {"profile": profile}}
+
+        def send(*words, fleet=None):
+            (top / "calls").write_text("")
+            (top / "fleet.json").write_text(json.dumps(fleet or {"t5": worker, "home/t1": boss}))
+            p = subprocess.run([sys.executable, "-c", "import sys, config_home; config_home.is_home = lambda *_: (False, ''); import worker_liveness; "
+                                "worker_liveness.hand_over_now = lambda *_: None; import agent_roles; sys.exit(agent_roles.main(sys.argv[1:]))",
+                                "send", *words, "--cwd", str(top / "repo"), "RISK: the plan is wrong"], cwd=ROOT / "bin", env=env, capture_output=True, text=True, timeout=60)
+            calls = [json.loads(line) for line in (top / "calls").read_text().splitlines()]
+            return p.returncode, p.stdout.strip() + p.stderr.strip(), calls
+
+        code, said, calls = send("orchestrator")
+        check((code, said) == (0, "home/t1") and any(c[:2] == ["send", "home/t1"] for c in calls), f"the Orchestrator above a worker, from its shell: {code} {said} {calls}")
+        for name, words in (("orchestrator", ["orchestrator"]), ("config lead", [ar.SUB, "--scope", "config"])):
+            code, said, calls = send(*words, fleet={"t5": worker})
+            kept = [json.loads(f.read_text()) for f in (top / "state").rglob("lost-reports/*.json")]
+            check(code == ar.KEPT and said.startswith("KEPT") and ["label", "t5", "report.lost=1"] in [c[:3] for c in calls] and len(kept) == 1
+                  and "RISK: the plan is wrong" in kept[0][-1]["text"] and not any(c[0] == "send" for c in calls), f"{name}, from a worker's shell: {code} {said} {calls} {kept}")
+
+
 test_a_message_from_a_server_reaches_the_role_or_is_kept()
+test_a_message_from_a_server_reaches_the_config_lead_or_is_kept()
+test_the_command_from_a_workers_shell_on_a_server()
 test_a_question_goes_one_level_up_on_its_own_row()
 test_one_table_says_who_decides()
 test_a_message_to_another_profiles_reviewer_is_not_sent()

@@ -3003,15 +3003,16 @@ def live_parent(info: dict) -> str:
     return ""
 
 
-def lead(cwd: str, profile: str = "", role: str = "orchestrator") -> str:
-    """The live Orchestrator (or other role) of the project a worker ran in, or of this profile when one is named, or ""."""
+def lead(cwd: str, profile: str = "", role: str = "orchestrator", scope: str = "project") -> str:
+    """The live Orchestrator (or other role) of the project a worker ran in, or of this profile when one is named, or "". The one of scope
+    config is every profile's."""
     try:
         import agent_roles
         roles = agent_roles.load()
         here, owner = agent_roles.profile_here(cwd)
         if profile and profile != here:
             here, owner = profile, bool((agent_roles.boundaries.profiles().get(profile) or {}).get("owner"))
-        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd) or {}).get("address") or "")
+        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd, scope=scope) or {}).get("address") or "")
     except (Exception, SystemExit):  # noqa: BLE001 - no Orchestrator found: the report stays marked for the next pass
         return ""
 
@@ -3113,7 +3114,7 @@ LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears 
 
 def receiver(entry: dict, addr: str, info: dict) -> str:
     """Who gets a kept text now, "" for nobody yet. One written to a role goes to who holds it, and waits while nobody does: its starter
-    did not ask for it. A sender of this machine reaches the terminal it wrote to when that one lives; while
+    did not ask for it. One for the config lead goes to the Orchestrator of the sender's profile when no config lead is live. A sender of this machine reaches the terminal it wrote to when that one lives; while
     a dialog is open there the text waits. Else its live starter gets it, else the Orchestrator of its project."""
     def closed(there):
         state = there.get("status")
@@ -3122,8 +3123,11 @@ def receiver(entry: dict, addr: str, info: dict) -> str:
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
             return "" if closed(there) else str(entry["to"])
-    given = lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""), str(entry["role"])) if entry.get("role") else \
-        live_parent(info) or lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""))
+    cwd, profile = str(info.get("cwd") or ""), str(entry.get("profile") or "")
+    if entry.get("scope") == "config":
+        given = lead(cwd, profile, str(entry["role"]), "config") or lead(cwd, profile)
+    else:
+        given = lead(cwd, profile, str(entry["role"])) if entry.get("role") else live_parent(info) or lead(cwd, profile)
     rc, there = hc("get", given, "--json") if given else (1, None)
     return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
 
