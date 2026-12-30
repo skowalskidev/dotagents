@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Silent startup connector catalogs and route outcome recording.
 
+One note only: a claude.ai connector that is not connected ('Server not found') gets its fresh start as the next step of a read.
+
 Record actual outcomes, including the existing bounded Stop replay. This callback
 grants no login, spend, retry or production-write approval.
 """
@@ -54,7 +56,7 @@ def registry_commands(command):
             words.pop(0)
         if len(words) >= 3 and Path(words[0]).name == 'connector_registry.py':
             if words[1] in {'resolve', 'record', 'run'}:
-                yield words[1:]
+                yield registry.route_words(words[1:])
 
 
 def _receipt_init():
@@ -261,9 +263,11 @@ def tool_attempt(tool, data, cwd, declared=None):
         except ValueError:
             return None
         for i, word in enumerate(words):
-            if Path(word).name == 'connector_registry.py' and len(words) > i + 3 and words[i + 1] in {'run', 'record'}:
-                explicit = (words[i + 2], words[i + 3])
-                break
+            if Path(word).name == 'connector_registry.py' and len(words) > i + 2 and words[i + 1] in {'run', 'record'}:
+                named = registry.route_words(words[i + 1:])
+                if len(named) > 2:
+                    explicit = (named[1], named[2])
+                    break
         if explicit:
             matches = [route for route in declared if (route['provider'], route['route']) == explicit]
         else:
@@ -360,6 +364,18 @@ def next_step(cap, route):
             'No hook grants access, approval or permission to bypass a denial.')
 
 
+def fresh_start(attempt, cwd):
+    """The next step after a dead claude.ai connector: the ladder's fresh start of that route, '' when it has none."""
+    routes, _, _ = registry.resolve(attempt['capability'], cwd, fresh=True)
+    for route in routes:
+        base = route['provider'] + '/' + route['route'][:-len(registry.FRESH)]
+        if route['kind'] == 'claude-fresh' and base in attempt['candidates'] and not route['blocker']:
+            return ('This chat\'s claude.ai connector does not answer (not connected). Next step, before any /mcp or '
+                    '/login ask: a fresh start, because connectors load when a session starts.\n' + '\n'.join(route['recipe'])
+                    + '\nRecord its outcome as ' + route['provider'] + '/' + route['route'] + '.')
+    return ''
+
+
 def quiet_step(attempt):
     target = (attempt['provider'] + ' ' + attempt['route']) if attempt['route'] else '<provider> <route>'
     return ('Connector wait: ' + attempt['capability'] + ' is in its quiet window; nothing was sent or recorded '
@@ -413,8 +429,14 @@ def observe_outcome(payload, declared=None):
                     state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
             state['events'][event_id] = {**attempt, 'outcome': outcome, 'errorClass': failure}
             registry.write_json(path, {'events': state['events']})
+            if tool.startswith('mcp__claude_ai_') and failure == 'not-connected':  # the connection, not a missing item
+                note = fresh_start(attempt, cwd)
+            else:
+                note = ''
+        else:
+            note = ''
     registry.connector_catalog(cwd)
-    return ""
+    return note
 
 
 def record_outcomes(payload):
@@ -471,7 +493,9 @@ def hook(payload):
     cwd = payload.get('cwd') or str(Path.cwd())
     registry.refresh_changed_catalogs(cwd)
     if payload.get('tool_name') not in {'Edit', 'Write', 'apply_patch'}:
-        observe_outcome(payload)
+        note = observe_outcome(payload)
+        if note:
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': note}}))
 
 
 if __name__ == '__main__':
