@@ -881,11 +881,12 @@ def queue_result_path(root):
 
 def queue_result(root):
     """Read the queue in a detached child, then notify the session that works it about changed actionable work only: the
-    standing Sub-orchestrator, else the project's Orchestrator."""
+    standing Sub-orchestrator, else the project's Orchestrator; for the config repository its own Sub-orchestrator and nobody else."""
     import config_home
     if not config_home.is_home()[0]:
         return {'status':'not here'}
     import agent_roles
+    import obligations
     import worker_liveness
     root = str(Path(root).resolve())
     path = queue_result_path(root)
@@ -914,13 +915,16 @@ def queue_result(root):
             roles = agent_roles.load()
             lead = roles.get(agent_roles.SUB) or {}
             standing = lead.get('standing_area') if lead.get('takes_rows',True) else ''
-            target = (standing and agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=owner,cwd=root,area=standing)
+            config = obligations.config_repo(root)
+            target = (agent_roles.find(roles,obligations.CONFIG_CONTACT,cwd=root,scope='config') if config else
+                      standing and agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=owner,cwd=root,area=standing)
                       or agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=root))
+            who = 'config Sub-orchestrator' if config else 'project Orchestrator'
             import scheduled_tasks
             if target:
                 target = scheduled_tasks.native_parent(target['address'],target.get('created_ms'))
             if not target:
-                row.update(status='waiting',waiting='No live project Orchestrator for '+root+'; queue stays unchanged and no worker starts.')
+                row.update(status='waiting',waiting='No live '+who+' for '+root+'; queue stays unchanged and no worker starts.')
             elif previous.get('last_version')==version and previous.get('last_target')==target['address'] and previous.get('last_birth')==target['created_ms']:
                 row['status']='unchanged'
             else:
@@ -929,7 +933,7 @@ def queue_result(root):
                     row.update(status='told',last_told=body,last_target=target['address'],last_birth=target['created_ms'],last_version=version)
                 else:
                     row.update(status='pending' if result.get('pending') else 'waiting',
-                               waiting='Project Orchestrator '+target['address']+' has not received this queue audit; retry next pass.')
+                               waiting=who[0].upper()+who[1:]+' '+target['address']+' has not received this queue audit; retry next pass.')
     except (OSError,ValueError,KeyError,TypeError) as error:
         row.update(waiting='Queue audit could not be read or delivered: '+type(error).__name__)
     path.parent.mkdir(parents=True,exist_ok=True)
@@ -960,8 +964,7 @@ def overdue_send(root, text, target=None):
         text = ('No after-merge Sub-orchestrator is live (role sub-orchestrator, area after-merge). Start it: python3 '
                 '~/.agents/bin/agent_roles.py start sub-orchestrator --area after-merge --cwd <repo> "<brief>"\n' + text)
         target = None
-    config = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
-    if config and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
+    if obligations.config_repo(root) and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
         profile, owner = agent_roles.profile_here(str(root))
         if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): target = obligations.CONFIG_CONTACT
     if target == obligations.CONFIG_CONTACT:  # nobody there: config work is every profile's, so any Orchestrator hears it

@@ -595,12 +595,15 @@ class Hooks(Case):
         rollout = str(self.tmp / 'sessions/rollout-2026-one.jsonl')
         self.start(transcript_path=rollout)
         self.write('rules/a.md', 'keep\nnew line\n')
+        reading = self.tmp / 'home/state/quota/codex-reading.json'   # a Codex chat looks at its meter at each call
+        reading.parent.mkdir(parents=True)
+        reading.write_text(json.dumps({'read_at': time.time(), 'windows': {'primary': {'pct': 10, 'resets_at': time.time() + 3600}}}))
         payload = {'hook_event_name': 'PostToolUse', 'session_id': 'one', 'tool_name': 'exec_command',
                    'tool_input': {'cmd': 'true'}, 'cwd': str(self.tmp), 'transcript_path': rollout}
         with mock.patch.object(agent_runtime, 'project', return_value=(None, {}, 'personal')), \
                 mock.patch.object(agent_runtime, 'subscription_home', return_value=self.tmp / 'codex-home'), \
                 mock.patch.object(agent_runtime, 'read_json', return_value={}), \
-                mock.patch.dict(os.environ, CODEX_HOME=str(self.tmp / 'codex-home')):
+                mock.patch.dict(os.environ, CODEX_HOME=str(self.tmp / 'codex-home'), AGENT_HOME=str(self.tmp / 'home')):
             os.environ.pop('AGENT_CODEX_BOUNDARY', None)
             os.environ.pop('AGENT_CODEX_MANIFEST', None)
             output, code = agent_runtime.hook('PostToolUse', payload)

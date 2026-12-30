@@ -364,7 +364,7 @@ TEST: the daily count names each such merge, and its row closes on the checks, n
 as its only reason (`hooks/merge-record-guard.test.py` `WhatHisWordsSay`).
 Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
-screens keep their proof (`--here "<which>"`). TEST: 0 films started after his merge word without that reason.
+screens keep their proof. TEST: 0 films started after his merge word for anything else.
 Source: his order of 25 Dec 2026, "no redundant day long tasks".
 **DON'T ask him for a separate waiver, and DON'T waive a safety item this way:** tests, CI, review
 findings, prod-data checks, value and deploy safety still need their own result. A scenario already posted as FAIL

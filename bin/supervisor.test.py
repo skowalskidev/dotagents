@@ -696,6 +696,23 @@ class QueueAudit(Base):
             sv.queue_result(str(self.tmp))
         self.assertEqual(send.call_args.args[0],'t-lead')
 
+    def test_the_config_queue_is_told_to_its_own_sub_orchestrator_and_nobody_else(self):
+        import config_home, agent_roles, worker_liveness
+        seat=dict(address='t-config',state='live',created_ms=3)
+        asleep=dict(address='t-asleep',state='live',created_ms=1)
+        def audit(live):
+            find=lambda roles,role,**kw:(live and seat) if role==agent_roles.SUB and kw.get('scope')=='config' else asleep
+            with mock.patch.object(config_home,'is_home',return_value=(True,'home')),mock.patch.object(agent_roles,'profile_here',return_value=('own',True)), \
+                    mock.patch.object(agent_roles,'find',side_effect=find),mock.patch.dict(os.environ,AGENT_HOME=str(self.tmp)), \
+                    mock.patch('scheduled_tasks.native_parent',side_effect=lambda a,b=None:seat if a=='t-config' else asleep), \
+                    mock.patch.object(worker_liveness,'dispatch',return_value={'delivered':True}) as send, \
+                    mock.patch.object(sv,'run',return_value=(1,self.report())):
+                return sv.queue_result(str(self.tmp)),[c.args[0] for c in send.call_args_list]
+        result,told=audit(None)
+        self.assertEqual((result['status'],told),('waiting',[]))
+        self.assertIn('No live config Sub-orchestrator',result['waiting'])
+        self.assertEqual(audit(True)[1],['t-config'])
+
     def test_idle_and_unchanged_results_cost_no_orchestrator_turn(self):
         _,send,find=self.invoke(actionable=False)
         send.assert_not_called();find.assert_not_called()

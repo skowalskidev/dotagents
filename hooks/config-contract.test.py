@@ -1298,7 +1298,7 @@ def check_ready_machine_hands_queued_work_out() -> None:
     # SourceSettlesRow: finished rows retire, dead workers' rows return, and a failed or partial read changes nothing.
     # LostMachine: a PR on a machine silent for 5 minutes restarts elsewhere, and never keeps two writers.
     # QueueLock: no command hangs on the lock or offers finished work, and only a queue worker reports ready.
-    # ValueAndCap: one order by value and one cap on pull requests in work, for the queue and for a start by name.
+    # ValueAndCap: one order by value, and a number in work that holds nothing, for the queue and for a start by name.
     for test, case in (("work_queue.test.py", "ReadyMachine"), ("work_queue.test.py", "NoDuplicateLaunch"),
                        ("work_queue.test.py", "SourceSettlesRow"), ("work_queue.test.py", "QueueLock"),
                        ("work_queue.test.py", "LostMachine"), ("work_queue.test.py", "ValueAndCap"),
@@ -2915,7 +2915,7 @@ def check_allocator_one_priority_model_routes_live_work() -> None:
         return " ".join((ROOT / rel).read_text().split())
     for test, args in (("machine_allocator.test.py", ["OnePriorityModel", "LiveRouting", "InterleavedTiming", "MeasuredCpuPlacement", "QuotaPlanPlacement"]),
                        ("orchestrator_log.test.py", []), ("kpi.test.py", []),
-                       ("local-capacity.test.py", ["StackTests", "MisplacedTests", "HeavyHoldTests"])):
+                       ("local-capacity.test.py", ["StackTests", "AdviceTests", "HeavyHoldTests"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
@@ -3025,8 +3025,9 @@ def check_automatic_config_repair_lifecycle() -> None:
 
 def check_connector_capability_before_auth() -> None:
     """Catch conflicting auth shortcuts and weakened evidence routes in the owning instructions."""
-    result = run([sys.executable, str(ROOT / 'bin/connector_fallback.test.py')])
-    check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
+    for name in ('bin/connector_fallback.test.py', 'bin/connector_fresh.test.py'):
+        result = run([sys.executable, str(ROOT / name)])
+        check(result.returncode == 0, 'Connector-first dispatch/navigation regressions:\n' + result.stdout + result.stderr)
 
 
 def check_native_worktrees_keep_external_owned_checkouts() -> None:

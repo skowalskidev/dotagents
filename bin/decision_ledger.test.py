@@ -1698,6 +1698,11 @@ def test_no_receipt_is_left_without_a_reader(dl):
             types(101)
             if case.startswith("typed"):
                 with patch.object(dl, "record", side_effect=lambda *a, **k: (types(102) if "#101" in a[1]["prompt"] else None, read(*a, **k))):
+                    with patch.object(dl, "_HOOK_DEADLINE", dl.time.monotonic() + 11), patch.object(dl, "hand_over") as hands:
+                        dl.drain_intakes(root, [])
+                    waits = len(list(folder.glob("*.json")))
+                    check([d["pr"] for d in dl.replay(root).values()] == ["101", "102"][:2 - waits] and hands.call_count == waits,
+                          "what he types while a hook's reader works is read or stays queued for the next reader, never dropped")
                     dl.drain_intakes(root, [])
             elif case.startswith("the reader"):
                 types(102)
