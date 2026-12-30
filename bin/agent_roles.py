@@ -114,7 +114,7 @@ def ask_up(ident, question, root=None):
     with contextlib.suppress(Exception, SystemExit):  # his words go up with the row; the row went up already
         import raw_words
         items = obligations.store_state(root)[0]
-        obligations.link_words(root, row, items, raw_words.needed(row, items, refuse=False))
+        obligations.link_words(root, row, items, raw_words.needed(row, items))
     return up
 
 

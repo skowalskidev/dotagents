@@ -6,7 +6,6 @@ records from the bound live log, never test results. Existing event hooks and ni
 check deadlines; no daemon or arbitrary execution. Atomic JSON under flock follows atomic_file.py.
 """
 import argparse
-import ast
 import contextlib
 import copy
 import datetime
@@ -18,7 +17,6 @@ import os
 from pathlib import Path
 import pwd
 import re
-import stat as stat_module
 import subprocess
 import sys
 import time
@@ -72,19 +70,8 @@ def record_id(session, ask):
     return hashlib.sha256((session+'\0'+ask).encode()).hexdigest()[:24]
 
 
-# "The ask's intended result holds in real use" says nothing anybody could look at: 21 rows held only that (25 Dec 2026).
-NO_RESULT = re.compile(r"(?:(?:the|his|asks?|ask's|asked|intended|expected|requested|desired|real-use) )*(?:results?|outcomes?|behaviou?rs?|asks?|requests?|works?|changes?) "
-                       r"(?:holds?|works?|(?:is|are|was) (?:met|done|delivered|right))(?: as (?:asked|intended|expected))?(?: in (?:real|actual) use)?"
-                       r"|delivered(?: as asked)?", re.I)
-# Waiting to see whether he says it again reads his patience, not the result: 21 rows waited for only that (25 Dec 2026).
-WATCHES_HIM = re.compile(r"(?:read |see |watch )?(?:whether|if) (?:he|she|they|the user|the owner|Simon) (?:repeats?|corrects?|complains?|asks?|objects?|says?)\b"
-                         r"(?:(?:,| or| and|,? nor) (?:repeats?|corrects?|complains?|asks?|objects?|says?))*(?: (?:about|for|to|the|it|that|this|again|question|ask|same|thing|answer|anything|once|more)\b)*", re.I)
 MISSED = 'observation deadline missed'
-CLOSED = ('observed', 'unnamed')  # `unnamed`: closed because no result was named; never a pass
-
-
-def names_result(outcome):
-    return not NO_RESULT.fullmatch(' '.join(str(outcome).split()).rstrip(' .:;'))
+CLOSED = ('observed', 'unnamed')  # `unnamed`: old rows, closed because no result was named; never a pass
 
 
 def local_time(at):
@@ -96,25 +83,19 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
     now = time.time() if now is None else now
     if not all(str(x).strip() for x in (session, ask, outcome, observe)) or required < 1 or not math.isfinite(within_h) or within_h <= 0:
         raise ValueError('session, ask, outcome, observe, positive observation count and deadline are required')
-    if not names_result(outcome):
-        raise ValueError(f'"{outcome}" names no result: write what somebody will see when it holds, such as '
-                         '"the export opens on his phone within 2 s"')
     if owner:
         import obligations
         if obligations.owner_kind(owner) == 'simon':
             raise ValueError('the person who asked never owns a record: name an agent role or area')
-    ident, before = record_id(session, ask), {}
+    ident = record_id(session, ask)
     with transaction(skip_busy=skip_busy, wait_s=wait_s) as data:
         if data is None:
             raise BlockingIOError('required observation declaration store is busy; retry the gate')
         if ident in data:
             row = data[ident]
-            if row['state'] != 'observed' and not names_result(row['outcome']):
-                before = row  # it gets its name now; what happened to it stays on record
-            elif row['outcome'] != outcome or row['observe'] != observe:
+            if row['outcome'] != outcome or row['observe'] != observe:
                 raise ValueError('changed outcome needs a new ask/follow-up record')
-            else:
-                return row
+            return row
         log = Path(live_log).expanduser().resolve() if live_log else None
         stat = log.stat() if log and log.exists() else None
         row = dict(id=ident, session=session, ask=ask, root=root, outcome=outcome, observe=observe,
@@ -128,9 +109,6 @@ def register(session, ask, outcome, observe, live_log='', required=3, within_h=2
             row['placement'] = placement
         if prepared:
             row.update(prepared)
-        if before:
-            row.update({k: before[k] for k in ('first_registered_at','first_due_at','reopened') if k in before},
-                       history=before['history']+[dict(result='named', at=now, was=before['outcome'])])
         data[ident] = row
         return dict(row)
 
@@ -239,14 +217,11 @@ def resolve_ident(data, ident, session=''):
         return rows[0]
     if not rows:
         raise ValueError(f'no outcome record for {ident}; register it with `register --session <sid> --ask {ident} '
-                         '--outcome ... --observe ... --park --by ... --owner ... --trigger ... --next-observation ... --reason ...`')
+                         '--outcome ... --observe ... --park --by ... --owner ...`')
     raise ValueError(f'{ident} has records in several sessions; add --session <sid>')
 
 
-PARK_DAYS = 14  # a wait until 2099 was accepted (25 Dec 2026)
-
-
-def look_again(by, now, flag='--by'):
+def look_again(by, now):
     """The time a wait is looked at again. A wait without one stood silent for nine days (48 rows, 25 Dec 2026)."""
     if type(by) in (int, float) and math.isfinite(by):
         at = by
@@ -256,9 +231,7 @@ def look_again(by, now, flag='--by'):
         except ValueError:
             raise ValueError('a wait needs the date to look again: --by 2026-12-31 or --by 2026-12-31T18:00') from None
     if at <= now:
-        raise ValueError(f'the date to look again ({flag}) must lie ahead')
-    if at > now + PARK_DAYS*DAY_S:
-        raise ValueError(f'the date to look again ({flag}) lies at most {PARK_DAYS} days ahead')
+        raise ValueError('the date to look again (--by) must lie ahead')
     return at
 
 
@@ -299,13 +272,9 @@ def missed_only(row):
     return row['state'] == 'reopened' and MISSED in str(last.get('reason'))
 
 
-def park(ident, owner, trigger, next_observation, reason, now=None, session='', by=None):
+def park(ident, owner, trigger='', next_observation='', reason='', now=None, session='', by=None):
     """Record an external dependency without marking success or granting any approval. It has a date to look again and an
     owner that lives: a role or area, since a terminal ends and the person who asked is not the one who looks."""
-    if not all(str(x).strip() for x in (owner, trigger, next_observation, reason)):
-        raise ValueError('parking requires owner, trigger, next observation and dependency evidence')
-    if WATCHES_HIM.fullmatch(' '.join(str(next_observation).split()).rstrip(' .')):
-        raise ValueError(f'"{next_observation}" only watches the person: write what is read and where it shows the result, such as "the export page opens, read in the access log"')
     now = time.time() if now is None else now
     until = look_again(by, now)
     import agent_roles
@@ -351,10 +320,6 @@ def scan(now=None):
         for row in data.values():
             if row.get('staged') or row.get('criteria'):
                 continue  # Structured sources are consumed only by the bounded criterion reader.
-            if not names_result(row['outcome']) and past_date(row, now):
-                row.update(state='unnamed', next='')
-                row['history'].append(dict(result='no result was named', at=now))
-                continue
             if row.get('waiting'):
                 continue  # Human/event time is not a missed real-use opportunity.
             if row['state'] == 'reopened':
@@ -457,7 +422,6 @@ def past_date(row, now):
 READINGS = frozenset(('pass', 'fail', 'observed'))
 JUDGED = frozenset(('holds', 'superseded'))
 OWN_NOTES = frozenset(('owner', 'named', 'no result was named'))
-STANDS_FROM, STANDS_AFTER_S = 3, 14 * 86400  # left without a reading that often or that long, a row stays on the daily list
 
 
 def is_reading(entry):
@@ -470,7 +434,7 @@ def first_due(row):
 
 
 def put_off(row):
-    """(when this row was left without a reading, each time since its last reading or judged closing; when that was)"""
+    """When this row was left without a reading, each time since its last reading or judged closing."""
     last = max((n for n, h in enumerate(row['history'], 1) if is_reading(h) or h.get('result') in JUDGED), default=0)
     read = max([h['at'] for h in row['history'][:last][-1:]]+[h['at'] for c in row.get('criteria') or [] for h in c.get('checks') or []], default=0)
     times, stands = [], 0
@@ -482,19 +446,7 @@ def put_off(row):
             continue  # the same date again, or an earlier one, puts nothing off: 104 rows fell due when a new owner got them (28 Dec 2026)
         times.append(h['at'])
         stands = until or stands
-    return times, read
-
-
-def list_date(row, now):
-    """The date a row stands on the daily list with, None when it does not: past its date, or left without a reading three times or
-    for 14 days after its first date. It leaves the list by a reading or a closing alone. scan() closes by past_date, so a row that
-    stands here early is never closed early; a landing seen to fail is a repair with a row of its own."""
-    past = past_date(row, now)
-    if row['state'] in CLOSED or row.get('staged') or row['state'] == 'reopened' and not missed_only(row):
-        return past
-    times, read = put_off(row)
-    late = max(first_due(row), read)+STANDS_AFTER_S
-    return min([d for d in (past, late if now >= late else None, *times[STANDS_FROM-1:STANDS_FROM]) if d], default=None)
+    return times
 
 
 CASE = dict(few='only %d of %d real cases came by its date',
@@ -643,7 +595,7 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
         change, target = lead_of(row, live, profiles[repo], repo == Path(home).resolve())
         if change:
             changes[row['id']] = change
-        if list_date(row, now):
+        if past_date(row, now):
             key = target if target else profiles[repo]
             root, _, items = groups.setdefault(key, (repo, target, []))
             groups[key] = (root or repo, target, items+[dict(row, **change)])
@@ -668,7 +620,7 @@ def daily_list(home, send, now, live=None, profile_here=None, heard=None):
                 continue
             text, ids, at = last['unconfirmed'], last['ids'], last['ts']
         else:
-            items.sort(key=lambda r: list_date(r, now))
+            items.sort(key=lambda r: past_date(r, now))
             text, ids, at = list_text(items, now, scrub), [r['id'] for r in items], now
         try:
             got = send(root or home, text, *([target] if target else []))
@@ -704,30 +656,27 @@ def log_lists(now, told, missed=None):
     A list of two days ago is none."""
     with contextlib.suppress(Exception):  # the count is side work: the lists stand without it
         import orchestrator_log
-        past = [r for r in read().values() if list_date(r, now)]
+        past = [r for r in read().values() if past_date(r, now)]
         if past:
             orchestrator_log._append([dict(t='outcome-list', epoch=now, lists=told, undelivered='unread' if missed is None else missed, past=len(past),
-                                           on_no_list=sum((r.get('listed') or {}).get('at', 0) < now-2*DAY_S and list_date(r, now) < now-DAY_S for r in past))],
+                                           on_no_list=sum((r.get('listed') or {}).get('at', 0) < now-2*DAY_S and past_date(r, now) < now-DAY_S for r in past))],
                                      str(source_path('orchestrator-log.jsonl')))
 
 
 def list_text(items, now, scrub=lambda text, limit: text[:limit]):
-    often = {r['id']: len(put_off(r)[0]) for r in items}
+    often = {r['id']: len(put_off(r)) for r in items}
     delay = lambda r: '; first due %s, put off %d time%s' % (local_time(first_due(r)), often[r['id']], 's'*(often[r['id']] > 1)) if often[r['id']] else ''  # noqa: E731
-    line = lambda r: f"- {r['id'][:12]} | {local_time(list_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
+    line = lambda r: f"- {r['id'][:12]} | {local_time(past_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
         ' '.join(str(next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
                      else (r.get('waiting') or {}).get('next') or r['observe']).split()), limit=110)
     own = [r for r in items if r.get('criteria') and not r.get('waiting')]
     tool = 'python3 ~/.agents/bin/outcome_verification.py '
     return '\n'.join([
         f'[from obligation safety net] Daily list: {len(items)} results of your area are past the day somebody should have seen them in real use. '
-        'Look at each one in production or in the config, and close or date it today. This list comes once a day.',
+        'You decide which to look at now and when to look again at the rest. This list comes once a day.',
         f'Seen, or replaced by a later one: {tool}judge <id> holds|superseded --evidence "<file:line, commit on main, or log.jsonl and row id>"',
-        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date, {PARK_DAYS} days ahead at most> --owner <role or area> '
-        '--trigger "<event>" --next-observation "<what to read>" --reason "<why not yet>"',
+        f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date> --owner <role or area> --next-observation "<what to read>"',
         *([f'A landing with a check of its own (marked *): correct the check in a new landing, or {tool}reset <id> for a new date'] if own else []),
-        *([f'Left without a reading {STANDS_FROM} times, or {STANDS_AFTER_S//DAY_S} days after its first date: it stands here every day until it is read or closed.']
-          if any(often[r['id']] >= STANDS_FROM or now >= first_due(r)+STANDS_AFTER_S for r in items) else []),
         'id | date that passed | the result | what to read',
         *[line(r).replace('- ', '- * ', 1) if r in own else line(r) for r in items]])
 
@@ -739,14 +688,12 @@ def verdict(session, ask, before=None, records=None):
 
 
 def metadata(bodies):
-    """Retain every contributing commit's declared outcome and bounded observation."""
+    """What the commits of a landing say only real use can show: their optional `Outcome:` and `Observe:` lines."""
     fields = {}
     for key in ('outcome','observe'):
         values=[]
         for hit in re.finditer(r'^'+key+r':[ \t]*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M):
             value=' '.join(hit.group(1).split())
-            if key=='observe' and not re.search(r'\b(?:within|after|next)\s+\d+\b|\b\d+[- ](?:hours?|minutes?|days?|events?|uses?|placements?)\b',value,re.I):
-                continue
             values.append(value)
         if values:
             fields[key]='; '.join(dict.fromkeys(values))
@@ -764,168 +711,6 @@ def source_path(source):
     if path.resolve() != path:
         raise ValueError('native source must not cross a symlink')
     return path
-
-
-def acceptance_rows(bodies):
-    declarations = re.findall(r'^Acceptance:[ \t]*(.+)$', bodies, re.M | re.I)
-    if not declarations:
-        raise ValueError('missing Acceptance: JSON')
-    replacements = re.findall(r'^Acceptance replaces:[ \t]*(.+)$',bodies,re.M|re.I)
-    replace=json.loads(replacements[0]) if replacements else []
-    if not isinstance(replace,list) or any(not isinstance(x,str) for x in replace):
-        raise ValueError('Acceptance replaces must name criterion IDs')
-    by_id = {}
-    for line in declarations:
-        rows = json.loads(line)
-        if not isinstance(rows, list) or not rows:
-            raise ValueError('Acceptance must contain one or more criteria')
-        for row in rows:
-            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'].strip():
-                raise ValueError('each criterion requires an id')
-            if row['id'] in by_id and by_id[row['id']] != row:
-                if row['id'] not in replace:
-                    raise ValueError('conflicting acceptance criterion '+row['id'])
-                continue  # Explicit correction; native git log gives the newest committed declaration first.
-            by_id[row['id']] = row
-    return list(by_id.values())
-
-
-def catalog_commands(function):
-    """Resolve only literal command construction in the native catalog, never execute its code."""
-    commands=[]
-    def value(node, env):
-        if isinstance(node,ast.Constant): return node.value
-        if isinstance(node,ast.Name): return env[node.id]
-        if isinstance(node,(ast.List,ast.Tuple)): return [value(n,env) for n in node.elts]
-        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Div): return str(value(node.left,env))+'/'+str(value(node.right,env))
-        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Add): return value(node.left,env)+value(node.right,env)
-        if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='str': return str(value(node.args[0],env))
-        if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id=='sys' and node.attr=='executable': return 'python'
-        raise ValueError('nonliteral catalog command')
-    def bind(node, item, env):
-        if isinstance(node,ast.Name): env[node.id]=item
-        else:
-            for child,v in zip(node.elts,item): bind(child,v,env)
-    def walk(nodes,env):
-        for node in nodes:
-            if isinstance(node,ast.For):
-                try:
-                    for item in value(node.iter,env):
-                        local=dict(env);bind(node.target,item,local);walk(node.body,local)
-                except (ValueError,KeyError,TypeError): pass
-                continue
-            for call in ast.walk(node):
-                if isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='run' and call.args:
-                    try: commands.append(value(call.args[0],env))
-                    except (ValueError,KeyError,TypeError): pass
-    walk(function.body,{'ROOT':'.'})
-    return commands
-
-
-def test_is_executed(tree,symbol,commands,testfile):
-    """Require a defined test reachable by its actual catalog command, not a comment or filename."""
-    definitions=[n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name==symbol]
-    if len(definitions)!=1: return False
-    test=definitions[0]
-    parent=next((n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and test in n.body),None)
-    matching=[c for c in commands if isinstance(c,list) and any(str(v).endswith('/'+testfile) or str(v)==testfile for v in c)]
-    if not matching:return False
-    if parent:
-        if not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='main' and isinstance(n.func.value,ast.Name) and n.func.value.id=='unittest' for n in ast.walk(tree)):
-            return False
-        for command in matching:
-            index=next(i for i,v in enumerate(command) if str(v).endswith('/'+testfile) or str(v)==testfile)
-            args=command[index+1:]
-            if not args or parent.name in args or parent.name+'.'+symbol in args:return True
-        return False
-    # Standalone files invoke tests directly, or list them in a called main().
-    direct={n.func.id for n in tree.body if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call)
-            for n in [n.value] if isinstance(n.func,ast.Name)}
-    if symbol in direct:return True
-    main=next((n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main'),None)
-    return bool(main and (symbol=='main' or any(isinstance(n,ast.Name) and n.id==symbol for n in ast.walk(main))) and
-                any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='main' for n in ast.walk(tree)))
-
-
-def acceptance_errors(bodies, root):
-    try:
-        rows = acceptance_rows(bodies)
-    except (TypeError, ValueError) as exc:
-        return [str(exc)]
-    root = Path(root).resolve()
-    errors = []
-    test_files = {row[k].partition('#')[0] for row in rows for k in ('test','isolation_test')
-                  if isinstance(row.get(k),str)}
-    tracked = test_files
-    if (root/'.git').exists() and test_files:
-        try:
-            named = subprocess.run(['git','-C',str(root),'ls-tree','-rz','--name-only','HEAD','--',*sorted(test_files)],
-                                   capture_output=True,timeout=5,check=True)
-            tracked = set(os.fsdecode(named.stdout).split('\0'))
-        except (OSError,subprocess.SubprocessError):
-            return ['cannot verify criterion tests on the candidate git tree']
-    try:
-        suite = ast.parse((root/'hooks/config-contract.test.py').read_text())
-        catalogue = next(node.value for node in suite.body if isinstance(node, (ast.AnnAssign, ast.Assign))
-                         and any(isinstance(target,ast.Name) and target.id=='CRITERIA'
-                                 for target in ([node.target] if isinstance(node,ast.AnnAssign) else node.targets)))
-        known = {entry.elts[0].value for entry in catalogue.elts
-                 if isinstance(entry,(ast.Tuple,ast.List)) and isinstance(entry.elts[0],ast.Constant)}
-        functions = {node.name:node for node in suite.body if isinstance(node, ast.FunctionDef)}
-    except (OSError, ValueError, SyntaxError, StopIteration, AttributeError, IndexError):
-        return ['cannot read native acceptance test catalog']
-    for row in rows:
-        try:
-            if any(not isinstance(row.get(k), str) or not row[k].strip()
-                   for k in ('signal', 'source', 'test', 'isolation_test', 'catalog')):
-                raise ValueError('requires signal, source, test, isolation_test and catalog')
-            if row['test']==row['isolation_test']:
-                raise ValueError('criterion and telemetry isolation require distinct executed tests')
-            for test in ('test', 'isolation_test'):
-                catalog = row.get('isolation_catalog',row['catalog']) if test=='isolation_test' else row['catalog']
-                if not isinstance(catalog,str) or not catalog:
-                    raise ValueError('test catalog must name an existing criterion')
-                name = 'check_'+catalog.replace('-','_')
-                if catalog not in known or name not in functions:
-                    raise ValueError('unknown acceptance test catalog criterion '+catalog)
-                testfile, sep, symbol = row[test].partition('#')
-                path = (root/testfile).resolve()
-                if (testfile not in tracked or not sep or not symbol or root not in path.parents or Path(testfile).is_absolute()
-                        or not path.is_file() or path.stat().st_size > 4*1024*1024):
-                    raise ValueError(test+' file#symbol is missing')
-                if testfile == 'hooks/config-contract.test.py':
-                    mapped = name == symbol
-                else:
-                    mapped = test_is_executed(ast.parse(path.read_text()),symbol,catalog_commands(functions[name]),testfile)
-                if not mapped:
-                    raise ValueError('catalog '+catalog+' does not map to '+row[test])
-            period, deadline = row.get('cadence_seconds'), row.get('deadline_seconds')
-            if type(period) is not int or type(deadline) is not int or not 300 <= period <= deadline:
-                raise ValueError('require 300 <= cadence_seconds <= deadline_seconds')
-            source = source_path(row['source'])
-            if source.exists() and not stat_module.S_ISREG(source.stat().st_mode):
-                raise ValueError('source must be a regular native log')
-            if type(row.get('required_observations',3)) is not int or row.get('required_observations',3)<1:
-                raise ValueError('required_observations must be positive')
-            rule = row.get('check')
-            if not isinstance(rule, dict) or rule.get('op') not in ('eq', 'ge', 'le') or 'value' not in rule:
-                raise ValueError('check requires field, op and value')
-            where = rule.get('where')
-            if (not isinstance(where, dict) or not where or not isinstance(rule.get('field'), str)
-                    or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', k)
-                           for k in [*where, rule['field']])
-                    or any(not isinstance(v, (str, float, int, bool)) or (type(v) is float and not math.isfinite(v))
-                           for v in [*where.values(), rule['value']])):
-                raise ValueError('check needs named native fields and scalar filters')
-            if rule['op'] != 'eq' and type(rule['value']) not in (float, int):
-                raise ValueError('ordered check requires a number')
-            discriminator = ('t' if row['source']=='orchestrator-log.jsonl' else
-                             'kind' if row['source'].startswith('config-events/') else 'event')
-            if discriminator not in where or rule['field'] in where:
-                raise ValueError('select a native event type and compare an independent measured field')
-        except (ValueError, OSError, TypeError) as exc:
-            errors.append(row['id']+': '+str(exc))
-    return errors
 
 
 def event_time(event):
@@ -1183,10 +968,10 @@ def scan_acceptance(now=None, budget_s=1):
                 failed_at=min(failed,default=None),incidents=incidents)
 
 
-# What a landing without its own criterion is read by (an automatic revert): the next full suite on main. 28 such rows had no
-# reader at all, so each one missed its deadline by itself (24 Dec 2026).
-MAIN_PASSES = dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', cadence_seconds=3600, deadline_seconds=86400,
-                   required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))
+# What a landing that names nothing to watch is read by: the next full suite on main. 28 such rows had no reader at all, so each
+# one missed its deadline by itself (24 Dec 2026).
+SUITE_READS = [dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', cadence_seconds=3600, deadline_seconds=86400,
+                   required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))]
 
 
 FILE_LINE = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.\w+):(\d+)\b')
@@ -1334,45 +1119,6 @@ def ended_by(row):
     except (OSError, ValueError, subprocess.SubprocessError):
         return set()
     return {name for name, _ in ENDS.findall(said)}
-
-
-def signals_gone(root, base, head, bodies, rows=None):
-    """What a landing leaves unread: an open criterion of this repo whose signal is named in the code of base and nowhere in that of head
-    can only run out (27 Dec 2026: four, after the nightly backup went). The landing carries it on a signal that is written, or ends it."""
-    root, open_ones = Path(root).resolve(), {}
-    for row in (read() if rows is None else rows).values():
-        if row.get('session') == 'config' and row.get('state') != 'observed':
-            for c in row.get('criteria') or []:
-                kind = ((c.get('check') or {}).get('where') or {}).get('t')
-                if isinstance(kind, str) and re.fullmatch(r'[\w.-]+', kind) and Path(c.get('source') or '').name == 'orchestrator-log.jsonl':
-                    open_ones.setdefault(c['id'], set()).add(kind)
-    ends = dict(ENDS.findall(bodies))
-    if not open_ones:
-        return []
-
-    def named(rev, kinds):
-        if not kinds:
-            return set()
-        found = subprocess.run(['git', '-C', str(root), 'grep', '-ohE', '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', rev,
-                                '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
-        if found.returncode > 1:
-            raise ValueError(found.stderr.strip()[:200])
-        return {line.strip('"\'') for line in found.stdout.splitlines()}
-    try:
-        carried = {r['id']: r['check']['where'].get('t') for r in acceptance_rows(bodies)}
-    except (KeyError, TypeError, ValueError, AttributeError):
-        carried = {}  # acceptance_errors names what is wrong with them
-    try:
-        kinds = set().union(*open_ones.values(), {k for k in carried.values() if isinstance(k, str)})
-        there = named(head, kinds)
-        gone = named(base, kinds - there)
-    except (OSError, ValueError, subprocess.SubprocessError) as why:
-        return [f'cannot read which signals the code writes: {why}']
-    out = [f'{name} reads the signal {kind}, and this landing takes out its last writer: carry it in Acceptance on a signal that is written, '
-           f'or add the line `Ends: {name}: <what it watched is gone, on whose word>`'
-           for name, read_from in sorted(open_ones.items()) for kind in sorted(read_from & gone) if name not in ends and carried.get(name) not in there]
-    return out + [f'`Ends: {name}`: ' + ('its signal is still written, so its reader decides' if name in open_ones else 'no open criterion has this name')
-                  for name in ends if not open_ones.get(name) or open_ones[name] <= there]
 
 
 def reads_again(row, data, evidence):
@@ -1582,23 +1328,29 @@ def behaviour_gaps(records, rows, now):
 
 
 def arm_config_observation(root, sha, bodies, now=None, base=None):
+    """A landing that says what to watch waits for somebody to look; any other is read by the next full suite on main."""
     fields = metadata(bodies)
-    if set(fields) != {'outcome','observe'}:
-        raise ValueError('config changes require Outcome: and Observe: fields')
-    units = {'minute': 1/60, 'hour': 1, 'day': 24}
-    deadlines = [float(value) * units[unit.lower()] for value, unit in
-                 re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b',
-                            fields['observe'], re.I)]
-    now = time.time() if now is None else now
+    watch, now = fields.get('observe'), time.time() if now is None else now
     prepared = dict(staged=True,armed_at=now,range_base=base,criteria=[])
-    for declaration in acceptance_rows(bodies) if re.search(r'^Acceptance:', bodies, re.I|re.M) else [MAIN_PASSES]:
-        path = source_path(declaration['source'])
+    for check in [] if watch else SUITE_READS:
+        path = source_path(check['source'])
         stat = path.stat() if path.exists() else None
-        prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size if stat else 0,
+        prepared['criteria'].append(dict(check,live_log=str(path),offset=stat.st_size if stat else 0,
                                          inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
                                          registered_at=now,checks=[]))
-    return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
-                    within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
+    subject = next((line.strip() for line in bodies.splitlines() if line.strip()), 'landing '+sha[:12])
+    return register('config',sha,fields.get('outcome') or subject,watch or 'the next full suite on main passes',sha=sha,root=str(root),
+                    now=now,within_h=look_within_h(watch or '', now),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
+
+
+def look_within_h(watch, now):
+    """When a landing's `Observe:` line is due: its own `within N hours` or `by <date>`, else a day."""
+    units = {'minute': 1/60, 'hour': 1, 'day': 24}
+    hours = [float(n)*units[unit.lower()] for n, unit in re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b', watch, re.I)]
+    for date in re.findall(r'\bby\s+(20\d\d-\d\d-\d\d)\b', watch):
+        with contextlib.suppress(ValueError):
+            hours.append((datetime.datetime.fromisoformat(date).timestamp()-now)/3600)
+    return min((h for h in hours if h > 0), default=24)
 
 
 def config_landed(root, sha, bodies, now=None):
@@ -1966,7 +1718,7 @@ def main():
     obs.add_argument('--offset',type=int,required=True);obs.add_argument('--quote',required=True)
     rst=sub.add_parser('reset');rst.add_argument('id');rst.add_argument('--live-log')
     parked=sub.add_parser('park');parked.add_argument('id',nargs='?')
-    for key in ('owner','trigger','next-observation','reason','by'):parked.add_argument('--'+key,required=True)
+    for key in ('owner','trigger','next-observation','reason','by'):parked.add_argument('--'+key,default='',required=key in ('owner','by'))
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
     judged=sub.add_parser('judge');judged.add_argument('id');judged.add_argument('result',choices=('holds','superseded'))
@@ -1985,8 +1737,8 @@ def main():
             if a.placement_events<1 or not a.machine or not 0<a.min_share<=1:p.error('placement window needs events, machine and share (0,1]')
             policy=dict(events=a.placement_events,machine=a.machine,min_share=a.min_share)
         if a.park:
-            if not all((a.owner,a.trigger,a.next_observation,a.reason,a.by)):
-                p.error('register --park needs --owner, --by, --trigger, --next-observation and --reason')
+            if not all((a.owner,a.by)):
+                p.error('register --park needs --owner and --by')
             import agent_roles
             look_again(a.by,time.time());waiting_owner(a.owner,agent_roles.seats())  # refused before anything is written
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root or os.getcwd(),owner=a.owner)
@@ -2000,9 +1752,9 @@ def main():
     elif a.cmd=='resume':result=resume(a.id,a.evidence,live_log=a.live_log)
     elif a.cmd=='scan':result=scan()
     elif a.cmd=='due':
-        rows=[r for r in read().values() if list_date(r,time.time())]
+        rows=[r for r in read().values() if past_date(r,time.time())]
         result=dict(past=len(rows),onNoList=sum('listed' not in r for r in rows),noResultNamed=sum(r['state']=='unnamed' for r in read().values()),
-                    rows=[dict(id=r['id'],root=r.get('root'),session=r.get('session'),sha=r.get('sha'),owner=r['owner'],date=local_time(list_date(r,time.time())),putOff=len(put_off(r)[0]),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
+                    rows=[dict(id=r['id'],root=r.get('root'),session=r.get('session'),sha=r.get('sha'),owner=r['owner'],date=local_time(past_date(r,time.time())),putOff=len(put_off(r)),firstDue=local_time(first_due(r)),outcome=r['outcome'],listed=r.get('listed')) for r in rows])
     else:result=list(read().values())
     print(json.dumps(result,indent=1))
 

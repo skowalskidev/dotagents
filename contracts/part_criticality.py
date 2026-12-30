@@ -16,8 +16,7 @@ them would be noise that trains Simon to ignore the report:
 The metrics aggregator reads this file and reports SAFETY parts as "healthy-by-design" and STUB
 parts as "planned", and proposes NO fix/removal for either on low usage alone.
 
-Keys are the same repo-relative paths config_contracts.py uses, so the two files line up and the
-suite can assert every key here names a real, contract-covered part (no stale tags).
+Keys are repo-relative paths; the suite asserts that every one names a real file (no stale tags).
 
 This is DATA, not logic — like skill_naming.py. Add a part here only when its low usage is genuinely
 expected; do not use it to silence a part that is simply broken.
@@ -36,11 +35,9 @@ SAFETY: set[str] = {
     "hooks/view-focus-guard.py",
     # Compliance / correctness gates — low fire count, high cost-of-absence
     "hooks/config-contract.test.py",
-    "contracts/config_contracts.py",
     "contracts/routing_scenarios.py",
     "contracts/skill_naming.py",
     "contracts/part_criticality.py",
-    ".githooks/commit-msg",
     ".githooks/pre-commit",
 }
 

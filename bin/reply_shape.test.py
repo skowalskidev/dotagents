@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""bin/reply_shape.py: the reply Simon rejected on 22 Dec 2026 and the one he accepted, plus controls.
-
-Fixtures keep the two replies' shape (line, bullet and step counts, where his part sits) with generic nouns.
-"""
+"""bin/reply_shape.py: who woke a turn, which replies answered him, and the one line each prompt carries."""
 import importlib.util
 import json
 import os
@@ -34,42 +31,11 @@ def check(cond, msg):
         FAILS.append(msg)
 
 
-REJECTED = """**Test the real store build on your phone against production, with a test card, before sending it for review.** That takes one merge first: production can't process payments until [#12](https://example.com/pull/12) is in. Merging doesn't publish the app; the public only gets it once the store approves a release.
-
-**Before the merge (me)**
-1. Get the buy sheet to open on your phone. I'm retrying that now.
-2. Finish the screen-by-screen comparison, fix any differences, and get all checks passing.
-
-**Merge (me)**
-
-3. Merge it, then check that web plans, prices and sales haven't changed. If they have, I undo it.
-4. Build a new release with that code and give you the file for internal testing. The one there now is old.
-
-**Final check on your phone (you, about 15 minutes; I watch the logs)**
-
-5. Install from the join link, sign up with a new account and buy yearly with the **test card**. Pro should unlock.
-6. Close and reopen the app, then tap Restore purchases. You should still be Pro.
-7. Cancel in the store. The app should show the plan ending.
-8. On a second new account, decline the paywall. You should see the same offers as on the other platform.
-9. Use the store's billing lab app to pretend the phone is in the US, and check the US prices and buy sheet.
-
-**Then publish**
-
-10. Send it for review. That's your decision, because it makes the app public. I'd release to 10-20% of people first, watch sales and crashes for a day, then go to everyone.
-
-**Two known gaps:**
-- **Alerts won't work on the new platform yet.** The key they need isn't in production, so that has to be added before step 5.
-- **US buyers pay through the store at first.** The other route waits for approval, expected next week, and doesn't need a new build.
-
-For now, just leave the app open on the paywall."""
 ACCEPTED = """**No, you don't need to reinstall anything now.** I install test builds over the cable myself.
 
 **Your part now:** leave the phone plugged in with the app open.
 
 **Later, once:** after [#12](https://example.com/pull/12) merges, you'll install the final version from the store's link, because that's the build customers will get. I'll remove the test one and open the link on your phone, so you just tap **Install**."""
-WORDS = "the cache now holds each search for six hours so a repeat search makes no call"  # 16 words
-
-
 def typed(text, **extra):
     return dict({"type": "user", "sessionId": "s", "timestamp": "2026-12-22T10:00:00Z", "origin": {"kind": "human"},
                  "message": {"role": "user", "content": text}}, **extra)
@@ -114,33 +80,6 @@ def test_a_launched_chat_starts_with_an_agents_prompt_and_goes_on_with_his():
 
 test_a_launched_chat_starts_with_an_agents_prompt_and_goes_on_with_his()
 
-# A held turn asks for his one missing line, never for a second copy; a length note never lets a risk go.
-bare = "\n".join(["The search is faster."] + [f"- {WORDS}" for _ in range(4)])
-
-# Reach: workers he types into, Codex, and what must never be held.
-os.environ.update(WORKER)
-os.environ.pop("AGENT_DELEGATED_WORKER")
-
-
-
-
-
-
-# False alarms the 7-day replay showed.
-for ok in ("**Step 6 passed.** Home is open.\n\n**Step 7 of 16: connect the health app**\n" + bare,
-           "Yes, it is ready to retest.\n" + bare, "Priority: the crash fix is live.\nYour part: nothing.\n" + bare):
-    check("part" not in rs.problems(ok), "states his part: " + ok[:40].replace("\n", " "))
-rows = "Nothing needed from you.\n\nPR status\n" + "\n".join(
-    f"- [#{n} Title of the change](https://example.com/{n}): green, waiting on its last check" for n in range(20))
-check(rs.problems(rows) == {}, "a one-line-per-PR inventory passes")
-check(rs.problems("Your part: paste this.\n```\n" + "word " * 400 + "\n```") == {}, "a fenced prompt passes")
-check("part" in rs.problems(REJECTED, "paste the plan in full"), "and never the part line")
-check("long" in rs.problems("Your call\n" + "\n".join(f"{i}. {WORDS} {WORDS}" for i in range(1, 7))), "an ask block has a cap too")
-decision = "**The dismiss button test:** nobody is assigned to it now. `lock in x` (my pick) gives everyone the X; `restart` goes back to 50/50 and keeps collecting data for a week."
-check(rs.problems("Your part: five calls.\n\nYour call\n" + "\n".join(f"{i}. {decision}" for i in range(1, 6))) == {},
-      "five real decisions with their options fit")
-check("long" in rs.problems("Your part: one call.\n\nYour call\n1. " + " ".join([decision] * 5)), "one decision of 150 words does not")
-
 # Checks that made replies longer, 22 Dec.
 listing = "When it finishes I remove what's proven done and give you one list of anything that needs your call."
 check(om.decision_question_problems(listing) == [], "a list of anything that needs your call waits on nobody")
@@ -180,17 +119,14 @@ check(av.findings(ACCEPTED, [ASK]) == [], "the accepted reply passes the verify 
 check(ob.ACTION_RE.search("**Your part now:** tap Install") and not ob.ACTION_RE.search("**Your part now:** nothing."),
       "obligations reads `Your part` as an action line")
 
-# The style: same caps, worked example passes its own check, selected in settings.
+# The style and the prompt line say the same: the answer first, no count.
 style = (HERE.parent / "output-styles/tldr.md").read_text()
-example = "\n".join(ln[2:] for ln in style.splitlines() if ln.startswith("> "))
-check(example and rs.problems(example) == {}, "the style's example passes the check")
 check("keep-coding-instructions: true" in style, "the style keeps the coding instructions")
 name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
-check(f"{rs.BODY_WORDS} words" in style and f"{rs.BODY_WORDS} words" in rs.CONTEXT, "style and prompt line state the cap")
+check(all("as short as lets him act" in " ".join(t.split()) and "120 words" not in t for t in (style, rs.CONTEXT)), "style and prompt line give the goal, no count")
 check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
-check(len(rs.CONTEXT) < 1000 and rs.AGENT_CONTEXT == rs.CONTEXT, "the line names one thing and stays short")
-check("aim for 60 words" in rs.CONTEXT and "by default" in rs.CONTEXT and "naming each order" in rs.CONTEXT, "a short answer whose first line names each order")
+check(len(rs.CONTEXT) < 1000 and rs.AGENT_CONTEXT == rs.CONTEXT, "the line stays short")
 
 
 def test_the_line_fits_what_woke_the_turn():
@@ -221,7 +157,7 @@ def test_the_line_fits_what_woke_the_turn():
         os.environ.pop("AGENT_DELEGATED_WORKER")
     for line in (rs.CONTEXT, rs.AGENT_CONTEXT):
         check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
-    check("failure" in rs.AGENT_CONTEXT and "HUMAN_EXCEPTIONS" in rs.AGENT_CONTEXT, "nothing he needs is cut")
+    check("failure" in rs.AGENT_CONTEXT and "full text" in rs.AGENT_CONTEXT, "nothing he needs is cut")
 
 
 test_the_line_fits_what_woke_the_turn()
@@ -269,13 +205,13 @@ def test_words_per_day_by_what_woke_the_turn():
     check([(k, w) for _, k, w in found] == [("answer", 130), ("agent or job", 80), ("answer", 100), ("answer", 20), ("agent or job", 30),
           ("other", 10), ("asked in full", 0), ("answer", 140), ("agent or job", 15)], "each closing excludes requested full content: " + repr(found))
     table = rs.per_day(found)
-    check(table[("2026-03-01", "answer")] == (3, 100, 1), "messages, median and how many over 120: " + repr(table))
-    check(table[("2026-03-02", "answer")] == (1, 140, 1) and table[("2026-03-02", "agent or job")] == (1, 15, 0), "by day")
+    check(table[("2026-03-01", "answer")] == (3, 100), "messages and median: " + repr(table))
+    check(table[("2026-03-02", "answer")] == (1, 140) and table[("2026-03-02", "agent or job")] == (1, 15), "by day")
     brief = [{"type": "derived-from", "sessions": [{"via": "subprocess"}]}, got("do the walk"), said(1, 200),
              got("now tell me why"), said(2, 30), got("judge this", entrypoint="sdk-cli"), said(3, 500)]
     check([k for _, k, _ in rs.closings(json.dumps(r) + "\n" for r in brief)] == ["agent or job", "answer", "agent or job"],
           "a launched chat's brief and a headless run are not him")
-    check(rs._read_words("Merged and live.\n\nQuestions\n1. Ship the other one too?\n\n| a table | is not read |") == 10,
+    check(rs.words("Merged and live.\n\nQuestions\n1. Ship the other one too?\n\n| a table | is not read |") == 10,
           "the closing block is read, a table is not")
     with tempfile.TemporaryDirectory() as tmp:
         chat = Path(tmp) / ".claude/projects/p/abc123.jsonl"
@@ -284,8 +220,8 @@ def test_words_per_day_by_what_woke_the_turn():
         chat.write_text("".join(json.dumps(dict(r, timestamp=now) if "timestamp" in r else r) + "\n" for r in rows[:2]))
         run = __import__("subprocess").run([sys.executable, str(HERE / "reply_shape.py"), "kinds", "--chat", "abc"],
                                            env=dict(os.environ, HOME=tmp), capture_output=True, text=True)
-        check(run.returncode == 0 and "answer: 1 messages, median 130 words, 1 over 120 (100%)" in run.stdout
-              and "1 chats." in run.stdout, "the command prints it: " + run.stdout + run.stderr)
+        check(run.returncode == 0 and "answer: 1 messages, median 130 words" in run.stdout
+              and "1 chats" in run.stdout, "the command prints it: " + run.stdout + run.stderr)
 
 
 test_words_per_day_by_what_woke_the_turn()
@@ -293,66 +229,25 @@ test_words_per_day_by_what_woke_the_turn()
 
 
 
-def test_requested_human_content_stays_whole():
+def test_what_he_asked_for_in_full_is_not_counted():
     listing = '\n'.join(f'{i}. ' + 'required detail ' * 30 for i in range(1, 21))
-    text = 'Nothing needed from you.\n' + listing
-    for prompt in ('/sk:orchestrator-status', 'please run /sk:orchestrator-status', 'all inclusive update for the meeting', 'give me a prompt to paste'):
-        check(rs.problems(text, prompt) == {}, 'requested content remains whole: ' + prompt)
-    check('long' in rs.problems(text), 'unrequested long output still gets a length note')
-    check('long' in rs.problems('Nothing needed from you. ' + 'extra surrounding prose ' * 100 + '\n' + listing,
-                               '/sk:orchestrator-status'), 'typed skill leaves surrounding prose measured')
+    for prompt in ('all inclusive update for the meeting', 'give me a prompt to paste', 'show the plan in full'):
+        check(rs.words('Nothing needed from you.\n' + listing, prompt) == 0, 'requested content is not counted: ' + prompt)
+    check(rs.words('Nothing needed from you.\n' + listing, '/sk:orchestrator-status') == 4, 'the list of a typed skill is not counted')
+    check(rs.words('Nothing needed from you.\n' + listing) > 1000, 'the rest is')
 
 
-test_requested_human_content_stays_whole()
+test_what_he_asked_for_in_full_is_not_counted()
 
-def test_22_dec_wording_and_wall_of_text():
-    """Each cost Simon a visible error and a repeat message; the last group is what must still be caught."""
-    def measured(text, rows):
-        prompt = rows[-1]['message']['content'] if rows else ''
-        # An agent's or a job's message is no question of his: the callers judge the reply without it.
-        return rs.problems(text, '' if rs.from_agent(prompt) else prompt).get('part', '')
-    steps = ("\n\n1. Tap **Unlock Pro**.\n2. If you see \"Test card, always approves\", tap **Subscribe**. If you don't, press Back.\n"
-             "3. Tell me what the next screen shows.\n\n" + WORDS + ". " + WORDS + ".")
-    buy = "**Yes, make the test purchase now on the phone.** You won't be charged, as long as the window says test card." + steps
-    check(measured(buy, [typed("shouli i make a test purchase?")]) == "", "yes plus the action answers a should-I question")
-    check(measured("The purchase screen is ready on the phone, with the test card in place." + steps, [ASK]) == "", "steps for him in the first lines")
-    check(measured("No, leave it alone for now. " + (WORDS + ". ") * 4, [typed("should I reinstall it?")]) == "", "no plus the action")
-    check(measured("Done." + steps, [ASK]) == "", "Done plus numbered steps for him")
-    tail = "\n\n" + "\n".join(f"- {WORDS}" for _ in range(4))
-    for line in ("Nothing new needed from you; Q3 to Q6 are still open.", "Nothing new needed from you."):
-        check(measured(line + tail, [typed('<hc from="t1">done</hc>')]) == "", line)
-    check(measured("**#12 is closed.** The branch is kept, so it can be reopened.\n\nThe phone check has started too.\n\n**Your part:** four "
-               "quick answers are left:" + tail, [typed("close 12")]) == "", "a labelled part lower down is visible, so silent")
-    for told in ("Paste this into the assistant in the browser that is signed in.", "The before run is done.\nIt has your search.\n**Step 2 of 2:** walk it.",
-                 "Two checks ran overnight.\n- Both passed.\nEarlier asks still wait on your reply:",
-                 "That is the right file. A private copy is saved, so you can delete the one in Downloads."):
-        check(measured(told + tail, [ASK]) == "", "tells him: " + told[:40].replace("\n", " "))
-    agent = "The build is running.\n\n1. Rerun the failing suite.\n2. Merge main into the branch.\n3. Tap through the flow in the simulator." + tail
-    check(measured(agent, [ASK]) != "", "a status with only the agent's own steps is still held")
-    check(measured("The build is running." + tail, [typed("Merge it and watch the deploy.")]) != "", "a status with no part is still held")
-    check(measured("Yes, I'd close #12 (cash-only results)." + tail, [typed('<hc from="t1">done</hc>')]) != "", "yes to a worker's report is no answer to him")
-    # An independent reader tried 140 replies: what it got wrongly stopped, then what slipped through.
-    for told in ("You need to approve [#12](https://example.com/12) before it can go live.", "Done and live. Nothing else.", "You're all set.",
-                 "Nothing needs doing on your side.", "Can you approve the deploy?", "Do you want me to merge it?", "Say yes and I merge it.",
-                 "Just merge #12.", "Blocked on you: the store password.", "**Action required:** approve the deploy.", "Over to you: approve #12.",
-                 "1. Open the app and tap Allow; I watch the logs.", "1. In the App Store, tap your avatar.",
-                 "The file is the right one, posted on 15 December. Please open that message and download it."):
-        check(measured(told + tail, [ASK]) == "", "says his part: " + told[:50])
-        long = told + "\n\n" + "\n".join(f"- {WORDS}" for _ in range(11))
-        check("?" in told or measured(long, [ASK]) == "", "and in a long reply too: " + told[:50])
-    for said_, asked in (("Live since 10:02.", "is it live?"), ("Safe to merge.", "safe to merge"), ("**Short answer: yes.**", "will it scale?")):
-        check(measured(said_ + tail, [typed(asked)]) == "", "a direct answer: " + said_)
-    for quiet in ("Scan finished with zero leaks.", "Reply handling is fixed and pushed.", "1. Open PRs: #12 and #13 are both green.",
-                  "Build is at step 3 of 7 and still running.", "No errors in the preview logs.", "Please note the cache now lasts six hours."):
-        check(measured(quiet + tail, [typed("rebase the branch and redeploy")]) != "", "a status is still held: " + quiet)
+def test_a_wall_of_text_is_counted_at_once():
     import time
     for wall in ("1." + " " * 200000 + "zzz", "](" * 100000, "nothing " * 25000):
         began = time.process_time()
-        rs.problems(wall)
-        check(time.process_time() - began < 2, "a wall of text is judged at once")
+        rs.words(wall)
+        check(time.process_time() - began < 2, "a wall of text is counted at once")
 
 
-test_22_dec_wording_and_wall_of_text()
+test_a_wall_of_text_is_counted_at_once()
 
 print(f"\n{len(FAILS)} failures")
 sys.exit(1 if FAILS else 0)

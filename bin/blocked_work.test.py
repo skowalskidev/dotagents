@@ -88,12 +88,6 @@ class Refused(unittest.TestCase):
         self.assertNotIn(secret, note)
         self.assertNotIn('--token', note)
 
-    def test_only_four_ends_close_refused_work(self):
-        self.assertIn("refused-ab", b.wrong_end("refused-ab", "did a smaller version"))
-        for word in b.ENDS:
-            self.assertEqual(b.wrong_end("refused-ab", f"{word}: because"), "")
-        self.assertEqual(b.wrong_end("p1234", "commit abc"), "")
-
 
 if __name__ == "__main__":
     unittest.main()

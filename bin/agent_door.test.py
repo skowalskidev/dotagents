@@ -59,13 +59,11 @@ class Reader(unittest.TestCase):
 
     def test_agent_parent_bot_job_and_file_have_no_style_checks(self):
         import outbound_message
-        import reply_shape
         text = ('REPORT without a label! 😊\n' + 'very long prose ' * 2000)
         for tool, given in (('hc', {}), ('SendMessage', {'to': 'cfg'}), ('Agent', {}), ('Write', {}), ('Edit', {})):
             audience = door.reader(tool=tool, given=given, get=get)
             self.assertEqual(audience, 'agent')
             self.assertEqual(outbound_message.problems(text, audience), [])
-            self.assertEqual(reply_shape.problems(text, audience=audience), {})
         self.assertEqual(door.reader(delegated=True, first=True, human=True), 'agent')
         self.assertEqual(door.reader(delegated=True, headless=True), 'agent')
         self.assertEqual(door.reader(delegated=True, first=False, human=True), 'person')
@@ -83,17 +81,15 @@ class Reader(unittest.TestCase):
     def test_human_exceptions_keep_requested_content_and_count_only_surroundings(self):
         import reply_shape
         rows = '\n'.join(f'| {i} | every field stays complete |' for i in range(100))
-        self.assertEqual(reply_shape.problems('Nothing needed from you.\n' + rows), {})
+        self.assertEqual(reply_shape.words('Nothing needed from you.\n' + rows), 4)
         listing = '\n'.join(f'{i}. ' + 'required skill detail ' * 50 for i in range(1, 25))
         for prompt in ('/sk:orchestrator-status', '<command-message>sk:orchestrator-status</command-message><command-name>/sk:orchestrator-status</command-name>'):
-            self.assertEqual(reply_shape.problems('Nothing needed from you.\n' + rows + '\n' + listing, prompt), {})
-            self.assertIn('long', reply_shape.problems('Nothing needed from you.\n' + listing))
-            self.assertIn('long', reply_shape.problems('Nothing needed from you. ' + 'extra prose ' * 200 + '\n' + listing, prompt))
+            self.assertEqual(reply_shape.words('Nothing needed from you.\n' + rows + '\n' + listing, prompt), 4)
+            self.assertEqual(reply_shape.words('Nothing needed from you. ' + 'extra prose ' * 200 + '\n' + listing, prompt), 404)
         for prompt in ('all inclusive update for the meeting', 'give me a prompt to paste', 'show the plan in full'):
             text = 'Nothing needed from you.\n' + 'complete requested content ' * 500
-            self.assertEqual(reply_shape.problems(text, prompt), {})
+            self.assertEqual(reply_shape.words(text, prompt), 0)
         self.assertFalse(door.human_exception('<hc from="x">show the plan in full</hc>'))
-        self.assertIn('long', reply_shape.problems('Nothing needed from you.\n' + 'rambling content ' * 500))
 
 
 

@@ -73,12 +73,12 @@ class Words(unittest.TestCase):
         self.run_it("block", f"{self.first}-1", "build the page", "--owner", "t9")
         self.whole(f"{self.first}-1", FIRST, LATER)
 
-    def test_an_agents_row_for_an_ask_of_his_is_refused_without_his_words(self):
-        said = self.run_it("add", "the export page Simon asked for", "--next", "build it on Friday", "--due", self.until(), ok=False)
-        self.assertIn(self.first, said, "the nearest message is named")
-        self.assertEqual([r for r in self.rows().values() if r["source"] == "promise"], [], "nothing half done")
+    def test_a_row_for_an_ask_of_his_names_the_nearest_message_and_is_saved(self):
+        self.run_it("add", "the export page Simon asked for", "--next", "build it on Friday", "--due", self.until())
+        self.assertIn(self.first, self.said, "the nearest message is named")
+        self.run_it("close", self.promise()["id"], "--evidence", "https://github.com/o/r/pull/1")
         self.run_it("add", "the export page Simon asked for", "--next", "build it on Friday", "--due", self.until(), "--words", f"{self.first},{self.later}")
-        [ident] = [i for i, r in self.rows().items() if r["source"] == "promise"]
+        ident = self.promise()["id"]
         self.whole(ident, FIRST, LATER)
         said = self.run_it("block", ident, "next week", "--owner", "t9", "--words", "work-ask-nothing", ok=False)
         self.assertIn("is no message he typed", said)
@@ -93,7 +93,8 @@ class Words(unittest.TestCase):
         for row in [r for r in self.rows().values() if r["source"] == "promise"]:
             self.run_it("block", row["id"], "waits for the build")
             self.run_it("close", row["id"], "--evidence", "https://github.com/o/r/pull/1")
-        self.assertIn("is his own message", self.run_it("block", self.other, "later", "--until", self.until(), "--words", "none: mine", ok=False))
+        self.run_it("block", self.other, "later", "--until", self.until(), "--words", "none: mine")
+        self.whole(self.other, OTHER)
 
     def test_a_number_that_is_no_pull_request_brings_no_message(self):
         ob.store_add(self.root, dict(t="open", id="p1", source="promise", owner="t7", item="the 4100 rows of the export", next="count them", pr=""))
@@ -141,17 +142,15 @@ class Words(unittest.TestCase):
             self.run_it("words", self.other)
         self.assertIn(LATER, path.read_text(), "a poorer record takes no words out of a fuller file")
 
-    def test_the_check_does_not_hang_on_the_agents_wording(self):
+    def test_no_row_waits_for_a_link(self):
         put_off = ("add", "the page with each export, opening fast", "--next", "build it on Friday", "--due", self.until())
-        said = self.run_it(*put_off, ok=False)
-        self.assertIn(f"--words {self.first}", said, "the exact words to run it again with")
-        self.assertIn('--words "none: <why>"', said)
-        self.assertIn("needs a reason", self.run_it(*put_off, "--words", "none", ok=False))
+        self.run_it(*put_off)
+        self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
         self.run_it(*put_off, "--words", "none: a fixture, of mine")
         row = self.promise()
         self.assertEqual((row.get("words"), row["no_words"]), (None, "a fixture, of mine"))
         self.run_it("block", row["id"], "next week", "--owner", "t9")
-        self.assertFalse(self.promise().get("words"), "refused once, not at every step")
+        self.assertFalse(self.promise().get("words"))
         self.run_it("add", "a new export page", "--next", "build it", "--due", self.until())
         self.assertFalse(self.promise().get("words"), "two words are no match, and no words link by themselves")
         self.assertIn(f"  {self.first} | ", self.said.partition("near and not linked")[2])
@@ -165,16 +164,14 @@ class Words(unittest.TestCase):
         self.assertFalse(self.promise().get("words"))
         short = ob.write_message(self.root, "s1", AT + 31, "measure how slowly the lamp flickers", "t7")
         items = self.rows()
-        self.assertEqual([raw_words.matches(dict(item="how slowly the lamp flickers"), raw_words.whole_messages(items))[n][:1] for n in (0, 1)], [[short]] * 2)
+        self.assertEqual(raw_words.matches(dict(item="how slowly the lamp flickers"), raw_words.whole_messages(items))[:1], [short])
         self.assertIn(ident, items)
 
-    def test_a_row_that_a_program_wrote_is_never_refused(self):
+    def test_only_a_pull_request_ties_a_programs_row_to_him(self):
         for n, source in enumerate(("real-use", "config-check", "machine-health", "ask-audit")):
             ob.store_add(self.root, dict(t="open", id=f"w{n}", source=source, owner="t7", item="Simon asked: the page with each export, opening fast", next="look", pr="4100" if n else ""))
             self.run_it("block", f"w{n}", "look tomorrow", "--owner", "t9")
             self.assertEqual(self.rows()[f"w{n}"].get("words"), [self.later] if n else None, "only a pull request ties it to him")
-        ob.store_add(self.root, dict(t="open", id="w9", source="plan", owner="t7", item="Simon asked: the page with each export, opening fast", next="look"))
-        self.assertIn("not saved", self.run_it("block", "w9", "look tomorrow", "--owner", "t9", ok=False))
 
     def test_a_wrong_link_can_be_taken_off(self):
         import agent_roles

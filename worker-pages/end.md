@@ -4,7 +4,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 ## From `CLAUDE.md`
 
-  - `session-performance.md` — after-task reports, bounded measurements, the all-sessions aggregate pass, asynchronous coordinator review, the shared native typed-message reader (`bin/typed_messages.py`), the per-session learning record every cleanup waits for, state retention (ledgers, plans and scratch compacted into an archive), the transcript index every hook reads instead of re-parsing a multi-day transcript, the config event log every scoreboard and health finding is derived from (`bin/config_events.py`), and the local-evidence stage every config change runs (`bin/config_evidence.py`; the land check refuses a landing without its `Evidence:` and `Practice:` lines).
+  - `session-performance.md` — after-task reports, bounded measurements, the all-sessions aggregate pass, asynchronous coordinator review, the shared native typed-message reader (`bin/typed_messages.py`), the per-session learning record every cleanup waits for, state retention (ledgers, plans and scratch compacted into an archive), the transcript index every hook reads instead of re-parsing a multi-day transcript, the config event log every scoreboard and health finding is derived from (`bin/config_events.py`), and the local-evidence stage every config change runs (`bin/config_evidence.py`).
 
 ## From `rules/process.md`
 

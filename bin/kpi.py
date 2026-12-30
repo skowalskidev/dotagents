@@ -347,13 +347,6 @@ PROD_READ = re.compile(
     r"|connector_registry\.py\s+run\b")
 KPI_LINE_NAMES = {"observation": "observ(?:ation|ability)", "giants": "(?:giants|reuse)", "words": "words",
                   "together": "(?:together|all together)", "lean": "(?:lean|no waste)"}
-LEAN_SINCE = "2026-12-28"  # the first whole day with KPI 11: lines and days before it name and hold ten
-
-
-def kpi_names_missing(line, names=None):
-    """The KPIs a `KPI:` line does not name with its effect (+, - or =). All are judged together (KPIS.md 10)."""
-    return [name for name in names or TEN
-            if not re.search(r"(?<![\w-])%s\s*(?:[+=]|-(?!\w)|−)" % KPI_LINE_NAMES.get(name, name), line, re.I)]
 
 
 def day_start(date):
@@ -402,7 +395,7 @@ def chat_day(path, start, end):
     requests = [r for r in session_metrics(path, own_text, offset) or []
                 if r["t"] and start <= r["t"] < end and not r["brief"]]
     said, woke = [], []
-    out = {"replies": 0, "bareReplies": 0, "ownCorrections": 0, "prodReads": 0, "longReplies": None, "answers": None}
+    out = {"replies": 0, "bareReplies": 0, "ownCorrections": 0, "prodReads": 0, "answerWords": None, "answers": None}
     with open(path, "rb") as f:
         f.seek(offset)
         for raw in f:
@@ -441,8 +434,8 @@ def chat_day(path, start, end):
             f.seek(offset)
             found = [(kind, words) for iso, kind, words in closings(line.decode("utf-8", "replace") for line in f)
                      if start <= (_parse_ts(iso) or 0) < end]
-        out["answers"] = sum(kind == "answer" for kind, _ in found)
-        out["longReplies"] = sum(kind == "answer" and words > reply_shape.BODY_WORDS for kind, words in found)
+        lengths = sorted(words for kind, words in found if kind == "answer")
+        out["answers"], out["answerWords"] = len(lengths), lengths[len(lengths) // 2] if lengths else 0
     return {"requests": requests, "said": said, **out}
 
 
@@ -529,22 +522,10 @@ def shared_readings(start, end, root=CONFIG, state=None):
     got = newest(verdicts, lambda r: r.get("kind") == "replies")
     out[7] = _reading(7, unread="no `kpi_verdict.py replies` row in 2 days") if not got else _reading(
         7, round(100 * got["shown"] / got["decisions"]) if got["decisions"] else None, none="no business pick")
-    history = ask_audit.land_history(root)
-    if not history:
-        out[8], out[10] = _reading(8, unread="no land history here"), _reading(10, unread="no land history here")
-    else:
-        landed = sum(start <= r["landed_at"] < end for r in history)
-        out[8] = _reading(8, 0 if landed else None, none="nothing landed")  # the land check refuses any other
-        lines = landed_lines(root, history, start, end)
-        if lines is None:
-            out[10] = _reading(10, unread="a landed commit cannot be read in this checkout")
-        else:
-            out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x, TEN if time.strftime("%Y-%m-%d", time.localtime(start)) >= LEAN_SINCE else TEN[:10]) for x in lines) / len(lines)) if lines else None,
-                               none="nothing landed")
+    out[8], out[10] = (_reading(n, none="the reader of each landing judges it") for n in (8, 10))
     try:
         import config_text
-        twice = config_text.RULE_LISTS["two-owners"][1]
-        out[9] = _reading(9, sum(map(twice, config_text.read_rule_map(root)[2])))
+        out[9] = _reading(9, len(config_text.twice(root)))
     except (OSError, ValueError, KeyError, SystemExit) as e:
         out[9] = _reading(9, unread=f"rule map: {type(e).__name__}")
     return out
@@ -622,7 +603,7 @@ def day(date=None, record=False, orchestrator=(), now=None, root=CONFIG):
         rows.append({"t": "day-kpi", "day": date, "chat": path.stem, "orchestrator": lead,
                      "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
                      "requests": len(got["requests"]), "ten": chat_readings(got, shared),
-                     "beside": {"replies": got["replies"], "answers": got["answers"], "longReplies": got["longReplies"],
+                     "beside": {"replies": got["replies"], "answers": got["answers"], "answerWords": got["answerWords"],
                                 "bareReplies": got["bareReplies"], "ownCorrections": got["ownCorrections"],
                                 "stopHolds": stops, "checksPer100Calls": round(100 * sum(r["checks"] for r in got["requests"]) / max(1, sum(r["tools"] for r in got["requests"]))),
                                 "prodReads": got["prodReads"],
@@ -697,7 +678,7 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
-    return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}."
+    return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}; {guard_line(now)}."
 
 
 def worse_line(row):
@@ -731,6 +712,17 @@ def first_item_line(now=None):
         pass
     far, promises = finish_time.far_promises(now - DAY, now)
     return said + (f", {far} of {promises} promised times over twice the sum" if promises else "")
+
+
+def guard_line(now=None):
+    """KPIS.md § Guards, as the last night wrote it."""
+    import orchestrator_log
+    try:
+        since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime((now or time.time()) - 2 * DAY))
+        rows = [r for r in orchestrator_log._rows(orchestrator_log.log_path(), since, ("guard-refusals",)) if "wrong" in r]
+        return "good work stopped by guards: " + (f"{rows[-1]['wrong']}, {rows[-1]['unknown'] + rows[-1]['later']} unjudged" if rows else "unread")
+    except (OSError, ValueError, KeyError) as e:
+        return f"good work stopped by guards: unread ({type(e).__name__})"
 
 
 def task_line(now=None):

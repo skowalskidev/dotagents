@@ -33,6 +33,7 @@ import host_platform
 import wait_beacon
 
 import argparse
+import calendar
 import datetime
 import fcntl
 import hashlib
@@ -820,12 +821,27 @@ def migrate(root, priority_workspace=None):
 
 
 def pid_start(pid):
+    """When the process started, the same text in every zone and language (capacity_probes.PLAIN)."""
     try:
         result = capacity_probe(["/bin/ps", "-p", str(pid), "-o", "lstart="],
                                 capture_output=True, text=True, timeout=3, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+    return "UTC " + result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
+def same_start(pid, recorded):
+    """Whether `pid` is still the process a lease names; None when it ended or cannot be read. Until 30 Dec 2026 a lease held
+    the local time of the shell that wrote it."""
+    now, form = pid_start(pid), "%a %b %d %H:%M:%S %Y"
+    if now is None:
+        return None
+    if now == recorded or recorded.startswith("UTC "):
+        return now == recorded
+    try:
+        return time.mktime(time.strptime(recorded, form)) == calendar.timegm(time.strptime(now, "UTC " + form))
+    except ValueError:
+        return False
 
 
 def require_simulator_host():
@@ -1368,7 +1384,8 @@ def background_hold(root, sample=None):
         return "; ".join(reasons + [str(exc)]), False
     swap = rest[0] if rest else None
     if load_counts_io():  # macOS pages by itself; only its own critical level says it has no room
-        reasons += list(filter(None, [critical_memory_reason(memory_now())]))
+        memory = memory_now()
+        reasons += list(filter(None, ["memory is unread" if memory.get("memory_pressure_level") is None else critical_memory_reason(memory)]))
     elif swap is not None and swap >= MAX_SWAP_MIB_S:
         reasons.append("swap paging %.1f MiB/s at or over %s (memory thrash)" % (swap, MAX_SWAP_MIB_S))
     return ("; ".join(reasons) or None), False
@@ -1604,7 +1621,7 @@ def orphan_release_hint(root, slot, lease):
         pids, alive = liveness(root, lease)
         # a bare acquire seen from another namespace can never be proved ended: after the wait, name the way out again
         if (child is not None or pids or alive is not None or time.time() - lease["created"] < OLD_LEASE_S
-                or pid_start(lease["pid"]) == lease["pid_start"]):
+                or same_start(lease["pid"], lease["pid_start"])):
             return ""
         why = "no program holds it and nothing has shown its owner alive for %d h" % PR_STALE_HOURS
     sim = ("shut down %s if it is booted, then " % lease["simulator"]) if lease["simulator"] else ""
@@ -2562,7 +2579,7 @@ def own_live_lease(root, owner):
             lease = read_state(root, slot=name)
             if lease and lease["owner"] == owner:
                 pids, alive = liveness(root, lease)
-                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive is not False:
+                if same_start(lease["pid"], lease["pid_start"]) if pids else alive is not False:
                     return lease
     return None
 
@@ -2656,8 +2673,7 @@ def legacy_bridge(root, owner=None):
 def holder_text(root, lease):
     pids, alive = liveness(root, lease)
     if pids:
-        current = pid_start(lease["pid"])
-        condition = "live" if current == lease["pid_start"] else "orphan / PID reused; inspect processes and simulator"
+        condition = "live" if same_start(lease["pid"], lease["pid_start"]) else "orphan / PID reused; inspect processes and simulator"
     else:
         condition = {True: "live (it holds its lock from another PID namespace)",
                      False: "ended (another PID namespace; its lock is free)",
@@ -2908,7 +2924,7 @@ def require_ended(root, lease, pgid, what, inspected=False):
     if pids:
         running = group_alive(pgid)
     elif alive is None:
-        running = group_alive(pgid) or pid_start(lease["pid"]) == lease["pid_start"]
+        running = group_alive(pgid) or same_start(lease["pid"], lease["pid_start"])
     else:
         running = alive
     if running:
@@ -2931,7 +2947,7 @@ def release(root, token, orphan_inspected=False):
                 if not orphan_inspected:
                     raise Busy("command launch is unresolved; inspect its owner, then use release --orphan-inspected after the owner exits")
                 alive = liveness(root, lease)[1]
-                if alive or (alive is None and pid_start(lease["pid"]) == lease["pid_start"]):
+                if alive or (alive is None and same_start(lease["pid"], lease["pid_start"])):
                     raise Busy("pending command owner is still live; wait for it to exit before inspected release")
             else:
                 require_ended(root, lease, child["pgid"], "command", orphan_inspected)
@@ -3013,10 +3029,8 @@ def owner_gone(root, lease):
         pass
     except OSError:
         return None
-    current = pid_start(lease["pid"])
-    if current is None:
-        return None  # exited between probes or ps failed: unknown until the next check
-    return "owner pid %d reused" % lease["pid"] if current != lease["pid_start"] else None
+    # None: exited between probes or ps failed, unknown until the next check
+    return "owner pid %d reused" % lease["pid"] if same_start(lease["pid"], lease["pid_start"]) is False else None
 
 
 def provably_dead(lease, booted, root):
@@ -3168,7 +3182,7 @@ class OwnedGroup:
             return False
         pid, parent, group, start, state = identity or self.child_identity()
         if (pid != self.child.pid or parent != os.getpid() or group != self.child.pid
-                or start != self.start.split()):
+                or start != self.start.split()[-5:]):
             raise GateError("owned child PID/parent/start/group changed; retain its lease")
         try:
             os.killpg(self.child.pid, sig)
@@ -3284,7 +3298,7 @@ def record_stage(root, pid, start, token):
         slot, lease = find_lease(root, lambda item: owns_group(root, item))
         if not lease or lease["token"] != token:
             raise GateError("stage must run inside the same owned foreground run")
-        if pid_start(lease["pid"]) != lease["pid_start"]:
+        if not same_start(lease["pid"], lease["pid_start"]):
             raise GateError("stage owner is no longer live")
         if len(lease["stages"]) >= 64:
             raise GateError("stage receipt limit reached; finish existing stages before starting another")
@@ -3346,7 +3360,7 @@ def stage_command(root, seconds, command):
     def identify():
         with locked(root):
             slot, lease = find_lease(root, lambda item: owns_group(root, item))
-            if not lease or pid_start(lease["pid"]) != lease["pid_start"]:
+            if not lease or not same_start(lease["pid"], lease["pid_start"]):
                 raise GateError("stage must run inside a live owned foreground run")
             return slot, lease["token"]
 
@@ -3449,7 +3463,7 @@ def critical_end(root, token, since, owner):
                 if not lease or not isinstance(lease["child"], dict) or "pid" not in lease["child"]:
                     continue  # no run supervises it: nothing of ours may end it
                 pids, alive = liveness(root, lease)
-                if pid_start(lease["pid"]) == lease["pid_start"] if pids else alive:
+                if same_start(lease["pid"], lease["pid_start"]) if pids else alive:
                     running.append((lease, read_rank(root, lease["token"])))
                 elif any(group_running(root, lease, pgid) for pgid in recorded_groups(lease)):
                     return None, None  # its memory is not back yet: ending a healthy step too would not help

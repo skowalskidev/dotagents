@@ -4,10 +4,10 @@
 The config repo's standing authorization (rules/self-healing-config.md) covers landing a validated
 repair with no question. This script verifies the reviewed head before pushing:
 
-  0. --check           before queuing: receipts, secret scan and the affected criteria on the branch's own tree. The
+  0. --check           before queuing: private details, secret scan and the affected criteria on the branch's own tree. The
                        pass is recorded; the landing reuses it only when the merged tree is that same tree.
-     --preview         about a minute, before queuing: this unit's own receipts and the quick checks. `--on <branch>` names the
-                       unit it stands on, whose receipts would otherwise hide what this one lacks until that one has landed.
+     --preview         about a minute, before queuing: this unit's own texts and the quick checks. `--on <branch>` names the
+                       unit it stands on.
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
                        the checks below WITHOUT the landing lock; then, holding the lock only to land,
@@ -57,13 +57,7 @@ Checks, all on the exact HEAD that will be pushed:
     SUITE_PASS_MAX_AGE_S is reused instead of run a second time. The run's timeout scales with host
     load; a whole-suite timeout, or a suite that failed only on its children's load timeouts (exit 75),
     says "timed out under load" and gets ONE retry (the timed-out criteria only, for exit 75);
-  - a landing commit carries a `KPI:` line naming its effect on quality and speed (KPIS.md), an `Evidence:`
-    block from the local records and a `Practice:` line (references/session-performance.md § Local evidence
-    for a config change);
-  - each bin/, hooks/, skill, reference or agent role name the landing ADDS has a row in contracts/glossary.json
-    (references/code-best-practices.md § Use the industry's name);
-  - each DO / DON'T line the landing ADDS or CHANGES in rules/, references/, KPIS.md or a skill has the owner's dated
-    words or a `Source:` line (references/config-writing-standard.md § Simon's raw words stand beside the rule);
+  - no quote in a page or a commit text holds a private detail, and no media or binary file comes in (bin/config_text.py);
   - dotfiles/secret-scan.sh --range passes (gitleaks + the identity guard) on the landing commits.
 
 The push goes to <remote> main for that sha only and is verified on the remote. The landing record
@@ -1607,59 +1601,52 @@ def retry_load_timeout(root, suite, timeout):
 AFFECTED_PASS = "agent-config-affected-pass.json"
 
 
-def _pass_key(affected, required):
-    return hashlib.sha256(json.dumps([sorted(affected), sorted(required or [])]).encode()).hexdigest()
+def _pass_key(affected):
+    return hashlib.sha256(json.dumps([sorted(affected), []]).encode()).hexdigest()
 
 
-def affected_pass(root, tree, affected, required, now=None):
+def affected_pass(root, tree, affected, now=None):
     """The recorded pass of the affected criteria on this exact tree and file list, if still fresh."""
-    now, key = time.time() if now is None else now, _pass_key(affected, required)
+    now, key = time.time() if now is None else now, _pass_key(affected)
     for entry in reversed(_read_passes(os.path.join(common_dir(root), AFFECTED_PASS))):
         if entry["tree"] == tree and entry.get("key") == key and 0 <= now - float(entry.get("epoch", 0)) <= SUITE_PASS_MAX_AGE_S:
             return entry
     return None
 
 
-def record_affected_pass(root, tree, affected, required):
+def record_affected_pass(root, tree, affected):
     path = os.path.join(common_dir(root), AFFECTED_PASS)
     entries = [e for e in _read_passes(path) if time.time() - float(e.get("epoch", 0)) < BY_HAND_PASS_S]
-    entries.append({"tree": tree, "key": _pass_key(affected, required), "at": now_iso(), "epoch": time.time()})
+    entries.append({"tree": tree, "key": _pass_key(affected), "at": now_iso(), "epoch": time.time()})
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"passes": entries}, f, indent=1)
     os.replace(tmp, path)
 
 
-def scope_of(root, base, head, bodies):
-    """(affected files, required criteria) of a branch: what its pre-land run covers."""
-    import outcome_verification
-    rows = outcome_verification.acceptance_rows(bodies)
-    tests = {row[field].partition('#')[0] for row in rows for field in ('test', 'isolation_test')}
-    return (sorted(changed_files(root, base, head) | tests),
-            {cid for row in rows for cid in (row['catalog'], row.get('isolation_catalog', row['catalog']))})
+def scope_of(root, base, head, bodies=""):
+    """(affected files,) of a branch: what its pre-land run covers. bin/config_land_queue.py passes it on to affected_pass."""
+    return (sorted(changed_files(root, base, head)),)
 
 
 def check_branch(root, remote, base):
-    """--check, before the branch joins the queue: its receipts, then the criteria it affects, on its own tree. The
-    pass is recorded, so the queued landing runs them again only when merging main changed the tree (23 Dec 2026: 15
-    of 43 blocked landings missed a line in a commit body, found after waiting their turn)."""
+    """--check, before the branch joins the queue: its texts, then the criteria it affects, on its own tree. The
+    pass is recorded, so the queued landing runs them again only when merging main changed the tree."""
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
     git(root, "fetch", "--quiet", remote, "main")
     head, start = git(root, "rev-parse", "HEAD"), git(root, "merge-base", "HEAD", base)
-    bodies = git(root, "log", "--no-merges", "--format=%B", f"{start}..{head}")
-    problems = receipt_problems(bodies, root, changed_files(root, start, head), start, head)
-    if problems:
-        fail("receipts missing: " + "; ".join(problems))
+    if show_receipts(root, start):
+        fail("a private detail, a picture or another binary file would become public (above)")
     secret_scan(root, start, head)
-    affected, required = scope_of(root, start, head, bodies)
-    if affected_pass(root, tree_of(root), affected, required):
+    affected, = scope_of(root, start, head)
+    if affected_pass(root, tree_of(root), affected):
         note(f"affected criteria already passed on {head[:12]}; not run again")
         return 0
-    contract_suite(root, tree_of(root), affected=affected, required=required)
+    contract_suite(root, tree_of(root), affected=affected)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
-    record_affected_pass(root, tree_of(root), affected, required)
+    record_affected_pass(root, tree_of(root), affected)
     note(f"checked {head[:12]}: ready to queue")
     return 0
 
@@ -1695,30 +1682,32 @@ def quick_first(root, *extra):
 
 
 def preview(root, below):
-    """Exit code: 0 when what HEAD adds to `below` carries its own receipts and no quick check is red. On 26 Dec 2026 a stack
+    """Exit code: 0 when what HEAD adds to `below` holds no private detail and no quick check is red. On 26 Dec 2026 a stack
     of five units stopped the queue four times for faults this finds in a minute."""
-    problems = own_receipts(root, git(root, "merge-base", below, "HEAD"))[1]
-    print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems), flush=True)
+    problems = show_receipts(root, git(root, "merge-base", below, "HEAD"))
     ran = quick_first(root)
     print(f"quick checks: none red of {ran}" if ran else "quick checks: NOT RUN (no times on record, or too slow here)")
     return 0 if ran and not problems else 1
 
 
-def own_receipts(root, start):
-    """(the commit bodies since `start`, what the land check would refuse in them)"""
-    bodies = git(root, "log", "--no-merges", "--format=%B", f"{start}..HEAD")
-    return bodies, receipt_problems(bodies, root, changed_files(root, start, "HEAD"), start, "HEAD")
+def show_receipts(root, start):
+    """Print and return what the land check would refuse in the texts since `start`, with what a reader may want to know."""
+    files = changed_files(root, start, "HEAD")
+    problems = receipt_problems("", root, files, start, "HEAD")
+    print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems), flush=True)
+    unproven = saved_cases_note(root, files)
+    if unproven:
+        print("note: " + unproven)
+    return problems
 
 
-def contract_suite(root, tree, affected=None, required=None):
+def contract_suite(root, tree, affected=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
     (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
     records, a clean pass on the same tree."""
     if os.environ.get("AGENT_LAND_PRELAND") == "full":
         affected = None
-    required = set(required or [])
-    passed = set()
     extra = ["--affected", *affected] if affected else []
     what = "the affected contract criteria" if affected else "the contract suite"
     if not affected:
@@ -1742,7 +1731,6 @@ def contract_suite(root, tree, affected=None, required=None):
         except subprocess.TimeoutExpired:
             fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
-    passed.update(PASS_LINE.findall(suite.stdout))
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         note(f"{what} has unresolved load timeouts; retrying the outstanding criteria once")
         try:
@@ -1754,12 +1742,6 @@ def contract_suite(root, tree, affected=None, required=None):
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
         fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
-    passed.update(PASS_LINE.findall(suite.stdout))
-    missing = required - passed
-    if missing:
-        proof = run_suite(root, *criterion_args(missing, supports_exact_ids(root)), timeout=budget)
-        if proof.returncode or not missing <= set(PASS_LINE.findall(proof.stdout)):
-            fail('acceptance tests lack current-tree named PASS: '+', '.join(sorted(missing)))
     if affected:
         note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
     else:
@@ -1861,245 +1843,6 @@ def changed_files(root, a, b):
     return set(filter(None, git(root, "diff", "--name-only", f"{a}...{b}", check=False).splitlines()))
 
 
-EVIDENCE_SHA = re.compile(r"\b[0-9a-f]{7,40}\b")
-EVIDENCE_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b")
-NONE_FOUND = re.compile(r"none found:\s*\S+", re.I)
-PRACTICE = re.compile(r"^\s*Practice:\s*(.*\bhttps?://\S+|n/a:\s*\S+.*)", re.I | re.M)
-
-
-def evidence_missing(bodies):
-    """'' when some commit body has a usable `Evidence:` block and a `Practice:` line, else what is missing.
-    The block is the `Evidence:` line plus the lines under it up to a blank line; it needs a date (an occurrence)
-    or `none found: <queries>`, and a prior-fix SHA or `none found: <queries>` (local records, every time)."""
-    lines, blocks = bodies.splitlines(), []
-    for i, line in enumerate(lines):
-        if line.strip().startswith("Evidence:"):
-            block = [line]
-            for nxt in lines[i + 1:]:
-                if not nxt.strip() or nxt.strip().startswith(("Practice:", "KPI:")):
-                    break
-                block.append(nxt)
-            blocks.append("\n".join(block))
-    found = NONE_FOUND.search
-    good = [b for b in blocks if (EVIDENCE_DATE.search(b) or found(b))
-            and (EVIDENCE_SHA.search(EVIDENCE_DATE.sub("", b)) or found(b))]
-    wants = []
-    if not good:
-        wants.append("an `Evidence:` block (dated local occurrences and prior-fix SHAs, or `none found: <queries run>`)")
-    if not PRACTICE.search(bodies):
-        wants.append("a `Practice:` line (source URLs, or `n/a: <why>`)")
-    return " and ".join(wants)
-
-
-
-GLOSSARY = "contracts/glossary.json"
-ROLES = "contracts/agent_roles.json"
-# A part's name is its file's stem (a skill's folder, a role's key). A dot in the stem (x.test.py) or another
-# extension (bin/*.html, *.json: data) is no part.
-PART_NAME = re.compile(r"(?:bin|hooks)/([^/.]+)(?:\.(?:py|sh|js|mjs|ts|zsh))?|references/([^/]+)\.md"
-                       r"|skills/[^/]+/skills/([^/]+)/SKILL\.md")
-TERM_SOURCE = re.compile(r"https?://\S+|none found:\s*\S+", re.I)
-
-
-def part_names(root, rev):
-    """The bin/, hooks/, skill, reference and agent role names rev carries."""
-    paths = git(root, "ls-tree", "-r", "--name-only", rev).splitlines()
-    names = {next(filter(None, m.groups())) for m in map(PART_NAME.fullmatch, paths) if m}
-    if ROLES in paths:
-        names |= {row["role"] for row in json.loads(git(root, "show", f"{rev}:{ROLES}"))["roles"]}
-    return names
-
-
-def glossary_missing(root, base, head):
-    """'' unless base..head adds a part name that no glossary row with a source covers, under `names` or as its
-    term. Only added names are judged, so a landing that adds no part is never refused (no network)."""
-    added = part_names(root, head) - part_names(root, base)
-    if not added:
-        return ""
-    covered = set()
-    try:
-        for row in json.loads(git(root, "show", f"{head}:{GLOSSARY}", check=False))["terms"]:
-            if TERM_SOURCE.match(row.get("source", "")):
-                covered |= {*row.get("names", []), row["term"].replace(" ", "-"), row["term"].replace(" ", "_")}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        covered = set()  # no readable glossary covers nothing
-    missing = sorted(added - covered)
-    if not missing:
-        return ""
-    return (f"no glossary row for the new name(s) {', '.join(missing)}: read {GLOSSARY} first, then list each name "
-            f"under its term, or add a row (term, means, source, names) after looking the term up "
-            f"(references/code-best-practices.md § Use the industry's name)")
-
-
-
-def holds_check(root, sha, name):
-    """True when the commit's own tree already holds this check, so its author could meet it."""
-    return not subprocess.run(["git", "-C", root, "grep", "-q", f"def {name}(", sha, "--", "bin/config-land-check.py"],
-                              capture_output=True).returncode
-
-
-RULE_FILE = re.compile(r"KPIS\.md|(?:rules|references|skills)/.+\.md")
-# An instruction: DO or DON'T in capitals before what to do. "a DO line" and "DO / DON'T" speak about rules.
-RULE_LINE = re.compile(r"(?<![\w\"'`/])(?<!/ )(?:DO NOT|DO|DON['’]T)\b[*_:]*\s+(?!(?:lines?|and|or|half|rules?)\b)[a-z`\"“\[(*]")
-WORDS_DATE = re.compile(r"\b20\d\d-\d\d-\d\d\b|\b\d{1,2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b")
-HIS = (r"\b(?:his|the owner's)\s+(?:[\w-]+\s+){0,2}(?:words?|orders?|asks?|requests?|messages?)\b"
-       r"|\b(?:he|Simon|the owner)\s+(?:typed|said|wrote|asked|ordered|dictated|wanted)\b")
-HIS_WORDS = re.compile(rf"(?:{HIS}|\bSimon\b)" r"(?:(?![.!?]\s)[^\"“”]){0,160}(?:\"([^\"]{12,}?)\"|“([^”]{12,}?)”)", re.I)
-HIS_ORDER = re.compile(rf"(?:\S+\.md\W+)?(?:an?\s+|the\s+)?(?:{HIS})", re.I)
-SOURCE_LINE = re.compile(r"(?:[-*]\s+)?Source:\s*(.*)")
-BODY_RECORD = re.compile(r"(?:Reworded|Acceptance|mainstream|Capabilities):|\|")  # quoted text there is no speech
-BODY_HEAD = re.compile(r"(?:Before|After|Clause|KPI|Evidence|Practice|Source|Outcome|Observe|Reuse|Reworded|Acceptance"
-                       r"|mainstream|Capabilities|Safeguard changes|Co-Authored-By|Simon's words)\b[^:]*:|[-*]\s|\d+[.)]\s|#|\|")
-
-
-def written_items(text):
-    """Paragraphs, bullets and receipt lines with their wrapping joined; a bullet keeps the "Simon's words:" above it."""
-    items, lead, fresh = [], "", True
-    for line in map(str.strip, text.splitlines()):
-        if not line:
-            fresh = True
-        elif fresh or BODY_HEAD.match(line):
-            bullet = re.match(r"[-*]\s", line)
-            if items and items[-1].endswith(":"):
-                lead = items[-1] + " "
-            elif not bullet:
-                lead = ""
-            items.append((lead if bullet else "") + line)
-            fresh = False
-        else:
-            items[-1] += " " + line
-    return items
-
-
-def his_words(item):
-    """The owner's quoted words in one item that also names their date."""
-    if BODY_RECORD.match(item) or not WORDS_DATE.search(item):
-        return []
-    return [a or b for a, b in HIS_WORDS.findall(item)]
-
-
-def other_source(item):
-    """A usable `Source:` line. "his order" is no other source: a rule from him needs his words."""
-    found = SOURCE_LINE.match(item)
-    return bool(found) and len(found[1].split()) > 1 and "<" not in found[1] and not HIS_ORDER.match(found[1])
-
-
-def plain_rule(sentence):
-    return re.sub(r"[*_`]", "", sentence).rstrip(" .:;")
-
-
-def section_words(text, plain, sentences):
-    """The owner's dated words in the section of text that holds this sentence."""
-    for part in re.split(r"(?m)^(?=#{1,6} )", text):
-        if plain in {plain_rule(s) for s in sentences(part)}:
-            return [w for item in written_items(part) for w in his_words(item)]
-    return []
-
-
-def restored_texts(root, start, body, paths):
-    """What a revert brings back: these files as they stood on main in, or just before, a commit the body names."""
-    if not re.match(r"(?:revert|reapply|re-land)", body, re.I):
-        return []
-    named = [sha for sha in EVIDENCE_SHA.findall(body)
-             if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", sha, start], capture_output=True).returncode]
-    return [text_at(root, rev, path) for sha in named for rev in (sha, sha + "^") for path in paths]
-
-
-def text_at(root, rev, path):
-    return subprocess.run(["git", "-C", root, "show", f"{rev}:{path}"], capture_output=True, text=True).stdout
-
-
-def rule_words_missing(root, base, head, judged=None, reader=None):
-    """Problems of DO / DON'T lines that base..head adds or changes with neither the owner's dated words nor another
-    source (references/config-writing-standard.md § Simon's raw words stand beside the rule). The words stand in the body
-    of the commit that writes the rule, in any body of the landing that names the rule's file, or new beside the rule. A
-    moved line is not new, nor is one a revert brings back; a changed line keeps the words that stood beside it. Only a
-    commit whose own tree holds this check is judged, like kpi_line_problems."""
-    import functools
-    from difflib import SequenceMatcher
-    import config_text
-    judged = judged or (lambda sha: holds_check(root, sha, "rule_words_missing"))
-    sentences = functools.lru_cache(None)(config_text.sentences)
-    start = git(root, "merge-base", base, head)
-    try:
-        old, new = config_text.snapshot(root, start), config_text.snapshot(root, head)
-    except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-        return [f"the rule lines are unreadable: {exc}"]
-    known = {plain_rule(s) for text in old.values() for s in sentences(text)}
-    added = {}
-    for path, text in new.items():
-        if RULE_FILE.fullmatch(path) and text != old.get(path):
-            added.update({plain_rule(s): (path, s) for s in sentences(text) if RULE_LINE.search(s) and plain_rule(s) not in known})
-    if not added:
-        return []
-    old_words = {w for text in old.values() for item in written_items(text) for w in his_words(item)}
-    settled = {p for p, (path, _) in added.items() if set(section_words(new[path], p, sentences)) - old_words}
-    named, quoted = set(), []
-    for sha in git(root, "rev-list", "--reverse", "--topo-order", f"{start}..{head}").split():
-        paths = [p for p in git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-c", sha).splitlines() if config_text.protected(p)]
-        before = [text_at(root, parent, p) for parent in git(root, "log", "-1", "--format=%P", sha).split() for p in paths]
-        gone = {plain_rule(s): text for text in before for s in sentences(text)}
-        now = {plain_rule(s) for p in paths for s in sentences(text_at(root, sha, p))}
-        fresh = {p for p in now - set(gone) if p in added or RULE_LINE.search(p)}
-        body = git(root, "log", "-1", "--format=%B", sha)
-        settled |= {plain_rule(s) for text in restored_texts(root, start, body, paths) for s in sentences(text)}
-        items = written_items(body)
-        backing = [item for item in items if his_words(item) or other_source(item)]
-        named |= {p for p, (path, _) in added.items() if any(path in item for item in backing)}
-        if backing or not judged(sha):
-            settled |= fresh
-        if fresh & set(added) or any(path in item for item in backing for path, _ in added.values()):
-            quoted += [(w, bool(SOURCE_LINE.match(item))) for item in backing for w in his_words(item)]
-        for rule in fresh - settled:  # a changed line keeps the words of the line it was
-            likely = [(SequenceMatcher(None, rule, p).ratio(), p) for p in set(gone) - now
-                      if SequenceMatcher(None, rule, p).quick_ratio() > 0.6]
-            ratio, was = max(likely, default=(0, ""))
-            if ratio > 0.6 and (was in settled or section_words(gone[was], was, sentences)):
-                settled.add(rule)
-    problems = [f'{path}: the new or changed rule "{text[:90]}" names no origin'
-                for p, (path, text) in added.items() if p not in settled | named]
-    if problems:
-        path = next(path for p, (path, _) in added.items() if p not in settled | named)
-        problems.append(f"add one line per file to a commit body of this landing, his exact words when the rule comes from him: "
-                        f"`Simon's words, <date>, for {path}: \"<what he typed>\"`, else `Source: {path}: <research page, measured "
-                        f"defect, or the existing rule it repeats>`; a private name in the quote is cut or written {config_text.PRIVATE}")
-    patterns = config_text.private_patterns(root)
-    if any(pattern.search(w) for w, _ in quoted for pattern in patterns):  # never print the name
-        problems.append(f"his words in a commit body hold a known private name: cut it or write {config_text.PRIVATE}")
-    elif quoted and not problems:
-        in_text = {q for text in new.values() for q in config_text.quotes(text)}
-        # A `Source:` line may quote the rule itself: public in this landing, and no speech of his.
-        rules = [plain_rule(config_text.norm(text)) for path, after in new.items() if RULE_FILE.fullmatch(path) and after != old.get(path)
-                 for text in (after, old.get(path, ""))]
-        his = {config_text.norm(w) for w, sourced in quoted if not sourced or not any(plain_rule(config_text.norm(w)) in text for text in rules)}
-        unread = [w for w in dict.fromkeys(config_text.norm(w) for w, _ in quoted) if w in his and w not in in_text]
-        said = (reader or config_text.quote_reader)(unread) if unread else ""
-        if said:
-            problems.append("his words in a commit body may hold a private detail, or the second reader gave no verdict: " + said[:300])
-    return problems
-
-
-def _holds_lean(root, sha):
-    """The commit's own tree has KPI 11, so its author could name it."""
-    return not subprocess.run(["git", "-C", root, "grep", "-qF", "11. **No waste.**", sha, "--", "KPIS.md"], capture_output=True).returncode
-
-
-def kpi_line_problems(root, base, head):
-    """Each KPI line names all of them, `=` allowed (KPIS.md 10). Only a commit whose own tree already holds this check is
-    judged by it: one written before the rule landed, and waiting since, keeps the old rule."""
-    import kpi
-    problems = []
-    for sha in git(root, "rev-list", "--no-merges", f"{base}..{head}").split():
-        lines = [x.strip() for x in git(root, "log", "-1", "--format=%B", sha).splitlines() if x.strip().startswith("KPI:")]
-        if not lines or not holds_check(root, sha, "kpi_line_problems"):
-            continue
-        problems += [f"the `KPI:` line of {sha[:8]} does not name {', '.join(gone)}"
-                     for gone in (kpi.kpi_names_missing(line, None if _holds_lean(root, sha) else kpi.TEN[:10]) for line in lines) if gone]
-    if problems:
-        problems.append("copy this line and set each sign to +, = or -: `KPI: " + ", ".join(f"{n} =" for n in kpi.TEN) + "`")
-    return problems
-
-
 def day_kpi_line():
     """What each hand-back of a config change ends with (references/session-performance.md § Adherence to the ten)."""
     try:
@@ -2110,41 +1853,20 @@ def day_kpi_line():
 
 
 def receipt_problems(bodies, root, files=(), base=None, head=None):
-    """Every commit-body receipt validate() refuses a landing without, checked up front by --diff."""
+    """What a landing is refused for in its texts: a private detail, media or a binary file, all public for good once pushed.
+    The commit text itself says in plain words why, what changes and how it was checked; its reader judges that, no program."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import outcome_verification
-    problems = []
-    if not any(line.strip().startswith("KPI:") for line in bodies.splitlines()):
-        problems.append("no `KPI:` line")
-    elif base and head:
-        problems += kpi_line_problems(root, base, head)
-    missing = evidence_missing(bodies)
-    if missing:
-        problems.append("no " + missing)
-    if set(outcome_verification.metadata(bodies)) != {"outcome", "observe"}:
-        problems.append("no `Outcome:` and bounded `Observe:` lines")
-    unproven = saved_cases_problem(root, files)
-    if unproven:
-        problems.append("saved cases: " + unproven)
-    problems += ["acceptance: " + e for e in outcome_verification.acceptance_errors(bodies, root)]
-    if base is not None:
-        import config_text
-        problems += config_text.range_problems(root, base, head or "HEAD")
-        unnamed = glossary_missing(root, base, head or "HEAD")
-        if unnamed:
-            problems.append(unnamed)
-        problems += ["signals: " + e for e in outcome_verification.signals_gone(root, base, head or "HEAD", bodies)]
-        problems += rule_words_missing(root, base, head or "HEAD")
-    return problems
+    import config_text
+    return config_text.range_problems(root, base, head or "HEAD") if base else []
 
 
-def saved_cases_problem(root, files):
-    """A change to the check on open asks lands only with a passing run of its saved cases (bin/ask_score.py)."""
+def saved_cases_note(root, files):
+    """A changed check on open asks has saved cases to run (bin/ask_score.py); the reader learns whether they passed."""
     if "bin/ask_audit.py" not in files:
         return ""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import ask_score
-    return ask_score.problem(root)
+    unproven = ask_score.problem(root)
+    return "saved cases of bin/ask_audit.py: " + unproven if unproven else ""
 
 
 def record_receipts(problems):
@@ -2162,15 +1884,15 @@ def record_receipts(problems):
 
 
 def arm_observation(root, head, bodies, before):
-    """Required declaration gate is bounded; telemetry availability is observation debt."""
+    """Write down what real use must show (bin/outcome_verification.py). Side work: a landing never fails on it."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'outcome_verification.py')
     try:
         result = subprocess.run([sys.executable,script,'config-arm',root,head,before],input=bodies,
                                 capture_output=True,text=True,timeout=45)
     except subprocess.TimeoutExpired:
-        fail('required observation declaration could not be preserved within 45 seconds; retry the gate')
+        return note('what to watch in real use was not written down within 45 seconds')
     if result.returncode:
-        fail('required observation declaration unavailable: '+result.stderr[-1000:])
+        note('what to watch in real use was not written down: '+result.stderr[-300:])
 
 
 def post_observation(root, head, before, at):
@@ -2200,51 +1922,21 @@ def start_observation(root, head, before, at):
 
 
 def validate(root, remote, reviewed, base):
-    """Every check, outside the lock: merge, review hash, KPI/Evidence/Practice lines, contract suite, secret scan.
+    """Every check, outside the lock: merge, review hash, private details, contract suite, secret scan.
     Returns (head, digest, the main sha it validated against)."""
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
     # The main this head contains, read now: refs/remotes/<remote>/main is shared by every worktree, so another
     # lander's post-push fetch can move it while this suite runs.
     validated_main = git(root, "merge-base", head, base)
-    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..{head}")
-    import config_text
-    text_errors = config_text.range_problems(root, base, head)
+    text_errors = receipt_problems("", root, (), base, head)
     if text_errors:
         fail("config text: " + "; ".join(text_errors))
-    kpi_lines = [line for line in bodies.splitlines() if line.strip().startswith("KPI:")]
-    if not kpi_lines:
-        fail("no landing commit names its KPI effect: add a `KPI:` line to a commit body, e.g. "
-             "`KPI: coverage =, quality =, speed +, observation =, giants =, accuracy =, business =, words =, "
-             "language =, together + (one fewer Stop block per request)` (KPIS.md)")
-    short = kpi_line_problems(root, base, head)
-    if short:
-        fail("; ".join(short))
-    missing = evidence_missing(bodies)
-    if missing:
-        fail(f"no landing commit carries {missing}: run `python3 ~/.agents/bin/config_evidence.py gather --term "
-             f"<phrase>` and the online check, then put its block in a commit body "
-             f"(references/session-performance.md § Local evidence for a config change)")
-    unnamed = glossary_missing(root, base, head)
-    if unnamed:
-        fail(unnamed)
-    wordless = rule_words_missing(root, base, head)
-    if wordless:
-        fail("; ".join(wordless))
-    unproven = saved_cases_problem(root, changed_files(root, base, head))
-    if unproven:
-        fail("saved cases: " + unproven)
-    import outcome_verification
-    if set(outcome_verification.metadata(bodies)) != {'outcome','observe'}:
-        fail('config change record requires Outcome: and Observe: fields: name the intended real-use metric and its bounded observation')
-    acceptance = outcome_verification.acceptance_errors(bodies, root)
-    if acceptance:
-        fail('acceptance evidence: '+ '; '.join(acceptance))
-    affected, required = scope_of(root, base, head, bodies)
-    if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected, required):
+    affected, = scope_of(root, base, head)
+    if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected):
         note(f"affected criteria already passed on this exact tree {tree_of(root)[:12]}; not run again")
     else:
-        contract_suite(root, tree_of(root), affected=affected, required=required)
-        record_affected_pass(root, tree_of(root), affected, required)  # a retry of this landing starts from here
+        contract_suite(root, tree_of(root), affected=affected)
+        record_affected_pass(root, tree_of(root), affected)  # a retry of this landing starts from here
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
@@ -2260,25 +1952,19 @@ def recheck(root, remote, reviewed, base, validated_main):
         return head, review_digest(root, base)  # HEAD already contains main as it is now
     overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
-    import config_text
-    text_errors = config_text.range_problems(root, base, head)
+    text_errors = receipt_problems("", root, (), base, head)
     if text_errors:
         fail("config text: " + "; ".join(text_errors))
-    import outcome_verification
-    bodies = git(root,'log','--no-merges','--format=%B',f'{base}..{head}')
-    acceptance = outcome_verification.acceptance_rows(bodies)
-    required = {cid for row in acceptance for cid in (row['catalog'],row.get('isolation_catalog',row['catalog']))}
-    test_files = {row[field].partition('#')[0] for row in acceptance for field in ('test','isolation_test')}
     if overlap:
         note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
              f"running the full suite on the merged tree")
-        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap | test_files),required=required)
+        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap))
     else:
         note(f"main moved ({validated_main[:12]} -> {now_main[:12]}) in other files; re-running the cross-file "
              f"criteria only")
-        extra = [arg for c in sorted(set(CROSS_FILE_CRITERIA) | required) for arg in ("--only", c)]
+        extra = [arg for c in sorted(CROSS_FILE_CRITERIA) for arg in ("--only", c)]
         suite = run_suite(root, *extra, timeout=suite_timeout(*host_load()))
-        if suite.returncode or not required <= set(PASS_LINE.findall(suite.stdout)):
+        if suite.returncode:
             sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
             fail("the cross-file criteria failed on the merged tree")
     secret_scan(root, base, head)
@@ -2697,11 +2383,7 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
             msg = (f"revert(config): auto-revert {sha[:12]}, the post-merge suite failed\n\n"
                    f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
                    f"The landing passed its affected criteria but not the full suite on main; this restores\n"
-                   f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n\n"
-                   f"KPI: coverage =, quality + (main stays green), speed =, observation =, giants =, accuracy =, business =, "
-                   f"words =, language =, together =\n"
-                   f"Outcome: main is usable after reverting the failed config.\n"
-                   f"Observe: next real config invocation, within 24 hours, three consecutive clean uses.\n")
+                   f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n")
             subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
             head = git(work, "rev-parse", "HEAD")
             try:
@@ -2805,10 +2487,8 @@ def main():
         git(root, "rev-parse", "--verify", base)
         sys.stdout.buffer.write(diff_text(root, base))
         print(f"\ndiff-sha256: {review_digest(root, base)}")
-        bodies, problems = own_receipts(root, git(root, "merge-base", base, "HEAD"))
         print(day_kpi_line())
-        # The land check refuses these after a queue wait; say so now, before the branch is queued.
-        print("receipts: OK" if not problems else "receipts MISSING (the land check will refuse): " + "; ".join(problems))
+        show_receipts(root, git(root, "merge-base", base, "HEAD"))
         return 0
 
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
