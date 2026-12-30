@@ -4,6 +4,7 @@ replayed as the merges they were about: #2076 over a BLOCKED standard record, #2
 standard, #2057 with CI red (no PASS recorded). No test reaches gh, hc or a network: both names are stubs that fail loudly."""
 
 import argparse
+import concurrent.futures
 import contextlib
 import datetime
 import functools
@@ -1928,5 +1929,24 @@ class AnOriginNobodyCanRead(Case):
         self.assertEqual(self.held(self.BARE), "")  # a checkout without a remote
 
 
+def side_by_side(hands, parts=12):
+    """Every case has folders, records and stubs of its own, and most of the time is waiting for a limit: the cases run in `parts`
+    processes, `hands` at once (an alarm and the environment belong to one process, so no threads). The cases that ran must add up
+    to the cases there are."""
+    def names(suite):
+        for item in suite:
+            yield from names(item) if isinstance(item, unittest.TestSuite) else [item.id().removeprefix(__name__ + ".")]
+    every = list(names(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__])))
+    with concurrent.futures.ThreadPoolExecutor(hands) as pool:
+        done = list(pool.map(lambda n: subprocess.run([sys.executable, __file__, *every[n::parts]], capture_output=True, text=True), range(parts)))
+    for part in sorted(done, key=lambda d: d.returncode != 0):  # a failure last: the criterion prints the end
+        sys.stderr.write(part.stdout + part.stderr)
+    ran = sum(int(n) for part in done for n in re.findall(r"^Ran (\d+) tests? in ", part.stderr, re.M))
+    print(f"{ran} of {len(every)} cases ran in {parts} parts", file=sys.stderr)
+    return int(ran != len(every) or any(part.returncode for part in done))
+
+
 if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        sys.exit(side_by_side(min(4, os.cpu_count() or 1)))
     unittest.main(verbosity=1)
