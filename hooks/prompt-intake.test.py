@@ -506,6 +506,15 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.assertEqual(len(told), 1, kept.name)
         self.assertIn("no order or hold row", told[0])
 
+    def test_words_the_chat_does_not_hold_order_nothing_through_a_later_answer(self):
+        for words, holds in (("merge #101 when you can", []), ("merge #101 but not today", ["101"])):
+            self.lost(words)
+            self.chat("s1").rename(self.t / "not-yet")
+            self.next_pass()
+            (self.t / "not-yet").rename(self.chat("s1"))
+            self.py("import datetime,decision_ledger as dl\nfrom pathlib import Path\nroot = Path(%r)\nassert not dl.waiting_words(dl.replay(root)), 'the model is asked again'" % str(self.project))
+            self.assertEqual((self.orders(), self.orders("hold")), ([], holds), words)
+
     def test_a_file_that_does_not_read_is_told_once_and_set_aside(self):
         self.saved.mkdir(parents=True)
         at = int(time.time()) - 400

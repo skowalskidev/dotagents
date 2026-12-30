@@ -117,6 +117,21 @@ class Pause(unittest.TestCase):
             self.assertEqual(self.run_cmd('resume')[0], 0)
             self.assertIn('check --apply', prompt('hello once more'))
 
+    def test_a_closed_ask_takes_its_row_along_in_a_pause_and_nothing_else_moves(self):
+        """30 Dec 2026: a pause stops starts, but it also kept the rows of asks closed long ago."""
+        base = dict(at=1, cwd=str(_T))
+        rows = [dict(row('ob shut'), **base), dict(row('ob open'), **base), dict(row('merge-100'), **base),
+                dict(row('ob shut', state='running'), **base, worker='box/t1', to='box', started_at=1), dict(row('ob shut'), at=1, cwd='/p/third')]
+        with patch('obligations.collect', return_value=([], None)), patch('obligations.pr_states', return_value={'100': 'MERGED'}), \
+                patch('obligations.settled', return_value=({'shut': 'obligation closed'}, {})), patch.object(wq, 'open_prs', return_value=[]), \
+                patch('worker_liveness.hc_json', return_value={}), patch.object(wq.alloc, 'kick_cleanup'):
+            wq.write(rows)
+            self.assertEqual(self.run_cmd('pause', 'he looks at the list', '--hours', '1')[0], 0)
+            self.run_cmd('check', '--root', str(_T))
+            self.assertEqual(wq.alloc.read_parked(), rows)      # a plain look changes nothing
+            self.assertIn('1 finished row(s) retired', self.run_cmd('check', '--apply', '--root', str(_T))[1])
+            self.assertEqual(wq.alloc.read_parked(), rows[1:])  # no hold, claim or merged row is touched
+
     def test_a_pause_is_his_only_on_his_own_words(self):
         """28 Dec 2026: an agent's "nothing else runs" left two servers idle; the alarm for that stays quiet for his order alone."""
         self.run_cmd('pause', 'the walkthrough first')
@@ -165,8 +180,10 @@ class Pause(unittest.TestCase):
         with patch.object(wq, 'machines_by_name', return_value=MACHINES), patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': dict(LOAD), 'box': dict(LOAD)}), \
                 patch.object(wq, 'agent_terminals', return_value=[]), patch('session_rotate.restart_running', return_value=False), \
                 patch('subscription_balance.load_subs', return_value=[]), patch('quota_resume.soft_stop', return_value=False) as limit, \
-                patch.object(wq.alloc, 'log_queued_placement') as claimed, patch.object(wq.alloc, 'reserve') as reserved:
+                patch.object(wq.alloc, 'log_queued_placement') as claimed, patch.object(wq.alloc, 'reserve') as reserved, \
+                patch.object(wq, 'read_folders') as looked:
             code, plain = self.run_cmd('next', '--machine', 'mac', '--dry-run')
+            looked.assert_called_once()
             self.assertEqual(code, 0)
             self.assertNotIn('pause', plain)
             self.run_cmd('pause', 'the clock repair', '--hours', '1')
@@ -2266,6 +2283,34 @@ class SourceSettlesRow(unittest.TestCase):
             self.assertEqual(len(self.settle([other])[0]), 1)     # another repository's #100
         self.assertEqual(len(self.settle([dict(made)], prs=None)[0]), 1)     # no open list: a cached state may be stale
 
+    def test_an_ask_is_judged_by_the_one_list_that_holds_it(self):
+        """30 Dec 2026: a row stayed after its ask was closed, because the check read another project's list."""
+        import obligations
+        with tempfile.TemporaryDirectory() as temp:
+            root, other = Path(self.row['cwd']), Path(temp) / 'other'
+            here = Path(temp) / 'here'
+            for home, asks in ((other, {'gone': True, 'both': True, 'open': False}), (here, {'both': False})):
+                (home / '.context').mkdir(parents=True)
+                (home / obligations.STORE).write_text(''.join(json.dumps(r) + '\n' for ident, shut in asks.items() for r in [
+                    dict(t='open', id=ident, ts=self.NOW - 90, item='x', next='y', owner='t1'),
+                    *([dict(t='close', id=ident, ts=self.NOW - 60, evidence='seen')] if shut else [])]))
+            rows = [dict(row('ob gone'), cwd=str(root)), row('ob gone'), dict(row('ob both'), cwd=str(root)),
+                    dict(row('ob open'), cwd=str(root)), dict(row('ob gone'), cwd='/p/third', at=1), row('gone by name')]
+
+            def left(unread=None):
+                with patch('obligations.store_roots', return_value=[here, other]), patch('obligations.pr_states', return_value={}):
+                    kept, notes = wq.settle_rows([dict(r) for r in rows], root, self.UP, (), {}, self.NOW)
+                self.assertEqual([n.split(' in ')[1] for n in notes if 'list of asks' in n], [f"{unread} can't be read whole"] if unread else [])
+                return [(r['label'], r.get('cwd')) for r in kept]
+            kept = [(r['label'], r.get('cwd')) for r in rows]
+            self.assertEqual(left(), kept[2:])      # in two lists, open, another project's row and a plain name all stay
+            whole = (here / obligations.STORE).read_text()
+            (here / obligations.STORE).write_text(whole + '{"t": "open", "id": "go')
+            self.assertEqual(left(here), kept)      # the ask can stand in the list that can't be read whole
+            (here / obligations.STORE).write_text(whole)
+            (other / obligations.STORE).write_bytes(b'\xff\xfe not a list')
+            self.assertEqual(left(other), kept)     # a list nobody can read deletes nothing, and the check names it
+
     def test_hand_work_naming_a_finished_pr_waits_by_name_and_is_never_deleted(self):
         root = self.row['cwd']
         job = dict(row('#200 backup email', at=self.NOW - 60), cwd=root, brief='do it in #201, then close #200')
@@ -3376,6 +3421,38 @@ class NoDuplicateLaunch(unittest.TestCase):
             wq.cmd_check(args)
         return out.getvalue(), started
 
+    def test_each_project_hears_of_its_own_rows_and_one_product_of_those_nobody_can_place(self):
+        """30 Dec 2026: the check of the config repo named five rows, all of a product, and both leads were told."""
+        folders = [self.root / name for name in ('config', 'product')]
+        for folder in folders:
+            folder.mkdir()
+        config, product = map(str, folders)
+        held = dict(state='queued', at=990, discovery_hold=wq.RESULT_HOLD, boundary='work')
+        wait = dict(state='waiting-human', at=990, boundary='work')
+        rows = [dict(row('config main'), **held, cwd=config), dict(row('config tree'), **held, cwd=config + '/.claude/worktrees/x'),
+                dict(row('product main'), **held, cwd=product), dict(row('from afar'), **held, cwd='/far/box/product'),
+                dict(row('placeless'), **held), dict(row('personal one'), **dict(held, boundary='personal')),
+                dict(row('unnamed wait'), **wait, cwd=product), dict(row('fits a machine', at=990), cwd=product, boundary='work')]
+
+        def named(home):
+            wq.write([dict(r) for r in rows])
+            args = self.argparse.Namespace(root=home, apply=False, json=True)
+            out, loads = io.StringIO(), {m: {'load_per_core': 0} for m in MACHINES}
+            with patch('obligations.collect', return_value=([], None)), patch('obligations._ledger_text', return_value=''), \
+                    patch('obligations.config_repo', side_effect=lambda r: str(r) == str(Path(config).resolve())), \
+                    patch('obligations.named_roots', return_value={Path(product)}), patch.object(wq.alloc, 'agents_home', return_value=Path(config)), \
+                    patch.object(wq, 'open_prs', return_value=[]), patch.object(wq, 'quota_hold', return_value=False), \
+                    patch('worker_launch.repo_boundary', return_value='work'), patch('worker_launch.identity', return_value={}), \
+                    patch.object(wq, 'agent_terminals', return_value=[]), patch.object(wq, 'fleet_loads', return_value=loads), \
+                    patch.object(wq, 'machine_activity', return_value={'mac': 0, 'box': 0}), \
+                    patch.object(wq.alloc, 'merge_order_prs', return_value=set()), \
+                    patch.object(wq, 'provider_hold', return_value=False), patch('sys.stdout', out):
+                wq.cmd_check(args)
+            told = '\n'.join(json.loads(out.getvalue())['actionable'])
+            return [r['label'] for r in rows if r['label'] in told]
+        self.assertEqual(named(config), ['config main', 'config tree'])
+        self.assertEqual(named(product), ['product main', 'from afar', 'placeless', 'unnamed wait', 'fits a machine'])
+
     def test_the_check_hands_out_no_second_watch_of_a_merged_pr(self):
         """The same rule at `check --apply`: it reads who is bound and never trusts a binding it could not read."""
         waits = {'queue.pr': '2723', 'queue.role': 'verifier', 'queue.state': 'waiting', 'queue.on': 'the next real sale'}
@@ -3706,7 +3783,9 @@ class NamedLaunchBehindAPause(unittest.TestCase):
         wq.write([dict(row(label), cwd=self.row['cwd'], agent='codex', platform='any', kind='general', size='small', brief='Do it.')
                   for label in ('merge-2002', 'merge-2001')])
         self.pause('2001')
-        result, started = self.reconcile('e1')
+        with patch.object(wq, 'read_folders') as looked:
+            result, started = self.reconcile('e1')
+        self.assertEqual(looked.call_count, 2, 'who holds which branch is read at the pick and at the start')
         self.assertEqual(started, ['merge-2001'], result)
         result, started = self.reconcile('e2')
         self.assertEqual(started, [], result)
@@ -3831,8 +3910,8 @@ class OrderedRefresh(unittest.TestCase):
 
 
 class ValueAndCap(unittest.TestCase):
-    """24 Dec 2026: 70 of 91 rows were `normal`, so age decided; nothing counted the pull requests in work, and 31 of 60 starts
-    since 23 Dec went past the queue by name."""
+    """24 Dec 2026: 70 of 91 rows were `normal`, so age decided; 31 of 60 starts since 23 Dec went past the queue by name.
+    30 Dec 2026: how many are in work is a number to read, it holds nothing."""
 
     def setUp(self):
         self.ts = 1_798_000_000
@@ -3920,6 +3999,10 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual(['nearly merged' in self.why(r) for r in rows], [False, False, True, True, False, False])
         self.assertIn('draft', self.why(rows[0]))
         self.assertIn('no open PR', self.why(self.job('new idea')))
+        new = self.job('new idea', at=self.ts - 60)
+        self.assertEqual(self.order(new, rows[0]), ['finish-501', 'new idea'], 'a draft is started work: it goes before new work worth the same')
+        begun = self.job('its page', state='paused', worker='box/t1')
+        self.assertEqual(self.order(new, begun), ['its page', 'new idea'], 'a worker began it, though no pull request is open yet')
 
     def test_his_word_and_his_test_and_waiting_raise_a_row(self):
         plain, now = self.job('tidy names'), self.ts
@@ -4057,9 +4140,8 @@ class ValueAndCap(unittest.TestCase):
         picks = wq.alloc.fill_decision([BOX], {'box': dict(LOAD)}, [dict(r, boundary='work') for r in rows], [], window, self.ts)[0]
         self.assertEqual([p['label'] for p in picks], ['finish-501'])
 
-    # --- what is in work
+    # --- what is in work: a number, never a hold
     def work(self, terms, rows=()):
-        wq.read_folders(terms, self.ts)
         return wq.in_work(terms, list(rows), self.ts, APP, wq.known_prs())
 
     def test_what_counts_as_in_work(self):
@@ -4301,7 +4383,7 @@ class ValueAndCap(unittest.TestCase):
 
     def test_what_cannot_be_read_is_said(self):
         crew = self.crew(501)
-        self.assertIn('the worker list is unread', wq.work_line(*self.work(None)))
+        self.assertIn('the worker list is unread, so there may be more', wq.work_line(*self.work(None)))
         self.keep(age=700)
         self.assertIn('the pull request list is unread', wq.work_line(*self.work(crew)))
 
@@ -4321,34 +4403,64 @@ class ValueAndCap(unittest.TestCase):
             rc = wq.cmd_launch(argparse.Namespace(claim='c1', terms=terms, path=path))
         return rc, out.getvalue(), asked
 
-    def test_a_start_goes_and_its_log_row_says_where_it_stood(self):
-        crew = self.crew(501, 502, 503, 504)
+    def test_no_number_of_pull_requests_in_work_holds_a_start_and_the_log_keeps_the_number(self):
         self.pr(505, effect=5)
-        rc, out, asked = self.launch(crew, path='queue', more=[self.job('tidy')])
-        self.assertEqual(rc, 0, 'four others are in work, and no count of ours holds it: ' + out)
-        got = asked[0].placement_evidence
-        self.assertEqual((got['in_value_order'], got['past_queue']), (True, None))
-        self.assertIn('expects +5 buyers a week', got['value'])
+        for crew, count in ((self.crew(*range(601, 631)), 30), (None, None)):   # None: nobody could read the worker list
+            for path in ('queue', None):
+                rc, out, asked = self.launch(crew, path=path, more=[self.job('tidy')])
+                self.assertEqual((rc, len(asked)), (0, 1), out)
+                got = asked[0].placement_evidence
+                self.assertEqual((got['prs_in_work'], got['in_value_order'], got['past_queue']), (count, True, None))
+                self.assertIn('expects +5 buyers a week', got['value'])
+        self.assertEqual(self.log('start-refused'), [])
         self.pr(506, effect=-90)
         got = self.launch(crew, more=[self.job('finish-506')])[2][0].placement_evidence
         self.assertIs(got['in_value_order'], False, 'the log says that more value was waiting')
 
+    def one_place(self):
+        """Room for one start on the whole fleet, so two jobs want the same place."""
+        place = patch.object(wq, 'fleet_loads', side_effect=lambda *a: {'mac': None, 'box': dict(LOAD, mem_available_gib=6)})
+        place.start()
+        self.addCleanup(place.stop)
+
     # --- a start by name
-    def by_name(self, label, rows=(), reason=None, **job):
+    def by_name(self, label, rows=(), reason=None, terms=(), **job):
         wq.write(list(rows), {})
-        return wq.start_by_name(dict(dict(label=label, name=label, brief='Finish it.', cwd=APP, priority=None), **job), reason)
+        return wq.start_by_name(dict(dict(label=label, name=label, brief='Finish it.', cwd=APP, priority=None), **job), list(terms), reason)
 
     def test_a_start_by_name_goes_and_says_what_is_worth_more(self):
+        crew = self.crew(*range(601, 631))
         self.pr(505, effect=-40)
         self.pr(506, effect=3)
-        evidence, reason, note = self.by_name('finish-505', [self.job('finish-506')])
-        self.assertEqual((evidence['in_value_order'], reason, note), (True, None, ''))
-        evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')])
-        self.assertFalse(evidence['in_value_order'])
+        waits, evidence, reason, note = self.by_name('finish-505', [self.job('finish-506')], terms=crew)
+        self.assertEqual((waits, evidence['in_value_order'], evidence['prs_in_work'], reason, note), ('', True, 30, None, ''))
+        waits, evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')], terms=crew)
+        self.assertEqual((waits, evidence['in_value_order']), ('', False), 'there is room for both')
         self.assertRegex(note, '"finish-505" waits and is worth more .loses 40 buyers a week.*; this one: expects .3 buyers')
-        evidence, reason, note = self.by_name('finish-506', [self.job('finish-505')], 'he waits for it on the phone')
-        self.assertEqual((evidence['past_queue'], evidence['in_value_order'], note), ('he waits for it on the phone', False, ''), 'any reason in words will do')
         self.assertEqual(self.log('start-refused'), [])
+
+    def test_a_start_by_name_waits_only_when_more_value_wants_the_last_place(self):
+        crew = self.crew(501)
+        self.pr(505, effect=-40)
+        self.pr(506, effect=3)
+        better = self.job('finish-505')
+        self.one_place()
+        waits, evidence, _, note = self.by_name('finish-506', [better], terms=crew)
+        self.assertRegex(waits, '"finish-505" .loses 40 buyers a week.*takes the last place; this one: expects .3 buyers')
+        self.assertEqual((evidence['in_value_order'], note), (False, ''))
+        self.assertEqual([(r['kind'], r['label'], r['path'], r['prs_in_work']) for r in self.log('start-refused')],
+                         [('order', 'finish-506', 'worker_launch', 1)])
+        self.assertIn('finish-505', self.log('start-refused')[0]['first'])
+        self.assertEqual(self.by_name('finish-505', [self.job('finish-506')], terms=crew)[0], '', 'it stands first itself')
+        waits, evidence, reason, note = self.by_name('finish-506', [better], 'he waits for it on the phone', terms=crew)
+        self.assertEqual((waits, evidence['past_queue'], evidence['in_value_order'], note), ('', 'he waits for it on the phone', False, ''),
+                         'any reason in words will do')
+        for held in (dict(better, boundary=None), dict(better, machine='gone')):
+            self.assertEqual(self.by_name('finish-506', [held], terms=crew)[0], '', 'what cannot start now takes no place')
+        self.assertEqual(self.by_name('read the logs', [better], terms=crew)[0], '', 'no pull request and no project branch')
+        self.assertEqual(self.by_name('verify 501', [better], terms=crew)[0], '', 'its pull request is in work')
+        with patch.object(wq, 'quota_hold', return_value=True):
+            self.assertEqual(self.by_name('finish-506', [better], terms=crew)[0], '', 'a paused queue starts nothing by itself')
 
     def test_what_is_not_more_value_that_waits(self):
         self.pr(505, effect=-40)
@@ -4356,8 +4468,8 @@ class ValueAndCap(unittest.TestCase):
         better = self.job('finish-505')
         for held in (dict(better, discovery_hold='waits for his answer'), dict(better, state='waiting-human'), dict(better, state='paused', worker='box/t1'),
                      dict(self.job('hot', priority='live'), cwd='/x/dev/other'), dict(better, owner='box/t3')):
-            self.assertEqual(self.by_name('finish-506', [held])[2], '', held)
-        self.assertEqual(self.by_name('new-page', [self.job('old page', at=self.ts - 9 * 86400)], brief='Branch: feat/new-page')[2], '',
+            self.assertEqual(self.by_name('finish-506', [held])[3], '', held)
+        self.assertEqual(self.by_name('new-page', [self.job('old page', at=self.ts - 9 * 86400)], brief='Branch: feat/new-page')[3], '',
                          'worth the same, only older')
 
     def test_a_refused_start_keeps_its_reason_and_its_place(self):
@@ -4370,11 +4482,13 @@ class ValueAndCap(unittest.TestCase):
         kept = wq.alloc.read_parked()
         self.assertEqual([(r['past_queue'], r['priority'], r['state']) for r in kept], [('money-fault', 'live', 'queued')])
 
-    def test_starts_out_of_order_are_counted_with_their_reasons(self):
-        wq.alloc.log_rows([dict(t='placement', phase='started', in_value_order=o, past_queue=r) for o, r in ((True, None), (False, 'deadline'), (None, None), (True, None))])
+    def test_the_measures_come_from_the_log(self):
+        wq.alloc.log_rows([dict(t='placement', phase='started', prs_in_work=n, in_value_order=o, past_queue=r)
+                           for n, o, r in ((2, True, None), (3, False, 'deadline'), (3, None, None), (4, True, None))]
+                          + [dict(t='placement', phase='started'), dict(t='start-refused', kind='order'), dict(t='start-refused', kind='heavy-cap')])
         with patch('sys.stdout', io.StringIO()) as out:
             self.assertEqual(wq.main(['starts', '--counts']), 0)
-        for words in ('in value order: 2 of 3, 66%', 'by reason: deadline: 1'):
+        for words in ('in value order: 2 of 3, 66%', 'at a start: 2: 1, 3: 2, 4: 1', 'by reason: deadline: 1; refused: heavy-cap: 1, order: 1'):
             self.assertIn(words, out.getvalue())
 
     def test_an_unread_fleet_is_not_an_empty_one(self):

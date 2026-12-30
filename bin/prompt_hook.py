@@ -499,7 +499,7 @@ def main(argv):
         import decision_ledger  # ended after its intake, before any worker: the receipt waits in the queue, so it is read now too
         root = decision_ledger.intake_root(None)
         if any((root / '.context' / 'decision-intake').glob('*.json')):
-            decision_ledger.drain_intakes(root, decision_ledger.open_prs(root))
+            decision_ledger.drain_waiting(root, decision_ledger.open_prs(root))
         return 0
     if argv and argv[0] in ('dispatch', 'refresh', 'first-task-receipt'):
         try:

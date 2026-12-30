@@ -3110,9 +3110,9 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             continue
         if entries:
             rc, info = hc("get", entries[0]["from"], "--json")
-            if rc == 3:  # hc knows no such terminal, not even as ended. With an unknown receiver too, a text is nobody's: it wakes nobody
+            if rc == 3 and entries[0]["from"] != wl.PROGRAM:  # hc knows no such terminal, not even as ended. With an unknown receiver too, a text is nobody's
                 lost = [e for e in entries if hc("get", str(e.get("to")), "--json")[0] == 3]
-                nobody += [key(e["from"], e) for e in lost]
+                nobody += [str(e.get("text") or "") for e in lost]
                 entries = [e for e in entries if e not in lost]
             if entries:
                 work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
@@ -3144,8 +3144,10 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         if ready and addr in marked:  # one kept without a mark is seen by this machine alone
             mine = claim(addr, mine, now)
         for entry, given in ready:
-            text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
-                addr, info.get("name") or "unnamed", entry["to"], time.strftime("%H:%M %Z", time.localtime(entry["at"])), addr, entry["text"])
+            who, answer = (("A program without a terminal", "") if addr == wl.PROGRAM else
+                           ("%s (%s)" % (addr, info.get("name") or "unnamed"), " Answer it there with `hc send %s`:" % addr))
+            text = "[from lost-report] %s could not deliver this to %s at %s.%s\n\n%s" % (
+                who, entry["to"], time.strftime("%H:%M %Z", time.localtime(entry["at"])), answer, entry["text"])
             if entry in mine and hc("send", given, text)[0] == 0:
                 over(entry)
                 to = given

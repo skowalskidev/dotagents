@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Balance work across Simon's AI subscriptions: spend the quota that would expire unused first, keep each sub's
-reserve, and flip the worker provider order as subs cross their floors or reset.
+"""Balance work across Simon's AI subscriptions: spend the quota that would expire unused first, and flip the worker
+provider order as subs reach their stop or reset.
 
 WHY: Simon, 2026-12-11: "add this subscription load balancing as a skill to my config so that i can just tell you
 which subs i have and their reset times and you can verify online schedules and just go to the limits back off then
@@ -8,38 +8,41 @@ wait for resets and or tell me to switch to different subs that i told you i hav
 /sk:meta-subscription-load-balance. Soft stop and resume per session: bin/quota_resume.py.
 
 SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.json (AGENT_SUBSCRIPTIONS_FILE)
-  {"subscriptions": [{"provider": "anthropic"|"openai", "plan": "Max", "role": "workers",
-                      "reserve_role": "orchestrator"|"reviews", "floor_pct_left": 5,
+  {"subscriptions": [{"provider": "anthropic"|"openai", "plan": "Max", "account": "<address>", "organization": "<id>",
                       "weekly_reset": {"weekday": "Sat", "time": "18:00", "tz": "Asia/Bangkok"} | null,
-                      "workers_floor_pct_left": <kept from new workers only, optional; the soft stop keeps floor_pct_left>,
                       "resets_at": <epoch Simon stated, optional>, "stated": {"used_pct": 82, "at": <epoch>},
-                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}],
+                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet",
+                      "services": ["what runs by itself on this plan's login, e.g. a bot in CI"]}],
    "switch_orders": "off" | absent (off: no order to move the running agents is written or shown),
    "prefer": {"provider": "openai", "until": <epoch>, "words": "what he said"} | absent}
 
 POLICY (one decision, recomputed on every reading):
-  usable headroom = 100 - weekly used% - floor_pct_left (identified week first, else an explicitly stated figure)
+  usable headroom = quota_resume.threshold, the one stop of every plan, - weekly used% (identified week first, else an
+                    explicitly stated figure)
   loss score      = usable headroom squared / hours to reset; weak dates use at most a three-day risk horizon
-  worker order    = available subs with usable headroom, largest loss score first; a sub at its floor drops out of the worker order
-                    and keeps only its reserve role (Codex: reviews); every sub at its floor -> order unchanged,
-                    soft stop and resume take over (quota_resume.py) and the report names the next reset.
+  worker order    = available subs with usable headroom, largest loss score first; a sub at its stop drops out of the worker order;
+                    every sub at its stop -> order unchanged, soft stop and resume take over (quota_resume.py) and the
+                    report names the next reset.
                     Short limits restrict admission only. Unknown weeks have no score. A near-tie hold ends after five minutes,
                     and never applies when spare quota can be used while another available plan is over 80 percent.
   preference      = the provider the owner asked to use first (`prefer`), with his words and an end: it leads the worker
-                    order while it has usable headroom, and the numbers decide again at its end or at its floor. A start past
+                    order while it has usable headroom, and the numbers decide again at its end or at its stop. A start past
                     the end asks them itself, whatever order is still on file.
+  services        = a plan that also carries a service comes last for new work: a place in the order, no lower stop. Its key lives
+                    where the service runs and no machine may read it, so the list says which plan it is (`service`).
   `apply` writes the order to identity.local.json `workerProviderOrder` (agent_setup.worker_provider_order reads it)
   only when it changes, and records the switch in state/quota/balance-log.jsonl.
 
 Commands:
   status [--json] [--refresh]  (--refresh reads both meters first)
-                       every sub: used%, source of the figure, floor, reset, urgency; then the decided order
+                       every sub: used%, source of the figure, stop, reset, urgency; then the decided order
   apply [--dry-run] [--local]
                        write workerProviderOrder when the decided order differs; when the LEADING provider changes
                        on the Mac hub, flip every machine's overlay and queue the agent migration for the orchestrator
   prefer <provider> --until <ISO time with zone> --words "<his words>"   |   prefer none
-                       put that provider first until then, at most 14 days ahead, on this machine; then apply --local
-  stop-pct <provider>  the soft-stop percent quota_resume.py uses for that provider (100 - floor)
+                       put that provider first until then, at most 7 days ahead, on this machine; then apply --local
+  service <name> <plan|none> [--dry-run]
+                       say which plan a service runs on now, by its label, organization or address in the list on this machine
 
 Standard library only; Python 3.9+. QUOTA_NOW, AGENT_HOME, AGENT_IDENTITY_FILE, AGENT_SUBSCRIPTIONS_FILE are seams.
 """
@@ -47,11 +50,13 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -65,7 +70,6 @@ def subs_path() -> Path:
     return Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE')
                 or Path.home() / '.config' / 'agents' / 'subscriptions.local.json')
 
-PREFER_AHEAD_S = 14 * 86400   # a standing word of his holds two weeks at most
 LEAD_HOLD_S = 300  # a near tie may defer a change for five minutes after a real order change, never for hours
 WEAK_RESET_HOURS = 72  # a three-day risk horizon protects spare quota without outranking a sure deadline tomorrow
 ASSUMED = 'assumed: reset since Simon stated it'
@@ -109,13 +113,109 @@ def subs_of(provider: str, folder: str = '') -> list:
     return [s for s in load_subs() if s['provider'] == provider and real(sub_folder(s)) == real(folder)]
 
 
-def stop_pct(provider: str, folder: str = '') -> float | None:
-    for sub in subs_of(provider, folder):
-        if provider == 'anthropic' and sub.get('organization') and not signed_in_here(sub):
-            continue
-        if isinstance(sub.get('floor_pct_left'), (int, float)):
-            return 100.0 - float(sub['floor_pct_left'])
-    return None
+def stop_of(sub: dict) -> float:
+    """The percent this plan takes no work from on: the one number, or what he typed for this very plan."""
+    return quota_resume.threshold(RUNTIME[sub['provider']], plan=sub_key(sub) if sub['provider'] == 'anthropic' else quota_resume.login_fields(sub))
+
+
+def week_end(runtime: str, plan: dict) -> float | None:
+    """When the week of this plan resets, None when no reading says so."""
+    subs = [s for s in load_subs() if RUNTIME[s['provider']] == runtime and (
+        quota_resume.login_matches(plan, sub_key(s)) if runtime == 'claude' else quota_resume.login_fields(s) == plan)]
+    return next(filter(None, (reading(s)['resets_at'] for s in subs)), None)
+
+
+def login_folders() -> list:
+    """The default login and each profile's own Claude folder, as this machine has them."""
+    import boundaries  # noqa: PLC0415
+    return ['', *(str(Path(home).expanduser()) for home in boundaries.claude_homes())]
+
+
+def sides() -> dict:
+    """The logins the identity overlay names per profile, {} when it is missing, half-written or names none."""
+    import boundaries  # noqa: PLC0415
+    lower = lambda *found: {str(e).casefold() for e in found if e}  # noqa: E731
+    ident = quota_resume.read_json(identity_path(), {}) or {}
+    named = {name: lower(*p['emails'], *([ident.get('workEmail'), *(ident.get('workClaudeLogins') or [])] if p['class'] == 'work'
+                                         else [ident.get('personalEmail')])) for name, p in boundaries.profiles(ident).items()}
+    return named if any(named.values()) else {}
+
+
+def fits(key: dict, folder: str | None = None) -> bool:
+    """Whether the identity overlay names this login for the work or the personal side. Asked for one folder, a profile's own takes
+    only that profile's logins and the default one no login whose own folder is on this machine."""
+    import boundaries  # noqa: PLC0415
+    ident = quota_resume.read_json(identity_path(), {}) or {}
+    own = lambda name: os.path.realpath(boundaries.login_home(name, 'claude', ident)) if boundaries.own_login_here(name, ident) else ''  # noqa: E731
+    return any(key['account'] in emails and (folder is None or own(name) == (os.path.realpath(folder) if folder else ''))
+               for name, emails in sides().items())
+
+
+def change_list(edit) -> bool:
+    """Change the private list under a lock, its rights kept. `edit` gets the data and answers whether it changed it."""
+    with open(quota_resume.state() / 'subscriptions.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = quota_resume.read_json(subs_path(), None)
+        if not isinstance(data, dict) or not data.get('subscriptions') or not edit(data):
+            return False
+        quota_resume.atomic_file.write_text(subs_path(), json.dumps(data, indent=1, ensure_ascii=False) + '\n',
+                                            mode=subs_path().stat().st_mode & 0o777)
+        return True
+
+
+def is_id(organization: str) -> bool:
+    try:
+        return bool(uuid.UUID(organization))
+    except ValueError:
+        return False
+
+
+def listed(key: dict, folder: str = '') -> bool | None:
+    """Whether the list holds this very plan: its address with its organization, by id or by name. None when the list cannot say: two
+    entries match, or one of this address names no organization, or a name while the login's own is unknown."""
+    names = {str(key.get(k) or '').casefold() for k in ('organization', 'organization_name')} - {''}
+    own = [(s, str(s.get('organization') or '').casefold()) for s in subs_of('anthropic', folder) if sub_address(s) == (key.get('account') or '').casefold()]
+    sure = [s for s, org in own if org in names] or [s for s, _ in own if quota_resume.login_matches(key, sub_key(s))]
+    unsure = [s for s, org in own if not org or not key.get('organization_name') and not is_id(org)]
+    return None if len(sure) > 1 or unsure and not sure else bool(sure)
+
+
+def left_out(key: dict, folder: str = '') -> list:
+    """Why this login stays out of the balance and what ends that; [] when it is listed or joins."""
+    known = listed(key, folder)
+    if known is None:
+        return ['%s is signed in to a plan the list does not tell apart: it did not join.' % key['account'],
+                "give each entry of that address its organization's id in subscriptions.local.json, one entry per plan"]
+    if known or fits(key):
+        return []
+    if not sides():
+        return ['identity.local.json is missing, broken or names no login: no new login joins the balance.', 'restore identity.local.json']
+    return ['%s is signed in and is on neither the work nor the personal list: no work starts on it.' % key['account'],
+            'put its address on its side in identity.local.json, or sign out there']
+
+
+def join(key: dict, folder: str = '', profile: str = '', where: str = '') -> bool:
+    """Take a Claude login that fits a side and is not on the list into the balance. Its own meter brings its use and its reset.
+    30 Dec 2026: a new plan stood outside until an agent wrote it down by hand, with another plan's stop."""
+    if not (key.get('account') and key.get('organization')) or listed(key, folder) is not False or not fits(key, folder):
+        return False
+
+    def add(data):
+        if listed(key, folder) is not False:  # another chat was first
+            return False
+        data['subscriptions'].append({'provider': 'anthropic', 'plan': quota_resume.login_label(key), 'account': key['account'],
+                                      'organization': key['organization'], 'added': int(quota_resume.now()),
+                                      'added_on': where or quota_resume.machine(), **({'profile': profile} if profile else {})})
+        return True
+    return change_list(add)
+
+
+def join_here() -> None:
+    """Every login this machine is signed in to."""
+    import boundaries  # noqa: PLC0415
+    owners = {boundaries.login_home(name, 'claude'): name for name in boundaries.profiles()}
+    for folder in login_folders():
+        join(quota_resume.login_key(folder), folder, owners.get(folder, '') if folder else '')
 
 
 def next_weekly(spec: dict, after: float | None = None) -> float | None:
@@ -143,6 +243,13 @@ def weekly_window(provider: str, windows: dict) -> dict:
                  and windows[k].get('window_minutes') == 10080), {})
 
 
+def last_read(sub: dict) -> float:
+    """When a number of this plan was last read or stated, as far as this machine knows, 0 when never."""
+    kept = quota_resume.read_json(quota_resume.state() / 'subscription-daily.json', {}) or {}
+    return max(meter_read_at(sub), (sub.get('stated') or {}).get('at') or 0, (plan_readings().get(plan_id(sub), {}).get('reading') or {}).get('read_at') or 0,
+               ((kept.get(plan_id(sub)) or {}).get('last') or {}).get('read_at') or 0)
+
+
 def reading(sub: dict) -> dict:
     """used%, reset epoch and where each came from: the live reading beats Simon's stated figures."""
     saved = plan_readings().get(plan_id(sub), {}).get('reading') or {}
@@ -156,7 +263,7 @@ def reading(sub: dict) -> dict:
                     available_remote=bool(aggregate.get(plan_id(sub), {}).get('available')) and
                     0 <= quota_resume.now() - (aggregate.get(plan_id(sub), {}).get('available_at') or 0) <= READING_AGE_S)
     return {'used': None, 'resets_at': None, 'weekly_resets_at': None, 'reset_quality': 'unknown',
-            'source': 'weekly usage unknown (reading older than %d minutes, expired or failed)' % (READING_AGE_S // 60)}
+            'source': 'not known since ' + dt.datetime.fromtimestamp(last).strftime('%d %b %H:%M') if (last := last_read(sub)) else 'not known, never read here'}
 
 
 def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
@@ -164,7 +271,7 @@ def window_reading(sub: dict, windows: dict, source: str = '') -> dict:
     windows = quota_resume.counting(windows)   # a full week of one model is not a full account
     live = [w for w in windows.values() if w.get('resets_at', 0) > quota_resume.now()]
     weekly = weekly_window(sub['provider'], windows)
-    held = any(w['pct'] >= 100 - workers_floor(sub) for w in live)
+    held = any(w['pct'] >= stop_of(sub) for w in live)
     if weekly and (weekly.get('resets_at', 0) > quota_resume.now() or weekly.get('pct') == 0 and not weekly.get('resets_at') and source):
         # An unused period's moving now-plus-a-week date is an estimate, not an observed deadline.
         placeholder = weekly['pct'] == 0 and (not weekly.get('resets_at') or abs(weekly['resets_at'] - quota_resume.now() - 7 * 86400) <= 120)
@@ -192,7 +299,7 @@ NATIVE_PASS_S = 45
 
 
 def plan_id(sub: dict) -> str:
-    """Question/report identity is stable across moving reset estimates; authorization still uses sub_key."""
+    """Report identity is stable across moving reset estimates; authorization still uses sub_key."""
     identity = [sub['provider'], sub_address(sub), str(sub.get('organization') or '').casefold(),
                 str(sub.get('plan') or '').casefold(), sub.get('profile') or '']
     if identity[1] and identity[2] and identity[2] != '?':
@@ -246,24 +353,24 @@ def cached_reading(sub: dict) -> dict:
 
 
 def read_on_clock() -> list:
-    """Existing hourly check, one bounded native read per signed-in folder, then existing cached ways for every plan."""
+    """Existing hourly check, one bounded native read per signed-in folder, then the cached ways. A plan nobody is signed in to here
+    is not tried: reading() and reading_snapshot() find what a chat still says of it."""
     import concurrent.futures
     import time
+    join_here()
     saved, reads, at = plan_readings(), {}, quota_resume.now()
     deadline = time.monotonic() + NATIVE_PASS_S
     due, groups = [], {}
     for sub in load_subs():
         ident, folder = plan_id(sub), sub_folder(sub)
-        old = saved.get(ident) or {}
-        if 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
-            continue
-        group = (sub['provider'], folder)
         identified = sub['provider'] != 'anthropic' or bool(sub_address(sub)) or (
             not sub.get('organization') and len(subs_of('anthropic', folder)) == 1)
-        active = signed_in_here(sub) and identified
-        due.append((sub, group, active))
-        if active:
-            groups.setdefault(group, sub)
+        old = saved.get(ident) or {}
+        if not identified or not signed_in_here(sub) or 0 <= at - (old.get('attempted_at') or 0) < READ_ATTEMPT_S:
+            continue
+        group = (sub['provider'], folder)
+        due.append((sub, group))
+        groups.setdefault(group, sub)
 
     def native(group):
         provider, folder = group
@@ -287,7 +394,7 @@ def read_on_clock() -> list:
 
     # A native reader saves its own cache before returning. Freeze fallbacks first so a rejected late result
     # cannot re-enter this pass through that cache; their original event time is checked again at completion.
-    fallbacks = {plan_id(sub): cached_reading(sub) for sub, _, _ in due}
+    fallbacks = {plan_id(sub): cached_reading(sub) for sub, _ in due}
     if groups:
         pool = concurrent.futures.ThreadPoolExecutor(max_workers=len(groups))
         jobs = {pool.submit(native, group): group for group in groups}
@@ -297,9 +404,9 @@ def read_on_clock() -> list:
             if job in late:
                 job.cancel()
         pool.shutdown(wait=False, cancel_futures=True)
-    for sub, group, active in due:
+    for sub, group in due:
         ident = plan_id(sub)
-        reading, key, error = reads.get(group, ({}, None, 'native: this plan is not signed in here')) if active else ({}, None, 'native: this plan is not signed in here')
+        reading, key, error = reads[group]
         if sub['provider'] == 'anthropic' and (sub_address(sub) or sub.get('organization')) and not quota_resume.login_matches(key or {}, sub_key(sub)):
             reading = {}
         if reading and not usable_week(sub, reading):
@@ -312,7 +419,7 @@ def read_on_clock() -> list:
         saved[ident] = {'attempted_at': quota_resume.now(), 'reading': reading or {'read_at': 0, 'windows': {}, 'source': 'unknown'},
                         'attempts': attempts}
     quota_resume.write_json(quota_resume.state() / 'subscription-readings.json', saved)
-    return []  # home aggregates failed readings before asking once, never a repair job on every machine
+    return []  # an unread plan is shown as not known, never a repair job on every machine
 
 
 def reading_snapshot() -> dict:
@@ -322,8 +429,13 @@ def reading_snapshot() -> dict:
         candidates = [saved.get('reading') or {}, cached_reading(sub)]
         row = max((r for r in candidates if fresh_reading(r) and usable_week(sub, r)), key=lambda r:r['read_at'], default={})
         current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
-        out[plan_id(sub)] = dict(row, current_login={k: current.get(k) or '' for k in ('account','organization')},
-                                access_at=quota_resume.now(), attempted_at=saved.get('attempted_at') or 0)
+        out[plan_id(sub)] = dict(row, plan=sub.get('plan'), profile=sub.get('profile') or '', current_login={k: current.get(k) or '' for k in ('account','organization','organization_name')},
+                                access_at=quota_resume.now(), signed_in=signed_in_here(sub))
+    for folder in login_folders():
+        key = quota_resume.login_key(folder)
+        said = left_out(key, folder) if key['account'] else []
+        if said:
+            out['no side ' + (plan_id(dict(key, provider='anthropic')) if sides() else 'overlay')] = {'said': said}
     return out
 
 
@@ -372,9 +484,8 @@ def placement_plan(provider: str, offers: list) -> dict:
         used = value['used']
         rows.append(dict(value, provider=provider, plan=sub.get('plan'), plan_id=plan_id(sub),
                          account=sample.get('account') or '', organization=sample.get('organization') or '',
-                         floor_pct_left=workers_floor(sub),
-                         headroom=None if used is None else max(0, 100 - used - workers_floor(sub)),
-                         away=False, own_login=False, assumed=False, needs=None))
+                         stop=stop_of(sub), headroom=None if used is None else max(0, stop_of(sub) - used),
+                         services=services_of(sub), away=False, own_login=False, assumed=False, needs=None))
     order_rows(rows)
     return min(eligible_rows(rows), key=allocation_rank, default={})
 
@@ -386,7 +497,7 @@ def placement_matches(selected: dict, offer: dict) -> bool:
     if selected['provider'] == 'anthropic' and not quota_resume.login_matches(row, selected):
         return False
     live = [w for w in quota_resume.counting(row.get('windows') or {}).values() if w.get('resets_at', 0) > quota_resume.now()]
-    return not any(w['pct'] >= 100 - selected['floor_pct_left'] for w in live)
+    return not any(w['pct'] >= selected['stop'] for w in live)
 
 
 def collect_readings(snapshots: list, at: float | None = None) -> dict:
@@ -402,6 +513,12 @@ def collect_readings(snapshots: list, at: float | None = None) -> dict:
                  and quota_resume.login_matches(r.get('current_login') or {}, sub_key(sub))]
         out[ident] = dict(best, available=bool(proof), available_at=max(proof,default=0)) if best else {}
     return out
+
+
+def in_use(sub: dict, snapshots: list) -> bool:
+    """Whether a machine that answered is signed in to this plan."""
+    rows = [snapshot.get(plan_id(sub)) or {} for snapshot in snapshots]
+    return any(r.get('signed_in', quota_resume.login_matches(r.get('current_login') or {}, sub_key(sub))) for r in rows)
 
 
 def record_daily(readings: dict, at: float) -> list:
@@ -456,50 +573,90 @@ def record_daily(readings: dict, at: float) -> list:
     return lines
 
 
-def report_readings(snapshots: list, root: Path, at: float) -> dict:
-    """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
+def report_logins(snapshots: list, root: Path, at: float) -> None:
+    """One line to the leads per login that joined the balance, and per login that is left out, wherever it is signed in. A plan
+    another machine took in is taken in here too: this machine places the work."""
     import obligations
-    readings = collect_readings(snapshots, at)
-    path = quota_resume.state() / 'subscription-aggregate.json'
-    streaks = (quota_resume.read_json(path, {}) or {}).get('_attempts') or {}
-    local = plan_readings()
+    said = {}
+    for snapshot in snapshots:
+        for ident, row in snapshot.items():
+            key, where = row.get('current_login') or {}, row.get('origin') or quota_resume.machine()
+            out = row.get('said') or []
+            if key.get('organization') and plan_id(dict(key, provider='anthropic')) == ident:
+                folder = sub_folder({'provider': 'anthropic', 'profile': row.get('profile')})
+                join(dict(key, seat_tier=row.get('plan')), folder, row.get('profile') or '', where)
+                out, ident = left_out(key, folder), 'no side ' + (ident if sides() else 'overlay')
+            if out:
+                said['subscription-' + ident.replace(' ', '-') + '-' + where] = ('On %s: %s' % (where, out[0]), out[1])
     for sub in load_subs():
-        key = plan_id(sub)
-        old = streaks.get(key) or {}
-        markers = [(s.get(key) or {}).get('attempted_at') or 0 for s in snapshots] + [(local.get(key) or {}).get('attempted_at') or 0]
-        attempted = max((stamp for stamp in markers if 0 < stamp <= at), default=0)
-        if readings[key]:
-            streaks[key] = {'at': max(old.get('at') or 0, attempted), 'failed': 0}
-        elif attempted > (old.get('at') or 0) and attempted - (old.get('at') or 0) >= READ_ATTEMPT_S:
-            streaks[key] = {'at': attempted, 'failed': (old.get('failed') or 0)+1}
-    quota_resume.write_json(path, dict(readings, _attempts=streaks))
+        if at - (sub.get('added') or 0) < 86400:
+            said['subscription-joined-' + plan_id(sub)] = (
+                'New plan in the balance: %s, %s, first seen on %s. Work starts and stops at %d%%, like on every plan.' % (
+                    sub.get('plan'), sub_address(sub), sub.get('added_on'), stop_of(sub)), 'know it; the line ends by itself after a day')
     items = obligations.store_state(root)[0]
-    for sub in load_subs():
-        ident = 'subscription-reading-' + plan_id(sub)
-        old = items.get(ident) or {}
-        if readings[plan_id(sub)]:
-            if old.get('state') in ('open', 'blocked'):
-                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'fresh identified weekly reading obtained'}, blocking=False)
-        elif (streaks.get(plan_id(sub)) or {}).get('failed', 0) >= 2 and old.get('state') not in ('open', 'blocked') and at - (old.get('last_opened_at') or old.get('ts') or 0) >= 86400:
-            label = '%s %s, %s, organization %s' % (sub['provider'], sub.get('plan') or '', sub_address(sub) or 'address unstated', sub.get('organization') or 'unstated')
-            screen = 'Claude Code /usage (Current week, all models)' if sub['provider'] == 'anthropic' else 'ChatGPT Settings > Usage (Codex weekly limit)'
-            obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-reading', 'owner': 'orchestrator',
-                'last_opened_at': at,
-                'item': 'QUESTION FOR SIMON: %s: two hourly attempts and existing local/remote fallbacks supplied no fresh week. Open %s for this plan; send weekly used percent, reset time with timezone, and organization shown.' % (label, screen),
-                'next': 'wait for one answer; record its stated used_pct and at on this exact subscription; no login or reset action'}, blocking=False)
+    for ident, (item, then) in said.items():
+        if (items.get(ident) or {}).get('state') not in ('open', 'blocked'):
+            obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-login', 'owner': 'orchestrator', 'item': item, 'next': then},
+                                  blocking=False)
+    for ident, old in items.items():
+        if old.get('source') == 'subscription-login' and old.get('state') in ('open', 'blocked') and ident not in said:
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'no longer so at the hourly check'}, blocking=False)
+
+
+def services_of(sub: dict) -> str:
+    """The services that run on this plan's login, '' for none."""
+    return ', '.join(sub.get('services') or [])
+
+
+def report_services(readings: dict, root: Path, at: float) -> None:
+    """One line to the leads per plan with a service and window, once until that window resets, while there is time to move the login."""
+    import obligations
+    items, open_now = obligations.store_state(root)[0], set()
+    for sub in filter(services_of, load_subs()):
+        ident, windows = plan_id(sub), quota_resume.counting((readings.get(plan_id(sub)) or {}).get('windows') or {})
+        open_now.add(ident)
+        for name, w in windows.items():
+            if w['pct'] < quota_resume.STOP_PCT - quota_resume.WARN_BEFORE or (w.get('resets_at') or 0) <= at:
+                continue
+            said = [old for old in items.values() if (old.get('source'), old.get('plan_id'), old.get('window')) == ('subscription-service', ident, name)
+                    and abs(old['resets_at'] - w['resets_at']) < 3600]   # a meter words the same reset some seconds apart
+            if said:
+                continue
+            others = [r for r in eligible_rows(decide()['rows']) if r['provider'] == sub['provider'] and not r['services']]
+            best = min(others, key=allocation_rank, default=None)
+            obligations.store_add(root, {
+                't': 'open', 'id': 'subscription-service-%s-%s-%d' % (ident, name, w['resets_at']), 'source': 'subscription-service', 'owner': 'orchestrator',
+                'scope': 'project',   # to the one who talks to him, as the daily report
+                'plan_id': ident, 'window': name, 'resets_at': w['resets_at'],
+                'item': '%s runs on %s, %s: %d%% of its %s is used, it resets %s. Nothing stops for this line; %s.' % (
+                    services_of(sub), sub.get('plan'), sub_address(sub) or 'address unstated', round(w['pct']), quota_resume.window_label(name),
+                    quota_resume.clock(w['resets_at']), 'room is on %s, %s (%d%% used)' % (best['plan'], best['account'] or 'address unstated', round(best['used']))
+                    if best else 'no other plan of this provider is known to have room'),
+                'next': 'tell him in one line that he can move its login to another plan; once moved: python3 ~/.agents/bin/subscription_balance.py '
+                        'service "<name>" "<plan>"'}, blocking=False)
+    for ident, old in items.items():
+        if old.get('source') == 'subscription-service' and old.get('state') in ('open', 'blocked') and (old['resets_at'] <= at or old['plan_id'] not in open_now):
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'that window has reset, or the service runs on another plan'}, blocking=False)
+
+
+NO_QUESTION = ('nobody is asked for a usage number: a plan without a reading shows "not known" in subscription_balance.py status, '
+               'and the daily numbers stand in subscription-daily.json')
+
+
+def report_readings(snapshots: list, root: Path, at: float) -> dict:
+    """Bring the machines' readings together and keep the daily numbers, on the home machine only. An unread plan asks nobody: until
+    30 Dec 2026 it told him to type its use by hand, also for a login no machine was signed in to any more."""
+    import obligations
+    report_logins(snapshots, root, at)
+    readings = collect_readings(snapshots, at)
+    quota_resume.write_json(quota_resume.state() / 'subscription-aggregate.json', readings)
+    report_services(readings, root, at)
+    for ident, old in obligations.store_state(root)[0].items():   # the rows of that time
+        if old.get('source') in ('subscription-reading', 'subscription-daily') and old.get('state') in ('open', 'blocked'):
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': NO_QUESTION}, blocking=False)
     lines = record_daily(readings, at)
-    day = (dt.datetime.fromtimestamp(at).date() - dt.timedelta(days=1)).isoformat()
-    key = 'subscription-daily-' + day
-    if lines:
-        if key not in items:
-            # This is the Top's usage report; explicit scope keeps the config-root default area from absorbing it.
-            obligations.store_add(root, {'t': 'open', 'id': key, 'source': 'subscription-daily', 'owner': 'orchestrator', 'scope': 'project',
-                'item': 'Daily quota for ' + day + '\n' + '\n'.join(line for _, line in lines),
-                'next': 'report these daily measurements; unknown is not a pass'}, blocking=False)
-        for ident, old in items.items():
-            if ident != key and old.get('source') == 'subscription-daily' and old.get('state') in ('open','blocked'):
-                obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'superseded by daily quota report ' + day}, blocking=False)
-    return {'readings': readings, 'daily': [line for _, line in lines], 'unknown': sum(not r for r in readings.values())}
+    return {'readings': readings, 'daily': [line for _, line in lines],
+            'unknown': sum(not readings[plan_id(sub)] and in_use(sub, snapshots) for sub in load_subs())}
 
 
 def eligible_rows(rows: list) -> list:
@@ -507,8 +664,13 @@ def eligible_rows(rows: list) -> list:
             and not r.get('needs') and not r.get('own_login') and not r.get('blocked')]
 
 
+def access_rank(row: dict) -> tuple:
+    """What comes before any number: a plan signed in here, then one without a service on it, then one whose use was read."""
+    return bool(row.get('away')), bool(row.get('services')), bool(row.get('assumed'))
+
+
 def allocation_rank(row: dict) -> tuple:
-    return (bool(row.get('away')), bool(row.get('assumed')), not row.get('loss_before_full'), -row['loss_score'],
+    return (*access_rank(row), not row.get('loss_before_full'), -row['loss_score'],
             row.get('reset_quality') == 'weak', -row['headroom'], row['provider'])
 
 
@@ -531,7 +693,7 @@ def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = 
     best = {provider: next(r for r in usable if r['provider'] == provider) for provider in order}
     if lead in order[1:] and since and 0 <= at - since < LEAD_HOLD_S:
         first, current = best[order[0]], best[lead]
-        same_access = (bool(first.get('away')), bool(first.get('assumed'))) == (bool(current.get('away')), bool(current.get('assumed')))
+        same_access = access_rank(first) == access_rank(current)
         sure_before_weak = first.get('reset_quality') != 'weak' and current.get('reset_quality') == 'weak'
         if same_access and not first['loss_before_full'] and not sure_before_weak and first['loss_score'] <= current['loss_score'] * 1.02:
             order.remove(lead)
@@ -539,42 +701,16 @@ def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = 
     return order
 
 
-def workers_floor(sub: dict) -> float:
-    """The percent no new worker may spend: the sub's floor, or more where it is kept for what already runs. The soft stop reads
-    `floor_pct_left` alone, so what runs on that account goes on."""
-    kept = sub.get('workers_floor_pct_left')
-    return max(float(sub.get('floor_pct_left', 5)), float(kept) if isinstance(kept, (int, float)) and not isinstance(kept, bool) else 0.0)
-
-
-def machine_stop(provider: str, windows: dict, role: str | None = None, identity: dict | None = None) -> str | None:
-    """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live
-    reading; two accounts of one provider are told apart by their weekly reset. Below its floor an account serves only
-    its reserve role. The worker order is one answer for the whole fleet, so it cannot say this: 22 Dec 2026, "Claude
-    first" was right for the servers' account (35% used) and put workers on the Mac's (94% used, floor 50). No reading
-    or no matching account answers None."""
-    live = [w for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
-            and (w.get('resets_at') or 0) > quota_resume.now()]
-    subs = subs_of(provider)  # the windows a machine reports are its default login's
-    identity = identity if identity and identity.get('account') and any(sub_address(s) or s.get('organization') for s in subs) else None
-    if provider == 'anthropic' and identity:
-        subs = [s for s in subs if quota_resume.login_matches(identity, sub_key(s))]
-    if not live or not subs:
-        return None
-    sub = subs[0]
-    if len(subs) > 1 and not identity:
-        weekly = max(w['resets_at'] for w in live)
-        week = 7 * 86400
-        def apart(s):
-            reset = next_weekly(s.get('weekly_reset') or {}) or s.get('resets_at')
-            return min((reset - weekly) % week, (weekly - reset) % week) if reset else week
-        sub = min(subs, key=apart)
-        if apart(sub) > 1800:
-            return None
-    used, floor = max(w['pct'] for w in live), workers_floor(sub)
-    if used < 100 - floor or (role and role == sub.get('reserve_role') and used < 95):
-        return None
-    return '%s account here is %d%% used and keeps %d%%%s' % (
-        RUNTIME[provider], round(used), floor, ' for the %s only' % sub['reserve_role'] if sub.get('reserve_role') else '')
+def machine_stop(provider: str, windows: dict, identity: dict | None = None) -> str | None:
+    """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live reading,
+    `identity` its login. The worker order is one answer for the whole fleet, so it cannot say this. No reading answers None."""
+    if provider == 'anthropic' and (identity or {}).get('account') and not listed(identity) and not fits(identity):
+        return 'the claude login here is on neither the work nor the personal list'
+    used = max((w['pct'] for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
+                and (w.get('resets_at') or 0) > quota_resume.now()), default=None)
+    runtime = RUNTIME[provider]
+    stop = quota_resume.threshold(runtime, plan=identity or quota_resume.plan_key('codex') if provider == 'openai' else identity or {})
+    return None if used is None or used < stop else '%s account here is %d%% used, work stops at %d%%' % (runtime, round(used), stop)
 
 
 def preferred() -> dict:
@@ -585,7 +721,7 @@ def preferred() -> dict:
             or not str(asked.get('words') or '').strip()):
         return {}
     until = asked.get('until')
-    return asked if type(until) in (int, float) and 0 < until - quota_resume.now() <= PREFER_AHEAD_S else {}
+    return asked if type(until) in (int, float) and 0 < until - quota_resume.now() <= quota_resume.OCCASION_S else {}
 
 
 def preference_over() -> bool:
@@ -597,17 +733,17 @@ def decide() -> dict:
     rows = []
     for sub in load_subs():
         r = reading(sub)
-        floor = workers_floor(sub)
-        headroom = None if r['used'] is None else max(0.0, 100.0 - r['used'] - floor)
+        stop = stop_of(sub)
+        headroom = None if r['used'] is None else max(0.0, stop - r['used'])
         drift = (abs(r['weekly_resets_at'] - sub['resets_at']) > 3600 if r.get('weekly_resets_at') and sub.get('resets_at')
                  else False)
         # Claude names the address a login folder is signed in to. No address on file, or none it names, counts as before.
         signed = quota_resume.login_address(sub_folder(sub)) if sub_address(sub) else ''
         here = signed_in_here(sub) if signed else False
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
-                     'floor_pct_left': floor, 'resets_at': r['resets_at'], 'headroom': headroom,
+                     'stop': stop, 'resets_at': r['resets_at'], 'headroom': headroom,
                      'reset_quality': r.get('reset_quality'), 'blocked': r.get('blocked', False),
-                     'reserve_role': sub.get('reserve_role'), 'needs': sub.get('needs'), 'reset_drift': drift,
+                     'needs': sub.get('needs'), 'services': services_of(sub), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
                      'organization': sub_key(sub).get('organization') if sub['provider'] == 'anthropic' else '',
                      'organization_label': quota_resume.login_label(sub_key(sub)) if sub['provider'] == 'anthropic' else '',
@@ -621,14 +757,14 @@ def decide() -> dict:
     lead = ((quota_resume.read_json(identity_path(), {}) or {}).get('workerProviderOrder') or [''])[0]
     order = order_rows(rows, lead, first_since(lead) if lead else 0)
     asked = preferred()
-    if asked.get('provider') in order:  # one at its floor is not in the order: no word of his spends the reserve
+    if asked.get('provider') in order:  # one at its stop is not in the order
         order.sort(key=lambda provider: provider != asked['provider'])
     asks = ['%s: %s' % (r['provider'], r['needs']) for r in rows if r['needs'] and r['headroom']]
     if not order and rows and all(r['used'] is not None for r in rows):
         soonest = min((r['resets_at'] for r in rows if r['resets_at']), default=None)
-        asks.append('every sub is at its floor; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
+        asks.append('every sub is at its stop; soft stop until %s' % (quota_resume.clock(soonest) if soonest else '?'))
     elif not order and rows:
-        asks.append('weekly usage unknown; no measured order (the last order stays in place)')
+        asks.append('no plan has a known week; the last order stays in place')
     return {'rows': rows, 'order': order, 'asks': asks, 'prefer': asked}
 
 
@@ -735,19 +871,19 @@ def cmd_status(args) -> int:
         print('no subscriptions recorded in %s' % subs_path())
         return 1
     for r in decision['rows']:
-        print('%-9s %-5s used %s (%s), floor %d%% left, resets %s, urgency %s%s%s' % (
+        print('%-9s %-5s used %s (%s), stops at %d%%, resets %s, urgency %s%s' % (
             r['provider'], (r['plan'] or '') + (' [' + r['organization_label'] + ']'
                 if r['provider'] == 'anthropic' and quota_resume.split_login(r['account']) else ''),
             '?' if r['used'] is None else '%d%%' % round(r['used']), r['source'],
-            r['floor_pct_left'], quota_resume.clock(r['resets_at']) if r['resets_at'] else '?',
+            r['stop'], quota_resume.clock(r['resets_at']) if r['resets_at'] else '?',
             '-' if r['urgency'] is None else '%.2f%%/h' % r['urgency'],
-            '; below floor: %s only' % r['reserve_role'] if r['headroom'] == 0 and r['reserve_role'] else '',
             '; reset differs from the stated one' if r['reset_drift'] else '')
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
             + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else '')
             + ('; weak reset estimate' if r.get('reset_quality') == 'weak' else '')
-            + ('; at a window floor' if r.get('blocked') else ''))
-    print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at floor)'))
+            + ('; at its stop' if r.get('blocked') else '')
+            + ('; carries %s, last for new work' % r['services'] if r['services'] else ''))
+    print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at their stop)'))
     if decision['prefer']:
         asked = decision['prefer']
         print('asked for first until %s: %s%s' % (quota_resume.clock(asked['until']), asked['provider'],
@@ -755,29 +891,54 @@ def cmd_status(args) -> int:
     for provider, got in sorted(started_workers().items()):
         print('workers started from this machine on %s: %d today, %d in the last 24 h' % (provider, got['today'], got['24h']))
     for ask in decision['asks']:
-        print('needs Simon: ' + ask if 'soft stop' not in ask else 'note: ' + ask)
+        print('note: ' + ask if 'soft stop' in ask or 'last order stays' in ask else 'needs Simon: ' + ask)
     return 0
 
 
 def cmd_prefer(args) -> int:
-    data = quota_resume.read_json(subs_path(), None)
-    if not isinstance(data, dict) or not data.get('subscriptions'):
-        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
-        return 1
-    if args.provider == 'none':
-        data.pop('prefer', None)
-    else:
+    asked = None
+    if args.provider != 'none':
         try:
             until = dt.datetime.fromisoformat((args.until or '').replace('Z', '+00:00'))
         except ValueError:
             until = None
         ahead = until.timestamp() - quota_resume.now() if until and until.tzinfo else 0
-        if not 0 < ahead <= PREFER_AHEAD_S or not (args.words or '').strip():
-            print('prefer needs --until (an ISO time with its zone, at most 14 days ahead) and --words (what he said)', file=sys.stderr)
+        if not 0 < ahead <= quota_resume.OCCASION_S or not (args.words or '').strip():
+            print('prefer needs --until (an ISO time with its zone, at most 7 days ahead) and --words (what he said)', file=sys.stderr)
             return 2
-        data['prefer'] = {'provider': args.provider, 'until': int(until.timestamp()), 'words': args.words.strip()}
-    quota_resume.atomic_file.write_text(subs_path(), json.dumps(data, indent=1, ensure_ascii=False) + '\n',
-                                        mode=subs_path().stat().st_mode & 0o777)  # who may read the list stays as it is
+        asked = {'provider': args.provider, 'until': int(until.timestamp()), 'words': args.words.strip()}
+
+    def write(data):
+        data.pop('prefer', None)
+        return data.update({'prefer': asked} if asked else {}) or True
+    if not change_list(write):
+        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
+        return 1
+    return cmd_apply(argparse.Namespace(dry_run=False, local=True))
+
+
+def cmd_service(args) -> int:
+    """A move is one command: the name leaves the plan it was on."""
+    same = lambda text: str(text or '').casefold() == args.plan.strip().casefold()  # noqa: E731
+    found = [s for s in load_subs() if any(map(same, (s.get('plan'), s.get('organization'), sub_address(s))))]
+    if args.plan != 'none' and len(found) != 1:
+        print('%r names %d plans of the list; use one label or organization of: %s' % (
+            args.plan, len(found), '; '.join('%s [%s]' % (s.get('plan'), s.get('organization') or '?') for s in load_subs())), file=sys.stderr)
+        return 2
+    target = '' if args.plan == 'none' else plan_id(found[0])
+
+    def write(data):
+        for sub in data['subscriptions']:
+            kept = [n for n in sub.pop('services', []) if n.casefold() != args.name.casefold()] + [args.name] * (
+                sub.get('provider') in RUNTIME and plan_id(sub) == target)
+            sub.update({'services': kept} if kept else {})
+        return True
+    print('%s%s runs on: %s' % ('dry run, nothing written: ' if args.dry_run else '', args.name, found[0].get('plan') if target else 'no plan of the list'))
+    if args.dry_run:
+        return 0
+    if not change_list(write):
+        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
+        return 1
     return cmd_apply(argparse.Namespace(dry_run=False, local=True))
 
 
@@ -854,12 +1015,14 @@ def main(argv=None) -> int:
     p.set_defaults(fn=cmd_apply)
     p = sub.add_parser('prefer')
     p.add_argument('provider', choices=[*RUNTIME, 'none'])
-    p.add_argument('--until', help='ISO time with its zone, at most 14 days ahead')
+    p.add_argument('--until', help='ISO time with its zone, at most 7 days ahead')
     p.add_argument('--words', help='what he said')
     p.set_defaults(fn=cmd_prefer)
-    p = sub.add_parser('stop-pct')
-    p.add_argument('provider')
-    p.set_defaults(fn=lambda a: print(stop_pct(a.provider) or 'unset') or 0)
+    p = sub.add_parser('service')
+    p.add_argument('name', help='what runs by itself, in a word or two')
+    p.add_argument('plan', help='label, organization or address of the plan in the list, or none')
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_service)
     args = parser.parse_args(argv)
     return args.fn(args)
 

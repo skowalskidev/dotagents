@@ -6,35 +6,35 @@ and mobile ([limit resets](https://support.claude.com/en/articles/17007452-about
 researched 2026-11-24). Goal (Simon, 2026-12-11): leave the orchestrator and every worker on every
 machine running, spend the plan on purpose up to the limit, and have everything pick up on its own
 after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
-Which subscription the workers spend, floors and reserve roles: `/sk:meta-subscription-load-balance`
-(`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent, and a switch moves
-every running agent on every machine (`bin/subscription_switch.py`).
+Which subscription the workers spend: `/sk:meta-subscription-load-balance` (`bin/subscription_balance.py`); a switch
+moves every running agent on every machine (`bin/subscription_switch.py`).
+A login on the work or personal list joins the balance by itself at its first use, on every machine, and the leads get
+one line. One on neither list starts nothing.
 DO record his standing word for one provider with its end, on each machine: `bin/subscription_balance.py prefer openai --until
-<ISO time with zone> --words "<his words>"`; `prefer none` lifts it. DO spare an account that a running service needs with
-`workers_floor_pct_left` in the local list, never with `floor_pct_left`: that one stops the service too.
+<ISO time with zone> --words "<his words>"`; `prefer none` lifts it.
 TEST: `subscription_balance.py status` prints "asked for first until" while his word holds.
 
 DO order available plans by unused weekly quota at risk: usable weekly headroom squared, divided by hours to the
 observed reset. For weak reset dates, use the earlier of that date and a three-day risk horizon; an unused period's
 moving now-plus-seven-days estimate is no deadline. This is an allocation score, not a forecast of future usage.
 DO give every new worker, reader and helper to the first provider until it cannot take that work; the second is a
-fallback, never a share. Explicit human orders, provider-bound work, capability requirements, floors and reserves
+fallback, never a share. Explicit human orders, provider-bound work, capability requirements and the stop
 keep their existing owners. Ordinary starts recompute the order from the saved readings without a model call.
 DO retain the winning address and organization through new-worker placement. Among machines passing every
 existing admission check, prefer a fresh measured plan with spare capacity by the same weekly loss score.
 Give it every new start while it has room; use machine load to choose among its machines, then fall back when
-it cannot take the work. Explicit placement, platform needs, boundary, machine caps, floors and soft stops
+it cannot take the work. Explicit placement, platform needs, boundary, machine caps and soft stops
 retain their checks. A profile's own folder never borrows the default login's reading. Missing or stale plan
 identity supplies no preference. The existing launch login check verifies the selected organization again.
 TEST: `bin/machine_allocator.test.py` QuotaPlanPlacement covers a fuller plan on the faster machine beside
-a spare plan resetting tomorrow, fallback at capacity, short-window stops, worker floors and boundaries.
+a spare plan resetting tomorrow, fallback at capacity, short-window stops and boundaries.
 DO prefer spare weekly quota immediately when another usable plan is over 80% used. No near-tie hold applies
 there. Otherwise a near score tie may retain the current leader for at most five minutes after its actual change;
 a sure deadline wins an exact tie before larger spare quota, and short-window changes never supply weekly urgency.
 DO label an unidentified week unknown and an assumed post-reset zero assumed, including launch explanations.
 A short limit can restrict admission but cannot become the week. Codex readers retain the native window duration.
 TEST: `bin/subscription_balance.test.py` covers bounded holds, spare-versus-full priority, short-only readings,
-weak unused dates, explicit preference and worker-only floors; the existing worker launcher owns strict fallback.
+weak unused dates and explicit preference; the existing worker launcher owns strict fallback.
 
 ## Read the meter
 
@@ -47,20 +47,16 @@ same-boundary snapshots already brought back by hourly checks. A week older than
 weekly identity is unknown; an unused native week with no reset is measured zero with a weak unknown deadline.
 DO keep where a number was read separate from where that plan is usable now. A remote snapshot names its
 current address and organization beside each reading; provenance alone never promotes an away plan.
-DO queue one open question per unread subscription at home only after two hourly attempts in a row supplied
-no fresh reading, keyed by provider, address, organization and plan. Before then leave usage unknown, without a question.
-Name the usage screen and ask for weekly used percent, reset with timezone and organization. No repeat while
-open; a fresh identified local, remote or manual reading closes it. Never sign in or consume a reset to read it.
-DO allow at most one question per plan in 24 hours from its last opening, even after it closed. A failed reading
-before that remains unknown without another question.
-DO queue one daily report at the first home check after midnight, reporting the completed local day with one
-line per plan. Its key is the day; opening it closes older daily reports, preserving their evidence in the queue.
+DON'T ask Simon for a usage number, and open no row for an unread plan or for the day's numbers. `status` shows such a plan as
+"not known since <when>"; the next reading of a chat or machine on that login fills it. Never sign in or consume a reset to read it.
+DO try and count only a plan some machine is signed in to; one that no login uses any more stays in the list and costs no hourly try.
+DO keep the day's numbers per plan in `state/quota/subscription-daily.json` at each home check.
 Retain each observed usage drop and changed reset date separately. Report last observed unused share and
 the measurement gap; a changed date alone proves no reset. An estimate over 20% beside another plan over 80%
 is an estimated miss only with readings at most six hours apart. A longer gap is unknown for both pass and miss,
 including providers whose period can refresh early. Exact loss remains unknown, never a pass by default.
 TEST: `bin/subscription_balance.test.py` covers the hourly clock, two organizations, failed native reads,
-fresh remote fallback, one open question, daily reset transitions and event age independent of file modification.
+fresh remote fallback, an unread plan that asks nobody, daily reset transitions and event age independent of file modification.
 
 Simon's words, 2026-12-11: "i hope you researched online how to check codex and claude usage because you need to know when to
 stop".
@@ -98,10 +94,16 @@ DON'T switch a session or worker to API billing or another paid route to keep go
 
 Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so that workers etc can keep checking".
 
-NUMBER: 95 percent of any limit that holds for the session's model (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
-until that window's reset. The weekly window and a "Heads up" pace warning count the same.
-DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --hours <until his time> --words "<what he typed>"`. It holds for this
-machine and ends by itself. His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
+NUMBER: 95 percent of any limit that holds for the session's model, for every plan, on every machine, to start work and to stop
+it (`STOP_PCT`), until that window's reset. The last points pay for saving the work. The weekly window and a "Heads up" pace warning count the same.
+DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --words "<what he typed>"`. It holds for the one plan he
+means (`--runtime`, `--account`; default the one signed in) and ends when its week resets, or at `--hours`.
+A plan that also carries a service (a bot that runs by itself) comes last for new work, up to the same stop. Ten points before it the
+lead gets one line per reset: he can move the bot's login. After a move: `subscription_balance.py service "<name>" "<plan>"`.
+His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
+An order for an occasion ends with it, after 7 days at most (`OCCASION_S`), and passes to nothing else. One that holds back a merge,
+money, access, a message or production stands until he lifts it, and so does an unclear one.
+`learning_durability.py sweep` lists every order that stands on a machine.
 The hooks enforce it, so no session polls the meter:
 - A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
   commit and push it, write the return point into the living plan, run
@@ -110,8 +112,13 @@ The hooks enforce it, so no session polls the meter:
   machine, Herdr terminal, branch, head, unpushed count, plan path and reset time.
 - PreToolUse denies new heavy work: Agent/Task, `worker_launch.py`, `claude -p`, `codex exec`,
   `hc run`, leased builds. Finishing, committing and pushing stay allowed. Each launch is judged on the
-  subscription it spends: a `codex exec` reads the Codex meter, so a full Claude week never blocks a Codex
+  subscription it spends: a `codex exec`, `review` or `resume` reads the Codex meter, so a full Claude week never blocks a Codex
   read (the fix for a Slack read refused at Claude 95% with Codex at 18%).
+- Past its limit Codex draws paid credits by itself ([Codex pricing](https://learn.chatgpt.com/docs/pricing)). An unread Codex meter
+  starts nothing on Codex, in the hook and in its launcher, which reads it anew at each start: another machine may have used the same
+  login since. From 98% on, a running chat gets every tool call, prompt, compaction and
+  continued turn refused (`credit_answer`), but for the one command the stop names: it saves that chat once, unfinished work too. A request already under way still finishes, and a Codex opened past the launcher has no guard:
+  no Codex hook can hold back a model request ([Codex hooks](https://learn.chatgpt.com/docs/hooks)).
 - An orchestrator sends `PAUSE` with `SendMessage` to any worker that runs outside this config's hooks.
 DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
 reading, read the meter page every 30 to 60 minutes of agent work.
@@ -188,8 +195,10 @@ earliest pending reset plus 2 minutes:
 - macOS: a one-shot LaunchAgent `com.agents.quota-resume` (calendar time plus RunAtLoad, so a sleep
   or power-off is caught at wake or login). It removes itself after the last resume. It runs
   `resume --fanout`, which also runs `resume` on every connected Herdr machine.
-- Linux: a `systemd-run --user --on-calendar` transient timer, gone once fired; user linger keeps it
-  running logged out. The Mac fan-out covers a reboot in between.
+- Linux: a systemd user timer in a file with `Persistent=true`, so a reboot keeps it and a reset missed while the box was
+  off runs at boot. It goes with the last resume; user linger keeps it running logged out.
+A lead that is idle when its login reaches the stop has no tool call or prompt to save itself at, so `save-leads` saves it.
+One whose terminal is closed after that stays closed, unless the machine restarted in between.
 `resume` takes a lock and resumes each due checkpoint exactly once: skipped when Claude Code's own
 in-session auto-continue already took it (transcript written after the reset;
 [wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode.md)), `hc send
