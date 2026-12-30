@@ -26,9 +26,15 @@ optional `capabilities`, `alsoServes` (capabilities this route also answers, lis
 serve) and optional `requires` ({"claudeAccount": <email or identity-overlay key>}).
 
 A route's optional `quietWindow` ({"minutes": [start, end], "reason", "projects"?, "tools"?, "hosts"?,
-"clis"?, "scripts"?}) is a fact about the route: in those minutes of every hour, UTC, both inclusive, the project's own
-monitor runs and shares the provider's rate limit. `resolve` and `run` print it, nothing refuses: a read then is undone an
-hour later. `run --wait` sleeps it out; scheduled readers (data_broker.py, guarded_rollback.py) wait by themselves.
+"clis"?, "scripts"?}) names minutes of every hour, UTC, both inclusive, when the route must not be used: e.g. a
+project's own monitor sweeps then and shares the provider's rate limit. `run` refuses with exit 75 inside
+it (or sleeps it out with --wait), and hooks/work-resource-guard.sh denies the route's MCP tools through
+`guard-facts` and network-capable shell invocations through `quiet-command`: calls naming one of
+`hosts`, invoking one of `clis`, running one of the package `scripts`, or consuming the route's key variable. Proven offline text commands
+pass, a local git commit and text it takes from an offline substitution included; unknown scripts and
+every other substitution retain the check. `projects` limits it to sessions in those
+projects; `tools` to those MCP tools.
+No window, no change.
 
 A route's `secret` is hybrid: `store: local` (the default) names a key file and variable names,
 `store: vault` names a Supabase Vault secret, the local-key route that reads it (`via`), the
@@ -47,19 +53,27 @@ Usage:
   connector_registry.py resolve CAPABILITY [--cwd DIR] [--claude-account EMAIL] [--json]
   connector_registry.py record PROVIDER ROUTE ok|fail [--reason TEXT] [--by WHO] [--cwd DIR]
   connector_registry.py run PROVIDER ROUTE [--cwd DIR] [--wait] -- CMD...   CMD with the route's key in its env;
-                                                      --wait sleeps out the route's quietWindow first
+                                                      exit 75 inside the route's quietWindow (--wait sleeps it out)
+  connector_registry.py quiet-check MCP_TOOL [--cwd DIR]   exit 75 naming the resume minute while the MCP
+                                                      tool's route is in its quietWindow, else exit 0
+  connector_registry.py quiet-command [--cwd DIR] < CMD   exit 75 naming the resume minute while a shell
+                                                      command reaches a route in its quietWindow (its hosts,
+                                                      clis or key variable), else exit 0
   connector_registry.py list [--json]                 every provider, capability and route, per root
   connector_registry.py validate DIR                   exit 1 unless THIS engine reads every file in a candidate root
   connector_registry.py migrate --from DIR [--write] [--provider-map JSON]
   connector_registry.py check-migration --from DIR    every legacy manifest field is reachable here
 """
 import argparse
+import ast
+import builtins
 import contextlib
 import datetime
 import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -86,6 +100,7 @@ STORES = ('local', 'vault')  # where a route's key lives: a local key file, or a
 VIA = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_.@-]+$')  # provider/route of the route that reads the vault
 VAULT_API = os.environ.get('AGENT_VAULT_API', 'https://api.supabase.com/v1/projects/')
 QUIET_NOW_ENV = 'AGENT_QUIET_NOW'  # an ISO time standing in for now: tests and dry checks of a window
+QUIET_EXIT = 75  # EX_TEMPFAIL: retry later, the same code bin/local-capacity.py uses for "wait and resume"
 QUIET_KEYS = ('minutes', 'reason', 'projects', 'tools', 'hosts', 'clis', 'scripts', '_comment')
 
 
@@ -629,18 +644,22 @@ def name_boundaries(name, roots=None):
     return sorted(found)
 
 
-def guard_facts(name, cwd, remote=None, roots=None, identity=None):
+def guard_facts(name, cwd, remote=None, roots=None, identity=None, tool=None, at=None):
     """What the boundary guard needs for one connector name: boundaries + this repo's write policy,
+    plus `quiet`, the deny message while TOOL (mcp__<name>__<tool>) is inside its route's quietWindow,
     and `session`/`profile`, the boundary and profile of this repo (both '' when two profiles match it)."""
     identity = read_identity() if identity is None else identity
     roots = load_all(identity) if roots is None else roots
     remote = origin(cwd) if remote is None else remote
-    facts = {'boundaries': name_boundaries(name, roots), 'readOnly': None, 'gated': None,
+    facts = {'boundaries': name_boundaries(name, roots), 'readOnly': None, 'gated': None, 'quiet': '',
              'session': '', 'profile': ''}
     try:
         facts['profile'], facts['session'] = session_profile(remote, identity, cwd, roots)
     except RegistryError:
         pass
+    if tool:
+        facts['quiet'] = mcp_quiet('mcp__' + name + '__' + tool, cwd, remote=remote, roots=roots,
+                                   identity=identity, at=at)
     try:
         _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
     except RegistryError:
@@ -1105,6 +1124,14 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
 
 # ---------------------------------------------------------------------------- quiet windows
 
+class QuietWindow(RegistryError):
+    """A route's quietWindow is in effect; `resume` is the UTC time it ends."""
+
+    def __init__(self, message, resume):
+        super().__init__(message)
+        self.resume = resume
+
+
 def quiet_now():
     """Now, UTC, or the AGENT_QUIET_NOW stand-in (tests and dry checks)."""
     raw = os.environ.get(QUIET_NOW_ENV, '').strip()
@@ -1138,11 +1165,11 @@ def quiet_resume(window, at, project=None, tool=None):
     return at.replace(second=0, microsecond=0) + datetime.timedelta(minutes=ahead)
 
 
-def quiet_message(label, window, resume, at):
+def quiet_message(label, window, resume, at, hint='connector_registry.py run --wait sleeps it out.'):
     wait = max(1, int(round((resume - at).total_seconds() / 60.0)))
     reason = window.get('reason') or 'declared in the connector registry'
-    return ('%s is in its quiet window %s (%s), over at :%02d UTC (about %d min); keep heavy or repeated reads out of it. '
-            'run --wait sleeps it out.' % (label, window_label(window), reason, resume.minute, wait))
+    return ('%s is in its quiet window %s (%s). Wait until :%02d UTC (about %d min), then run it; '
+            'nothing ran. %s' % (label, window_label(window), reason, resume.minute, wait, hint))
 
 
 def route_windows(root, route):
@@ -1175,7 +1202,168 @@ def quiet_wait_until(windows, at, project=None):
     return at
 
 
+def mcp_quiet(tool_name, cwd, remote=None, roots=None, identity=None, at=None):
+    """The deny message for an mcp__<server>__<tool> call while its route's window is in effect, else ''.
+
+    The route is this project's connector named <server>, else a same-boundary route of that name
+    (as guard_facts finds the write policy)."""
+    if not tool_name.startswith('mcp__') or '__' not in tool_name[5:]:
+        return ''
+    server, tool = tool_name[5:].split('__', 1)
+    roots = load_all(identity) if roots is None else roots
+    try:
+        _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
+    except RegistryError:
+        return ''
+    project = manifest.get('project')
+    record = next((item for item in manifest.get('connectors', []) if item['name'] == server), None)
+    if record is None:
+        record = next((connector_view(route) for root in roots if in_session(root, boundary)
+                       for route in flat_routes(root) if route['name'] == server), None)
+    window = (record or {}).get('quietWindow')
+    at = at or quiet_now()
+    resume = quiet_resume(window, at, project, tool)
+    if resume is None:
+        return ''
+    return quiet_message(tool_name + ' (route ' + record['provider'] + '/' + record['route'] + ')',
+                         window, resume, at, hint='Do other work meanwhile; never reach the same data another way.')
+
+
+OFFLINE_COMMANDS = {'rg', 'grep', 'cat', 'head', 'tail', 'wc', 'echo', 'printf', 'true', 'false', 'ls', 'pwd', 'cut', 'tr',
+                    'date', 'sort'}
+OFFLINE_GIT = {'diff', 'show', 'log', 'status', 'blame', 'grep', 'rev-parse', 'ls-files', 'add', 'commit'}
+REGISTRY_READS = {'show', 'resolve', 'record'}  # they read or write the local registry files and reach nothing
+# Programs that stay under the check but never run a file another part of the command wrote.
+RUNS_NO_FILE = {'mkdir', 'rm', 'touch', 'chmod'}
+SUBSTITUTED = 'SUBSTITUTED_TEXT'  # stands for the output of a substitution that reaches nothing
 CLI_WORD = r'(?:^|[\s;&|(`$])(?:\S*/)?%s(?=\s|$)'
+
+
+def offline_python(words):
+    """Prove a small text-only Python -c program offline; unknown code keeps the quiet gate."""
+    if len(words) != 3 or words[1] != '-c':
+        return False
+    try:
+        tree = ast.parse(words[2])
+    except SyntaxError:
+        return False
+    nodes = (ast.Module, ast.Expr, ast.Assign, ast.Name, ast.Load, ast.Store, ast.Constant,
+             ast.Call, ast.Attribute, ast.keyword, ast.ImportFrom, ast.alias, ast.List, ast.Tuple,
+             ast.Dict, ast.BinOp, ast.Add, ast.Subscript, ast.Slice, ast.For, ast.With, ast.withitem,
+             ast.Assert, ast.Compare, ast.Eq, ast.NotEq, ast.In, ast.NotIn, ast.Gt, ast.GtE)
+    assigned = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)}
+    safe_names = {'print', 'Path', 'str', 'len', 'open'}
+    if assigned & (set(vars(builtins)) | safe_names):
+        return False
+    for node in ast.walk(tree):
+        if not isinstance(node, nodes):
+            return False
+        if isinstance(node, ast.ImportFrom) and (node.module != 'pathlib' or
+                any(alias.name != 'Path' or alias.asname for alias in node.names)):
+            return False
+        if isinstance(node, ast.Name) and node.id not in assigned | safe_names:
+            return False
+        if isinstance(node, ast.Attribute) and node.attr.startswith('__'):
+            return False
+        if isinstance(node, ast.Call):
+            call = node.func
+            if isinstance(call, ast.Name) and call.id in safe_names:
+                continue
+            if isinstance(call, ast.Attribute) and call.attr in {'read_text', 'write_text', 'replace', 'split', 'join',
+                                                                 'read', 'write', 'count'}:
+                continue
+            return False
+    return True
+
+
+HEREDOC_START = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_]\w*)\1")
+
+
+def strip_data_heredocs(command):
+    """(COMMAND without the heredoc bodies that are only data, True when a file edit was left out).
+
+    Data: what `cat` writes, and Python on stdin that offline_python proves only edits files. Only a quoted
+    delimiter, or a `cat` body with no command substitution, is literal; any other consumer (an interpreter, a
+    shell) keeps its body, since that body is the code that runs.
+    """
+    lines, out, i, edited = command.split('\n'), [], 0, False
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        i += 1
+        start = HEREDOC_START.search(line)
+        if not start or (start.start() and line[start.start() - 1] == '<'):
+            continue
+        end = next((j for j in range(i, len(lines)) if lines[j].strip() == start[2]), None)
+        if end is None:
+            continue
+        body = '\n'.join(lines[i:end])
+        head = re.split(r'[;&|(]', line[:start.start()])[-1]
+        consumer = head.split()
+        while consumer and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', consumer[0]):
+            consumer.pop(0)
+        if not consumer:
+            continue
+        name = Path(consumer[0]).name
+        if name == 'cat' and (start[1] or not any(mark in body for mark in ('$(', '`'))):
+            out[-1] = line[:start.start()] + '<<.' + line[start.end():]  # a second pass must not pair it again
+            i = end + 1
+        elif (name in {'python', 'python3'} and start[1] and set(consumer[1:]) <= {'-', '-I'}
+              and offline_python([name, '-c', body])):
+            out[-1] = line[:start.start() - len(head)] + ' true ' + line[start.end():]
+            i, edited = end + 1, True
+    return '\n'.join(out), edited
+
+
+def sed_executes(words):
+    """True when a sed call can run a command: GNU's `e` command or `s///e` flag, or an unseen -f script."""
+    for word in words[1:]:
+        if word in {'-f', '--file'} or word.startswith('--file='):
+            return True
+        if re.search(r'(?:^|[;{}\n])\s*e(?:\s|;|$)', word) or re.search(r's(.).*?\1.*?\1[gpIiMm0-9]*e', word, re.S):
+            return True
+    return False
+
+
+def registry_wait(words):
+    """Prove one registry run --wait invocation, with only the observed timeout/loop prefixes."""
+    words=list(words)
+    if words[:1]==['do']:
+        words=words[1:]
+    if words and Path(words[0]).name=='timeout':
+        if len(words)<3 or not re.fullmatch(r'[1-9][0-9]*(?:[smhd])?',words[1]):
+            return False
+        words=words[2:]
+    if not words:
+        return False
+    if Path(words[0]).name in {'python','python3'}:
+        words=words[1:]
+    if len(words)<2 or Path(words[0]).name!='connector_registry.py' or words[1]!='run' or '--' not in words[2:]:
+        return False
+    prefix=words[2:words.index('--',2)]
+    if (len(prefix)==3 and prefix.count('--wait')==1 and
+            all(re.fullmatch(r'[A-Za-z0-9_.-]+',word) and not word.startswith('-')
+                for word in prefix if word!='--wait')):
+        return ('registry-wait', *(word for word in prefix if word!='--wait'))
+    return False
+
+
+def offline_substitutions(text):
+    """TEXT with each `$(...)` that is proven offline replaced by a word, else None.
+
+    From the inside out; one that holds a bracket or a backtick is not read."""
+    while True:
+        found = re.search(r'\$\(([^()`]*)\)', text)
+        if not found:
+            return None if '$(' in text else text
+        if quiet_commands(found[1]):
+            return None
+        text = text[:found.start()] + SUBSTITUTED + text[found.end():]
+
+
+def takes_text(words):
+    """True when substituted text is only data to WORDS: a print, or a git commit (its message)."""
+    return Path(words[0]).name in {'echo', 'printf'} or (Path(words[0]).name == 'git' and words[1:2] == ['commit'])
 
 
 def unwrapped(words):
@@ -1189,6 +1377,215 @@ def unwrapped(words):
         else:
             break
     return words
+
+
+def offline_filter(words):
+    """True when an OFFLINE_COMMANDS call only reads and prints: `rg --pre` runs a program, `sort -o` writes a file."""
+    name = Path(words[0]).name
+    if name == 'rg':
+        return not any(word.startswith('--pre') for word in words[1:])
+    if name == 'sort':
+        return not any(word.startswith(('--output', '--compress-program')) or re.match(r'-[A-Za-z]*o', word)
+                       for word in words[1:])
+    return name in OFFLINE_COMMANDS
+
+
+def runs_no_file(words):
+    """True when this call cannot execute what the command wrote: a syntax check, a file chore or a GitHub read."""
+    name, rest = Path(words[0]).name, words[1:]
+    return (name in RUNS_NO_FILE
+            or ((name in {'bash', 'sh', 'zsh'} and rest[:1] == ['-n'] or name == 'node' and rest[:1] == ['--check'])
+                and not any(word.startswith(('-', '+')) for word in rest[1:]))  # `--require` would run a file
+            or (name in {'python', 'python3'} and [w for w in rest if w != '-I'][:2] == ['-m', 'py_compile'])
+            or (name == 'gh' and rest[:1] in (['pr'], ['run'], ['issue']) and rest[1:2] in (['view'], ['list'], ['checks'])))
+
+
+def writes_a_file(tokens):
+    """True when an output or input redirection can carry one command's text to a file another runs."""
+    for i, token in enumerate(tokens):
+        if not token or not set(token) <= set('<>&|') or not set(token) & set('<>'):
+            continue
+        following = tokens[i + 1] if i + 1 < len(tokens) else ''
+        if following == '/dev/null' or (token.endswith('&') and re.fullmatch(r'\d+|-', following)):
+            continue
+        return True
+    return False
+
+
+def quiet_commands(command, edited=False):
+    """Return executable segments; substitutions or an unparsed shell retain conservative checking."""
+    # A quoted delimiter proves the shell does not evaluate the Python text. Match the WHOLE command
+    # so a suffix cannot borrow this exception; the AST proof rejects imports/calls that reach a network.
+    heredoc = re.fullmatch(r"\s*(?:\S*/)?(python3?)\s+-\s*<<\s*(['\"])([A-Za-z_]\w*)\2\s*\n(.*?)\n\3\s*",
+                           command, re.S)
+    if heredoc and offline_python([heredoc[1], '-c', heredoc[4]]):
+        return []
+    # A notes or file write through `cat <<EOF` is data; every fallback below still returns the
+    # ORIGINAL command, so a later `bash written.sh` sees the written text.
+    text, left_out = strip_data_heredocs(command)
+    edited = edited or left_out  # carried into the pass over the text without substitutions
+    if '$(' in text:
+        plain = offline_substitutions(text)
+        left = [(command, None)] if plain is None else quiet_commands(plain, edited)
+        # A command that is left and saw the text, or may run a file with it, is judged on the whole command.
+        return [(command, None)] if any(kind is None or SUBSTITUTED in said for said, kind in left) else left
+    if any(mark in text for mark in ('$(', '`', '<(', '>(', '/dev/tcp/', '/dev/udp/')):
+        return [(command, None)]
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars=';&|()<>\n')
+        lexer.whitespace = ' \t\r'
+        tokens = list(lexer)
+    except ValueError:
+        return [(command, None)]
+    pipelines, segments, words = [], [], []
+    pending_pipe = False
+    for token in tokens + [';']:
+        if token and all(char in ';&|()\n' for char in token):
+            if not token.strip('\n') and pending_pipe and not words:
+                continue
+            if words:
+                segments.append(words)
+                words = []
+            pending_pipe = token.strip('\n') in {'|', '|&'}
+            if not pending_pipe:
+                if segments:
+                    pipelines.append(segments)
+                segments = []
+        else:
+            words.append(token)
+            pending_pipe = False
+    assignments = []
+    result = []
+    runs_a_file = False
+    for segments in pipelines:
+        pipeline_text = ' | '.join(' '.join(words) for words in segments)
+        for words in segments:
+            while words and re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0]):
+                assignments.append(words.pop(0))
+            if not words:
+                continue
+            executable = Path(words[0]).name
+            if any(SUBSTITUTED in word for word in words) and not takes_text(words):
+                result.append((' '.join(assignments + [pipeline_text]), None))
+                runs_a_file = True
+                continue
+            # Only the guarded invocation delegates its window check. Unknown pipeline consumers
+            # keep the producer text, so a pipe cannot move a second service call outside the wait.
+            guarded = registry_wait(words)
+            offline_pipe = all(other is words or
+                               (other and offline_filter(other))
+                               for other in segments)
+            if guarded and segments[0] is words and offline_pipe:
+                result.append((' '.join(assignments+[pipeline_text]),guarded))
+                continue
+            if words[:1]==['do']:
+                words=words[1:]
+            words = unwrapped(words)
+            executable = Path(words[0]).name if words else ''
+            if executable=='cd' and len(words)==2 and not any(c in words[1] for c in '<>'):
+                continue
+            if words==['done']:
+                continue
+            if words and offline_filter(words):
+                continue
+            git_hook = any(word in {'--ext-diff', '--textconv'} for word in words[1:]) or any(
+                assignment.startswith(('GIT_EXTERNAL_DIFF=', 'GIT_CONFIG', 'GIT_PAGER=', 'PAGER=', 'GIT_EDITOR=', 'EDITOR=', 'VISUAL='))
+                for assignment in assignments)
+            if executable == 'git' and len(words) > 1 and words[1] in OFFLINE_GIT and not git_hook:
+                continue
+            if executable == 'sed' and not sed_executes(words):
+                continue
+            if executable in {'python', 'python3'} and offline_python(words):
+                continue
+            call = words[1:] if executable in {'python', 'python3'} else words
+            if len(call) > 1 and Path(call[0]).name == 'connector_registry.py' and (
+                    call[1] in REGISTRY_READS or ('--help' in call[2:] and '--' not in call)):
+                continue
+            # A consumer can execute a producer's text (bash, xargs, node, etc.). Never discard that
+            # marker merely because its producer is offline; entirely offline pipelines still pass.
+            result.append((' '.join(assignments + [pipeline_text]), executable))
+            if executable != 'for' and not (words and runs_no_file(words)):
+                runs_a_file = True
+    if runs_a_file and (edited or writes_a_file(tokens)):
+        # Redirections can write an offline producer's text to a script a later command executes.
+        # Without a shell dataflow proof, preserve the whole command when it has an unknown consumer.
+        return [(command, None)]
+    return result
+
+
+def shell_strings(command):
+    """What each `sh -c '...'` statement of COMMAND runs, judged as a command of its own.
+
+    A whole command that is judged as typed hides the first word of such a string behind its quote, so this only adds
+    to what is checked."""
+    try:
+        lexer = shlex.shlex(strip_data_heredocs(command)[0], posix=True, punctuation_chars=';&|()<>\n')
+        lexer.whitespace = ' \t\r'
+        tokens = list(lexer)
+    except ValueError:
+        return []
+    found, words = [], []
+    for token in tokens + [';']:
+        if not (token and all(char in ';&|()\n' for char in token)):
+            words.append(token)
+            continue
+        while words and (words[0] in {'do', 'then', 'else'} or re.match(r'^[A-Za-z_][A-Za-z0-9_]*=', words[0])):
+            words = words[1:]
+        words = unwrapped(words)
+        if len(words) > 2 and Path(words[0]).name in {'bash', 'sh', 'zsh'} and words[1] in {'-c', '-lc'}:
+            found += quiet_commands(words[2])
+        words = []
+    return found
+
+
+def command_marks(route):
+    """[(kind, text)] a shell command names to reach ROUTE: its window's hosts and clis, its key variables."""
+    window = route.get('quietWindow') or {}
+    marks = [('host', h) for h in window.get('hosts') or []] + [('cli', c) for c in window.get('clis') or []]
+    marks += [('script', s) for s in window.get('scripts') or []]
+    secret = secret_location(route) or {}
+    if secret.get('store') == 'local':  # the variable, never the file: one key file often serves many routes
+        marks += [('key variable', v) for v in secret.get('var') or []]
+    return marks
+
+
+# A quiet window guards the PRODUCTION project, so a command aimed only at a local stack never reaches it.
+LOCAL_TARGET = re.compile(r'(?:\blocalhost\b|\b127\.0\.0\.1\b|\b0\.0\.0\.0\b|\[::1\]|\bhost\.docker\.internal\b)')
+# Each CLI's subcommands that act on the local stack by default; a remote flag sends any of them out.
+LOCAL_CLI = {'supabase': {
+    'subcommands': {('start',), ('stop',), ('status',), ('init',), ('help',), ('migration', 'new'),
+                    ('migration', 'up'), ('functions', 'serve'), ('functions', 'new'), ('db', 'reset'),
+                    ('db', 'diff'), ('db', 'lint'), ('db', 'start'), ('test', 'db')},
+    'remote_flags': ('--linked', '--project-ref', '--project-id'),
+    'value_flags': ('--workdir', '--network-id', '--profile', '--dns-resolver', '--output', '-o', '--output-format',
+                    '--agent')}}
+
+
+def cli_stays_local(cli, rest):
+    """True when the CLI call whose arguments start REST acts only on the local stack (LOCAL_CLI)."""
+    local = LOCAL_CLI.get(cli)
+    if not local:
+        return False
+    plain = re.sub(r'(?:(?<=\s)\d ?)?[<>]+&? ?[^\s;&|()<>]*', ' ', rest)  # a redirection is no argument
+    words = re.split(r'[;&|)\n]', plain, maxsplit=1)[0].split()
+    if any(word.split('=')[0] in local['remote_flags'] for word in words):
+        return False
+    for i, word in enumerate(words):
+        if word.split('=')[0] == '--db-url':
+            value = word.partition('=')[2] or (words[i + 1] if i + 1 < len(words) else '')
+            if not LOCAL_TARGET.search(value):
+                return False
+    path, value = [], False
+    for word in words:
+        if word.startswith('-'):
+            if path:
+                break
+            value = word in local['value_flags']  # a global flag before the subcommand
+        elif value:
+            value = False
+        else:
+            path.append(word)
+    return not path or '--local' in words or any(tuple(path[:len(sub)]) == sub for sub in local['subcommands'])
 
 
 # `docker exec [options] CONTAINER` with nothing between it and the program.
@@ -1300,6 +1697,117 @@ def without_local_psql(command):
     return re.sub(CLI_WORD % 'psql', lambda m: m[0].replace('psql', 'local-sql') if local(m) else m[0], command)
 
 
+# A folder that shares the program's name, as an argument of a program that only takes paths and prints none of them
+# (24 Dec 2026: `git add supabase ...` was refused as a call to the service in three commits of one day).
+PATH_ONLY = re.compile(r'(?:^|[;&|(\n])\s*(?:git(?:\s+-C\s+[\w./~-]+)?\s+(?:add|commit|mv|rm|restore)|cd|mkdir|cp|mv|rm)\s(?:[^;&|\n`$<>()]|\$\w+)*')
+
+
+# What follows `--` of a git read is a path, also inside `bash -c '...'`.
+GIT_PATHS = re.compile(r"""((?:^|[;&|(\n]|\b(?:bash|sh)\s+-l?c\s+['"])\s*(?:(?:timeout|nice)\s+(?:-n\s*)?\d+[smh]?\s+)?"""
+                       r"""git(?:\s+-C\s+[\w./~-]+)?\s+(?:grep|log|diff|show|ls-files)\s"""
+                       r"""(?:'[^'\n]*'|"[^"$`\n]*"|\$\w+|[^;&|\n`$<>()'"])*?\s--)((?:[ \t]+(?:'[^'\n]*'|[\w./:!*^-]+))+)""")
+JS_IMPORT = re.compile(r'\bimport\s*\{[^{}]*\}\s*from\b')
+
+
+def without_paths(cli, text):
+    """TEXT with CLI blanked where it can only be a path or an imported name."""
+    bare = r'(?<=[\s{,])%s(?=[\s,}]|$)' % re.escape(cli)
+    text = JS_IMPORT.sub(lambda m: re.sub(bare, 'a-name', m[0]), text)
+    text = GIT_PATHS.sub(lambda m: m[1] + re.sub(r"'[^']*'|" + bare, lambda w: w[0] if w[0][0] == "'" else 'a-folder', m[2]),
+                         text)
+    return PATH_ONLY.sub(lambda m: re.sub(r'(?<=\s)%s(?=\s|$)' % re.escape(cli), 'a-folder', m[0]), text)
+
+
+def names_host(host, text):
+    """True when TEXT names HOST or a host below it; a longer name that only starts the same (.co, .com) is another host."""
+    return bool(re.search(re.escape(host) + r'(?!\.?[A-Za-z0-9-])', text))
+
+
+def key_consumed(var, candidate, hosts):
+    """True when a statement of CANDIDATE hands VAR to a process that is not aimed only at a local stack.
+
+    Consumption is an expansion ($VAR), an assignment (VAR=) or an environment read in inline code
+    (process.env.VAR, os.environ['VAR'], Deno.env.get('VAR')); a bare name is text.
+    """
+    name = re.escape(var)
+    used = re.compile(r'\$\{?%s\b|(?:^|[\s(])%s=|env[A-Za-z]*\W{0,3}(?:get\W{1,3})?%s\b' % (name, name, name))
+    for statement in re.split(r';|&&|\|\||\n', candidate):
+        if not used.search(statement):
+            continue
+        if LOCAL_TARGET.search(statement) and not any(names_host(host, statement) for host in hosts):
+            continue
+        return True
+    return False
+
+
+# A package manager running one script by its whole name; `run` may be left out except with npm, whose own words it would be.
+PACKAGE_SCRIPT = (r'(?:^|[\s/;&|(])(?:npm\s+(?:-\S+\s+|--prefix\s+\S+\s+)*(?:run|run-script)|(?:pnpm|yarn|bun)(?:\s+-\S+)*(?:\s+run)?)'
+                  r'(?:\s+-\S+)*\s+%s(?=$|[\s;&|)])')
+
+
+def mark_reaches(kind, text, candidate, hosts):
+    """True when CANDIDATE reaches a route through one of its command marks (host, CLI or key variable)."""
+    if not text:
+        return False
+    if kind == 'cli':
+        candidate = without_paths(text, candidate)
+        return any(not cli_stays_local(text, candidate[match.end():])
+                   for match in re.finditer(CLI_WORD % re.escape(text), candidate))
+    if kind == 'script':  # `npm run local:up` reads production through a file nobody sees in the command
+        return bool(re.search(PACKAGE_SCRIPT % re.escape(text), re.sub(r' : ', ':', candidate)))
+    if kind == 'key variable':
+        return key_consumed(text, candidate, hosts)
+    return names_host(text, candidate)
+
+
+def way_on(route):
+    """One line naming the shortest allowed way, so nobody tries variants."""
+    real = ('`python3 ~/.agents/bin/connector_registry.py run --wait %s %s -- <command>` as its own command'
+            % (route['provider'], route['route'])
+            if secret_location(route) else 'the same command after that minute')
+    return ('Allowed way: for the real call, %s; for a local stack, write the target out (`psql -h 127.0.0.1`, '
+            '`docker exec <container> psql`, `supabase ... --local`); for text only, the Edit tool. '
+            'Never reach the same data another way.' % real)
+
+
+def command_quiet(command, cwd, remote=None, roots=None, identity=None, at=None):
+    """The deny message for a shell COMMAND that reaches a route inside its quietWindow, else ''.
+
+    The routes are this session's boundary's (the project's own and same-boundary shared ones). A
+    A proved `connector_registry.py run --wait` call for this exact route delegates to `run`;
+    other service calls and unknown consumers keep the quiet-window check.
+    """
+    if not command:
+        return ''
+    masked = without_local_psql(command)
+    commands = quiet_commands(masked) + shell_strings(masked)
+    if not commands:
+        return ''
+    roots = load_all(identity) if roots is None else roots
+    try:
+        _, manifest, boundary = select(cwd, remote=remote, identity=identity, roots=roots, strict=False)
+    except RegistryError:
+        return ''
+    project = manifest.get('project')
+    at = at or quiet_now()
+    for root in roots:
+        if not in_session(root, boundary):
+            continue
+        for route in flat_routes(root):
+            window = route.get('quietWindow')
+            resume = quiet_resume(window, at, project)
+            if resume is None:
+                continue
+            hosts = window.get('hosts') or []
+            for kind, text in command_marks(route):
+                hit = any(mark_reaches(kind, text, candidate, hosts) for candidate, wrapper in commands
+                          if wrapper != ('registry-wait',route['provider'],route['route']))
+                if hit:
+                    return quiet_message('This command reaches %s (its %s %s)' % (
+                        route.get('_label') or route['id'], kind, text), window, resume, at, hint=way_on(route))
+    return ''
+
+
 # ---------------------------------------------------------------------------- key loading (run)
 
 def vault_reader(root, secret):
@@ -1408,8 +1916,8 @@ def route_env(provider, route_id, cwd, remote=None, identity=None, opener=None, 
 def run_with_key(provider, route_id, command, cwd, opener=None, wait=False, sleep=None):
     """Run COMMAND with the route's key in its environment; return its exit code. Prints no value.
 
-    Inside the route's quietWindow (or its vault reader's) it says so and runs; with WAIT it sleeps until every
-    window has ended, then reads the key and runs."""
+    Inside the route's quietWindow (or its vault reader's) it raises QuietWindow before any key is
+    read; with WAIT it sleeps until every window has ended, then runs."""
     if not command:
         raise RegistryError('run needs a command after --')
     located = locate(provider, route_id, cwd)
@@ -1418,11 +1926,12 @@ def run_with_key(provider, route_id, command, cwd, opener=None, wait=False, slee
     at = quiet_now()
     hit = quiet_block(windows, at, project)
     if hit is not None:
-        print('connector registry: ' + hit[0], file=sys.stderr)
-        if wait:
-            until = quiet_wait_until(windows, at, project)
-            print('Waiting until :%02d UTC.' % until.minute, file=sys.stderr)
-            (sleep or time.sleep)(max(0.0, (until - at).total_seconds()))
+        if not wait:
+            raise QuietWindow(*hit)
+        until = quiet_wait_until(windows, at, project)
+        print('connector registry: ' + hit[0].split(' Wait until')[0] + ' Waiting until :%02d UTC.' % until.minute,
+              file=sys.stderr)
+        (sleep or time.sleep)(max(0.0, (until - at).total_seconds()))
     env = {**os.environ, **route_env(provider, route_id, cwd, opener=opener, located=located)}
     return subprocess.run(command, env=env, cwd=str(cwd)).returncode
 
@@ -1694,6 +2203,12 @@ def main(argv=None):
     cmd.add_argument('name')
     cmd = sub.add_parser('guard-facts')
     cmd.add_argument('name')
+    cmd.add_argument('--tool', default='', help='the MCP tool (after mcp__<name>__) to check for a quiet window')
+    cmd.add_argument('--cwd', default=os.getcwd())
+    cmd = sub.add_parser('quiet-check')
+    cmd.add_argument('tool', help='mcp__<server>__<tool>')
+    cmd.add_argument('--cwd', default=os.getcwd())
+    cmd = sub.add_parser('quiet-command')
     cmd.add_argument('--cwd', default=os.getcwd())
     cmd = sub.add_parser('cli-profile')
     cmd.add_argument('cli')
@@ -1738,6 +2253,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return run(args)
+    except QuietWindow as exc:
+        print('connector registry: ' + str(exc), file=sys.stderr)
+        return QUIET_EXIT
     except (RegistryError, OSError, ValueError) as exc:
         print('connector registry: ' + str(exc), file=sys.stderr)
         return 2
@@ -1759,7 +2277,20 @@ def run(args):
         print_json(project_manifest(args.name))
         return 0
     if args.command == 'guard-facts':
-        print_json(guard_facts(args.name, args.cwd))
+        print_json(guard_facts(args.name, args.cwd, tool=args.tool or None))
+        return 0
+    if args.command == 'quiet-check':
+        message = mcp_quiet(args.tool, args.cwd)
+        if message:
+            print(message)
+            return QUIET_EXIT
+        print('clear: ' + args.tool + ' has no quiet window in effect')
+        return 0
+    if args.command == 'quiet-command':
+        message = command_quiet(sys.stdin.read(), args.cwd)
+        if message:
+            print(message)
+            return QUIET_EXIT
         return 0
     if args.command == 'cli-profile':
         print(cli_profile(args.cli, args.cwd))
@@ -1808,8 +2339,7 @@ def run(args):
                 notes.append('BLOCKED: ' + item['blocker'])
             if item['quietWindow']:
                 notes.append('quiet window ' + window_label(item['quietWindow']) +
-                             ': ' + (item['quietWindow'].get('reason') or 'the hourly monitor runs then and shares the rate limit') +
-                             '; keep heavy or repeated reads out of it')
+                             ': run refuses then (exit 75), --wait sleeps it out')
             secret = item['secret']
             if secret and secret['store'] == 'vault':
                 pairs = vault_pairs(secret)

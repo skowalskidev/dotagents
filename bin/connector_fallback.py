@@ -204,7 +204,7 @@ def _recent(recorded):
 FAILURE = re.compile(r"(?im)^\s*(?:error[: ]|mcp (?:tool )?error\b|exit code [1-9]\d*\b|"
                      r"HTTP\s+[45]\d\d\b|(?:401|403|404)\b|not connected\b|server not found\b|"
                      r"(?:auto.mode|classifier).*deni|permission denied\b|unauthori[sz]ed\b|forbidden\b|"
-                     r"auth(?:entication)? failed\b|(?:connector registry|route\b).*(?:refus|denied))")
+                     r"auth(?:entication)? failed\b|(?:connector registry|route\b).*(?:quiet.window|refus|denied))")
 
 
 def failure_code(response, failed=False):
@@ -234,7 +234,7 @@ def failure_code(response, failed=False):
         text = ''
     if not failed and not FAILURE.search(text):
         return ''
-    for code, pattern in (('classifier-denial', r'classifier|permission denied'),
+    for code, pattern in (('quiet-window', r'quiet.window'), ('classifier-denial', r'classifier|permission denied'),
                            ('not-connected', r'not connected|server not found'),
                            ('http-404', r'\b404\b'), ('http-401', r'\b401\b'), ('http-403', r'\b403\b'),
                            ('authentication', r'auth|forbidden')):
@@ -323,20 +323,28 @@ def ladder_state(payload):
         events = json.loads(path.read_text()).get('events', {}) if path else {}
     except (OSError, ValueError):
         events = {}
-    attempts = {}
+    attempts, waits = {}, {}
     for event in events.values():
+        cap = event['capability']
+        if event['outcome'] == 'wait':
+            waits[cap] = event
+            continue
+        waits.pop(cap, None)
         if event['route']:
             current = attempts.setdefault(event['capability'], {})
             if event['outcome'] == 'fail' and 'ok' in current.values():
                 current.clear()  # a later action failure starts a fresh ladder, even after an earlier success
             current[event['provider'] + '/' + event['route']] = event['outcome']
-    return {'events': events, 'attempts': attempts}
+    return {'events': events, 'attempts': attempts, 'waits': waits}
 
 
 def next_route(capability, cwd, attempts, local_only=False):
-    for route in registry.resolve(capability, cwd)[0]:
+    routes, _, project = registry.resolve(capability, cwd)
+    for route in routes:
         key = route['provider'] + '/' + route['route']
         if key in attempts or route['blocker'] or local_only and route['state'] == 'catalog-only':
+            continue
+        if route.get('quietWindow') and registry.quiet_resume(route['quietWindow'], registry.quiet_now(), project):
             continue
         return route
     return None
@@ -347,9 +355,16 @@ def next_step(cap, route):
     execution = route.get('execution', '')
     return ('Connector ladder REQUIRED NEXT STEP: resolve ' + cap + ', then use ' + key + ' [' + route['kind'] + ']'
             + (' via ' + execution if execution else '') + '. Record its actual outcome. '
-            'Keep the same identity, requested action and approval scope; confirmed policy denials '
+            'Keep the same identity, requested action and approval scope; confirmed policy denials and quiet windows '
             'still apply. For a send, verify delivery before retrying to prevent duplicates. '
             'No hook grants access, approval or permission to bypass a denial.')
+
+
+def quiet_step(attempt):
+    target = (attempt['provider'] + ' ' + attempt['route']) if attempt['route'] else '<provider> <route>'
+    return ('Connector wait: ' + attempt['capability'] + ' is in its quiet window; nothing was sent or recorded '
+            'as a route failure. Use connector_registry.py run --wait ' + target + ' -- <same command>, or wait '
+            'for the window to end; keep the same route, identity and approval scope.')
 
 
 def observe_outcome(payload, declared=None):
@@ -370,7 +385,7 @@ def observe_outcome(payload, declared=None):
     event = payload.get('hook_event_name')
     failure = failure_code(payload.get('error') or payload.get('reason') or payload.get('tool_response'),
                            event in {'PostToolUseFailure', 'PermissionDenied'} or bool(payload.get('is_error')))
-    outcome = 'fail' if failure else 'ok'
+    outcome = 'wait' if failure == 'quiet-window' else 'fail' if failure else 'ok'
     path = ladder_path(payload)
     if not path:
         return ''
@@ -390,11 +405,12 @@ def observe_outcome(payload, declared=None):
                     outcome = manual[3]
                     if outcome == 'fail':
                         failure = 'recorded-failure'
-                elif not manual:
+                elif not manual and outcome != 'wait':
                     registry.record(attempt['provider'], attempt['route'], outcome, cwd,
                                     reason='automatic connector outcome: ' + (failure or 'successful tool result'),
                                     by='connector-hook')
-                state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
+                if outcome != 'wait':
+                    state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
             state['events'][event_id] = {**attempt, 'outcome': outcome, 'errorClass': failure}
             registry.write_json(path, {'events': state['events']})
     registry.connector_catalog(cwd)
