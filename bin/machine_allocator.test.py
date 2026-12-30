@@ -4566,13 +4566,12 @@ class AgentCap(unittest.TestCase):
         loads = self.loads(weak=2, strong=4)
         loads['mac']['accounts'] = {'claude': {'seven_day': {'pct': 94, 'resets_at': 2}}}
         import subscription_balance
-        def stop(provider, windows, role=None):
-            return None if provider == 'openai' or role == 'orchestrator' else 'claude account here is 94% used'
+        def stop(provider, windows, identity=None):
+            return None if provider == 'openai' else 'claude account here is 94% used'
         with mock.patch.object(subscription_balance, 'machine_stop', side_effect=stop):
             held = alloc.place(self.fleet, loads, dict(task(), priority='high'))
             self.assertEqual(self.names(held), [])
             self.assertIn('94% used', held['busy']['mac'])
-            self.assertEqual(self.names(alloc.place(self.fleet, loads, dict(task(), role='orchestrator'))), ['mac'])
             mac = dict(self.mac, subscriptions=[WORK_CLAUDE, {'agent': 'codex', 'boundary': 'work'}])
             loads['mac']['accounts']['codex'] = {'primary': {'pct': 10, 'resets_at': 2}}
             self.assertEqual(self.names(alloc.place([mac], loads, task(agent='codex'))), ['mac'], 'the next provider may')
@@ -5037,8 +5036,8 @@ class QuotaPlanPlacement(unittest.TestCase):
         import subscription_balance as sb
         self.sb = sb
         self.at = 1900000000
-        self.subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max', floor_pct_left=5),
-                     dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team', floor_pct_left=5)]
+        self.subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max'),
+                     dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team')]
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(mock.patch.object(sb, 'load_subs', return_value=self.subs))
@@ -5061,7 +5060,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         for _ in range(3):
             pick=alloc.place(self.fleet,self.loads,task())['placements'][0]
             self.assertEqual(pick['name'],'spare')
-            self.assertEqual(pick.get('account_login'),self.sb.sub_key(self.subs[1]),'native login recheck retains the identity whose floor was admitted')
+            self.assertEqual(pick.get('account_login'),self.sb.sub_key(self.subs[1]),'native login recheck retains the identity whose stop was read')
             self.assertEqual((pick['balance_plan']['account'],pick['balance_plan']['organization'],pick['balance_plan']['used']),
                              ('you@acme.example','org-b',10))
         # The winning plan is a strict preference while it has room, not a quota share or a capacity bypass.
@@ -5070,7 +5069,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         self.assertEqual(pick['name'],'fast')
         self.assertEqual(pick['balance_plan']['organization'],'org-a')
 
-    def test_floors_short_limits_boundaries_and_explicit_placement_keep_their_guarantees(self):
+    def test_stops_short_limits_boundaries_and_explicit_placement_keep_their_guarantees(self):
         spare=self.loads['spare']
         spare['accounts']['claude']['five_hour']=dict(pct=96,resets_at=self.at+3600)
         result=alloc.place(self.fleet,self.loads,task())
@@ -5083,7 +5082,8 @@ class QuotaPlanPlacement(unittest.TestCase):
         self.spare['boundary']='work'
         self.spare['runs']=None
         self.assertEqual(alloc.place(self.fleet,self.loads,dict(task(),prefer='fast'))['placements'][0]['name'],'fast')
-        self.subs[1]['workers_floor_pct_left']=100
+        for windows in (self.loads['spare']['accounts']['claude'], self.loads['spare']['quota_plans'][self.sb.plan_id(self.subs[1])]['windows']):
+            windows['seven_day']['pct'] = 95
         self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
 
     def test_worker_launch_placement_preserves_the_winning_plan_in_its_reservation(self):

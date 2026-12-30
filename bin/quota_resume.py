@@ -14,7 +14,7 @@ SIGNALS (no polling, zero model calls):
   - Claude Code's StopFailure hook fires with error=rate_limit when a turn dies on the limit anyway
     (code.claude.com/docs/en/hooks § StopFailure); `hook` checkpoints that session too.
 
-SOFT STOP at THRESHOLD percent (default 95, AGENT_QUOTA_SOFT_STOP_PCT) of either window, until its reset:
+SOFT STOP at STOP_PCT, one number for every plan on every machine, of either window, until its reset:
   PostToolUse        schedules a notice for the next tool result or prompt: finish the step, commit, run `checkpoint`,
                      end the turn.
   PreToolUse         denies new heavy work: Agent/Task launches and worker, `claude -p`, `codex exec`, `hc run`
@@ -26,8 +26,8 @@ RESUME (one-shot, self-removing, survives reboot):
           job missed during sleep at wake and RunAtLoad covers a powered-off reset. `resume` removes the plist
           and unloads it after the last pending checkpoint. With --fanout it also runs `resume` on every
           connected Herdr machine (`hc exec --on`), so the Mac is a second waker for the Linux boxes.
-  Linux   `systemd-run --user --on-calendar` transient timer (removed after it fires; user linger keeps it
-          running logged out). The Mac fan-out covers a reboot in between; `resume` is idempotent.
+  Linux   a systemd user timer in a file, so it is there again after a reboot, and Persistent=true runs a reset missed
+          while the box was off. Removed with the last pending checkpoint; user linger keeps it running logged out.
   Each due checkpoint resumes exactly once (fcntl lock + status): skipped when its transcript moved after the
   reset (Claude Code's own in-session auto-continue already took it), `hc send --if idle` to a live idle Herdr
   terminal, else a new Herdr terminal running the launcher with --resume <session> and the resume prompt.
@@ -266,42 +266,60 @@ def reading_file(folder: str) -> Path:
     return state() / (folder_name('reading', folder) + '.json')
 
 
-def threshold(runtime: str = 'claude', folder: str | None = None) -> float:
-    """AGENT_QUOTA_SOFT_STOP_PCT, else 100 minus the sub's floor in subscriptions.local.json, else 95."""
-    try:
-        if os.environ.get('AGENT_QUOTA_SOFT_STOP_PCT'):
-            return float(os.environ['AGENT_QUOTA_SOFT_STOP_PCT'])
-        if said_stop():
-            return said_stop()
-        import subscription_balance  # noqa: PLC0415 - imports this module back
-        pct = subscription_balance.stop_pct('openai' if runtime == 'codex' else 'anthropic',
-                                            '' if runtime == 'codex' else login_folder() if folder is None else folder)
-        return float(pct) if pct else 95.0
-    except Exception:  # noqa: BLE001
-        return 95.0
+# The one number: every plan, every machine, to start work and to stop it. A number per plan let one plan's stand in for another's
+# (30 Dec 2026: a new plan got an older one's lower number and took no work); what is left pays for saving the work.
+STOP_PCT = 95.0
+OCCASION_S = 7 * 86400   # an order for an occasion counts this long at most: his plans' weeks are over by then
 
 
-def said_stop() -> float:
-    """The limit Simon typed for a while (`stop-at`), 0 once its time is over."""
-    try:
-        row = json.loads((state() / 'stop-at.json').read_text())
-        return float(row['pct']) if now() < row['until'] else 0.0
-    except (OSError, ValueError, KeyError, TypeError):
-        return 0.0
+def plan_key(runtime: str, folder: str | None = None) -> dict:
+    """Which plan the work runs on: Claude's own address and organization. Codex names none, so its one listed plan is it."""
+    if runtime != 'codex':
+        return login_key(folder)
+    subs = read_json(Path(os.environ.get('AGENT_SUBSCRIPTIONS_FILE') or Path.home() / '.config/agents/subscriptions.local.json'), {}) or {}
+    rows = [r for r in subs.get('subscriptions', []) if r.get('provider') == 'openai']
+    return login_fields(rows[0] if len(rows) == 1 else {})
+
+
+def said_stops() -> list:
+    """The limits Simon typed for one plan each (`stop-at`) whose time is not over."""
+    rows = read_json(state() / 'stop-at.json', [])
+    return [r for r in rows if r['until'] > now()] if isinstance(rows, list) else []
+
+
+def threshold(runtime: str = 'claude', folder: str | None = None, plan: dict | None = None) -> float:
+    """STOP_PCT, or what he typed for this one plan while that lasts."""
+    for row in said_stops():
+        key = plan_key(runtime, folder) if plan is None else plan
+        if row['runtime'] == runtime and row['account'] == key.get('account', '') and not organization_conflict(row, key):
+            return float(row['pct'])
+    return STOP_PCT
 
 
 def cmd_stop_at(args) -> int:
-    """His typed limit for every login of this machine, until a time at most 7 days away; the credit guard stays above it."""
-    if not (50 <= args.pct <= CREDIT_GUARD and 0 < args.hours <= 168 and args.words.strip()):
-        print('stop-at: a limit of 50 to %d, 1 to 168 hours and his words are needed' % CREDIT_GUARD, file=sys.stderr)
+    """His typed limit for ONE plan, until its week resets or his time, at most OCCASION_S away; the credit guard stays above it."""
+    if not (0 < args.pct <= CREDIT_GUARD and 0 < (args.hours or 1) * 3600 <= OCCASION_S and args.words.strip()):
+        print('stop-at: a limit up to %d, at most %d hours and his words are needed' % (CREDIT_GUARD, OCCASION_S // 3600), file=sys.stderr)
         return 2
-    import human_record  # noqa: PLC0415
+    import human_record, subscription_balance  # noqa: E401, PLC0415
+    runtime = runtime_of(args.runtime)
+    try:
+        plan = login_fields(wanted_login(args.account, args.organization or '')) if args.account else plan_key(runtime)
+    except ValueError as exc:
+        print('stop-at: %s' % exc, file=sys.stderr)
+        return 2
+    if runtime == 'claude' and not plan['account']:
+        print('stop-at: which plan? Name it with --account', file=sys.stderr)
+        return 2
     if not re.search(r'(?<![\d.])%g(?![\d.]*\d)' % args.pct, args.words) or not human_record.typed_message(args.words, hours=24):
         print('stop-at: refused, he typed no message with these words and %g in the last 24 hours' % args.pct, file=sys.stderr)
         return 2
-    until = now() + args.hours * 3600
-    atomic_file.write_text(state() / 'stop-at.json', json.dumps({'pct': args.pct, 'until': until, 'words': args.words[:300]}), mode=0o600)
-    print('the soft stop is %g %% until %s' % (args.pct, clock(until)))
+    until = min(now() + OCCASION_S, now() + args.hours * 3600 if args.hours else subscription_balance.week_end(runtime, plan) or float('inf'))
+    row = {'runtime': runtime, 'account': plan['account'], 'organization': plan['organization'], 'pct': args.pct, 'at': int(now()),
+           'until': int(until), 'words': args.words[:300]}
+    others = [r for r in said_stops() if any(r[k] != row[k] for k in ('runtime', 'account', 'organization'))]
+    atomic_file.write_text(state() / 'stop-at.json', json.dumps([*others, row]), mode=0o600)
+    print('%s stops at %g %% until %s; every other plan at %g %%' % (' '.join(filter(None, (runtime, plan['account']))), args.pct, clock(until), STOP_PCT))
     return 0
 
 
@@ -1348,12 +1366,12 @@ def switch_text(provider: str) -> str:
             'Hand Simon one line per machine when it finishes.' % (provider, provider, provider))
 
 
-def stop_text(hit) -> str:
+def stop_text(hit, runtime: str) -> str:
     return ('QUOTA SOFT STOP: %s at %d%% (threshold %d%%), resets %s. Finish the current atomic step, commit and push '
             'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
             '--next "<first action after the reset>"`, then end the turn. Launch no new agents, workers or builds. '
             'The one-shot timer resumes this session after the reset (references/usage-limits.md).'
-            % (window_label(hit[0]), round(hit[1]), threshold(runtime_of()), clock(hit[2])))
+            % (window_label(hit[0]), round(hit[1]), threshold(runtime), clock(hit[2])))
 
 
 def has_checkpoint(session, resets_at) -> bool:
@@ -1483,26 +1501,26 @@ def cmd_hook(_args) -> int:
                                       '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
                 return 0
         if heavy:
-            hits = [soft_stop(r, windows if r == 'codex' else None, model=m)
+            hits = [(r, soft_stop(r, windows if r == 'codex' else None, model=m))
                     for r in sorted(spent_runtimes(runtime, tool, command, windows))
                     for m in (named or [session_model(payload.get('session_id') or '')])]
-            hit = next((h for h in hits if h), None)
+            spent, hit = next((h for h in hits if h[1]), ('', None))
             if hit:
-                print(json.dumps(deny(stop_text(hit) + ' Denied: this launches new heavy work.')))
+                print(json.dumps(deny(stop_text(hit, spent) + ' Denied: this launches new heavy work.')))
         return 0
     session = payload.get('session_id') or ''
     hit = soft_stop(runtime, model=session_model(session))
     if not hit:
         return 0
     if event == 'UserPromptSubmit':
-        print(json.dumps(context(event, stop_text(hit))))
+        print(json.dumps(context(event, stop_text(hit, runtime))))
         return 0
     if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
         marker = notice_marker(session, hit[2], hit[0])
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)
             marker.write_text(str(int(now())))
-            notice = f'{hit[2]}\n{stop_text(hit)}'
+            notice = f'{hit[2]}\n{stop_text(hit, runtime)}'
             print(json.dumps(context(event, notice)))
     return 0
 
@@ -1552,9 +1570,12 @@ def main(argv=None) -> int:
     p.add_argument('--timer', action='store_true')
     p.add_argument('--summary', action='store_true')
     p.set_defaults(fn=cmd_resume)
-    p = sub.add_parser('stop-at', help='the soft stop Simon typed, for some hours')
+    p = sub.add_parser('stop-at', help='the limit Simon typed for one plan, until its week resets')
     p.add_argument('pct', type=float)
-    p.add_argument('--hours', type=float, required=True)
+    p.add_argument('--runtime', choices=('claude', 'codex'), help="default: this chat's")
+    p.add_argument('--account', help='the plan by its address, default the one signed in here')
+    p.add_argument('--organization', help='when that address has two plans')
+    p.add_argument('--hours', type=float, help='only when he named a time')
     p.add_argument('--words', required=True, help='what he typed')
     p.set_defaults(fn=cmd_stop_at)
     sub.add_parser('status').set_defaults(fn=cmd_status)

@@ -1580,8 +1580,7 @@ def account_reason(load, task, machine=None):
         return None
     try:
         import subscription_balance
-        return (subscription_balance.machine_stop(provider, windows, task.get('role'), identity=identity) if identity else
-                subscription_balance.machine_stop(provider, windows, task.get('role')))
+        return subscription_balance.machine_stop(provider, windows, identity)
     except Exception:  # noqa: BLE001 - the session's own soft stop still applies
         return None
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pins bin/subscription_balance.py on Simon's 2026-12-11 numbers: Claude 82% used, soft stop at 95%, weekly reset
-Saturday 18:00 Bangkok; Codex 12% used, resets Wednesday 16 Dec 18:06, drained to 10% left then reviews only.
-Workers go to Codex first (its headroom expires fastest per hour), Codex drops out at its floor, the order comes
+Saturday 18:00 Bangkok; Codex 12% used, resets Wednesday 16 Dec 18:06. One stop, 95%, for every plan.
+Workers go to Codex first (its headroom expires fastest per hour), Codex drops out at its stop, the order comes
 back after a reset, and a sub that needs a login is named for Simon instead of used."""
 from __future__ import annotations
 
@@ -29,10 +29,10 @@ def check(ok, msg):
 def setup(codex_used=None, claude_used=None, extra_sub=None):
     tmp = Path(tempfile.mkdtemp(prefix='subs-test-'))
     subs = {'subscriptions': [
-        {'provider': 'anthropic', 'plan': 'Max', 'floor_pct_left': 5, 'reserve_role': 'orchestrator',
+        {'provider': 'anthropic', 'plan': 'Max',
          'weekly_reset': {'weekday': 'Sat', 'time': '18:00', 'tz': 'Asia/Bangkok'},
          'stated': {'used_pct': 82, 'at': NOW}},
-        {'provider': 'openai', 'plan': 'Pro', 'floor_pct_left': 10, 'reserve_role': 'reviews',
+        {'provider': 'openai', 'plan': 'Pro',
          'resets_at': CODEX_RESET, 'stated': {'used_pct': 12, 'at': NOW}}] + ([extra_sub] if extra_sub else [])}
     (tmp / 'subs.json').write_text(json.dumps(subs))
     (tmp / 'agents').mkdir()
@@ -61,7 +61,6 @@ def run(tmp, *args, now=NOW):
                AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
                AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'))
     env['AGENT_QUOTA_NO_SCHEDULER'] = '1'  # a changed order on the hub would otherwise run `apply` on the live machines
-    env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
     env.pop('AGENT_ORCHESTRATOR_LOG', None)
     r = subprocess.run([sys.executable, str(ENGINE), *args], capture_output=True, text=True, env=env, timeout=30)
     check(r.returncode in (0, 1), 'exit code: ' + r.stderr[-300:])
@@ -82,11 +81,9 @@ def test_simons_numbers():
     check(data['workerProviderOrder'] == ['openai', 'anthropic'] and data['other'] == 'kept',
           'apply writes only workerProviderOrder')
     check('unchanged' in run(tmp, 'apply'), 'a second apply changes nothing')
-    check(run(tmp, 'stop-pct', 'openai').strip() == '90.0', 'Codex soft-stops at 90% used (10% kept)')
-    check(run(tmp, 'stop-pct', 'anthropic').strip() == '95.0', 'Claude soft-stops at 95%')
 
 
-def test_the_provider_he_asked_for_leads_until_its_end_or_its_floor():
+def test_the_provider_he_asked_for_leads_until_its_end_or_its_stop():
     """29 Dec 2026: he asked for Codex first and every start went to a second Claude account with a fresh week."""
     tmp = setup(codex_used=70.0, claude_used=1.0)
     check('worker order: anthropic > openai' in run(tmp, 'status'), 'without a word of his the numbers decide')
@@ -102,10 +99,10 @@ def test_the_provider_he_asked_for_leads_until_its_end_or_its_floor():
     end = 1797159600   # Sun 13 Dec 2026 18:00 +07
     check('asked for first' in run(tmp, 'status', now=end - 60) and 'asked for first' not in run(tmp, 'status', now=end + 60),
           'the word ends at its time')
-    tmp2 = setup(codex_used=91.0, claude_used=1.0)
+    tmp2 = setup(codex_used=96.0, claude_used=1.0)
     run(tmp2, 'prefer', 'openai', '--until', '2026-12-13T18:00+07:00', '--words', 'use codex primarily')
     out = run(tmp2, 'status')
-    check(order(tmp2) == ['anthropic'] and 'no room left' in out, 'at its floor the other one works and status says so:\n' + out)
+    check(order(tmp2) == ['anthropic'] and 'no room left' in out, 'at its stop the other one works and status says so:\n' + out)
     run(tmp, 'prefer', 'none')
     check('prefer' not in json.loads((tmp / 'subs.json').read_text()) and 'asked for first' not in run(tmp, 'status'), 'lifted')
     env = dict(os.environ, QUOTA_NOW=str(NOW), AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'),
@@ -117,7 +114,7 @@ def test_the_provider_he_asked_for_leads_until_its_end_or_its_floor():
     for broken in ('openai', {'provider': 'openai'}, {'provider': 'openai', 'until': 'soon', 'words': 'x'}, {'provider': 'openai', 'until': end, 'words': ' '},
                    {'provider': 'other', 'until': end, 'words': 'x'}, {'provider': 'openai', 'until': True, 'words': 'x'},
                    {'provider': ['openai'], 'until': end, 'words': 'x'}, {'provider': {}, 'until': end, 'words': 'x'},
-                   {'provider': 'openai', 'until': float('inf'), 'words': 'x'}, {'provider': 'openai', 'until': NOW + 15 * 86400, 'words': 'x'}):
+                   {'provider': 'openai', 'until': float('inf'), 'words': 'x'}, {'provider': 'openai', 'until': NOW + 8 * 86400, 'words': 'x'}):
         data['prefer'] = broken
         (tmp / 'subs.json').write_text(json.dumps(data))
         check('worker order: anthropic > openai' in run(tmp, 'status'), 'a broken word changes nothing: %r' % (broken,))
@@ -143,40 +140,46 @@ def test_a_start_after_his_word_ended_asks_the_numbers():
     check(order(tmp) == ['openai', 'anthropic'], 'the file itself is left to the next reading')
 
 
-def test_an_account_kept_from_new_workers_stops_nothing_that_runs():
-    """29 Dec 2026: the plan the servers' own service runs on was to be spared, and a higher floor would have stopped that service."""
-    tmp = setup(codex_used=70.0, claude_used=60.0)
-    check('worker order: anthropic' in run(tmp, 'status'), 'Claude has room and leads')
-    data = json.loads((tmp / 'subs.json').read_text())
-    data['subscriptions'][0]['workers_floor_pct_left'] = 100
-    (tmp / 'subs.json').write_text(json.dumps(data))
-    check('worker order: openai\n' in run(tmp, 'status'), 'no new worker goes there')
-    check(run(tmp, 'stop-pct', 'anthropic').strip() == '95.0', 'the soft stop of what runs stays at 95%')
-    os.environ.update(AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'), QUOTA_NOW=str(NOW))
+def balancer(tmp, **env):
+    """The engine with this case's own files."""
+    from unittest import mock
     sys.path.insert(0, str(ENGINE.parent))
-    try:
-        import subscription_balance as engine
-        week = {'seven_day': {'pct': 60.0, 'resets_at': NOW + 2 * 86400}}
-        check(engine.machine_stop('anthropic', week) and not engine.machine_stop('anthropic', week, 'orchestrator')
-              and not engine.machine_stop('openai', {'primary': {'pct': 60.0, 'resets_at': NOW + 86400}}),
-              'a machine on that account takes no new worker, its reserve role passes')
-    finally:
-        os.environ.pop('AGENT_SUBSCRIPTIONS_FILE'), os.environ.pop('QUOTA_NOW')
+    import subscription_balance as sb
+    return sb, mock.patch.dict(os.environ, dict(dict(
+        QUOTA_NOW=str(NOW), TZ='Asia/Bangkok', AGENT_HOME=str(tmp / 'agents'), AGENT_SUBSCRIPTIONS_FILE=str(tmp / 'subs.json'),
+        AGENT_IDENTITY_FILE=str(tmp / 'agents' / 'identity.local.json'), QUOTA_CODEX_SESSIONS=str(tmp / 'codex'),
+        QUOTA_LOGIN_FILE=str(tmp / 'login.json'), CODEX_HOME=str(tmp / 'codex'), AGENT_QUOTA_NO_SCHEDULER='1'), **env))
 
 
-def test_codex_floor_then_reviews_only():
-    tmp = setup(codex_used=91.0)
+def test_one_number_for_every_plan_to_start_and_to_stop():
+    """30 Dec 2026: one plan's lower number answered for a new plan, and a reserve meant for one week still held."""
+    tmp = setup(codex_used=93.0, claude_used=94.0)
+    data = json.loads((tmp / 'subs.json').read_text())
+    data['subscriptions'][0].update(floor_pct_left=50, workers_floor_pct_left=100, reserve_role='orchestrator')
+    data['subscriptions'][1].update(floor_pct_left=10, reserve_role='reviews')
+    (tmp / 'subs.json').write_text(json.dumps(data))
     out = run(tmp, 'status')
-    check('worker order: anthropic' in out and 'reviews only' in out and 'live codex reading' in out,
-          'Codex past its floor leaves the worker order and keeps reviews:\n' + out)
+    check(out.count('stops at 95%') == 2 and 'anthropic' in out.split('worker order:')[1] and 'openai' in out.split('worker order:')[1],
+          'both plans take work under 95, whatever an old list says:\n' + out)
+    sb, env = balancer(tmp)
+    with env:
+        week = lambda pct: {'seven_day': {'pct': pct, 'resets_at': NOW + 86400}}
+        check([sb.machine_stop(p, week(94)) for p in sb.RUNTIME] == [None, None], 'a start under 95 is refused')
+        check(all('%s account here is 95%% used' % r in (sb.machine_stop(p, week(95)) or '') for p, r in sb.RUNTIME.items()), 'a start at 95 passes')
+
+
+def test_codex_at_its_stop_leaves_the_order():
+    tmp = setup(codex_used=96.0)
+    out = run(tmp, 'status')
+    check('worker order: anthropic\n' in out and 'live codex reading' in out, 'Codex past its stop leaves the worker order:\n' + out)
     run(tmp, 'apply')
     check(order(tmp) == ['anthropic'], 'workers move back to Claude')
 
 
-def test_all_at_floor_then_reset():
+def test_all_at_their_stop_then_reset():
     tmp = setup(codex_used=95.0, claude_used=96.0)
     out = run(tmp, 'status')
-    check('all at floor' in out and 'soft stop until' in out, 'all subs at floor: order kept, soft stop named')
+    check('all at their stop' in out and 'soft stop until' in out, 'all subs at their stop: order kept, soft stop named')
     run(tmp, 'apply')
     check(order(tmp) == ['anthropic', 'openai'], 'the order is left alone while everything waits')
     tmp = setup()
@@ -232,7 +235,7 @@ def test_the_off_switch_stops_the_order_to_move_and_not_the_worker_order():
 
 
 def test_sub_needing_simon():
-    tmp = setup(extra_sub={'provider': 'openai', 'plan': 'Plus (second account)', 'floor_pct_left': 10,
+    tmp = setup(extra_sub={'provider': 'openai', 'plan': 'Plus (second account)',
                            'resets_at': NOW + 86400, 'stated': {'used_pct': 0, 'at': NOW},
                            'needs': 'sign in to the second ChatGPT account with codex login'})
     out = run(tmp, 'status')
@@ -240,35 +243,23 @@ def test_sub_needing_simon():
 
 
 def test_a_machine_is_judged_by_its_own_account():
-    # 22 Dec 2026: "Claude first" was right for the servers' account and put workers on the Mac's, 94% used, floor 50.
-    import importlib.util
-    from unittest import mock
-    spec = importlib.util.spec_from_file_location('sb', Path(__file__).with_name('subscription_balance.py'))
-    sb = importlib.util.module_from_spec(spec); spec.loader.exec_module(sb)
-    sat, wed = 1798282800, 1797980400
-    subs = [{'provider': 'anthropic', 'floor_pct_left': 5, 'resets_at': sat - 7 * 86400},
-            {'provider': 'anthropic', 'floor_pct_left': 50, 'resets_at': wed, 'reserve_role': 'orchestrator'},
-            {'provider': 'openai', 'floor_pct_left': 10}]
-    week = lambda pct, at: {'seven_day': {'pct': pct, 'resets_at': at}}
-    with mock.patch.object(sb, 'load_subs', return_value=subs), mock.patch.dict(os.environ, {'QUOTA_NOW': str(wed - 30000)}):
-        stop = sb.machine_stop('anthropic', week(94, wed))
-        check(stop and '94% used and keeps 50% for the orchestrator only' in stop, 'spent account takes a worker: %s' % stop)
-        one_model = {**week(20, wed), 'week:Fable': {'pct': 100.0, 'resets_at': wed}}
-        check(sb.machine_stop('anthropic', one_model) is None, 'a full week of one model closed the whole account')
-        check(sb.machine_stop('anthropic', {**week(20, wed), 'spend_limit': {'pct': 97.0, 'resets_at': wed}}), 'a shared limit of another name was not seen')
-        check(sb.machine_stop('anthropic', week(94, wed), 'orchestrator') is None, 'the reserve role lost its account')
-        check(sb.machine_stop('anthropic', week(95, wed), 'orchestrator'), 'the reserve role passed the soft stop')
-        check(sb.machine_stop('anthropic', week(35, sat)) is None, 'the other account was refused')
-        check(sb.machine_stop('anthropic', week(96, sat)), 'a full account took a worker')
-        check(sb.machine_stop('openai', week(16, sat)) is None and sb.machine_stop('openai', week(91, sat)), 'codex floor')
-        for unknown in ({}, None, week(94, wed - 86400 * 2), week(94, wed + 86400)):
+    # 22 Dec 2026: "Claude first" was right for the servers' account and put workers on the Mac's.
+    tmp = setup()
+    sb, env = balancer(tmp)
+    week = lambda pct, at=NOW + 86400: {'seven_day': {'pct': pct, 'resets_at': at}}
+    with env:
+        check(sb.machine_stop('anthropic', {**week(20), 'week:Fable': {'pct': 100.0, 'resets_at': NOW + 86400}}) is None,
+              'a full week of one model closed the whole account')
+        check(sb.machine_stop('anthropic', {**week(20), 'spend_limit': {'pct': 97.0, 'resets_at': NOW + 86400}}), 'a shared limit of another name was not seen')
+        check(sb.machine_stop('anthropic', week(96)) and sb.machine_stop('anthropic', week(35)) is None, 'its own number decides')
+        for unknown in ({}, None, week(99, NOW - 60)):
             check(sb.machine_stop('anthropic', unknown) is None, 'an unknown or ended reading refused work: %s' % unknown)
 
 
 def test_two_claude_accounts_read_their_own_meter():
     # Sessions on two Claude accounts write one status-line file in turn (2026-12-21: 38% and 69%). Each sub reads
     # the account whose weekly reset matches, so the order holds still and never lists a provider twice.
-    second = {'provider': 'anthropic', 'plan': 'second', 'floor_pct_left': 50, 'reserve_role': 'orchestrator',
+    second = {'provider': 'anthropic', 'plan': 'second',
               'weekly_reset': {'weekday': 'Wed', 'time': '06:00', 'tz': 'Asia/Bangkok'}}
     tmp = setup(codex_used=12, extra_sub=second)
     engine = Path(__file__).resolve().parent / 'quota_resume.py'
@@ -294,10 +285,7 @@ def test_two_claude_accounts_read_their_own_meter():
 
 
 def test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order():
-    from unittest import mock
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    import subscription_balance as sb
-    own_sub = {'provider': 'anthropic', 'plan': 'own', 'profile': 'side', 'floor_pct_left': 50}
+    own_sub = {'provider': 'anthropic', 'plan': 'own', 'profile': 'side'}
     tmp = setup(codex_used=12, claude_used=99, extra_sub=own_sub)
     folder = str(tmp / 'own-login')
     (tmp / 'agents' / 'identity.local.json').write_text(json.dumps({
@@ -312,10 +300,6 @@ def test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order():
     used = {r['plan']: r['used'] for r in decision['rows']}
     check(used.get('Max') == 99 and used.get('own') == 10, 'each login keeps its own reading: %s' % used)
     check(decision['order'][0] == 'openai', 'room on a profile login never sends workers there: %s' % decision['order'])
-    with mock.patch.dict(os.environ, {'AGENT_SUBSCRIPTIONS_FILE': str(tmp / 'subs.json'),
-                                      'AGENT_IDENTITY_FILE': str(tmp / 'agents' / 'identity.local.json')}):
-        check(sb.stop_pct('anthropic') == 95.0 and sb.stop_pct('anthropic', folder) == 50.0,
-              'each login stops at its own floor')
 
 
 def signed_in(tmp, address, second):
@@ -323,7 +307,7 @@ def signed_in(tmp, address, second):
     (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': address}} if address else {}))
     data = json.loads((tmp / 'subs.json').read_text())
     data['subscriptions'][0]['account'] = 'one@example.test'
-    data['subscriptions'].append(dict({'provider': 'anthropic', 'plan': 'second', 'floor_pct_left': 5,
+    data['subscriptions'].append(dict({'provider': 'anthropic', 'plan': 'second',
                                        'weekly_reset': {'weekday': 'Sun', 'time': '18:00', 'tz': 'Asia/Bangkok'},
                                        'stated': {'used_pct': 80, 'at': NOW - 8 * 86400}}, **second))
     (tmp / 'subs.json').write_text(json.dumps(data))
@@ -456,7 +440,7 @@ def test_a_short_window_never_supplies_weekly_usage_or_urgency():
     from unittest import mock
     sys.path.insert(0, str(ENGINE.parent))
     import subscription_balance as sb
-    sub = dict(provider='anthropic', floor_pct_left=5)
+    sub = dict(provider='anthropic')
     short = {'five_hour': dict(pct=0, resets_at=NOW + 3 * 3600)}
     with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
             mock.patch.object(sb, 'subs_of', return_value=[sub]), \
@@ -467,7 +451,7 @@ def test_a_short_window_never_supplies_weekly_usage_or_urgency():
         short['five_hour']['pct'] = 96
         result = sb.reading(sub)
         check(result['used'] == 14 and result['blocked'], 'a short window can hold admission while the week remains its own number')
-    codex = dict(provider='openai', floor_pct_left=5)
+    codex = dict(provider='openai')
     for duration, used in ((300, None), (10080, 0)):
         with mock.patch.object(sb.quota_resume, 'now', return_value=NOW), \
                 mock.patch.object(sb, 'cached_reading', return_value=dict(windows={
@@ -625,8 +609,8 @@ def test_review_remote_aggregate_feeds_the_order_and_keeps_event_provenance():
     from unittest import mock
     import subscription_balance as sb
     import obligations
-    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b',floor_pct_left=5)
-    other=dict(provider='openai',plan='Pro',floor_pct_left=10)
+    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b')
+    other=dict(provider='openai',plan='Pro')
     with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
             mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub,other]), \
             mock.patch.object(sb,'sub_folder',return_value=''), mock.patch.object(sb,'sub_key',return_value=dict(account=sub['account'],organization='org-b')), \
@@ -687,8 +671,8 @@ def test_review_origin_does_not_make_a_departed_plan_available():
     from unittest import mock
     import subscription_balance as sb
     import obligations
-    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b',floor_pct_left=5)
-    other=dict(provider='openai',plan='Pro',floor_pct_left=10)
+    sub=dict(provider='anthropic',plan='Team',account='you@acme.example',organization='org-b')
+    other=dict(provider='openai',plan='Pro')
     with tempfile.TemporaryDirectory() as temp, mock.patch.object(sb.quota_resume,'state',return_value=Path(temp)), \
             mock.patch.object(sb.quota_resume,'now',return_value=NOW), mock.patch.object(sb,'load_subs',return_value=[sub,other]), \
             mock.patch.object(sb,'sub_folder',return_value=''), mock.patch.object(sb,'sub_key',return_value=dict(account=sub['account'],organization='org-b')), \
@@ -899,8 +883,8 @@ def main():
                test_hourly_readings_try_each_plan_then_fallback_and_ask_once, test_daily_quota_keeps_each_reset_and_never_passes_unknown_loss,
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
-               test_the_provider_he_asked_for_leads_until_its_end_or_its_floor, test_a_start_after_his_word_ended_asks_the_numbers, test_an_account_kept_from_new_workers_stops_nothing_that_runs,
-               test_simons_numbers, test_codex_floor_then_reviews_only, test_all_at_floor_then_reset,
+               test_the_provider_he_asked_for_leads_until_its_end_or_its_stop, test_a_start_after_his_word_ended_asks_the_numbers, test_one_number_for_every_plan_to_start_and_to_stop,
+               test_simons_numbers, test_codex_at_its_stop_leaves_the_order, test_all_at_their_stop_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,
                test_a_profiles_own_login_is_read_apart_and_never_moves_the_worker_order,

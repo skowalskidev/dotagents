@@ -561,7 +561,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     and [moves waiting work to idle workers](https://distributed.dask.org/en/latest/work-stealing.html); Kubernetes
     [filters, then scores](https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/).
   **A machine takes an agent only while its own login has quota:** `place` reads each machine's own meters and
-  refuses one past its floor (`subscription_balance.py` `machine_stop`), so the next provider in the order is
+  refuses one at its stop (`subscription_balance.py` `machine_stop`), so the next provider in the order is
   tried. An unreadable meter refuses nothing. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
   (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:

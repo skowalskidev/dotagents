@@ -519,7 +519,7 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     (e.tmp / 'identity.json').write_text(json.dumps({'profiles': {'shop': {'emails': [old, new], 'class': 'work'}, 'mine': {'emails': ['me@home.test'], 'class': 'personal'}}}))
     week = lambda day, hour: {'weekday': day, 'time': hour, 'tz': 'UTC'}
     day = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc)
-    subs = [dict(provider='anthropic', plan=p, account=a, floor_pct_left=5, weekly_reset=week(day(at).strftime('%a'), day(at).strftime('%H:%M')))
+    subs = [dict(provider='anthropic', plan=p, account=a, weekly_reset=week(day(at).strftime('%a'), day(at).strftime('%H:%M')))
             for p, a, at in (('first', old, wed), ('second', new, sat))]
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps({'subscriptions': subs}))
     extra = {'QUOTA_LOGIN_FILE': str(signed), 'AGENT_IDENTITY_FILE': str(e.tmp / 'identity.json')}
@@ -624,7 +624,7 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     drifted['subscriptions'][0]['weekly_reset'] = week('Mon', '03:00')
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
     check(table()['first']['used'] == 96, 'an address finds its number when the listed reset is wrong: %s' % table()['first'])
-    drifted['subscriptions'].append(dict(provider='anthropic', plan='home', account='me@home.test', floor_pct_left=5, weekly_reset=week(day(sat - 7200).strftime('%a'), day(sat - 7200).strftime('%H:%M'))))
+    drifted['subscriptions'].append(dict(provider='anthropic', plan='home', account='me@home.test', weekly_reset=week(day(sat - 7200).strftime('%a'), day(sat - 7200).strftime('%H:%M'))))
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
 
     e2 = Env()
@@ -705,22 +705,47 @@ def every_limit_of_an_account():
     check('soft stop' in line('claude-opus-5-6', pct5=96.0), 'the 5-hour limit stops as before')
 
 
-def test_his_typed_limit_holds_for_its_hours():
+def test_his_typed_limit_holds_for_one_plan_until_its_week_resets():
+    """An order for one plan and one week answered for every plan and never ended."""
+    import human_record
+    import quota_resume as qr
+    from unittest.mock import patch
     with tempfile.TemporaryDirectory() as folder:
-        def ask(*args, at=T0):
-            env = dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(at))
-            env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
-            return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True)
-        limit = ('-c', "import sys; sys.path.insert(0, %r); import quota_resume as q; print(q.threshold())" % str(ENGINE.parent))
-        usual = ask(*limit).stdout
-        check(ask(str(ENGINE), 'stop-at', '99', '--hours', '5', '--words', 'x').returncode == 2, 'the credit guard stays above his limit')
-        check(ask(str(ENGINE), 'stop-at', '97', '--hours', '5', '--words', 'you can go to 97').returncode == 2, 'words he never typed raise nothing')
-        typed = ('-c', "import sys; sys.path.insert(0, %r); import human_record as h, quota_resume as q; h.typed_message = lambda words, hours: words; "
-                 "sys.argv[0] = 'q'; sys.exit(q.main(sys.argv[1:]))" % str(ENGINE.parent), 'stop-at')
-        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 96').returncode == 2, 'his words name another number')
-        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 97').returncode == 0, 'his limit is taken')
-        check(ask(*limit).stdout.strip() == '97.0', 'his limit holds now')
-        check(ask(*limit, at=T0 + 6 * 3600).stdout == usual, 'his limit ends by itself')
+        root, week = Path(folder), T0 + 2 * 86400
+        plans = {org: dict(account='you@shop.test', organization=org) for org in ('org-a', 'org-b')}
+        (root / 'subs.json').write_text(json.dumps({'subscriptions': [dict(provider='anthropic', plan=org, **key) for org, key in plans.items()]
+                                                    + [{'provider': 'openai', 'plan': 'Pro'}]}))
+        (root / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'you@shop.test', 'organizationUuid': 'org-a'}}))
+        at = lambda now: patch.dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_LOGIN_FILE=str(root / 'login.json'),
+                                    AGENT_SUBSCRIPTIONS_FILE=str(root / 'subs.json'), AGENT_IDENTITY_FILE=str(root / 'none.json'), QUOTA_CODEX_SESSIONS=folder)
+        stops = lambda: [qr.threshold('claude'), *(qr.threshold('claude', plan=key) for key in plans.values()), qr.threshold('codex')]
+        said = lambda *args: qr.main(['stop-at', *args])
+        with at(T0), patch.object(human_record, 'typed_message', return_value=None):
+            check(said('50', '--words', 'only use to 50') == 2, 'words he never typed change nothing')
+        with at(T0), patch.object(human_record, 'typed_message', side_effect=lambda words, hours: words):
+            qr.record_reading('', {'seven_day': dict(pct=20, resets_at=week)}, 'usage-command', sure=True)
+            check(said('99', '--words', 'go to 99') == 2, 'the credit guard stays above his limit')
+            check(said('97', '--words', 'you can go to 96') == 2, 'his words name another number')
+            check(said('50', '--hours', '200', '--words', 'only use to 50') == 2, 'an occasion is a week at most')
+            check(stops() == [95, 95, 95, 95], 'nothing was set yet: %s' % stops())
+            check(said('50', '--words', 'only use to 50') == 0 and stops() == [50, 50, 95, 95], 'it holds for the plan it was said for: %s' % stops())
+            check(said('97', '--runtime', 'codex', '--words', 'codex can go to 97') == 0 and stops() == [50, 50, 95, 97], 'one plan each: %s' % stops())
+        with at(week + 1):
+            check(stops()[:3] == [95, 95, 95], 'it ends when the week of that plan resets: %s' % stops())
+        with at(T0 + 7 * 86400 + 1):
+            check(stops() == [95] * 4, 'with no known reset it ends after a week')
+
+
+def test_the_stop_names_the_number_of_the_plan_it_speaks_of():
+    """30 Dec 2026: the stop of one plan was printed beside the use of another."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(T0), QUOTA_LOGIN_FILE=folder + '/none.json',
+                                                             AGENT_SUBSCRIPTIONS_FILE=folder + '/none.json'):
+        qr.write_json(qr.state() / 'stop-at.json', [dict(runtime='claude', account='', organization='', pct=50, until=RESET, words='x')])
+        meter = lambda pct: {'primary': dict(pct=pct, resets_at=RESET)}
+        check(qr.threshold('claude') == 50 and qr.soft_stop('codex', meter(93)) is None, "another plan's 50 stops no Codex work at 93")
+        check('codex at 96% (threshold 95%)' in qr.stop_text(qr.soft_stop('codex', meter(96)), 'codex'), 'its own number stands in the text')
 
 
 def test_a_sure_reading_says_how_far_the_number_in_use_was_off():
@@ -763,7 +788,7 @@ def test_one_address_two_organizations_never_share_a_meter():
         ident = root / 'identity.json'
         ident.write_text('{}')
         subs.write_text(json.dumps({'subscriptions': [dict(provider='anthropic', plan=plan, account=account,
-              organization=org, floor_pct_left=5) for org, plan in ((first, 'max'), (second, 'team'))]}))
+              organization=org) for org, plan in ((first, 'max'), (second, 'team'))]}))
         env = dict(AGENT_HOME=str(root), QUOTA_LOGIN_FILE=str(login_file), AGENT_IDENTITY_FILE=str(ident),
                    AGENT_SUBSCRIPTIONS_FILE=str(subs), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', CLAUDE_CONFIG_DIR='')
 
@@ -1113,7 +1138,8 @@ def main():
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
                test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
-               test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_its_hours,
+               test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
+               test_the_stop_names_the_number_of_the_plan_it_speaks_of,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

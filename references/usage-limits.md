@@ -6,35 +6,33 @@ and mobile ([limit resets](https://support.claude.com/en/articles/17007452-about
 researched 2026-11-24). Goal (Simon, 2026-12-11): leave the orchestrator and every worker on every
 machine running, spend the plan on purpose up to the limit, and have everything pick up on its own
 after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
-Which subscription the workers spend, floors and reserve roles: `/sk:meta-subscription-load-balance`
-(`bin/subscription_balance.py`); its floors set the per-provider soft-stop percent, and a switch moves
-every running agent on every machine (`bin/subscription_switch.py`).
+Which subscription the workers spend: `/sk:meta-subscription-load-balance` (`bin/subscription_balance.py`); a switch
+moves every running agent on every machine (`bin/subscription_switch.py`).
 DO record his standing word for one provider with its end, on each machine: `bin/subscription_balance.py prefer openai --until
-<ISO time with zone> --words "<his words>"`; `prefer none` lifts it. DO spare an account that a running service needs with
-`workers_floor_pct_left` in the local list, never with `floor_pct_left`: that one stops the service too.
+<ISO time with zone> --words "<his words>"`; `prefer none` lifts it.
 TEST: `subscription_balance.py status` prints "asked for first until" while his word holds.
 
 DO order available plans by unused weekly quota at risk: usable weekly headroom squared, divided by hours to the
 observed reset. For weak reset dates, use the earlier of that date and a three-day risk horizon; an unused period's
 moving now-plus-seven-days estimate is no deadline. This is an allocation score, not a forecast of future usage.
 DO give every new worker, reader and helper to the first provider until it cannot take that work; the second is a
-fallback, never a share. Explicit human orders, provider-bound work, capability requirements, floors and reserves
+fallback, never a share. Explicit human orders, provider-bound work, capability requirements and the stop
 keep their existing owners. Ordinary starts recompute the order from the saved readings without a model call.
 DO retain the winning address and organization through new-worker placement. Among machines passing every
 existing admission check, prefer a fresh measured plan with spare capacity by the same weekly loss score.
 Give it every new start while it has room; use machine load to choose among its machines, then fall back when
-it cannot take the work. Explicit placement, platform needs, boundary, machine caps, floors and soft stops
+it cannot take the work. Explicit placement, platform needs, boundary, machine caps and soft stops
 retain their checks. A profile's own folder never borrows the default login's reading. Missing or stale plan
 identity supplies no preference. The existing launch login check verifies the selected organization again.
 TEST: `bin/machine_allocator.test.py` QuotaPlanPlacement covers a fuller plan on the faster machine beside
-a spare plan resetting tomorrow, fallback at capacity, short-window stops, worker floors and boundaries.
+a spare plan resetting tomorrow, fallback at capacity, short-window stops and boundaries.
 DO prefer spare weekly quota immediately when another usable plan is over 80% used. No near-tie hold applies
 there. Otherwise a near score tie may retain the current leader for at most five minutes after its actual change;
 a sure deadline wins an exact tie before larger spare quota, and short-window changes never supply weekly urgency.
 DO label an unidentified week unknown and an assumed post-reset zero assumed, including launch explanations.
 A short limit can restrict admission but cannot become the week. Codex readers retain the native window duration.
 TEST: `bin/subscription_balance.test.py` covers bounded holds, spare-versus-full priority, short-only readings,
-weak unused dates, explicit preference and worker-only floors; the existing worker launcher owns strict fallback.
+weak unused dates and explicit preference; the existing worker launcher owns strict fallback.
 
 ## Read the meter
 
@@ -98,10 +96,13 @@ DON'T switch a session or worker to API billing or another paid route to keep go
 
 Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so that workers etc can keep checking".
 
-NUMBER: 95 percent of any limit that holds for the session's model (`AGENT_QUOTA_SOFT_STOP_PCT`; guidance: 90 to 95 percent),
-until that window's reset. The weekly window and a "Heads up" pace warning count the same.
-DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --hours <until his time> --words "<what he typed>"`. It holds for this
-machine and ends by itself. His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
+NUMBER: 95 percent of any limit that holds for the session's model, for every plan, on every machine, to start work and to stop
+it (`STOP_PCT`), until that window's reset. The last points pay for saving the work. The weekly window and a "Heads up" pace warning count the same.
+DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --words "<what he typed>"`. It holds for the one plan he
+means (`--runtime`, `--account`; default the one signed in) and ends when its week resets, or at `--hours`.
+His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
+An order for an occasion ends with it, after 7 days at most (`OCCASION_S`), and passes to nothing else. One that holds back a merge,
+money, access, a message or production stands until he lifts it, and so does an unclear one.
 The hooks enforce it, so no session polls the meter:
 - A fresh meter below the threshold takes no background work. When a check is due after a tool result, a bounded worker prepares one notice per session and reset window. The next tool result or prompt delivers it: finish the current atomic step,
   commit and push it, write the return point into the living plan, run
