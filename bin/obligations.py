@@ -968,6 +968,17 @@ def product_plan(root, spec, session, recovery=None):
     late=head!=base  # work came before the plan: it counts apart, never as planned
     if {c['id']:c['text'] for c in baseline['criteria']}!={c['id']:c['criterion'] for c in criteria}:
         raise ValueError('product plan must cover the complete accepted feature baseline')
+    for c in criteria:  # the test workflow this plan trusts: the one before the work, or the one proposed when there was none
+        known=subprocess.run(['git','-C',str(root),'rev-parse','-q','--verify',base+':'+c['workflow']],capture_output=True,text=True,timeout=3).stdout.strip()
+        if (draft:=c.get('workflow_plan')) and not (late and known):
+            staged=Path(root)/str(draft)
+            if (not (Path(root)/'.context').resolve() in staged.resolve().parents or staged.is_symlink() or staged.suffix not in ('.yml','.yaml')
+                    or not staged.is_file() or not 0<staged.stat().st_size<=256*1024):
+                raise ValueError('workflow_plan is a YAML file under .context/ with the proposed test workflow')
+            known=fc.git(root,'hash-object','--',str(staged))
+        if not known:
+            raise ValueError('the test workflow '+c['workflow']+' is new: put its proposed text under .context/ and name it as workflow_plan')
+        c['workflow_blob']=known
     facts=[{k:v for k,v in c.items() if k not in ('offset','inode','device')} for c in criteria]
     generation = data_broker.digest([repo,branch,base,baseline['feature'],facts])
     ident = 'product-'+generation[:32]
@@ -1091,14 +1102,16 @@ def product_plan_waiver(body, ordered):
 
 
 def product_unplanned(root, repo, pr, branch):
-    """Why the plan-ID row reads N/A when nobody made a plan, or None when a plan names this PR
-    or its branch: then the PR owes the ID. Raises when the store or the branch cannot be read, so the row
+    """Why the plan-ID row reads N/A when nobody made a plan, or None when a plan or accepted criteria name this PR
+    or its branch: then the PR owes the ID. Raises when the store, the criteria or the branch cannot be read, so the row
     fails. store_rows is not used here: it reads a broken store as an empty one."""
+    import feature_criteria as fc
     import monitoring_only
     if not branch or (monitoring_only.origin_slug(root) or '').lower() != repo.lower():
         raise ValueError('the PR branch and its repository must be known to tell that it has no plan')
     rows = [row for _, row in record_sync.load(product_root(root), 'obligations')]
-    if any(r.get('source') == 'product' and r.get('criteria') and r.get('repo', '').lower() == repo.lower()
+    if branch in fc.state(root)['branches'] or any(
+            r.get('source') == 'product' and r.get('criteria') and r.get('repo', '').lower() == repo.lower()
             and (str(r.get('pr') or '') == str(pr) or r.get('branch') == branch) for r in rows):
         return None
     return f'no plan was ever made for this PR or its branch {branch}, so there is no ID to cite; its Test matrix is the proof'
@@ -1130,6 +1143,8 @@ def product_gate(root, repo, pr, head, body, fetch_checks):
         return ['Acceptance: first PR parent must be the frozen base or an authenticated default branch advance']
     proofs={}
     for c in item['criteria']:
+        if fc.git(root,'rev-parse',head+':'+c['workflow'])!=c.get('workflow_blob'):
+            return ['Acceptance: trusted test workflow changed since the plan was made']
         for key in ('test','isolation_test'):
             p=facts.get('proofs',{}).get((c['workflow'],c[key],c.get(key+'_case','')))
             if not p:
@@ -2780,6 +2795,7 @@ def state_of(rows, kept=()):
                     o['pre_close_since'] = o.get('since', 0)
                 o["state"] = ("withdrawn" if WITHDRAWN.match(r.get("evidence") or "") else "closed") if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
+                o['no_proof'] = t == 'close' and bool(r.get('no_proof'))
                 if t == 'close': o['evidence'], o['shows'] = r.get('evidence') or '', r.get('shows') or ''
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
                 wait_dates(o, r)
@@ -3390,6 +3406,7 @@ def typed_daily(root, send, now=None):
         rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
                       key=since, reverse=True)
         asked = asked_questions.daily(root, now)
+        dropped += [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
         named = {r['id'] for r in dropped}
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
                         and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
@@ -6883,6 +6900,16 @@ def closed_parts(root, now=None, since=0):
                   key=lambda r: (r['shows'] != NO_ASK, r['source_message']['at']))
 
 
+def without_proof(root):
+    """The asks of his that somebody closed with a bare "done". They stay on the daily list until a close shows what was done, or a block opens them."""
+    items, notes = store_state(root)
+    rows = [r for r in ours(items.values()) if r.get('no_proof') and r['state'] == 'closed']
+    if left := {i: r for i, r in notes.items() if i not in items and r.get('no_proof') and r['t'] == 'close' and not r.get('on_machine')}:  # an ask that stands in the ledger only
+        said = {a[3]: a[2] for a in numbered_asks(ledger_asks(_ledger_text(root)))}
+        rows += [dict(id=i, item=said.get(i, ''), evidence=r.get('evidence') or '', since=r['ts'], state='closed') for i, r in left.items()]
+    return sorted(rows, key=lambda r: r['since'])
+
+
 def older_asks(root):
     """How many asks he typed before the first message that was written down part by part are still open: the dropped number starts with
     that message, and these are read by hand."""
@@ -6898,7 +6925,7 @@ def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
     dropped, dated, perhaps, waits = (groups[k] for k in ('dropped', 'dated', 'perhaps', 'waits'))
     if counts is not None:
         counts.update(dropped=len(dropped), dated=len(dated))
-    shut, older = closed_parts(root, now, since), older_asks(root)
+    shut, older, bare = closed_parts(root, now, since), older_asks(root), without_proof(root)
     soonest = min((min(r['due'], r['quiet_until']) for r in dated), default=None)
     date = time.strftime('%d %b %H:%M', time.localtime(soonest)) if soonest is not None else 'none'
     items = store_state(root)[0] if waits else {}
@@ -6908,7 +6935,7 @@ def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
              + f' Dated: {len(dated)}, soonest {date}.'
              + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
              + (f' Close each with what shows it is done: close <id> --evidence "<link, commit, file or his words>". Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
-            + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself.'] if blind else [])
+            + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
             + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind[:limit], dropped_lines(blind[:limit]))]
             + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
             + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
@@ -6917,8 +6944,10 @@ def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
             + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated[:limit], dropped_lines(dated[:limit]))]
             + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
             + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
+            + ([f'Closed without proof: {len(bare)} asks of his. Look at each, then close it again with {PROOF}, or open it with block <id> "<next step>".'] if bare else [])
+            + [f"- {r['id']} | closed without proof: \"{' '.join(r['evidence'].split())[:60]}\" | {one_line(r)[:200]}" for r in bare[:limit]]
             + ([f'Older, being read by hand: {older}'] if older else [])
-            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits, dated))) > limit else []))
+            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits, dated, bare))) > limit else []))
 
 
 def one_line(row):
@@ -7062,7 +7091,7 @@ def needs_candidates(root, sid, *, historical=False):
         if (not ask or ask[0] > proof['ready_at'] or not needs_source_matches(item, ask, root)
                 or (proof.get('comment_url') and not mentions_feedback_url(ask[2], proof['comment_url']))):
             continue
-        if proof.get('kind') in ('merge', 'close'):
+        if proof.get('kind') in ('merge', 'close') and proof.get('head'):  # without a head the list says that nothing was checked
             verified, _ = ship_evidence.verdict(gates, proof.get('head', ''), ship_evidence.TIER_RANK) if gates and re.fullmatch(r'[0-9a-f]{40}', proof.get('head') or '') else (False, '')
             if not verified:
                 continue
@@ -7358,7 +7387,7 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unv
                 unknown = True
                 unverified.add(n)
                 continue
-            if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != p.get('head') or
+            if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != (p.get('head') or f.get('headRefOid')) or
                     pr_status.ci_state(f) != 'pass'):
                 continue
             if kind in ('merge', 'close') and (f.get('mergeable') != 'MERGEABLE' or
@@ -7391,8 +7420,10 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unv
             what = p['changed'] + ' · Look at ' + p['inspect']
             words = ['reviewed ' + target]
         else:
-            what = 'Green and ready for your ' + kind + ' word'
+            what = 'Green and ready for your ' + kind + ' word' if p.get('head') else 'Not ready for your ' + kind + ' word yet: nobody can say which head was checked'
             words = [kind + ' ' + target]
+        if n and not p.get('head'):
+            what += ' · head unknown'
         if any(ts > p['ready_at'] and
                text.strip().casefold() in {w.casefold() for w in words} for ts, session, text, _ in asks):
             continue
@@ -7696,6 +7727,16 @@ def refresh_needs_in_background(root, sid):
                       '--root', str(root), '--session', sid], budget=25)
 
 
+def live_head(root, number):
+    """The full head commit of this pull request now, or '' when it can't be read."""
+    slug = _repo_url(root).removeprefix('https://github.com/')
+    try:
+        got = subprocess.run(['gh', 'api', f'repos/{slug}/pulls/{number}', '--jq', '.head.sha'], capture_output=True, text=True, timeout=10).stdout.strip() if slug else ''
+    except (OSError, subprocess.SubprocessError):
+        return ''
+    return got if re.fullmatch('[0-9a-f]{40}', got) else ''
+
+
 def add_needs_handback(root, args):
     items, _ = store_state(root)
     row = items.get(args.id)
@@ -7714,7 +7755,13 @@ def add_needs_handback(root, args):
     source_id = matches[-1][3]
     if not re.fullmatch(r'https://[^\s()<>]+', args.link):
         raise ValueError('provide a direct HTTPS inspection link')
-    p = dict(kind=args.kind, ask_id=source_id, comment_url=args.comment_url, head=args.head, link=args.link)
+    head = args.head or ''
+    if n and not re.fullmatch('[0-9a-f]{40}', head):  # filled in here; what nobody can read is shown as unknown, never left out
+        now_at = live_head(root, n)
+        head = now_at if now_at.startswith(head) else ''
+        if not head:
+            print(f'handback: saved, but the head of #{n} is unknown, and the list says so', file=sys.stderr)
+    p = dict(kind=args.kind, ask_id=source_id, comment_url=args.comment_url, head=head, link=args.link)
     if args.kind == 'feedback':
         if not n or not args.changed or not args.inspect:
             raise ValueError('feedback handback needs a PR, --changed and --inspect')
@@ -8205,8 +8252,12 @@ def main(argv):
             print(f'close: saved, but {weak}. Say what shows it: {PROOF}', file=sys.stderr)
         parts = [o for i in ids for o in items.values() if 'part' in o and i in (o['id'], '#' + (o['pr'] or '-'))]
         said_of = NO_ASK if why.strip().lower() == NO_ASK else why
-        if said_of == NO_ASK and (blind := [p['id'] for p in parts if unread(p)]):
-            print(f'close: saved, but the model never read {", ".join(blind)} for his asks: read it yourself, and block it with its next step if it holds one', file=sys.stderr)
+        if a.cmd == 'close' and said_of == NO_ASK:
+            for p in parts:
+                if unread(p):
+                    raise SystemExit(f'close: "{NO_ASK}" closes no message that was never read for its asks, and {p["id"]} was not ({unread(p)}). Read it and say what you found')
+                if not p.get('unlisted'):
+                    raise SystemExit(f'close: "{NO_ASK}" closes only what the model did not list, not {p["id"]}: close it with {PROOF}')
         shows = {p['id']: (a.shows or [])[n] if n < len(a.shows or []) else said_of for n, p in enumerate(parts)} if a.cmd == 'close' else {}
         if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
             print(f'block: saved, but {a.question} is no open question to him that was asked after this part, so it counts as dropped', file=sys.stderr)
@@ -8237,6 +8288,8 @@ def main(argv):
                 row["question"] = a.question
             if i in shows:
                 row["shows"] = shows[i]
+            if a.cmd == "close" and why.strip().lower() != NO_ASK and any(unproven(f'{why} {shows.get(i, "")}', o) for o in named(i) if 'part' in o or o.get('source') in HIS_ASKS or not o and i.startswith('ask-')):
+                row["no_proof"] = True
             if a.cmd == "block" and a.owner and parts and owner_alive(a.owner, live_terminals()) is True and all(
                     ' '.join(why.lower().split()) != ' '.join(str(p.get('next') or '').lower().split()) for p in parts if i in (p['id'], '#' + (p['pr'] or '-'))):
                 row["moves"] = True  # only a named owner that lives and a new next step move a part of his message

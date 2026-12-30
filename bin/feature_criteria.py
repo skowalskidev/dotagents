@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Retain accepted feature clauses across PRs; verify one current-head proof per clause.
 
-Whoever learns what success looks like captures a JSON feature note through intent-ledger.sh; a clause that
-changes is changed under its own ID and said. Private Git-common metadata survives worktree cleanup. Export the
+Whoever learns what success looks like captures a JSON feature note through intent-ledger.sh;
+an accepted clause keeps its text under its ID. Private Git-common metadata survives worktree cleanup. Export the
 baseline to an ignored worker checkout when crossing machines.
 Requirements traceability: https://learn.microsoft.com/en-us/azure/devops/pipelines/test/requirements-traceability
 """
@@ -76,8 +76,8 @@ def clauses(rows):
 
 def union(target, rows):
     for key, row in clauses(rows).items():
-        if key in target and target[key] != row:  # agree what success looks like, and change it in the open
-            print(f"feature criteria: {key} changed: {target[key]['text']!r} is now {row['text']!r}", file=sys.stderr)
+        if key in target and target[key] != row:
+            raise ValueError('accepted clause changed under its existing ID: ' + key)
         target[key] = row
 
 
@@ -106,7 +106,7 @@ def capture(root, incoming):
             if parent_feature:
                 union(collected, data['features'][parent_feature]['criteria'])
             elif not any(c.get('parent') == parent for c in incoming_clauses):
-                print('feature criteria: nothing is on record here for parent ' + parent + ', so none of its clauses are carried over', file=sys.stderr)
+                raise ValueError('parent baseline unavailable; restore its accepted clauses first: ' + parent)
         union(collected, incoming_clauses)
         if not collected:
             raise ValueError('a feature thread needs at least one accepted clause')

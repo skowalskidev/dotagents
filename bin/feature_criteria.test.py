@@ -1,9 +1,7 @@
 #!/usr/bin/env python3
 """Offline feature-thread regression, including the parent #1965 progress-bar clause."""
-import contextlib
 import hashlib
 import importlib.util
-import io
 import json
 import os
 from pathlib import Path
@@ -84,7 +82,7 @@ class FeatureCriteria(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another head'):
             f.check(self.repo)
 
-    def test_parent_links_and_stable_ids_drop_no_clause_and_a_changed_one_is_said(self):
+    def test_parent_links_and_stable_ids_cannot_silently_drop_or_rewrite_clauses(self):
         self.seed()
         self.git('switch', '-qc', 'renamed-feature')
         got = f.capture(self.repo, dict(feature='video-watch', pr='pr:2400', parents=['pr:1965'], criteria=[]))
@@ -92,12 +90,10 @@ class FeatureCriteria(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'branch already belongs to feature'):
             f.capture(self.repo,dict(feature='other-feature',pr='pr:2400',parents=[],criteria=[self.watch]))
         self.assertEqual(f.baseline(self.repo)['criteria'],[self.bar])
-        with contextlib.redirect_stderr(io.StringIO()) as said:
+        with self.assertRaisesRegex(ValueError, 'changed under its existing ID'):
             f.capture(self.repo, dict(feature='video-watch', pr='pr:2400', parents=[], criteria=[dict(self.bar,text='Remove bar')]))
-            got = f.capture(self.repo, dict(feature='video-watch', pr='pr:2401', parents=['pr:unknown'], criteria=[self.watch]))
-        self.assertEqual([c['text'] for c in got['criteria']], ['Remove bar', self.watch['text']])
-        self.assertIn("is now 'Remove bar'", said.getvalue())
-        self.assertIn('pr:unknown', said.getvalue())
+        with self.assertRaisesRegex(ValueError, 'parent baseline unavailable'):
+            f.capture(self.repo, dict(feature='video-watch', pr='pr:2401', parents=['pr:unknown'], criteria=[self.watch]))
         self.assertEqual((f.common(self.repo)/'agent-feature-criteria.json').stat().st_mode & 0o777, 0o600)
 
     def test_shared_metadata_survives_parent_checkout_removal_and_reads_new_clauses(self):

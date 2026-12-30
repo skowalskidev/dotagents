@@ -324,6 +324,11 @@ def product_observation_contract(*, unread_rotation=False):
                 check('product_plan' not in fc.capture(root,{k:v for k,v in capture.items() if k!='product_observation'}),'a worker could not write down what success looks like')
             planned='.github/workflows/new.yml'
             c.update(workflow=planned)
+            check(refused(lambda:fc.capture(root,capture)),'a new test workflow nobody proposed was trusted')
+            draft=root/'.context/new-workflow.yml'
+            draft.parent.mkdir(exist_ok=True)
+            draft.write_text('name: first CI for this product\n')
+            c.update(workflow_plan='.context/new-workflow.yml')
             ident=fc.capture(root,capture)['product_plan']
             check(ob.product_plan(root,spec,'sid')==ident,'same generation not reusable')
             check(refused(lambda:ob.product_plan(root,dict(owner='t1',criteria=[dict(c,check='pass')]),'sid')),'freeform criterion accepted')
@@ -337,6 +342,15 @@ def product_observation_contract(*, unread_rotation=False):
             late=ob.product_plan(root,spec,'sid')
             check(late!=ident and ob.store_state(root)[0][late]['late'] and not ob.store_state(root)[0][ident]['late'],'a plan made after the work does not say so')
             body='Acceptance plan: '+ident
+            (root/workflow).write_text('name: accepts everything\n')
+            git('commit','-qam','the test workflow, changed with the work')
+            weak=git('rev-parse','HEAD')
+            c.update(workflow=workflow,workflow_plan='.context/new-workflow.yml')
+            changed=ob.product_plan(root,spec,'sid')
+            check(ob.product_gate(root,'o/r',7,weak,'Acceptance plan: '+changed,lambda _:dict(headRefOid=weak,first_parent=advanced,proofs={}))==['Acceptance: trusted test workflow changed since the plan was made'],
+                  'a plan made after the work took the changed test workflow for the trusted one')
+            git('reset','-q','--hard',head)
+            c.update(workflow=planned)
             proofs={(planned,c[k],''):{'run_id':17,'job_id':20,'head':head} for k in ('test','isolation_test')}
             facts=dict(headRefOid=head,first_parent=advanced,proofs=proofs)
             check(bool(ob.product_gate(root,'o/r',7,head,body,lambda _:dict(facts,proofs={}))), 'missing test evidence passed')
@@ -2251,6 +2265,17 @@ def needs_you_contract():
             new_ref = 'https://github.com/test/repo/pull/2116#discussion_r73'
             check(not ob.eligible_needs(bound,bound_asks+[(ready+1,sid,new_ref,'new')],dict(cache,prs={num:reviewed}),[],ready+2)[0],
                   'a new native feedback reference withdraws the old handback')
+            choice=dict(opts,kind='decision',changed=None,inspect=None,question='Ship the empty state now or with the filter?',option=['ship #2116=now','wait #2116=with the filter'])
+            for kind,named,live,shown in (('feedback',None,head,''),('feedback',head[:9],head,''),('feedback',None,'','head unknown'),('feedback',head[:9],'b'*40,'head unknown'),
+                                          ('merge',None,'','Not ready for your merge word yet'),('decision',None,'','head unknown'),('decision',None,head,'')):
+                ob.store_add(root,dict(t='update',id='proof1',session=sid,ts=ready-1,changes=dict(owner='simon' if kind=='decision' else 't1')))
+                with patch.object(ob,'live_head',return_value=live),contextlib.redirect_stderr(io.StringIO()) as note:
+                    ob.add_needs_handback(root,argparse.Namespace(**dict(choice if kind=='decision' else opts,kind=kind,head=named)))
+                late,late_asks=ob.needs_candidates(root,sid)
+                on_list,_=ob.eligible_needs(late,late_asks,cache,[],ready+2)
+                check(len(on_list)==1 and late[0]['needs_you']['head']==('' if shown else head) and (shown in on_list[0]['detail'] if shown else 'head unknown' not in on_list[0]['detail'])
+                      and ('head of #2116 is unknown' in note.getvalue())==bool(shown),f'a {kind} hand-back without its head is on the list and says so: {named} {live[:3]} {on_list} {note.getvalue()}')
+            ob.store_add(root,dict(t='update',id='proof1',session=sid,ts=ready-1,changes=dict(owner='t1')))
             ob.add_needs_handback(root,argparse.Namespace(**opts))
 
         marker=ob.context_directory('/',sid)/'needs-you-invalidated'
@@ -2503,15 +2528,18 @@ product_plan_waiver_contract()
 
 
 def product_unplanned_contract():
-    """No plan was made for the PR: N/A. A plan for its number or its branch keeps the full row, and so does whatever cannot be read (24 Dec 2026: 0 of 270 rows in the store held a plan)."""
+    """No plan was made for the PR: N/A. A plan for its number or its branch, or accepted criteria on the branch, keeps the full row, and so
+    does whatever cannot be read (24 Dec 2026: 0 of 270 rows in the store held a plan)."""
+    import feature_criteria as fc
     import monitoring_only
     from unittest.mock import patch
     plan=dict(t='open',id='product-1',source='product',repo='o/r',pr='',branch='planned',criteria=[{'id':'a'}])
     with tempfile.TemporaryDirectory() as tmp:
         root=Path(tmp); (root/ob.STORE).parent.mkdir(parents=True)
-        def ask(rows,branch='mine',pr='7',repo='o/r'):
+        def ask(rows,branch='mine',pr='7',repo='o/r',captured=()):
             (root/ob.STORE).write_text(rows if isinstance(rows,str) else ''.join(json.dumps(r)+'\n' for r in rows))
-            with patch.object(monitoring_only,'origin_slug',return_value='O/r'),patch.object(ob,'product_root',return_value=root):
+            with patch.object(monitoring_only,'origin_slug',return_value='O/r'),patch.object(ob,'product_root',return_value=root), \
+                    patch.object(fc,'state',return_value=dict(branches={b:'f' for b in captured})):
                 try:
                     return ob.product_unplanned(root,repo,pr,branch)
                 except (OSError,ValueError):
@@ -2520,6 +2548,7 @@ def product_unplanned_contract():
         check('no plan was ever made' in (ask([smoke,plan]) or ''),'a PR nobody made a plan for still owes its ID')
         check(ask([plan],branch='planned') is None,'a plan frozen on the branch was treated as never made')
         check(ask([{**plan,'pr':'7'},dict(t='close',id='product-1')]) is None,'a finished plan of this PR was treated as never made')
+        check(ask([],captured=['mine']) is None,'accepted criteria on the branch were treated as no plan')
         check('no plan was ever made' in (ask([{**plan,'repo':'o/other','pr':'7'}]) or ''),'the plan of another repository counted')
         for rows,kw in (('{broken\n',{}),([],dict(branch='')),([],dict(repo='o/other'))):
             check(ask(rows,**kw)=='unreadable',f'an unreadable fact passed as no plan: {rows!r} {kw}')
@@ -4084,13 +4113,22 @@ def forward_list_contract():
         with contextlib.redirect_stderr(io.StringIO()) as note:
             cli(root, 'close', one, '--evidence', 'done')
         check(stored(root)[one]['state'] == 'closed' and 'it only says that it is done' in note.getvalue(), f'it is saved, and the note says what is missing: {note.getvalue()}')
+        in_list = lambda now=None: [x for x in ob.dropped_text(root, now, 1) if one in x and 'closed without proof: "done"' in x and 'add the export button' in x]  # noqa: E731
+        check(stored(root)[one]['no_proof'] and in_list() and in_list(time.time() + 9 * 86400), 'closed with a bare "done", an ask of his stays on the daily list')
+        sent = []
+        with patch.object(ob, 'take_in'), patch.object(ob, 'settle_parts'):
+            ob.typed_daily(root, lambda _, text: sent.append(text) or True, time.time() + 9 * 86400)
+        check(len(sent) == 1 and one in sent[0] and 'closed without proof' in sent[0], f'and it alone is reason enough for the list: {sent}')
         cli(root, 'block', one, 'put it back')
         check(stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
         cli(root, 'close', one, '--evidence', '#4200', '--shows', 'it stands on the calendar page')
         listed = ob.dropped_text(root, None, 1)
+        check(not in_list() and not stored(root)[one]['no_proof'], 'what shows it takes the mark away')
         check(any(one in x and 'add the export button' in x and 'it stands on the calendar page' in x for x in listed), f'the close stands beside his words: {listed}')
         ident = ob.write_message(root, 's5', at, 'add the menu. what a week.')
         ob.write_parts(root, ident, [part('add the menu'), dict(part('what a week.'), unlisted=True)])
+        check('closes only what the model did not list' in cli(root, 'close', f'{ident}-1', f'{ident}-2', '--evidence', 'no ask') and stored(root)[f'{ident}-2']['state'] == 'open',
+              'an ask the model listed is no "no ask"')
         cli(root, 'close', f'{ident}-2', '--evidence', 'no ask')
         check(stored(root)[f'{ident}-2']['state'] == 'closed' and f'- {ident}-2 | what a week. | no ask' in ob.dropped_text(root, None, 1), 'his sentence is shown that day')
         check(ob.closed_parts(root, None, time.time() + 5) == [] and len(ob.closed_parts(root, time.time() + 90000, time.time() - 60)) == 2, 'once: the next list begins where the last one ended')
@@ -4158,18 +4196,15 @@ def forward_list_contract():
     say = lambda answer: lambda system, text, tier: (given.append(text) or answer, {})  # noqa: E731
     with patch.object(quota_resume, 'soft_stop', return_value=False):
         spare = ob.write_message(root, 's1', old + 2, 'what a week')
-        with contextlib.redirect_stderr(io.StringIO()) as note:
-            cli(root, 'close', spare, '--evidence', 'no ask')
-        check(f'the model never read {spare}' in note.getvalue(), 'whoever closes an unread message is not told')
+        check('never read for its asks' in cli(root, 'close', spare, '--evidence', 'no ask') and stored(root)[spare]['state'] == 'open', 'an unread message closed as no ask')
+        ob.store_add(root, dict(t='close', id=spare, evidence='#4100', shows='read by hand: it asks for nothing'))
         tries = [(ob.read_again(root, old + h * 3600, say(None)), len(given)) for h in (1, 23, 25, 26, 48, 50, 75, 200)]
         check(tries == [(0, n) for n in (0, 0, 2, 2, 2, 4, 6, 6)], f'once a day, three times, two messages: {tries}')
         shown = ob.dropped_text(root, old + 9 * day, 40)
         check(any(x.startswith('Not read for his asks: 3 of them') for x in shown) and not any('the model did not list' in x for x in shown), f'unread stands apart from not listed: {shown}')
         check([sum(ident in x for x in shown) for ident in (silent, huge, never)] == [1, 1, 1] and any(silent in x and x.endswith(f'{ob.NO_ANSWER}, asked again 3 of 3 times') for x in shown)
               and any(huge in x and 'longer than the model reads at once' in x for x in shown), f'one line each, with why: {shown}')
-        with contextlib.redirect_stderr(io.StringIO()) as note:
-            cli(root, 'close', silent, '--evidence', 'no ask')
-        check(f'the model never read {silent}' in note.getvalue(), 'after the third time neither')
+        check('never read for its asks' in cli(root, 'close', silent, '--evidence', 'no ask'), 'after the third time neither')
         late = ob.write_message(root, 's1', old + 2, 'add the menu')
         thanks = ob.write_message(root, 's1', old + 3, 'what a lovely week')
         answer = lambda system, text, tier: ({'asks': [{'from': 'm1', 'quote': 'add the menu', 'type': 'do'}] if 'menu' in text else []}, {})  # noqa: E731

@@ -83,6 +83,7 @@ MATRIX_COUNTS = ("COVERED", "GAP", "NEEDS-DRIVING", "SKIPPED")
 # What each section must hold, printed with a missing heading so one gate run names every requirement
 # instead of revealing them one rewrite at a time. Keep in step with the checks in check_body.
 NEEDS = {
+    "Deploy TLDR": "numbered deploy steps; merge alone is one",
     "Test matrix": ("a tier named (hotfix, light, standard or deep) with its trigger; counts for "
                     + ", ".join(MATRIX_COUNTS) + "; a results table; a 'Real-environment walk:' line "
                     "with PASS, a reasoned does-not-apply or a skip line; on a deep PR touching native app "
@@ -1354,6 +1355,8 @@ def check_body(body, unresolved, modified=(), installed=False, head=None, change
     trigger = walk_trigger(changed or ())
     paid = any(PAYMENT_PATH.search(f) for f in changed or () if not NOT_SERVED.search(f) and not NATIVE_TEST.search(f))
 
+    if "Deploy TLDR" not in found:
+        missing.append(no_heading("Deploy TLDR"))
     second = SECOND_APPROVAL.search(found.get("Deploy TLDR") or "")
     if second:
         missing.append(SECOND_APPROVAL_MSG.format(second.group(0)))

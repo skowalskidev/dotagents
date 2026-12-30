@@ -82,7 +82,9 @@ The observation object has an agent `owner` and one entry per accepted criterion
 `test` and `isolation_test` (executed `job#step` names with distinct attributable verdicts), `signal`, `smoke_owner`,
 `cadence_seconds` (at least 300), and `deadline_seconds`. Its `check` is a typed object such as
 `{"field":"successful_requests","op":"ge","value":1}`. Its `producers` maps `smoke` and `real-use`
-to distinct query digests in the home broker's signed, registered, unmetered template set. A shared job step may serve many criteria with
+to distinct query digests in the home broker's signed, registered, unmetered template set. A new or changing CI workflow can supply `workflow_plan`, a proposed YAML file under the ignored
+`.context/` directory. The plan freezes its Git blob before implementation and the gate checks the
+executed shipping workflow against that generation. A shared job step may serve many criteria with
 distinct `test_case` and `isolation_test_case` IDs. The gate looks up the native Actions job log and
 requires the exact passing runner verdict inside that step's execution times. Individually named
 steps remain available for large logs. The accepted plan binds those definitions. Missing producer setup requires an agent-owned setup action before shipping.

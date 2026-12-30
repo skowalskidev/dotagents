@@ -1337,7 +1337,7 @@ class ProactiveReconciliation(unittest.TestCase):
         from datetime import datetime, timedelta, timezone
         from types import SimpleNamespace
         ago = lambda **kw: (datetime.now(timezone.utc) - timedelta(**kw)).strftime('%Y-%m-%dT%H:%M:%SZ')
-        old = dict(createdAt=ago(minutes=1), headRefName='new-table')
+        old, new = (dict(createdAt=ago(**at), headRefName='new-table') for at in (dict(days=3), dict(minutes=1)))
         agent = [{'address': 'box/t7', 'agent': 'claude-code', 'state': 'live', 'labels': {}, 'name': 'another-task', 'cwd': '/home/me/' + Path(self.row['cwd']).name}]
         answers = []
         with patch('worker_launch.on_machine', side_effect=lambda on, command, run: answers and answers.pop() or None) as asked:
@@ -1349,6 +1349,17 @@ class ProactiveReconciliation(unittest.TestCase):
                     self.assertIn(wq.LIVE_BRANCH, result['result'])
             self.assertIn("branch-users o/r new-table", asked.call_args[0][1])
             self.assertEqual(self.start_with([], 'z9', old)[0], [], 'an unreadable list of live agents starts nobody')
+            answers[:] = [SimpleNamespace(stdout='')]
+            started, held, result = self.start_with(agent, 'y1', new)
+            self.assertEqual(started, [], 'the agent that opened it today is in the cloud or on a machine nobody asked')
+            self.assertIn(wq.YOUNG_PULL, str(result) + str(held))
+            answers[:] = [SimpleNamespace(stdout='')]
+            with patch.object(wq, 'owner_gone', return_value=True):
+                self.assertEqual(self.start_with(agent, 'y2', new)[0], ['box/t90'], 'an owner known to be gone holds nothing')
+        rows = [dict(row('#4100 New table'), cwd=self.row['cwd'], source_id='p/pr/4100'), dict(row('merge #4100'), cwd=self.row['cwd'], source_id='p/ob/h1')]
+        for hours, want in ((2, wq.YOUNG_PULL), (25, None)):
+            wq.hold_waiting(rows, self.row['cwd'], [dict(number=4100, createdAt=ago(hours=hours))], {})
+            self.assertEqual([r.get('discovery_hold') for r in rows], [want, None], 'an order that names it is somebody else\'s word')
 
     def test_a_brief_that_starts_after_a_merge_waits_for_it(self):
         from datetime import datetime, timedelta, timezone
@@ -4198,7 +4209,9 @@ class ValueAndCap(unittest.TestCase):
         known[next(iter(known))]['prs'].pop('503')
         self.assertEqual(who(), {'501': 'box/t1', '502': 'box/t1', '504': 'box/t1'}, 'merged or closed')
         places(box_t2=quiet['box_t2'], box_t9=lead(None))
+        self.assertFalse(wq.owner_gone('501', known, root), 'its worker is there')
         self.assertEqual(who(), {}, 'its worker ended')
+        self.assertEqual([wq.owner_gone(n, known, root) for n in ('501', '503', '505')], [True, False, False], 'only one that was seen and ended is known to be gone')
         places(box_t1=('worker', 'x', 'feat/501', 190 * 60, None))
         self.assertEqual(who(), {}, 'a folder left over three hours ago starts no hold')
         with patch.object(wq, 'holders', return_value={'501': 'box/t1', '502': 'box/t2'}), patch.object(wq, 'pr_waits', return_value={}):

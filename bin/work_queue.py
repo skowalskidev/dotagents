@@ -758,10 +758,24 @@ def holders(ts, known, root):
     was = kept.get(repo) or {}
     held = {number: address for number, address in {**was, **now}.items()
             if not ended(address) and (number in own['prs'] or not fresh(own, ts))} if own else {**was, **now}
-    if held != was:
+    gone = kept.get(repo + ENDED) or {}   # who had a pull request and ended: its owner is known to be gone
+    left = {n: a for n, a in {**gone, **{n: a for n, a in was.items() if ended(a)}}.items() if n not in held and (not own or n in own['prs'] or not fresh(own, ts))}
+    if held != was or left != gone:
         with suppress(OSError):
-            atomic_file.write_text(path, json.dumps({**kept, repo: held}))
+            atomic_file.write_text(path, json.dumps({**kept, repo: held, repo + ENDED: left}))
     return held
+
+
+ENDED = ' ended'
+
+
+def owner_gone(number, known, root):
+    """Whether the worker that had this pull request was seen here and has ended. One nobody saw (in the cloud, on a machine that is not
+    asked) is not known to be gone."""
+    try:
+        return str(number) in json.loads(folders_path().with_name('pr-holders.json').read_text()).get(repo_at(root, known) + ENDED, {})
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def last_folders(name):
@@ -1795,10 +1809,11 @@ HIS_ANSWER = 'waits for his answer'
 PAUSED_OWNER = 'a paused session owns its branch'
 LISTED_OWNER = 'its owner has it, in the list of open questions'
 OTHER_AUTHOR = 'another person opened it'
+YOUNG_PULL = 'opened less than a day ago, and nobody here can see whether its agent still works on it'
 LIVE_BRANCH = 'an agent may still be on its branch'
 HELD_PULL = 'a live worker holds it: '
 AFTER_PULL = 'its brief starts it after a merge that is open: '
-START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
+START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
 # Only the sentence that says when the work starts; a wait in the middle of the work is the worker's own.
 BRIEF_WAITS = re.compile(r"\bstart(?:s|ed)?(?: it| this| work)?(?: only)? (?:after|once|when)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b"
                          r"|\b(?:do not|don't|never) start(?: it| this| work)? (?:before|until)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b", re.I)
@@ -1874,6 +1889,17 @@ def pr_waits(root, numbers, own=(), strict=False):
 def own_pick(row):
     """True for a pull request the queue chose by itself; an order, a handoff or an ask that names one is somebody's word."""
     return bool(re.search(r'/pr/\d+$', str(row.get('source_id') or ''))) or row['label'].startswith('Repair prerequisites')
+
+
+def young(pr, ts=None):
+    """A pull request opened within the window. 24 Dec 2026: the queue sent a second worker to one a minute after its own
+    agent had opened it."""
+    from datetime import datetime
+    try:
+        opened = datetime.fromisoformat(str(pr.get('createdAt')).replace('Z', '+00:00')).timestamp()
+    except ValueError:
+        return False
+    return (now_ts() if ts is None else ts) - opened < OWNER_WINDOW_H * 3600
 
 
 def branch_users(slug, branch, home=None, ts=None):
@@ -1956,6 +1982,7 @@ def hold_waiting(rows, root, prs, waits=None):
     own = [p['number'] for p in prs]
     waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
     held = holders(now_ts(), known_prs(), str(root))
+    unseen = {n for p in prs if young(p) and not owner_gone(n := str(p['number']), known_prs(), str(root))}
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS) and (own or not r['discovery_hold'].startswith(AFTER_PULL)):   # an empty list may be a failed read
             r.pop('discovery_hold')
@@ -1968,6 +1995,8 @@ def hold_waiting(rows, root, prs, waits=None):
             r['discovery_hold'] = why
         elif own_pick(r) and str(row_about(r)) in held and not r.get('discovery_hold'):
             r['discovery_hold'] = HELD_PULL + held[str(row_about(r))]
+        elif own_pick(r) and str(row_about(r)) in unseen and not r.get('discovery_hold'):
+            r['discovery_hold'] = YOUNG_PULL
     return waits
 
 
@@ -3289,7 +3318,7 @@ def prepare_launch(args):
         wait = pr_waits(near, [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
-            wait = branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
+            wait = YOUNG_PULL if young(pr) and not owner_gone(number, known_prs(), str(near)) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
         if wait:
             return release_claim(rows, row, wait)
     root = near

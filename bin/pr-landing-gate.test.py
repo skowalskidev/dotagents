@@ -422,9 +422,9 @@ def rows(missing):
 
 check(gate.check_body(PASSING, 0) == [], f"Passing body failed: {gate.check_body(PASSING, 0)}")
 
-# How the text looks is the writer's: no headline table, picture, video, phone line or app build line is owed.
+# How the text looks is the writer's: no headline table, picture, video, phone line or app build line is owed. The steps of the deploy are.
 plain = PASSING[PASSING.index("## Review (head"):PASSING.index("## Verification runs")]
-check(gate.check_body(plain, 0) == [], f"a body without the form parts is refused: {gate.check_body(plain, 0)}")
+check(gate.check_body(plain + "\n## Deploy TLDR\n\n1. Merge.\n", 0) == [], f"a body without the form parts is refused: {gate.check_body(plain, 0)}")
 # A control nobody can tap is a seen failure.
 phones = "\nPhones checked: 320x568 in WebKit; 96 taps; {} of 24 rows failing\n"
 check([gate.check_body(PASSING + phones.format(n), 0) for n in (0, 2)] == [[], ["Small phones: 2 failing; repair it and run the check again"]],
@@ -603,6 +603,8 @@ check(gate.check_body(PASSING, 0) == [], "The head check fired with no PR head g
 # independent checks inside a present section all report together (the fix for a PR body that took
 # eight rewrites because each run revealed one more hidden requirement).
 tldr_only = PASSING[:PASSING.index("## 🚀 Deploy TLDR")]
+no_deploy = PASSING.replace("## 🚀 Deploy TLDR", "## What to do")
+check("Deploy TLDR: no Deploy TLDR heading (needs: numbered deploy steps; merge alone is one)" in gate.check_body(no_deploy, 0), "A body with no Deploy TLDR passed")
 for line in gate.check_body(tldr_only, 0):
     if "heading" in line and not line.startswith(("TLDR", "Visible")):
         check("(needs: " in line, f"A missing heading did not list its requirements: {line}")
