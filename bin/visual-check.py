@@ -75,6 +75,40 @@ PHONE_JS = r"""
 const CONTROLS = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=switch],[role=checkbox],[role=radio],[role=menuitem],[role=option],[onclick]";
 // What lies behind an open dialog is not on offer, when that dialog or its backdrop really covers the page: a banner does not.
 const armPhone = () => {
+  // Is a canvas really painted at this point of the screen? Its pixel says so. One that cannot be read (other origin, WebGL without a
+  // kept buffer, no size, drawn by a worker, turned by a transform) counts as painted.
+  const drawn = (c, x, y) => {
+    try {
+      if (!c.width || !c.height) return true;
+      for (let a = c; a; a = a.parentElement) {
+        const s = getComputedStyle(a), m = new DOMMatrix(s.transform === "none" ? "" : s.transform);
+        if (!m.is2D || Math.abs(m.b) > .001 || Math.abs(m.c) > .001 || m.a <= 0 || m.d <= 0 || (s.rotate && s.rotate !== "none") || /-/.test(s.scale || "")) return true;
+      }
+      const s = getComputedStyle(c), r = c.getBoundingClientRect(), px = (v) => parseFloat(v) || 0;
+      const left = px(s.borderLeftWidth) + px(s.paddingLeft), top = px(s.borderTopWidth) + px(s.paddingTop);
+      const W = c.offsetWidth - left - px(s.borderRightWidth) - px(s.paddingRight), H = c.offsetHeight - top - px(s.borderBottomWidth) - px(s.paddingBottom);
+      const u = (x - r.left) * c.offsetWidth / r.width - left, v = (y - r.top) * c.offsetHeight / r.height - top;
+      let w = W, h = H;
+      if (s.objectFit !== "fill") {
+        const fits = Math.min(W / c.width, H / c.height), by = { contain: fits, cover: Math.max(W / c.width, H / c.height), none: 1, "scale-down": Math.min(1, fits) }[s.objectFit];
+        w = c.width * by; h = c.height * by;
+      }
+      const at = s.objectPosition.split(" ");
+      if (at.length !== 2 || !at.every((p) => /^-?[\d.]+(px|%)$/.test(p))) return true;
+      const from = (p, room) => p.endsWith("%") ? room * parseFloat(p) / 100 : parseFloat(p);
+      const i = Math.floor((u - from(at[0], W - w)) / w * c.width), j = Math.floor((v - from(at[1], H - h)) / h * c.height);
+      if (u < 0 || v < 0 || u >= W || v >= H || i < 0 || j < 0 || i >= c.width || j >= c.height) return false;
+      const own = document.createElement("canvas"); own.width = own.height = 1;
+      const g = own.getContext("2d"); g.drawImage(c, i, j, 1, 1, 0, 0, 1, 1);
+      if (g.getImageData(0, 0, 1, 1).data[3] > 127) return true;
+      return !c.getContext("2d") && !(c.getContext("webgl") || c.getContext("webgl2")).getContextAttributes().preserveDrawingBuffer;
+    } catch { return true; }
+  };
+  // Does this element paint something solid at this point: a background, a picture, or what is drawn on a canvas?
+  window.__solid = (e, x, y) => {
+    const s = getComputedStyle(e), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
+    return (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO)$/.test(e.tagName) || (e.tagName === "CANVAS" && (s.backgroundImage !== "none" || drawn(e, x, y)));
+  };
   const covers = (n) => { const b = n.getBoundingClientRect(); return Math.min(b.right, innerWidth) - Math.max(b.left, 0) > innerWidth * .9 && Math.min(b.bottom, innerHeight) - Math.max(b.top, 0) > innerHeight * .9; };
   const modal = [...document.querySelectorAll("[aria-modal=true],dialog[open]")].filter((m) => m.getClientRects().length && getComputedStyle(m).visibility === "visible" && Number(getComputedStyle(m).opacity) > 0).pop();
   const whole = modal && (modal.matches(":modal") || covers(modal));
@@ -134,7 +168,8 @@ const holdScroll = (e) => {
     if (x || y) e.__held.push([a, x, y, a.scrollLeft, a.scrollTop]);
   }
 };
-const afterTap = (e) => {
+// Answers with what hides the control, and whether that hangs on a canvas alone: then another look a moment later decides.
+const afterTap = (e, last) => {
   const name = (n) => n.tagName.toLowerCase() + (n.id ? "#" + n.id : "") + (typeof n.className === "string" && n.className.trim() ? "." + n.className.trim().split(/\s+/)[0] : "");
   const floats = (n) => { for (let a = n; a; a = a.parentElement) if (/fixed|sticky/.test(getComputedStyle(a).position)) return true; return false; };
   const dots = [[.5, .5], [.2, .25], [.8, .25], [.2, .75], [.8, .75]], root = e.getRootNode();
@@ -153,7 +188,7 @@ const afterTap = (e) => {
     }
     return false;
   };
-  let why = "";
+  let why = "", drawn = 0;
   for (const [a, x, y, l, t] of e.__held) if ((x && Math.abs(a.scrollLeft - l) > 1) || (y && Math.abs(a.scrollTop - t) > 1)) why = `out of reach: ${name(a)} hides it and does not scroll`;
   if (!why) {
     const r = spot(), over = new Map(), add = (hit) => over.set(name(hit), (over.get(name(hit)) || 0) + 1);
@@ -166,24 +201,31 @@ const afterTap = (e) => {
     }
     if (floating && freed()) over.clear();
     // Paint that lets the tap through still hides the control: words or a solid box over it. A field's own floating label does.
+    const paints = (hit, x, y) => window.__solid(hit, x, y)
+      || [...hit.childNodes].some((n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const g = document.createRange(); g.selectNodeContents(n);
+        return [...g.getClientRects()].some((b) => b.left <= x && b.right >= x && b.top <= y && b.bottom >= y); });
     if (r && !over.size && !/^(INPUT|SELECT|TEXTAREA|LABEL)$/.test(e.tagName)) {
       const all = document.createElement("style"); all.textContent = "*{pointer-events:auto!important}"; document.head.append(all);
       for (const [fx, fy] of dots) {
-        const x = r.left + r.width * fx, y = r.top + r.height * fy, hit = root.elementFromPoint(x, y);
-        if (!alien(hit) || (floats(hit) && !floats(e)) || unseen(hit)) continue;
-        const s = getComputedStyle(hit), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
-        const words = [...hit.childNodes].some((n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const g = document.createRange(); g.selectNodeContents(n);
-          return [...g.getClientRects()].some((b) => b.left <= x && b.right >= x && b.top <= y && b.bottom >= y); });
-        if (words || (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO|CANVAS)$/.test(hit.tagName)) add(hit);
+        const x = r.left + r.width * fx, y = r.top + r.height * fy, first = root.elementFromPoint(x, y), clear = [];
+        // Where a canvas is clear, what lies under it and under the box that holds it is what a person sees.
+        for (const hit of first && first.tagName === "CANVAS" ? root.elementsFromPoint(x, y) : [first]) {
+          if (!alien(hit)) break;
+          const canvas = hit.tagName === "CANVAS", solid = paints(hit, x, y);
+          if (canvas ? !solid || unseen(hit) : !solid && clear.some((c) => hit.contains(c))) { if (canvas) clear.push(hit); continue; }
+          if (solid && !(floats(hit) && !floats(e)) && !unseen(hit)) { add(hit); if (canvas) drawn++; }
+          break;
+        }
       }
       all.remove();
     }
     const n = [...over.values()].reduce((a, b) => a + b, 0);
     if (n > 1) why = `covered at ${n} of 5 points by ${[...over.keys()].join(", ")}`;
+    drawn = n > 1 && n - drawn < 2;
   }
   for (const [a, x, y, l, t] of e.__held) { if (x) a.scrollLeft = l; if (y) a.scrollTop = t; }
-  delete e.__held;
-  return why;
+  if (!drawn || last) delete e.__held;
+  return [why, !!drawn];
 };
 // Text a person cannot read: cut by its box, on two lines inside a tag, on top of other text, or below a page that does not scroll.
 const textProblems = (skips) => {
@@ -244,6 +286,36 @@ const textProblems = (skips) => {
   const meet = (a, b) => { const w = Math.min(a.r, b.r) - Math.max(a.l, b.l), h = Math.min(a.b, b.b) - Math.max(a.t, b.t);
     return w > 3 && h > 3 && w * h > .1 * Math.min((a.r - a.l) * (a.b - a.t), (b.r - b.l) * (b.b - b.t)) ? { x: Math.max(a.l, b.l) + w / 2, y: Math.max(a.t, b.t) + h / 2 } : null; };
   const [sx, sy] = [scrollX, scrollY]; let tried = 0;
+  const solid = (e, x, y) => getComputedStyle(e).backgroundImage !== "none" || window.__solid(e, x, y);
+  // Both words show at this point: nothing solid lies between them.
+  const through = (A, B, x, y) => {
+    const stack = document.elementsFromPoint(x, y), ia = stack.indexOf(A.p), ib = stack.indexOf(B.p);
+    return ia >= 0 && ib >= 0 && !stack.slice(Math.min(ia, ib), Math.max(ia, ib)).some((e) => solid(e, x, y));
+  };
+  const lines = ({ n }) => { const g = document.createRange(); g.selectNodeContents(n); return [...g.getClientRects()].filter((r) => r.width > 1 && r.height > 1); };
+  // Words in a box that scrolls by itself, under something outside that box: a finger frees them when each line that is hit has a place
+  // in the box where it can be read and no words from outside show through it.
+  const freed = (A, B) => {
+    const hit = A.rects.map((a, i) => B.rects.some((b) => meet(inner(a), inner(b))) ? i : -1).filter((i) => i >= 0);
+    for (let box = A.p; box && box !== document.body && !box.contains(B.p); box = box.parentElement) {
+      const s = getComputedStyle(box), can = (way, room) => /auto|scroll/.test(way) && room > 1;
+      const across = can(s.overflowX, box.scrollWidth - box.clientWidth), down = can(s.overflowY, box.scrollHeight - box.clientHeight);
+      if (!across && !down) continue;
+      const left = box.scrollLeft, top = box.scrollTop, others = items.filter((o) => o.fixed === A.fixed && !box.contains(o.p));
+      const free = hit.every((i) => [.5, .25, .75].some((f) => {
+        const r = lines(A)[i], b = box.getBoundingClientRect();
+        if (!r) return false;
+        box.scrollTo({ left: across ? box.scrollLeft + r.left + r.width / 2 - b.left - b.width * f : left, top: down ? box.scrollTop + r.top + r.height / 2 - b.top - b.height * f : top, behavior: "instant" });
+        if (!A.fixed) window.scrollBy({ left: 0, top: lines(A)[i].top - innerHeight / 2, behavior: "instant" });
+        const q = lines(A)[i], l = { l: q.left, r: q.right, t: q.top, b: q.bottom }, x = (l.l + l.r) / 2, y = (l.t + l.b) / 2, now = box.getBoundingClientRect(), stack = document.elementsFromPoint(x, y), at = stack.indexOf(A.p);
+        return l.t >= now.top && l.b <= now.bottom && at >= 0 && !stack.slice(0, at).some((e) => solid(e, x, y))
+          && !others.some((o) => lines(o).some((q) => { const on = meet(l, inner(q)); return on && through(A, o, on.x, on.y); }));
+      }));
+      box.scrollTo({ left, top, behavior: "instant" }); window.scrollTo({ left: sx, top: sy, behavior: "instant" });
+      if (free) return true;
+    }
+    return false;
+  };
   for (let i = 0; i < items.length; i++) for (let j = i + 1; j < items.length; j++) {
     const A = items[i], B = items[j];
     if (A.p === B.p || A.fixed !== B.fixed || tried > 60) continue;
@@ -251,12 +323,9 @@ const textProblems = (skips) => {
     if (!at) continue;
     tried++;
     if (!A.fixed) window.scrollTo({ left: 0, top: at.y + sy - innerHeight / 2, behavior: "instant" });
-    const stack = document.elementsFromPoint(at.x + sx - scrollX, at.y + sy - scrollY), ia = stack.indexOf(A.p), ib = stack.indexOf(B.p);
+    const clash = through(A, B, at.x + sx - scrollX, at.y + sy - scrollY);
     window.scrollTo({ left: sx, top: sy, behavior: "instant" });
-    if (ia < 0 || ib < 0) continue;
-    const solid = stack.slice(Math.min(ia, ib), Math.max(ia, ib)).some((e) => { const s = getComputedStyle(e), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
-      return s.backgroundImage !== "none" || (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO|CANVAS)$/.test(e.tagName); });
-    if (!solid) out.push(`text on top of text: ${short(A.n.data)} and ${short(B.n.data)}`);
+    if (clash && !freed(A, B) && !freed(B, A)) out.push(`text on top of text: ${short(A.n.data)} and ${short(B.n.data)}`);
   }
   return [...new Set(out)].map((x) => { const n = out.filter((y) => y === x).length; return n > 1 ? `${x} (${n} places)` : x; });
 };
@@ -272,16 +341,33 @@ async function phoneCheck(page, row) {
     }
   }
   const seen = {};
+  // A busy machine answers late. A tap that only ran out of time, with nothing found in its way, gets one longer try: 2.5 s a control
+  // and 5 s a page in all, so that a project's own test keeps its time.
+  let spare = 5000, looking = 3000;
   for (const { el: own, info, main } of found) {
     row.regions++;
     const el = (await own.evaluateHandle(aim)).asElement() || own;
     await el.evaluate(holdScroll);
-    let why = "";
-    try { await el.click({ trial: true, timeout: 1500 }); }
-    catch (e) { const m = String(e.message), over = m.match(/(<[^>]*>)[^\n]*intercepts pointer events/g);
-      why = over ? "covered by " + over.pop().replace(/ (?:from .* )?intercepts pointer events/, "").slice(0, 90)
-        : /outside of the viewport/.test(m) ? "outside the screen, and scrolling does not bring it in" : /not visible/.test(m) ? "not visible" : /not stable/.test(m) ? "never stands still" : m.split("\n")[0].slice(0, 90); }
-    const more = await el.evaluate(afterTap).catch(() => "");
+    const tap = (timeout) => el.click({ trial: true, timeout }).then(() => "", (e) => String(e.message) || "no answer");
+    const late = (m) => /Timeout [\d.]+ms exceeded/.test(m) && !/intercepts pointer events|outside of the viewport|element is (not|moving)|not attached|detached/i.test(m);
+    const start = Date.now();
+    let m = await tap(1500), tries = 1;
+    if (late(m) && spare >= 500) {
+      const again = Date.now(); m = await tap(Math.min(2500, spare)); spare -= Date.now() - again; tries = 2;
+      if (!m) row.notes.push(`"${info.name}" was slow: it took a tap at the second try, after ${((Date.now() - start) / 1000).toFixed(1)} s`);
+    }
+    const over = m.match(/(<[^>]*>)[^\n]*intercepts pointer events/g);
+    let why = !m ? "" : over ? "covered by " + over.pop().replace(/ (?:from .* )?intercepts pointer events/, "").slice(0, 90)
+      : /outside of the viewport/.test(m) ? "outside the screen, and scrolling does not bring it in" : /not visible/.test(m) ? "not visible" : /not stable/.test(m) ? "never stands still"
+        : m.split("\n")[0].slice(0, 90) + (late(m) ? ` (tries: ${tries})` : "");
+    let [more, drawn] = await el.evaluate(afterTap).catch(() => ["", false]);
+    // Drawn things move: a canvas covers a control when each of four looks finds it covered. At most 3 s of waiting a page. The wait
+    // is here and not in the page, whose clock a project's own test may have stopped.
+    for (const ms of [150, 250, 350]) {
+      if (!drawn || why || looking < ms) break;
+      looking -= ms; await new Promise((done) => setTimeout(done, ms));
+      [more, drawn] = await el.evaluate(afterTap, ms === 350).catch(() => [more, false]);
+    }
     why = more.startsWith("out of reach") ? more : why || more;
     if (why) { row.clipped++; row.problems.push(`"${info.name}" cannot be tapped: ${why}`); }
     seen[info.key] = (seen[info.key] || 0) + 1;
