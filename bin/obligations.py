@@ -6691,9 +6691,9 @@ def left_prompts(folder=None, now=None, one=None):
             idle = now - path.stat().st_mtime
             if not one and idle < 60 or idle < 86400 and now - float(path.name.split('-')[0]) > 2 * 86400:
                 continue  # a reader is at work; a file nobody could take in two days is tried once a day, and never deleted
-            os.utime(path, (now, now))
             folder_of, terminal, login, payload = path.read_text(encoding='utf-8', errors='replace').split('\n', 3)
             payload, whose = json.loads(payload), dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login)
+            os.utime(path, (now, now))  # only a file that reads: an empty or half-written one keeps its age, so the watch tells it
             started = False
             if not path.with_suffix('.ask').exists():
                 started = list_in_background(payload, path, whose)

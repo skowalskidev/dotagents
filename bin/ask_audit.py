@@ -325,7 +325,7 @@ def sends_of(row):
 def typed_by_a_chat(message, sends):
     """Whether another chat typed this message into the terminal. Claude Code keeps such a prompt as typed by a human, and a send
     that left no note says it only in the chat that sent it (23 Dec 2026: an order to a worker was counted as his ask)."""
-    return any(sid != message["sid"] and -agent_sends.CLOCK_S <= message["t"] - t <= agent_sends.WINDOW_S
+    return any(sid not in (message.get("sids") or [message["sid"]]) and -agent_sends.CLOCK_S <= message["t"] - t <= agent_sends.WINDOW_S
                for digest_ in agent_sends.digests(message["text"]) for t, sid in sends.get(digest_, ()))
 
 
@@ -1401,19 +1401,59 @@ def saved_messages(folder, now):
 
 
 def one_message(a, b):
-    """Whether the saved file and the chat's row, or two looks, are one message."""
-    if a["sid"] != b["sid"]:
-        return False
+    """Whether the saved file and the chat's row, two looks, or a resumed chat's copy are one message."""
     one, two, apart = " ".join(a["text"].split()), " ".join(b["text"].split()), abs(a["t"] - b["t"])
+    if a["sid"] not in (b.get("sids") or [b["sid"]]) and b["sid"] not in (a.get("sids") or [a["sid"]]):
+        return one == two and apart <= SAME_S  # the same words at the same moment in another chat: a copy of it
     return one == two and apart <= TWIN_S or apart <= SAME_S and (one in two or two in one)
 
 
-def tell(root, text):
+def told_before(entry, m):
+    """Whether this entry of what was told ([chat, time, key]) is this message, in its chat or in a copy of it."""
+    sid, at, key = entry
+    return abs(at - m["t"]) <= (TWIN_S if sid in (m.get("sids") or [m["sid"]]) else SAME_S) and key == obligations.message_key(sid, m["text"])
+
+
+def sends_since(since):
+    """{digest: [(when, chat)]} of what every chat on this machine sent into another terminal since then, its subagents' included:
+    an unlabelled send arrives as words he typed, and only the sender's chat says otherwise."""
+    out = {}
+    for home in [PROJECTS, *other_logins()]:
+        for path in [*home.glob("*/*.jsonl"), *home.glob("*/*/subagents/*.jsonl")]:
+            sid = path.parent.parent.name if path.parent.name == "subagents" else path.stem
+            try:
+                if path.stat().st_mtime < since:
+                    continue
+                with open(path, "rb") as f:
+                    for line in f:
+                        if b"hc send" not in line or b'"tool_use"' not in line:
+                            continue
+                        row = record_sync.row_of(line.decode("utf-8", "replace"))
+                        for at, digest_ in sends_of(row) if row and row.get("type") == "assistant" else ():
+                            if at and at >= since:
+                                out.setdefault(digest_, []).append((at, sid))
+            except OSError:
+                continue
+    return out
+
+
+def alarm_to(folder, root):
+    """(where the alarm about a chat of `folder` goes from, the profile it goes to, whether it may carry his words). A repository
+    routes its own. With the folder gone, or no repository, the path names the profile, and a path that names none gets no words."""
+    if folder and not subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, timeout=10).returncode:
+        return str(root), "", True
+    import boundaries
+    named = boundaries.matching("", folder) if folder else []
+    profile = folder and (boundaries.folder_profile(folder) or (named[0] if len(named) == 1 else None))
+    return str(HERE.parent), profile or "", bool(profile)
+
+
+def tell(root, text, profile=None):
     """To the Orchestrator of this folder's profile, the way an overdue row goes (bin/supervisor.py)."""
     import supervisor
     if subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, timeout=10).returncode:
         root = HERE.parent
-    return supervisor.overdue_send(Path(root), text)
+    return supervisor.overdue_send(Path(root), text, profile) if profile else supervisor.overdue_send(Path(root), text)
 
 
 def watch(now=None, send=None):
@@ -1451,31 +1491,54 @@ def _watch(now, send):
             continue
     for m in saved:  # a chat whose first message was lost on the way is known by its file alone
         chats.setdefault(m["path"], dict(since=m["t"], folder=m["folder"], terminal=m["terminal"], login=m["login"]))
-    workers, sends, found = worker_chats(), {}, []
+    workers, found = worker_chats(), []
     for path, chat in chats.items():
         try:
             offset = offsets.get(path, 0)
-            mine, _, _, offsets[path] = read_chat(path, chat["since"] - 10, now, "", workers, sends,
+            mine, _, _, offsets[path] = read_chat(path, chat["since"] - 10, now, "", workers, {},
                                                   offset if offset <= os.path.getsize(path) else 0)
         except (OSError, ValueError, KeyError):
             continue
         found += [dict(t=m["t"], sid=m["sid"], text=m["text"], path=path, folder=chat["folder"], terminal=chat.get("terminal", ""),
                        login=chat.get("login", "")) for m in mine
                   if obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief())]
-    for m in [*saved, *(m for m in found if not typed_by_a_chat(m, sends))]:
-        twin = next((w for w in waiting if one_message(w, m)), None)
+    found = [dict(m, sids=sorted(m["sids"])) for m in once(sorted(found, key=lambda m: m["t"]), {})]
+    new = []
+    for m in [*found, *saved]:
+        twin = next((w for w in [*waiting, *new] if one_message(w, m)), None)
         if twin:
-            twin.update({k: m[k] for k in ("file", "late") if m.get(k)})
-        elif not any(t[0] == m["sid"] and abs(t[1] - m["t"]) <= TWIN_S
-                     and t[2] == obligations.message_key(m["sid"], m["text"]) for t in told):
+            twin["sids"] = sorted({*(twin.get("sids") or [twin["sid"]]), *(m.get("sids") or [m["sid"]])})
+            if m.get("file"):  # the saved file names the chat he typed in
+                twin.update(sid=m["sid"], file=m["file"], late=m["late"])
+        elif not any(told_before(t, m) for t in told):
+            new.append(m)
+
+    def root_of(folder):
+        try:
+            return str(obligations._root(folder or HERE.parent, explicit=True))
+        except ValueError:
+            return str(folder or HERE.parent)
+
+    def say(m, root, why):
+        """One line about a message of his, to the leads of its side; an unknown side gets none of his words."""
+        source, profile, words = alarm_to(m["folder"], root)
+        start = scrub(" ".join(m["text"].split()[:10]), limit=80)
+        unsent.append([source, f'- chat {m["sid"][:8]} ({m["terminal"] or "no terminal"}, {Path(root).name if words else "folder unknown"}) '
+                               f'{local(m["t"])}: {why}.' + (f' Starts: "{start}"' if words else ""), profile])
+
+    done_files = []
+    sends = sends_since(min(m["t"] for m in new) - agent_sends.WINDOW_S - agent_sends.CLOCK_S) if new else {}
+    for m in new:
+        if not typed_by_a_chat(m, sends):
             waiting.append(m)
+            continue
+        say(m, root_of(m["folder"]), "another chat sent these words, so they are not listed as his")
+        told.append([m["sid"], m["t"], obligations.message_key(m["sid"], m["text"])])
+        done_files.append(m.get("file"))
     roots, rows = {}, {}
     for m in waiting:
         if m["folder"] not in roots:
-            try:
-                roots[m["folder"]] = str(obligations._root(m["folder"] or HERE.parent, explicit=True))
-            except ValueError:
-                roots[m["folder"]] = str(m["folder"] or HERE.parent)
+            roots[m["folder"]] = root_of(m["folder"])
         root = roots[m["folder"]]
         if root not in rows:
             obligations.take_in(root)
@@ -1484,7 +1547,7 @@ def _watch(now, send):
     for root in set(roots.values()):
         mine = [m for m in waiting if roots[m["folder"]] == root]
         matched.update({id(m): r for m, r in zip(mine, rows_for(mine, rows[root]))})
-    keep, done_files = [], []
+    keep = []
     for m in waiting:
         row, root, saved_file = matched.get(id(m)), roots[m["folder"]], Path(m.get("file") or os.devnull)
         pending = saved_file.suffix == ".json" and saved_file.exists()
@@ -1505,11 +1568,9 @@ def _watch(now, send):
         elif m.get("late") and not why:
             why.append("recorded more than 5 min after he typed it")
         if decision_ledger.unanswered([decision_ledger.checkout_of(m["folder"] or root)], m["t"], m["text"]):
-            why.append("merge words with a pull request, and no order, hold or refusal row")
+            why.append("merge words with a pull request, and no order or hold row")
         if why:
-            start = scrub(" ".join(m["text"].split()[:10]), limit=80)
-            unsent.append([root, f'- chat {m["sid"][:8]} ({m["terminal"] or "no terminal"}, {Path(root).name}) {local(m["t"])}: '
-                                 f'{"; ".join(why)}. Starts: "{start}"'])
+            say(m, root, "; ".join(why))
         told.append([m["sid"], m["t"], obligations.message_key(m["sid"], m["text"])])
         done_files.append(m.get("file"))
     for path in [*STATE_DIR.glob("prompt-unsaved-*")]:
@@ -1519,23 +1580,26 @@ def _watch(now, send):
         done_files.append(str(path))
     for name in broken:
         if name not in state.get("broken", []):
-            unsent.append([str(HERE.parent), f"- a saved message cannot be read: state/prompts/{name}"])
+            unsent.append([str(HERE.parent), f"- a saved message cannot be read: state/prompts/{name}.broken"])
     by_root, held_back = {}, []
-    for root, line in unsent:
-        by_root.setdefault(root, []).append(line)
-    for root, lines in by_root.items():
+    for root, line, *to in unsent:
+        by_root.setdefault((root, to[0] if to else ""), []).append(line)
+    for (root, profile), lines in by_root.items():
         text = ("[from typed watch] Messages of his that are not safely recorded. Look at each in its chat; ask him when an order is "
                 "unclear.\n" + "\n".join(lines[:TOLD_NAMED]))
         try:
-            gone = send(Path(root), text) is not False
+            gone = send(Path(root), text, *([profile] if profile else [])) is not False
         except (Exception, SystemExit):  # noqa: BLE001 - nobody there, or no way to them: it stays for the next look
             gone = False
-        held_back += [[root, line] for line in lines[TOLD_NAMED if gone else 0:]]
+        held_back += [[root, line, profile] for line in lines[TOLD_NAMED if gone else 0:]]
     atomic_file.write_text(file, json.dumps(dict(waiting=keep, offsets={p: offsets[p] for p in chats if p in offsets}, told=told[-500:],
                                                  unsent=held_back[-200:], broken=broken)), mode=0o600)
     for path in filter(None, done_files):  # only now: a look that dies before this tells it again, never not at all
         if not path.endswith(".json"):
             Path(path).unlink(missing_ok=True)
+    for name in broken:  # told, and kept for a person: no reader takes it up again
+        with contextlib.suppress(OSError):
+            (STATE_DIR / "prompts" / name).replace(STATE_DIR / "prompts" / (name + ".broken"))
     return len(unsent) - len(held_back)
 
 

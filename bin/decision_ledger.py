@@ -2010,6 +2010,10 @@ def unproven_rows(state_rows: list) -> list:
         at = _instant(str(e.get("ts") or ""))
         if e.get("t") != "unproven" or e.get("id") in shown or not at or (clock - at).days >= UNPROVEN_DAYS:
             continue
+        if e.get("held"):
+            out.append((e, f'Not an order yet: {e["reason"]}. His words: "{e["quote"]}". Merge nothing they name before he '
+                           'confirms: ask him with one question he can click.'))
+            continue
         out.append((e, f'NOT an order from Simon: {e["reason"]}. The words: "{e["quote"]}". Merge nothing on them. Check who '
                        f'sent them. If they are his, ask him with one question he can click; he never types it again, and run '
                        f'`decision_ledger.py his {e["id"]}`, which counts the mistake and orders nothing.'))
@@ -2711,7 +2715,8 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
             meant = [(n, q) for n, q in meant if not any(d.get("pair_of") == uid and d["pr"] == n for d in rows)
                      and not _settled(rows, n, since_floor)]
         if meant and (missed or not any(d.get("pair_of") == uid for d in replay(root).values())):
-            if any(e.get("pair_of") == uid for e in signed_rows(root, ("unproven",))):
+            if any(e.get("pair_of") == uid or e.get("held") and e.get("quote") == " ".join(text.split())[:300]
+                   and abs(_instant(e["ts"]).timestamp() - at) <= REPEAT_S for e in signed_rows(root, ("unproven",))):
                 continue
             when = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
             why = not_his(meant[0][1], str(payload.get("transcript_path") or ""), when) or not_his(text, "", when, root, sid)
@@ -4561,15 +4566,60 @@ def capture_intake(root, payload):
         (directory/"open-order").touch(mode=0o600)
 
 
-def typed_there(path, words):
-    """Whether the chat's own file holds these words as typed by him (bin/human_record.py)."""
+PROOF_S = 30  # Claude Code writes the chat's row some seconds after the hooks end
+ONLY_ORDERS = re.compile(r"(?:please )?(?:merge|land|ship)(?:(?:,| and)? (?:#?\d+|https://\S+/pull/\d+))+ ?[.!]?")
+
+
+def _typed_rows(path):
+    """[(flattened words, epoch)] of what he typed in this chat (bin/human_record.py)."""
     import human_record
     try:
-        typed = [human_record._flat(t) for t in human_record._typed_texts(path)]
+        return [(human_record._flat(text), _typed()._epoch(stamp) or 0) for text, stamp in human_record._typed_stamped(path)]
     except (OSError, ValueError):
-        return False
+        return []
+
+
+def _own_row(rows, path, words, at):
+    """Which row is this message, typed at `at`: None when the chat does not hold these words as typed by him since then."""
+    import human_record
+    if not rows:
+        return None
     said = human_record._flat(_typed().strip_echoes(words, _typed().said_corpus(path)))
-    return not said or said in typed or said.startswith("/") and any(t and said.endswith(t) for t in typed)
+    if not said:  # only words of a reply he pasted back: nothing in them to order
+        return len(rows) - 1
+    return next((i for i, (text, when) in enumerate(rows) if when >= at - 60
+                 and (said == text or said.startswith("/") and text and said.endswith(text))), None)
+
+
+def typed_there(path, words, at):
+    """Whether the chat holds these words as typed by him. A fresh message is looked for again before the verdict."""
+    while True:
+        rows = _typed_rows(path)
+        if _own_row(rows, path, words, at) is not None:
+            return True
+        if time.time() - at >= PROOF_S:
+            return False
+        time.sleep(0.5)
+
+
+def typed_after(receipt, at):
+    """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
+    again and a bare merge order of other pull requests."""
+    path, words = receipt["transcript_path"], receipt["prompt"]
+    rows = _typed_rows(path)
+    own = _own_row(rows, path, words, at)
+    later = [text for text, _ in rows[own + 1:]] if own is not None else [text for text, when in rows if when > at]
+    for saved in (Path(__file__).resolve().parent.parent / "state" / "prompts").glob("*"):
+        try:
+            if saved.suffix in (".json", ".late") and int(saved.name.split("-")[0]) > at:
+                payload = json.loads(saved.read_text(encoding="utf-8").split("\n", 3)[3])
+                if payload.get("session_id") == receipt["session_id"]:
+                    later.append(typed_only(str(payload.get("prompt") or "")))
+        except (OSError, ValueError, IndexError, AttributeError):
+            continue
+    flat, named = " ".join(words.lower().split()), set(re.findall(r"\d+", words))
+    return any(text and text != flat and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
+               for text in (" ".join(t.lower().split()) for t in later))
 
 
 def take_left(payload):
@@ -4582,9 +4632,9 @@ def take_left(payload):
         obligations.took(payload["kept"], "ledger")
         return
     root = intake_root(payload.get("cwd"))
-    could = bool(ORDERS.search(words) or _typed().PR_NUMBERS_RE.search(words))
+    at = int(Path(payload["kept"]).name.split("-")[0])
     capture_intake(root, {**payload, "left": True,
-                          "unseen": could and not typed_there(str(payload.get("transcript_path") or ""), words)})
+                          "unseen": not typed_there(str(payload.get("transcript_path") or ""), words, at)})
     obligations.took(payload["kept"], "ledger")
     prs, end = open_prs(root), time.monotonic() + 30
     drain_intakes(root, prs)
@@ -4596,16 +4646,25 @@ def take_left(payload):
 
 def read_late(root, receipt, rows):
     """The rows of a message read from its saved file, so perhaps after newer ones: it never undoes what he said later, and pairing from
-    the chat may have logged it already. Words the chat does not hold order and lift nothing; a hold in them stays, the safe side."""
-    at = _instant(receipt["ts"])
+    the chat may have logged it already. Words the chat does not hold order and lift nothing; a hold in them stays, the safe side.
+    Nor does it order or lift when it is read more than five minutes late, or after he typed something that could touch it: that
+    stays a question for the lead."""
+    import obligations
+    at, typed_at = _instant(receipt["ts"]), int(receipt["id"][:20]) // 10 ** 9
+    unseen = receipt.get("unseen")
+    late = ("it was read back more than 5 min after he typed it" if time.time() - typed_at > obligations.SAVED_LATE_S else
+            "it was read back after he typed more in that chat" if not unseen and typed_after(receipt, typed_at) else "")
     newer = [d for d in replay(root).values() if d.get("kind") != "standing" and (t := _instant(str(d.get("ts") or ""))) and t > at]
     answered = {d.get("pr") or d.get("target") for d in newer} - {""}
     holds = [d for d in newer if d.get("action") == "hold"]
     stopped = any(not d.get("pr") and not d.get("target") for d in holds)
     named = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(receipt["prompt"])}
-    unseen, kept = receipt.get("unseen"), []
+    held, kept = False, []
     for r in rows:
         kind, gives = r.get("t"), r.get("t") == "decision" and r.get("action") != "hold"
+        if late and (gives or kind in ("lift", "rearm", "unextracted")):
+            held = True
+            continue
         if (kind == "decision" and r.get("target") in answered or kind == "cancel" and r.get("id") in {d["id"] for d in newer}
                 or (kind in ("lift", "rearm") or gives) and (unseen or (holds if kind != "decision" else stopped))
                 or kind == "unextracted" and (unseen or stopped or named & answered)  # the model's retry would not look for newer words
@@ -4617,6 +4676,9 @@ def read_late(root, receipt, rows):
         kept.append({"t": "unproven", "id": ident, "session": receipt["session_id"], "ts": receipt["ts"],
                      "reason": "the chat does not hold these words as typed by him", "quote": " ".join(receipt["prompt"].split())[:300]})
         count_refusal("unproven", ident)
+    elif held:
+        kept.append({"t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": receipt["session_id"], "ts": receipt["ts"],
+                     "reason": late, "quote": " ".join(receipt["prompt"].split())[:300]})
     return kept
 
 
@@ -4624,8 +4686,8 @@ MERGE_ASKED = re.compile(r"\b(?:auto[- ]?)?merge\b|\bland\b|\bship\b", re.I)
 
 
 def unanswered(roots, at: float, words: str) -> bool:
-    """Whether a message typed at `at` holds a merge verb with a pull request and no ledger of `roots` answered it: no order row, no hold
-    row and no refusal row. It reads nothing into the words; bin/ask_audit.py watch tells it (30 Dec 2026: a merge word with a question
+    """Whether a message typed at `at` holds a merge verb with a pull request and no ledger of `roots` answered it: no order row and no
+    hold row. A refused or held one is still unanswered. It reads nothing into the words; bin/ask_audit.py watch tells it (30 Dec 2026: a merge word with a question
     behind it left nothing)."""
     g = _typed()
     numbers = {(a or b).lstrip("0") for a, b in g.PR_NUMBERS_RE.findall(words.translate(g.APOSTROPHES))}
@@ -4642,8 +4704,6 @@ def unanswered(roots, at: float, words: str) -> bool:
                     and (numbers & {d.get("pr"), d.get("target")} or d.get("quote") and d["quote"] in flat)
                     and (d.get("status") in ("pending", "queued") or new(d))):
                 return False
-        if any(new(e) and e.get("quote") and (e["quote"] in flat or flat in e["quote"]) for e in signed_rows(root, ("unproven",))):
-            return False
     return True
 
 

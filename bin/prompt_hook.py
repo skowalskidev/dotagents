@@ -496,6 +496,10 @@ def main(argv):
             os.setsid()
         import obligations
         obligations.left_prompts(one=argv[1])
+        import decision_ledger  # ended after its intake, before any worker: the receipt waits in the queue, so it is read now too
+        root = decision_ledger.intake_root(None)
+        if any((root / '.context' / 'decision-intake').glob('*.json')):
+            decision_ledger.drain_intakes(root, decision_ledger.open_prs(root))
         return 0
     if argv and argv[0] in ('dispatch', 'refresh', 'first-task-receipt'):
         try:
@@ -507,7 +511,7 @@ def main(argv):
                 def stop(_signum, _frame):
                     for process in list(ACTIVE):
                         _kill(process)
-                    os._exit(0)
+                    os._exit(128 + signal.SIGTERM)  # hooks/prompt-intake.sh then takes its saved message up itself
                 signal.signal(signal.SIGTERM, stop)
             payload = json.loads(sys.stdin.buffer.read())
             if argv[0] == 'first-task-receipt':

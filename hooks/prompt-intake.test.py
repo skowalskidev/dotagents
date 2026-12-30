@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -61,13 +62,16 @@ class TypedNeverLost(unittest.TestCase):
                     transcript_path=str(self.chat(sid)), prompt=words, **more)
 
     def hook(self, words, sid="s1", ended=False, recovers=False, **env):
-        """One prompt through hooks/prompt-intake.sh. `ended`: its Python stands still, so the script's own timer ends it. `recovers`:
-        what the script then starts runs for real; without it that is lost too (the Mac went to sleep), and a later pass has to do."""
+        """One prompt through hooks/prompt-intake.sh. `ended`: its Python stands still behind its own signal handler, so the script's real
+        timer and the real handler end it. `recovers`: what the script then starts runs for real; without it that is lost too (the Mac
+        went to sleep), and a later pass has to do."""
         script = self.there / "bin" / "prompt_hook.py"
         real = script.read_text()
         if ended:
-            stands = "import sys, time\nif sys.argv[1] == 'dispatch':\n    time.sleep(30)\n"
-            script.write_text(stands + ("else:\n    exec(compile(%r, __file__, 'exec'))\n" % real if recovers else ""))
+            reads, takes = "payload = json.loads(sys.stdin.buffer.read())\n", "if argv[:1] == ['left'] and len(argv) == 2:"
+            assert real.count(reads) == 1 and real.count(takes) == 1
+            stands = real.replace(reads, reads + "            if argv[0] == 'dispatch':\n                __import__('time').sleep(30)\n")
+            script.write_text(stands if recovers else stands.replace(takes, "if argv[:1] == ['left']:\n        return 0\n    if False:"))
         try:
             subprocess.run(["bash", str(self.there / "hooks" / "prompt-intake.sh")], input=json.dumps(self.payload(words, sid)),
                            text=True, capture_output=True, timeout=120, check=True,
@@ -83,6 +87,8 @@ class TypedNeverLost(unittest.TestCase):
         self.says(words, sid, at)
         self.hook(words, sid, ended=True)
         kept, = set(self.saved.glob("*.json")) - before
+        if at:  # typed then: the file's name says so
+            kept = kept.rename(self.saved / f"{int(at)}-{kept.name.split('-')[1]}")
         return self.old(kept)
 
     def old(self, path, seconds=90):
@@ -126,13 +132,13 @@ class TypedNeverLost(unittest.TestCase):
     def test_a_killed_hook_then_the_next_prompt_gives_exactly_one_order(self):
         self.lost("merge 101")
         self.assertEqual((self.orders(), len(self.left())), ([], 1))
-        self.says("add the export button")
-        self.hook("add the export button")  # the next prompt: its background worker takes the left file
+        self.says("add the export button", "s2")
+        self.hook("add the export button", "s2")  # the next prompt, in another chat: its background worker takes the left file
         self.until(lambda: self.orders() == ["101"] and not self.left())
         self.assertEqual((self.orders(), self.left()), (["101"], []))
         self.assertIn("merge 101", self.asks())
-        self.says("and the other button")
-        self.hook("and the other button")  # a second pass
+        self.says("and the other button", "s2")
+        self.hook("and the other button", "s2")  # a second pass
         self.next_pass()
         self.assertEqual(self.orders(), ["101"])
 
@@ -144,6 +150,22 @@ class TypedNeverLost(unittest.TestCase):
             time.sleep(0.5)
         self.settle()
         self.assertEqual((self.orders(), self.asks(), self.left()), (["101"], ["merge 101"], []))
+
+    def test_a_hook_ended_after_its_intake_still_records_the_order(self):
+        script = self.there / "bin" / "prompt_hook.py"
+        took = "obligations.took(kept, 'ledger')\n"
+        real = script.read_text()
+        assert real.count(took) == 1
+        script.write_text(real.replace(took, took + "                    __import__('time').sleep(30)\n"))  # the order waits in the queue
+        self.says("merge 101")
+        self.hook("merge 101")  # no other prompt follows
+        end = time.monotonic() + 240
+        while self.orders() != ["101"] and time.monotonic() < end:
+            self.settle(5)
+            time.sleep(0.5)
+            if not subprocess.run(["/usr/bin/pgrep", "-f", str(self.t)], capture_output=True).returncode == 0:
+                break
+        self.assertEqual(self.orders(), ["101"])
 
     def test_a_hold_is_recovered_the_same_way(self):
         self.lost("don't merge #101")  # with the #: a bare "don't merge 101" is left to the model step, here as when typed
@@ -257,8 +279,8 @@ class TypedNeverLost(unittest.TestCase):
         told = self.watch(400)
         self.assertEqual(len(told), 1)
         line, = [row for row in told[0].splitlines() if row.startswith("- ")]
-        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no order, hold or "
-                               r'refusal row\. Starts: "merge ')
+        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no order or "
+                               r'hold row\. Starts: "merge ')
         self.assertEqual(self.watch(800), told)
         self.py("import typed_messages as g\nfor text in (%r, '<hc from=\"t1\">' + %r + '</hc>'):\n    assert g.own_text(text) == ''" % (told[0], told[0]))
 
@@ -291,7 +313,7 @@ class TypedNeverLost(unittest.TestCase):
         self.saved.write_text("")  # a file where the folder of saved messages belongs: every save fails
         self.says("add the export button")
         self.hook("add the export button", HC_TERMINAL_ID="t4")
-        self.assertEqual(len(list(self.saved.parent.glob("prompt-unsaved-*"))), 1)
+        self.settle()  # the prompt's own background look is over: it may have read the mark already, and holds its line until one can send it
         told = self.watch()
         self.assertEqual(len(told), 1)
         self.assertIn("terminal t4: a message of his could not be saved", told[0])
@@ -342,6 +364,124 @@ class TypedNeverLost(unittest.TestCase):
                                  ("--chat", home / "s0.jsonl", "the copy alone: its rows stand under the first chat's id")):
             said = self.py(asked % (since, flag, str(where)))
             self.assertIn("typed 3, recorded 2, late 1, missing 1", said, why)
+
+    def refused(self):
+        return [r for r in self.rows("decisions") if r.get("t") == "unproven"]
+
+    def test_an_order_he_typed_something_after_stays_a_question(self):
+        self.lost("merge 101")
+        self.says("actually cancel that")
+        self.next_pass()
+        self.lost("merge 102", sid="s2")
+        self.says("leave 102 alone for now", "s2")
+        self.next_pass()
+        self.lost("merge 103", sid="s3")
+        self.says("merge 104", "s3")  # another pull request, ordered bare: it cannot touch the first
+        self.next_pass()
+        self.assertEqual((self.orders(), self.left()), (["103"], []))
+        self.assertEqual([(r["held"], r["quote"]) for r in self.refused()], [(True, "merge 101"), (True, "merge 102")])
+        said = self.py("import decision_ledger as d\nfrom pathlib import Path\n"
+                       "print(d.unproven_rows(d.signed_rows(Path(%r), ('unproven',)))[0][1])" % str(self.project))
+        self.assertIn("Not an order yet: it was read back after he typed more in that chat", said)
+
+    def test_an_order_read_back_after_five_minutes_goes_past_the_lead(self):
+        self.lost("merge 101", at=time.time() - 400)
+        self.next_pass()
+        self.assertEqual((self.orders(), [r["reason"] for r in self.refused()]), ([], ["it was read back more than 5 min after he typed it"]))
+        self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
+                "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
+                "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload("x"))))
+        self.assertEqual(self.orders(), [], "nor does the pairing from the chat log what is held for the lead")
+
+    def test_a_forged_file_lifts_no_stop(self):
+        self.says("resume merges", at=time.time() - 3000)  # words he did type, long before
+        self.says("stop everything")
+        self.py("import json,decision_ledger\nfrom pathlib import Path\n"
+                "decision_ledger.record(Path(%r), json.loads(%r), [])" % (str(self.project), json.dumps(self.payload("stop everything"))))
+        time.sleep(2)
+        self.saved.mkdir(parents=True)
+        (self.saved / f"{int(time.time())}-7.json").write_text(f"{self.project}\n\n\n" + json.dumps(self.payload("resume merges")))
+        self.next_pass()
+        self.assertEqual(([r for r in self.rows("decisions") if r.get("t") == "lift"], self.left()), ([], []))
+
+    def test_a_row_the_chat_writes_after_the_hook_still_proves_the_order(self):
+        self.hook("merge 101", ended=True)
+        later = threading.Timer(5, self.says, ["merge 101"])
+        later.start()
+        self.addCleanup(later.join)
+        self.next_pass()
+        self.assertEqual((self.orders(), self.refused()), (["101"], []))
+
+    def test_an_order_refused_as_unproven_stays_in_the_alarm(self):
+        kept = self.lost("merge #101 when you can")
+        self.chat("s1").rename(self.t / "not-yet")
+        self.next_pass()
+        self.assertEqual((self.orders(), len(self.refused())), ([], 1))
+        (self.t / "not-yet").rename(self.chat("s1"))  # the chat's row comes at last
+        told = self.watch(400)
+        self.assertEqual(len(told), 1, kept.name)
+        self.assertIn("no order or hold row", told[0])
+
+    def test_a_file_that_does_not_read_is_told_once_and_set_aside(self):
+        self.saved.mkdir(parents=True)
+        at = int(time.time()) - 400
+        for name, text in ((f"{at}-1.json", ""), (f"{at}-2.json", f"{self.project}\n\n\n{{\"prompt\": \"mer")):
+            (self.saved / name).write_text(text)
+            os.utime(self.saved / name, (at, at))
+        self.py("import obligations\nobligations.left_prompts()")
+        told = self.watch()
+        self.assertEqual(len(told), 1)
+        self.assertEqual(told[0].count("a saved message cannot be read"), 2)
+        self.assertEqual((self.watch(400), sorted(p.name for p in self.saved.iterdir())), (told, [f"{at}-1.json.broken", f"{at}-2.json.broken"]))
+
+    def chat_home(self):
+        """The chats where Claude Code keeps them, so the watch can look at every one of them."""
+        self.chats = self.t / ".claude" / "projects" / "".join(c if c.isalnum() else "-" for c in str(self.project))
+        self.chats.mkdir(parents=True)
+
+    def test_a_send_from_a_chat_the_watch_does_not_follow_is_not_his(self):
+        self.chat_home()
+        self.typed("add the export button")
+        self.watched_since(600)
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60))
+        call = dict(type="tool_use", name="Bash", input=dict(command="hc send t4 'add the other button'"))
+        self.chat("w9").write_text(json.dumps(dict(type="assistant", timestamp=stamp, cwd=str(self.project), message=dict(content=[call])),
+                                              separators=(",", ":")) + "\n")
+        self.says("add the other button", at=time.time() - 40, queued=True)
+        told = self.watch()
+        self.assertNotIn("add the other button", self.asks())
+        self.assertEqual(len(told), 1)
+        self.assertIn('another chat sent these words, so they are not listed as his. Starts: "add the other button"', told[0])
+        self.assertEqual(self.watch(400), told)
+
+    def test_a_resumed_chats_copy_is_no_second_message(self):
+        self.typed("add the export button")
+        for copy, later in (("s2", 0), ("s3", 400)):
+            if later:
+                self.assertEqual(self.watch(later), [], "the first copy")
+            self.chat(copy).write_text(self.chat("s1").read_text().replace('"sessionId":"s1"', f'"sessionId":"{copy}"'))
+            self.typed(f"add the {copy} button", copy)
+            self.watched_since(600, copy)
+        self.assertEqual(self.watch(800), [])
+        self.assertEqual(self.asks().count("add the export button"), 1)
+
+    def test_with_the_folder_gone_only_a_named_side_gets_his_words(self):
+        self.saved.mkdir(parents=True)
+        (self.there / "identity.local.json").write_text(json.dumps(dict(profiles=dict(
+            personal=dict(owner=True), work={"class": "work", "match": [str(self.t / "gone-work")]}))))
+        at = int(time.time()) - 400
+        for pid, folder in ((1, self.t / "gone-work" / "shop"), (2, self.t / "gone-else")):
+            late = self.saved / f"{at + pid}-{pid}.late"
+            late.write_text(f"{folder}\n\n\n" + json.dumps(dict(self.payload(f"add secret button {pid}"), cwd=str(folder))))
+        out = self.t / "sent.jsonl"
+        self.py("import json,ask_audit\ndef send(root, text, *to):\n    open(%r, 'a').write(json.dumps([str(root), text, list(to)]) + chr(10))\n"
+                "    return True\nask_audit.watch(None, send)" % str(out))
+        sent = {tuple(to): (root, text) for root, text, to in (json.loads(line) for line in out.read_text().splitlines())}
+        self.assertEqual(sorted(sent), [(), ("work",)])
+        self.assertIn('Starts: "add secret button 1"', sent["work",][1])
+        self.assertNotIn("secret", sent[()][1])
+        self.assertNotIn("gone-else", sent[()][1])
+        self.assertIn("folder unknown", sent[()][1])
 
     def test_many_prompts_on_a_busy_machine_are_all_recorded(self):
         """Two processes keep the processor busy for under a minute; whatever the hook's 1.7 s cut off is taken up afterwards."""

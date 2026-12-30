@@ -71,7 +71,8 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
         "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
         "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open.",
-                     "His message is on disk before the deadline can end anything, and it stays there until the ask list and the order ledger both have it, so a killed hook on a busy Mac costs time and never the words; the killed hook starts that pickup itself (hooks/prompt-intake.test.py)."],
+                     "His message is on disk before the deadline can end anything, and it stays there until the ask list and the order ledger both have it, so a killed hook on a busy Mac costs time and never the words; the killed hook starts that pickup itself (hooks/prompt-intake.test.py).",
+                     "An order read back from that file goes live only while it is still what he means: read late, or after something he typed that could touch it, it is a question for the lead; words of another side of his work never travel with an alarm (same file)."],
     },
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
