@@ -448,8 +448,6 @@ around with an exception.
 - **DO judge every change against `KPIS.md`.** Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
 - **DO read the `receipts:` line `config-land-check.py --diff` prints before queuing:** it names a private detail, a picture or a
   binary file that would become public.
-  **DO preview every unit of a stack before the first one is queued:** `config-land-check.py --preview --on <the unit below>`
-  (its own texts and the quick checks, about a minute each).
 - **DO hand back a NEW capability (a connector, skill, hook or engine feature) with a before/after
   journey table, unprompted:** one row per step Simon or the agent takes, Before and After columns,
   then the proof run. **DO put a design adopted from outside practice before `references/research.md`

@@ -4039,7 +4039,10 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
               f'a root README change selected unrelated criteria through an empty token: {chosen}')
         check(is_full_selection(fixture, []), 'all selected criteria must qualify for exact-tree reuse')
         check(not is_full_selection(fixture[:1], []), 'a partial selection cannot record a full pass')
+        with patch.dict(globals(), WITH_THEIR_PART={'unrelated'}):
+            check(is_full_selection(fixture[1:], []), 'a criterion that runs with its part only is no gap in a full run')
         check(not is_full_selection(fixture, ['readme']), 'an explicit --only run remains filtered')
+    real = set(CRITERION_IDS)
     def runs_setup_test():
         return 'run(["python3", str(ROOT / "bin" / "agent_setup.test.py")])'
     with patch.dict(globals(), CRITERIA=[('runs-setup', 'setup regression'), ('naming-no-pre-dotagents-names', 'naming')]):
@@ -4052,6 +4055,11 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
     with patch.dict(globals(), CRITERIA=[('runs-obligations', 'asks resurface'), ('runs-setup', 'setup regression')]):
         started = [cid for cid, _ in affected_criteria(['bin/session-reaper.py'],
                                                        {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test})]
+        own = {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test}
+        with patch.dict(globals(), CRITERION_IDS=['runs-obligations', 'runs-setup']):
+            check([own_criteria([f], own) for f in ('bin/obligations.py', 'bin/obligations.test.py', 'bin/session-reaper.py')]
+                  == [['runs-obligations']] * 2 + [[]], "a small fix waits for its own test, and for no other program's")
+        check(set(GUARDS) | WITH_THEIR_PART <= real, f"no criterion: {(set(GUARDS) | WITH_THEIR_PART) - real}")
         check(started == ['runs-obligations'], f'a program the tested module starts must select its criterion, and only that: {started}')
     # 28 Dec 2026: four changed lines in this file ran all 187 before a landing, on a server that then stood still.
     before = ('import os\nCRITERIA = [("a-one", "one"), ("b-two", "two")]\nLIMIT = 3\ndef helper(): return LIMIT\ndef check_a_one(): helper()\n'
@@ -4640,6 +4648,14 @@ def check_host_platform_gates_native_only_work() -> None:
 
 AFFECTED_ALWAYS = ("landing-runs-every-test-file", "structure", "skills-frontmatter", "repro-readme",  # read many files at once
                    "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
+GUARDS = (  # whatever a change touches: merge words, messages, access, secrets, spend, others' work and the nightly run's own check
+    "consolidation-closes-originals-and-transfers-orders", "a-merge-reads-the-record-of-its-check", "pr-landing-gate-refuses-missing-rows",
+    "session-state-parts-pass-their-own-tests", "outbound-message-guard-caps-messages-to-others", "codex-subscription-only-inference",
+    "secret-echo-guard-denies-printed-credentials-both-ways", "process-kill-guard-denies-pattern-kills-both-ways",
+    "bash-guards-run-from-one-start", "command-guards-pass-their-own-tests", "repository-safety-parts-pass-their-own-tests",
+    "config-parts-prove-their-outcome", "broker-task-runner-keeps-boundary", "monitoring-only-class-holds",
+    "kpi-default-builds-and-asks-only-the-human-step", "secrets-no-credential-material-tracked",
+    "config-db-keeps-profiles-apart-and-loses-no-write")
 TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
@@ -4740,6 +4756,14 @@ def affected_criteria(files: list[str], checks: dict) -> list:
     return chosen
 
 
+def own_criteria(files: list[str], checks: dict) -> list:
+    """The criteria that run a changed file's own test, whose own code changed or that read many files at once, and the guards'."""
+    tests = {t for f in map(Path, files) for t in ((f.name,) if TEST_FILE_RE.fullmatch(f.name) else (f.stem + ".test.py", f.stem + ".test.sh"))}
+    own = changed_checks(checks, suite_before()) or set() if any(f.endswith("hooks/config-contract.test.py") for f in files) else set()
+    return [cid for cid in CRITERION_IDS if cid in own or cid in GUARDS or any(a in cid for a in AFFECTED_ALWAYS)
+            or tests & {Path(t).name for t in TEST_FILE_RE.findall(inspect.getsource(checks[cid.replace("-", "_")]))}]
+
+
 def _run_test_text(src: str) -> str:
     """The text of each *.test.py/.test.sh a criterion's check names, so a module those tests copy into a temp
     fixture (shutil.copy2(SOURCE / '<module>')) selects the criterion (the fix for f8664eff, reverted 68be623c)."""
@@ -4783,9 +4807,13 @@ def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[li
     return chosen, why
 
 
+# Dear in the full run and red there only by load: they run before the landing of a change that can break what they cover, not after others.
+WITH_THEIR_PART = {"session-performance-and-capacity", "visual-check-passes-its-own-test"}
+
+
 def is_full_selection(selected, only):
     """Coverage, not an invocation flag, decides whether the clean-tree pass can be reused."""
-    return len(selected) == len(CRITERIA) and not only
+    return {cid for cid, _ in CRITERIA} - WITH_THEIR_PART <= {cid for cid, _ in selected} and not only
 
 
 def main() -> int:
@@ -4830,9 +4858,12 @@ def main() -> int:
         exact = set(args.only_id)
         selected = [c for c in selected if c[0] in exact]
         why = (why + "; " if why else "") + f"--only-id {' '.join(args.only_id)}"
+    if not (args.only or args.only_id or args.affected or args.last_failed):
+        selected = [c for c in selected if c[0] not in WITH_THEIR_PART]
     if args.selection_json:
         ours = any(f.endswith("hooks/config-contract.test.py") for f in args.affected or [])
         print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected],
+                          "own": own_criteria(args.affected or [], checks) + [cid for cid, _ in selected if cid in WITH_THEIR_PART],
                           "running_code_changed": ours and changed_checks(checks, suite_before()) is None}))
         return 0
     if not selected:
@@ -4883,8 +4914,8 @@ def main() -> int:
     skip_note = f", {len(skipped)} skipped on this host" if skipped else ""
     print(f"\n{len(selected) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
           f"({len(selected)} of {len(CRITERIA)} criteria)" if not full else
-          f"\n{len(CRITERIA) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
-          f"({len(CRITERIA)} criteria)")
+          f"\n{len(selected) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
+          f"({len(selected)} criteria)")
     if not failed_ids:
         if full and not skipped:
             record_clean_pass(tree_before)
@@ -4958,6 +4989,7 @@ def check_stop_needs_only_human_answer():
 
 
 if __name__ == "__main__":
-    run_in_background_priority()
+    if "--selection-json" not in sys.argv:  # it only reads, and a landing waits for it: 34 s at that priority under load, 3 s without
+        run_in_background_priority()
     with isolated_tmpdir():
         sys.exit(main())

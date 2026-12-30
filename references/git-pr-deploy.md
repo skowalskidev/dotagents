@@ -929,111 +929,32 @@ TEST: only main or evidenced active/protected/blocked refs remain.
 
 ### Land each finished unit on its own (trunk-based)
 
-Simon's words, 2026-12-24 when finished changes were to wait for a fixed hour: "we just do them as, as soon as they're ready,
-right?" and "there's no need to artificially wait till any time."
+Simon's words: "once one config part is landed it should merge" (2026-12-03), "we just do them as, as soon as they're ready, right?" (2026-12-24),
+"cheap and as fast as it can reasonably be" (2026-12-30). DO land each finished unit the moment it is done, on its own branch; fixes that share
+files are one unit. DON'T hold a done unit for another. How a fix gets there: `/sk:agent-config-sync`.
+The practice: small batches merged to trunk ([DORA](https://dora.dev/capabilities/working-in-small-batches/)); only small fast tests before the
+merge, the large ones after it, with a rollback ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-testing/),
+[Software Engineering at Google, ch. 23](https://abseil.io/resources/swe-book/html/ch23.html)).
 
-Simon, 2026-12-03: "i feel like the config is getting a waterfall update not an agile one ie once one
-config part is landed it should merge so fix that". DO land each finished, tested unit (one logical
-commit, or a few for one concern) the moment it passes, on its own branch. DON'T hold a done unit for
-another, fold units into a combined landing to save suite time, or queue behind unrelated work.
-The practice is trunk-based development: small batches merged to trunk as each is done
-([trunkbaseddevelopment.com](https://trunkbaseddevelopment.com/), [DORA, working in small batches](https://dora.dev/capabilities/working-in-small-batches/)).
-The gate before the merge runs only the tests the change affects, and the full suite runs on trunk after
-it ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-testing/),
-[Nx affected](https://nx.dev/ci/features/affected)).
-- **Before landing:** `bin/config-land-check.py` runs `config-contract.test.py --affected <changed files>`:
-  each criterion whose check names a changed file, plus the cross-file ones. A change to the suite file adds the criteria
-  whose statement, check or helper changed; only a change to the code that runs the suite runs them all (28 Dec 2026: four
-  changed lines ran all 187 before a landing).
-- **Where the suite runs:** on GitHub's runners first, so a landing waits for no machine of ours (free for a public
-  repository, [standard runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)). The lander
-  scans every commit it would publish (secrets and private names), pushes only `suite/<sha>`, never a `by-hand-*` branch,
-  waits for `.github/workflows/suite.yml`, reads each job's one verdict line from its log and deletes the branch. The logs
-  are public, so it scans them too and deletes them on a hit. No start in 3 minutes, no end in 20, an API error, a lost
-  part or such a hit is no result, and a registered machine takes over, never a pass. A `suite/*` branch a killed lander
-  left goes at the next run, with its logs, once it is 2 hours old (25 minutes for the same commit). GitHub's run takes no
-  priority turn; work that then starts on this machine waits in place while a priority is held, with no lock held, and
-  GitHub's whole result is reused for a day for the same commit and criteria. A criterion the runner skips or fails runs on a machine
-  of ours and is named in the output; one skipped everywhere makes the landing wait (exit 75), never pass.
-  `AGENT_LAND_SUITE_HOST` names one place (`github`, a machine, `local`); `AGENT_LAND_SUITE_GITHUB=off` leaves GitHub out.
-- **After landing, coalesced:** each landing records its sha in `<git-common-dir>/agent-config-postmerge-pending.json`;
-  one full suite (`config-land-check.py --post-merge-pending`, one at a time, at low priority: the suite's own
-  utility QoS clamp on macOS, `nice` on Linux) covers every pending landing on the newest sha. The marshal
-  (`bin/config_land_queue.py`) runs it inline when its queue empties, or before the next landing once 5
-  landings or one 2 h old wait unverified, so a queue of N drains in N affected runs plus one full suite per
-  5 landings. A direct lander starts one detached, which leaves the batch to a marshal that has entries queued.
-  On a repeat failure the failing criteria alone (`--only`) run on the range's base and at each landing,
-  oldest first, each failure confirmed once; only the landing that first fails one is reverted (its own
-  before..sha), and a criterion already red on the base reverts nothing (`red-before`). Every verdict goes
-  to `<git-common-dir>/agent-config-postmerge.jsonl` and the lander's terminal. Re-land a fix as a new unit.
-- **DO bring back every commit an automatic revert undid, not only the one its subject names:** list them with
-  `git log --no-merges --oneline <sha before>..<landed sha>` (both are in the revert's message), then re-land each
-  one, or record why it is dropped, once the failing check is explained. TEST: every listed commit's change is on
-  main or has a drop reason (the fix for 12 changes lost after December reverts whose failing check had nothing
-  to do with them).
-- **Land the most important repair first:** `config_land_queue.py enqueue` derives P1 from the required
-  Evidence block's dated current-session report of a live symptom and the actual changed files
-  (chat/Stop/prompt errors and machine overload included); P2 covers standing instructions and merge
-  orders; P3 covers other maintenance. No manually typed rank or branch-name keyword grants priority.
-  The ready queue lands lowest rank first and FIFO by enqueue time within a rank. `status` shows the
-  rank and reason; already-queued legacy entries are classified on read. Retry backoff leaves ready
-  higher-priority entries runnable. A running check is never killed or preempted.
-  The marshal re-executes its live script between landings when a landing changed it, so a queue fix
-  takes effect without a hand restart. TEST: a later-enqueued P1 lands before an earlier P3 in the
-  offline real-Git/fake-lander suite; standing rules get P2, and old incidents or rank words alone do
-  not gain live priority.
-  Practice: GitHub merge queue batching ([managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
-  Bors-NG batch and bisect ([bors docs](https://bors.tech/documentation/)), Actions concurrency
-  coalescing ([concurrency](https://docs.github.com/en/actions/using-jobs/using-concurrency)).
-  Evidence (2026-12-11/12): 24 landings each waited 14.1 min on average (5.6 h in all) for the previous
-  landing's full suite to free the suite lock, and nine landings were reverted in a row for one criterion
-  that was red before all of them.
-- **A running post-merge is never preempted:** it holds the suite lock to the end. Killing the ssh client
-  leaves the remote suite running on the host, the parallel load that made a post-merge revert a correct
-  landing (2026-12-03); scheduling it only when the queue is empty keeps landings from waiting behind it.
-- **One suite at a time, off the Mac:** every pre-land and post-merge suite takes `agent-config-suite.lock`
-  in the shared Git directory, and runs on a registered remote Linux machine (`AGENT_LAND_SUITE_HOST`, default
-  the first in the machine registry; `local` runs here). Probe the pinned target commit first: when it
-  already exists remotely, use a detached worktree at that sha with no transfer. Otherwise a checked
-  Git bundle transfers missing objects for a temporary worktree there; the criteria that host skips or fails run here and decide (the Mac is the reference environment: the
-  server's Ruby and fonts differ); an unreachable host falls back to local. A source packaging error
-  stops verification without substituting a local full suite. Log the path that ran.
-  Evidence (2026-12-03): six or seven suites at once on the Mac, at load 235 and 12.8 of 14 GB swap, made
-  timing tests fail, and a post-merge run reverted a correct landing.
-- **A landing goes first:** the lander holding the landing lock re-checks a moved main ahead of every queued
-  validation (`agent-config-suite-first.lock`), so it waits for at most the one suite already running.
-  Evidence (2026-12-10): a lander held the landing lock 2 h waiting for the suite lock, which flock hands to
-  any waiter, while six finished branches validated one by one; nothing landed after 23:09.
-- **A lock is a lease; a stalled holder loses it, nobody kills it:** every lock (landing, suite,
-  post-merge) records holder pid, branch, root, `since` and `progress`; a heartbeat renews `progress` only
-  while the holder's process tree burns CPU or it waits on another lock. A waiter treats the lock as stale
-  when the pid is dead or `progress` is older than N, the p95 suite wall time
-  (`<git-common-dir>/agent-config-suite-times.jsonl`, default 127 min measured 2026-12-11 over 18
-  post-merge runs), takes it over by atomically replacing the lock file, and logs who and why to
-  `agent-config-lock-takeovers.jsonl`; the old holder's heartbeat sees its inode gone and exits 75. Every
-  caller yields to Simon's priority or host load BEFORE it takes a lock, never under one.
-  `config-land-check.py --lock-status` prints each holder, its last progress and the stale verdict.
-  Practice: the Kubernetes Lease ([leases](https://kubernetes.io/docs/concepts/architecture/leases/)),
-  etcd lease TTL ([lease API](https://etcd.io/docs/v3.5/learning/api/#lease-api)) and Consul session
-  ([sessions](https://developer.hashicorp.com/consul/docs/dynamic-app-config/sessions)) model, over
-  flock(2) and an atomic rename(2).
-  Evidence (2026-12-11): two land checks yielding on host load held the suite lock 4 h each on under 2 s of
-  CPU; six landers queued, one gave up after 14,400 s, and the stop went to Simon after an agent's kill was
-  denied. Simon: "the config shouls be handling that not askign me so update the config".
-- **A stalled landing queue is the marshal's incident, never Simon's ask:** when nothing has landed for
-  over 2x the suite p95 while branches queue, run `config-land-check.py --lock-status`; a stale holder is
-  taken over by the next lander on its own, so rerun the queued land checks one at a time. DON'T ask Simon
-  to stop a process and DON'T kill another session's process; a live, progressing holder is waited on.
-- **Land at the next turn boundary, not the session's end:** a branch whose last commit is over 10 min old,
-  in a clean worktree, with no lander or process working in it, is landable (`bin/config_branches.py
-  landable`). SessionStart lists every landable branch; the end-of-session pass only catches leftovers.
-  A repair whose cited task check is red stays held: record it with `config_branches.py block`.
-  Simon, 2026-12-08, on a repair in the way of his ask: "act on what I said, and the fix comes as a follow-up".
-TEST: two independent finished units land within one affected-only pre-land run each, three marshal landings
-get one post-merge, and a failing range reverts only the landing that first fails (`bin/config-land-check.test.py`,
-`bin/config_land_queue.test.py`); a finished owned branch
-appears in the next prompt with its land command (`bin/config_branches.test.py`); a holder with no progress past
-N loses the lock while a progressing one keeps it (`bin/config-land-check.test.py`).
+- **Before landing, once, on the merged tree:** private details, the secret scan, the change's own tests, and of the criteria it can break those
+  that take at most 10 seconds (`before_landing` in `bin/config-land-check.py`). The guards' own tests run with every landing, whatever it touches
+  (`GUARDS` in the suite): merge words, messages, access, secrets, others' work. A change to the code that runs the suite waits for all it can break.
+- **After landing, once per batch:** the marshal (`bin/config_land_queue.py`) runs the whole suite on the newest sha beside the next landings: when
+  nothing is queued, or when one waited 10 minutes. A red criterion runs once more alone, on a server or on GitHub, then on the range's base and at
+  each landing, oldest first; only the landing that first fails it is undone. A timeout, a crash or an undo that conflicts keeps its landings on the
+  list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
+- **DO bring back every commit an automatic revert undid, not only the one its subject names:** `git log --no-merges --oneline <sha before>..<landed sha>`
+  (both are in the revert's message). TEST: every listed commit's change is on main or has a drop reason (the fix for 12 changes lost after reverts
+  whose failing check had nothing to do with them).
+- **Where it runs:** GitHub's runners first (free for a public repository), so no machine of ours is needed. Every commit is scanned before it is
+  published, only `suite/<sha>` is pushed, never a `by-hand-*` branch, and the public logs are scanned and deleted on a hit. No start in 3 minutes, no
+  end in 20, a lost part or an API error is no result, never a pass: a registered machine takes over. `AGENT_LAND_SUITE_HOST` names one place.
+- **Order:** live reported faults first, then standing orders, then other maintenance, oldest first in each; the queue derives it from the commits'
+  Evidence and files, nobody types a rank. A running check is never killed.
+- **What a landing cost** stands in its row of `agent-config-land-history.jsonl`: minutes from the branch's start to live. `config_land_queue.py numbers`
+  sums them up, reads the tokens of the helpers that worked in its folder and says what it can't see; when they climb, the dearest step is the next thing repaired (`KPIS.md` § Speed).
+- **A lock is a lease:** its holder writes `progress` while it works; a waiter takes over one whose pid is dead or whose progress is older than the
+  95th percentile of a suite, and nobody kills the holder. `config-land-check.py --lock-status` prints them.
 
 ### Test a change to Simon's live tools in a throwaway instance
 

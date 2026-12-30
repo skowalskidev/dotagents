@@ -286,30 +286,30 @@ def test_enqueue_refuses_bad_input(tmp):
             pass
 
 
-def test_enqueue_takes_plain_words_and_asks_for_the_branchs_own_checks(tmp):
-    """No line of a commit text is needed (30 Dec 2026: 30 of 116 stopped landings were a missing form line); a recorded pass is."""
+def test_enqueue_takes_plain_words_and_leaves_the_checks_to_the_landing(tmp):
+    """No line of a commit text and no run before the queue is needed; only a branch that waits for the human brings its pass."""
     import shutil
     config = make_repo(tmp)
-    bare = draft(config, "bare")
-    (bare / "bin").mkdir(exist_ok=True)
-    shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
-    (bare / "hooks").mkdir(exist_ok=True)
+    bare, held = draft(config, "bare"), draft(config, "by-hand-held")
+    for wt in (bare, held):
+        (wt / "bin").mkdir(exist_ok=True)
+        shutil.copy(HERE / "config-land-check.py", wt / "bin" / "config-land-check.py")
     import fcntl
     lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)
     try:
-        q.enqueue(bare, HASH, "s1")
-        FAILS.append("enqueue took a branch whose own checks never ran")
+        with patch.object(q.nightly_landing, "gate", return_value=("attended", [])):
+            q.enqueue(held, HASH, "s1")
+        FAILS.append("enqueue took a looser guard whose checks never ran")
     except ValueError as e:
         check("no recorded pass" in str(e) and "--check" in str(e), f"the refusal does not name the command to run: {e}")
     log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
     seen = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
     check([(r["t"], r["missing"]) for r in seen] == [("land-receipts", 0)], f"a try to queue left no count: {seen}")
     try:
-        with patch.object(q, "unchecked", return_value=""):
-            q.enqueue(bare, HASH, "s1")
+        q.enqueue(bare, HASH, "s1")
     except ValueError as e:
-        FAILS.append(f"enqueue refused a checked branch: {e}")
+        FAILS.append(f"enqueue refused a small fix: {e}")
     finally:
         os.close(lock)
 
@@ -332,7 +332,7 @@ def test_a_guard_that_waits_for_the_human_keeps_its_pass(tmp):
             path.write_text(json.dumps({"passes": [{"tree": tree, "key": lc._pass_key([]), "epoch": time.time() - days * 86400}]}))
             for other in range(60 if holds else 0):  # the passes of other branches never push it out
                 lc.record_affected_pass(str(wt), f"{other:040d}", [])
-            check((q.unchecked(wt) == "") == holds, f"{name}, {days} days old, its own tree {tree != '0' * 40}: {q.unchecked(wt)!r}")
+            check((q.unchecked(wt) == "") == (holds or name == "plain"), f"{name}, {days} days old, its own tree {tree != '0' * 40}: {q.unchecked(wt)!r}")
         check(any(r[0].endswith(name) for r in q.waiting(config, minutes=0)) == (name == "plain"), f"{name}: agents are told to land it: {q.waiting(config, minutes=0)}")
         path.unlink()
 
@@ -366,19 +366,6 @@ def test_a_queue_of_three_runs_one_post_merge_after_the_last(tmp):
     check(q.landcheck().read_pending(config) == [], "coalesce: landings still pending after the marshal exits")
 
 
-def test_the_pending_cap_runs_a_post_merge_mid_queue(tmp):
-    os.environ["AGENT_LAND_POST_MERGE_MAX_PENDING"] = "2"
-    try:
-        config, log = _queue_three(tmp)
-        q.marshal(config)
-    finally:
-        os.environ.pop("AGENT_LAND_POST_MERGE_MAX_PENDING", None)
-        os.environ.pop("AGENT_MARSHAL_POST_MERGE_CMD", None)
-    runs = [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
-    check(runs == [["first", "second"], ["third"]],
-          f"cap: expected a post-merge after two landings and one for the last, got {runs}")
-
-
 def _marshal_case(tmp):
     config = make_repo(tmp)
     os.environ["AGENT_MARSHAL_LAND_CMD"] = pending_lander(tmp)
@@ -390,58 +377,61 @@ def _runs(log):
     return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
 
 
-def test_a_full_run_waits_for_a_fix_that_is_still_coming(tmp):
-    """23 Dec 2026: 79 full runs for 100 landings, each blocking the next one, because the queue was empty for a moment."""
-    import threading
+def test_a_landing_that_was_not_judged_is_judged_again(tmp):
+    """A full run that ran out of time, blamed nobody or could not undo exits 75 and leaves its landings pending."""
     config, log, env = _marshal_case(tmp)
     with env:
-        first, second = draft(config, "first", 1), draft(config, "second", 1)
+        real, once = os.environ["AGENT_MARSHAL_POST_MERGE_CMD"], Path(tmp) / "once.sh"
+        once.write_text('[ -e "$0.ran" ] && exec "$@"; touch "$0.ran"; exit 75\n')
+        os.environ["AGENT_MARSHAL_POST_MERGE_CMD"] = f"/bin/sh {once} {real}"
         with patch.object(q, "start_marshal", return_value=0):
-            q.enqueue(first, HASH, "s1")
-        runner = threading.Thread(target=q.marshal, args=(config,))
-        runner.start()
-        for _ in range(200):
-            if q.landcheck().read_pending(config):
-                break
-            time.sleep(0.05)
-        time.sleep(0.5)
-        check(_runs(log) == [] and runner.is_alive(), f"a full run started while a finished fix was on its way: {_runs(log)}")
+            q.enqueue(draft(config, "one", 5), HASH, "s1")
+        q.marshal(config)
+        check(_runs(log) == [["one"]] and q.landcheck().read_pending(config) == [], f"the landing was given up: {_runs(log)}")
+        os.environ["AGENT_MARSHAL_POST_MERGE_CMD"] = "/bin/sh -c 'exit 75'"
         with patch.object(q, "start_marshal", return_value=0):
-            q.enqueue(second, HASH, "s1")
-        runner.join(30)
-        check(not runner.is_alive() and _runs(log) == [["first", "second"]], f"expected one shared run for both: {_runs(log)}")
-    rows = [json.loads(x) for x in (q.common(config) / q.NUMBERS).read_text().splitlines()]
-    check(len(rows) == 1 and rows[0]["landed"] == 2 and rows[0]["group_cap"] == 5, f"the numbers were not logged: {rows}")
+            q.enqueue(draft(config, "two", 5), HASH, "s1")
+        q.marshal(config)
+        check([p["branch"] for p in q.landcheck().read_pending(config)] == ["two"], "a landing nobody could judge left the list")
 
 
-def test_waiting_for_a_coming_fix_ends_after_thirty_minutes(tmp):
-    config, _, env = _marshal_case(tmp)
-    with env:
-        draft(config, "coming", 1)
-        head = git(config, "rev-parse", "origin/main")
-        row = {"sha": head, "before": head, "branch": "x"}
-        check(q.full_run_due(config, [], [dict(row, epoch=time.time() - 29 * 60)]) == "", "it did not wait for the coming fix")
-        check("min old" in q.full_run_due(config, [], [dict(row, epoch=time.time() - 31 * 60)]), "it waited past 30 minutes")
-        cb.block(config, "config-update/coming", "s1", "waits for a decision")
-        check("no fix is coming" in q.full_run_due(config, [], [dict(row, epoch=time.time())]), "a held branch delayed the run")
-        with patch.object(q, "git", side_effect=lambda root, *a: "0" if a[0] == "log" else git(root, *a)):
-            cb.claim(config, "config-update/coming", "s1")
-            check(q.coming(config) == [], "a branch untouched for 30 minutes still counts as coming")
-
-
-def test_a_guard_change_shares_no_full_run(tmp):
+def test_a_landing_does_not_wait_for_the_full_run_before_it(tmp):
     config, log, env = _marshal_case(tmp)
-    with env:
-        trees = [draft(config, slug, m) for slug, m in (("plain", 50), ("guard", 40), ("after", 35))]
-        (trees[1] / "hooks").mkdir()
-        (trees[1] / "hooks" / "x-guard.py").write_text("x")
-        git(trees[1], "add", "-A")
-        subprocess.run(["git", "-C", str(trees[1]), "commit", "-q", "--amend", "--no-edit"], check=True)
+    slow = Path(tmp) / "slow.sh"
+    slow.write_text('while [ ! -e "$0.go" ]; do sleep 0.05; done; exec "$@"\n')
+    with env, patch.object(q, "FULL_RUN_WAIT_S", 0):
+        os.environ["AGENT_MARSHAL_POST_MERGE_CMD"] = f"/bin/sh {slow} {os.environ['AGENT_MARSHAL_POST_MERGE_CMD']}"
+        trees = [draft(config, slug, m) for slug, m in (("one", 50), ("two", 40))]
         with patch.object(q, "start_marshal", return_value=0):
             for wt in trees:
                 q.enqueue(wt, HASH, "s1")
-        q.marshal(config)
-        check(_runs(log) == [["plain"], ["guard"], ["after"]], f"a guard change shared its full run: {_runs(log)}")
+        import threading
+        runner = threading.Thread(target=q.marshal, args=(config,))
+        runner.start()
+        for _ in range(1200):
+            if len(q.history(config)) == 2:
+                break
+            time.sleep(0.05)
+        check(len(q.history(config)) == 2 and _runs(log) == [], f"the second landing waited: {q.history(config)} {_runs(log)}")
+        Path(f"{slow}.go").touch()
+        runner.join(60)
+        check(not runner.is_alive() and sorted(sum(_runs(log), [])) == ["one", "two"], f"a landing stayed without its full run: {_runs(log)}")
+
+
+def test_a_landing_leaves_its_minutes_and_tokens(tmp):
+    config = make_repo(tmp)
+    wt = draft(config, "costed")
+    folder = Path(tmp) / "projects/p/s/subagents"
+    folder.mkdir(parents=True)
+    def row(ident, written, text=""):
+        return json.dumps({"message": {"id": ident, "content": text, "usage": {"output_tokens": written, "cache_creation_input_tokens": 10, "cache_read_input_tokens": 100}}})
+    (folder / "agent-a.jsonl").write_text("\n".join((row("before", 900), row("m1", 1, str(wt)), row("m1", 5), row("m2", 7, str(wt)), row("after", 900))))
+    (folder / "agent-b.jsonl").write_text(row("other", 900))
+    (folder / "agent-c.jsonl").write_text(row("next", 900, f"{wt}-2"))
+    start = q.branch_start(wt, "config-update/costed")
+    check(0 <= time.time() - start < 120 and q.branch_start(wt, "config-update/none") is None, f"when the branch was made: {start}")
+    got = q.tokens([{"folder": str(wt), "started_at": start}, {"sha": "an older row"}], Path(tmp) / "projects")
+    check(got == {str(wt): {"helpers": 1, "steps": 2, "written": 12, "new": 20, "again": 200}}, f"the cost is wrong: {got}")
 
 
 def test_the_four_landing_numbers(tmp):
@@ -772,13 +762,12 @@ def main():
                  test_moved_head_failure_and_retry_block_but_queue_continues,
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_the_hourly_check_can_ask_what_waits, test_the_nightly_check_decides_who_enters_the_queue,
-                 test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
+                 test_a_queue_of_three_runs_one_post_merge_after_the_last,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
-                 test_enqueue_takes_plain_words_and_asks_for_the_branchs_own_checks, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
+                 test_enqueue_takes_plain_words_and_leaves_the_checks_to_the_landing, test_a_landing_leaves_its_minutes_and_tokens, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,
-                 test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
-                 test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers,
+                 test_a_landing_that_was_not_judged_is_judged_again, test_a_landing_does_not_wait_for_the_full_run_before_it, test_the_four_landing_numbers,
                  test_withdrawal_removes_only_the_queued_attempt_and_preserves_work,
                  test_withdrawal_refuses_its_own_active_attempt_even_when_attempts_is_zero,
                  test_withdrawal_during_another_branchs_marshal_is_allowed,
