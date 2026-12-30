@@ -10,6 +10,7 @@ tasks inside its own workers and cannot place agent sessions.
 It learns with no job of its own: local-capacity.py writes every heavy step's wait, run time and kind on the machine it ran
 on, each live load reading carries this summary, and the next placement uses it.
 """
+import hashlib
 import json
 import math
 import os
@@ -35,6 +36,26 @@ def kind_of(command):
     """The class of a heavy command. Only this word is stored, never the command."""
     text = ' '.join(str(part) for part in command)[:2000]
     return next((kind for kind, pattern in KINDS if re.search(pattern, text)), 'other')
+
+
+def place_of(cwd):
+    """The folder a step runs in, the same in every worktree of a repository: the shared git folder and the path below the top. Each pull
+    request here gets a new worktree, so by its folder alone no step would ever reach three runs."""
+    here = Path(cwd).resolve()
+    for top in (here, *here.parents):
+        mark = top / '.git'
+        try:
+            shared = mark if mark.is_dir() else (top / mark.read_text().partition(':')[2].strip()).resolve().parents[1]
+        except (OSError, IndexError):
+            continue
+        return [str(shared), str(here.relative_to(top))]
+    return [str(here), '']
+
+
+def step_of(command, cwd):
+    """The mark of this very command in this place, by which its own past runs are found. The command can't be read from it."""
+    words = [str(part) for part in command]
+    return hashlib.sha256(json.dumps([place_of(cwd), words[words[:1] == ['--']:]]).encode()).hexdigest()[:12]
 
 
 # A code file "x.sqlcheck.ts" is one test; "tsconfig.typecheck.json" and whatever follows -c or -p set up a whole run.
@@ -153,15 +174,16 @@ def expected_run(command, path=None, now=None):
     return median if runs >= MIN_RUNS else None
 
 
-# What a step takes before three runs of its kind are measured, in GiB of memory and busy cores: a web build 2.0, unit tests 1.1, a
+# What a step takes before three runs of its very command are measured, in GiB of memory and busy cores: a web build 2.0, unit tests 1.1, a
 # whole test matrix with its database 4.4 (11 Dec 2026). A simulator's programs are no children of its step, so its line is the least.
 FIRST_NEED = {'simulator': (6.0, 3.0), 'database': (4.5, 1.0), 'other': (2.5, 2.0)}
 
 
-def need(kind, path, now=None):
-    """(GiB, cores) to keep free for a step of this kind: what nine in ten of its measured runs here stayed under."""
+def need(kind, path, step=None, now=None):
+    """(GiB, cores) to keep free for a step: what nine in ten of the measured runs of this very command (`step`) here stayed under. Other
+    commands say nothing about it: on 31 Dec 2026 three waits of at most 0.16 GiB had set it for every step of no known kind."""
     first, now = FIRST_NEED.get(kind, FIRST_NEED['other']), now or time.time()
-    runs = [(r['gib'], r['cores']) for r in rows(path) if r.get('kind') == kind and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']]
+    runs = [(r['gib'], r['cores']) for r in rows(path) if step and r.get('step') == step and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']]
     if len(runs) < MIN_STEPS or kind == 'simulator':
         runs.append(first)
     return tuple(sorted(column)[math.ceil(.9 * len(column)) - 1] for column in zip(*runs))

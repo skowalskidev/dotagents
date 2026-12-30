@@ -49,6 +49,7 @@ SIM2 = "11111111-2222-3333-4444-555555555555"
 CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); m=mock.patch.object(g.host_platform,'memory_capacity',return_value={}); m.start(); c=mock.patch.object(g,'load_counts_io',return_value=False); c.start(); "
 
 
+REAL_OTHER_ACCOUNT_SIMULATOR = gate.other_account_simulator  # stubbed there too: who else uses this Mac decides no test
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
 
 
@@ -72,6 +73,9 @@ def setUpModule():
     smoothing.start()
     unittest.addModuleCleanup(smoothing.stop)
     # In-process samples default to the Linux load rule on any test host; MacLoadTests patch macOS in explicitly.
+    accounts = mock.patch.object(gate, "other_account_simulator", return_value=False)
+    accounts.start()
+    unittest.addModuleCleanup(accounts.stop)
     linux = mock.patch.object(gate, "load_counts_io", return_value=False)
     linux.start()
     unittest.addModuleCleanup(linux.stop)
@@ -353,6 +357,27 @@ class GateTests(unittest.TestCase):
             gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
         self.assertIn(SIM, said.getvalue())
         self.assertEqual(said.getvalue().count("\n"), 1, said.getvalue())
+
+    def test_a_simulator_waits_while_another_account_of_this_mac_runs_one(self):
+        """31 Dec 2026: a Mac shared with a teammate. Their simulator is in no list of ours, so its process is read."""
+        theirs, ours = os.getuid() + 1, os.getuid()
+        host = self.root / "host.json"
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        sim = "/Library/Developer/CoreSimulator/Volumes/iOS 27/launchd_sim"
+        with mock.patch.object(gate, "HOST_FIXTURE", host), mock.patch.object(gate, "admission_guard"), \
+                mock.patch.object(gate, "other_account_simulator", REAL_OTHER_ACCOUNT_SIMULATOR):
+            host.write_text(json.dumps({"accounts": "%d %s\n%d /sbin/launchd\n" % (theirs, sim, theirs)}))
+            for start in (lambda: gate.acquire(self.root, "alpha", os.getpid(), SIM), lambda: gate.claim_sim(self.root, SIM, "alpha")):
+                with self.assertRaisesRegex(gate.Busy, "another account on this Mac") as refused:
+                    start()
+                self.assertEqual(refused.exception.kind, "simulator")
+            self.assertEqual(gate.read_claims(self.root), {})
+            gate.release(self.root, gate.acquire(self.root, "web", os.getpid(), None))  # other work starts beside it
+            host.write_text(json.dumps({"accounts": "unreadable"}))
+            with self.assertRaisesRegex(gate.ProbeFailed, "process probe failed"):
+                gate.claim_sim(self.root, SIM, "alpha")
+            host.write_text(json.dumps({"accounts": "%d %s\n%d /usr/bin/zsh\n" % (ours, sim, theirs)}))
+            gate.release(self.root, gate.acquire(self.root, "alpha", os.getpid(), SIM))
 
     def test_unleased_booted_simulator_blocks_a_new_simulator(self):
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
@@ -4256,13 +4281,44 @@ class RoomTests(unittest.TestCase):
             room["path"].unlink()
             os.close(room["fd"])
 
-    def test_what_a_kind_needs_is_learned(self):
+    def test_what_a_command_needs_is_learned_from_its_own_runs(self):
         import finish_time
-        log = self.root / "telemetry.jsonl"
-        self.assertEqual(finish_time.need("build", log), finish_time.FIRST_NEED["other"])
-        rows = [{"event": "result", "result": 0, "kind": "build", "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
+        log, step = self.root / "telemetry.jsonl", finish_time.step_of(["npm", "run", "build"], "/w/one")
+        self.assertEqual(finish_time.need("build", log, step), finish_time.FIRST_NEED["other"])
+        rows = [{"event": "result", "result": 0, "kind": "build", "step": step, "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
         log.write_text("".join(json.dumps(r) + "\n" for r in rows))
-        self.assertEqual(finish_time.need("build", log), (1.2, 1.5))
+        self.assertEqual(finish_time.need("build", log, finish_time.step_of(["--", "npm", "run", "build"], "/w/one")), (1.2, 1.5))
+        for other in (finish_time.step_of(["npm", "run", "build"], "/w/two"), finish_time.step_of(["npm", "run", "build", "--all"], "/w/one"), None):
+            self.assertEqual(finish_time.need("build", log, other), finish_time.FIRST_NEED["other"], "another command's runs set what it reserves")
+        shared, tree = self.root / "repo", self.root / "worktree"
+        (shared / ".git/worktrees/one").mkdir(parents=True), (shared / "web").mkdir(), (tree / "web").mkdir(parents=True)
+        (tree / ".git").write_text(f"gitdir: {shared}/.git/worktrees/one\n")
+        self.assertEqual(finish_time.step_of(["npm"], tree / "web"), finish_time.step_of(["npm"], shared / "web"), "a new worktree starts from nothing")
+        self.assertNotEqual(finish_time.step_of(["npm"], tree), finish_time.step_of(["npm"], tree / "web"))
+
+    def test_three_builds_within_seconds_after_three_tiny_runs_start_one_after_the_other(self):
+        """31 Dec 2026: three steps that only waited had taught the Mac that a step needs 0.16 GiB, so three heavy ones would have started together."""
+        builds, started, waited, real = [["sh", "-c", "sleep .%d" % n] for n in (1, 2, 3)], [], [], gate.launch_granted
+
+        def launch(command, *rest):
+            started.append(command)
+            for other in builds[1:] if command == builds[0] else ():  # they ask while the first one runs
+                try:
+                    gate.run_command(self.root, "build%s" % other[2][-1], None, other, wait_seconds=0)
+                except gate.Busy as busy:
+                    waited.append(str(busy))
+            return real(command, *rest)
+        with mock.patch.object(gate, "launch_granted", launch), mock.patch.object(gate, "admission_guard"), \
+                mock.patch.object(gate, "room_reading", return_value=({"mem_available_gib": 8.0}, 8.0)), \
+                mock.patch.object(gate, "observe_booted", return_value=[]), mock.patch.object(gate, "log_refusal"), \
+                mock.patch.object(gate, "reclaim_under_pressure", return_value=[]), mock.patch("sys.stderr", new_callable=io.StringIO):
+            with mock.patch.object(gate, "step_use", return_value={"gib": .16, "cores": .02}):
+                self.assertEqual([gate.run_command(self.root, "tiny", None, ["true"]) for _ in range(3)], [0, 0, 0])
+            self.assertEqual(gate.run_command(self.root, "build1", None, builds[0]), 0)
+            self.assertEqual(started[3:], builds[:1], "heavy steps started together")
+            self.assertEqual(len(waited), 2)
+            self.assertIn("it needs 2.5 GiB and 2.0 cores", waited[0])
+            self.assertEqual(gate.run_command(self.root, "build2", None, builds[1]), 0)
 
 
 class HeavyHoldTests(unittest.TestCase):
