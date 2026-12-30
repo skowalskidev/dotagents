@@ -372,6 +372,8 @@ def test_a_link_to_another_repository_closes_nothing():
 def turns_world(numbers, merged=(), reverts=()):
     """A made-up record with one READY report for each pull request, and a GitHub that answers the closer: (pass, rows, reads)."""
     from unittest.mock import patch
+    import json
+    import re
     import subprocess as sp
     root = Path(tempfile.mkdtemp(dir=_T)).resolve()
     events = [dict(t='open', id=f'r{n}', source='handoff', ts=200, pr=str(n), session='s', owner='lead', item=f'READY #{n}.', report=f'READY #{n}.',
