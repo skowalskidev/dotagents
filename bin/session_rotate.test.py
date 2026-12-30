@@ -15,6 +15,7 @@ import fcntl
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -263,6 +264,8 @@ def env_for(tmp):
     return dict(os.environ, AGENT_HOME=str(tmp / 'agents'), FAKE_STATE=str(tmp / 'state.json'),
                 SESSION_ROTATE_HC=str(tmp / 'hc'), SESSION_ROTATE_ACK_END_S='0.1', SESSION_ROTATE_PROBE=str(tmp / 'probe.py'),
                 SESSION_ROTATE_PS=str(tmp / 'ps.txt'), HC_TERMINAL_ID='t17p',
+                PATH='%s%s%s' % (tmp, os.pathsep, os.environ['PATH']),  # a bare `hc` is the fake one too
+                WORKER_LIVENESS_STATE=str(tmp / 'kept'), AGENT_SESSION_REAPER_STATE=str(tmp / 'reaper'),  # no text of a test is handed over
                 SESSION_ROTATE_TRANSCRIPTS=str(tmp / 'projects'), SESSION_ROTATE_VERIFY_S='2',
                 SESSION_ROTATE_CHECKOUT=str(tmp),  # never this checkout's unchecked landings
                 SESSION_ROTATE_LOCK_WAIT_S='1', SESSION_ROTATE_TAKEN_S='2', CLAUDE_MODEL_CATALOG_DIR=str(tmp / 'catalog'),
@@ -1897,7 +1900,9 @@ def test_nothing_reaches_the_shell_of_a_terminal_being_restarted():
 
     def sends():
         return sent(json.loads((tmp / 'state.json').read_text()), 't17n')
-    with patch.dict(os.environ, env, clear=True), patch.object(rot, 'DOOR_S', 0.3):
+    with patch.dict(os.environ, env, clear=True), patch.object(rot, 'DOOR_S', 0.3), patch.object(worker_liveness, 'hand_over_now'):
+        check(str(worker_liveness.lost_dir()).startswith(str(tmp)) and shutil.which('hc') == hc,
+              'a text kept here and its hand-over stay in this test')
         got = alloc.run_hc([hc, 'send', 't17n', 'rm the lot'], capture_output=True, text=True)
         check(got.returncode == 75 and 'NOT SENT' in got.stderr and not sends(), 'it waits at the door, then holds: %s' % (got.stderr,))
         check('NOT SENT' in worker_liveness.send_hook({'hook_event_name': 'PreToolUse', 'tool_input': {'command': "hc send t17n 'hello'"}}),

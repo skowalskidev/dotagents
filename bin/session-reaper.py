@@ -3101,7 +3101,7 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         machine, path = addr.rpartition("/")[0], str(labels.get(wl.LOST_FILE) or "")
         rc, data = (hc("file", "read", *(["--on", machine] if machine else []), path) if wl.is_lost_file(path) else (1, None))
         work.append((addr, info, wl.lost_rows(data) if rc == 0 else None, path))
-    marked = {addr for addr, *_ in work}
+    marked, nobody = {addr for addr, *_ in work}, []
     for path in sorted(wl.lost_dir().glob("*.json")):  # a text kept without a mark: its terminal is of this machine, or none at all
         try:
             entries = [e for e in wl.lost_rows(json.loads(path.read_text(encoding="utf-8"))) if e.get("from") and e["from"] not in marked]
@@ -3110,7 +3110,14 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             continue
         if entries:
             rc, info = hc("get", entries[0]["from"], "--json")
-            work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
+            if rc == 3:  # hc knows no such terminal, not even as ended. With an unknown receiver too, a text is nobody's: it wakes nobody
+                lost = [e for e in entries if hc("get", str(e.get("to")), "--json")[0] == 3]
+                nobody += [key(e["from"], e) for e in lost]
+                entries = [e for e in entries if e not in lost]
+            if entries:
+                work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
+    with contextlib.suppress(OSError):  # a count never costs a hand-over
+        wl.note_nobody(nobody)
     for addr, info, entries, path in work:
         to, left, ready, marks = "sent before", [], [], info.get("labels") or {}
 

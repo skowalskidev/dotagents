@@ -2145,6 +2145,10 @@ def unproven_rows(state_rows: list) -> list:
         at = _instant(str(e.get("ts") or ""))
         if e.get("t") != "unproven" or e.get("id") in shown or not at or (clock - at).days >= UNPROVEN_DAYS:
             continue
+        if e.get("held"):
+            out.append((e, f'Not an order yet: {e["reason"]}. His words: "{e["quote"]}". Merge nothing they name before he '
+                           'confirms: ask him with one question he can click.'))
+            continue
         out.append((e, f'NOT an order from Simon: {e["reason"]}. The words: "{e["quote"]}". Merge nothing on them. Check who '
                        f'sent them. If they are his, ask him with one question he can click; he never types it again, and run '
                        f'`decision_ledger.py his {e["id"]}`, which counts the mistake and orders nothing.'))
@@ -2878,7 +2882,8 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
     reply before it asked to merge (23 Dec 2026: "merge when ready v", then the #2709 link one second later, gave no
     order, so its worker waited). An order that opens a longer message takes only a link sent right after it. An order
     that names an open PR and has no row is logged too, from the transcript every message stands in. A hold on that PR,
-    or one typed after the order, still wins. [(PR, quote)] logged."""
+    or one typed after the order, still wins. After anything else he typed that could touch it (typed_after) it is no order
+    but a question for the lead. [(PR, quote)] logged."""
     import monitoring_only
     typed, sid = _typed(), str(payload.get("session_id") or "")
     slug = monitoring_only.origin_slug(root).lower()
@@ -2922,7 +2927,9 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
             meant = [(n, q) for n, q in meant if not any(d.get("pair_of") == uid and d["pr"] == n for d in rows)
                      and not _settled(rows, n, since_floor)]
         if meant and (missed or not any(d.get("pair_of") == uid for d in replay(root).values())):
-            if any(e.get("pair_of") == uid for e in signed_rows(root, ("unproven",))):
+            if any(e.get("pair_of") == uid or e.get("held") and e.get("quote") == " ".join(text.split())[:300]
+                   and abs(_instant(e["ts"]).timestamp() - at) <= (REPEAT_S if e.get("session") == sid else 3)  # 3: a resumed chat's copy
+                   for e in signed_rows(root, ("unproven",))):
                 continue
             when = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
             why = not_his(meant[0][1], str(payload.get("transcript_path") or ""), when) or not_his(text, "", when, root, sid)
@@ -2935,14 +2942,21 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
         stops = {n for t in ([finite_merge_text(text)] if missed else []) + [a[3] for a in after]  # its own, as record() reads it
                  for n, _ in typed_holds(root, t)}
         taken_back = missed and any(RETRACT_RE.search(t[3].replace("\u2019", "'")) for t in after)
+        later = bool(meant) and typed_after(
+            {"transcript_path": str(payload["transcript_path"]), "prompt": text, "session_id": sid}, at,
+            "" if scheduled_text(root, payload.get("prompt")) else str(payload.get("prompt") or ""))
         with store_lock(root):
             state = replay(root)
             rows = [d for d in state.values() if d.get("kind") != "standing"]
+            asks = []
             new = [dict(t="cancel", id=d["id"], reason="his next message named another PR") for d in rows
                    if (unnamed or opening) and d.get("pair_of") == uid and waiting_order(d) and meant
                    and d["pr"] not in [n for n, _ in meant]]
             for n, quote in meant:
                 if taken_back or stops & {n, ""} or _settled(rows, n, at - REPEAT_S if missed else at):
+                    continue
+                if later:
+                    asks.append(n)
                     continue
                 new += [dict(t="cancel", id=d["id"], reason=f"paired with #{n}") for d in rows if not d["pr"]
                         and d["action"] == "merge" and waiting_order(d) and d.get("session") == sid
@@ -2956,6 +2970,10 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
                                 "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) or typed.order_conditions(quote) else "now")),
                             **({"followups": FOLLOWUP_MAX} if finish else {})})
                 logged.append((n, quote))
+            if asks:  # once: the row stops the next look, above
+                new.append({"t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": sid,
+                            "ts": dt.datetime.fromtimestamp(at).isoformat(), "quote": " ".join(text.split())[:300],
+                            "reason": f"he typed more in that chat after it, so #{', #'.join(asks)} is not ordered"})
             if new:
                 _append_many_locked(root, new)
     return logged
@@ -4884,9 +4902,177 @@ def capture_intake(root, payload):
     else:
         receipt["prompt"] = words
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if payload.get("kept"):  # the saved file names the time he typed, so whoever takes it, and however often, writes one receipt
+        at, pid = (int(x) for x in Path(payload["kept"]).stem.split("-"))
+        ident = f"{at*10**9+pid:020d}-saved"
+        receipt.update(id=ident, ts=dt.datetime.fromtimestamp(at).isoformat())
+    if payload.get("left"):  # read from the file later: a reply the chat has now is no reply he had then, so it binds nothing
+        receipt.pop("prompt_digest", None)
+        receipt.update(prompt=words, end=None, left=True, unseen=bool(payload.get("unseen")))
     atomic_file.write_text(directory/(ident+".json"),json.dumps({**receipt,"sig":_sig(receipt)}),mode=0o600)
     if _typed().unnamed_order(words):
         (directory/"open-order").touch(mode=0o600)
+
+
+PROOF_S = 30  # Claude Code writes the chat's row some seconds after the hooks end
+ONLY_ORDERS = re.compile(r"(?:please )?(?:merge|land|ship)(?:(?:,| and)? (?:#?\d+|https://\S+/pull/\d+))+ ?[.!]?")
+
+
+def _typed_rows(path):
+    """[(flattened words, epoch)] of what he typed in this chat (bin/human_record.py)."""
+    import human_record
+    try:
+        return [(human_record._flat(text), _typed()._epoch(stamp) or 0) for text, stamp in human_record._typed_stamped(path)]
+    except (OSError, ValueError):
+        return []
+
+
+def _own_row(rows, path, words, at):
+    """Which row is this message, typed at `at`: None when the chat does not hold these words as typed by him since then."""
+    import human_record
+    if not rows:
+        return None
+    said = human_record._flat(_typed().strip_echoes(words, _typed().said_corpus(path)))
+    if not said:  # only words of a reply he pasted back: nothing in them to order
+        return len(rows) - 1
+    return next((i for i, (text, when) in enumerate(rows) if when >= at - 60
+                 and (said == text or said.startswith("/") and text and said.endswith(text))), None)
+
+
+def typed_there(path, words, at):
+    """Whether the chat holds these words as typed by him. A fresh message is looked for again before the verdict."""
+    while True:
+        rows = _typed_rows(path)
+        if _own_row(rows, path, words, at) is not None:
+            return True
+        if time.time() - at >= PROOF_S:
+            return False
+        time.sleep(0.5)
+
+
+def typed_after(receipt, at, newest=""):
+    """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
+    again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests.
+    `newest`: the prompt of the hook that asks, whose row the chat may not have yet. It counts unless it is the order itself.
+    What he dictates arrives as a paste and counts like what he types (bin/ask_audit.py his_words)."""
+    import ask_audit
+    path, words = receipt["transcript_path"], receipt["prompt"]
+
+    def flat(text):
+        return " ".join(str(text).lower().split())
+
+    def whole(prompt, when):  # everything he put in it, a paste included; "" for what an agent or a program sent
+        stamp = dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat()
+        return ask_audit.his_words({"type": "user", "timestamp": stamp, "message": {"content": str(prompt or "")}})
+    rows, said = _typed_rows(path), flat(words)
+    # The row with these very words first: a later reply that quotes them would make them look like a reply he pasted back.
+    own = next((i for i, (text, when) in enumerate(rows) if when >= at - 60 and text == said), None)
+    own = _own_row(rows, path, words, at) if own is None else own
+    later = [text for text, _ in rows[own + 1:]] if own is not None else [text for text, when in rows if when > at]
+    start = rows[own][1] if own is not None else at
+    try:
+        chat = ask_audit.read_chat(path, start, float("inf"), "", set(), {})[0]  # the typed rows above hold no paste
+    except (OSError, ValueError, TypeError):
+        chat = []
+    itself = {said, *(flat(m["text"]) for m in chat if own is not None and m["t"] == start)}
+    later += [m["text"] for m in chat if m["t"] > start] + [whole(newest, time.time())]
+    for saved in (Path(__file__).resolve().parent.parent / "state" / "prompts").glob("*"):
+        try:
+            if saved.suffix in (".json", ".late") and int(saved.name.split("-")[0]) > at:
+                payload = json.loads(saved.read_text(encoding="utf-8").split("\n", 3)[3])
+                if payload.get("session_id") == receipt["session_id"]:
+                    later.append(whole(payload.get("prompt"), int(saved.name.split("-")[0])))
+        except (OSError, ValueError, IndexError, AttributeError):
+            continue
+    named = set(re.findall(r"\d+", words))
+    return any(text and text not in itself and not _LINKS_ONLY.fullmatch(text)
+               and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
+               for text in map(flat, later))
+
+
+def take_left(payload):
+    """The ledger's receipt from a saved file whose hook was ended before its intake (bin/obligations.py left_prompts). A saved file
+    is a file: merge words order only when the chat holds them as typed by him, and never in a chat a launcher started."""
+    import ask_audit
+    import obligations
+    words = typed_only(str(payload.get("prompt") or "")).strip()
+    if not words or str(payload.get("session_id") or "") in ask_audit.worker_chats():
+        obligations.took(payload["kept"], "ledger")
+        return
+    root = intake_root(payload.get("cwd"))
+    at = int(Path(payload["kept"]).name.split("-")[0])
+    capture_intake(root, {**payload, "left": True,
+                          "unseen": not typed_there(str(payload.get("transcript_path") or ""), words, at)})
+    obligations.took(payload["kept"], "ledger")
+    prs, end = open_prs(root), time.monotonic() + 30
+    drain_intakes(root, prs)
+    # One drain at a time and it lists the receipts once: a second recovery at the same moment would leave its own for the next prompt.
+    while any((root/".context"/"decision-intake").glob("*-saved.json")) and time.monotonic() < end:
+        time.sleep(0.2)
+        drain_intakes(root, prs)
+
+
+def read_late(root, receipt, rows):
+    """The rows of a message read from its saved file, so perhaps after newer ones: it never undoes what he said later, and pairing from
+    the chat may have logged it already. Words the chat does not hold order and lift nothing; a hold in them stays, the safe side.
+    Nor does it order or lift when it is read more than five minutes late, or after he typed something that could touch it: that
+    stays a question for the lead."""
+    import obligations
+    at, typed_at = _instant(receipt["ts"]), int(receipt["id"][:20]) // 10 ** 9
+    unseen = receipt.get("unseen")
+    late = ("it was read back more than 5 min after he typed it" if time.time() - typed_at > obligations.SAVED_LATE_S else
+            "it was read back after he typed more in that chat" if not unseen and typed_after(receipt, typed_at) else "")
+    newer = [d for d in replay(root).values() if d.get("kind") != "standing" and (t := _instant(str(d.get("ts") or ""))) and t > at]
+    answered = {d.get("pr") or d.get("target") for d in newer} - {""}
+    holds = [d for d in newer if d.get("action") == "hold"]
+    stopped = any(not d.get("pr") and not d.get("target") for d in holds)
+    named = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(receipt["prompt"])}
+    held, kept = False, []
+    for r in rows:
+        kind, gives = r.get("t"), r.get("t") == "decision" and r.get("action") != "hold"
+        if late and (gives or kind in ("lift", "rearm", "unextracted")):
+            held = True
+            continue
+        if (kind == "decision" and r.get("target") in answered or kind == "cancel" and r.get("id") in {d["id"] for d in newer}
+                or (kind in ("lift", "rearm") or gives) and (unseen or (holds if kind != "decision" else stopped))
+                or kind == "unextracted" and (unseen or stopped or named & answered)  # the model's retry would not look for newer words
+                or unseen and kind == "standing"):
+            continue
+        kept.append(r)
+    if unseen and not any(r.get("t") == "unproven" for r in kept):
+        ident = uuid.uuid4().hex[:8]
+        kept.append({"t": "unproven", "id": ident, "session": receipt["session_id"], "ts": receipt["ts"],
+                     "reason": "the chat does not hold these words as typed by him", "quote": " ".join(receipt["prompt"].split())[:300]})
+        count_refusal("unproven", ident)
+    elif held:
+        kept.append({"t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": receipt["session_id"], "ts": receipt["ts"],
+                     "reason": late, "quote": " ".join(receipt["prompt"].split())[:300]})
+    return kept
+
+
+MERGE_ASKED = re.compile(r"\b(?:auto[- ]?)?merge\b|\bland\b|\bship\b", re.I)
+
+
+def unanswered(roots, at: float, words: str) -> bool:
+    """Whether a message typed at `at` holds a merge verb with a pull request and no ledger of `roots` answered it: no order row and no
+    hold row. A refused or held one is still unanswered. It reads nothing into the words; bin/ask_audit.py watch tells it (30 Dec 2026: a merge word with a question
+    behind it left nothing)."""
+    g = _typed()
+    numbers = {(a or b).lstrip("0") for a, b in g.PR_NUMBERS_RE.findall(words.translate(g.APOSTROPHES))}
+    if not numbers or not MERGE_ASKED.search(words):
+        return False
+    flat = " ".join(words.split())
+
+    def new(row):
+        t = _instant(str(row.get("ts") or ""))
+        return bool(t and t.timestamp() >= at - REPEAT_S)
+    for root in roots:
+        for d in replay(root).values():
+            if (d.get("kind") != "standing" and d.get("action") in ("merge", "approve", "hold", "cancel")
+                    and (numbers & {d.get("pr"), d.get("target")} or d.get("quote") and d["quote"] in flat)
+                    and (d.get("status") in ("pending", "queued") or new(d))):
+                return False
+    return True
 
 
 def receipt_words(receipt):
@@ -4997,6 +5183,8 @@ def drain_intakes(root, prs):
                        [{**p,"head":""} for p in prs])
             finally:
                 _intake_batch = None
+            if receipt.get("left"):
+                batch["rows"] = read_late(root, receipt, batch["rows"])
             with store_lock(root):
                 rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
                 record_sync.save(root, "decisions", [*rows, json.dumps(marker)] if rows else [])
@@ -5008,6 +5196,9 @@ def main(argv: list) -> int:
     if not argv:
         print(__doc__)
         return 2
+    if argv[0] == "left":
+        take_left(json.load(sys.stdin))
+        return 0
     if argv[0] in ("hook","refresh"):
         try:
             payload = json.loads(sys.stdin.read() or "{}")

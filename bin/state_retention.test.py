@@ -388,6 +388,21 @@ def obligations_case():
     check('"id": "b"' in archived(root, "obligations"), "obligations: closed rows were not archived")
 
 
+def ledger_close_case():
+    """An ask read from the intent ledger has no row of its own: without its close it is open again, so the close stays."""
+    root = project("ledger-close")
+    rows = [{"ts": NOW - 20 * 86400, "t": "open", "id": "a", "item": "watch the deploy", "next": "x"},
+            {"ts": NOW - 20 * 86400, "t": "close", "id": "ask-0123456789ab", "evidence": "#101 merged"},
+            {"ts": NOW - 20 * 86400, "t": "close", "id": "ask-ba9876543210", "evidence": "#102 merged"},
+            {"ts": NOW - 19 * 86400, "t": "reopen", "id": "ask-ba9876543210", "closed_at": NOW - 20 * 86400}]
+    path = root / ".context" / "obligations.jsonl"
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    sr.compact_obligations(root)
+    live = path.read_text()
+    check("ask-0123456789ab" in live, "ledger close: the close of an ask left, so the ask is open again")
+    check("ask-ba9876543210" not in live, "ledger close: a close that was taken back stayed for ever")
+
+
 def transcript_index_case():
     """An idle session's typed-message stream is archived (gzip) and kept; its rebuildable files go after a week."""
     proj = TMP / "projects" / "-repo"
@@ -893,6 +908,7 @@ def main():
     lost_reports_case()
     relay_ask_case()
     obligations_case()
+    ledger_close_case()
     transcript_index_case()
     plan_case()
     scratch_case()
