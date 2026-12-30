@@ -180,9 +180,11 @@ channel with no question to him.
 ### Files in a Slack message
 
 `bin/media_read.py` is the one way to read a recording, from Slack or from disk; its head says how.
-- Slack's tool for files gives at most 10 MB, on every login we have (`file_too_large`, Claude and ChatGPT, tried 30 Dec 2026), and no address
-  to load from. A larger file needs Simon's "Download" in Slack, or a login with `files:read`, which only Simon can grant
-  ([Slack: file object](https://docs.slack.dev/reference/objects/file-object)).
+- Slack's tool for files gives at most 10 MB, on every login we have (`file_too_large` for each type, Claude and ChatGPT, tried 30 Dec 2026), and
+  no address, smaller copy or transcript of a larger one. The command then ends with 3 and NOT READ: say so to the person, never answer as if it
+  was seen. What helps is Simon's "Download" in Slack, or a login with `files:read`, which only Simon can grant
+  ([file object](https://docs.slack.dev/reference/objects/file-object), [scope](https://docs.slack.dev/reference/scopes/files.read)).
+- A link is read only from a project whose registry names its workspace, and a file one profile read is not served to another.
 - Claude Code decodes sound and film into `<run>/tool-results/` and shows the model only the path; with `--no-session-persistence` that folder
   is gone when the run ends. A picture is written there too, but the run's model also sees it.
 - Speech: whisper.cpp large-v3-turbo-q5_0, because it finds the language itself, knows 99 of them (English, German and Polish tried, Persian
