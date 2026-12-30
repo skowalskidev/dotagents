@@ -442,6 +442,7 @@ def startup(check):
         rows = [json.loads(line) for line in Path(env["AGENT_ORCHESTRATOR_LOG"]).read_text().splitlines()] \
             if Path(env["AGENT_ORCHESTRATOR_LOG"]).exists() else []
         check("a start leaves one row with its seconds", [(r["t"], r["seconds"] <= 8) for r in rows] == [("session-start", True)], str(rows))
+        check("the row says which part held it", all(0 <= r[part] <= r["seconds"] for r in rows for part in ("learning", "update", "reads")), str(rows))
         settle()
         git("update-ref", "refs/remotes/origin/main", "config-update/landed")
         stubs(22, 9)

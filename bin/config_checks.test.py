@@ -470,6 +470,14 @@ class Acts(Case):
         for closed in ((-6, "right: an earlier one"), (-2, f"{cc.RAN_LATER} in chat bbbbbbbb")):
             self.assertEqual(self.refusals(never, {row: closed})[0], {"bbbbbbbb": {"Bash": 1}}, closed[1])
 
+    def test_chats_that_are_not_read_to_their_end_are_no_reading(self):
+        import blocked_work
+        rows = self.chat("aaaaaaaa", (-5, "make report", "Blocked: no"))
+        with mock.patch.object(blocked_work, "still_open", return_value=({}, 1)), self.assertRaisesRegex(cc.Unknown, "1 of 1 chats"):
+            self.refusals(rows)
+        self.assertEqual(self.refusals(rows)[0], {"aaaaaaaa": {"Bash": 1}})
+        self.assertTrue((cc.state() / "refused-read.json").exists(), "the next look goes on from there")
+
     def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
         left, met = {"aaaaaaaa": {"Bash": 1}}, set()
         red = ("red", [("aaaaaaaa", "x")], "")

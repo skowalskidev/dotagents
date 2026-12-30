@@ -114,7 +114,9 @@ fi
 # Nightly config learning (bin/nightly_learning.py): the newest morning summary once, a LEARNING LAG
 # alarm past the KPIS.md lag SLO (2 days or 50 pending), or a stale-run warning. Relay it to Simon as one line in the
 # first reply. Read in line, never from a last result: it marks its summary as shown.
+before=$SECONDS
 nightly="$(/usr/bin/python3 "$REPO/bin/nightly_learning.py" session-line 2>/dev/null)"
+learning_s=$((SECONDS - before))
 # What an app he removed left, what of it moved and until when, and apps that vanished (bin/app_leftovers.py). In line
 # for the same reason: it marks each line as told.
 apps="$(/usr/bin/python3 "$REPO/bin/app_leftovers.py" session-line 2>/dev/null)"
@@ -124,13 +126,17 @@ project="${CLAUDE_PROJECT_DIR:-$PWD}"
 if [ -f "$project/.nvmrc" ] || [ -f "$project/.node-version" ]; then
   node_hint="$(/usr/bin/python3 "$REPO/bin/deps_update.py" project-line "$project" 2>/dev/null)"
 fi
+told=$SECONDS
 wait_reads activate
+update_s=$((SECONDS - told))
 # After the fast-forward above, so a commit it just activated is not reported as missing. Without the index lock, which a
 # fast-forward still running past the budget needs, and without the results the reads above just wrote.
 status="$(git --no-optional-locks -C "$REPO" status --porcelain -- . ':(exclude)state/session-start' 2>/dev/null)"
 ahead="$(git -C "$REPO" rev-list --count @{upstream}..HEAD 2>/dev/null || echo 0)"
 behind="$(git -C "$REPO" rev-list --count HEAD..@{upstream} 2>/dev/null || echo 0)"
+told=$SECONDS
 wait_reads look health supervisor landable waiting adoptable
+reads_s=$((SECONDS - told))
 activation="$(last_read activate)"
 supervisor="$(last_read supervisor)"
 
@@ -220,9 +226,10 @@ ${activation}"
 
 ${repo}"
 
-# How long this start waited, one row, in the background: the wait grew from 1 to 3 s with nobody seeing it (2026-12-26).
-( python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import orchestrator_log as log; log.signal("session-start", seconds=int(sys.argv[2]))' \
-    "$REPO/bin" "$SECONDS" & ) </dev/null >/dev/null 2>&1
+# How long this start waited, one row, in the background: the wait grew from 1 to 3 s with nobody seeing it (2026-12-26). With the
+# parts that hold it: on 30 Dec 2026 the row said 9 s and nothing on file said where they went.
+( python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import orchestrator_log as log; log.signal("session-start", **dict(zip(("seconds", "learning", "update", "reads"), map(int, sys.argv[2:]))))' \
+    "$REPO/bin" "$SECONDS" "$learning_s" "$update_s" "$reads_s" & ) </dev/null >/dev/null 2>&1
 
 if command -v jq >/dev/null 2>&1; then
   jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'

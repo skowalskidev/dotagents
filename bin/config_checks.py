@@ -241,7 +241,9 @@ def refusals():
         ref = r["source_ref"]
         rows.append(r)
         since[ref["file"]] = min(ref["offset"], since.get(ref["file"], ref["offset"]))
-    unrun = {name: blocked_work.still_open(name, at) for name, at in since.items()}  # read from the chat's own transcript
+    unrun, waits = blocked_work.still_open(since, state() / "refused-read.json", EACH_S * .6)  # read from the chat's own transcript
+    if waits:
+        raise Unknown(f"{waits} of {len(since)} chats are not read to their end yet; the next look goes on from there")
     items = obligations.store_state(BIN.parent)[0] if rows else {}
     shown, young, met, seen = {}, set(), set(), set()
     for r in rows:

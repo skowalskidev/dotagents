@@ -469,9 +469,11 @@ def checks_read(records, start, end):
 
 
 def checks_judged(records, start, end):
-    """How many of that day's checks nobody read in time and somebody closed by judgement, at any time."""
+    """How many of that day's checks nobody read in time and somebody closed by judgement, at any time. A verdict on one line of several
+    closes nothing: such a row counts with its last line."""
     from outcome_verification import JUDGED
-    return sum(not read and any(h.get("result") in JUDGED for h in row.get("history") or []) for row, _, read in due_checks(records, start, end))
+    whole = lambda row: all(look.get("result") for look in row.get("looks") or [])  # noqa: E731
+    return sum(not read and any(h.get("result") in JUDGED and (not h.get("look") or whole(row)) for h in row.get("history") or []) for row, _, read in due_checks(records, start, end))
 
 
 def landed_lines(root, history, start, end):

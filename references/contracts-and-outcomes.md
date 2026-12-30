@@ -101,8 +101,9 @@ deployment adapter remains outstanding with the smoke owner. `obligations.py pro
 the same checks as the background reader. A plan written after the work had begun
 is taken and counted as late; the KPI keeps the missing upfront credit.
 
-A config landing whose commit text has an `Observe: <what to watch, by when>` line waits for somebody to see it in real use; any
-other landing is read by the next full suite on main (`bin/outcome_verification.py`). Source rotation and missing events remain
+A config landing whose commit text has an `Observe: <what to watch, by when>` line waits for somebody to see it in real use, each line
+by its own date and with its own verdict (`judge <id> … --look N`); any other landing is read by the next full suite on main
+(`bin/outcome_verification.py`). A check whose signal a later landing took out goes to a reader. Source rotation and missing events remain
 unknown until verified; the KPI keeps missing or overdue evidence in its denominator.
 
 **Keep each original PR’s observation open across every merge path:** single, batch,

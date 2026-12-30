@@ -55,22 +55,25 @@ def lines(path, since=None):
 
 def calls(path, since=None):
     """[{tool, target, refused, ok, at, command, answer}] in order. `answer` is the id of the record that answered the call."""
+    waiting = {}
+    return [call for row in lines(path, since) for call in answered(row, waiting)]
+
+
+def answered(row, waiting):
+    """The calls this record answers. `waiting` holds the calls without an answer yet and is kept from record to record."""
     import config_events
-    waiting, out = {}, []
-    for row in lines(path, since):
-        content = (row.get("message") or {}).get("content")
-        for b in content if isinstance(content, list) else ():
-            if not isinstance(b, dict):
-                continue
-            if b.get("type") == "tool_use":
-                args = b.get("input") if isinstance(b.get("input"), dict) else {}
-                waiting[b.get("id")] = dict(tool=b.get("name") or "", target=target(b.get("name") or "", args), at=row.get("timestamp") or "",
-                                            command=str(args.get("command") or ""), background=bool(args.get("run_in_background")))
-            elif b.get("type") == "tool_result" and b.get("tool_use_id") in waiting:
-                text, bad = config_events._text(b) or "", bool(b.get("is_error"))
-                refused = bad and not config_events.paused(text) and (config_events.deny_reason(text) is not None or config_events.denial_of(text) is not None)
-                out.append(dict(waiting.pop(b["tool_use_id"]), refused=refused, ok=not bad, answer=row.get("uuid")))
-    return out
+    content = (row.get("message") or {}).get("content")
+    for b in content if isinstance(content, list) else ():
+        if not isinstance(b, dict):
+            continue
+        if b.get("type") == "tool_use":
+            args = b.get("input") if isinstance(b.get("input"), dict) else {}
+            waiting[b.get("id")] = dict(tool=b.get("name") or "", target=target(b.get("name") or "", args), at=row.get("timestamp") or "",
+                                        command=str(args.get("command") or ""), background=bool(args.get("run_in_background")))
+        elif b.get("type") == "tool_result" and b.get("tool_use_id") in waiting:
+            text, bad = config_events._text(b) or "", bool(b.get("is_error"))
+            refused = bad and not config_events.paused(text) and (config_events.deny_reason(text) is not None or config_events.denial_of(text) is not None)
+            yield dict(waiting.pop(b["tool_use_id"]), refused=refused, ok=not bad, answer=row.get("uuid"))
 
 
 def ends(some):
@@ -93,18 +96,97 @@ def roots():
     return {Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude/projects"), *Path.home().glob(".claude*/projects")}
 
 
-def still_open(name, since):
-    """The answer ids of one transcript's refused calls that did not run later, by its path under a projects folder; `since` is
-    where the first one asked about stands in it. None when the transcript cannot be read, which settles nothing."""
-    for root in roots():
-        try:
-            left, _, other = ends(calls(root / name, since))
-        except OSError:
-            continue
-        return {call["answer"] for call in left + other}
-    return None
+SAVE_BYTES = 64 * 1024 * 1024  # a look that is ended goes on from its last save
 
 
+def mark(source, position):
+    """A short hash of the bytes just before this place in an open file. Another one later: the file was rewritten, so nothing kept of it counts."""
+    start = max(0, position - 1024)
+    return hashlib.sha1(os.pread(source.fileno(), position - start, start)).hexdigest()[:12]
+
+
+def still_open(since, path, budget_s):
+    """({transcript: the answer ids of its refused calls that did not run later}, how many transcripts wait for the next look). `since` is
+    {path under a projects folder: where the first refusal asked about stands}; None for a transcript that cannot be read, which settles
+    nothing. A chat only grows and three days of them are gigabytes, so `path` keeps how far each was read and what was open there: a
+    look reads the new bytes alone. Until 30 Dec 2026 each hourly look read them all and ran out of its time."""
+    stop, known, out, fresh = time.monotonic() + budget_s, {}, {}, 0
+    try:
+        known = json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    known = {name: known[name] for name in since if name in known}
+
+    def save(size=SAVE_BYTES, name="", old=None, source=None):
+        """True while less than SAVE_BYTES came in since the last save."""
+        if size < SAVE_BYTES:
+            return True
+        known.update({name: dict(old, mark=mark(source, old["read"]))} if name else {})
+        import atomic_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps(known), mode=0o600)
+        return False
+
+    # Those with a start first: their few new bytes are read before the budget goes to a chat nobody read yet.
+    for name, first in sorted(since.items(), key=lambda item: item[0] not in known):
+        for root in roots():
+            try:
+                with open(root / name, "rb") as source:
+                    stat, start = os.fstat(source.fileno()), max(0, first - TAIL)
+                    old = known.get(name)
+                    if not old or old["inode"] != stat.st_ino or old["read"] > stat.st_size or old["start"] > start or old.get("mark") != mark(source, old["read"]):
+                        source.seek(start)
+                        if start:
+                            source.readline()
+                        old = dict(inode=stat.st_ino, start=start, read=source.tell(), waiting={}, left={}, other=[])
+                    source.seek(old["read"])
+                    done = read_on(source, old, stop, lambda size: save(size, name, old, source))
+                    old["mark"] = mark(source, old["read"])
+            except OSError:
+                continue
+            fresh += 1
+            known[name] = old
+            if done:
+                # as calls() from `start` on: the first refusal of a call stands for its later ones
+                some = [next((c for c in refused if c[1] >= start), None) for refused in old["left"].values()]
+                some += [c for refused, tool in old["other"] for c in [next((c for c in refused if c[1] >= start), None)] if c and c[2] != tool]
+                out[name] = {c[0] for c in some if c}
+            break
+        else:
+            out[name] = None
+    if fresh:
+        save()
+    return out, len(since) - len(out)
+
+
+def read_on(source, old, stop, saved):
+    """Read this chat from where `old` stands into `old`; False when the time ended first. A last line still being written waits."""
+    size = 0
+    for line in source:
+        if not line.endswith(b"\n"):
+            break
+        at = old["read"]
+        old["read"] += len(line)
+        size += len(line)
+        if b'"tool_' in line:
+            try:
+                row = json.loads(line.decode("utf-8", "replace"))
+            except ValueError:
+                row = {}
+            for call in answered(row, old["waiting"]):
+                key = call["target"]
+                if call["refused"]:
+                    old["left"].setdefault(key, []).append([call["answer"], at, call["tool"]])
+                elif call["ok"] and key in old["left"]:
+                    old["other"].append([old["left"].pop(key), call["tool"]])
+            for ident, call in old["waiting"].items():
+                if "command" in call:  # no command of a chat goes into the file that keeps this
+                    old["waiting"][ident] = dict(tool=call["tool"], target=hashlib.sha1(call["target"].encode("utf-8", "replace")).hexdigest())
+        if not saved(size):
+            size = 0
+        if time.monotonic() > stop:
+            return False
+    return True
 
 
 def describe(call):

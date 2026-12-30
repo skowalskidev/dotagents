@@ -199,6 +199,7 @@ def reset(ident, now=None, live_log=None):
 
 
 def new_cycle(row, now):
+    date_looks(row, now)
     for c in row.get('criteria',[]):
         native = source_path(c['source']).stat()
         c.update(offset=native.st_size,inode=native.st_ino,device=native.st_dev,cycle_at=now,
@@ -316,6 +317,7 @@ def scan(now=None):
     now = time.time() if now is None else now
     if any(r.get('criteria') and not r.get('staged') for r in read().values()):
         scan_acceptance(now)
+    give_looks(now)
     with transaction() as data:
         for row in data.values():
             if row.get('staged') or row.get('criteria'):
@@ -361,7 +363,8 @@ def scan(now=None):
                 except (OSError, ValueError, KeyError) as exc:
                     row['waiting_reason'] = str(exc)
             if row['state'] == 'pending' and now >= row['due_at']:
-                reopen(row, 'observation deadline missed; inspect real opportunities and follow up', now)
+                late = '; '.join(f"look {n}: {x['text'][:160]}" for n, x in late_looks(row, now)[:3])
+                reopen(row, 'observation deadline missed; inspect real opportunities and follow up'+(' ('+late+')' if late else ''), now)
         rows = list(data.values())
     lessons = state_path().with_name('outcome-lessons.md')
     text = '# Outcome follow-ups\n\n'+'\n'.join(
@@ -396,6 +399,8 @@ def own_misses(rows, now, root=None):
                     item='landed '+r['sha'][:8]+said+missed+'. Promised: '+r['outcome'][:240],
                     next=r['next']+' ('+r['id']+')' if missed_only(r) and last.get('why') else
                          'find the cause, repair it at its source, land it, then outcome_verification.py reset '+r['id']),blocking=False)
+            elif r['state'] == 'pending' and live and settled_miss(r):
+                obligations.store_add(root,dict(t='close',id=ident,ts=now,evidence=settled_miss(r)),blocking=False)
             elif r['state'] == 'observed' and live:
                 obligations.store_add(root,dict(t='close',id=ident,ts=now,evidence='holds in real use since the reading at '
                     +datetime.datetime.fromtimestamp(r.get('observed_at') or now).astimezone().strftime('%d %b %H:%M %Z')),blocking=False)
@@ -403,25 +408,68 @@ def own_misses(rows, now, root=None):
         print('outcome_verification: misses not written down ('+type(error).__name__+')',file=sys.stderr)
 
 
+def settled_miss(row):
+    """Why the failure this row was reopened for is none any more though the row still waits, or ''. A reset is only a new attempt."""
+    last = next((h for h in reversed(row['history']) if h.get('result') in ('fail', 'reset', 'redated', 'signal gone') or h.get('look')), {})
+    if last.get('look'):
+        return f"look {last['look']} was judged: {last['result']}, {last['evidence']}"
+    return {'redated': 'it was called late before the date of any of its lines', 'signal gone': last.get('why')}.get(last.get('result')) or ''
+
+
+def for_a_reader(row):
+    """When this open row went to a reader: a signal it reads is gone from the code, and every check that can still be read has passed or
+    the row is red for the gone one. Else None: what can still be read decides."""
+    gone = {c['id']: c['gone']['at'] for c in row.get('criteria') or [] if signal_gone(c)}
+    if not gone or row['state'] in CLOSED:
+        return None
+    live = [c for c in row['criteria'] if not signal_gone(c)]
+    if row['state'] == 'reopened' and reopened_for(row) in gone:
+        return None if any(failed_now(c) for c in live) else min(gone.values())
+    return min(gone.values()) if all(passes(c, row) for c in live) else None
+
+
+def reopened_for(row):
+    """The criterion that this row's last failure names."""
+    return next((str(h['reason']).rpartition(': ')[2] for h in reversed(row['history']) if h.get('result') == 'fail' and h.get('reason')), '')
+
+
+def failed_now(criterion):
+    """Whether this criterion was seen to fail since its last start. A missed date is no such reading."""
+    return any(h['result'] == 'fail' and h['at'] >= criterion.get('cycle_at', criterion['registered_at']) for h in criterion.get('checks', []))
+
+
+def signal_gone(criterion):
+    """The landing that took this criterion's signal out of the code, or ''."""
+    return (criterion.get('gone') or {}).get('since') or ''
+
+
+def passes(criterion, row):
+    """Whether this criterion has its readings since its last start, each of them good."""
+    now = [h for h in criterion.get('checks', []) if h['at'] >= criterion.get('cycle_at', criterion.get('registered_at', 0))]
+    return len(now) >= criterion.get('required_observations', row['required']) and all(h['result'] == 'pass' for h in now)
+
+
 def past_date(row, now):
     """The day this row should have been looked at, once it has passed with nothing decided, else None. A landing that was seen
-    to fail is a repair with a row of its own (own_misses); a row with a reader is the reader's until it reopens."""
+    to fail is a repair with a row of its own (own_misses); a row with a reader is the reader's until it reopens or its signal is gone."""
     if row['state'] in CLOSED or row.get('staged'):
         return None
+    if row['state'] == 'reopened' and for_a_reader(row):
+        return for_a_reader(row)  # red, and no reading can come: somebody judges it now
     if row['state'] == 'reopened' and not missed_only(row):
         return None if row.get('session') == 'config' else next(h['at'] for h in reversed(row['history']) if h.get('result') == 'fail')
     if row['state'] == 'pending' and row.get('criteria') and not row.get('waiting'):
-        return None
+        return for_a_reader(row)
     missed = [i['event_at'] for c in row.get('criteria', []) for i in c.get('incidents', [])[-1:]] if row['state'] == 'reopened' else []
     due = min(missed) if missed else (row.get('waiting') or {}).get('until') or row['due_at']
     return due if now >= due else None
 
 
 # The entries that ARE a reading of real use, and the closings by somebody's judgement. Every other entry leaves a row without a
-# reading: a wait, a reset, a resume and whatever verb comes next. The last three are written by the store itself and move nothing.
+# reading: a wait, a reset, a resume and whatever verb comes next. OWN_NOTES are written by the store itself and move nothing.
 READINGS = frozenset(('pass', 'fail', 'observed'))
 JUDGED = frozenset(('holds', 'superseded'))
-OWN_NOTES = frozenset(('owner', 'named', 'no result was named'))
+OWN_NOTES = frozenset(('owner', 'named', 'no result was named', 'redated', 'signal gone'))
 
 
 def is_reading(entry):
@@ -665,17 +713,19 @@ def log_lists(now, told, missed=None):
 
 
 def list_text(items, now, scrub=lambda text, limit: text[:limit]):
+    lost = lambda r: ', '.join(f"{c['id']}: {'it failed, and ' if failed_now(c) else ''}its signal is gone since {signal_gone(c)[:12]}" for c in r.get('criteria') or [] if signal_gone(c)) if for_a_reader(r) else ''  # noqa: E731
     often = {r['id']: len(put_off(r)) for r in items}
     delay = lambda r: '; first due %s, put off %d time%s' % (local_time(first_due(r)), often[r['id']], 's'*(often[r['id']] > 1)) if often[r['id']] else ''  # noqa: E731
     line = lambda r: f"- {r['id'][:12]} | {local_time(past_date(r, now))}{delay(r)} | " + scrub(' '.join(r['outcome'].split()), limit=90) + ' | ' + scrub(  # noqa: E731
-        ' '.join(str(next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
-                     else (r.get('waiting') or {}).get('next') or r['observe']).split()), limit=110)
-    own = [r for r in items if r.get('criteria') and not r.get('waiting')]
+        ' '.join(str(lost(r) or next((h['why'] for h in reversed(r['history']) if h.get('why')), '') if r.get('criteria') and not r.get('waiting')
+                     else (r.get('waiting') or {}).get('next') or next((f"look {n} of {len(r['looks'])}: {x['text']}" for n, x in late_looks(r, now)), r['observe'])).split()), limit=110)
+    own = [r for r in items if r.get('criteria') and not r.get('waiting') and not lost(r)]
     tool = 'python3 ~/.agents/bin/outcome_verification.py '
     return '\n'.join([
         f'[from obligation safety net] Daily list: {len(items)} results of your area are past the day somebody should have seen them in real use. '
         'You decide which to look at now and when to look again at the rest. This list comes once a day.',
         f'Seen, or replaced by a later one: {tool}judge <id> holds|superseded --evidence "<file:line, commit on main, or log.jsonl and row id>"',
+        *(['"look 2 of 5" is one line of a landing: add --look 2, and only that line is settled'] if any(late_looks(r, now) for r in items) else []),
         f'It failed, or no real case yet: start the repair or name the case, then {tool}park <id> --by <date> --owner <role or area> --next-observation "<what to read>"',
         *([f'A landing with a check of its own (marked *): correct the check in a new landing, or {tool}reset <id> for a new date'] if own else []),
         'id | date that passed | the result | what to read',
@@ -688,16 +738,19 @@ def verdict(session, ask, before=None, records=None):
                 (time.time() if before is None else before))
 
 
+def said_lines(key, bodies):
+    """Each value of this trailer in the bodies, one for each line that says it; a line may run on over the next ones."""
+    return list(dict.fromkeys(' '.join(hit.group(1).split()) for hit in
+                              re.finditer(r'^'+key+r':[ \t]*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M)))
+
+
 def metadata(bodies):
     """What the commits of a landing say only real use can show: their optional `Outcome:` and `Observe:` lines."""
     fields = {}
     for key in ('outcome','observe'):
-        values=[]
-        for hit in re.finditer(r'^'+key+r':[ \t]*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M):
-            value=' '.join(hit.group(1).split())
-            values.append(value)
+        values=said_lines(key, bodies)
         if values:
-            fields[key]='; '.join(dict.fromkeys(values))
+            fields[key]='; '.join(values)
     return fields
 
 
@@ -905,6 +958,7 @@ def scan_acceptance(now=None, budget_s=1):
     now = time.time() if now is None else now
     recover_config_landings(now)
     over = ended_criteria(read().values())  # git is asked before the store is locked
+    gone = gone_signals(read().values(), now)
     stop = time.monotonic()+budget_s
     observed, failed, incidents = 0, [], []
     with transaction(skip_busy=True) as data:
@@ -912,10 +966,11 @@ def scan_acceptance(now=None, budget_s=1):
             return dict(part='config-outcomes',result='unknown',source='outcomes',reason='outcome store busy')
         def current(c):
             return [h for h in c.get('checks',[]) if h['at']>=c.get('cycle_at',c['registered_at'])]
+        unread = to_readers(data, gone, over, now)
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
                       if not r.get('staged')  # a parked row too: what it waits for shows in these checks
                       and judged(r).get('result') != 'superseded'  # what replaced it is read in its place
-                      for c in r.get('criteria', []) if c.get('next_read_at',0)<=now and (r['id'], c['id']) not in over),
+                      for c in r.get('criteria', []) if c.get('next_read_at',0)<=now and (r['id'], c['id']) not in over | unread),
                      key=lambda x:x[:3])
         for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
             tick = time.monotonic()
@@ -957,9 +1012,7 @@ def scan_acceptance(now=None, budget_s=1):
                 failed.append(deadline)
                 incidents.append(dict(id=incident,failed_at=deadline,detected_at=now))
                 reopen(row, 'criterion observation deadline missed: '+criterion['id'], now)
-            elif row['state']=='pending' and all(len(current(c)) >= c.get('required_observations',row['required']) and
-                                                  all(h['result']=='pass' for h in current(c))
-                                                  for c in row['criteria'] if (row['id'], c['id']) not in over):
+            elif row['state']=='pending' and all(not failed_now(c) if (row['id'], c['id']) in over else passes(c, row) for c in row['criteria']):
                 row.pop('waiting', None)
                 row.update(state='observed', observed_at=now, successes=row['required'])
                 gone = [c['id'] for c in row['criteria'] if (row['id'], c['id']) in over]
@@ -1128,8 +1181,8 @@ def written_signals(root, rev, kinds):
     """Which of these signals the programs and hooks of this commit name. A test that names one writes nothing."""
     if not kinds:
         return set()
-    found = subprocess.run(['git', '-C', str(root), 'grep', '-ohE', '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', rev,
-                            '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
+    names = [part for kind in sorted(kinds) for quote in '"\'' for part in ('-e', quote+kind+quote)]
+    found = subprocess.run(['git', '-C', str(root), 'grep', '-ohF', *names, rev, '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
     if found.returncode > 1:
         raise ValueError(found.stderr.strip()[:200])
     return {line.strip('"\'') for line in found.stdout.splitlines()}
@@ -1166,11 +1219,84 @@ def ended_criteria(rows):
     return {(row, name) for row, name, kind in found if kind not in there}
 
 
+GONE_AGAIN_S, GONE_BEFORE_S = 86400, 7 * 86400  # a commit made a week before the landing may have reached main after it
+
+
+def gone_signals(rows, now):
+    """{(row, criterion): dict(since, at)} for each criterion whose signal no program on main writes; `since` is the commit that took it
+    out, '' when no commit did (a name that is put together in the code is not gone). None when git does not answer: what was known stays."""
+    read_by = [(r, c, signal_of(c)) for r in rows if r.get('session') == 'config' and not r.get('staged') for c in r.get('criteria') or [] if signal_of(c)]
+    if not read_by:
+        return {}
+    root, out, new = repo_of(read_by[0][0]), {}, []
+    try:
+        there = written_signals(root, 'main', {kind for _, _, kind in read_by})
+        for row, criterion, kind in read_by:
+            known = criterion.get('gone') or {}
+            if kind in there:
+                continue
+            if known.get('since') or known and now-known['at'] < GONE_AGAIN_S:
+                out[row['id'], criterion['id']] = known
+            else:
+                new.append((row, criterion, kind))
+        since = taken_out(root, {kind for _, _, kind in new}, min((c['registered_at'] for _, c, _ in new), default=0)-GONE_BEFORE_S)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+    out.update({(row['id'], criterion['id']): dict(since=since.get(kind, ''), at=now) for row, criterion, kind in new})
+    return out
+
+
+def taken_out(root, kinds, after):
+    """{signal: the last commit on main after this time that took its name out of the programs}. One walk for all of them: one for each
+    took git 36 s for 15 names."""
+    if not kinds:
+        return {}
+    name = re.compile('["\'](' + '|'.join(re.escape(k) for k in sorted(kinds)) + ')["\']')
+    said = subprocess.run(['git', '-C', str(root), 'log', *([f'--since=@{int(after)}'] if after > 0 else []), '--format=commit %H', '-p', '-U0', '-G',
+                           '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', 'main', '--', 'bin', 'hooks', ':(exclude)*.test.*'],
+                          capture_output=True, text=True, errors='replace', timeout=30, check=True).stdout
+    out = {}
+    for part in re.split(r'^commit (?=[0-9a-f]{40}$)', said, flags=re.M)[1:]:  # the newest first
+        change = {}
+        for line in part.splitlines()[1:]:
+            if line[:1] in '+-' and line[:3] not in ('+++', '---'):
+                for kind in name.findall(line):
+                    change[kind] = change.get(kind, 0) + (1 if line[0] == '+' else -1)
+        for kind, more in change.items():
+            if more < 0:
+                out.setdefault(kind, part[:40])
+    return out
+
+
+def to_readers(data, gone, over, now):
+    """Mark the criteria whose signal is gone. A row reopened because nobody saw such a one in time waits for a reader instead of counting as
+    late (30 Dec 2026: rows stood red on a signal that a later landing had taken out without a word). One that was seen to fail stays red
+    until somebody judges or resets it, also when a landing ended it (`over`). {(row, criterion)} that nothing reads."""
+    unread = set()
+    for row in data.values():
+        for c in row.get('criteria') or []:
+            if gone is not None:
+                c.pop('gone', None)
+                if (row['id'], c['id']) in gone:
+                    c['gone'] = gone[row['id'], c['id']]
+            if (row['id'], c['id']) in over and not signal_gone(c):
+                c['gone'] = dict(since='Ends: line', at=now)
+            if signal_gone(c):
+                unread.add((row['id'], c['id']))
+        if row['state'] != 'reopened':
+            continue
+        named = reopened_for(row)
+        lost = next((c for c in row.get('criteria') or [] if c['id'] == named and signal_gone(c)), None)
+        if lost and missed_only(row) and not any(failed_now(c) for c in row['criteria']):
+            row.update(state='pending', next='')
+            row['history'].append({'result': 'signal gone', 'at': now, 'criterion': named, 'why': f'{named}: its signal is gone since {signal_gone(lost)[:12]}'})
+    return unread
+
+
 def reads_again(row, data, evidence):
-    """Whether a later landing named in the evidence carries every criterion of this row that has not passed, or says that it ended."""
-    passed = {c['id'] for c in row.get('criteria') or []
-              if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
-              and not any(h['result']=='fail' for h in c.get('checks',[]))}
+    """Whether a later landing named in the evidence carries every criterion of this row that has not passed, or says that it ended.
+    Passed is what the reader calls so: its readings since the last start. A failure from before a reset kept such a row open for good."""
+    passed = {c['id'] for c in row.get('criteria') or [] if passes(c, row)}
     later = [r for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence and not r.get('staged')]
     newer = {c['id'] for r in later for c in r.get('criteria', [])}.union(*map(ended_by, later))
     return {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer
@@ -1236,9 +1362,11 @@ def shows_use(row, evidence, found, session):
     return ''
 
 
-def judge(ident, result, evidence, now=None):
+def judge(ident, result, evidence, now=None, look=0):
     """Close a row no program can read, on evidence of its real use that exists. A row with a reader is decided by its reader (one
-    whose log fell silent or that gave no reading for a week has none: silent_reader, never_read), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart."""
+    whose log fell silent or that gave no reading for a week has none: silent_reader, never_read), a landing never by the session that built it. The entry says it was judged and by whom; bin/kpi.py counts it apart.
+    With `look`, only that `Observe:` line gets its verdict: the row waits on for the others and closes with the last. While several
+    are open `holds` needs one; `superseded` may be about all of them."""
     now = time.time() if now is None else now
     proven = running_session()
     session = proven or os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID') or ''
@@ -1255,7 +1383,7 @@ def judge(ident, result, evidence, now=None):
     with transaction() as data:
         row = data[resolve_ident(data, ident)]
         unread = never_read(row, now)
-        ended = silent_reader(row, now) or unread
+        ended = silent_reader(row, now) or unread or bool(for_a_reader(row))
         read_again = result == 'superseded' and (taken_back(row, found) or reads_again(row, data, evidence))
         if ended and row['session'] == 'config' and not builder and not read_again:
             raise ValueError('its reader is silent and nobody knows which session built this landing, so nobody can prove that another one judges it: reset it with a new reader')
@@ -1267,9 +1395,24 @@ def judge(ident, result, evidence, now=None):
         amiss = shows_use(row, evidence, found, session) if ended and not read_again else ''
         if amiss:
             raise ValueError(amiss)
-        row['history'].append(dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
-                                   **({} if builder or row['session'] != 'config' else {'builder': 'not known'})))
-        row.update(state='observed', observed_at=now, next='')
+        looks = row.get('looks') or []
+        if look and not 1 <= look <= len(looks):
+            raise ValueError(f'this row has {len(looks)} looks: name one of them by its number')
+        still = [n for n, x in enumerate(looks, 1) if not x.get('result')]
+        if result == 'holds' and not look and len(still) > 1:
+            raise ValueError(f"{len(still)} lines are open, each with its own verdict: add --look <number>, one of {', '.join(map(str, still))}")
+        said = dict(result=result, at=now, evidence=evidence, found=found, judged=True, by=by, session=session,
+                    **({} if builder or row['session'] != 'config' else {'builder': 'not known'}))
+        row['history'].append(dict(said, **({'look': look} if look else {})))
+        for line in looks[look-1:look] if look else [x for x in looks if not x.get('result')]:
+            line.update(result=result, at=now, evidence=evidence)
+        if any(not line.get('result') for line in looks):
+            row['due_at'] = next_look(row) or row['due_at']
+            if missed_only(row) and not late_looks(row, now):
+                row.update(state='pending')
+                row.pop('next', None)
+        else:
+            row.update(state='observed', observed_at=now, next='')
         return dict(row)
 
 
@@ -1384,18 +1527,79 @@ def arm_config_observation(root, sha, bodies, now=None, base=None):
                                          inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
                                          registered_at=now,checks=[]))
     subject = next((line.strip() for line in bodies.splitlines() if line.strip()), 'landing '+sha[:12])
+    looks = [dict(text=line, within_h=look_within_h(line, now)) for line in said_lines('observe', bodies)]
+    if looks:
+        prepared['looks'] = looks
     return register('config',sha,fields.get('outcome') or subject,watch or 'the next full suite on main passes',sha=sha,root=str(root),
-                    now=now,within_h=look_within_h(watch or '', now),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
+                    now=now,within_h=min((x['within_h'] for x in looks), default=24),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
 
 
-def look_within_h(watch, now):
-    """When a landing's `Observe:` line is due: its own `within N hours` or `by <date>`, else a day."""
+SPAN = r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b'
+
+
+def look_within_h(line, now):
+    """When one `Observe:` line is due: its first `within N days of the landing`, else the first `within N hours` or `by <date>` it says, else
+    a day. The first, so that an early miss shows. Until 30 Dec 2026 the shortest of all lines of a landing decided, and one landing was
+    called late 13 minutes after it, by a line on another one's case."""
     units = {'minute': 1/60, 'hour': 1, 'day': 24}
-    hours = [float(n)*units[unit.lower()] for n, unit in re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b', watch, re.I)]
-    for date in re.findall(r'\bby\s+(20\d\d-\d\d-\d\d)\b', watch):
+    said = [*re.finditer(SPAN+r'\s+(?:of|after)\s+(?:the\s+|this\s+)?(?:landing|activation|deploy)', line, re.I),
+            *re.finditer(SPAN+r'|\bby\s+(\d{4}-\d\d-\d\d)\b', line, re.I)]
+    for hit in said:
+        number, unit, date = (*hit.groups(), None)[:3]
         with contextlib.suppress(ValueError):
-            hours.append((datetime.datetime.fromisoformat(date).timestamp()-now)/3600)
-    return min((h for h in hours if h > 0), default=24)
+            hours = (datetime.datetime.fromisoformat(date).timestamp()-now)/3600 if date else float(number)*units[unit.lower()]
+            if hours > 0:
+                return hours
+    return 24
+
+
+def date_looks(row, at):
+    """Every look of this row without a verdict gets its date, counted from `at`; the row is due when the first of them is."""
+    looks = row.get('looks', [])
+    if all(x.get('result') for x in looks):  # every line had its verdict: a reset watches them all again
+        for look in looks:
+            for key in ('result', 'at', 'evidence'):
+                look.pop(key, None)
+    for look in looks:
+        if not look.get('result'):
+            look['due_at'] = at+look['within_h']*3600
+    row['due_at'] = next_look(row) or at+row['within_h']*3600
+
+
+def next_look(row):
+    return min((x['due_at'] for x in row.get('looks', []) if not x.get('result') and x.get('due_at')), default=None)
+
+
+def late_looks(row, now):
+    """[(number, look)] of the lines past their date without a verdict."""
+    return [(n, x) for n, x in enumerate(row.get('looks', []), 1) if not x.get('result') and x.get('due_at', math.inf) <= now]
+
+
+def give_looks(now):
+    """Rows armed before each line had its own date (30 Dec 2026) get their looks from their landing's commits, and one that was called late
+    before a date of its own had passed waits again."""
+    todo = [r for r in read().values() if r.get('session') == 'config' and 'looks' not in r and not r.get('criteria') and not r.get('staged')
+            and r['state'] not in CLOSED and re.fullmatch('[0-9a-f]{40}', r.get('sha') or '') and re.fullmatch('[0-9a-f]{40}', r.get('range_base') or '')]
+    found = {}
+    for row in todo:
+        with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+            said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--no-merges', '--format=%B', row['range_base']+'..'+row['sha']],
+                                  capture_output=True, text=True, timeout=5, check=True).stdout
+            at = row.get('landed_at') or row['registered_at']
+            found[row['id']] = [dict(text=line, within_h=look_within_h(line, at)) for line in said_lines('observe', said)]
+    if not found:
+        return
+    with transaction(skip_busy=True) as data:
+        for ident, looks in found.items() if data is not None else ():
+            row = data[ident]
+            row['looks'] = looks
+            if not looks:
+                continue
+            row['within_h'] = min(x['within_h'] for x in looks)
+            date_looks(row, max(row['registered_at'], row.get('landed_at') or 0))
+            if missed_only(row) and not late_looks(row, now):
+                row.update(state='pending')
+                row['history'].append(dict(result='redated', at=now))
 
 
 def config_landed(root, sha, bodies, now=None):
@@ -1410,7 +1614,8 @@ def config_landed(root, sha, bodies, now=None):
             raise BlockingIOError('observation activation busy; native landing recovery will retry')
         row = data[ident]
         if row.get('staged'):
-            row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
+            row.update(staged=False,landed_at=at,first_due_at=at+row['within_h']*3600)
+            date_looks(row, at)
             for c in row.get('criteria',[]):
                 c.update(cycle_at=at, due_at=at+c['deadline_seconds'],next_read_at=at)
             activate_behaviour(row, at)
@@ -1435,7 +1640,8 @@ def recover_config_landings(now=None):
                 at = witnessed.get(r['sha'])
                 row = data.get(r['id'],{})
                 if row.get('staged') and at is not None and at >= row['armed_at']-1:
-                    row.update(staged=False,landed_at=at,due_at=at+row['within_h']*3600,first_due_at=at+row['within_h']*3600)
+                    row.update(staged=False,landed_at=at,first_due_at=at+row['within_h']*3600)
+                    date_looks(row, at)
                     for c in row.get('criteria',[]):
                         c.update(cycle_at=at,due_at=at+c['deadline_seconds'],next_read_at=at)
                     activate_behaviour(row, at)
@@ -1768,7 +1974,7 @@ def main():
     resumed=sub.add_parser('resume');resumed.add_argument('id');resumed.add_argument('--evidence',required=True)
     resumed.add_argument('--live-log')
     judged=sub.add_parser('judge');judged.add_argument('id');judged.add_argument('result',choices=('holds','superseded'))
-    judged.add_argument('--evidence',required=True)
+    judged.add_argument('--evidence',required=True);judged.add_argument('--look',type=int,default=0,help='the number of the one Observe line this is about')
     sub.add_parser('scan');sub.add_parser('status');sub.add_parser('due')
     arm=sub.add_parser('config-arm');arm.add_argument('root');arm.add_argument('sha');arm.add_argument('base')
     # One call parks a new ask: register --park ... ; park also takes an ask id (park ask-... or park --ask ask-...).
@@ -1790,7 +1996,7 @@ def main():
         result=register(a.session,a.ask,a.outcome,a.observe,a.live_log,a.required,a.within_h,policy,root=a.root or os.getcwd(),owner=a.owner)
         if a.park:result=park(result['id'],a.owner,a.trigger,a.next_observation,a.reason,by=a.by)
     elif a.cmd=='observe':result=observe(a.id,a.offset,a.quote,a.result)
-    elif a.cmd=='judge':result=judge(a.id,a.result,a.evidence)
+    elif a.cmd=='judge':result=judge(a.id,a.result,a.evidence,look=a.look)
     elif a.cmd=='reset':result=reset(a.id,live_log=a.live_log)
     elif a.cmd=='park':
         if bool(a.id)==bool(a.ask):p.error('park takes one record id or ask id, positionally or as --ask')
