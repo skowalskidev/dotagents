@@ -273,6 +273,69 @@ def test_a_settled_summary_keeps_a_row_for_each_waiting_pr():
 test_a_settled_summary_keeps_a_row_for_each_waiting_pr()
 
 
+def settled_after(report, step, owner='lead', state='open', written=500, ends=('MERGED', 300), twice=False):
+    """(rows, what was closed) after the closer read one made-up report of pull request 101."""
+    from unittest.mock import patch
+    events = [dict(t='open', id='r', source='handoff', ts=written, pr='101', session='s', owner=owner, item='node/t3: ' + report.split('\n')[0],
+                   report=report, next=step, **{'from': 'node/t3'})]
+    if state == 'blocked':
+        events.append(dict(t='block', id='r', ts=written, reason=step))
+    def add(root, row, **kw):
+        events.append({'ts': 900, **row})
+        return events[-1]
+    with patch.object(ob, 'store_state', side_effect=lambda root: ob.state_of(events)), patch.object(ob, 'store_add', side_effect=add), \
+         patch.object(ob, 'pr_ends', return_value={'101': ends}), patch.object(ob, '_decisions', return_value=[]), \
+         patch.object(ob, 'owner_alive', return_value=True), \
+         patch.object(ob, '_pr_facts', return_value={'101': ['MERGED', '', '', 'abcdef0123456789']}):
+        count = ob.settle_reports('/unused', 900, [])
+        if twice:
+            count += ob.settle_reports('/unused', 901, [])
+    return ob.state_of(events)[0], count
+
+
+def test_a_report_of_a_merged_pull_request_closes_itself():
+    auto = "hand #101 at abc1234 to the Reviewer for Simon's look, or queue it on his logged word"
+    rows, n = settled_after('DEPLOYED #101 run 5, functions and site deployed.', auto)
+    check(n == 1 and rows['r']['state'] == 'closed', 'a DEPLOYED report written after the merge stayed open')
+    check('#101 merged' in rows['r'].get('evidence', '') and 'abcdef012' in rows['r'].get('evidence', ''), 'the proof names no merge time and commit')
+    rows, n = settled_after('READY #101 at abc1234, needs the merge word.', "waits for Simon's 'merge 101'", owner='simon', state='blocked', written=200)
+    check(n == 1 and rows['r']['state'] == 'closed', 'a READY report that only waited for the merge word stayed open after the merge')
+    rows, n = settled_after('[from x] READY #101, for Simon\'s merge word: \'merge 101\'.', "Simon's words 'merge 101', deadline 31 Dec", state='blocked', written=200)
+    check(n == 1 and len(rows) == 1, 'the wait for the merge word was taken for something beyond the merge')
+    rows, n = settled_after('REPORT: final head #101 is green.', 'Checks green; waits for \'merge 101\'', state='blocked', written=200)
+    check(n == 1, 'a row that waits for nothing but the merge word stayed open after the merge')
+
+
+def test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row():
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    rows, n = settled_after('DONE #101: merged abc1234, live, smoke PASS. No failures. OPEN FOR SIMON: add the credits text, or keep texts off?', auto, twice=True)
+    rest = [r for r in rows.values() if r.get('summary') == 'r']
+    check(n == 1 and rows['r']['state'] == 'closed' and len(rest) == 1 and rest[0]['state'] == 'open', 'the open point closed with the merge, or twice')
+    check(rest and rest[0]['item'].endswith('OPEN FOR SIMON: add the credits text, or keep texts off?') and 'smoke PASS' not in rest[0]['item'],
+          'the row kept is not the part beyond the merge')
+    check(rest and rest[0]['next_check_at'] > 901 and rest[0]['id'] in rows['r']['evidence'], 'the part that stays would wake somebody today, or is not named')
+
+
+def test_a_report_that_waits_for_more_than_the_merge_stays():
+    auto = "hand #101 to the Reviewer for Simon's look, or queue it on his logged word"
+    for why, report, step, more in (
+            ('a fault found after the merge', 'DEPLOYED #101, the smoke failed on the pay page.', auto, {}),
+            ('a next step that is a live check', 'DEPLOYED #101, site deployed.', 'live check of the pay page tomorrow', {}),
+            ('READY written after the merge', 'READY: follow-up of #101, new head.', auto, {}),
+            ('the first sentence asks', 'DEPLOYED #101, please send the two counts back.', auto, {}),
+            ('a PR closed without a merge', 'READY #101.', "waits for 'merge 101'", dict(state='blocked', written=200, ends=('CLOSED', 300))),
+            ('a data request', 'REPORT: request DATA REQUEST: #101 current body.', "waits for 'merge 101'", dict(state='blocked', written=200)),
+            ('an ask of his', 'READY #101. Simon asked for a second button.', "waits for 'merge 101'", dict(state='blocked', written=200)),
+            ('a blocked row that is no such report', 'REPORT: #101 waits for the walk.', 'walk on the phone', dict(state='blocked', written=200))):
+        rows, n = settled_after(report, step, **more)
+        check(n == 0 and rows['r']['state'] != 'closed' and len(rows) == 1, f'closed although there is {why}')
+
+
+test_a_report_of_a_merged_pull_request_closes_itself()
+test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
+test_a_report_that_waits_for_more_than_the_merge_stays()
+
+
 def product_observation_contract(*, unread_rotation=False):
     import datetime as dt
     import json
