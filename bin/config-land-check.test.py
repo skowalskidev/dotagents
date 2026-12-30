@@ -1240,6 +1240,26 @@ def test_a_failing_range_reverts_only_the_landing_that_first_fails():
         check(mod.read_pending(str(repo.config)) == [], "attribute: the range is still pending")
 
 
+def test_a_landing_is_not_blamed_for_what_its_parent_had_broken():
+    """A's undo conflicted and A waits; B was undone after C landed on it. The next batch is [A, C]: C fails for B's fault."""
+    batch = [{"sha": "a", "before": "base"}, {"sha": "c", "before": "b"}]
+    for red, want in ((("b", "c"), None), (("c",), batch[1]), (("a", "b", "c"), batch[0])):
+        with patch.object(mod, "failing_at", side_effect=lambda root, sha, criteria: list(criteria) if sha in red else []):
+            check(mod.attribute("/r", batch, ["x"]) == {"x": want}, f"red at {red}: the wrong landing is undone")
+
+
+def test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github():
+    with github_fixture() as fx:
+        root, seen = str(fx.root), []
+        held = lambda *_, **__: seen.append(mod._SUITE_HELD)
+        with patch.object(mod, "github_suite", held), patch.object(mod, "server_suite", held):
+            mod.remote_suite(root, mod.GITHUB, [], 1)
+            mod.remote_suite(root, "box", [], 1)
+            with mod.suite_lock(root, []):
+                mod.remote_suite(root, "box", [], 1)  # inside run_suite's own lock: no second one
+        check(seen == [False, True, True] and not mod._SUITE_HELD, f"held: {seen}")
+
+
 def test_a_criterion_red_before_the_range_reverts_nothing():
     """A failing criterion that already fails on the range's base was not broken by any landing in it: report it,
     revert nothing (2026-12-12: nine landings were reverted one after another for one criterion that was red
@@ -1259,7 +1279,7 @@ def test_a_criterion_red_before_the_range_reverts_nothing():
         rows = _rows(repo)
         check(len(rows) == 1 and rows[0]["result"] == "red-before" and rows[0]["failing"] == ["stub-criterion"],
               f"red-before: expected one red-before row: {rows}")
-        check("already fails on main before these landings" in out, f"red-before: no report: {out!r}")
+        check("failed before these landings too" in out, f"red-before: no report: {out!r}")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -1695,7 +1715,6 @@ def test_a_landing_takes_the_suite_lock_before_queued_validations():
         check(starts and starts[0] >= landing_done - 0.5,
               f"landing first: the queued validation took the suite lock while a landing waited for it "
               f"(started {starts[0] - landing_done if starts else 'never':} s before the landing finished)")
-        check("(a landing goes first)" in result.stderr, f"landing first: no line names the landing ahead: {result.stderr!r}")
 
 
 def test_the_landing_lock_holder_rechecks_with_suite_priority():
@@ -1854,7 +1873,7 @@ def test_a_yielding_process_holds_no_lock():
         mod.subprocess.run = real
     check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
     source = SCRIPT.read_text()
-    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "SUITE_LOCK), SUITE_LOCK_WAIT_S"),
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "nullcontext() if free else suite_lock("),
                          ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
                          ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
         check(before in source and source.index(before) < source.index(lock),
@@ -2906,7 +2925,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

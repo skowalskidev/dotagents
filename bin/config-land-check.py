@@ -1090,10 +1090,14 @@ def suite_host():
 
 
 def remote_suite(root, host, extra, timeout):
-    """Run the pinned head remotely: reuse its existing object, otherwise transfer a checked bundle. GITHUB pushes it
-    instead (github_suite)."""
     if host == GITHUB:
         return github_suite(root, extra, timeout)
+    with suite_lock(root, extra):
+        return server_suite(root, host, extra, timeout)
+
+
+def server_suite(root, host, extra, timeout):
+    """Run the pinned head on a server of ours: reuse its existing object, otherwise transfer a checked bundle."""
     global _REMOTE_LOG
     try:
         import machine_allocator
@@ -1161,16 +1165,34 @@ def remote_suite(root, host, extra, timeout):
         return None
 
 
+_SUITE_HELD = False
+
+
+@contextlib.contextmanager
+def suite_lock(root, extra):
+    """One config suite at a time on our machines (SUITE_LOCK in the shared Git directory). GitHub's runners take any number, so a run
+    there asks for no lock, and what it leaves to a machine of ours takes the lock then."""
+    global _SUITE_HELD
+    if _SUITE_HELD:
+        yield
+        return
+    with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
+                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock",
+                      defer_to=None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)):
+        _SUITE_HELD = True
+        try:
+            yield
+        finally:
+            _SUITE_HELD = False
+
+
 def run_suite(root, *extra, timeout):
-    """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), but any number on GitHub's runners, so a
-    landing never waits for the full run of the one before; run on suite_host() when there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
-    first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
+    """Run on GitHub, else on suite_host() when there is one; the criteria that host skips or fails run once more and decide; local when no
+    host can be used."""
     free = github_first(root)
     if not free and suite_host() is None:
         yield_to_priority()  # admission before the lock: a yielding process holds no lock
-    with contextlib.nullcontext() if free else landing_lock(
-            os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
-            {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
+    with contextlib.nullcontext() if free else suite_lock(root, extra):
         started = time.monotonic()
         try:
             return _suite_under_lock(root, extra, timeout)
@@ -1320,7 +1342,7 @@ def run_again(root, ids, verdicts, diagnostics, timeout):
 
 
 def _suite_under_lock(root, extra, timeout):
-    """The suite run itself, with the suite lock held by run_suite. The criteria the host handed back last time
+    """The suite run itself, under suite_lock wherever it is not on GitHub. The criteria the host handed back last time
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
     host = GITHUB if github_first(root) else calm_host(suite_host())
@@ -1516,15 +1538,16 @@ def local_suite(root, *extra, timeout):
     once instead of waiting on a grandchild that still holds the output pipes. Its caller yields to Simon's
     priority, a held heavy lease and swap paging before taking the suite lock (run_suite)."""
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
-    child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                             stderr=subprocess.PIPE, text=True, start_new_session=True)
-    try:
-        out, err = child.communicate(timeout=timeout + give_way_s())
-    except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
-        with contextlib.suppress(ProcessLookupError, PermissionError):
-            os.killpg(child.pid, signal.SIGKILL)
-        child.communicate()
-        raise
+    with contextlib.nullcontext() if "--selection-json" in extra else suite_lock(root, extra):
+        child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            out, err = child.communicate(timeout=timeout + give_way_s())
+        except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+            raise
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
@@ -2175,17 +2198,19 @@ def failing_at(root, sha, criteria):
 def attribute(root, batch, failing):
     """{criterion: the landing that first fails it}, oldest first, as Bors-NG bisects a failed batch; None for a
     criterion that already fails on the range's base, which no landing in the range broke (2026-12-12: nine
-    landings were reverted one after another for a criterion that was red before all of them)."""
+    landings were reverted one after another for a criterion that was red before all of them). The same for one that fails on the
+    landing's own parent: a landing outside this range, undone since, had broken it."""
     blame = {c: None for c in failing_at(root, batch[0]["before"], failing)}
     remaining = [c for c in failing if c not in blame]
-    for entry in batch[:-1]:
+    judged = batch[0]["before"]
+    for entry in batch:
         if not remaining:
             break
-        for c in failing_at(root, entry["sha"], remaining):
-            blame[c] = entry
-        remaining = [c for c in remaining if c not in blame]
-    for c in remaining:  # failed twice on the newest sha in the full run itself
-        blame[c] = batch[-1]
+        # The newest sha failed twice in the full run itself.
+        red = remaining if entry is batch[-1] else failing_at(root, entry["sha"], remaining)
+        inherited = failing_at(root, entry["before"], red) if red and entry["before"] != judged else []
+        blame.update((c, None if c in inherited else entry) for c in red)
+        remaining, judged = [c for c in remaining if c not in blame], entry["sha"]
     return blame
 
 
@@ -2238,8 +2263,8 @@ def verify_landings(root, remote, batch, lock_wait):
     if before_range:
         report(root, {"sha": newest, "result": "red-before", "failing": before_range, "base": batch[0]["before"],
                       "range": shas},
-               f"post-merge suite on {newest[:12]} failed {', '.join(before_range)}, which already fails on main "
-               f"before these landings ({batch[0]['before'][:12]}): no landing reverted for it; fix main as its own unit")
+               f"post-merge suite on {newest[:12]} failed {', '.join(before_range)}, which failed before "
+               f"these landings too: no landing reverted for it; fix main as its own unit")
     kept = []
     for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
         entry, crits = culprits[sha]

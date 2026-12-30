@@ -4662,7 +4662,8 @@ GUARDS = (  # whatever a change touches: merge words, messages, access, secrets,
     "secret-echo-guard-denies-printed-credentials-both-ways", "process-kill-guard-denies-pattern-kills-both-ways",
     "bash-guards-run-from-one-start", "command-guards-pass-their-own-tests", "repository-safety-parts-pass-their-own-tests",
     "config-parts-prove-their-outcome", "broker-task-runner-keeps-boundary", "monitoring-only-class-holds",
-    "kpi-default-builds-and-asks-only-the-human-step", "secrets-no-credential-material-tracked")
+    "kpi-default-builds-and-asks-only-the-human-step", "secrets-no-credential-material-tracked",
+    "config-db-keeps-profiles-apart-and-loses-no-write")
 TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
@@ -4814,8 +4815,8 @@ def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[li
     return chosen, why
 
 
-# The dearest three of the full run, red there only by load: they run when a change touches or can break what they cover, not after others.
-WITH_THEIR_PART = {"session-performance-and-capacity", "visual-check-passes-its-own-test", "config-landing-serializes-concurrent-landers"}
+# Dear in the full run and red there only by load: they run before the landing of a change that can break what they cover, not after others.
+WITH_THEIR_PART = {"session-performance-and-capacity", "visual-check-passes-its-own-test"}
 
 
 def is_full_selection(selected, only):
@@ -4870,7 +4871,7 @@ def main() -> int:
     if args.selection_json:
         ours = any(f.endswith("hooks/config-contract.test.py") for f in args.affected or [])
         print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected],
-                          "own": own_criteria(args.affected or [], checks),
+                          "own": own_criteria(args.affected or [], checks) + [cid for cid, _ in selected if cid in WITH_THEIR_PART],
                           "running_code_changed": ours and changed_checks(checks, suite_before()) is None}))
         return 0
     if not selected:
