@@ -663,6 +663,15 @@ class EventTests(unittest.TestCase):
         self.assertFalse(result['is_error'])
 
 
+METER_REPLY = '''if sys.argv[1:] == ['app-server']:   # the launcher reads the meter before a start
+    for _ in range(3):
+        sys.stdin.readline()
+    Path(os.environ['FIXTURE_CALLS'] + '.meter').write_text(os.environ.get('CODEX_HOME', ''))
+    print(json.dumps({'id': 2, 'result': {'rateLimits': {'primary': {'usedPercent': 10, 'resetsAt': int(time.time()) + 3600}}}}), flush=True)
+    sys.exit(0)
+'''
+
+
 class CommandTests(unittest.TestCase):
     def write_openai_cache(self, directory, entries, fetched_at='2026-09-24T08:16:41.342528Z'):
         models = []
@@ -684,7 +693,7 @@ class CommandTests(unittest.TestCase):
         self.repo = self.root / 'workspace with spaces'
         self.repo.mkdir()
         for name in ('agent_setup.py', 'codex_print.py', 'capacity_probes.py', 'codex-launch.py', 'boundaries.py',
-                     'claude-launch.py', 'superspeed-dispatch.sh'):
+                     'claude-launch.py', 'superspeed-dispatch.sh', 'quota_resume.py'):
             shutil.copy2(SOURCE / name, self.bin / name)
         # A valid native launcher installation includes its canonical role sources. Missing-page
         # refusal is exercised separately with deliberately broken installations below.
@@ -738,7 +747,7 @@ args = sys.argv[1:]
 if '--version' in args:
     print('codex-cli fixture')
     sys.exit(0)
-kind = 'claude' if Path(sys.argv[0]).name == 'claude' else 'codex'
+''' + METER_REPLY + '''kind = 'claude' if Path(sys.argv[0]).name == 'claude' else 'codex'
 prompt = args[args.index('-p') + 1] if kind == 'claude' else sys.stdin.read()
 with open(os.environ['FIXTURE_CALLS'], 'a') as output:
     output.write(json.dumps({'kind': kind, 'args': args, 'prompt': prompt,
@@ -880,6 +889,7 @@ print(json.dumps(sys.argv[1:]))
         self.env.update(CODEX_HOME=str(old_home), CODEX_API_KEY='fixture-only', OPENAI_API_KEY='fixture-only')
         result = self.astra_command('-p', 'work')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(Path(str(self.calls) + '.meter').read_text(), str(self.home / '.codex'), 'the meter read is the one of the login the work runs on')
         call = json.loads(self.calls.read_text())
         self.assertEqual(call['home'], str(self.home / '.codex'))
         self.assertFalse(call['api_env_present'])
@@ -911,8 +921,9 @@ print(json.dumps(sys.argv[1:]))
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         (self.bin / 'codex-native').write_text('''#!/usr/bin/env python3
-import json, os, sys
-print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
+import json, os, sys, time
+from pathlib import Path
+''' + METER_REPLY + '''print(json.dumps({'args': sys.argv[1:], 'home': os.environ['CODEX_HOME'],
                   'api_env_present': bool(os.environ.get('CODEX_API_KEY'))}))
 ''')
         self.env.update(CODEX_API_KEY='fixture-only', CODEX_HOME=str(self.home / '.codex-work'))

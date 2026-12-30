@@ -598,7 +598,8 @@ for i in $(seq 0 $((N - 1))); do
   fi
   STATUS="$(cat "$SD/status")"
   if [ "$STATUS" != ok ]; then
-    log "  SLICE NEEDS ATTENTION: $NAME -> $STATUS"
+    WHY="$(grep '^agent config: ' "$SD/stderr.txt" 2>/dev/null | tail -1)"   # the launcher's own reason for not starting it
+    log "  SLICE NEEDS ATTENTION: $NAME -> $STATUS${WHY:+ ($WHY)}"
     FAILED=1
   fi
 done

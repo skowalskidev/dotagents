@@ -17,6 +17,8 @@ How: `references/connectors-setup.md`; Codex: `references/agent-hosts.md`.
   next agent knows. Give a helper what you resolved. Another agent's tip about a route is checked, not assumed.
 - A missing tool or a signed-out test browser is not a lost login. Look at this host's tools, the route's record and
   whether it can do this exact action before you call it unavailable.
+- A claude.ai connector that is missing or says "Server not found" gets its fresh start (it only reads), as `resolve` prints it,
+  before you ask him for a login.
 - A fallback never authorizes bypassing a policy denial, installing a connector or moving credentials.
 
 ### The auth-gate protocol

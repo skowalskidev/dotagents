@@ -769,22 +769,24 @@ def keep_texts(sender, texts):
     return path
 
 
-NOBODY = 'lost-nobody.json'  # the kept texts whose two ends hc does not know: counted in the daily list, sent to nobody
+NOBODY = 'lost-nobody.json'  # the kept texts whose two ends hc does not know: shown in the daily list, sent to nobody
+PROGRAM = 'program'  # the sender of a text that no terminal sent
 
 
-def note_nobody(keys):
+def note_nobody(texts):
     import atomic_file
     path = state_dir() / NOBODY
-    if keys or path.exists():
+    if texts or path.exists():
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic_file.write_text(path, json.dumps(sorted(keys)), mode=0o600, encoding='utf-8')
+        atomic_file.write_text(path, json.dumps(sorted(' '.join(t.split())[:80] for t in texts), ensure_ascii=False), mode=0o600, encoding='utf-8')
 
 
 def nobody_kept():
+    """The first words of each such text."""
     try:
-        return len(json.loads((state_dir() / NOBODY).read_text(encoding='utf-8')))
+        return [str(t) for t in json.loads((state_dir() / NOBODY).read_text(encoding='utf-8'))]
     except (OSError, ValueError, TypeError):
-        return 0
+        return []
 
 
 def take_over_kept():
@@ -818,7 +820,7 @@ def hand_over_now(start=subprocess.Popen):
 def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
     """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. Returns what the sender is told: without
     the mark only this machine's own look finds them, and a server has none."""
-    path = keep_texts(me or 'program', texts)
+    path = keep_texts(me or PROGRAM, texts)
     try:
         import machine_allocator
         marked = bool(me) and machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True,

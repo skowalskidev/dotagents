@@ -59,7 +59,7 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.
    - DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.
    - DON'T run a check again on content that passed it, in any chat or folder.
-   - DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.
+   - DO cut a step over 60 minutes into parts.
    - TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.
    - TEST: checks repeated on content that passed = 0.
 

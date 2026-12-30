@@ -467,12 +467,11 @@ regressions replay a worker at five times its core count beside a cool capable w
     buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
     a gain. Order: a break, his words, a number, a sales step without one, no sales effect.
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
-  - **DON'T run on our machines what GitHub can run.** The heavy-step door refuses whole test, type and build runs that a
-    workflow does for the pull request anyway, one run per finished push. DON'T start an extra run: GitHub's machines may be paid. Up to three named test files pass; so does
-    `--here "<what you diagnose>"`, which is counted in his daily line. Where the first item's worker computes, no second heavy step starts until 30 minutes after its last one; a worker that only writes or waits keeps no machine empty.
+  - **DON'T run on our machines what GitHub can run.** The heavy-step door says so for whole test, type and build runs that a
+    workflow does for the pull request anyway, one run per finished push, and the step goes on: a red one there is worth a run here. His daily
+    line counts them. DON'T start an extra run there: GitHub's machines may be paid. Where the first item's worker computes, no second heavy step starts until 30 minutes after its last one; a worker that only writes or waits keeps no machine empty.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
-  - **DO cut a step over 60 minutes into parts.** `--max-min` over 60 needs `--long "<why it cannot be cut>"`. It starts an hour
-    after the first item's last step there. A simulator session he sits at is exempt.
+  - **DO cut a step over 60 minutes into parts where you can.** One that stays whole waits like any other. A simulator session he sits at is exempt.
     Source: his words of 25 Dec 2026, "no redundant day long tasks".
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
@@ -561,7 +560,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     and [moves waiting work to idle workers](https://distributed.dask.org/en/latest/work-stealing.html); Kubernetes
     [filters, then scores](https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/).
   **A machine takes an agent only while its own login has quota:** `place` reads each machine's own meters and
-  refuses one past its floor (`subscription_balance.py` `machine_stop`), so the next provider in the order is
+  refuses one at its stop (`subscription_balance.py` `machine_stop`), so the next provider in the order is
   tried. An unreadable meter refuses nothing. Explicit placement and live/high work retain their priority. A worker with a provider CPU budget is full at its budget
   (`references/remote-machine-setup.md` § CPU budget on a burstable VPS). Mac-only work (an iOS native stage, Xcode, a Mac-browser login) has only the
   orchestrator eligible, so it lands there regardless. The orchestrator is the registry's `role:
@@ -934,14 +933,16 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   without one the row reads "no number" and stays small. `work_queue.py check` prints `IN WORK`, `ORDER` and `NEXT BY VALUE` with the
   reason per row. DO write an order for named PRs with `work_queue.py order <pr> <pr> --reason "<why>"` (lead agent only, ends after 24 h,
   `--clear` lifts it).
-- **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): the queue starts what is worth most and what a machine
-  has room for; no count of ours holds it. In work = an open PR whose live worker is
+- **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
+  done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it. `IN WORK` and each
+  start's log row show the number. In work = an open PR whose live worker is
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
   writer starts on a PR or branch a live worker worked on in the last 3 hours. A start by name starts, and says
-  so when a row of more value could start now: your call, `--past-queue "<why>"` writes the reason down.
-  TEST: `work_queue.py starts --counts` shows starts in value order and the reasons given for others
+  so when a row of more value waits. It waits itself only while that row wants the last place, queued with one line that says what goes
+  first. Your call: `--past-queue "<why>"` goes before it and writes the reason down.
+  TEST: `work_queue.py starts --counts` shows starts in value order, the reasons given for others, PRs in work at each start and refusals
   (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
 - **DO read `work_queue.py starts --tasks` (last 24 h, `--hours <n>`) to see which work goes wrong:** the worst tasks first, with false
   starts, stops and their reason, minutes over and waited, and work started again; then each role's open work and answer times.
@@ -963,7 +964,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
   TEST: 0 automatic starts between a pause and its end; a named launch starts inside it.
   It holds on every machine of the list, as all work from one queue, and names a machine that gave no answer; `--here` is this one alone.
-  A paused `check --apply` still starts the fleet cleanup pass: a pause holds the queue's starts, never the cleanup of the machines.
+  A paused `check --apply` still starts the fleet cleanup pass and takes out the waiting row of a closed ask: a pause holds the
+  queue's starts, never the cleanup.
 - **DO start a worker only on a job that nobody has.** No automatic path starts one on his typed words without a written next step
   (the chat he typed them in answers, or the Orchestrator once it ended), on a report whose worker is live or was already answered,
   on a production check with a named owner (`obligations.py block <row id> "<event it waits for>" --owner <terminal>`) or on a
@@ -1005,8 +1007,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   TEST: `bin/work_queue.test.py SourceSettlesRow` (the fix for 694 rows on 2026-12-22: 73 for merged or closed
   PRs, 386 of 389 running rows with no live worker, and 267 rows held by a 5-second read limit).
 - **DO launch a row only from a check in its own project, and run again on `QUEUE BUSY`.** `work_queue.py check`
-  previews the settled rows, and counts another project's unlaunched rows in one `OTHER PROJECT` line with no
-  launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
+  previews the settled rows, names its own project's (a product's also those nobody can place), and counts another
+  project's unlaunched rows in one `OTHER PROJECT` line with no launch command. A queue command waits 45 s for the lock, then exits 75 and changes nothing. A `ready` or
   `blocked` message counts as a report only from a worker that holds or held a row. A PR check
   (`product-missing-N`) closes on its deploy, its `product-smoke` result and its watch
   (`git-pr-deploy.md` § Guarded rollout), or retires unread as `not-observed`
@@ -1048,7 +1050,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   "ensure that the remotes don't stay idle and they keep working until they've done all what i asked to
   completion except for the quota rules"). `work_queue.py check` flags `IDLE MACHINE` when a machine runs
   no Claude or Codex agent while a queued item fits it, and `--apply` hands it out. The only reasons to
-  stop are the quota rules (`quota_hold`: every subscription past its floor or soft stop,
+  stop are the quota rules (`quota_hold`: every subscription at its stop,
   `references/usage-limits.md`) and a step only Simon can do, named with `report --status blocked --on`.
   A worker at `done` or idle whose PR still has open work is `STALLED`: the Herdr child-finished note
   and the next-input context nudge it once per 30 minutes to continue or arm a background wait
@@ -1061,6 +1063,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
+  A branch, `/clear` or resume of that chat in the same terminal within 10 minutes keeps the registration by itself.
   Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by audited slot capacity and the shared deadline;
   no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by

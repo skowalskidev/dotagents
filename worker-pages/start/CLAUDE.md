@@ -10,7 +10,7 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/code.md`: before the first edit of code (3.8 KB: hardening, design)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (1.4 KB: ui)
 - `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (2.1 KB: outside, copy)
-- `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (1.7 KB: connectors)
+- `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (1.9 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (2.0 KB: checks, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (0.4 KB: visual, merge)
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (0.9 KB: design, merge)

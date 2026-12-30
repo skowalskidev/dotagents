@@ -11,6 +11,8 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -328,7 +330,7 @@ def test_a_codex_run_is_judged_on_the_codex_meter():
     codex(96.0)
     check(ask(launch) == 'deny', 'a Codex run is refused once Codex itself is at its threshold')
     (folder / 'codex-reading.json').unlink()
-    check(ask(launch) == 'deny', 'with no Codex reading the session meter still holds')
+    check(ask(launch) == 'deny', 'with no Codex reading nothing starts on Codex')
 
 
 def test_post_only_submits_identity():
@@ -519,7 +521,7 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     (e.tmp / 'identity.json').write_text(json.dumps({'profiles': {'shop': {'emails': [old, new], 'class': 'work'}, 'mine': {'emails': ['me@home.test'], 'class': 'personal'}}}))
     week = lambda day, hour: {'weekday': day, 'time': hour, 'tz': 'UTC'}
     day = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc)
-    subs = [dict(provider='anthropic', plan=p, account=a, floor_pct_left=5, weekly_reset=week(day(at).strftime('%a'), day(at).strftime('%H:%M')))
+    subs = [dict(provider='anthropic', plan=p, account=a, weekly_reset=week(day(at).strftime('%a'), day(at).strftime('%H:%M')))
             for p, a, at in (('first', old, wed), ('second', new, sat))]
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps({'subscriptions': subs}))
     extra = {'QUOTA_LOGIN_FILE': str(signed), 'AGENT_IDENTITY_FILE': str(e.tmp / 'identity.json')}
@@ -624,7 +626,7 @@ def test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along():
     drifted['subscriptions'][0]['weekly_reset'] = week('Mon', '03:00')
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
     check(table()['first']['used'] == 96, 'an address finds its number when the listed reset is wrong: %s' % table()['first'])
-    drifted['subscriptions'].append(dict(provider='anthropic', plan='home', account='me@home.test', floor_pct_left=5, weekly_reset=week(day(sat - 7200).strftime('%a'), day(sat - 7200).strftime('%H:%M'))))
+    drifted['subscriptions'].append(dict(provider='anthropic', plan='home', account='me@home.test', weekly_reset=week(day(sat - 7200).strftime('%a'), day(sat - 7200).strftime('%H:%M'))))
     (e.tmp / 'subscriptions.local.json').write_text(json.dumps(drifted))
 
     e2 = Env()
@@ -705,22 +707,266 @@ def every_limit_of_an_account():
     check('soft stop' in line('claude-opus-5-6', pct5=96.0), 'the 5-hour limit stops as before')
 
 
-def test_his_typed_limit_holds_for_its_hours():
+def test_his_typed_limit_holds_for_one_plan_until_its_week_resets():
+    """An order for one plan and one week answered for every plan and never ended."""
+    import human_record
+    import quota_resume as qr
+    from unittest.mock import patch
     with tempfile.TemporaryDirectory() as folder:
-        def ask(*args, at=T0):
-            env = dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(at))
-            env.pop('AGENT_QUOTA_SOFT_STOP_PCT', None)
-            return subprocess.run([sys.executable, *args], env=env, capture_output=True, text=True)
-        limit = ('-c', "import sys; sys.path.insert(0, %r); import quota_resume as q; print(q.threshold())" % str(ENGINE.parent))
-        usual = ask(*limit).stdout
-        check(ask(str(ENGINE), 'stop-at', '99', '--hours', '5', '--words', 'x').returncode == 2, 'the credit guard stays above his limit')
-        check(ask(str(ENGINE), 'stop-at', '97', '--hours', '5', '--words', 'you can go to 97').returncode == 2, 'words he never typed raise nothing')
-        typed = ('-c', "import sys; sys.path.insert(0, %r); import human_record as h, quota_resume as q; h.typed_message = lambda words, hours: words; "
-                 "sys.argv[0] = 'q'; sys.exit(q.main(sys.argv[1:]))" % str(ENGINE.parent), 'stop-at')
-        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 96').returncode == 2, 'his words name another number')
-        check(ask(*typed, '97', '--hours', '5', '--words', 'you can go to 97').returncode == 0, 'his limit is taken')
-        check(ask(*limit).stdout.strip() == '97.0', 'his limit holds now')
-        check(ask(*limit, at=T0 + 6 * 3600).stdout == usual, 'his limit ends by itself')
+        root, week = Path(folder), T0 + 2 * 86400
+        plans = {org: dict(account='you@shop.test', organization=org) for org in ('org-a', 'org-b')}
+        (root / 'subs.json').write_text(json.dumps({'subscriptions': [dict(provider='anthropic', plan=org, **key) for org, key in plans.items()]
+                                                    + [{'provider': 'openai', 'plan': 'Pro'}]}))
+        (root / 'login.json').write_text(json.dumps({'oauthAccount': {'emailAddress': 'you@shop.test', 'organizationUuid': 'org-a'}}))
+        at = lambda now: patch.dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(now), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_LOGIN_FILE=str(root / 'login.json'),
+                                    AGENT_SUBSCRIPTIONS_FILE=str(root / 'subs.json'), AGENT_IDENTITY_FILE=str(root / 'none.json'), QUOTA_CODEX_SESSIONS=folder)
+        stops = lambda: [qr.threshold('claude'), *(qr.threshold('claude', plan=key) for key in plans.values()), qr.threshold('codex')]
+        said = lambda *args: qr.main(['stop-at', *args])
+        with at(T0), patch.object(human_record, 'typed_message', return_value=None):
+            check(said('50', '--words', 'only use to 50') == 2, 'words he never typed change nothing')
+        with at(T0), patch.object(human_record, 'typed_message', side_effect=lambda words, hours: words):
+            qr.record_reading('', {'seven_day': dict(pct=20, resets_at=week)}, 'usage-command', sure=True)
+            check(said('99', '--words', 'go to 99') == 2, 'the credit guard stays above his limit')
+            check(said('97', '--words', 'you can go to 96') == 2, 'his words name another number')
+            check(said('50', '--hours', '200', '--words', 'only use to 50') == 2, 'an occasion is a week at most')
+            check(stops() == [95, 95, 95, 95], 'nothing was set yet: %s' % stops())
+            check(said('50', '--words', 'only use to 50') == 0 and stops() == [50, 50, 95, 95], 'it holds for the plan it was said for: %s' % stops())
+            check(said('97', '--runtime', 'codex', '--words', 'codex can go to 97') == 0 and stops() == [50, 50, 95, 97], 'one plan each: %s' % stops())
+        with at(week + 1):
+            check(stops()[:3] == [95, 95, 95], 'it ends when the week of that plan resets: %s' % stops())
+        with at(T0 + 7 * 86400 + 1):
+            check(stops() == [95] * 4, 'with no known reset it ends after a week')
+
+
+def test_the_stop_names_the_number_of_the_plan_it_speaks_of():
+    """30 Dec 2026: the stop of one plan was printed beside the use of another."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, AGENT_HOME=folder, QUOTA_NOW=str(T0), QUOTA_LOGIN_FILE=folder + '/none.json',
+                                                             AGENT_SUBSCRIPTIONS_FILE=folder + '/none.json'):
+        qr.write_json(qr.state() / 'stop-at.json', [dict(runtime='claude', account='', organization='', pct=50, until=RESET, words='x')])
+        meter = lambda pct: {'primary': dict(pct=pct, resets_at=RESET)}
+        check(qr.threshold('claude') == 50 and qr.soft_stop('codex', meter(93)) is None, "another plan's 50 stops no Codex work at 93")
+        check('codex at 96% (threshold 95%)' in qr.stop_text(qr.soft_stop('codex', meter(96)), 'codex'), 'its own number stands in the text')
+
+
+def test_an_idle_lead_gets_its_saved_restart():
+    """A chat saved itself only at a tool call or a prompt after the stop: an idle lead had neither and stayed down after the reset."""
+    import agent_roles
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    (e.tmp / 'projects' / 'p').mkdir(parents=True)
+    for chat in ('lead', 'top', 'worker', 'before'):
+        (e.tmp / 'projects' / 'p' / (chat + '.jsonl')).write_text(json.dumps({'cwd': '/gone'}) + '\n' + json.dumps({'type': 'user', 'cwd': str(e.repo)}) + '\n')
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_CLAUDE_PROJECTS=str(e.tmp / 'projects'),
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'none.json'))
+    seats = {'tops': {'t1'}, 'subs': {'t2': {}}, 'terms': {}}
+    waiting = lambda: {c['session']: (c['terminal'], c['cwd'], c['resets_at']) for c in qr.checkpoints() if c['status'] == 'pending'}
+    with patch.dict(os.environ, env), patch.object(agent_roles, 'seats', return_value=seats):
+        for pct, want in ((94.0, {}), (95.0, {'top': ('t1', str(e.repo), RESET), 'lead': ('t2', str(e.repo), RESET)})):
+            for terminal, chat in (('t2', 'before'), ('t1', 'top'), ('t2', 'lead'), ('t3', 'worker')):
+                with patch.dict(os.environ, HC_TERMINAL_ID=terminal, QUOTA_NOW=str(T0 - 60 if chat == 'before' else T0)):
+                    qr.record_reading('', {'five_hour': dict(pct=pct, resets_at=RESET)}, chat)
+            qr.main(['save-leads'])
+            check(waiting() == want, 'saved at %d%%: %s' % (pct, waiting()))
+        check((qr.read_json(qr.state() / 'timer.json') or {}).get('due') == RESET + qr.GRACE, 'the timer is set')
+        lead = lambda: next(c for c in qr.checkpoints() if c['session'] == 'lead')
+        check(qr.has_checkpoint('lead', RESET) and not qr.has_checkpoint('lead', RESET, own=True), 'a restart kept for it is no stop it was told of')
+        qr.save_checkpoint(dict(lead(), next='its own return point'))
+        with patch.dict(os.environ, HC_TERMINAL_ID='t3'):
+            qr.record_reading('', {'five_hour': dict(pct=96.0, resets_at=RESET), 'seven_day': dict(pct=96.0, resets_at=RESET + 86400)}, 'worker')
+        qr.main(['save-leads'])
+        check(lead()['next'] == 'its own return point', 'a later full week takes no return point away: %s' % lead())
+        for path in (e.home / 'state/quota/checkpoints').glob('*.json'):
+            path.unlink()
+        seats['terms'] = {'t2': {'live': True, 'working': True}}
+        qr.main(['save-leads'])
+        check(set(waiting()) == {'top'}, 'a lead at work is left to save itself: %s' % waiting())
+    with patch.dict(os.environ, env), patch.object(qr, 'no_scheduler', return_value=False), patch.object(qr.subprocess, 'Popen') as started:
+        qr.leads_in_background('')
+        qr.leads_in_background('')
+        check(started.call_count == 1 and started.call_args[0][0][-1] == 'save-leads', 'a status line starts it once and does not wait')
+
+
+def test_the_notice_reaches_a_lead_that_has_a_saved_restart():
+    """30 Dec 2026: a lead at work held a restart saved for it, so nobody told it to commit and stop."""
+    from time import monotonic, sleep
+    e = Env()
+    e.statusline(96.0)
+    e.run('checkpoint', '--next', 'x')
+    path = next((e.home / 'state/quota/checkpoints').glob('*.json'))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), reason='idle-lead')))
+    post, note, deadline = {'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}, {}, monotonic() + 5
+    while not note and monotonic() < deadline:
+        note = e.hook(post)
+        sleep(.05)
+    check('QUOTA SOFT STOP' in json.dumps(note), 'the lead is told to commit and stop: %s' % note)
+
+
+def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
+    """30 Dec 2026: the restart kept for an idle lead opened a chat somebody had closed, and a cleared terminal got two prompts."""
+    import agent_roles
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(RESET + 200), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_CODEX_SESSIONS=str(e.tmp / 'codex'),
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'none.json'))
+
+    def resumed(rows, terms, started=0):
+        for path in (e.home / 'state/quota/checkpoints').glob('*.json'):
+            path.unlink()
+        for n, row in enumerate(rows):
+            qr.save_checkpoint(dict(dict(id='c%d' % n, session='c%d' % n, status='pending', machine=qr.machine(), runtime='claude', cwd=str(e.repo),
+                                         resets_at=RESET, created_at=T0 + n, reason='idle-lead'), **row))
+        sent = []
+        with patch.object(agent_roles, 'seats', return_value=terms if terms is None else {'terms': terms}), \
+                patch.object(qr, 'machine_started', return_value=started), patch.object(qr, 'rebalance'), \
+                patch.object(qr, 'live_terminal', side_effect=lambda row: sent.append((row['id'], row.get('next'))) or ''):
+            qr.main(['resume'])
+        return sent, {c['id']: c['status'] for c in qr.checkpoints()}
+
+    with patch.dict(os.environ, env):
+        lead = dict(terminal='t2')
+        check(resumed([lead], {'t1': {'live': True}}) == ([], {'c0': 'closed'}), 'closed on purpose stays closed')
+        check(resumed([lead], {'t2': {'live': True}})[0] == [('c0', None)], 'one that is there gets its prompt')
+        check(resumed([lead], {}, started=T0 + 60)[0] == [('c0', None)], 'after a restart of the machine it comes back')
+        check(resumed([lead], None) == ([], {'c0': 'pending'}), 'unread terminals decide nothing')
+        check(resumed([dict(lead, reason='checkpoint')], {})[0] == [('c0', None)], 'a chat that saved itself comes back as before')
+        check(resumed([dict(lead, reason='checkpoint', next='go on with A'), lead], {'t2': {'live': True}}) == (
+            [('c1', 'go on with A')], {'c0': 'replaced', 'c1': 'resumed'}), 'a cleared terminal gets one prompt, with the return point')
+        codex = dict(terminal='t3', runtime='codex', reason='checkpoint')
+        qr.write_json(qr.state() / 'codex-reading.json', {'read_at': RESET + 100, 'windows': {'primary': {'pct': 1.0, 'resets_at': RESET + 9000}}})
+        with patch.object(qr, 'read_codex_meter', side_effect=OSError) as read:
+            check(resumed([codex], {}) == ([], {'c0': 'pending'}), 'Codex waits for a fresh read')
+            read.side_effect = lambda **kw: qr.codex_windows()
+            check(resumed([codex], {})[0] == [('c0', None)], 'and starts once it is read')
+        helper = dict(lead, reason='checkpoint', next='count the files', worker_environment={'AGENT_DELEGATED_WORKER': '1'})
+        check(resumed([dict(lead, reason='checkpoint'), helper], {'t2': {'live': True}}) == ([('c0', None)], {'c0': 'resumed', 'c1': 'replaced'}),
+              'a helper saved later in the terminal takes neither the place nor the return point of its lead')
+        worker = dict(lead, reason='checkpoint', worker_environment={'AGENT_DELEGATED_WORKER': '1', 'AGENT_WORKER_LAUNCH_ID': 'l1'})
+        check(resumed([worker, helper], {'t2': {'live': True}}) == ([('c0', None)], {'c0': 'resumed', 'c1': 'replaced'}), 'nor those of a worker')
+        check(resumed([dict(worker, next='go on with B'), worker], {'t2': {'live': True}})[0] == [('c1', 'go on with B')], 'a cleared worker hands its own on')
+        check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
+
+
+def test_a_broken_limit_of_his_leaves_the_one_number():
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    good = dict(runtime='codex', account='', organization='', pct=50, until=T0 + 60, words='x')
+    with patch.dict(os.environ, AGENT_HOME=str(e.home), QUOTA_NOW=str(T0), QUOTA_LOGIN_FILE=str(e.tmp / 'none.json')):
+        for broken in ({}, 'x', None, dict(good, until='soon'), dict(good, pct=None), dict(good, pct='50'), dict(good, pct=0), dict(good, pct=100),
+                       dict(good, account=None), {k: v for k, v in good.items() if k != 'words'}):
+            qr.write_json(qr.state() / 'stop-at.json', [broken])
+            check(qr.threshold('codex') == 95 and qr.said_stops() == [], 'a broken row counts for nothing: %s' % broken)
+        qr.write_json(qr.state() / 'stop-at.json', ['x', good])
+        check(len(qr.said_stops()) == 1, 'and hides no sound one')
+
+
+def test_codex_never_draws_paid_credits():
+    """Past 100 Codex pays with credits by itself. A start meets the one number and needs a meter; a running chat meets 98 at every event."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    e.statusline(10.0)
+    folder, record = e.home / 'state' / 'quota', e.tmp / 'chat.jsonl'
+    ask = lambda command: decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': command}}))
+    starts = ('codex exec "x"', 'codex review --base main', 'codex resume abc', 'python3 ~/.agents/bin/codex_print.py x')
+
+    def meter(pct, at=T0):
+        (folder / 'codex-reading.json').write_text(json.dumps({'read_at': at, 'credits_balance': '7', 'windows': {'primary': {'pct': pct, 'resets_at': RESET}}}))
+
+    def used(pct, at=T0 + 5):
+        record.write_text(json.dumps({'timestamp': dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat(), 'payload': {'rate_limits': {
+            'limit_id': 'codex', 'primary': {'used_percent': pct, 'window_minutes': 300, 'resets_at': RESET}, 'secondary': None, 'plan_type': 'pro'}}},
+            separators=(',', ':')) + '\n')
+
+    check({ask(c) for c in starts} == {'deny'}, 'an unread meter starts nothing on Codex')
+    meter(94.0)
+    check({ask(c) for c in starts} == {'allow'}, 'under the stop all of them start')
+    meter(95.0)
+    check({ask(c) for c in starts} == {'deny'}, 'at the stop none does')
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(T0 + 10), QUOTA_CODEX_SESSIONS=str(e.tmp / 'codex'), AGENT_QUOTA_NO_SCHEDULER='1',
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'))
+    with patch.dict(os.environ, env), patch.object(qr, 'read_codex_meter', side_effect=OSError) as read:
+        def fresh(pct):
+            meter(pct, T0 + 10)
+            return qr.codex_windows()
+        meter(10.0)
+        check(qr.codex_start_refusal() == qr.CODEX_UNREAD and read.called, 'a read that fails starts nothing, whatever stands on file')
+        read.side_effect = lambda **kw: fresh(99.0)
+        check('99%' in qr.codex_start_refusal(), 'another machine used the login up since the low number on file')
+        read.side_effect = lambda **kw: fresh(10.0)
+        check(qr.codex_start_refusal() == '', 'a read that gives room starts it')
+        meter(10.0)
+        chat = dict(session_id='c', transcript_path=str(record), tool_input={'command': 'git status'})
+        used(97.9)
+        events = ('PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'PreCompact', 'SessionStart')
+        check([qr.credit_answer(event, chat) for event in events] == [{}] * 7, 'under 98 a running chat goes on')
+        check(json.loads((folder / 'codex-reading.json').read_text()) == {'read_at': T0 + 5, 'credits_balance': '7', 'windows': {
+            'primary': {'pct': 97.9, 'resets_at': RESET, 'window_minutes': 300}}}, 'its number is there for every other reader')
+        used(98.0, T0 + 6)
+        said = {event: qr.credit_answer(event, dict(chat, source='compact')) for event in events}
+        check(decision(said['PreToolUse']) == 'deny' and said['UserPromptSubmit'].get('decision') == 'block' and 'CODEX STOPS HERE' in json.dumps(said['PostToolUse'])
+              and all(said[event].get('continue') is False for event in ('Stop', 'SubagentStop', 'PreCompact', 'SessionStart')), 'at 98 every event stops it: %s' % said)
+        check(qr.credit_answer('SessionStart', dict(chat, source='startup')) == {}, 'an empty new chat may open')
+        named = re.search(r'`(python3 [^`]+)`', json.dumps(said['PostToolUse']).replace('\\"', '"'))[1]
+        ask_save = lambda command: decision(qr.credit_answer('PreToolUse', dict(chat, tool_input={'command': command})))
+        for other in ('make x && ' + named, named + '; make x', named + ' | sh', named + ' > a.txt', named + '\nmake x', named.replace('<first', '$(make x) <first'),
+                      named.replace('<first', '`make x` <first'), named.replace('--session c', '--session d'), named.replace('--session c ', ''),
+                      named + ' --session d', named + ' --session=d', named + ' --sess d'):
+            check(ask_save(other) == 'deny', 'only the save of this chat runs, and by itself: %s' % other)
+        check(ask_save(named) == 'allow', 'it may save its return point: %s' % named)
+        (e.repo / 'a.txt').write_text('unfinished')
+        saved = e.run(*shlex.split(named)[2:], now=T0 + 10)
+        row = next((c for c in e.checkpoints() if c['session'] == 'c'), {})
+        check(saved.returncode == 0 and (row.get('runtime'), row.get('resets_at'), row.get('next')) == ('codex', RESET, '<first action after the reset>'),
+              'the named command saves this chat, unfinished work or not: %s %s' % (saved.stdout, row))
+        check([str(w) for w in qr.resume_command(row) if w in ('resume', 'c', '--last')] == ['resume', 'c'], 'and that very chat goes on: %s' % qr.resume_command(row))
+        check(ask_save(named) == 'deny', 'once')
+        for broken in ({'primary': {}}, {'primary': {'pct': 99}}, {'primary': {'resets_at': RESET}}, {'primary': None}, ['x'], 'x'):
+            (folder / 'codex-reading.json').write_text(json.dumps({'read_at': T0 + 9, 'windows': broken}))
+            check(qr.codex_live() == {} and [qr.credit_answer(event, dict(chat, transcript_path='')) for event in events] == [{}] * 7, 'unread, and no crash: %s' % broken)
+        read.side_effect = lambda **kw: fresh(99.0)
+        (folder / 'codex-asked.json').unlink()   # the unread numbers above asked already
+        meter(10.0, T0 - 7 * 3600)
+        check(decision(qr.credit_answer('PreToolUse', dict(chat, session_id='e', transcript_path=''))) == 'deny', 'a chat beside a seven hour old number asks anew')
+        (folder / 'codex-asked.json').unlink()
+        meter(10.0, T0 - 7 * 3600)
+        read.reset_mock(side_effect=True)
+        read.side_effect = OSError
+        for at, asked in ((T0 + 10, 1), (T0 + 60, 1), (T0 + 70, 2)):
+            with patch.dict(os.environ, QUOTA_NOW=str(at)):
+                qr.credit_answer('PreToolUse', dict(chat, transcript_path=''))
+            check(read.call_count == asked, 'a read that failed is tried again after a minute, not at each tool call: %d at %d' % (read.call_count, at))
+        used(98.0, T0 + 20)
+        with patch.dict(os.environ, QUOTA_NOW=str(RESET + 1)):
+            check(qr.credit_answer('PreToolUse', chat) == {}, 'after the reset it goes on')
+    meter(98.0)
+    blocked = e.run('credit-hook', stdin=json.dumps({'session_id': 'c', 'prompt': 'go on'}))
+    check('"decision": "block"' in blocked.stdout, 'the prompt hook answers in the words Codex obeys: ' + blocked.stdout)
+
+
+def test_the_linux_timer_is_there_after_a_reboot():
+    """30 Dec 2026: a server restarted, its in-memory timer was gone and the saved chats waited."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as temp:
+        units, calls = Path(temp) / 'units', []
+        env = dict(AGENT_HOME=temp, QUOTA_NOW=str(T0), AGENT_SYSTEMD_USER_DIR=str(units))
+        with patch.dict(os.environ, env), patch.object(qr, 'no_scheduler', return_value=False), patch.object(qr.sys, 'platform', 'linux'), \
+                patch.object(qr.shutil, 'which', return_value='/usr/bin/systemctl'), \
+                patch.object(qr.subprocess, 'run', side_effect=lambda cmd, **kw: calls.append(cmd[2:])):
+            qr.save_checkpoint(dict(id='a', status='pending', machine=qr.machine(), resets_at=RESET))
+            qr.arm()
+            timer, service = ((units / (qr.UNIT + end)).read_text() for end in ('.timer', '.service'))
+            stamp = dt.datetime.fromtimestamp(RESET + qr.GRACE, dt.timezone.utc).strftime('OnCalendar=%Y-%m-%d %H:%M:%S UTC')
+            check(stamp in timer and 'Persistent=true' in timer and 'WantedBy=timers.target' in timer and 'resume --timer' in service, timer + service)
+            check(calls == [['stop', qr.UNIT + '.timer'], ['daemon-reload'], ['enable', '--now', qr.UNIT + '.timer']], 'started in order: %s' % calls)
+            qr.save_checkpoint(dict(id='a', status='resumed', machine=qr.machine(), resets_at=RESET))
+            qr.arm()
+            check(not list(units.iterdir()) and ['disable', '--now', qr.UNIT + '.timer'] in calls, 'after the last chat nothing is left: %s' % calls)
 
 
 def test_a_sure_reading_says_how_far_the_number_in_use_was_off():
@@ -763,7 +1009,7 @@ def test_one_address_two_organizations_never_share_a_meter():
         ident = root / 'identity.json'
         ident.write_text('{}')
         subs.write_text(json.dumps({'subscriptions': [dict(provider='anthropic', plan=plan, account=account,
-              organization=org, floor_pct_left=5) for org, plan in ((first, 'max'), (second, 'team'))]}))
+              organization=org) for org, plan in ((first, 'max'), (second, 'team'))]}))
         env = dict(AGENT_HOME=str(root), QUOTA_LOGIN_FILE=str(login_file), AGENT_IDENTITY_FILE=str(ident),
                    AGENT_SUBSCRIPTIONS_FILE=str(subs), QUOTA_NOW=str(T0), AGENT_QUOTA_NO_SCHEDULER='1', CLAUDE_CONFIG_DIR='')
 
@@ -1097,8 +1343,26 @@ def test_a_late_claude_meter_cannot_reenter_through_its_cache():
         check(rejected and not save.called,'a late Claude result is rejected before writing any native fallback cache')
 
 
+def test_a_meter_reading_leaves_no_chat_behind():
+    """30 Dec 2026: 191 saved /usage readings stood as chats that waited for the night run."""
+    from unittest.mock import patch
+    import quota_resume as qr
+    asked = []
+
+    def command(argv, **kwargs):
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result='usage fixture', num_turns=0, total_cost_usd=0)))
+    with tempfile.TemporaryDirectory() as temp, patch.object(qr, 'state', return_value=Path(temp)), \
+            patch.object(qr, 'login_key', return_value=dict(account='you@acme.example', organization='org-a')), \
+            patch.object(qr, 'child_env', return_value={}), patch.object(qr.subprocess, 'run', side_effect=command), \
+            patch.object(qr, 'parse_usage_text', return_value={}):
+        qr.read_claude_meter('')
+    check(len(asked) == 1 and '--no-session-persistence' in asked[0], 'a meter reading is not saved as a chat')
+
+
 def main():
     test_a_late_claude_meter_cannot_reenter_through_its_cache()
+    test_a_meter_reading_leaves_no_chat_behind()
     every_limit_of_an_account()
     for fn in (test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader, test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
                test_a_usage_command_during_an_organization_switch_is_discarded,
@@ -1113,7 +1377,11 @@ def main():
                test_a_codex_run_is_judged_on_the_codex_meter, test_post_only_submits_identity, test_warm_post_avoids_worker_and_drains_once,
                test_a_pending_switch_is_named_every_half_hour_until_it_is_done, test_each_login_keeps_its_own_meter,
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
-               test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_its_hours,
+               test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
+               test_the_stop_names_the_number_of_the_plan_it_speaks_of, test_an_idle_lead_gets_its_saved_restart,
+               test_the_notice_reaches_a_lead_that_has_a_saved_restart, test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt,
+               test_a_broken_limit_of_his_leaves_the_one_number, test_codex_never_draws_paid_credits,
+               test_the_linux_timer_is_there_after_a_reboot,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()
     print('quota_resume.test.py: %s' % ('FAIL (%d)' % len(FAILURES) if FAILURES else 'ok'))

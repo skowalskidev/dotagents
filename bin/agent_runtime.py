@@ -614,15 +614,18 @@ def toml(value):
 
 
 def native_hooks():
-    """One native dispatcher per event; the real wiring remains in settings.json."""
-    events = (set(read_json(ROOT / 'settings.json').get('hooks', {})) - CLAUDE_ONLY_EVENTS) | {'SessionStart', 'PreToolUse'}
+    """One native dispatcher per event; the real wiring remains in settings.json. PreCompact is there for the credit stop alone."""
+    events = (set(read_json(ROOT / 'settings.json').get('hooks', {})) - CLAUDE_ONLY_EVENTS) | {'SessionStart', 'PreToolUse', 'PreCompact'}
     unsupported = events - EVENTS
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
     command = shlex.join([sys.executable, str(ROOT / 'bin/agent_runtime.py'), 'hook'])
-    return {event: [{'hooks': [{'type': 'command', 'command': shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]) if event == 'UserPromptSubmit' else command + ' ' + event,
-                               'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
-                               'additionalContextLimit': 120000}]}]
+    # The prompt hook has 1.7 s and never holds a prompt back; the credit stop stands beside it.
+    prompt = [shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]), shlex.join([sys.executable, str(ROOT / 'bin/quota_resume.py'), 'credit-hook'])]
+    return {event: [{'hooks': [{'type': 'command', 'command': line,
+                                'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
+                                'additionalContextLimit': 120000}
+                               for line in (prompt if event == 'UserPromptSubmit' else [command + ' ' + event])]}]
             for event in sorted(events)}
 
 
@@ -741,8 +744,8 @@ def feature_overrides(binary, home, env):
     return result
 
 
-def codex_inference(args):
-    """Keep metadata/auth tools usable from either host; guard model-capable launches."""
+def first_word(args):
+    """The subcommand or the prompt of a launch: '--' for a prompt after the separator, 'help' for a question about Codex, '' for none."""
     options_with_value = {'--cd', '-C', '--model', '-m', '--config', '-c', '--profile', '-p',
                           '--sandbox', '-s', '--ask-for-approval', '-a'}
     remaining = iter(args)
@@ -750,12 +753,29 @@ def codex_inference(args):
         if arg in options_with_value:
             next(remaining, None)
         elif arg in ('--help', '-h', '--version', '-V'):
-            return False
-        elif arg == '--':
-            return True
-        elif not arg.startswith('-'):
-            return arg not in ('mcp', 'login', 'logout', 'features', 'completion')
-    return True
+            return 'help'
+        elif arg == '--' or not arg.startswith('-'):
+            return arg
+    return ''
+
+
+def codex_inference(args):
+    """Keep metadata/auth tools usable from either host; guard model-capable launches."""
+    return first_word(args) not in ('help', 'mcp', 'login', 'logout', 'features', 'completion')
+
+
+# The subcommands that start no work by themselves (`codex --help`). An empty chat starts none either: its first prompt meets the hook.
+NO_WORK = {'', 'help', 'agents', 'login', 'logout', 'mcp', 'plugin', 'app-server', 'remote-control', 'app', 'completion', 'update', 'doctor',
+           'sandbox', 'debug', 'archive', 'delete', 'migrate-rollouts', 'migrate-nfs-db', 'unarchive', 'exec-server', 'features'}
+
+
+def quota_guard(args):
+    """Codex starts work below the one stop only, and never on an unread meter: past its limit it draws paid credits by itself."""
+    if first_word(args) not in NO_WORK:
+        import quota_resume
+        refusal = quota_resume.codex_start_refusal(str(executable()), str(subscription_home()))   # the login the work runs on
+        if refusal:
+            raise ValueError(refusal)
 
 
 REVIEW_VALUE_OPTIONS = {'--cd', '-C', '--model', '-m', '--config', '-c', '--profile', '-p', '--sandbox', '-s',
@@ -843,6 +863,7 @@ def launch():
         args = absolute_cwd_args(args, cwd)
         billing = subscription_policy(args)
         check_subscription_auth(args)
+        quota_guard(args)
         config, home = overrides(cwd)
         manifest_path, manifest, boundary = project(cwd)
         if manifest.get('ignoreProjectInstructions', False):
@@ -1020,8 +1041,11 @@ def with_in_process(handlers):
 
 
 def hook(event, payload):
+    import quota_resume
+    credit = quota_resume.credit_answer(event, payload)
     if event == 'UserPromptSubmit':
-        return intake_hooks(payload)
+        taken = intake_hooks(payload)   # his words are written down before a full plan holds them back
+        return (credit, 0) if credit else taken
     cwd = Path(payload.get('cwd') or os.getcwd())
     manifest_path, _, boundary = project(cwd)
     expected = subscription_home()
@@ -1038,7 +1062,9 @@ def hook(event, payload):
             stop_diagnostic(payload, message)
             return {}, 0
         return {'continue': False, 'stopReason': message}, 0
-    contexts = [context(cwd)] if event == 'SessionStart' else []
+    if credit and event != 'PostToolUse':
+        return credit, 0
+    contexts = [context(cwd)] if event == 'SessionStart' else [credit['hookSpecificOutput']['additionalContext']] if credit else []
     rules = read_json(ROOT / 'settings.json').get('hooks', {}).get(event, [])
     # The entrypoint event is authoritative; inconsistent payloads still reach their ordinary
     # guards but cannot turn a pre-hook or another event into a successful skill read.

@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from unittest import mock
 import unittest
@@ -66,6 +67,8 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.root = self.base / 'shared'
+        import quota_resume
+        self.fresh = patch.object(quota_resume, 'read_codex_meter', side_effect=lambda **kw: quota_resume.codex_windows()).start()   # what meter() wrote
         self.home = self.base / 'home'
         self.cwd = self.base / 'workspace'
         for directory in (self.root / 'rules',
@@ -96,6 +99,14 @@ class RuntimeTests(unittest.TestCase):
         patch.dict(os.environ, {'HOME': str(self.home),
                                 'PATH': os.defpath,
                                 'CODEX_HOME': str(self.home / '.codex')}, clear=True).start()
+        self.meter(10)
+
+    def meter(self, pct):
+        """The Codex meter this fixture's machine last read."""
+        file = self.home / '.agents/state/quota/codex-reading.json'
+        file.parent.mkdir(parents=True, exist_ok=True)
+        now = int(time.time())
+        file.write_text(json.dumps({'read_at': now, 'windows': {'primary': {'pct': pct, 'resets_at': now + 3600}}}))
 
     def write(self, name, value):
         file = self.root / name
@@ -433,6 +444,35 @@ class RuntimeTests(unittest.TestCase):
             runtime.launch()
         return execute.call_args.args[1]
 
+    def test_a_full_codex_plan_starts_no_work_and_stops_a_running_chat(self):
+        self.meter(95)
+        patch.object(runtime, 'review_guard').start()   # it asks for a checkout of the change, which this case is not about
+        for argv in (['exec', 'x'], ['review'], ['resume', '--last'], ['fork'], ['-m', 'a-model', 'fix it'], ['--', 'fix it']):
+            with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+                self.launched(argv)
+            self.assertIn('starts no work from 95% on', said.getvalue())
+        for argv in ([], ['login'], ['mcp', 'list'], ['app-server'], ['--help']):
+            with self.subTest(argv=argv):
+                self.launched(argv)
+        self.meter(10)
+        self.fresh.side_effect = OSError
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.launched(['exec', 'x'])
+        self.assertIn('gives no number', said.getvalue(), 'a low number on file is no reading of now')
+        self.meter(98)
+        self.write('settings.json', {'hooks': {'PostToolUse': [], 'Stop': []}})
+        ask = lambda event, **more: runtime.hook(event, {'session_id': 's', 'cwd': str(self.cwd), 'hook_event_name': event, **more})[0]  # noqa: E731
+        self.assertEqual(ask('PreToolUse', tool_name='Bash', tool_input={'command': 'ls'})['hookSpecificOutput']['permissionDecision'], 'deny')
+        self.assertIn('CODEX STOPS HERE', ask('PostToolUse', tool_name='Bash', tool_input={'command': 'ls'})['hookSpecificOutput']['additionalContext'])
+        self.assertIs(ask('Stop')['continue'], False)
+        self.assertIs(ask('PreCompact')['continue'], False)
+        with patch.object(runtime, 'intake_hooks', return_value=({}, 0)) as written:
+            self.assertEqual(ask('UserPromptSubmit', prompt='go on')['decision'], 'block')
+        self.assertTrue(written.called, 'his words are written down first')
+        self.write('settings.json', {'hooks': {'UserPromptSubmit': []}})
+        prompt = [h['command'] for h in runtime.native_hooks()['UserPromptSubmit'][0]['hooks']]
+        self.assertTrue(prompt[0].endswith('prompt-intake.sh') and prompt[1].endswith('quota_resume.py credit-hook'), prompt)
+
     def test_auto_mode_is_the_default_and_a_callers_choice_wins(self):
         # Simon 2026-12-02: default to auto mode so a session never stalls on accept clicks.
         out = self.launched(['do a task'])
@@ -668,13 +708,13 @@ class RuntimeTests(unittest.TestCase):
                 runtime.codex_server({'name': 'test', 'mcp': source}, 'personal')
 
     def test_native_hooks_follow_settings_events(self):
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact'})
         self.write('settings.json', {'hooks': {'Stop': [], 'UserPromptSubmit': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop', 'UserPromptSubmit'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop', 'UserPromptSubmit'})
         self.write('settings.json', {'hooks': {'Stop': [], 'StopFailure': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop'})
         self.write('settings.json', {'hooks': {'Stop': [], 'WorktreeCreate': [], 'WorktreeRemove': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop'})
         self.write('settings.json', {'hooks': {'InventedEvent': []}})
         with self.assertRaisesRegex(ValueError, 'Unsupported'):
             runtime.native_hooks()

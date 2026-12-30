@@ -4149,18 +4149,6 @@ class PriorityHeavyHolds(unittest.TestCase):
             alloc.sync_holds([MAC, box], alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now), pushed, now, push)
             self.assertEqual(told, ['box'], 'its worker left and the machine stayed closed')
 
-    def test_a_long_step_keeps_an_hour_away_from_the_first_item(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder, hold = self.first(tmp)
-            with alloc.first_step(str(folder), hold):
-                pass
-            at, slept = time.time() + alloc.FIRST_GAP_S + 1, []
-            self.assertIsNone(alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4))
-            self.assertIn('#501', alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4, 3600))
-            got = alloc.hold_wait('normal', 'x', max_wait_s=30, read=lambda: hold, clock=lambda: at + len(slept) * 30, sleep=slept.append,
-                                  loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
-            self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
-
     def test_a_held_step_tells_the_config_check_to_stand_back(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
             now, seen = time.time(), []
@@ -4563,13 +4551,12 @@ class AgentCap(unittest.TestCase):
         loads = self.loads(weak=2, strong=4)
         loads['mac']['accounts'] = {'claude': {'seven_day': {'pct': 94, 'resets_at': 2}}}
         import subscription_balance
-        def stop(provider, windows, role=None):
-            return None if provider == 'openai' or role == 'orchestrator' else 'claude account here is 94% used'
+        def stop(provider, windows, identity=None):
+            return None if provider == 'openai' else 'claude account here is 94% used'
         with mock.patch.object(subscription_balance, 'machine_stop', side_effect=stop):
             held = alloc.place(self.fleet, loads, dict(task(), priority='high'))
             self.assertEqual(self.names(held), [])
             self.assertIn('94% used', held['busy']['mac'])
-            self.assertEqual(self.names(alloc.place(self.fleet, loads, dict(task(), role='orchestrator'))), ['mac'])
             mac = dict(self.mac, subscriptions=[WORK_CLAUDE, {'agent': 'codex', 'boundary': 'work'}])
             loads['mac']['accounts']['codex'] = {'primary': {'pct': 10, 'resets_at': 2}}
             self.assertEqual(self.names(alloc.place([mac], loads, task(agent='codex'))), ['mac'], 'the next provider may')
@@ -4871,6 +4858,35 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(defer.call_count, 2)
             self.assertFalse((self.directory / 'subscription').exists())
 
+    def test_a_chat_that_goes_on_in_the_same_terminal_keeps_its_subscription(self):
+        """29 Dec 2026: the Orchestrator branched its chat; the new session id had no subscription and the watch stayed off."""
+        def step(sid, event, terminal='t1', **more):
+            with mock.patch.dict(os.environ, HC_TERMINAL_ID=terminal):
+                alloc.trigger_event(dict(hook_event_name=event, session_id=sid, cwd=str(self.root), **more))
+        def subscribed(sid):
+            marker = alloc.event_session(self.root, sid)[1] / 'subscription'
+            return marker.is_file() and marker.read_text() == str(self.root)
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
+            for source, after, kept in (('fork', 'branch', True), ('clear', 'cleared', True), ('resume', self.sid, True),
+                                        ('resume', 'another-chat', False), ('startup', 'new-chat', False)):
+                with self.subTest(source=source, after=after):
+                    self.enable()
+                    step(self.sid, 'SessionEnd')
+                    self.assertFalse(subscribed(self.sid))
+                    defer.reset_mock()
+                    step(after, 'SessionStart', source=source)
+                    self.assertEqual((subscribed(after), defer.called), (kept, kept))
+                    step('later', 'SessionStart', source='fork')
+                    self.assertFalse(subscribed('later'))  # handed on once
+            for name, terminal, later in (('another terminal', 't2', 0), ('hours later', 't1', alloc.SUCCESSOR_S + 1)):
+                with self.subTest(name):
+                    self.enable()
+                    step(self.sid, 'SessionEnd')
+                    now = time.time() + later
+                    with mock.patch.object(alloc.time, 'time', return_value=now):
+                        step('stranger', 'SessionStart', terminal=terminal, source='fork')
+                    self.assertFalse(subscribed('stranger'))
+
     def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil
         install = self.root / '.agents' / 'bin'
@@ -5034,8 +5050,8 @@ class QuotaPlanPlacement(unittest.TestCase):
         import subscription_balance as sb
         self.sb = sb
         self.at = 1900000000
-        self.subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max', floor_pct_left=5),
-                     dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team', floor_pct_left=5)]
+        self.subs = [dict(provider='anthropic', account='you@acme.example', organization='org-a', plan='Max'),
+                     dict(provider='anthropic', account='you@acme.example', organization='org-b', plan='Team')]
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(mock.patch.object(sb, 'load_subs', return_value=self.subs))
@@ -5058,7 +5074,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         for _ in range(3):
             pick=alloc.place(self.fleet,self.loads,task())['placements'][0]
             self.assertEqual(pick['name'],'spare')
-            self.assertEqual(pick.get('account_login'),self.sb.sub_key(self.subs[1]),'native login recheck retains the identity whose floor was admitted')
+            self.assertEqual(pick.get('account_login'),self.sb.sub_key(self.subs[1]),'native login recheck retains the identity whose stop was read')
             self.assertEqual((pick['balance_plan']['account'],pick['balance_plan']['organization'],pick['balance_plan']['used']),
                              ('you@acme.example','org-b',10))
         # The winning plan is a strict preference while it has room, not a quota share or a capacity bypass.
@@ -5067,7 +5083,7 @@ class QuotaPlanPlacement(unittest.TestCase):
         self.assertEqual(pick['name'],'fast')
         self.assertEqual(pick['balance_plan']['organization'],'org-a')
 
-    def test_floors_short_limits_boundaries_and_explicit_placement_keep_their_guarantees(self):
+    def test_stops_short_limits_boundaries_and_explicit_placement_keep_their_guarantees(self):
         spare=self.loads['spare']
         spare['accounts']['claude']['five_hour']=dict(pct=96,resets_at=self.at+3600)
         result=alloc.place(self.fleet,self.loads,task())
@@ -5080,7 +5096,8 @@ class QuotaPlanPlacement(unittest.TestCase):
         self.spare['boundary']='work'
         self.spare['runs']=None
         self.assertEqual(alloc.place(self.fleet,self.loads,dict(task(),prefer='fast'))['placements'][0]['name'],'fast')
-        self.subs[1]['workers_floor_pct_left']=100
+        for windows in (self.loads['spare']['accounts']['claude'], self.loads['spare']['quota_plans'][self.sb.plan_id(self.subs[1])]['windows']):
+            windows['seven_day']['pct'] = 95
         self.assertEqual(alloc.place(self.fleet,self.loads,task())['placements'][0]['name'],'fast')
 
     def test_worker_launch_placement_preserves_the_winning_plan_in_its_reservation(self):

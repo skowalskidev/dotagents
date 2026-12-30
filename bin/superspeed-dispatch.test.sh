@@ -81,6 +81,11 @@ export AGENT_CLAUDE_BIN="$TMP/bin/claude"
 cat > "$TMP/bin/codex" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--version" ]; then printf 'codex 0.1\n'; exit 0; fi
+if [ "${1:-}" = app-server ]; then   # the meter, which the launcher reads before each start
+  while read -r ASKED; do case "$ASKED" in *rateLimits/read*) break ;; esac; done
+  [ "${FIXTURE_METER:-}" = unread ] || printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":10,"resetsAt":%s}}}}\n' "$(($(date +%s) + 3600))"
+  exit 0
+fi
 PROMPT="$(cat)"
 SD="$(printf '%s\n' "$PROMPT" | grep -oE '/[^ ]*/slices/[a-zA-Z0-9_-]+' | head -1)"
 if [ "${FIXTURE_CONTEXT_LOSS:-}" = always ] || { [ "${FIXTURE_CONTEXT_LOSS:-}" = 1 ] && [ ! -d "$SD/attempt-0" ]; }; then
@@ -357,6 +362,11 @@ permission_case "OpenAI general ignores Claude settings" full-openai general 'pr
 # Native zero-exit context loss must be continued by the existing supervisor.
 jq '.agent_setup="full-openai" | .orchestrator_model="gpt-6-astra" | .model="gpt-5.6-sol" | .slices=[.slices[0]]' \
   "$TMP/spec.json" > "$TMP/recovery.json"
+# The OpenAI case above started with no reading on file, as on a machine that has just signed in: the launcher asks the meter itself.
+FIXTURE_METER=unread PATH="$TMP/bin:$PATH" bash "$DISPATCH" "$TMP/recovery.json" "$TMP/repo/.superspeed/unread" > "$TMP/unread.log" 2>&1
+grep -q 'SLICE NEEDS ATTENTION: alpha -> nonzero-exit (agent config: The Codex meter gives no number' "$TMP/unread.log" \
+  && pass "a slice the launcher refuses says why" || fail "a refused slice says only: $(grep ATTENTION "$TMP/unread.log")"
+
 FIXTURE_CONTEXT_LOSS=1 PATH="$TMP/bin:$PATH" bash "$DISPATCH" "$TMP/recovery.json" "$TMP/repo/.superspeed/recovery" > "$TMP/recovery.log" 2>&1
 RECOVERY_RC=$?
 RECOVERY="$TMP/repo/.superspeed/recovery/slices/alpha"
