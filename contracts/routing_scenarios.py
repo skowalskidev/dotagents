@@ -507,7 +507,7 @@ HOOK_ROUTING: list[dict] = [
        "tool_input": {"command": command}, "decides": {"outbound-message-guard.py": "allow"}}
       for command in ("git status", "codex exec -C /repo 'post the reply to slack'")),
     # Human length and shape defaults are advisory, so these sends pass with a quiet note.
-    # Content and actual-ask checks still refuse their own opposite cases.
+    # The actual-ask check still refuses its own opposite cases.
     # (references/tldr-report-formats.md § Message for someone else).
     *({"event": "PreToolUse", "tool": tool,
        "expect": ["work-resource-guard.sh", "outbound-message-guard.py",

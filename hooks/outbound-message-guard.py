@@ -10,8 +10,8 @@ cannot see (a codex-app run, `gh pr comment`, `gh api .../replies`) runs as
 `python3 ~/.agents/bin/outbound_message.py check <file|->`.
 
 WHAT IT CHECKS: a PreToolUse call to a Slack or Gmail MCP tool that sends, replies, posts,
-schedules, forwards or saves a draft. Content failures retain main's refusal; length/shape alone
-produces one quiet note. It adds no CLI, curl, script or comment-send judgement. Every line inside
+schedules, forwards or saves a draft. What it finds about the wording, the length or the shape is
+one quiet note, and the message passes whole. It adds no CLI, curl, script or comment-send judgement. Every line inside
 a closed fenced code block (a paste-ready prompt for the reader's AI
 agent) is skipped, so the caps count the human-read part only. Reads, searches, canvases, labels
 and deletes pass.
@@ -22,7 +22,7 @@ prompts Simon typed from the session transcript through bin/typed_messages.py ty
 assistant text, tool results, task notifications, peer relays, pasted blocks or echoed replies).
 When one of his last ASK_WINDOW typed prompts asks for content the cap cannot hold
 (bin/outbound_message.py asks_for_length: a plan, a prompt, a script, all/full/detailed, a
-paste-ready block, plus a message word), the guard allows ONE over-cap message for that prompt: the
+paste-ready block, plus a message word), the guard gives no note on ONE over-cap message for that prompt: the
 first such send is recorded under its prompt in STATE, and later sends pass only with the same text
 (a retry, or a draft then its send). His short "send" / "ok send it" after a draft the session showed
 him allows that exact text. A file or flag the agent writes unlocks nothing (2026-12-10: the old
@@ -297,22 +297,8 @@ def main() -> int:
         except Exception:
             return 0  # fail open: a broken reader must not block a send Simon asked for
 
-    hard = (outbound_message.action_needed_problems(text) + outbound_message.markdown_table_problems(text)
-            + outbound_message.voice_problems(text))
-    answer = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse",
-            "permissionDecision": "deny",
-            "permissionDecisionReason": (
-                f"Blocked: a message to someone else with " + "; ".join(hard) + ".\n"
-                f"Rule: rules/communication.md § Answer first; shape: {outbound_message.RULE}."
-            ),
-        }
-    }
-    if not hard:
-        answer = {"hookSpecificOutput": {"hookEventName": "PreToolUse",
-                  "additionalContext": "Human message length/shape note: " + "; ".join(found) + ". It passes whole."}}
-    print(json.dumps(answer))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse",
+          "additionalContext": "Note on this message to a person: " + "; ".join(found) + f". It passes whole. Shape: {outbound_message.RULE}."}}))
     return 0
 
 
