@@ -1052,7 +1052,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   "ensure that the remotes don't stay idle and they keep working until they've done all what i asked to
   completion except for the quota rules"). `work_queue.py check` flags `IDLE MACHINE` when a machine runs
   no Claude or Codex agent while a queued item fits it, and `--apply` hands it out. The only reasons to
-  stop are the quota rules (`quota_hold`: every subscription past its floor or soft stop,
+  stop are the quota rules (`quota_hold`: every subscription at its stop,
   `references/usage-limits.md`) and a step only Simon can do, named with `report --status blocked --on`.
   A worker at `done` or idle whose PR still has open work is `STALLED`: the Herdr child-finished note
   and the next-input context nudge it once per 30 minutes to continue or arm a background wait

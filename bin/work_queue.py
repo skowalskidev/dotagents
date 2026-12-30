@@ -2750,7 +2750,7 @@ def cmd_resume(args):
 
 
 def quota_hold(asked=False):
-    """True while every subscription is past its floor or soft stop: the one standing reason a machine may sit idle
+    """True while every subscription is at its stop: the one standing reason a machine may sit idle
     with work queued (Simon 2026-12-11: "keep working until they've done all what i asked ... except for the quota
     rules"). bin/subscription_balance.py and bin/quota_resume.py own those rules. A pause (above) holds through the same
     gate, so no path that starts work can miss it. asked: the start is a launch an agent asked for by name, which a
