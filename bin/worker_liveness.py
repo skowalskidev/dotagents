@@ -769,6 +769,24 @@ def keep_texts(sender, texts):
     return path
 
 
+NOBODY = 'lost-nobody.json'  # the kept texts whose two ends hc does not know: counted in the daily list, sent to nobody
+
+
+def note_nobody(keys):
+    import atomic_file
+    path = state_dir() / NOBODY
+    if keys or path.exists():
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps(sorted(keys)), mode=0o600, encoding='utf-8')
+
+
+def nobody_kept():
+    try:
+        return len(json.loads((state_dir() / NOBODY).read_text(encoding='utf-8')))
+    except (OSError, ValueError, TypeError):
+        return 0
+
+
 def take_over_kept():
     """The texts the summary windows still held when they ended (30 Dec 2026) go the way of every undelivered message. Each file
     ends once its texts stand there. Returns a line for each file that could not be read; that one stays."""

@@ -594,6 +594,8 @@ def his_stop(repo, pr, cwd):
         waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
+    if waiting and decision_ledger.mixed(waiting):
+        return f'his words "{waiting[:120]}" are being read, run it again in 20 s'
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
     if not hold:
@@ -606,6 +608,9 @@ def his_stop(repo, pr, cwd):
     age = (f"{int(seconds // 86400)} days ago" if seconds >= 172800 else f"{int(seconds // 3600)} h ago" if seconds >= 3600
            else "under an hour ago")
     words = " ".join(str(hold.get("quote") or "").split())[:120]
+    if hold.get("kind") == "unread":  # a wait of ours, no hold of his
+        return (f'his words "{words}" are being read: no model answered yet whether they stop it. Read them in the chat he typed them in, and '
+                f'ask him if they leave it open; a new "merge #{pr or "N"}" of his ends the wait')
     over = ", which holds every merge here" if hold.get("every") else ""
     again = f'a new "merge #{pr or "N"}" of his'
     lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")

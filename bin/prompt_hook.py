@@ -9,6 +9,7 @@ from __future__ import annotations
 import datetime
 import fcntl
 import hashlib
+import contextlib
 import json
 import os
 import re
@@ -372,7 +373,14 @@ def dispatch(payload):
             value = fast_submit(payload)
         elif 'decision_ledger.py' in command and (source / 'decision_ledger.py').exists():
             import decision_ledger
-            decision_ledger.foreground_intake(payload)
+            kept = os.environ.get('AGENT_PROMPT_FILE')
+            decision_ledger.foreground_intake(dict(payload, kept=kept) if kept else payload)
+            if kept:
+                try:
+                    import obligations
+                    obligations.took(kept, 'ledger')
+                except Exception:  # the file stays, and the next pass gives it to the ledger again
+                    pass
             value = ''
         elif 'obligations.py' in command and (source / 'obligations.py').exists():
             import obligations
@@ -460,8 +468,8 @@ def refresh(payload):
                 if not h.get('foreground') or h.get('refresh_command')]
     contexts = []
     try:
-        import obligations
-        obligations.left_prompts()
+        import ask_audit
+        ask_audit.watch()  # takes the left files first, then tells a message of his that is missing or late
     except Exception:  # the night's read is the net under this one
         pass
     # The background pass also avoids a sixteen-process startup stampede.
@@ -472,6 +480,16 @@ def refresh(payload):
 
 
 def main(argv):
+    if argv[:1] == ['left'] and len(argv) == 2:  # hooks/prompt-intake.sh ended the hook: its saved file is taken up now, under no timer
+        with contextlib.suppress(OSError):
+            os.setsid()
+        import obligations
+        obligations.left_prompts(one=argv[1])
+        import decision_ledger  # ended after its intake, before any worker: the receipt waits in the queue, so it is read now too
+        root = decision_ledger.intake_root(None)
+        if any((root / '.context' / 'decision-intake').glob('*.json')):
+            decision_ledger.drain_intakes(root, decision_ledger.open_prs(root))
+        return 0
     if argv and argv[0] in ('dispatch', 'refresh', 'first-task-receipt'):
         try:
             if argv[0] == 'dispatch':
@@ -480,9 +498,11 @@ def main(argv):
                 except OSError:
                     pass
                 def stop(_signum, _frame):
+                    # No wait here: the script's second signal would meet the first one's wait and the hook would never end.
                     for process in list(ACTIVE):
-                        _kill(process)
-                    os._exit(0)
+                        with contextlib.suppress(OSError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                    os._exit(128 + signal.SIGTERM)  # hooks/prompt-intake.sh then takes its saved message up itself
                 signal.signal(signal.SIGTERM, stop)
             payload = json.loads(sys.stdin.buffer.read())
             if argv[0] == 'first-task-receipt':
