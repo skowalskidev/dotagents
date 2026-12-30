@@ -19,7 +19,9 @@ has a known safe repair, and only what still stands reaches this queue. A model 
      own never gets a fault that names another profile's work,
   3. the fault was not tried twice. Two tries that failed give it to the config lead.
 It lands nothing: a repair in files is a finished branch, which the nightly run or the next session lands through its own checks
-(bin/nightly_landing.py). It never touches approvals, money, access, production, its own limits or running work, and posts nowhere.
+(bin/nightly_landing.py). The live config Sub-orchestrator hears of it in one line, once per head
+(state/config-repair/ready.json); with none live, or when the send fails, the next hourly pass tries again.
+It never touches approvals, money, access, production, its own limits or running work, and posts nowhere else.
 
 No room: on the hour a machine is often full. That pass leaves the time of its next look in state/config-repair/again.json, 10 minutes on;
 the supervisor's pass (bin/supervisor.py, on the hook events) starts it when due, until one finds room or the next hourly check comes.
@@ -59,6 +61,7 @@ AREA = "config-repair"
 SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
 WATCH_LEAST_D, WATCH_FAULTS = 1, 3
 DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
+TELL_S = 3000  # a line that did not go out is tried at the next hourly pass, not at each look in between
 LOOK_S, LOOKS_S = 600, 3600  # no room: look again this much later, for this long after the hourly pass
 QUIET_S, READ_S = 480, 20  # such a look stays this long and reads the machine this often: its load goes from 9 to 45 within three minutes
 HARMS, HARM_D = 2, 7
@@ -405,6 +408,62 @@ def start_agent(prompt, folder, login=None):
             return proc.wait()
 
 
+def git_says(*words):
+    return subprocess.run(["git", "-C", str(BIN.parent), *words], capture_output=True, text=True, timeout=20)
+
+
+def ready(key, said):
+    """Keep what the config lead has to hear about a finished branch. The text is made once: a send still under way is known by its words."""
+    branch = f"config-update/repair-{slug(key)[:40]}"
+    try:
+        head = git_says("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").stdout.strip() or "no commit found under that name"
+    except (OSError, subprocess.SubprocessError):
+        head = "commit not read"
+    had = read("ready.json", {})
+    had = had if isinstance(had, dict) else {}
+    if not isinstance(had.get(branch), dict) or had[branch].get("head") != head:
+        line = (f"[from config-repair] Branch ready, not landed: {branch} at {head[:12] if re.fullmatch('[0-9a-f]{40}', head) else head}. "
+                f"Fault {key}: {str(said.get('cause', ''))[:300]} | Its check: {str(said.get('shown', ''))[:400]} | Please read its diff and land it; else the nightly run does.")
+        write("ready.json", {**had, branch: {"key": key, "head": head, "text": " ".join(line.split())}})
+
+
+def tell_ready():
+    """One line per finished branch to the live config lead. A message that cannot go out never ends a repair run: agent_roles ends with
+    SystemExit when hc does not answer, so that is caught too."""
+    try:
+        had = read("ready.json", {})
+        rows_ = {b: r for b, r in had.items() if isinstance(r, dict)} if isinstance(had, dict) else {}
+        for branch, row in list(rows_.items()):
+            if re.fullmatch("[0-9a-f]{40}", row.get("head", "")) and (
+                    git_says("rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 1
+                    or git_says("merge-base", "--is-ancestor", row["head"], "origin/main").returncode == 0):
+                del rows_[branch]  # landed or taken away: nothing left to say
+            elif not row.get("told") and now() - row.get("tried", 0) >= TELL_S:
+                row["tried"], row["answer"] = now(), tell_lead(row["text"])
+                if not row["answer"]:
+                    row["told"] = now()
+                write("ready.json", rows_)  # at once: what comes after it may fail, and a line that went out is not said again
+                if not row["answer"]:
+                    log(what="told", key=row["key"], branch=branch, head=row["head"][:12])
+        if rows_ != had:
+            write("ready.json", rows_)
+    except (Exception, SystemExit) as why:
+        print(f"config-repair: the config lead was not told: {type(why).__name__}: {str(why)[:200]}", file=sys.stderr)
+
+
+def tell_lead(text):
+    """'' when the live config Sub-orchestrator has the text, else why not. It is looked up now, and nobody is started for it."""
+    try:
+        import agent_roles
+        roles = agent_roles.load()
+        if not agent_roles.find(roles, agent_roles.SUB, cwd=str(BIN.parent), scope="config"):
+            return "no config Sub-orchestrator is live"  # send() would make a new fault of the text on a machine that is not the home
+        code, line = agent_roles.send(roles, agent_roles.SUB, str(BIN.parent), text, scope="config", wake=False)
+        return "" if code in (0, agent_roles.KEPT) else str(line)[:300]
+    except (Exception, SystemExit) as why:
+        return f"{type(why).__name__}: {str(why)[:300]}"
+
+
 # What one repair agent may grow to: the largest Claude process here held 0.8 GiB after four days (29 Dec 2026). A slot counts 4 GiB, for a
 # task with its build; PROMPT sends each build, suite or browser of a repair through bin/local-capacity.py, which looks at the memory then.
 AGENT_GIB = 2
@@ -454,6 +513,7 @@ def work(dry=False, start=start_agent, again=False):
     until = read("again.json", {}).get("until", 0) if again else now() + LOOKS_S
     if not dry:
         next_look(until)  # it stands while the database is away or something raises; an answer below takes it back
+        tell_ready()
     try:
         runs(WATCH_D)
     except OSError as exc:
@@ -545,6 +605,12 @@ def work(dry=False, start=start_agent, again=False):
         ask("do", "task_finish", id=task["id"], attempt=str(task["attempt"]), outcome=f"{said.get('cause', '')}; {said.get('shown', '')}"[:600])
     else:
         ask("do", "task_release", id=task["id"], attempt=str(task["attempt"]), not_before=stamp(now() + (30 if said.get("status") == "branch ready" else 2) * 3600))
+    if said.get("status") == "branch ready":
+        try:
+            ready(task["title"], said)
+        except (OSError, ValueError) as exc:  # the branch stands, and the nightly run finds it by its name
+            print(f"config-repair: the finished branch was not noted: {type(exc).__name__}", file=sys.stderr)
+        tell_ready()
     return f"{task['title']}: {said.get('status', 'no result')}"
 
 

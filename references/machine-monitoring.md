@@ -139,7 +139,8 @@ What still stands goes into one queue for all machines, `bin/config_repair.py` (
    the own one is at its stop or its share: each has its own 5%, and a fault that names another profile's work never goes to it.
    The nightly learning of that profile's chats counts in the same 5% (`references/session-performance.md` § Nightly learning).
 2. The agent finds the cause first, repairs it on a branch `config-update/repair-*` with its test, adds the fault to
-   `contracts/past_faults.json` and stops. The nightly run or the next config session lands it under the usual checks.
+   `contracts/past_faults.json` and stops. The live config Sub-orchestrator is told
+   in one line, once per head (`state/config-repair/ready.json`). It or the nightly run lands it under the usual checks.
 3. After 2 tries the fault stands as an open row with its reason. After two harmful changes in 7 days nothing starts until somebody looked.
 4. An idea is a trial: `trials/<name>.json` names its question, measure, days and cases before `trial start`; no better at the end = taken back.
 
