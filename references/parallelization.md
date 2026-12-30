@@ -1368,6 +1368,8 @@ evidence, or his own later words for a dropped one. "The agent says it is done" 
 **DO give every missing ask an owner the moment it is found, for each side `FILES` in `bin/ask_audit.py` names (the config today):** `ask_audit.py run --file` writes one row in his words, for the
 Orchestrator or, when it is about the agents, for the config Sub-orchestrator. Again missing at the next run: that ask goes first.
 **DO read `ask_audit.py report` before saying nothing is open:** no good run means nobody checked, not that all is done.
+**DO read each message, and the replies to it, on the Claude login of the chat he typed it in, never on another one.** A login near its limit
+skips only its own messages. The run counts what waits, and it stays due; so does a message whose login nobody knows.
 **DON'T close a row to silence it.** Closed without proof, it opens again. **DON'T let the check merge, send, spend or answer for him.**
 **DO record how a verdict turned out the moment you know it:** `ask_score.py mark <row> <true state>`, or `ask_score.py miss` for an
 ask it never listed. A wrong one becomes a saved case; `ask_score.py score` shows the days side by side.

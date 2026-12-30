@@ -17,6 +17,8 @@
     {"fault": "The Orchestrator branched its chat and no health pass ran for twelve hours", "seen": "2026-12-29", "test": "bin/machine_allocator.test.py#test_a_chat_that_goes_on_in_the_same_terminal_keeps_its_subscription"},
     {"fault": "Readings of the limit stood as chats that wait for the night run", "seen": "2026-12-30", "test": "bin/quota_resume.test.py#test_a_meter_reading_leaves_no_chat_behind"},
     {"fault": "A result stayed red on a signal that a later landing had ended, and no reset could close it", "seen": "2026-12-30", "test": "bin/outcome_verification.test.py#test_a_criterion_a_landing_ended_holds_no_row_open_while_its_signal_stays_unwritten"},
-    {"fault": "Three finished repairs stood for hours because nobody was told", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_finished_branch_is_one_line_to_the_live_config_lead_once_per_head"}
+    {"fault": "Three finished repairs stood for hours because nobody was told", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_finished_branch_is_one_line_to_the_live_config_lead_once_per_head"},
+    {"fault": "One login at its limit stopped the check of all his asks for two days", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_a_login_at_its_limit_skips_only_its_own_and_they_stay_due"},
+    {"fault": "His words from the chats of one login were read by the other one", "seen": "2026-12-30", "test": "bin/ask_audit.test.py#test_no_word_of_one_login_goes_through_the_other"}
   ]
 }

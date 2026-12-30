@@ -31,6 +31,10 @@ so an ask the caller forgot was invisible, and an agent had dropped one of his a
      So does each pull request that was merged with no finished check result on the merged commit: that result is the landing gate's
      line, written only when every loop and judge of its size ran there. A config change has its own, bin/config-land-check.py.
 
+     Each message, with the replies to it, is read by the Claude login of the chat he typed it in, never by another one: the logins belong
+     to different profiles. A login near its limit skips only its own messages; the run counts them, and they stay due. A message whose
+     login is not known waits too.
+
   7. ORIGINALS: a finished ask that came with a mockup, picture, page or document says whether its proof names that original. A
      summary of it does not count. This is shown and counted, it opens no row yet.
 
@@ -307,7 +311,9 @@ def codex_chats(root, since, until):
                 continue
         except (OSError, ValueError, AttributeError):  # a chat that is being written, or no chat at all
             continue
-        mine = [{"t": t, "sid": path.stem, "text": text, "origin_root": here, "transcript": str(path)} for text, t in typed if since <= t <= until]
+        whose = login_of_folder(here)
+        answers = [{**r, "login": whose} for r in answers]
+        mine = [{"t": t, "sid": path.stem, "text": text, "origin_root": here, "transcript": str(path), "login": whose} for text, t in typed if since <= t <= until]
         yield mine, answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])]
 
 
@@ -336,6 +342,28 @@ def other_logins():
         return []
     import boundaries
     return [Path(home).expanduser() / "projects" for home in boundaries.claude_homes()]
+
+
+def logins():
+    """{Claude login folder, '' for the default one: the names of its profiles}."""
+    import boundaries
+    out = {}
+    for name in boundaries.profiles():
+        home = boundaries.login_home(name, "claude")
+        out.setdefault("" if home and os.path.realpath(home) == os.path.realpath(Path.home() / ".claude") else home, []).append(name)
+    return out
+
+
+def login_of(projects):
+    """The login whose chats lie in this folder."""
+    return "" if projects == PROJECTS else str(projects.parent)
+
+
+def login_of_folder(root):
+    """The login of the one profile that names this folder's repository, else None. A Codex chat has no Claude login of its own."""
+    import boundaries
+    hits = boundaries.matching(boundaries.origin(root), str(root), fold=True)
+    return boundaries.login_home(hits[0], "claude") if len(hits) == 1 else None
 
 
 def once(messages, seen):
@@ -414,6 +442,8 @@ def read_chats(root, since, until):
             continue
         origin_root = str(CONFIG if path.parent.name in config else root)
         got, answers, briefs, _ = read_chat(path, since, until, origin_root, workers, sends)
+        for m in (*got, *answers, *briefs):
+            m["login"] = login_of(path.parent.parent)
         mine = once(got, seen)
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
@@ -530,6 +560,7 @@ def rows(root, until):
             continue  # what this check wrote down itself proves nothing
         out.append({"id": f"ROW {r.get('id')}", "kind": "row", "t": t, "evidence": proven, "closed": closed,
                     "simon": str(r.get("owner") or "").lower() == "simon",
+                    "his": bool(r.get("source_message")), "chat": str((r.get("source_message") if isinstance(r.get("source_message"), dict) else {}).get("session") or r.get("session") or ""),
                     "state": ("closed" if closed else "open") + f", owner {r.get('owner') or 'none'}",
                     "text": " ".join(str(r.get(k) or "") for k in ("item", "next", "reason"))[:900]})
     return out
@@ -549,7 +580,7 @@ def workers(until):
             continue
         last = min(until, max([p.stat().st_mtime for p in chats], default=started))
         out.append({"id": f"WORKER {w.get('address')} {w.get('name')}", "kind": "worker", "t": last,
-                    "state": f"last sign of life {local(last)}", "text": str(w.get("brief") or "")[:1200]})
+                    "state": f"last sign of life {local(last)}", "text": str(w.get("brief") or "")[:1200], "profile": w.get("profile")})
     return out
 
 
@@ -2057,23 +2088,53 @@ def reply_docs(replies):
     for r in replies:
         i, kind = digest(r["sid"], r["t"]), r.get("kind", "reply")
         if kind == "brief":
-            out.append({"id": f"BRIEF {i}", "kind": kind, "state": "an agent's brief", "t": r["t"], "sid": r["sid"], "text": short(r["text"], 200, 0)})
+            out.append({"id": f"BRIEF {i}", "kind": kind, "state": "an agent's brief", "t": r["t"], "sid": r["sid"], "login": r.get("login"), "text": short(r["text"], 200, 0)})
             continue
         if kind == "report":
             parts = [p.strip() for p in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)", r["text"]) if LINK.search(p)]
-            out += [{"id": f"REPORT {i}.{k}", "kind": kind, "state": "an agent's report", "t": r["t"], "sid": r["sid"], "text": short(p, 700, 200)} for k, p in enumerate(parts, 1)]
+            out += [{"id": f"REPORT {i}.{k}", "kind": kind, "state": "an agent's report", "t": r["t"], "sid": r["sid"], "login": r.get("login"), "text": short(p, 700, 200)} for k, p in enumerate(parts, 1)]
             continue
         parts = [p for p in re.split(r"\n\s*\n|\n(?=\s*(?:[-*|]|\d+[.)])\s)", r["text"]) if len(p.strip()) > 20] or [r["text"]]
-        out += [{"id": f"REPLY {i}.{k}", "kind": "reply", "state": "an agent's reply to him", "t": r["t"], "sid": r["sid"], "text": short(p.strip(), 900, 300), "whole": r["text"]}
+        out += [{"id": f"REPLY {i}.{k}", "kind": "reply", "state": "an agent's reply to him", "t": r["t"], "sid": r["sid"], "login": r.get("login"), "text": short(p.strip(), 900, 300), "whole": r["text"]}
                 for k, p in enumerate(parts, 1)]
     return out
+
+
+def placed(root, docs):
+    """Each proof with the login that may read it: none named, any; None, nobody, because it holds his words and its chat is not known here.
+    A row belongs to the login of its chat, a worker to its profile, what else a project holds to that project's own login. The config's
+    commits, passages and daily counts are public or numbers."""
+    import boundaries
+    of_chat, names = {}, {name: home for home, mine in logins().items() for name in mine}
+    for projects in (PROJECTS, *other_logins()):
+        for path in projects.glob("*/*.jsonl"):
+            of_chat.setdefault(path.stem, login_of(projects))
+    own = None if Path(root) == CONFIG else names.get(boundaries.folder_profile(str(root)))
+    for d in docs:
+        if d["kind"] == "row" and d["chat"] in of_chat:
+            d["login"] = of_chat[d["chat"]]
+        elif d["kind"] == "row" and d["his"]:
+            d["login"] = None
+        elif d["kind"] == "worker":
+            d["login"] = names.get(d.get("profile"))
+        elif d["kind"] in ("row", "pr") and own is not None:
+            d["login"] = own
+    return docs
+
+
+def readable(docs, login, names):
+    """The proof one login may read. A row that a program or an agent wrote outside any chat stays out where it names another login's work."""
+    import boundaries
+    return [d for d in docs if (d["login"] == login if "login" in d else
+                                d["kind"] != "row" or not all(boundaries.names_other(d["text"], name) for name in names))]
 
 
 def gather(root, since, until, words="", at=0):
     said, replies = read_chats(root, since, until)
     if words:  # a practice run on one saved message
-        said = [{"id": "m1", "t": at, "sid": "practice", "text": words}] + [{**m, "id": f"m{i}"} for i, m in enumerate((m for m in said if m["t"] > at), 2)]
-    return said, unseen(root, pull_requests(root, until)) + commits(until) + live(until) + breaches(until) + counts(until) + rows(root, until) + workers(until) + reply_docs(replies)
+        said = [{"id": "m1", "t": at, "sid": "practice", "text": words, "login": own_login()}] + [{**m, "id": f"m{i}"} for i, m in enumerate((m for m in said if m["t"] > at), 2)]
+    docs = unseen(root, pull_requests(root, until)) + commits(until) + live(until) + breaches(until) + counts(until) + rows(root, until) + workers(until)
+    return said, placed(root, docs) + reply_docs(replies)
 
 
 def table(asks, meter):
@@ -2083,7 +2144,7 @@ def table(asks, meter):
     out = [f"{len(asks)} asks in {meter['messages']} messages: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items(), key=lambda kv: -kv[1])),
            f"{meter['seconds']} s, {meter['calls']} calls, {meter['tokens']} tokens, {meter['failed']} failed, {meter['not his words']} refused as not his words, "
            f"{meter.get('second looks', 0)} looked at twice, {meter.get('briefs', 0)} agent briefs left out, "
-           f"{meter['not compared']} done but never shown compared with the original he supplied", loops_line(meter.get("loops")), "",
+           f"{meter['not compared']} done but never shown compared with the original he supplied", by_line(meter.get("by")), loops_line(meter.get("loops")), "",
            "| Asked | His words | State | Proof | Why |", "|---|---|---|---|---|"]
     cell = lambda s: " ".join(str(s).split()).replace("|", "/")  # noqa: E731
     at_step = lambda a: f" (step: {a['step']})" if a.get("step") and a["state"] in OPEN_STATES else ""  # noqa: E731
@@ -2301,8 +2362,38 @@ def quiet():
     return machine_allocator.quiet_active(machine_allocator.read_hold())
 
 
+UNKNOWN = "unknown origin"
+
+
+def own_login():
+    """The login this process runs on."""
+    import boundaries
+    folder = os.environ.get(boundaries.LOGIN_ENV["claude"]) or ""
+    return "" if folder and os.path.realpath(folder) == os.path.realpath(Path.home() / ".claude") else folder
+
+
+def pays(login, names):
+    """(the folder the calls of this login's asks start on, the limit it stands at or None): its own, or at its limit another plan of the
+    same profiles that is signed in here."""
+    import supervisor
+    if not (stop := quota_resume.soft_stop("claude", folder=login)):
+        return login, None
+    other = supervisor.other_plan(names, login)
+    return (login, stop) if other == login else (other, None)
+
+
+def runs_of(mine, name):
+    """The runs that read the messages of this login, each with what it says about them. One from before 30 Dec 2026 read all of them."""
+    return [{**r, **r["by"][name]} if "by" in r else r for r in mine if "by" not in r or name in r["by"] and not r["by"][name].get("waits")]
+
+
+def by_line(by):
+    return "; ".join(f"{name}: " + (auditor.waits_words(g) if g.get("waits") else f"{g.get('messages', 0)} read") for name, g in (by or {}).items() if g.get("waits") != 0)
+
+
 def tick(a, now=None):
-    """The run nobody has to start. A failed one is written down, so it cannot look like a quiet one."""
+    """The run nobody has to start. A failed one is written down, so it cannot look like a quiet one. Each login is due on its own: one at
+    its limit waits, and the others are read."""
     now = now or time.time()
     if quiet():
         print("ask_audit: this machine was told to be quiet; the first run after that is due")
@@ -2315,18 +2406,27 @@ def tick(a, now=None):
             print("ask_audit: another run is at work")
             return 0
         mine = [r for r in runs() if r["root"] == a.root]
-        last = max([r["at"] for r in mine], default=0)
-        wait = a.every if mine and max(mine, key=lambda r: r["at"])["ok"] else min(RETRY_H, a.every)  # a failed run waits its turn too, a shorter one
-        if now - last < wait * 3600:
-            print(f"ask_audit: last run {(now - last) / 60:.0f} min ago")
+        everyone, due = logins(), {}
+        for login, names in everyone.items():
+            last = max(runs_of(mine, "+".join(names)), key=lambda r: r["at"], default={"at": 0, "ok": False})
+            if now - last["at"] >= (a.every if last["ok"] else min(RETRY_H, a.every)) * 3600:  # a failed run waits its turn too, a shorter one
+                due[login] = pays(login, names)
+        if not due:
+            print(f"ask_audit: last run {(now - max(r['at'] for r in mine)) / 60:.0f} min ago")
             return 0
-        row = {"at": now, "root": a.root, "ok": False}
+        ready = {login: folder for login, (folder, stop) in due.items() if not stop}
+        if not ready and len(due) < len(everyone):  # the others were read in time: what waits is on the row of that run
+            print("ask_audit: only a login near its limit is due; its messages wait")
+            return 0
+        row = {"at": now, "root": a.root, "ok": False, "by": {"+".join(everyone[login]): {"ok": False} for login in ready or due}}
         try:
-            if quota_resume.soft_stop("claude"):
+            if not ready:
                 raise RuntimeError("the subscription is near its limit; the next due run does it")
-            asks, meter = one_run(a, now)
+            asks, meter = one_run(a, now, ready)
             states = [x["state"] for x in asks]
             row.update(meter, ok=not meter["failed"], states={s: states.count(s) for s in dict.fromkeys(states)})
+            if "by" not in meter:
+                row["by"] = {name: {"ok": row["ok"]} for name in row["by"]}
             print(table(asks, meter))
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, sqlite3.Error) as e:
             row["error"] = f"{type(e).__name__}: {e}"[:300]
@@ -2343,11 +2443,13 @@ def report(a, now=None):
     print(f"Not read, so an empty list says nothing about them: Codex chats that an agent opened, chats on other machines, chats started in a worktree of the config repo, messages older than {WINDOW_DAYS} days.")
     for r in got[-10:]:
         print(f"  {local(r['at'])} {Path(r['root']).name}: " + (r.get("error") or ", ".join(f"{n} {s}" for s, n in r.get("states", {}).items())
-              + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {loops_line(r.get('loops'))}"))
+              + f"; {r.get('handed', 0)} handed to their owner, {r.get('nobody_there', 0)} with nobody there; {r.get('seconds')} s, {r.get('tokens')} tokens, {r.get('kept')} verdicts kept, {r.get('failed')} failed calls; {by_line(r.get('by')) or 'read by one login'}; {loops_line(r.get('loops'))}"))
     return 0 if good else 1
 
 
-def one_run(a, until):
+def one_run(a, until, ready=None):
+    """`ready`: {login: the folder that pays} of the logins to read now; else every login that is not at its limit. The messages of one login,
+    and the replies to them, are read by that login and by no other (Simon's accounts never mix; 30 Dec 2026). What waits is counted."""
     since = epoch(getattr(a, "since", "")) or until - WINDOW_DAYS * 86400
     file = getattr(a, "file", False)
     if file and not files(a.root):
@@ -2357,18 +2459,40 @@ def one_run(a, until):
     words, at = Path(path).read_text(encoding="utf-8") if path else "", epoch(getattr(a, "at", ""))
     said, docs = gather(a.root, at if words else since, until, words, at)
     if words:
-        docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "text": short(m["text"], 1200, 300)} for m in said[1:]]
+        docs += [{"id": f"HIS {digest(m['t'], m['text'])}", "kind": "his", "state": "typed by him", "t": m["t"], "sid": m["sid"], "login": m.get("login"), "text": short(m["text"], 1200, 300)} for m in said[1:]]
         said = said[:1]
     memory = Memory(None if words else auditor.STATE / "asks.json")
-    note, mine = {}, [r for r in runs() if r["root"] == a.root]
-    if not words and not getattr(a, "since", ""):  # --since reads all of it, for a person who wants that
-        said, note = to_read(said, mine, until)
-    bare = {m["id"] for m in said if note and without_row(m, {}, until)}
-    asks, meter = audit(said, docs, until, memory=memory)
-    if note:
-        note["missed"] = new_misses(asks, bare, mine, obligations.store_state(Path(a.root))[0])
-        meter.update(note, **{"new misses": len(note["missed"])})
-        orchestrator_log.signal("ask-sample", folder=Path(a.root).name, no_row=note["no row"], drawn=note.get("drawn", len(said)), missed=len(note["missed"]), wide=note["read"] == "all")
+    mine, everyone, kept, by, asks, seen_ = [r for r in runs() if r["root"] == a.root], logins(), {}, {}, [], []
+    meter = dict.fromkeys(("calls", "tokens", "failed", "not his words", "kept", "second looks", "not compared", "briefs", "seconds", "messages"), 0)
+    drawing = not words and not getattr(a, "since", "")  # --since reads all of it, for a person who wants that
+    stops = {login: pays(login, names) for login, names in everyone.items()} if ready is None else {}
+    for login in [*everyone, UNKNOWN]:
+        names = everyone.get(login, [])
+        name, theirs = "+".join(names) or UNKNOWN, [m for m in said if (m.get("login") if m.get("login") in everyone else UNKNOWN) == login]
+        picked, note = to_read(theirs, runs_of(mine, name), until, kept) if drawing else (theirs, {})
+        folder, stop = (None, None) if login == UNKNOWN else stops.get(login) or ((ready or {}).get(login), None)
+        if folder is None or stop:
+            stop = stop or login != UNKNOWN and quota_resume.soft_stop("claude", folder=login)
+            if stop or login == UNKNOWN:  # neither: read a short while ago, and not due
+                by[name] = {"waits": len(picked), **({"until": stop[2]} if stop else {})}
+            continue
+        bare = {m["id"] for m in picked if note and without_row(m, kept, until)}
+        got, used = audit(picked, readable(docs, login, names), until, functools.partial(auditor.model, login=folder), memory)
+        if note:
+            note["missed"] = new_misses(got, bare, mine, obligations.store_state(Path(a.root))[0])
+            note["new misses"] = len(note["missed"])
+            orchestrator_log.signal("ask-sample", folder=Path(a.root).name, no_row=note["no row"], drawn=note.get("drawn", len(picked)), missed=len(note["missed"]), wide=note["read"] == "all")
+        for k, v in used.items():
+            meter[k] = meter.get(k, 0) + v
+        by[name] = {"ok": not used.get("failed"), "messages": len(picked), **note}
+        asks += [{**x, "id": f"{x['id']}.{len(by)}"} for x in got]
+        seen_ += picked
+    asks.sort(key=lambda x: x["t"])
+    said, meter["by"] = seen_, by
+    if drawing:  # the whole run in the words its row always had
+        read = [g for g in by.values() if "read" in g]
+        meter.update({k: sum(g.get(k, 0) for g in read) for k in ("no row", "drawn", "of", "new misses")}, missed=[k for g in read for k in g["missed"]],
+                     **{"read": "all" if any(g["read"] == "all" for g in read) else "drawn", "read to": until - DAY})
     if file and not words:
         opened, closed = put_down(a.root, asks, filed=memory.filed)
         told, nobody = hand_over(a.root, asks, memory.told, memory.filed, send=functools.partial(role_send, wake=False))  # a row is enough to start no agent

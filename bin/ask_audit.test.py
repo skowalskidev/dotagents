@@ -947,6 +947,7 @@ class EveryLoginsConfigChats(unittest.TestCase):
                     patch.object(aa.agent_sends, "noted", return_value=False):
                 got = aa.read_chats(Path(td) / "shop", T - 1, T + 900)[0]
         self.assertEqual([m["text"] for m in got], ["please add the config check"])
+        self.assertEqual([m["login"] for m in got], [str(other.parent)], "each message names the login of its chat")
 
 
 class EveryMessageIsAccountedFor(unittest.TestCase):
@@ -1588,6 +1589,149 @@ class ItRunsByItself(unittest.TestCase):
     def test_a_run_with_failed_calls_is_no_good_run(self):
         asks, meter = aa.audit(said("add the calendar export button"), [], NOW, lambda *_: (None, {}))
         self.assertEqual(self.call(aa.tick, NOW, (asks, meter))[0], 3)
+
+
+class EachAskOnTheLoginItWasTypedOn(unittest.TestCase):
+    """30 Dec 2026: the check of the config folder had stood still for two days, because one of two logins was near its limit. And his words
+    from the chats of one login went through the other one."""
+    WORK, HOME = "", "/login/home"
+
+    def setUp(self):
+        import boundaries
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        people = {"shop": {"class": "work", "logins": {}, "emails": []}, "home": {"class": "personal", "logins": {"claude": self.HOME}, "emails": []}}
+        self.full, self.calls, self.memory = {}, [], Path(tmp.name)
+        self.said = [self.typed("w", self.WORK, "add the export button"), self.typed("h", self.HOME, "add the garden page")]
+        self.docs = [self.reply("REPLY w.1", self.WORK, "the export button is there"), self.reply("REPLY h.1", self.HOME, "the garden page is there")]
+        for one in (patch.object(boundaries, "profiles", lambda ident=None: people), patch.object(boundaries, "names_other", lambda text, name: "garden" in text and name == "shop"),
+                    patch.object(aa.auditor, "STATE", self.memory), patch.object(aa, "RUNS", self.memory / "ask-runs.jsonl"), patch.object(aa, "quiet", return_value=False),
+                    patch.object(aa.quota_resume, "soft_stop", lambda runtime, folder=None, **_: self.full.get(folder)), patch.object(aa.auditor, "model", self.model),
+                    patch.object(aa, "gather", lambda *_: ([dict(m) for m in self.said], [dict(d) for d in self.docs])), patch.object(aa, "loops", return_value={}),
+                    patch.object(aa, "without_row", lambda m, *_: True), patch.object(aa, "missed_when_typed", self.late), patch.object(aa.obligations, "store_state", return_value=({}, 0))):
+            one.start()
+            self.addCleanup(one.stop)
+        self.a = argparse.Namespace(root="/work/shop", every=8, file=False, days=7)
+
+    def typed(self, sid, login, text, t=T):
+        return {"id": f"m-{sid}", "t": t, "sid": sid, "login": login, "text": text}
+
+    def reply(self, ident, login, text):
+        return {"id": ident, "kind": "reply", "state": "an agent's reply to him", "t": T + 60, "sid": ident[6], "login": login, "text": text}
+
+    def late(self, said, asks, now):
+        self.written = [m["sid"] for m in said]
+        return 0
+
+    def model(self, system, text, tier=None, login="unnamed"):
+        self.calls.append((login, text))
+        if system is aa.LIST_RULES:
+            return {"asks": [{"from": m["id"], "quote": m["text"], "ask": m["text"], "type": "do", "words": m["text"].split()} for m in self.said if m["id"] in text]}, {"tokens": 1}
+        return {"verdicts": [{"id": i, "state": "missing", "proof": [], "why": "x"} for i in ("a1", "a2")]}, {"tokens": 1}
+
+    def tick(self, hours=0):
+        out = io.StringIO()
+        self.calls.clear()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = aa.tick(self.a, NOW + hours * 3600)
+        return code, out.getvalue()
+
+    def through(self, login):
+        return "\n".join(text for by, text in self.calls if by == login)
+
+    def test_no_word_of_one_login_goes_through_the_other(self):
+        self.docs += [{"id": "ROW 1", "kind": "row", "state": "open", "t": T + 60, "text": "export button asked by him", "login": None},
+                      {"id": "ROW 2", "kind": "row", "state": "open", "t": T + 60, "text": "export button beside the garden wall"}]
+        self.assertEqual(self.tick()[0], 0)
+        work, home = self.through(self.WORK), self.through(self.HOME)
+        self.assertEqual({by for by, _ in self.calls}, {self.WORK, self.HOME}, "every call names its login")
+        self.assertIn("the export button is there", work)
+        self.assertIn("the garden page is there", home)
+        self.assertNotIn("garden", work)
+        self.assertNotIn("export", home.replace("export button beside", ""))
+        self.assertNotIn("asked by him", work + home, "his words of a chat nobody can place")
+
+    def test_a_login_at_its_limit_skips_only_its_own_and_they_stay_due(self):
+        self.full = {self.HOME: ("seven_day", 99, NOW + 60 * 3600)}
+        code, said_ = self.tick()
+        self.assertEqual((code, {by for by, _ in self.calls}), (0, {self.WORK}))
+        self.assertIn(f"shop: 1 read; home: 1 wait until {aa.local(NOW + 60 * 3600)}", said_)
+        self.assertEqual(self.written, ["w"], "what waits is not written down as read")
+        [run_] = aa.runs()
+        self.assertEqual((run_["ok"], run_["by"]["home"]["waits"]), (True, 1))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            aa.report(self.a, NOW + 60)
+        self.assertIn("home: 1 wait until", out.getvalue())
+        self.assertIn("1 of his messages were not checked", aa.auditor.down_line("/work/shop", NOW + 60))
+        self.assertEqual((self.tick(3)[0], self.calls, len(aa.runs())), (0, [], 1), "only the full login is due: no run, and no failed one")
+        self.assertEqual({by for by, _ in (self.tick(9), self.calls)[1]} - {self.WORK}, set())
+        self.full = {}
+        self.tick(10)
+        self.assertEqual({by for by, _ in self.calls}, {self.HOME}, "due at once when its limit is gone, and the other one is not read again")
+        self.assertEqual(aa.auditor.down_line("/work/shop", NOW + 10 * 3600), "")
+
+    def test_with_every_login_full_the_run_fails_as_before(self):
+        self.full = {self.HOME: ("seven_day", 99, NOW + 9e5), self.WORK: ("five_hour", 96, NOW + 9e5)}
+        self.assertEqual((self.tick()[0], self.calls), (3, []))
+        self.assertIn("near its limit", aa.runs()[0]["error"])
+
+    def test_a_message_of_unknown_origin_waits_and_is_counted(self):
+        self.said += [self.typed("c", None, "add the third thing"), {**self.typed("d", None, "add the fourth thing"), "login": "/login/gone"}]
+        said_ = self.tick()[1]
+        self.assertIn("unknown origin: 2 wait", said_)
+        self.assertNotIn("thing", "".join(text for _, text in self.calls))
+        self.said = self.said[:2]
+        self.assertNotIn("unknown", self.tick(9)[1])
+        self.assertEqual(aa.auditor.down_line("/work/shop", NOW + 9 * 3600), "", "none waits any more")
+
+    def test_a_failed_call_of_one_login_makes_only_its_own_due_early(self):
+        whole = self.model
+        with patch.object(aa.auditor, "model", lambda system, text, tier=None, login=None: (None, {}) if login == self.HOME else whole(system, text, tier, login)):
+            self.assertEqual(self.tick()[0], 3)
+        self.assertEqual(self.tick(2)[0], 0)
+        self.assertEqual({by for by, _ in self.calls}, {self.HOME})
+
+    def test_another_plan_of_the_same_profile_pays_at_the_limit(self):
+        import supervisor
+        self.full = {self.HOME: ("seven_day", 99, NOW + 9e5)}
+        with patch.object(supervisor, "other_plan", lambda names, own: "/login/spare" if names == ["home"] else own):
+            self.assertEqual(self.tick()[0], 0)
+        self.assertEqual({by for by, _ in self.calls}, {self.WORK, "/login/spare"})
+        self.assertNotIn("garden", self.through(self.WORK))
+
+    def test_practice_on_one_message_shows_no_later_words_of_another_login(self):
+        self.said = [self.typed("p", aa.own_login(), "add the export button"), self.typed("h", self.HOME, "the export button beside the garden", T + 60)]
+        words = self.memory / "words.txt"
+        words.write_text("add the export button")
+        with patch.object(aa, "own_login", return_value=self.WORK):
+            self.said[0]["login"] = self.WORK
+            aa.one_run(argparse.Namespace(root="/work/shop", words=str(words), at="2027-01-15T08:00:00Z"), NOW)
+        self.assertTrue(self.calls)
+        self.assertNotIn("garden", "".join(text for _, text in self.calls))
+
+    def test_runs_from_before_count_for_every_login(self):
+        aa.keep_run({"at": NOW - 3600, "root": "/work/shop", "ok": True, "read": "drawn", "read to": NOW - aa.DAY})
+        self.assertIn("last run 60 min ago", self.tick()[1])
+
+    def test_where_a_chat_a_row_and_a_worker_belong(self):
+        with tempfile.TemporaryDirectory() as td:
+            first, second = Path(td) / "first/projects", Path(td) / "second/projects"
+            for folder, sid in ((first, "w"), (second, "h")):
+                (folder / "x").mkdir(parents=True)
+                (folder / "x" / f"{sid}.jsonl").write_text("")
+            with patch.object(aa, "PROJECTS", first), patch.object(aa, "other_logins", return_value=[second]), patch.object(aa, "CONFIG", Path("/work/shop")):
+                docs = aa.placed("/work/shop", [
+                    {"id": "1", "kind": "row", "text": "", "chat": "w", "his": True}, {"id": "2", "kind": "row", "text": "", "chat": "h", "his": True},
+                    {"id": "3", "kind": "row", "text": "", "chat": "x", "his": True}, {"id": "4", "kind": "row", "text": "", "chat": "", "his": False},
+                    {"id": "5", "kind": "worker", "text": "", "profile": "home"}, {"id": "6", "kind": "commit", "text": ""},
+                    {"id": "7", "kind": "worker", "text": "", "profile": None}])
+        self.assertEqual([d.get("login", "all") for d in docs], ["", str(Path(td) / "second"), None, "all", self.HOME, "all", None])
+
+    def test_a_projects_own_work_stays_on_its_login(self):
+        import boundaries
+        with patch.object(boundaries, "folder_profile", return_value="shop"), patch.object(aa, "PROJECTS", Path("/none")), patch.object(aa, "other_logins", return_value=[]):
+            docs = aa.placed("/work/other", [{"id": "PR#1", "kind": "pr", "text": ""}, {"id": "2", "kind": "row", "text": "", "chat": "", "his": False}, {"id": "3", "kind": "commit", "text": ""}])
+        self.assertEqual([d.get("login", "all") for d in docs], [self.WORK, self.WORK, "all"])
 
 
 class FilingWaitsForTheSwitch(unittest.TestCase):

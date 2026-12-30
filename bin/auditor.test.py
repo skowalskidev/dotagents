@@ -272,6 +272,18 @@ class ByItself(unittest.TestCase):
         Path(os.environ["AGENT_HEAVY_HOLD_FILE"]).unlink()
         self.assertEqual(self.tick(1800), 1)
 
+    def test_a_call_runs_on_the_login_it_names_and_no_key_stands_in(self):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append(kw["env"])
+            return SimpleNamespace(stdout='{"result": "{}"}')
+        with patch.dict(os.environ, CLAUDE_CONFIG_DIR="/login/own", ANTHROPIC_API_KEY="k", CLAUDE_CODE_OAUTH_TOKEN="t"), patch.object(aud.subprocess, "run", run):
+            for login in ("/login/home", "", None):
+                aud.model("s", "t", "mechanic", **({} if login is None else {"login": login}))
+        self.assertEqual([e.get("CLAUDE_CONFIG_DIR") for e in seen], ["/login/home", None, "/login/own"])
+        self.assertFalse([e for e in seen[:2] if "ANTHROPIC_API_KEY" in e or "CLAUDE_CODE_OAUTH_TOKEN" in e])
+
     def test_a_check_that_could_not_run_shows_in_the_report_and_runs_later(self):
         self.steps("todo", "todo", "todo")
         self.full = ("week", 99, 1)
