@@ -31,6 +31,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import machine_allocator as alloc  # noqa: E402
 import ask_watch  # noqa: E402
+import overview  # noqa: E402
 import pr_status  # noqa: E402
 import ci_checks  # noqa: E402
 import record_sync  # noqa: E402
@@ -904,15 +905,6 @@ def work_line(prs, unread):
         ' (%s is unread, so there may be more)' % unread if unread else '')
 
 
-def takes_a_turn(job, prs, known):
-    """Whether this job can wait for its turn. A restart of a worker that ran, config work, another worker on a pull request that
-    is in work (`prs`) and a job without a pull request or project branch never wait."""
-    path, number = job.get('cwd') or job.get('project_root'), job_pr(job, known)
-    if job.get('lost') or repo_name(path) and repo_name(path) in ('.agents', repo_name(alloc.agents_home())):
-        return False
-    return (repo_at(path, known), number) not in prs if number else bool(checkouts(job.get('brief'), job.get('cwd')))
-
-
 def worth_more(job, rows, ts, known):
     """[(row, why)] of the waiting rows of this project that are worth more than the job, best first. Waiting time counts in the
     queue, not here: one old row without a number once stood before 10 of 22 starts that were worth the same."""
@@ -924,26 +916,9 @@ def worth_more(job, rows, ts, known):
             if value_of(r, known, order, ts, aged=False)[0][:3] < key]
 
 
-def wants_last_place(ahead, job, rows, ts):
-    """(row, why) of the first of these rows that can start now, when the job finds no place once that row has taken the one it
-    would start on; else None. A paused queue starts nothing by itself, so nothing waits for it."""
-    if not ahead or quota_hold():
-        return None
-    machines = machines_by_name()
-    loads = fleet_loads(machines, rows, ts)
-    first, got, _ = select([r for r, _ in ahead], machines, loads, ts)
-    if not first:
-        return None
-    taken = got['placements'][0]['name']
-    alloc.charge(loads[taken], machines[taken]['audit']['hardware'])
-    if select([dict(job, boundary=job.get('boundary') or first.get('boundary'))], machines, loads, ts)[0]:
-        return None
-    return next((r, why) for r, why in ahead if r is first)
-
-
 def start_by_name(job, terms, reason=None, claim=None):
-    """(why it waits or '', the evidence its log row carries, the reason it goes before other work, a line for who started it or
-    ''). It waits only while a row of more value wants the last place there is; a reason in words goes past that one too."""
+    """(the evidence its log row carries, the reason it goes before other work, a line for who started it or ''). It never waits:
+    the line names a waiting row that is worth more."""
     ts, root = now_ts(), job['cwd']
     rows = alloc.read_parked()
     own = next((r for r in rows if claim and (r.get('hand_claim') or {}).get('token') == claim), None) or {}
@@ -958,15 +933,8 @@ def start_by_name(job, terms, reason=None, claim=None):
     prs, unread = in_work(terms, others, ts, root, known, job.get('label'))
     evidence = dict(prs_in_work=None if unread else len(prs), value=why, past_queue=reason, in_value_order=not ahead)
     if not ahead or reason:
-        return '', evidence, reason, ''
-    first = wants_last_place(ahead, job, others, ts) if takes_a_turn(job, prs, known) else None
-    if not first:
-        return '', evidence, reason, '"%s" waits and is worth more (%s); this one: %s' % (ahead[0][0]['label'], ahead[0][1], why)
-    first = '"%s" (%s)' % (first[0]['label'], first[1])
-    waits = '%s is worth more and takes the last place; this one: %s; --past-queue "<why>" goes before it' % (first, why)
-    alloc.log_rows([dict(t='start-refused', at=alloc.now(), kind='order', path='worker_launch', label=job.get('label'), reason=waits[:400],
-                         first=first, prs_in_work=evidence['prs_in_work'])])
-    return waits, evidence, reason, ''
+        return evidence, reason, ''
+    return evidence, reason, '"%s" waits and is worth more (%s); this one: %s' % (ahead[0][0]['label'], ahead[0][1], why)
 
 
 def trial_counts():
@@ -1033,7 +1001,7 @@ def launch_names(since):
 
 
 def task_counts(hours=24, ts=None, launched=None, promises=None, landed=None):
-    """{tasks: {name: counts}, machines: {name: [most agents at once, its cap]}, missing: [what no log holds]} of the last hours.
+    """{tasks: {name: counts}, machines: {name: most agents at once}, missing: [what no log holds]} of the last hours.
     Raises OSError when the event log cannot be read. An event counts when it happened inside the window."""
     ts = now_ts() if ts is None else ts
     since = ts - hours * 3600
@@ -1056,9 +1024,8 @@ def task_counts(hours=24, ts=None, launched=None, promises=None, landed=None):
             continue
         inside = at >= since
         if kind == 'cap':
-            if inside and r.get('agent_cap') is not None and r.get('agents') is not None:
-                name, now_there = str(r.get('machine')), (r['agents'], r['agent_cap'])
-                machines[name] = max(machines.get(name, now_there), now_there, key=lambda pair: (pair[0] - pair[1], pair[0]))
+            if inside and r.get('agents') is not None:
+                machines[str(r.get('machine'))] = max(machines.get(str(r.get('machine')), 0), r['agents'])
         elif kind == 'placement':
             if inside and r.get('phase') == 'started':
                 launches.append((at, r))
@@ -1227,7 +1194,7 @@ def task_report(hours=24, ts=None):
 
 def task_totals(got):
     """The total of each count: a number, or None for what is unread or not logged."""
-    tasks, roles, machines = list((got.get('tasks') or {}).values()), got.get('roles') or {}, got.get('machines') or {}
+    tasks, roles = list((got.get('tasks') or {}).values()), got.get('roles') or {}
 
     def minutes(field):
         known = [t[field] for t in tasks if t[field] is not None]
@@ -1239,7 +1206,6 @@ def task_totals(got):
     messages = sum(r['messages'] for r in roles.values())
     slowest = max(((r['slowest_min'], name) for name, r in roles.items() if r['slowest_min'] is not None), default=None)
     return dict(out, over_min=minutes('over_min'), waited_min=minutes('waited_min'),
-                overloaded=sum(n > cap for n, cap in machines.values()) if machines else None,
                 slow_replies=sum(r['slow'] for r in roles.values()) if messages else None, messages=messages or None, slowest=slowest)
 
 
@@ -1253,8 +1219,8 @@ def totals_lines(got):
     return ['tasks, last %g h: %s starts, %s false starts, %s stopped, %s started again after done or ready' % (
                 got['hours'], said(t['starts']), said(t['false_starts']), said(t['stopped']), said(t['rework'])),
             'over the expected finish: %s; waited before the start: %s' % (said(t['over_min'], ' min'), said(t['waited_min'], ' min')),
-            'machines over their cap of agents: %s; messages that waited over %d min for an answer: %s%s' % (
-                said(t['overloaded']), obligations.OVERDUE_MIN, said(t['slow_replies'], none=replies), ' of %d' % t['messages'] if t['messages'] else '')]
+            'messages that waited over %d min for an answer: %s%s' % (
+                obligations.OVERDUE_MIN, said(t['slow_replies'], none=replies), ' of %d' % t['messages'] if t['messages'] else '')]
 
 
 def task_lines(got, most=15):
@@ -1275,7 +1241,7 @@ def task_lines(got, most=15):
         answers = 'no answer yet' if r['median_min'] is None else 'answers after %g min (median), %g at the slowest' % (r['median_min'], r['slowest_min'])
         lines.append('role %s: at most %d open at once; ' % (name, r['most_open']) + (
             '%d messages, %s, %d not answered' % (r['messages'], answers, r['unanswered']) if r['messages'] else 'no message to it'))
-    lines += ['workers on %s: at most %d at once, its cap is %d' % (name, n, cap) for name, (n, cap) in sorted((got.get('machines') or {}).items())]
+    lines += ['workers on %s: at most %d at once' % (name, n) for name, n in sorted((got.get('machines') or {}).items())]
     lines += totals_lines(got)
     missing = got['missing'] + (['a cap on the open work of one role'] if got.get('roles') else [])
     return lines + ['not logged: ' + text for text in missing]
@@ -1664,6 +1630,8 @@ def open_prs(root, timeout=20, fresh=False):
     try:
         cache.parent.mkdir(parents=True, exist_ok=True)
         cache.write_text(json.dumps(held))
+        if not why:
+            overview.share(root)  # the same read, for the overview on every machine
     except OSError:
         pass
     return held['prs'] if held['ok'] else (None if fresh else [])
@@ -2052,21 +2020,6 @@ def hold_waiting(rows, root, prs, waits=None):
         elif own_pick(r) and str(row_about(r)) in unseen and not r.get('discovery_hold'):
             r['discovery_hold'] = YOUNG_PULL
     return waits
-
-
-def no_room(reading, machine=None):
-    """Why a machine takes no automatic start now, or None. On a Mac: one start at a time, each seen at work, and none
-    at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
-    must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
-    if machine and alloc.on_mac(machine) and reading:
-        if reading.get('memory_pressure_level') is None:
-            return 'its memory level cannot be read'
-        return alloc.next_start_reason(reading.get('young_unseen'), reading)
-    loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
-    if not loads:
-        return 'its load cannot be read'
-    load, left = max(loads), 1 - (reading.get('steal_percent') or 0) / 100
-    return None if load < left else f'load {load:.2f} per core, room below {left:.2f}'
 
 
 def finish_line_holds(root,prs,items,waits=None):
@@ -2683,39 +2636,6 @@ def merge_lane(rows, merge_prs, cwd=None):
             r['priority'] = r.pop('lane_from', 'normal')
             del r['merge_lane']
     return lane
-
-
-def make_room(lines, terms, merge_prs, root, read=None):
-    """One line when an ordered row waits only because every machine is at its agent cap: this project's running workers
-    that may give way, and what each is doing, for the Orchestrator to pick from. Nothing is stopped here. Left out: a worker
-    on an ordered PR, every terminal the closer keeps (session_park.owner_reason), a walk, and one that cannot be read."""
-    if not any(line.startswith('MERGE LANE: ') and 'agent cap' in line for line in lines):
-        return []
-    import session_park
-    ordered = {pr_worker(n, terms, root) for n in merge_prs or ()}
-    running = [t['address'] for t in terms or () if t.get('address') and t.get('status') == 'working'
-               and t['address'] not in ordered and not other_repo(str(root), t.get('cwd'))]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        details = list(pool.map(read or terminal_detail, sorted(running)))
-    may = []
-    for info in details:
-        labels, name, title = info.get('labels') or {}, str(info.get('name') or ''), ' '.join(str(info.get('title') or '').split())
-        if not info.get('address') or session_park.owner_reason(info) or re.search(
-                r'(?<![a-z])walk', ' '.join((name, title, str(labels.get('queue.role') or labels.get('role') or ''))), re.I):
-            continue
-        may.append('%s (%s, doing: %s)' % (info['address'], name or 'no name', title[:80] or 'unknown, read it first'))
-    return ['MAKE ROOM: ordered work waits for a place; these run without a merge order: %s. Pick one, tell it to push and stop '
-            'at its next commit, then park it' % '; '.join(may)] if may else []
-
-
-def terminal_detail(address):
-    """`hc get` of one terminal, {} when it cannot be read."""
-    try:
-        out = alloc.run_hc(['hc', 'get', address, '--json'], capture_output=True, text=True, timeout=5)
-        info = json.loads(out.stdout) if out.returncode == 0 else {}
-        return info if isinstance(info, dict) else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
@@ -3407,9 +3327,6 @@ def prepare_launch(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
-        if by_itself:   # measured in this call, so a start by itself never trusts an older or a one-minute reading
-            crowded = {name: why for name, m in machines.items() if (why := no_room(loads.get(name), m))}
-            machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
         expected = boundaries.origin(row.get('project_root') or near) or boundaries.origin(near)
@@ -4884,7 +4801,7 @@ def cmd_reconcile(args):
             for machine in machines_by_name().values():
                 hardware = (machine.get('audit') or {}).get('hardware') or {}
                 if machine.get('state') == 'ready' and hardware.get('cores'):
-                    capacity += alloc.agent_cap(machine)
+                    capacity += alloc.slots(hardware, machine)  # the starts of one wake; the next wake goes on
             for index in range(capacity):
                 event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
@@ -4925,7 +4842,7 @@ def cmd_reconcile(args):
 
 
 ACTIONABLE_FINDINGS = ('ORDER NOT MOVING ', 'QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
-                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:', 'WAITS FOR A LOOK:')
+                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'WAITS FOR A LOOK:')
 
 
 def actionable_findings(lines):
@@ -5014,7 +4931,6 @@ def cmd_check(args):
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=orders, ours=project_rows(root), named=named)
-    queue_findings += make_room(queue_findings, terms, orders, root)
     found = bound + found + queue_findings + [line for tell in (held_line, waits_line) if (line := tell([r for r in rows if named(r)]))]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).

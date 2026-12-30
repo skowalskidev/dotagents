@@ -29,7 +29,7 @@ Where a suite runs: on GitHub's runners first when the commit carries .github/wo
 to the branch suite/<sha> of the public repository after the secret scan and the private-name check, never from a by-hand
 branch, its logs scanned too, the branch deleted after), else or when GitHub gives no whole result on a registered machine, else
 here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait, and
-a held priority makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
+his sleep order makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
 whole result is reused for a day for the same commit and criteria.
 AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out.
 
@@ -536,16 +536,6 @@ SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
-def give_way_s():
-    """Extra time for a suite that may wait for the first item between two criteria (hooks/config-contract.test.py give_way)."""
-    try:
-        import machine_allocator
-        hold = machine_allocator.read_hold() or {}
-        return 1800 if (hold.get("first_until") or 0) > time.time() else 0
-    except Exception:  # noqa: BLE001 - no hold to read: the usual limit
-        return 0
-
-
 STEAL_MAX = 30   # percent of processor time a host gives to others
 
 
@@ -866,7 +856,7 @@ def github_suite(root, extra, timeout):
     global _REMOTE_LOG
     if set(extra[0::2]) - {"--only-id"}:
         return None  # a substring selector: no suite that has this workflow takes one
-    only, pushed, run, clean = list(extra[1::2]), False, None, False
+    only, pushed, run, clean = list(dict.fromkeys(extra[1::2])), False, None, False  # one named twice runs once
     target = git(root, "rev-parse", "HEAD")
     branch = f"suite/{target[:12]}"
     key = [target, tree_of(root), sorted(only)]  # one commit, one list of criteria; empty is the whole catalog
@@ -1152,7 +1142,7 @@ def server_suite(root, host, extra, timeout):
         with tempfile.NamedTemporaryFile(prefix="config-remote-suite-") as log:
             _REMOTE_LOG = log.name
             r = subprocess.run(machine_allocator.ssh_argv(host, timeout=8) + [script], input=bundle,
-                               stdout=subprocess.PIPE, stderr=log, timeout=timeout + give_way_s())
+                               stdout=subprocess.PIPE, stderr=log, timeout=timeout)
             log.seek(0)
             r.stderr = re.sub(rb"^\x1ecpu \d+\n", b"", log.read(), flags=re.M)
         if r.returncode == 255:
@@ -1491,11 +1481,10 @@ class Deferred(Exception):
 
 
 class TurnFirst(Deferred):
-    """A priority is held where this lander holds a lock: run() waits with none held and starts over."""
+    """His sleep order holds the machine where this lander holds a lock: run() waits with none held and starts over."""
 
 
-YIELD_MAX_MIN = 240  # a priority hold only: longer than the longest grant (local-capacity.py PRIORITY_MAX_MIN, 180).
-# Any other hold (a held heavy lease, swap paging) ends after local-capacity.py BACKGROUND_SOFT_MAX_SECONDS (15 min).
+YIELD_MAX_MIN = 240  # his sleep order can hold the machine; then the landing comes back later
 
 
 def yield_to_priority(probe=False):
@@ -1503,11 +1492,9 @@ def yield_to_priority(probe=False):
     (2026-12-11: a land check yielding under the suite lock held it 4 h on 1.7 s of CPU). Under a lock it
     returns at once; the suite runs at low QoS anyway.
     A config suite is background work: before it starts on this machine it waits, through
-    `local-capacity.py background-wait`, while Simon's priority is held, or for at most 15 min while another
-    session holds a heavy lease, a Mac's memory is critical or a Linux pages swap, re-checking every few minutes,
-    printing one status line
-    and publishing a wait beacon (bin/wait_beacon.py) that Herdr shows as "queued"; CPU load alone never holds it,
-    since the suite runs at low QoS (Simon, 2026-12-08: "priority is front of line so also fix config",
+    `local-capacity.py background-wait`, while his sleep order holds the machine, printing one status line
+    and publishing a wait beacon (bin/wait_beacon.py) that Herdr shows as "queued". Nothing else holds it: the suite
+    runs at low QoS beside his priority (Simon, 2026-12-08: "priority is front of line so also fix config",
     after eight landers ran suites beside his two priority PRs on a Mac at load 500). A remote host's run never
     waits. AGENT_LAND_CAPACITY_ROOT points it at another capacity root (tests); AGENT_LAND_YIELD_MAX_MIN bounds
     the wait, then Deferred (exit 75). `probe` (admit_our_machines) asks under a lock, never sleeps and raises TurnFirst."""
@@ -1528,8 +1515,8 @@ def yield_to_priority(probe=False):
 
 def admit_our_machines():
     """A landing that goes to GitHub first takes no turn before its locks, since that run needs none. It asks here, before
-    anything heavy starts on this machine. A lock is held by now, so this never sleeps: under a held priority it raises
-    TurnFirst and run() takes the wait; a lesser hold lets the suite run at its low priority."""
+    anything heavy starts on this machine. A lock is held by now, so this never sleeps: under his sleep order it raises
+    TurnFirst and run() takes the wait."""
     yield_to_priority(probe=True)
 
 
@@ -1542,7 +1529,7 @@ def local_suite(root, *extra, timeout):
         child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
-            out, err = child.communicate(timeout=timeout + give_way_s())
+            out, err = child.communicate(timeout=timeout)
         except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(child.pid, signal.SIGKILL)

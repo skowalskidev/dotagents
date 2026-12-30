@@ -338,8 +338,8 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   (`references/parallelization.md` §§ Place tasks across machines, Machine roles).
 - **DO mark a machine nobody works at `dedicated`** (an agent/build box, a home laptop given to agents):
   `machine_allocator.py profile --name <name> --dedicated on` on both registries (or `register
-  --dedicated`). It runs flat out the way CI runners and build farms do: heavy slots min(cores, (RAM -
-  reserve) / 2.5 GiB), 1 with up to 4 cores, every core shared across them (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
+  --dedicated`). It runs flat out the way CI runners and build farms do: every core for
+  each build (`local-capacity.py jobs`), no CPU-idle gate (references/dev-server-hygiene.md
   § Machine-wide capacity). Leave Simon's daily laptop off it. On a laptop on mains power, also set
   `powerprofilesctl set performance` when `power-profiles-daemon` runs; thermald and the firmware keep
   their own thermal limits either way. Simon, 2026-12-11: "this is a laptop in my house that I have
@@ -431,8 +431,7 @@ Neither establishes a fixed sustainable budget. CPU steal can reflect a provider
   `nice` only orders work within the VM.
 - **DO share the placement and heavy-build health policy** in `references/parallelization.md`
   § Place tasks across machines: CPU steal discounts throughput, refusing only above 60% for at least
-  five minutes or one-minute load above 1.5 per vCPU; swap occupancy alone does not refuse. Explicit partial
-  CPU budgets retain their 15-minute share limit. Unknown current full-budget CPU/memory samples wait.
+  five minutes; load and swap occupancy never refuse. A partial CPU budget is kept by the slice's quota above. Unknown current full-budget CPU/memory samples wait.
   Running workers are not killed. Verify the requested slice quota, then exercise live placement and
   an explicit `worker_launch.py --on <registry-or-Herdr-alias> --reason 'use idle capacity'` with either
   the caller's home-relative path or the remote path. The launcher translates before reading origin.

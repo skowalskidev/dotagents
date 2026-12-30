@@ -104,7 +104,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
-    ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
+    ("allocator-paces-admission-and-records-usage", "No busy machine paces or refuses a start, and per-machine daily usage histograms are recorded nightly."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("browser-first-simulator-for-phone-parts",
@@ -167,11 +167,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
-     "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
-     "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
-     "work, with no daemon or polling loop."),
+     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start, "
+     "with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
-     "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
+     "All priorities favor capable servers, weight RAM, CPU and normalized load. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
     ("allocator-sleep-quiet", "Verified sleep input closes machine and heavy admission until wake and preserves checkpoint ownership."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
@@ -1309,12 +1308,11 @@ def check_ready_machine_hands_queued_work_out() -> None:
 
 
 def check_allocator_paces_admission_and_records_usage() -> None:
-    for test, args in (("admission_pacing.test.py", []), ("usage_history.test.py", []),
-                       ("machine_allocator.test.py", ["AdmissionPacing"])):
+    for test, args in (("usage_history.test.py", []), ("machine_allocator.test.py", ["NoMachineLimits"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     check("usage_history" in (ROOT / "bin" / "nightly_learning.py").read_text(),
-          "the nightly run no longer records usage history or tunes the admission band")
+          "the nightly run no longer records usage history")
 
 
 def check_machine_health_native_and_owner_safe() -> None:
@@ -1446,7 +1444,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         fake = config / "bin" / "native-slot.sh"
         fake.write_text("#!/bin/sh\n"
                         "if [ \"$FAKE_NATIVE_STATE\" = held ]; then printf 'holder=other pid=42 live\\nbooted simulators: none\\n'; "
-                        "else printf 'heavy slot 1 of 3: free\\nheavy slot 2 of 3: free\\nheavy slot 3 of 3: free\\nbooted simulators: none\\n"
+                        "else printf 'heavy slot 1: free\\nbooted simulators: none\\n"
                         "simulators in use: 0 of 1\\nwatchdog: clear\\ndev stacks: 1 of 2 (Docker VM 7.8 GiB): /w/a (a running)\\n'; "
                         "[ \"$FAKE_NATIVE_STATE\" = hot ] && printf 'watchdog: HOT pid=501 SpringBoard cpu=400%% age=300s\\n'; fi\n")
         fake.chmod(0o700)
@@ -1476,7 +1474,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         check("watchdog: HOT pid=501" in hot.stdout,
               "A runaway process flagged by the capacity watchdog was hidden from a web session at start.")
         # A hung capacity read never holds the start: past the wait the last finished read shows, marked.
-        fake.write_text("#!/bin/sh\nsleep 5\nprintf 'heavy slot 1 of 3: free\\n'\n")
+        fake.write_text("#!/bin/sh\nsleep 5\nprintf 'heavy slot 1: free\\n'\n")
         e.update(CLAUDE_PROJECT_DIR=str(project), AGENT_CAPACITY_WAIT_TENTHS="10")
         started = time.monotonic()
         slow = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
@@ -2882,13 +2880,11 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
           + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
-    for key in ("'fill_reserve_slots': 1", "'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
-        check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
     check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
           "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
     par = flat("references/parallelization.md")
     for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
-                     "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
+                     "no daemon, the turn boundary is the clock"):
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
     skill = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
@@ -3214,7 +3210,7 @@ def check_session_state_parts_pass_their_own_tests() -> None:
     check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
     for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
                  "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
-                 "bin/noticed.test.py", "bin/asked_questions.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
+                 "bin/noticed.test.py", "bin/asked_questions.test.py", "bin/overview.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
                  "bin/scenario_preconditions.test.py", "hooks/link-display.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
@@ -3482,32 +3478,6 @@ def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 print(json.dumps([verdicts(1), verdicts(2)]))
 """
-    way = r"""
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
-m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
-sys.path.insert(0, str(m.ROOT / "bin"))
-import machine_allocator as a
-a.read_hold = lambda: {}
-said = ["the first item is here"] * 3
-a.first_here = lambda hold, now: said.pop() if said else None
-a.held_here = lambda now: None
-out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
-a.first_here = lambda hold, now: "it never leaves"
-m._GAVE_WAY = m.shared_seconds()
-out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
-held = ["a step waits"] * 2
-a.first_here, a.held_here, m._GAVE_WAY = lambda hold, now: None, lambda now: held.pop() if held else None, None
-out += [m.give_way(sleep=lambda s: None)]
-def broken(): raise OSError
-a.read_hold, m._GAVE_WAY = broken, None
-print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
-"""
-    gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
-    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 30.0, 0.0]"),
-          "a config check must wait between two criteria for the first item and for a held step, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
-    check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
-    check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
         one, two = json.loads(result.stdout.strip().splitlines()[-1])
@@ -4192,40 +4162,6 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
-GIVE_WAY_S = 1800  # one run waits at most this long in all for the first item; bin/config-land-check.py adds it to its time limit
-_GAVE_WAY = None
-
-
-def shared_seconds():
-    """One number the forked workers share. No lock: two workers adding at once only makes the wait a little longer."""
-    import mmap
-    return memoryview(mmap.mmap(-1, 8)).cast("d")
-
-
-def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
-    """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
-    (bin/machine_allocator.py first_here) or a step of other work is held on it (held_here). Returns the seconds waited; an unreadable hold never holds the run."""
-    global _GAVE_WAY
-    waited = 0.0
-    if _GAVE_WAY is None:
-        _GAVE_WAY = shared_seconds()
-    try:
-        sys.path.insert(0, str(ROOT / "bin"))
-        import machine_allocator
-        while _GAVE_WAY[0] < GIVE_WAY_S:
-            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time()) or machine_allocator.held_here(time.time())
-            if not why:
-                break
-            if not waited:
-                print(f"config check waits between two criteria: {why}", file=sys.stderr, flush=True)
-            sleep(step)
-            waited += step
-            _GAVE_WAY[0] += step / jobs  # the workers wait side by side
-    except Exception:  # noqa: BLE001
-        pass
-    return waited
-
-
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
@@ -4242,11 +4178,9 @@ def run_criterion(cid: str, fn) -> tuple:
 
 
 _POOL_CHECKS: dict = {}
-_POOL_JOBS = 1
 
 
 def _pool_worker(cid: str) -> tuple:
-    give_way(_POOL_JOBS)
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
@@ -4259,11 +4193,8 @@ SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
-    global _GAVE_WAY, _POOL_JOBS
-    _GAVE_WAY, _POOL_JOBS = shared_seconds(), max(1, jobs)
     if jobs <= 1:
         for cid in runnable:
-            give_way()
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
     import multiprocessing

@@ -1,21 +1,17 @@
 #!/usr/bin/env python3
-"""Per-machine, per-day usage histograms and percentiles from the history the fleet already records, and the nightly
-tune of the admission band (bin/admission_pacing.py) from them.
+"""Per-machine, per-day usage histograms and percentiles from the history the fleet already records.
 
   usage_history.py summary [--days 7] [--json]   p50/p90/p99 CPU, RAM and load per vCPU, % of time idle, in the
                                                  target band, saturated and starved (under the band while work
                                                  waited), a 10-bin CPU histogram, admitted and queued counts and
                                                  queue wait, per machine per UTC day
-  usage_history.py tune [--dry-run]              move target_util_low/high one bounded step from the last 7 days
-                                                 and record the change with its evidence (orchestrator_log
-                                                 set-threshold keeps the history); no change without enough data
 
 No daemon and no new store. Sources, all existing: state/machine-health/samples.jsonl (bin/machine_status.py:
 sysstat ten-minute rows on Linux plus every status run), and state/orchestrator-log.jsonl (bin/machine_allocator.py
 `cap` rows at each place/fill/status read, `placement` rows, `rebalance-decision` queue picks, the balancer's
 `observation-sample` rows at each orchestrator wake, and `dispatch`/`wait` queue waits). Readings are averaged into
 ten-minute bins first, so a burst of status reads does not outweigh a quiet hour. The nightly run
-(bin/nightly_learning.py) calls `nightly`, which saves state/machine-health/usage-summary.json and tunes.
+(bin/nightly_learning.py) calls `nightly`, which saves state/machine-health/usage-summary.json.
 """
 import argparse
 import datetime as dt
@@ -27,14 +23,10 @@ from pathlib import Path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 BIN_S = 600
+BAND = (0.60, 0.75)       # CPU share of a machine that works and has room; a reading, no limit
 IDLE_CPU = 10.0          # percent: a bin under this did no real work
 SATURATED_CPU = 90.0     # percent: a bin at or over this, or over the 1.5 load line, is saturated
 OVERLOAD_LOAD = 1.5
-MIN_BINS = 36            # six hours of ten-minute bins before a day counts towards tuning
-TUNE_STEP = 0.05
-TUNE_TRIGGER_PCT = 10.0  # percent of bins saturated (lower the band) or starved (raise it)
-BOUNDS = {'target_util_low': (0.40, 0.70), 'target_util_high': (0.55, 0.90)}
-MIN_GAP = 0.10
 WANTED = ('"t": "cap"', '"t": "placement"', '"t": "rebalance-decision"', '"t": "observation-sample"',
           '"t": "dispatch"', '"t": "wait"')
 
@@ -121,8 +113,6 @@ def read_events(since, samples=None, log=None):
                     readings.append((at, m, 'load_per_vcpu', float(r['load_per_core'])))
                 if isinstance(r.get('cpu_idle_percent'), (int, float)):
                     readings.append((at, m, 'cpu_percent', 100.0 - float(r['cpu_idle_percent'])))
-                if r.get('paced'):
-                    counts.append((at, m, 'paced', 0))
             elif t == 'observation-sample' and str(r.get('part', '')).startswith('balancer/'):
                 m, v = canon(r['part'].split('/', 1)[1]), r.get('values') or {}
                 for src, field in (('cpu_percent', 'cpu_percent'), ('load_per_vcpu', 'load_per_vcpu')):
@@ -154,9 +144,9 @@ def day_of(at):
     return dt.datetime.fromtimestamp(at, dt.timezone.utc).strftime('%Y-%m-%d')
 
 
-def summarize(readings, counts, targets=None):
+def summarize(readings, counts):
     """{machine: {day: stats}} over ten-minute bins. A bin's value is the mean of its readings per field."""
-    low, high = targets or (0.60, 0.75)
+    low, high = BAND
     bins = {}
     for at, machine, field, value in readings:
         if not machine:
@@ -164,7 +154,7 @@ def summarize(readings, counts, targets=None):
         bins.setdefault(machine, {}).setdefault(int(at // BIN_S), {}).setdefault(field, []).append(value)
     queued_bins = {}
     for at, machine, kind, _ in counts:
-        if kind == 'queued' or kind == 'paced':
+        if kind == 'queued':
             queued_bins.setdefault(int(at // BIN_S), set()).add(machine)
     out = {}
     for machine, per_bin in bins.items():
@@ -202,7 +192,6 @@ def summarize(readings, counts, targets=None):
                 'idle_pct': pct(idle), 'band_pct': pct(band), 'saturated_pct': pct(saturated),
                 'starved_pct': pct(starved), 'cpu_hist': hist,
                 'admitted': sum(1 for at, m, k, _ in counts if k == 'admitted' and m == machine and in_day(at)),
-                'paced_reads': sum(1 for at, m, k, _ in counts if k == 'paced' and m == machine and in_day(at)),
                 'queued_decisions': sum(1 for at, m, k, _ in counts if k == 'queued' and in_day(at)),
                 'wait_p50_s': percentile(waits, 50), 'wait_p90_s': percentile(waits, 90),
             })
@@ -210,62 +199,6 @@ def summarize(readings, counts, targets=None):
                 if isinstance(v, float):
                     d[k] = round(v, 2)
     return out
-
-
-def current_targets():
-    try:
-        import machine_allocator
-        t = machine_allocator.thresholds()
-        return t['target_util_low'], t['target_util_high']
-    except Exception:  # noqa: BLE001
-        import admission_pacing
-        return admission_pacing.DEFAULTS['target_util_low'], admission_pacing.DEFAULTS['target_util_high']
-
-
-def tune_decision(summary, targets, today=None):
-    """(new_low, new_high, evidence) or None. Uses days with at least MIN_BINS bins in the last 7: saturation over
-    TUNE_TRIGGER_PCT lowers the band one step (safety first); otherwise starvation (under the band while work
-    waited) over it raises the band one step. Bounded by BOUNDS and a MIN_GAP between low and high."""
-    today = today or dt.datetime.now(dt.timezone.utc).date()
-    first = (today - dt.timedelta(days=7)).isoformat()
-    days = [(m, day, d) for m, per in summary.items() for day, d in per.items()
-            if day >= first and (d.get('bins') or 0) >= MIN_BINS]
-    if not days:
-        return None
-    total = sum(d['bins'] for _, _, d in days)
-    weigh = lambda key: sum((d.get(key) or 0) * d['bins'] for _, _, d in days) / total  # noqa: E731
-    saturated, starved = weigh('saturated_pct'), weigh('starved_pct')
-    low, high = targets
-    if saturated > TUNE_TRIGGER_PCT:
-        delta, why = -TUNE_STEP, 'saturated %.1f%% of %d bins over %d machine-days > %.0f%%' % (
-            saturated, total, len(days), TUNE_TRIGGER_PCT)
-    elif starved > TUNE_TRIGGER_PCT:
-        delta, why = TUNE_STEP, 'starved (CPU under the band while work waited) %.1f%% of %d bins over %d machine-days > %.0f%%' % (
-            starved, total, len(days), TUNE_TRIGGER_PCT)
-    else:
-        return None
-    clamp = lambda key, v: round(min(BOUNDS[key][1], max(BOUNDS[key][0], v)), 2)  # noqa: E731
-    new_low, new_high = clamp('target_util_low', low + delta), clamp('target_util_high', high + delta)
-    if new_high - new_low < MIN_GAP - 1e-9:
-        new_low = round(new_high - MIN_GAP, 2)
-    if (new_low, new_high) == (round(low, 2), round(high, 2)):
-        return None
-    return new_low, new_high, why + '; band %.2f-%.2f -> %.2f-%.2f' % (low, high, new_low, new_high)
-
-
-def tune(summary, dry_run=False):
-    targets = current_targets()
-    decision = tune_decision(summary, targets)
-    if not decision or dry_run:
-        return decision
-    import orchestrator_log
-    low, high, why = decision
-    # Order keeps low < high on every intermediate write.
-    keys = [('target_util_high', high), ('target_util_low', low)] if high > targets[1] else \
-           [('target_util_low', low), ('target_util_high', high)]
-    for key, value in keys:
-        orchestrator_log.set_threshold(key, value, 'nightly usage histogram: ' + why)
-    return decision
 
 
 def render(summary):
@@ -278,11 +211,11 @@ def render(summary):
             top = max(d['cpu_hist']) or 1
             hist = ''.join(blocks[min(7, int(7 * c / top))] if c else '·' for c in d['cpu_hist'])
             out.append('%s %s bins=%d CPU p50/p90/p99 %s/%s/%s%% [%s] | idle %s%% band %s%% sat %s%% starved %s%% | '
-                       'load p90 %s | RAM p90 %s%% | disk max %s%% | admitted %d queued %d paced %d | wait p50/p90 %s/%ss'
+                       'load p90 %s | RAM p90 %s%% | disk max %s%% | admitted %d queued %d | wait p50/p90 %s/%ss'
                        % (machine, day, d['bins'], fmt(d['cpu_p50']), fmt(d['cpu_p90']), fmt(d['cpu_p99']), hist,
                           fmt(d['idle_pct']), fmt(d['band_pct']), fmt(d['saturated_pct']), fmt(d['starved_pct']),
                           '?' if d['load_p90'] is None else '%.2f' % d['load_p90'], fmt(d['ram_p90']),
-                          fmt(d['disk_max']), d['admitted'], d['queued_decisions'], d['paced_reads'],
+                          fmt(d['disk_max']), d['admitted'], d['queued_decisions'],
                           fmt(d['wait_p50_s']), fmt(d['wait_p90_s'])))
     return '\n'.join(out)
 
@@ -291,7 +224,7 @@ def build(days=7, now_ts=None):
     import time
     now_ts = now_ts or time.time()
     readings, counts = read_events(now_ts - days * 86400)
-    return summarize(readings, counts, current_targets())
+    return summarize(readings, counts)
 
 
 def save(summary):
@@ -303,13 +236,10 @@ def save(summary):
 
 
 def nightly():
-    """Save the 7-day summary and tune the band once; one printable line."""
+    """Save the 7-day summary; one printable line."""
     summary = build(7)
     save(summary)
-    decision = tune(summary)
-    return ('usage history: %d machines, %d machine-days; admission band %s'
-            % (len(summary), sum(len(v) for v in summary.values()),
-               'unchanged' if not decision else decision[2]))
+    return 'usage history: %d machines, %d machine-days' % (len(summary), sum(len(v) for v in summary.values()))
 
 
 def main(argv=None):
@@ -318,16 +248,11 @@ def main(argv=None):
     s = sub.add_parser('summary')
     s.add_argument('--days', type=float, default=7)
     s.add_argument('--json', action='store_true')
-    tn = sub.add_parser('tune')
-    tn.add_argument('--dry-run', action='store_true')
     sub.add_parser('nightly')
     a = ap.parse_args(argv)
     if a.cmd == 'summary':
         summary = build(a.days)
         print(json.dumps(summary, indent=1) if a.json else render(summary))
-    elif a.cmd == 'tune':
-        decision = tune(build(7), dry_run=a.dry_run)
-        print('no change' if not decision else ('would set ' if a.dry_run else 'set ') + decision[2])
     else:
         print(nightly())
     return 0

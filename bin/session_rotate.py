@@ -1958,7 +1958,7 @@ def capacity_of(session: str, tree: set) -> tuple:
 
     def own(owner):
         return bool(session) and gate.session_prefix(str(owner)) == session[:8]
-    leases = [lease for lease in (gate.read_state(root, slot=s) for s in gate.SLOTS) if lease]
+    leases = [lease for lease in (gate.read_state(root, slot=s) for s in gate.slots(root)) if lease]
     held = ['a heavy lease (build, walk or test run)'] * any(own(x['owner']) or x['pid'] in tree for x in leases)
     held += ['a simulator'] * any(own(owner) for owner in gate.read_claims(root).values())
     return held, ['a dev stack'] * any(own(x['owner']) for x in gate.read_stack_leases(root).values())

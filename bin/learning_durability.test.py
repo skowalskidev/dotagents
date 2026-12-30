@@ -110,10 +110,10 @@ with tempfile.TemporaryDirectory() as temp:
         dict(held, id="h8", target="", target_text="", quote="pause everything today", supersedes=["all"])]
     inside(home, f"import decision_ledger as d; from pathlib import Path; [d.append(Path({str(repo)!r}), r) for r in {rows!r}]")
     limits = home / ".agents/state/allocator-thresholds.json"
-    limits.write_text(json.dumps({"values": {"prs_in_work": 20, "park_batch": 20, "fill_reserve_slots": 2}, "history": [
+    limits.write_text(json.dumps({"values": {"prs_in_work": 20, "park_batch": 20, "busy_idle_percent": 2}, "history": [
         {"at": "2026-01-01T00:00:00Z", "key": "prs_in_work", "from": 4, "to": 20, "evidence": "Simon typed that twenty is right"},
         {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "key": "park_batch", "from": 4, "to": 20, "evidence": "For tonight, typed by Simon"},
-        {"at": "2026-01-01T00:00:00Z", "key": "fill_reserve_slots", "from": 1, "to": 2, "evidence": "Simon typed that two is right"}]}))
+        {"at": "2026-01-01T00:00:00Z", "key": "busy_idle_percent", "from": 1, "to": 2, "evidence": "Simon typed that two is right"}]}))
     memory = home / ".claude/projects/p/memory"
     memory.mkdir(parents=True)
     (memory / "a.md").write_text("---\nname: a\ndescription: use the other provider for today\n---\n")
@@ -131,13 +131,13 @@ with tempfile.TemporaryDirectory() as temp:
     check(after == {"switch_orders": "off", "subscriptions": [{"provider": "anthropic", "plan": "A"}, {"provider": "openai", "plan": "B"}]}, f"{after}")
     kept = list((home / ".local/state/agents/backups").glob("*.json"))
     check(len(kept) == 1 and json.loads(kept[0].read_text()) == plans and kept[0].stat().st_mode & 0o777 == 0o600, f"a copy is kept: {kept}")
-    check(json.loads(limits.read_text())["values"] == {"park_batch": 20, "fill_reserve_slots": 2}, "tonight is not over yet, and a number without a reader is gone")
+    check(json.loads(limits.read_text())["values"] == {"park_batch": 20, "busy_idle_percent": 2}, "tonight is not over yet, and a number without a reader is gone")
     late = swept(home, "--end", days=31)
     gone = [line for line in late.splitlines() if line.startswith("ENDS")]
     check(len(gone) == 4 and all(any(w in line for line in gone) for w in (others["h2"], others["h3"], "pause everything today", "For tonight")), f"a pause and a limit for tonight end: {late}")
     check("STAYS decision hold" in late and all(q in late for q in ("don't merge 12 yet", "9 don't start yet, tonight", "until the review is in",
           *(others[i] for i in ("h4", "h5", "h6", "h7")))), f"a hold on a merge, money, access or production stands a month later: {late}")
-    check(json.loads(limits.read_text())["values"] == {"park_batch": 4, "fill_reserve_slots": 2}, "the limit is back at the number before that night")
+    check(json.loads(limits.read_text())["values"] == {"park_batch": 4, "busy_idle_percent": 2}, "the limit is back at the number before that night")
     reasons = inside(home, f"import decision_ledger as d; from pathlib import Path; print([r['cancel_reason'] for r in d.replay(Path({str(repo)!r})).values() if r['status'] == 'cancelled'])")
     check(others["h2"] in reasons and others["h3"] in reasons, f"his own words are the reason: {reasons}")
     check("0 end" in swept(home, days=31), "nothing ends twice")

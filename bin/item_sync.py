@@ -14,7 +14,7 @@ program writes each change through to the database and takes over what another m
 Which profile: boundaries.side() reads the folder and the names in an item. One that names the work of two profiles, or has no clear side, stays
 in its file and is counted; so does one with a password or key. Every other profile's items are only counted, never printed.
 Two changes of one item: a write names the revision it read. One that is late gets the newer row back and is merged field by field. Where
-both sides changed the same field, the machine that works on the item wins, and the other version stays in `item_was` for 30 days.
+both sides changed the same field, the machine that works on the item wins; the other version stays in `item_was` for 30 days, a promise's not.
 An item that left its file is marked as gone, never deleted. A file that is missing, empty or cannot be read says nothing about its items,
 and a file that lost over half of more than 20 items at once stops the pass: both change nothing in the database.
 On for the profiles named in `items` beside pg_service.conf, one a line; without it nothing here runs.
