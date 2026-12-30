@@ -2905,6 +2905,43 @@ def local_install_contract():
 local_install_contract()
 
 
+def smoke_looks_its_deploy_up_contract():
+    """A row made again after its merge had no deploy on record, so its smoke could not pass although the deploy was green."""
+    import guarded_rollback
+    from unittest.mock import patch
+    day=ob.DELIVERY_FROM+17*3600
+    iso=dt.datetime.fromtimestamp(day,dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    with tempfile.TemporaryDirectory() as raw:
+        root=Path(raw).resolve()/'again'
+        (root/'.context').mkdir(parents=True)
+        for args in (('init','-q'),('remote','add','origin','https://github.com/o/again.git')):
+            subprocess.run(['git','-C',str(root),*args],check=True,capture_output=True)
+        with patch.object(ob,'register'):
+            ob.note_product_merges(root,[dict(number=1,headRefOid='1'*40,mergedAt=iso,url='https://github.com/o/again/pull/1')])
+        readable=[]
+        def gh(args):
+            if not readable:
+                raise RuntimeError('gh: not found')
+            if '/pulls/' in args[1]:
+                return dict(body='## Deploy TLDR\n\n1. Smoke: open the window.\n',base=dict(ref='main'),merge_commit_sha='a'*40)
+            return dict(workflow_runs=[dict(id=7,name='deploy',path='deploy.yml',head_sha='a'*40,status='completed',conclusion='success',
+                                            created_at=iso,updated_at=iso)] if 'head_sha='+'a'*40 in args[1] else [])
+        def smoke():
+            try:
+                return ob.product_smoke(root,1,'pass','the window opened and showed the list',day+2000)
+            except ValueError as error:
+                return str(error)
+        with patch.object(guarded_rollback,'github',return_value=gh),patch.dict(os.environ,XDG_STATE_HOME=raw+'/state'):
+            said=smoke()
+            check('no successful deploy on record' in said and 'RuntimeError' in said,f'an unreadable repository did not refuse: {said}')
+            readable.append(True)
+            said=smoke()
+            check(said=='#1 smoke pass recorded',f'a green deploy was not looked up at the smoke: {said}')
+
+
+smoke_looks_its_deploy_up_contract()
+
+
 def delivery_contract():
     """A merged PR without a frozen plan is verified from its own Deploy TLDR: the deploy that carried its merge
     succeeded and its Smoke was recorded. Replays the PR of 22 Dec 2026 whose smoke reads the next scheduled run."""
