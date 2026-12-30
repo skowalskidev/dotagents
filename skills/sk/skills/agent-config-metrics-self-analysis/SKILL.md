@@ -24,8 +24,8 @@ insight, now driven by data instead of a sample of one.
    /usr/bin/python3 ~/.agents/bin/config-metrics.py --days 30 --html
    ```
    Expect a scoreboard of every part, then `Hook denials — top 3 reasons per guard`, then the path of
-   the HTML dashboard (`~/.agents/logs/config-metrics.html`). It loads the canonical parts list from
-   `contracts/config_contracts.py` (so a newly-added part is always included) and reads usage from
+   the HTML dashboard (`~/.agents/logs/config-metrics.html`). It takes the parts from the
+   tracked files (so a newly-added part is always included) and reads usage from
    the transcripts in `~/.claude/projects`. Use `--days 0` for every transcript (10 GB scale: run it in
    the background).
 

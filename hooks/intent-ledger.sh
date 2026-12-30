@@ -1752,7 +1752,7 @@ then rerun gate PASS; or record BLOCKED." >&2; exit 2
     # What did not run is written by the program, so the record is right whatever the reason says.
     case "$reason" in *"Not run:"*) ;; *)
       if [ -n "$miss" ]; then reason="${reason:+$reason; }Not run: $miss"
-      elif [ "$status" = PASS ] && [ -z "$LIGHT_WAIVED" ]; then reason="${reason:+$reason; }All stages ran"; fi ;;
+      elif [ "$status" = PASS ] && [ -z "$LIGHT_WAIVED" ] && [ "${reason#*All stages ran}" = "$reason" ]; then reason="${reason:+$reason; }All stages ran"; fi ;;
     esac
   fi
   reason="$(gate_reason "$reason" "$tier" "$LIGHT_WAIVED")"

@@ -2,7 +2,7 @@
 
 Eleven KPIs govern this config and every product or PR its agents build. The first three retain their
 priority order; observability and reuse strengthen them. Every change is judged against all of them, and none is ever
-dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails when this file loses one.
+dropped, renamed or traded away silently: the second reader of a landing reads every removed line.
 
 1. **Ask coverage.** Every clause Simon asked for is checked against the result and built, without
    him asking twice or running a journey check himself.
@@ -273,7 +273,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Build on giants | Custom-over-upstream review findings (hand-rolled logic a model feature, SDK or library covers) per PR, last 7 days | ≤ 0.1 | `/sk:ship-review` records each with `kpi.py reuse-finding`; `bin/kpi.py reuse` → `findingsPerPr`, recorded as `t=reuse-findings` |
 | Ask coverage | Asks whose intended outcome was observed in real use before close / asks declared done | = 100% | `bin/kpi.py units` → `outcomes.observedBeforeCloseRatio`, intent-ledger per-ask verdicts joined to private `outcome`/`observe` records; the observed-outcome hand-back check in `bin/obligations.py` |
 | Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
-| Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | `hooks/intent-ledger.sh note reconcile` refuses fewer verdict lines than asks |
+| Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | the session itself: it compares every ask with the result before it finishes |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
 | Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` records matches; `bin/routing_check.py` supplies deferred context; `bin/kpi.py` measures it per session and per window |
 | Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | intent-ledger reconciliation and the close-session workflow verify each verdict; unresolved work remains in deferred next-input context |
@@ -299,7 +299,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Speed | Repeated identical checks (same command, same inputs) | = 0 | `bin/kpi.py` → `speed.repeatedChecks` (the practice: an input-hash cache, as [Turborepo](https://turborepo.dev/docs/core-concepts/caching) and Nx do) |
 | Speed | Config landing lag: a `config-update/*` branch's last commit to landed on origin/main, p90 minutes over 7 days | ≤ 30 | the one marshal (`bin/config_land_queue.py`) lands enqueued branches serially and records each lag; `config_land_queue.py lag` reports it; `hooks/config-status.sh` warns at SessionStart when a finished branch waits over 1 h |
 | Speed | Minutes the first item waited for a machine, last day | = 0 | `bin/finish_time.py` summary per machine → `kpi.py day line`; the hold is `machine_allocator.first_here` |
-| Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them; `bin/reply_shape.py` holds a time for the first item that was never added up |
+| Speed | Promised times past twice their measured sum, without a named step | = 0 | `finish_time.py timetable --at` refuses them |
 | Business | Share of heavy-step time used by the first three items | up | `bin/finish_time.py` summary → `kpi.py day line` |
 | Speed | Subagents per small request (≤ 5 edits) | ≤ 0.1 | quick-path routing in `hooks/task-intake.sh` |
 

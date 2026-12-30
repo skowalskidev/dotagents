@@ -56,10 +56,9 @@ skill commits + pushes those changes safely.
    `git -C "$sync_root" commit -F <file>`. The shell interprets `-m` and heredocs (a backtick runs, a
    `$VAR` expands) and it fails SILENTLY, which is why `~/.agents/references/git-pr-deploy.md` makes
    `-F` absolute at any length. That catalog also owns the subject and body shape — read it there
-   rather than composing a message from scratch. Two hooks gate the result: `.githooks/commit-msg`
-   rejects a non-conforming subject, and the pre-commit hook runs `gitleaks` (or the grep fallback)
-   and **blocks on any secret**. If either blocks, surface the reason to Simon and fix it; never
-   bypass with `--no-verify`, which skips the secret gate too.
+   rather than composing a message from scratch. The pre-commit hook runs `gitleaks` (or the grep fallback)
+   and **blocks on any secret**. If it blocks, surface the reason to Simon and fix it; never
+   bypass with `--no-verify`, which skips the secret gate.
 5. **Land:** follow the worktree flow below for a config-update branch. For an already integrated
    live change, push its verified destination without changing another branch by assumption.
 6. **Confirm in sync:** verify the landed branch and `origin/main` have zero commits on either side,

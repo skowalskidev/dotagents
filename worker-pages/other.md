@@ -26,7 +26,7 @@ This file is deliberately thin. My instructions are split for SRP/DRY and to kee
   - `agent-hosts.md` — native host wiring, visible fleet Claude login and verified account handback, Claude-only external worktree lifecycle, subscription-only Codex billing and update timing, and lean long-running sessions (newest Claude Code, in-place session rotation `bin/session_rotate.py`, workers at lower CPU priority).
   - `remote-machine-setup.md` — set up and verify a remote Linux agent box (`/sk:setup-remote-machine-copilot`), stable tailnet access, unattended startup, scheduled Herdr updates, and fold setup learnings in after end-to-end verification; a lost Claude or Codex subscription login is flagged at every SessionStart (`agent_runtime.py subscriptions`).
 
-  - `config-writing-standard.md` — how every line of this config is written: DO-led, banned hedge words, the DEFAULT/NUMBER/TEST rule, the mission format. Enforced by `hooks/config-contract.test.py`.
+  - `config-writing-standard.md` — how every line of this config is written: DO-led, the DEFAULT/NUMBER/TEST rule, vague words, the mission.
 
   - The `sk` skills (esp. `/sk:work-full-detailed-workflow`) point at these same catalogs, so a rule has ONE home.
 

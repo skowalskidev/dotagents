@@ -2287,9 +2287,7 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   A subagent's automatic Skill receipt lands on the HEAD of whatever checkout its last Bash `cd`/`git -C`
   named, often the parent's, so the parent ledger reads `Not run` for work that ran. A duplicate
   receipt is harmless; a missing one costs a BLOCKED gate. The parent records PASS only on a sha whose
-  `stages` output the worker returned. TEST: every ship-worker brief carries the block verbatim, and
-  `hooks/config-contract.test.py` fails a block missing the `receipt` command, the `stages` call or the
-  final head (the fix for three PRs recorded BLOCKED "Not run" after their workers ran review, judges,
+  `stages` output the worker returned. TEST: every ship-worker brief carries the block verbatim (the fix for three PRs recorded BLOCKED "Not run" after their workers ran review, judges,
   CI and the landing checker, and for two more whose workers shipped a fix head with no receipt on it).
 - **DO tell a worker to run `intent-ledger.sh receipt <stage> <dir>` only right after invoking that
   stage skill on that head** (the Skill tool, or on Codex the runtime-mapped read of its SKILL.md,

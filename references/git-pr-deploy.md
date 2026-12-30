@@ -39,8 +39,7 @@ from another worker committed with a one-line label fix, then amended out).
 
 ## The shape of the message
 
-`~/.agents/.githooks/commit-msg` enforces the subject line in the config repo and rejects anything
-that fails it. Everywhere else the same standard applies without a hook to catch you.
+A subject somebody can read in a one-line log. No program checks it.
 
 **Subject:** `<type>(<scope>): <imperative description>`
 

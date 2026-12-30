@@ -1,12 +1,8 @@
 # How every line of this config is written
 
-The one standard for `rules/*.md`, `references/*.md`, every `SKILL.md`, and the `mission` and
-`criteria` fields in `contracts/config_contracts.py`.
+The one standard for `rules/*.md`, `references/*.md` and every `SKILL.md`.
 
-Read it before writing or editing any of them. `hooks/config-contract.test.py` enforces the
-mechanical half; the rest is on you.
-
-WHY: a rule nobody polices is a suggestion, so the mechanical half is tested.
+Read it before writing or editing any of them. No program checks the wording; the second reader of the landing does.
 
 ## The shape of every instruction
 
@@ -134,9 +130,6 @@ the one Simon wrote, which is precisely the failure the rule predicts.
 TEST: the new skill names no sibling's step by number, and any mechanic two parts share
   appears in exactly one file.
 
-`hooks/config-contract.test.py`
-now fails on a paragraph that appears in two config files.
-
 DO apply this standard to `KPIS.md` and `CLAUDE.md` too.
 DO keep the full rule in one place, and point to it from every other place that needs it.
 DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.
@@ -161,20 +154,17 @@ These do not, and are the exact drivel this standard exists to stop:
 - "Ask what decision the user makes from this block." — instructs a deliberation, not an act.
 - "Be careful with X." — names a feeling.
 
-## Banned words, because each one hides the missing number
+## Vague words, because each one hides the missing number
 
-**DON'T use: should, consider, try to, where possible, as appropriate, be careful, be mindful,
+**DON'T lean on: should, consider, try to, where possible, as appropriate, be careful, be mindful,
 generally, typically, ideally, aim to, prefer (without a number), make sure to think about.**
 **DO replace each with the number or the imperative it is standing in for.** "Prefer shorter" becomes
 "at most 40 words". "Be careful with X" becomes "DO X. DON'T Y."
 
-`config-contract.test.py` fails any `mission` or `criteria` string containing one of these.
-
 ## Missions
 
-**DO write each `mission` as the OUTCOME the part produces, in one sentence, naming who benefits and
-what changes for them.**
-**DON'T restate what the part IS — that is `purpose`, and it already exists one field above.**
+**DO open each part with its mission: the OUTCOME it produces, in one sentence, naming who benefits and
+what changes for them.** It stands in the part itself (a page's first lines, a program's docstring), nowhere else.
 TEST: read a proposed diff against the mission and say "this serves it" or "this trades against it".
 A mission that cannot decide that is not a mission.
 

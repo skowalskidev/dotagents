@@ -265,9 +265,9 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
   instruction is followed more reliably than a prohibition. Write it so Claude does the right thing
   proactively on the next run, not so it recognizes the mistake after making it.
 - **Write every line to `~/.agents/references/config-writing-standard.md`.** It is the one standard for
-  rules, references, skills and the contract registry: DO-led, a DON'T only where the wrong way is the
-  default, the three things a rule must state, the banned hedge words, and the mission format. Read it
-  before writing. `hooks/config-contract.test.py` fails what breaks its mechanical half.
+  rules, references and skills: DO-led, a DON'T only where the wrong way is the
+  default, the three things a rule must state, the vague words, and the mission. Read it
+  before writing.
 - **Write it as a checkable instruction**: `references/config-writing-standard.md` § The three things a rule must state. If you cannot name the
   test, you have not found the rule yet.
 
@@ -297,7 +297,7 @@ A learning from one task must leave the skill usable for **any** task. Generaliz
 - **Ground every factual claim against its source before you write it — never restate from memory.**
   When the new text asserts a measured figure, a threshold, or how another part behaves ("superspeed
   buys ~33s", "the gate caps at 7 findings", "skill X does Y"), open the source that owns that fact —
-  the other skill's SKILL.md, its `contracts/config_contracts.py` entry, the `references/*.md` catalog,
+  the other skill's SKILL.md, the program's docstring, the `references/*.md` catalog,
   or the measurement log — and quote what it actually says. TEST: every number and every "part X does
   Y" line in the change traces to a file you opened THIS run. This is the rule the ~33s slip broke:
   a fixed ~33s advantage of the parallel harness over in-session agents got written up as if it capped
@@ -383,9 +383,6 @@ they grow with the config, so this is part of applying the edit, not a follow-up
 
 **Update alongside the edit:**
 
-- **`contracts/config_contracts.py`** — a NEW config part needs an entry (what it's for, what must
-  stay true). A CHANGED part whose guarantees moved needs its criteria updated. The suite fails both
-  ways: a part with no entry, and an entry naming a file that no longer exists.
 - **`contracts/routing_scenarios.py`** — a new skill needs a scenario saying how Simon would ask for
   it, in his words. A changed `description` needs its scenario re-checked. A new hook or a changed
   `settings.json` matcher needs a `HOOK_ROUTING` case, including the awkward variants (the
@@ -405,9 +402,8 @@ takes seconds; a miss costs a whole land-check cycle):
 |---|---|
 | a skill `description:` | `skills-frontmatter-is-portable` (at most 1024 characters), `routing-every-skill-is-reachable-in-simons-words` |
 | `README.md` | `repro-readme-counts-are-live` (every named path exists from the repo root) |
-| `contracts/config_contracts.py` | `contracts-no-vague-language-in-contracts` (a command name such as `should-move` counts) |
 | a `settings.json` hook matcher | `routing-hooks-fire-for-the-tools-they-target` |
-| `rules/*.md` | the rules budget (`wc -c rules/*.md` at most 70,000) and any criterion naming the edited section |
+| `CLAUDE.md`, `rules/*.md`, `KPIS.md` | `structure-every-rule-has-a-row` (`python3 bin/config_text.py map --refresh` rewrites the pages a worker starts with) |
 
 TEST: no land check fails on one of these criteria (the fix for six land cycles lost on a description
 over 1024 characters twice, a README path, a vague word, a section pointer and a hook routing row,

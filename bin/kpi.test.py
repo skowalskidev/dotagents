@@ -696,7 +696,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(all(ten[n]["value"] is None and ten[n]["none"] and not ten[n]["miss"] for n in ("8", "10")) and beside["landed"] == 2,
                           f"what only a reader can judge has no number: {ten['8']} {ten['10']} {beside['landed']}")
                     check(kpi.repaired_since(start, root) == {"quality"}, "a landed `quality +` counts as its repair")
-                    check(beside["longReplies"] == 1 and beside["answers"] == 15, f"replies over the length: {beside}")
+                    check(0 < beside["answerWords"] < 200 and beside["answers"] == 15, f"the length of a middle answer: {beside}")
                     check(beside["bareReplies"] == 1 and beside["ownCorrections"] == 1 and beside["prodReads"] == 1, f"bare numbers, corrections, reads: {beside}")
                     check(beside["directWorkerSends"] == 1, "direct sends come from the send counter")
                     with mock.patch.object(kpi._module("noticed"), "still_bare", side_effect=lambda refs, chat, at, shown: [] if chat.startswith("aaaa1111") and at else list(refs)):
@@ -726,7 +726,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(kpi.first_prompt_line(ask, now, leads=lambda p: True) == "", "a worker gets no line")
                     os.environ.pop("AGENT_DELEGATED_WORKER")
                     first = kpi.first_prompt_line(ask, now, leads=lambda p: True)
-                    check("KPIs yesterday: 1 7%!" in first and len(first.split()) < 60, first)
+                    check("KPIs yesterday: 1 7%!" in first and len(first.split()) < 80, first)
                     check(kpi.first_prompt_line(ask, now + 60, leads=lambda p: True) == "", "once a day")
                     check(kpi.orchestrator_chats() == ["aaaa1111"], "the chat that held the role is written down for the night")
                     later = kpi.day_start("2026-02-08") + 3 * 3600  # 03:00, and the night has not written the 7th

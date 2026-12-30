@@ -395,7 +395,7 @@ def chat_day(path, start, end):
     requests = [r for r in session_metrics(path, own_text, offset) or []
                 if r["t"] and start <= r["t"] < end and not r["brief"]]
     said, woke = [], []
-    out = {"replies": 0, "bareReplies": 0, "ownCorrections": 0, "prodReads": 0, "longReplies": None, "answers": None}
+    out = {"replies": 0, "bareReplies": 0, "ownCorrections": 0, "prodReads": 0, "answerWords": None, "answers": None}
     with open(path, "rb") as f:
         f.seek(offset)
         for raw in f:
@@ -434,8 +434,8 @@ def chat_day(path, start, end):
             f.seek(offset)
             found = [(kind, words) for iso, kind, words in closings(line.decode("utf-8", "replace") for line in f)
                      if start <= (_parse_ts(iso) or 0) < end]
-        out["answers"] = sum(kind == "answer" for kind, _ in found)
-        out["longReplies"] = sum(kind == "answer" and words > reply_shape.BODY_WORDS for kind, words in found)
+        lengths = sorted(words for kind, words in found if kind == "answer")
+        out["answers"], out["answerWords"] = len(lengths), lengths[len(lengths) // 2] if lengths else 0
     return {"requests": requests, "said": said, **out}
 
 
@@ -525,8 +525,7 @@ def shared_readings(start, end, root=CONFIG, state=None):
     out[8], out[10] = (_reading(n, none="the reader of each landing judges it") for n in (8, 10))
     try:
         import config_text
-        twice = config_text.RULE_LISTS["two-owners"][1]
-        out[9] = _reading(9, sum(map(twice, config_text.read_rule_map(root)[2])))
+        out[9] = _reading(9, len(config_text.twice(root)))
     except (OSError, ValueError, KeyError, SystemExit) as e:
         out[9] = _reading(9, unread=f"rule map: {type(e).__name__}")
     return out
@@ -604,7 +603,7 @@ def day(date=None, record=False, orchestrator=(), now=None, root=CONFIG):
         rows.append({"t": "day-kpi", "day": date, "chat": path.stem, "orchestrator": lead,
                      "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now or time.time())),
                      "requests": len(got["requests"]), "ten": chat_readings(got, shared),
-                     "beside": {"replies": got["replies"], "answers": got["answers"], "longReplies": got["longReplies"],
+                     "beside": {"replies": got["replies"], "answers": got["answers"], "answerWords": got["answerWords"],
                                 "bareReplies": got["bareReplies"], "ownCorrections": got["ownCorrections"],
                                 "stopHolds": stops, "checksPer100Calls": round(100 * sum(r["checks"] for r in got["requests"]) / max(1, sum(r["tools"] for r in got["requests"]))),
                                 "prodReads": got["prodReads"],

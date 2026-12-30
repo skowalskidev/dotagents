@@ -62,7 +62,7 @@ ITEM = re.compile(r'\s*(?:[-*+]|\d+[a-z]?[.)])\s')
 LIST_BYTES = 1500  # a lead line and its short list are one rule; a longer list is one rule per item
 SAME_WORDS = 0.5   # how alike two opening texts are for the same rule with changed words
 STEPS = ('start', 'plan', 'build', 'test', 'review', 'merge', 'after merge', 'end')
-ROW_KEYS = ('file', 'text', 'hash', 'topic', 'owner', 'enforced_by', 'needed_by', 'step')
+ROW_KEYS = ('file', 'text', 'hash', 'topic', 'owner', 'needed_by', 'step')
 
 
 def rule_pieces(text):
@@ -121,19 +121,12 @@ def rule_units(text):
     return [(line, kind, said, len(piece.encode())) for line, kind, said, piece in rule_pieces(text)]
 
 
-def role_pages(root):
-    """{role: the page it reads at its start}, from the one list of roles."""
-    roles = json.loads((Path(root) / 'contracts/agent_roles.json').read_text())['roles']
-    return {r['role']: 'skills/sk/skills/' + r['skill'] + '/SKILL.md' for r in roles}
-
-
 def rule_lines(root):
-    """[{file, text, hash, line, kind, bytes}] of every rule, in page order. KPIS.md loads at no start: its marked lines only."""
+    """[{file, text, hash, line}] of every rule each session loads at its start, in page order."""
     root = Path(root)
-    pages = ['CLAUDE.md', *sorted('rules/' + p.name for p in (root / 'rules').glob('*.md')), 'KPIS.md', *role_pages(root).values()]
-    return [{'file': page, 'text': said[:80], 'hash': hashlib.sha256(said.encode()).hexdigest()[:12], 'line': line, 'kind': kind, 'bytes': size}
-            for page in pages for line, kind, said, size in rule_units((root / page).read_text())
-            if page != 'KPIS.md' or kind != 'text']
+    pages = ['CLAUDE.md', *sorted('rules/' + p.name for p in (root / 'rules').glob('*.md'))]
+    return [{'file': page, 'text': said[:80], 'hash': hashlib.sha256(said.encode()).hexdigest()[:12], 'line': line}
+            for page in pages for line, _, said, _ in rule_units((root / page).read_text())]
 
 
 def read_rule_map(root):
@@ -150,11 +143,10 @@ def read_rule_map(root):
 
 def write_rule_map(root, topics, always, rows):
     import atomic_file
-    head = {'_doc': 'One row per rule of the pages every agent or one role reads at its start, and per marked line of KPIS.md. '
-                    'After a change to one of those pages: python3 bin/config_text.py map --refresh. "read": false marks a row nobody has read yet.',
+    head = {'_doc': 'Which page of worker-pages/ holds each rule every session loads. After a change to CLAUDE.md or rules/: '
+                    'python3 bin/config_text.py map --refresh.',
             'always': always, 'topics': topics}
-    order = ROW_KEYS + ('part', 'read')
-    lines = [json.dumps({k: row[k] for k in order if k in row}, ensure_ascii=False) for row in rows]
+    lines = [json.dumps({k: row[k] for k in ROW_KEYS if k in row}, ensure_ascii=False) for row in rows]
     atomic_file.write_text(Path(root) / RULE_MAP, json.dumps(head, ensure_ascii=False, indent=1)[:-2] + ',\n "rows": [\n' + ',\n'.join(lines) + '\n]}\n')
 
 
@@ -184,7 +176,8 @@ def owner_problem(root, owner):
 def rule_map_problems(root):
     """Every reason the map does not say what the pages say; [] when it does."""
     topics, always, rows = read_rule_map(root)
-    lines, roles = rule_lines(root), set(role_pages(root))
+    lines = rule_lines(root)
+    roles = {r['role'] for r in json.loads((Path(root) / 'contracts/agent_roles.json').read_text())['roles']}
     have = Counter((r['file'], r['hash']) for r in rows)
     want = Counter((r['file'], r['hash']) for r in lines)
     errors = [f"{r['file']}:{r['line']}: no row for \"{r['text']}\"" for r in lines if have[r['file'], r['hash']] < want[r['file'], r['hash']]]
@@ -196,7 +189,6 @@ def rule_map_problems(root):
             wrong += [] if row['step'] in STEPS else ['unknown step ' + row['step']]
             wrong += [] if row['needed_by'] and set(row['needed_by']) <= roles | {'all'} else ['unknown role in ' + str(row['needed_by'])]
             wrong += [p for p in (owner_problem(root, o) for o in row['owner']) if p]
-            wrong += [] if row['enforced_by'] == 'nothing' or (Path(root) / row['enforced_by']).is_file() else ['no file ' + row['enforced_by']]
             if row['topic'] in always and row['file'].startswith('rules/') and row['needed_by'] != ['all']:
                 wrong.append(f"topic {row['topic']} belongs in every role's start text")
         errors += [f"{row.get('file')}: \"{row.get('text')}\": {w}" for w in wrong]
@@ -204,12 +196,11 @@ def rule_map_problems(root):
 
 
 def _mend(root, row):
-    """A heading that was renamed or moved, or a check that is gone, never needs a hand edit."""
+    """A heading that was renamed or moved never needs a hand edit."""
     owners = []
     for owner in row['owner']:
         page, _, section = owner.partition(' § ')
         if owner_problem(root, owner):
-            row['read'] = False
             near = difflib.get_close_matches(section, _headings(root, page) or [], 1, SAME_WORDS)
             others = [str(p.relative_to(root)) for p in sorted(Path(root).glob('references/*.md'))
                       if section and not owner_problem(root, f'{p.relative_to(root)} § {section}')]
@@ -217,14 +208,11 @@ def _mend(root, row):
                      else page if _headings(root, page) is not None else '')
         owners += [owner] if owner and owner not in owners else []
     row['owner'] = owners
-    if row['enforced_by'] != 'nothing' and not (Path(root) / row['enforced_by']).is_file():
-        row.update(enforced_by='nothing', read=False)
-        row.pop('part', None)
 
 
 def refresh_rule_map(root):
     """Bring the rows to the pages as they are now; returns what changed. The class of a rule stays when it moved
-    or only its words changed; a new rule starts as needed by all and enforced by nothing until somebody reads it."""
+    or only its words changed; a new rule starts as needed by all."""
     root = Path(root)
     topics, always, old = read_rule_map(root)
     lines, said = rule_lines(root), []
@@ -248,8 +236,7 @@ def refresh_rule_map(root):
         if ratio >= SAME_WORDS and took[i] is None and n not in used:
             took[i] = left[n]
             used.add(n)
-            said.append(f"new words: {lines[i]['file']}:{lines[i]['line']}: \"{left[n]['text']}\" -> \"{lines[i]['text']}\""
-                        + ('' if left[n]['enforced_by'] == 'nothing' else f"; check that {left[n]['enforced_by']} still acts on it"))
+            said.append(f"new words: {lines[i]['file']}:{lines[i]['line']}: \"{left[n]['text']}\" -> \"{lines[i]['text']}\"")
     said += [f"gone: {r['file']}: \"{r['text']}\"" for n, r in enumerate(left) if n not in used]
     rows = []
     for i, line in enumerate(lines):
@@ -257,8 +244,8 @@ def refresh_rule_map(root):
         if not row:
             near = next((r for r in reversed(rows) if r['file'] == line['file']), None) or \
                 next((r for r in took[i:] if r and r['file'] == line['file']), None) or {'topic': next(iter(topics)), 'step': 'start'}
-            row = {'topic': near['topic'], 'owner': [line['file']], 'enforced_by': 'nothing', 'needed_by': ['all'], 'step': near['step'], 'read': False}
-            said.append(f"new: {line['file']}:{line['line']}: \"{line['text']}\" (topic {row['topic']} from its neighbour, nobody has read it yet)")
+            row = {'topic': near['topic'], 'owner': [line['file']], 'needed_by': ['all'], 'step': near['step']}
+            said.append(f"new: {line['file']}:{line['line']}: \"{line['text']}\" (topic {row['topic']} from its neighbour)")
         row['owner'] = [line['file'] if o == row.get('file') else o for o in row['owner']]
         row.update({k: line[k] for k in ('file', 'text', 'hash')})
         _mend(root, row)
@@ -368,89 +355,31 @@ def write_worker_pages(root):
     return ['written: ' + problem.split(': ')[0] for problem in problems]
 
 
-def log_refresh(said, problems, rows):
-    """Counts only, for the readings after a landing; a log that cannot be written never stops the command."""
-    try:
-        import orchestrator_log
-        kinds = Counter(line.split(':')[0] for line in said)
-        orchestrator_log._append([dict(t='rule-map', at=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'), rules=len(rows), problems=len(problems),
-                                       unread=sum(r.get('read') is False for r in rows), new=kinds['new'], new_words=kinds['new words'],
-                                       moved=kinds['moved'], gone=kinds['gone'])], orchestrator_log.log_path())
-    except Exception:  # noqa: BLE001 - side work
-        return
-
-
-def mapped_rules(root):
-    """The rows with what only the page knows now: line, kind and bytes."""
-    lines = {}
-    for line in rule_lines(root):
-        lines.setdefault((line['file'], line['hash']), []).append(line)
-    return [{**row, **lines[row['file'], row['hash']].pop(0)} for row in read_rule_map(root)[2]]
-
-
 def always_loaded(page):
     return page == 'CLAUDE.md' or page.startswith('rules/')
 
 
-RULE_LISTS = {
-    'without-owner': ('rules without an owner', lambda r: not r['owner']),
-    'start-only': ('rules whose only home is a page every agent loads', lambda r: r['owner'] and all(map(always_loaded, r['owner']))),
-    'two-owners': ('rules with two owners', lambda r: len(r['owner']) > 1),
-    'unenforced': ('rules nobody enforces', lambda r: r['enforced_by'] == 'nothing'),
-    'part': ('rules enforced in part', lambda r: r.get('part')),
-    'unread': ('rows nobody has read yet', lambda r: r.get('read') is False),
-}
-
-
-def never_needed(root, rows, role):
-    """The rules of the role's start text that the role never needs."""
-    own = role_pages(root)[role]
-    return [r for r in rows if (always_loaded(r['file']) or r['file'] == own)
-            and not {'all', role} & set(r['needed_by'])]
-
-
-def show_rule_map(root, wanted='', role=''):
-    rows = mapped_rules(root)
-    show = lambda r: f"  {r['file']}:{r['line']} [{r['topic']}] {r['text']}"
-    if role:
-        wasted = never_needed(root, rows, role)
-        return [f"{len(wasted)} rules, {sum(r['bytes'] for r in wasted):,} bytes a {role} loads and never needs"] + [show(r) for r in wasted]
-    if wanted:
-        title, test = RULE_LISTS[wanted]
-        picked = [r for r in rows if test(r)]
-        return [f'{len(picked)} {title}'] + [show(r) + (' <- ' + '; '.join(r['owner']) if wanted == 'two-owners' else '') for r in picked]
-    out = [f'{len(rows)} rules'] + [f'{sum(1 for r in rows if test(r))} {title} (--list {name})' for name, (title, test) in RULE_LISTS.items()]
-    for name in role_pages(root):
-        wasted = never_needed(root, rows, name)
-        out.append(f"{len(wasted)} rules, {sum(r['bytes'] for r in wasted):,} bytes a {name} loads and never needs (--role {name})")
-    out.append('topic: rules, bytes every agent loads at its start')
-    size = lambda t: sum(r['bytes'] for r in rows if r['topic'] == t and always_loaded(r['file']))
-    out += [f"  {t}: {sum(r['topic'] == t for r in rows)}, {size(t):,}" for t in sorted({r['topic'] for r in rows}, key=lambda t: (-size(t), t))]
-    return out
+def twice(root):
+    """The rules that stand whole on two pages."""
+    return [r for r in read_rule_map(root)[2] if len(r['owner']) > 1]
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
-    rule_map = commands.add_parser('map', help='every rule with its topic, owner, enforcer, readers and step')
+    rule_map = commands.add_parser('map', help='the rules that stand on two pages')
     rule_map.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     rule_map.add_argument('--refresh', action='store_true', help='bring the rows to the pages as they are now')
-    rule_map.add_argument('--check', action='store_true', help='exit 1 when a rule has no row')
-    rule_map.add_argument('--list', choices=RULE_LISTS, default='')
-    rule_map.add_argument('--role', default='', help='the rules this role loads and never needs')
+    rule_map.add_argument('--check', action='store_true', help='exit 1 when the pages a worker starts with are older than the rules')
     args = parser.parse_args(argv)
-    if args.role and args.role not in role_pages(args.root):
-        parser.error('--role is one of ' + ', '.join(role_pages(args.root)))
     if args.refresh:
         said = refresh_rule_map(args.root)
         print('\n'.join((said or ['the map was up to date']) + write_worker_pages(args.root)))
     problems = rule_map_problems(args.root) or worker_page_problems(args.root)
-    if args.refresh and said:
-        log_refresh(said, problems, read_rule_map(args.root)[2])
     if problems:
         parser.exit(1, '\n'.join(problems) + '\nRun: python3 bin/config_text.py map --refresh\n')
     if not args.refresh and not args.check:
-        print('\n'.join(show_rule_map(args.root, args.list, args.role)))
+        print('\n'.join(f"{r['file']}: {r['text']} <- {'; '.join(r['owner'])}" for r in twice(args.root)))
     return 0
 
 

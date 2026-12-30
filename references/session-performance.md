@@ -484,11 +484,11 @@ A number no log or chat holds reads `unread` with its reason, never 0 and never 
 | 6 | points marked match by someone else | 100% | the marks of `ask_audit.py works`, which refuses the builder's own; an unmarked point is no match |
 | 7 | business picks showing LTV:CAC and revenue per user | 100% | the newest `kpi_verdict.py replies` row |
 | 8 | words lost without a reason | 0 | no number: the reader of each landing judges it |
-| 9 | rules written twice | 0 | rows of `contracts/rule_map.json` with two owners (`config_text.py map --list two-owners`) |
+| 9 | rules written twice | 0 | rules every session loads that stand whole on a second page (`config_text.py map`) |
 | 10 | the whole list held together | all | no number: the reader of each landing judges it |
 | 11 | tool calls that repeat a check on unchanged files, or ask a running job again | at most 1% | the chat |
 
-Beside the ten, per chat: share of replies to him over 120 words (`reply_shape.py`), replies with a bare PR
+Beside the ten, per chat: words of a middle answer to him (`reply_shape.py`), replies with a bare PR
 number, own corrections, stop holds, production reads by command; for the Orchestrator, direct worker sends
 (`state/agent-door`). `kpi.py day line` prints the line with `works in real use: X of Y`
 (`references/contracts-and-outcomes.md` § Works in real use). It reaches the Orchestrator's chat at the first
