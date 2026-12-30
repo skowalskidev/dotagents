@@ -1403,31 +1403,34 @@ def calls_of(path):
     return path.read_text().splitlines() if path.exists() else []
 
 
-def test_a_land_check_defers_its_suite_while_a_priority_is_held():
-    """Simon's priority is front of the line: with a live grant the land check starts no suite on this machine,
-    posts one status line naming the priority, and exits 75 after its wait; once the grant clears it lands."""
+SLEEP_ORDER = json.dumps({"quiet": True, "until": None})
+
+
+def test_a_land_check_defers_its_suite_only_for_his_sleep_order():
+    """His sleep order starts no suite on this machine: one status line names it, and the check exits 75 after its wait.
+    Once it is over the landing goes, beside a live priority too: that one only gets more of the processor."""
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
         wt = repo.worktree("prio", "q.txt")
         digest = repo.digest(wt)
         capacity = Path(repo.env()["AGENT_LAND_CAPACITY_ROOT"])
         lc = [sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity)]
-        env = repo.env()
         subprocess.run([*lc, "prioritize", "--owner", "914113e1", "--minutes", "30", "--workspace", "/"],
-                       env=env, check=True, capture_output=True, text=True)
+                       env=repo.env(), check=True, capture_output=True, text=True)
+        hold = Path(tmp) / "hold.json"
+        hold.write_text(SLEEP_ORDER)
         calls = Path(tmp) / "calls"
         before = repo.origin_main()
-        held = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0")
+        held = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0", AGENT_HEAVY_HOLD_FILE=str(hold))
         check(held.returncode == mod.EXIT_LOCK_TIMEOUT and not calls.exists(),
-              f"priority: a suite started or the exit was not 75: {held.returncode} {held.stderr!r}")
-        check(held.stderr.count("waits as background work: Simon's priority 914113e1") == 1
-              and "DEFERRED" in held.stderr, f"priority: no single status line naming the priority: {held.stderr!r}")
-        check(repo.origin_main() == before, "priority: a deferred landing still pushed")
-        subprocess.run([*lc, "prioritize", "--owner", "914113e1", "--clear"], env=env, check=True,
-                       capture_output=True, text=True)
-        landed = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0")
+              f"sleep order: a suite started or the exit was not 75: {held.returncode} {held.stderr!r}")
+        check(held.stderr.count("config suite waits: machine quiet by verified sleep order") == 1
+              and "DEFERRED" in held.stderr, f"sleep order: no single status line naming it: {held.stderr!r}")
+        check(repo.origin_main() == before, "sleep order: a deferred landing still pushed")
+        hold.unlink()
+        landed = repo.run(wt, "--reviewed", digest, STUB_SUITE_CALLS=str(calls), AGENT_LAND_YIELD_MAX_MIN="0", AGENT_HEAVY_HOLD_FILE=str(hold))
         check(landed.returncode == 0 and calls.exists() and repo.origin_main() != before,
-              f"priority: the landing did not run once the grant cleared: {landed.stderr!r}")
+              f"a landing did not run beside a live priority: {landed.stderr!r}")
 
 
 def test_a_non_home_machine_refuses_to_land():
@@ -2293,7 +2296,7 @@ class GitHubFixture:
         self.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets"]}))
         self.calls, self.visibility, self.conclusion, self.states = [], "PUBLIC", "success", ["queued", "in_progress", "completed"]
         self.broken, self.change, self.printed, self.carrier, self.message = False, lambda parts: parts, "", "", ""
-        self.logs, self.left, self.kept, self.blips, self.late = [], {}, False, 0, 0
+        self.logs, self.left, self.kept, self.blips = [], {}, False, 0
 
     def write(self, name, text):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2341,8 +2344,7 @@ class GitHubFixture:
             self.logs = self.job_logs()
             return json.dumps({"jobs": [{"id": i, "conclusion": "success"} for i in range(len(self.logs))]})
         if args[1].endswith("/logs"):
-            self.late -= 1
-            return "2026-01-01T00:00:00Z setting up\n" if self.late >= 0 else self.logs[int(args[1].split("/")[-2])]
+            return self.logs[int(args[1].split("/")[-2])]
         carrier = args[1].partition("head_sha=")[2]
         if carrier in self.left:  # a run a killed lander left behind
             return json.dumps({"workflow_runs": [{"id": 9, "head_sha": carrier, "status": self.left[carrier]}]})
@@ -2497,11 +2499,10 @@ def test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branc
             check(fx.calls[0][:2] == ("repo", "view") and len(fx.calls) > 1, f"{label}: GitHub was never asked: {fx.calls}")
 
 
-def test_logs_that_are_not_there_yet_when_the_run_ends_are_read_again():
-    with github_fixture() as fx:  # 30 Dec 2026: every criterion had passed, and the suite ran once more on the overloaded Mac
-        fx.late = 1
-        result = fx.run()
-        check(result is not None and result.returncode == 0, f"a late log cost the whole run: {fx.said}")
+def test_a_criterion_named_twice_is_a_whole_result():
+    with github_fixture() as fx:  # 30 Dec 2026: every small landing began again on the overloaded Mac, for one name that stood twice
+        result = fx.run(["--only-id", "alpha", "--only-id", "gamma", "--only-id", "alpha"])
+        check(result is not None and result.returncode == 0, f"a name that stands twice cost the whole run: {fx.said}")
 
 
 def test_a_finished_run_is_read_again_after_a_failed_read():
@@ -2594,8 +2595,8 @@ def test_a_github_run_has_twenty_minutes_from_its_push():
 
 
 def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
-    """A real priority grant: a whole GitHub result needs no turn and a free server none; nothing starts on this machine
-    while the priority is held."""
+    """A real sleep order: a whole GitHub result needs no turn and a free server none; nothing starts on this machine
+    while it stands."""
     catalog = ["alpha", "beta", "gamma"]
 
     def run(github, held, server=None):
@@ -2617,7 +2618,8 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
             capacity.mkdir(mode=0o700)
             (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
             env = dict(AGENT_LAND_CAPACITY_ROOT=str(capacity), LOCAL_CAPACITY_PRESSURE_JSON=str(capacity / "pressure.json"),
-                       AGENT_LAND_SUITE_HOST="" if server else "github", AGENT_LAND_SUITE_GITHUB="")
+                       AGENT_LAND_SUITE_HOST="" if server else "github", AGENT_LAND_SUITE_GITHUB="",
+                       AGENT_HEAVY_HOLD_FILE=str(capacity / "hold.json"))
             with patch.dict(os.environ, env), patch.object(mod, "supports_exact_ids", return_value=True), \
                     patch.object(mod, "local_suite", local), patch.object(mod, "remote_suite", remote), \
                     patch.object(mod, "suite_host", return_value=server or "github"), \
@@ -2625,9 +2627,7 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
                     patch.object(mod, "remote_machines", return_value=[server] if server else []), \
                     patch.object(mod, "refuses", return_value=None), contextlib.redirect_stderr(io.StringIO()):
                 if held:
-                    subprocess.run([sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity), "prioritize",
-                                    "--owner", "914113e1", "--minutes", "30", "--workspace", "/"], check=True,
-                                   capture_output=True, text=True)
+                    (capacity / "hold.json").write_text(SLEEP_ORDER)
                 try:
                     with mod.landing_lock(str(fx.tmp / "landing.lock"), 5, {"root": str(fx.root), "branch": "b"}):
                         return mod.run_suite(str(fx.root), timeout=30).returncode, started
@@ -2635,13 +2635,13 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
                     return "waits", started
     green = "".join(f"PASS  {c}\n" for c in catalog)
     left = green.replace("PASS  beta", "FAIL  beta")
-    for label, how, want in (("a whole result, priority held", (green, True), (0, [])),
-                             ("no result, priority held", (None, True), ("waits", [])),
-                             ("leftovers, priority held", (left, True), ("waits", [])),
-                             ("no result, a free server, priority held", (None, True, "box"), (0, ["box"])),
-                             ("no result, no priority", (None, False), (0, ["here"])),
-                             ("leftovers, no priority", (left, False), (0, ["here"])),
-                             ("no result, a server, no priority", (None, False, "box"), (0, ["box"]))):
+    for label, how, want in (("a whole result, sleep order", (green, True), (0, [])),
+                             ("no result, sleep order", (None, True), ("waits", [])),
+                             ("leftovers, sleep order", (left, True), ("waits", [])),
+                             ("no result, a free server, sleep order", (None, True, "box"), (0, ["box"])),
+                             ("no result, no order", (None, False), (0, ["here"])),
+                             ("leftovers, no order", (left, False), (0, ["here"])),
+                             ("no result, a server, no order", (None, False, "box"), (0, ["box"]))):
         got = run(*how)
         check(got == want, f"{label}: {got}, not {want}")
     with github_fixture() as fx:  # what GitHub left last time does not start here beside its next run
@@ -2684,8 +2684,8 @@ def test_githubs_whole_result_is_reused_for_the_same_commit_and_criteria_only():
         check(ran and result is not None, f"a partial result was kept: {ran} {fx.said}")
 
 
-def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice():
-    """run(): the leftovers of a GitHub run meet a real priority grant under a lock. The lander waits in place, with no
+def test_a_sleep_order_is_waited_for_with_no_lock_and_github_is_not_run_twice():
+    """run(): the leftovers of a GitHub run meet a real sleep order under a lock. The lander waits in place, with no
     lock, starts over with GitHub's kept result and ends green; an exit 75 would have used one of the queue's attempts."""
     catalog = ["alpha", "beta", "gamma"]
     real = mod.yield_to_priority
@@ -2694,14 +2694,14 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
         capacity = fx.tmp.resolve() / "capacity"
         capacity.mkdir(mode=0o700)
         (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
-        grant = [sys.executable, str(HERE / "local-capacity.py"), "--root", str(capacity), "prioritize", "--owner", "914113e1", "--workspace", "/"]
+        hold = capacity / "hold.json"
         waits, here = [], []
 
         def turn(probe=False):
             if probe:
                 return real(probe=True)
             waits.append(mod._HELD)
-            subprocess.run([*grant, "--clear"], check=True, capture_output=True, text=True)
+            hold.unlink()
 
         def local(root, *options, timeout):
             if "--selection-json" in options:
@@ -2712,13 +2712,13 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
         def landing():
             with mod.landing_lock(str(fx.tmp / "landing.lock"), 5, {"root": str(fx.root), "branch": "b"}):
                 return mod.run_suite(str(fx.root), timeout=30).returncode
-        env = {"AGENT_LAND_CAPACITY_ROOT": str(capacity), "LOCAL_CAPACITY_PRESSURE_JSON": str(capacity / "pressure.json"),
+        env = {"AGENT_HEAVY_HOLD_FILE": str(hold), "AGENT_LAND_CAPACITY_ROOT": str(capacity), "LOCAL_CAPACITY_PRESSURE_JSON": str(capacity / "pressure.json"),
                "AGENT_IDENTITY_FILE": str(fx.identity), "AGENT_LAND_GITHUB_POLL_S": "0.01",
                "AGENT_LAND_SUITE_GITHUB": "", "AGENT_LAND_SUITE_HOST": "github"}
         with patch.dict(os.environ, env), patch.object(mod, "gh", fx.gh), patch.object(mod, "main", landing), \
                 patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
                 patch.object(mod, "remote_machines", return_value=[]), patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
-            subprocess.run([*grant, "--minutes", "30"], check=True, capture_output=True, text=True)
+            hold.write_text(SLEEP_ORDER)
             code = mod.run()
         views = sum(call[:2] == ("repo", "view") for call in fx.calls)
         check(code == 0 and waits == [0] and len(here) == 1, f"waited in place: exit {code}, waits {waits}, ran here {here} {said.getvalue()}")
@@ -2935,7 +2935,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
@@ -2960,7 +2960,7 @@ def main():
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
-             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
+             test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read, test_a_criterion_named_twice_is_a_whole_result, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names,
              test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
              test_a_runner_runs_its_share_of_the_commit_it_was_given, test_logs_that_hold_something_private_are_deleted_and_count_as_no_result,
@@ -2968,7 +2968,7 @@ def main():
              test_what_a_killed_lander_left_goes_with_its_logs_at_the_next_run, test_a_github_run_has_twenty_minutes_from_its_push,
              test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines,
              test_githubs_whole_result_is_reused_for_the_same_commit_and_criteria_only,
-             test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice]
+             test_a_sleep_order_is_waited_for_with_no_lock_and_github_is_not_run_twice]
     if len(sys.argv) == 1:
         return in_parts(len(tests))
     part = int(sys.argv[1])
