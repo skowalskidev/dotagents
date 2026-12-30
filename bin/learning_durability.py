@@ -58,6 +58,14 @@ STATE_CUE = re.compile(
     re.I)
 
 
+PAUSE_CUE = re.compile(r"\bpaus(e|ing)\b|\bbefore the re(start|boot)\b", re.I)
+# A hold that names one of these holds back a merge, production, money, access or a message: no date ends it.
+GUARDED = re.compile(
+    r"#\d|\b(prs?|pull requests?|merg\w*|deploy\w*|ship\w*|releas\w*|land(s|ed|ing)?|push\w*|prod|production|live|money|pay\w*|stripe|refund\w*"
+    r"|pric\w*|charg\w*|spend\w*|buy\w*|credits?|billing|access|log ?ins?|passwords?|secrets?|permissions?|keys?|send\w*|messag\w*|e-?mails?|slack"
+    r"|repl(y|ies)|post\w*|delet\w*|publish\w*|clos(e|ed|ing)|keep\b.*\bopen)\b", re.I)
+
+
 def cues(text: str) -> list:
     """[(kind, matched words)] for every deciding-word hint in the candidate, task scope first."""
     out = []
@@ -118,10 +126,24 @@ def line(row: dict) -> str:
 OWN_LIMITS = ("floor_pct_left", "workers_floor_pct_left", "reserve_role")   # a plan's own numbers: one number holds for all since
 
 
+def pause_over(row: dict) -> bool:
+    """Whether this hold only paused our own work and its time is over: the time its words name, or a week for a pause or an old
+    "tonight". Never one that names what GUARDED lists."""
+    import decision_ledger as ledger
+    import quota_resume
+    words, at = f"{row.get('quote') or ''} {row.get('target_text') or ''}", ledger._instant(str(row.get("ts") or ""))
+    if (row.get("action") != "hold" or row.get("status") != "recorded" or row.get("kind") == "standing" or row.get("pr") or row.get("every") or not at
+            or str(row.get("condition") or "now") not in ("now", "when_done") or GUARDED.search(words)):
+        return False
+    old = time.time() - at.timestamp() > quota_resume.OCCASION_S and (TIME_CUE.search(words) or PAUSE_CUE.search(words))
+    return bool(old or ledger.hold_over(row))
+
+
 def standing() -> list:
     """[{"kind", "date", "words", "ends", "why"}] for every order that stands here. `ends`: it only limits our own work and its
     occasion is over; everything else stays and is for the lead to read."""
     sys.path.insert(0, str(CODE / "bin"))
+    import ask_audit
     import decision_ledger
     import machine_allocator
     import obligations
@@ -130,9 +152,9 @@ def standing() -> list:
     rows, read = [], quota_resume.read_json
     until = lambda row: "ends by itself " + time.strftime("%d %b %H:%M", time.localtime(row["until"]))  # noqa: E731
 
-    def add(kind, words, at="", ends=False, why="stays until he lifts it"):
+    def add(kind, words, at="", ends=False, why="stays until he lifts it", **target):
         rows.append({"kind": kind, "date": time.strftime("%Y-%m-%d", time.localtime(at)) if isinstance(at, (int, float)) else str(at)[:10],
-                     "words": " ".join(str(words).split()), "ends": ends, "why": why})
+                     "words": " ".join(str(words).split()), "ends": ends, "why": why, **target})
 
     data = read(subscription_balance.subs_path(), {}) or {}
     for plan in data.get("subscriptions", []):
@@ -155,16 +177,23 @@ def standing() -> list:
         if row and (row.get("until") or time.time() + 1) > time.time() and row.get("quiet") is not False:
             add(kind, row.get("reason") or f"{row.get('machine', '')} is quiet", row.get("at") or row.get("ordered_at") or "",
                 why=until(row) if row.get("until") else "stays until he lifts it")
-    for change in ((read(quota_resume.home() / "state" / "allocator-thresholds.json", {}) or {}).get("history") or []):
-        if re.search(r"\b(simon|typed)\b", str(change.get("evidence")), re.I):
-            add("threshold", f"{change.get('key')} {change.get('to')}: {change.get('evidence')}", change.get("at", ""))
+    in_force = {change.get("key"): change for change in (read(thresholds(), {}) or {}).get("history") or []}
+    for key, change in in_force.items():
+        said, at = str(change.get("evidence")), decision_ledger._instant(str(change.get("at") or ""))
+        if re.search(r"\b(simon|typed)\b", said, re.I):
+            until_then = at and ask_audit.span_end({"type": "hold", "quote": said, "t": at.timestamp()})
+            over = bool(until_then and time.time() > until_then)
+            add("threshold", f"{key} {change.get('to')}: {said}", change.get("at", ""), ends=over, threshold=(key, change.get("from")),
+                why=f"his words name its time, and it is over; back to {change.get('from')}" if over else "stays until he lifts it")
     for root in sorted({Path(ledger).parent.parent for ledger in obligations.registered()}):
         if not (root / decision_ledger.STORE).exists():
             continue
         for row in decision_ledger.replay(root).values():
             if row.get("status") in ("recorded", "active", "pending"):
+                over = pause_over(row)
                 add(f"{row.get('kind') if row.get('kind') == 'standing' else 'decision'} {row.get('action')}",
-                    f"{row.get('pr') or ''} {row.get('quote')}", row.get("ts", ""))
+                    f"{row.get('pr') or ''} {row.get('quote')}", row.get("ts", ""), ends=over, decision=(root, row["id"]),
+                    why="it paused our own work, and its time is over" if over else "stays until he lifts it")
     for path in sorted(Path.home().glob(".claude*/projects/*/memory/*.md")):
         found = re.search(r"^description:(.*)$", path.read_text(errors="replace"), re.M)
         if found and cues(found[1]):
@@ -172,9 +201,22 @@ def standing() -> list:
     return rows
 
 
-def end_occasions() -> str:
-    """Take the numbers, notes and words whose occasion is over out of the private plan list; a copy of it is kept. Returns its path."""
+def thresholds() -> Path:
+    import quota_resume
+    return quota_resume.home() / "state" / "allocator-thresholds.json"
+
+
+def end_occasions(over_rows: list) -> str:
+    """End what the sweep found over: a hold and a threshold get a closing row in their own record, with the words as its reason; the
+    numbers, notes and words in the private plan list go out of it, and a copy of the list is kept. Returns its path."""
+    import decision_ledger
+    import orchestrator_log
     import subscription_balance
+    for row in over_rows:
+        if row.get("decision"):
+            decision_ledger.append(row["decision"][0], {"t": "cancel", "id": row["decision"][1], "pause_over": True, "reason": "its time is over: " + row["words"][:300]})
+        if row.get("threshold"):
+            orchestrator_log.set_threshold(*row["threshold"], "the time it was set for is over", str(thresholds()))
     source, kept = subscription_balance.subs_path(), Path.home() / ".local/state/agents/backups"
     kept.mkdir(parents=True, exist_ok=True)
     copy = kept / time.strftime("subscriptions-before-sweep-%d%b-%H%M%S.json")
@@ -198,7 +240,7 @@ def sweep(end: bool) -> int:
     for row in sorted(rows, key=lambda r: (not r["ends"], r["kind"], r["date"])):
         print(f"{'ENDS ' if row['ends'] else 'STAYS'} {row['kind']} | {row['date'] or 'no date'} | {row['words'][:300]} | {row['why']}")
     over = sum(r["ends"] for r in rows)
-    print(f"{over} end, {len(rows) - over} stay. " + (f"Ended; the list as it was: {end_occasions()}" if end and over else
+    print(f"{over} end, {len(rows) - over} stay. " + (f"Ended; the plan list as it was: {end_occasions([r for r in rows if r['ends']])}" if end and over else
                                                        "Nothing was changed" + ("; --end ends the first group." if over else ".")))
     return 0
 

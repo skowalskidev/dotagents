@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 os.environ["CLAUDE_HAIKU_JUDGE"] = "off"  # offline: the cue fallback, no model call
@@ -100,6 +101,26 @@ with tempfile.TemporaryDirectory() as temp:
     held = {"t": "decision", "id": "h1", "session": "s", "action": "hold", "target": "12", "target_text": "", "exclude": [],
             "condition": "now", "quote": "don't merge 12 yet", "supersedes": [], "open_before": []}
     inside(home, f"import decision_ledger as d; from pathlib import Path; d.append(Path({str(repo)!r}), {held!r})")
+    others = {"h2": "I want to pause everything and continue with the work tonight", "h3": "pause all except the remote parts", "h4": "wait, verify it first",
+              "h5": "don't deploy tonight", "h6": "pause the refund work", "h7": "pause it, no access for them today"}
+    # The hold on 9 stays with its pull request. The pause in h8 set aside an earlier merge order in another project.
+    rows = [dict(held, id=i, target="", target_text="the work", quote=q) for i, q in others.items()] + [
+        dict(held, id="h9", target="9", quote="don't start yet, tonight"),
+        dict(held, id="h10", target="", target_text="everything", quote="pause it all until the review is in", condition="until the review is in"),
+        dict(held, id="h8", target="", target_text="", quote="pause everything today", supersedes=["all"])]
+    away = home / "away"
+    (away / ".context").mkdir(parents=True)
+    (away / ".context/intent-ledger.md").write_text("")
+    subprocess.run(["git", "init", "-q", str(away)], check=True)
+    with open(home / ".agents/state/obligation-ledgers.txt", "a") as fh:
+        fh.write(f"{away}/.context/intent-ledger.md\n")
+    early = dict(held, id="m1", action="merge", target="5", quote="merge 5", ts="2026-01-01T00:00:00Z")
+    inside(home, f"import decision_ledger as d; from pathlib import Path; d.append(Path({str(away)!r}), {early!r})")
+    inside(home, f"import decision_ledger as d; from pathlib import Path; [d.append(Path({str(repo)!r}), r) for r in {rows!r}]")
+    limits = home / ".agents/state/allocator-thresholds.json"
+    limits.write_text(json.dumps({"values": {"prs_in_work": 20, "ram_pct": 9}, "history": [
+        {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "key": "prs_in_work", "from": 4, "to": 20, "evidence": "For tonight, typed by Simon"},
+        {"at": "2026-01-01T00:00:00Z", "key": "ram_pct", "from": 5, "to": 9, "evidence": "Simon typed that nine is right"}]}))
     memory = home / ".claude/projects/p/memory"
     memory.mkdir(parents=True)
     (memory / "a.md").write_text("---\nname: a\ndescription: use the other provider for today\n---\n")
@@ -117,8 +138,18 @@ with tempfile.TemporaryDirectory() as temp:
     check(after == {"switch_orders": "off", "subscriptions": [{"provider": "anthropic", "plan": "A"}, {"provider": "openai", "plan": "B"}]}, f"{after}")
     kept = list((home / ".local/state/agents/backups").glob("*.json"))
     check(len(kept) == 1 and json.loads(kept[0].read_text()) == plans and kept[0].stat().st_mode & 0o777 == 0o600, f"a copy is kept: {kept}")
+    check(json.loads(limits.read_text())["values"]["prs_in_work"] == 20, "tonight is not over yet")
     late = swept(home, "--end", days=31)
-    check("STAYS decision hold" in late and "don't merge 12 yet" in late and "0 end" in late, f"a merge hold stands a month later: {late}")
+    gone = [line for line in late.splitlines() if line.startswith("ENDS")]
+    check(len(gone) == 4 and all(any(w in line for line in gone) for w in (others["h2"], others["h3"], "pause everything today", "For tonight")), f"a pause and a limit for tonight end: {late}")
+    check("STAYS decision hold" in late and all(q in late for q in ("don't merge 12 yet", "9 don't start yet, tonight", "until the review is in",
+          *(others[i] for i in ("h4", "h5", "h6", "h7")))), f"a hold on a merge, money, access or production stands a month later: {late}")
+    check(json.loads(limits.read_text())["values"] == {"prs_in_work": 4, "ram_pct": 9}, "the limit is back at the number before that night")
+    reasons = inside(home, f"import decision_ledger as d; from pathlib import Path; print([r['cancel_reason'] for r in d.replay(Path({str(repo)!r})).values() if r['status'] == 'cancelled'])")
+    check(others["h2"] in reasons and others["h3"] in reasons, f"his own words are the reason: {reasons}")
+    check("0 end" in swept(home, days=31), "nothing ends twice")
+    left = inside(home, f"import decision_ledger as d; from pathlib import Path; print([r['id'] for r in d.status_decisions([Path({str(repo)!r}), Path({str(away)!r})])])")
+    check("h1" in left and "m1" not in left, f"a merge order the ended pause set aside stays set aside: {left}")
 
 if FAILS:
     print("FAIL\n" + "\n".join(FAILS))

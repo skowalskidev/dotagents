@@ -952,7 +952,7 @@ def status_decisions(roots):
     """Read-only repository view. A later sibling veto can withdraw an existing finite order."""
     records = [(root, row) for root in roots for row in replay(Path(root)).values()]
     controls = [(root, row, _instant(row.get('ts'))) for root, row in records
-                if row.get('action') in ('hold', 'cancel') and row.get('status') == 'recorded'
+                if row.get('action') in ('hold', 'cancel') and (row.get('status') == 'recorded' or row.get('pause_over'))
                 and row.get('kind') != 'standing']
     result = []
     for root, order in records:
@@ -1073,6 +1073,8 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
                 out[e["id"]].pop("stopped", None)
             out[e["id"]]["status"] = "cancelled"
             out[e["id"]]["cancel_reason"] = str(e.get("reason") or "")
+            if e.get("pause_over"):  # the pause of our own work ended by its time; a merge order it set aside stays set aside
+                out[e["id"]]["pause_over"] = True
         elif t == "carry" and e.get("id") in out and out[e["id"]]["action"] == "merge" and (
                 out[e["id"]]["status"] in ("pending", "queued")
                 or (e.get("consolidation") is True and out[e["id"]]["status"] == "superseded")
@@ -3280,7 +3282,7 @@ def supersede_prs(root: Path, originals: list, replacement: str | None) -> dict:
             if exact_scope and d["action"] == "merge" and d["pr"] in closed and binds(d, d["pr"]) and (d["status"] in ("pending", "queued", "superseded")
                     or d["status"] == "cancelled" and carriable(d)):
                 # A global hold also covers orders retired for closure before that hold arrived.
-                held = any(h["action"] in ("hold", "cancel") and h["status"] == "recorded" and not h["pr"]
+                held = any(h["action"] in ("hold", "cancel") and (h["status"] == "recorded" or h.get("pause_over")) and not h["pr"]
                            and ("all" in h.get("supersedes", []) or d["id"] in h.get("supersedes", [])
                                 or not h.get("supersedes") and not h.get("target_text"))
                            for h in states[index + 1:])
