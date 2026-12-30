@@ -4507,20 +4507,20 @@ def forward_list_contract():
     whole = ob.write_message(root, 's1', at, 'add the export button, merge #4100 and is the page live?', 't7', str(chat))
     row = stored(root)[whole]
     check((row['state'], row['owner'], row['part'], row['since']) == ('open', 't7', 0, at), f'the whole message is a row at once: {row}')
-    check(ob.write_parts(root, whole, [dict(part('add the export button', prs=[4100]), list='yes'), dict(part('merge #4100', prs=[4100]), list='no'), part('is the page live?', 'question')]) == 3, 'three parts')
+    check(ob.write_parts(root, whole, [dict(part('add the export button', prs=[4100]), does=['work']), dict(part('merge #4100', prs=[4100]), does=['merges']), part('is the page live?', 'question')]) == 3, 'three parts')
     rows = stored(root)
     check(rows[whole]['state'] == 'superseded' and [rows[f'{whole}-{n}']['item'] for n in (1, 2, 3)] == ['add the export button', 'merge #4100', 'is the page live?'],
           'the parts replace the one row')
     check([rows[f'{whole}-{n}']['pr'] for n in (1, 2, 3)] == ['', '4100', ''] and all(rows[f'{whole}-{n}']['owner'] == 't7' for n in (1, 2, 3)), 'only the bare order hangs on the merge')
     check([(rows[f'{whole}-{n}'].get('task'), rows[f'{whole}-{n}'].get('unsure')) for n in (1, 2, 3)] == [('add the export button', None), (None, None), (None, None)], 'only the thing to do is a task')
     with patch.object(ob, 'store_roots', return_value=[root]):
-        check(ob.typed_words(f'{whole}-1') == ('add the export button', 'add the export button, merge #4100 and is the page live?') and ob.typed_words('nothing') is None, 'his words and the message around them')
+        check([ob.typed_words(i) for i in (f'{whole}-1', f'{whole}-2', f'{whole}-3', whole, 'nothing')] == ['add the export button', None, None, None, None], 'only his words of the plain work, no merge order beside it')
     check(ob.write_parts(root, whole, [part('again')]) == 0 and len(stored(root)) == 4, 'a second listing adds nothing')
     check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
           and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')
     second = ob.write_message(root, 's1', at + 90, 'maybe a blue menu, then send it to the team and merge #4100 #4101, send the pictures of #4100 to the client, fix #4100 then merge it', 't7', str(chat))
-    ob.write_parts(root, second, [part('maybe a blue menu'), dict(part('send it to the team'), list='no'), dict(part('merge #4100 #4101', prs=[4100, 4101]), list='no'), dict(part('send the pictures of #4100 to the client', prs=[4100]), list='no'),
-                                   dict(part('fix #4100 then merge it', prs=[4100]), list='no')])
+    ob.write_parts(root, second, [part('maybe a blue menu'), dict(part('send it to the team'), does=['writes']), dict(part('merge #4100 #4101', prs=[4100, 4101]), does=['merges']), dict(part('send the pictures of #4100 to the client', prs=[4100]), does=['writes']),
+                                   dict(part('fix #4100 then merge it', prs=[4100]), does=['merges', 'work'])])
     check([(stored(root)[f'{second}-{n}'].get('task'), stored(root)[f'{second}-{n}'].get('unsure')) for n in range(1, 6)] == [(None, True), (None, True), (None, None), (None, True), (None, True)], 'the lead hears of all but the merge, which has its own list')
     check(ob.only_typed(stored(root)[f'{second}-1']) and ob.main(['block', f'{second}-1', 'builds the menu', '--owner', 'box/t9', '--root', str(root)]) in (0, None)
           and not ob.only_typed(stored(root)[f'{second}-1']), 'a next step hands it out')

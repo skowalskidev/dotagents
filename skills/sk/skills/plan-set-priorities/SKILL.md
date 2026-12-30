@@ -16,7 +16,7 @@ then revenue a week for each hour of work left. His own place beats all of it.
 
 ## 1 · Fill it (yours, before he sees anything)
 
-1. Open pull requests, the queue's rows and each clear thing to do that he typed are on it by themselves (`ob <id>`, tied to his message). `priorities.py fill` in
+1. Open pull requests, the queue's rows and each piece of plain work that he typed are on it by themselves (`ob <id>`, tied to his message). `priorities.py fill` in
    a folder outside the work repositories takes this machine's queue in at once.
 2. Add what is open and stands nowhere else: `priorities.py set "<short name>" --title "<plain words>" --said "<some of his words>"`,
    in a folder of the project it belongs to. `--said` ties the row to his message, which stays whole and unchanged; the title is only our name for
@@ -52,9 +52,10 @@ It stands on the list seconds after he typed it, oldest first among those withou
 2. Release it: `machine_allocator.py park --state queued --typed <id> --label "<name>"`, and the queue starts it when its place comes. Or a worker has it:
    `obligations.py block <id> "<its step>" --owner <worker>`. It belongs to running work: `--parent <name>`, tell that worker, then close its row
    (`obligations.py close <id> --evidence ... --shows ...`), which takes it off the list.
-3. After 15 minutes without one of these you get one line with the ready command. It also names what he said that may be no task (an idea, half a sentence): that stands on no list until you queue it.
+3. After 15 minutes without one of these you get a line with the ready command, again after a day or when a hand moved it up. A line without a command is yours to judge: it isn't
+   plain work (a payment, a message, access, a deletion, a merge, production), it is an idea or someone else's words, nobody read it, or his "this first" fits no row or two.
 
-A merge, a message, a payment and production give no row. Ask him only when a new row pushes out one he agreed to.
+Ask him only when a new row pushes out one he agreed to.
 
 ## 4 · Work in this order
 

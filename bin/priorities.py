@@ -391,7 +391,8 @@ def homes(parked):
     for row in parked:
         path = Path(folder(row))
         if folder(row) and path.name not in names and path.is_dir():
-            names[path.name] = db.profile_here(path), record_sync.project(path)
+            with contextlib.suppress(ValueError):  # no git origin: it counts as one without a project, the others go in
+                names[path.name] = db.profile_here(path), record_sync.project(path)
     for row in parked:
         home = next((names[part] for part in reversed(Path(folder(row)).parts) if part in names), None)
         by.setdefault(home, []).append(row) if home else lost.append(row["label"])
@@ -458,19 +459,30 @@ def meant(row, tasks, listed):
     return f"ob {max(before, key=lambda r: (r['ts'], r['part']))['id']}" if before else ""
 
 
+def note(root, kind):
+    """This folder's file of what went onto the list, or of what its lead was told."""
+    return db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.{kind}"
+
+
 def enlist(root):
     """Each thing to do that he typed (`task` in bin/obligations.py write_parts) stands on the list from the moment it is written down until its
-    row ends, and his "first" puts it on top. Nobody carries it over by hand. What fails stays due for the next pass."""
+    row ends, and his "first" puts it on top. Nobody carries it over by hand. What fails stays due for the next pass, and one pass runs at a time."""
+    done = note(root, "json")
+    with db.one_sender(done.parent, done.stem) as alone:
+        return _enlist(root, done) if alone else ""
+
+
+def _enlist(root, done):
     import obligations
     import overview_live
     import record_sync
-    done = db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.json"
-    sent = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
-    store = Path(root) / obligations.STORE
-    stamp = store.stat().st_mtime if store.exists() else 0
+    sent, stamp = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}, ""
+    with contextlib.suppress(OSError, ValueError):
+        stamp = str(record_sync.mark(root, "obligations"))  # what another machine closed counts too
     if sent.pop("", None) == stamp and "no words yet" not in sent.values():
         return ""  # nothing was written since the last pass: its rows need no reading
-    tasks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("task") or r.get("first")]
+    asks = obligations.ours(obligations.store_state(root)[0].values())
+    tasks = [r for r in asks if r.get("task") or r.get("first")]
     is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
     due = [r for r in is_open.values() if sent.get(r["id"]) in (None, "no words yet")]
     ended = [i for i, was in sent.items() if i not in is_open]
@@ -484,6 +496,8 @@ def enlist(root):
     listed = rows()
     try:
         for row in sorted(due, key=lambda r: (r["ts"], r["part"])):
+            if not row.get("task") and any(obligations.unread(r) and r["state"] in ("open", "blocked") and r["session"] == row["session"] and r["ts"] <= row["ts"] for r in asks):
+                continue  # what he typed before it is not split yet, so nobody knows what "this" is
             ref, new = f"ob {row['id']}", row["id"] not in sent
             if new and row.get("task"):
                 parent = next((called(str(n)) for n in row["names"] if any((r["ref"], r["project"]) == (called(str(n)), project) for r in listed)), None)
@@ -498,8 +512,9 @@ def enlist(root):
                     call(profile, "task_place", {"rows": json.dumps([{"id": one["id"], "place": -row["ts"], "by": "move"}]), "words": kept(row["item"])})
                     told.append(f"{goal} is number 1")
             if not row.get("task"):
-                sent[row["id"]] = "moved another"
-                continue
+                if one:
+                    sent[row["id"]] = "moved another"
+                continue  # else it stays due, and its lead hears of it (remind)
             at = f"{db.literal(dt.datetime.fromtimestamp(row['ts'], dt.timezone.utc).isoformat())}::timestamptz"
             said = db.query(profile, db.login_for(profile), "select coalesce(json_agg(id), '[]') from (select id from config.fact where kind = 'said' and "
                             f"session = {db.literal(row['session'])} and abs(extract(epoch from at - {at})) < 60 order by abs(extract(epoch from at - {at})) limit 1) x;")
@@ -531,36 +546,52 @@ def has_it(row, queue, builds):
 
 
 def remind(root, send, now=None):
-    """What he typed that nobody has after 15 minutes: one line to the lead with the ready command. Again after a day, or when a hand moved it up.
-    The list says the same of it until then. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
+    """What he typed that nobody has after 15 minutes: a line each to the lead, again after a day or when a hand moved it up. Only plain work comes
+    with its command; for the rest the lead gets his words. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
     import machine_allocator
     import obligations
     import shlex
-    now, file = now or time.time(), db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.told"
-    asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if (r.get("task") or r.get("unsure")) and r["state"] in ("open", "blocked")]
+    now, file, done = now or time.time(), note(root, "told"), note(root, "json")
+    moved_it = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
+    asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r["state"] in ("open", "blocked")
+            and (r.get("task") or r.get("unsure") or obligations.unread(r) or r.get("first") and r["id"] not in moved_it)]
     if not asks:
         return ""
     told = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
-    queue, builds, profile, listed, due = machine_allocator.read_parked(), {}, db.profile_here(root), {}, []
-    with contextlib.suppress(db.Away, db.Refused):  # without its place the lead still hears of it
+    queue, builds, profile, listed, due, away = machine_allocator.read_parked(), {}, db.profile_here(root), {}, [], None
+    try:
         listed = {r["ref"]: r for r in read(root) if r["profile"] == profile}
+    except (db.Away, db.Refused) as why:  # without its place the lead still hears of it
+        away = why
     free = {r["id"] for r in asks if not has_it(r, queue, builds)}
     for row in asks:
         there, (at, was) = listed.get(f"ob {row['id']}"), told.get(row["id"], (0, None))
         moved = there["place"] if there and there["placed_by"] in ("move", "lead") else None
         if row["id"] in free and now - row["ts"] >= HAND_OUT_S and (now - at >= AGAIN_S or moved is not None and (was is None or moved < was)):
             due.append((there["n"] if there else math.inf, row, moved))
-    due = sorted(due, key=lambda d: (d[0], d[1]["ts"], d[1]["part"]))[:TELL_MAX]
-    lines = []
+    due, lines, plain = sorted(due, key=lambda d: (d[0], d[1]["ts"], d[1]["part"]))[:TELL_MAX], [], {}
+    for row in sorted(asks, key=lambda r: r["ts"]):
+        plain.setdefault(" ".join(str(row.get("task")).lower().split()), row["id"])  # the first of those that say the same
     for n, row, _ in due:
         what = " ".join((row.get("task") or row["item"]).split())
+        twin = row.get("task") and plain[what.lower()]
         label = f"{cut(what, 50).rstrip(chr(8230))} ({row['id'][-6:]})"  # two alike must not share a label: the second would take the first one's row
-        lines.append(f"- {f'{n} of the list: ' if n < math.inf else 'not on the list, is it a thing to do? '}{overview.stop(what[:160])} "
-                     f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}")
-    if due and send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue each with its command (it starts when its place comes; --brief for a better one), give it to a worker "
-                    "(obligations.py block <id> \"<its step>\" --owner <worker>), or answer and close it. A merge, a message, a payment or production still needs his word.\n" + "\n".join(lines)) is not False:
-        told = {**{r["id"]: told[r["id"]] for r in asks if r["id"] in told}, **{row["id"]: (now, moved) for _, row, moved in due}}
-        atomic_file.write_text(file, json.dumps(told), mode=0o600)
+        lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (
+            f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}" if twin == row["id"]
+            else f"({row['id']}) " + (f"The same words as {twin}: one of them is enough." if twin else "Nobody read it yet: what does he ask?" if obligations.unread(row)
+                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") else "Is it work, and does it need his word?")))
+    if due:
+        try:
+            gone = send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue one with its command (it starts when its place comes; --brief for a better one). One without a command "
+                        "is yours to judge: give it to a worker (obligations.py block <id> \"<its step>\" --owner <worker>), or answer and close it. A payment, a message, access, a deletion, a merge "
+                        "or production needs his word.\n" + "\n".join(lines)) is not False
+        except SystemExit:  # sent, and nobody confirmed it: once more every five minutes would be worse
+            gone = True
+        if gone:
+            told = {**{r["id"]: told[r["id"]] for r in asks if r["id"] in told}, **{row["id"]: (now, moved) for _, row, moved in due}}
+            atomic_file.write_text(file, json.dumps(told), mode=0o600)
+    if away:
+        raise away
     for row in asks:
         there, says = listed.get(f"ob {row['id']}"), NOBODY if row["id"] in free else ""
         if there and there["waits_for"] in ("", NOBODY) and there["waits_for"] != says:
@@ -572,7 +603,7 @@ def pulls(root):
     """Ends the row of each pull request that GitHub shows merged or closed. His own do it by a trigger; a teammate's is read by nobody else."""
     import obligations
     import record_sync
-    done = db.private(db.waiting_room("_all"), "enlisted") / f"{re.sub(r'[^A-Za-z0-9]+', '-', str(Path(root).resolve()))}.pulls"
+    done = note(root, "pulls")
     if done.exists() and time.time() - done.stat().st_mtime < PULLS_S:
         return ""
     profile, project = db.profile_here(root), record_sync.project(root)

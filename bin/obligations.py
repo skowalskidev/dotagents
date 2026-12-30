@@ -7001,13 +7001,13 @@ def listed_when_typed(items, sid, at, ask):
                and ask in ' '.join(r['item'].split()) for r in items.values())
 
 
-def write_message(root, sid, at, text, owner='', transcript=''):
+def write_message(root, sid, at, text, owner='', transcript='', pasted=False):
     """One row for his whole message, before anybody knows its parts: when they cannot be listed, this row stays. It is a small file beside the
     store first, so a store that is busy, or a process that dies, loses nothing: the next prompt or pass takes it in."""
     from config_events import scrub
     key = message_key(sid, text)
     ident = 'work-ask-' + hashlib.sha256(f'{key} {at}'.encode()).hexdigest()[:12]
-    row = shaped(dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0,
+    row = shaped(dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0, **({'pasted': True} if pasted else {}),
                          source_message=dict(session=sid, at=at, key=key, transcript=transcript, written=_now()),
                          next_check_at=at + DROPPED_S, due=at + DROPPED_S, proof=PROOF))
     set_down(root, row)
@@ -7084,7 +7084,7 @@ def read_again(root, now=None, model=None):
             heard.append((model or ask_audit.auditor.model)(*args))
             return heard[-1]
         try:
-            parts, stays = ask_audit.list_parts(row['item'], asked, row['source_message']['at'])
+            parts, stays = ask_audit.list_parts(row['item'], asked, row['source_message']['at'], '' if row.get('pasted') else None)
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             parts, stays = [], True
         got = heard[-1][0] if heard else None
@@ -7138,10 +7138,6 @@ def by_a_program(source):
     return found
 
 
-# "this first" only moves a task; "fix the login page first" is one
-ACTS_ITSELF = re.compile(r"\b(?:fix|build|add|make|change|write|remove|check|test|send|show|find|move|create|update|delete|merge)\b(?!\s+(?:it|this|that)\b)", re.I)
-
-
 def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     """The parts of a message take the place of its one row, in one step, or stand beside it (`stays`). `pr` stands only on a bare merge
     order: anywhere else the merge of the pull request he names is not what he asked for. No parts: the message is unread, unless the
@@ -7162,14 +7158,13 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
         for n, p in enumerate(parts, 1):
             said = p.get('said') or p['quote']
             bare = p['type'] == 'do' and len(p['prs']) == 1 and MERGES.match(said.strip()) and not further_steps(said)
-            moves = bool(p.get('first')) and len(said.split()) <= 6 and not ACTS_ITSELF.search(said)
-            does = p['type'] == 'do' and not (bare or moves or p.get('tells') or p.get('unlisted'))
-            task = does and p.get('list') == 'yes'  # on the one list; a merge that names its pull requests has its own (bin/decision_ledger.py), all else its lead hears of
-            merge = p['prs'] and re.search(r'\bmerg(?:e|es|ing)\b', said, re.I) and not further_steps(said) and not ACTS_ITSELF.search(re.sub(r'(?i)\bmerge\b', ' ', said))
+            does, brings = p['type'] == 'do' and not (bare or p.get('tells') or p.get('unlisted')), p.get('does') or []
+            task = does and brings == ['work']  # on the one list, and only then
+            silent = p['prs'] and brings == ['merges'] and not further_steps(said) or p.get('first') and brings in ([], ['unclear'])  # its own list has it (bin/decision_ledger.py); "this first" (bin/priorities.py)
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {}), **({'first': True} if p.get('first') else {}), **({'names': p['prs'][:5]} if task or p.get('first') else {}),
-                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if does and not merge else {})))
+                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if does and not silent else {})))
         why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
         append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
                                  **({'again': again} if again else {})))
@@ -7177,12 +7172,8 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
 
 
 def typed_words(ident):
-    """(his words of this open part, the whole message it stands in), from whichever list of this machine holds it; None without one."""
-    for root in store_roots():
-        items = store_state(root)[0]
-        if (row := items.get(ident)) and row.get('source') == 'request' and row['state'] in ('open', 'blocked'):
-            return row['item'], (items.get(ident.rpartition('-')[0]) or row)['item']
-    return None
+    """His words of this open part, when it was read as plain work (write_parts), from whichever list of this machine holds it; None for all else."""
+    return next((row['item'] for root in store_roots() if (row := store_state(root)[0].get(ident)) and row.get('task') and row['state'] in ('open', 'blocked')), None)
 
 
 def split_part(root, ident, sentence):

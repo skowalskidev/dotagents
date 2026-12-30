@@ -4105,8 +4105,8 @@ def cmd_park(args):
         import obligations
         said = obligations.typed_words(typed)
         if not said:
-            raise SystemExit('park --typed %s: no open ask of his has this id (obligations.py open)' % typed)
-        args.brief = args.brief or 'Do this, asked by Simon: "%s"%s' % (said[0], '' if said[0] == said[1] else '. It stands in his message: "%s"' % said[1][:4000])
+            raise SystemExit('park --typed %s: no open ask of his that was read as plain work has this id' % typed)
+        args.brief = args.brief or 'Do this, asked by Simon: "%s" (%s)' % (said, typed)
     given = str(Path(args.cwd or os.getcwd()).expanduser())
     cwd = str(Path(given).resolve())
     try:
@@ -4138,6 +4138,8 @@ def cmd_park(args):
             print('park: %s; the balance decides when it starts' % unused, file=sys.stderr)
     with work_queue.queue_lock():
         rows = [r for r in read_parked() if r.get('label') != args.label]
+        if twin := next((r for r in rows if typed and r.get('typed') == typed), None):
+            raise SystemExit('park --typed %s: it is queued already, as "%s"' % (typed, twin['label']))
         rows.append({'label': args.label, 'state': args.state, 'priority': args.priority, 'machine': args.machine,
                      'worker': args.worker, 'boundary': boundary, 'kind': args.kind, 'at': time.time(),
                      **pin, 'cwd': cwd, 'brief': args.brief, 'owner': args.owner, 'where': args.where,

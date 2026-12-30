@@ -286,9 +286,9 @@ class Real(unittest.TestCase):
             rule.start()
             self.addCleanup(rule.stop)
 
-        def types(n, text, kind="do", on="yes", first=False, heard=True):
+        def types(n, text, kind="do", does="work", first=False, heard=True):
             named = [int(w[1:]) for w in text.split() if w[0] == "#"]
-            ask = {"from": "m1", "quote": text, "ask": text.capitalize(), "type": kind, "gives": "work", "about": "project", "prs": named, "first": first, "list": on}
+            ask = {"from": "m1", "quote": text, "ask": text.capitalize(), "type": kind, "gives": "work", "about": "project", "prs": named, "first": first, "does": [does]}
             with mock.patch.object(ask_audit.quota_resume, "soft_stop", return_value=False), mock.patch.object(ask_audit, "worker_chats", return_value=()):
                 return ask_audit.typed(dict(at=now + n, session_id=chat, cwd=str(root), prompt=text), lambda *_: ({"asks": [ask] if heard else [], "nothing": [] if heard else ["m1"]}, {}))
         typed = lambda: [r for r in priorities.read(root) if r["area"] == "typed"]  # noqa: E731
@@ -341,18 +341,18 @@ class Real(unittest.TestCase):
         self.assertEqual((listed()[0], "this first" in listed()), (texts[-1], False), "what he typed last goes on top")
         ends(running[0])
         self.assertEqual(starts(), [texts[-1]])
-        types(70, "the search one first", first=True)
+        types(70, "the search one first", does="unclear", first=True)
         self.assertEqual(listed()[0], texts[8], "the newest one wins")
 
         # Ten sentences, three of them no task: a question, a merge word, an idea.
         before, told[:] = listed(), []
-        mixed = [(f"add the button number {word}", "do", "yes") for word in ("one", "two", "three", "four", "five", "six", "seven")]
-        mixed[2:2] = [("is the page live?", "question", "unsure"), ("ok let's merge the changes of #7", "do", "yes"), ("maybe we should have a blue menu", "do", "unsure")]
-        for n, (text, kind, on) in enumerate(mixed):
-            types(100 + n, text, kind, on)
+        mixed = [(f"add the button number {word}", "do", "work") for word in ("one", "two", "three", "four", "five", "six", "seven")]
+        mixed[2:2] = [("is the page live?", "question", "unclear"), ("ok let's merge the changes of #7", "do", "merges"), ("maybe we should have a blue menu", "do", "unclear")]
+        for n, (text, kind, does) in enumerate(mixed):
+            types(100 + n, text, kind, does)
         self.assertEqual(sorted(set(listed()) - set(before)), sorted(text for text, *_ in mixed if text.startswith("add")))
         self.assertEqual(hears(1200), "8 not handed out")
-        self.assertEqual([line.split("? ")[1].split(". ")[0] for line in told[0].split("\n") if "not on the list" in line], ["maybe we should have a blue menu"])
+        self.assertEqual([line[2:].split(". ")[0] for line in told[0].split("\n") if line.startswith("- ") and "--typed" not in line], ["maybe we should have a blue menu"])
         self.assertNotIn("merge the changes", told[0])
 
     def test_what_he_types_and_the_answer_become_facts_once_on_the_right_side(self):

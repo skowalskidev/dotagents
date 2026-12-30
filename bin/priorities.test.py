@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -53,6 +54,106 @@ class Words(unittest.TestCase):
         for words, why in (("hotel 2", "no open row"), ("the 2", "several"), ("do the menu", "is no move"), ("menu before menu", "before itself"), ("menu 0", "is no move")):
             with self.assertRaisesRegex(ValueError, why):
                 self.after(words)
+
+
+
+class WhatHeTypes(unittest.TestCase):
+    """The rows as bin/obligations.py writes them; the list and the database are this test's own."""
+    def setUp(self):
+        import obligations
+        self.ob, folder = obligations, tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root, self.at, self.list, self.top, self.told = Path(folder.name).resolve() / "shop", time.time() - 2000, [], None, []
+        self.root.mkdir()
+        for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False),
+                     mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", return_value=["said"]),
+                     mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]),
+                     mock.patch.object(pr, "read", side_effect=lambda _: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
+            rule.start()
+            self.addCleanup(rule.stop)
+
+    def call(self, _, what, said):
+        facts = pr.json.loads(said.get("facts") or "{}")
+        if what == "task_place":
+            self.top = pr.json.loads(said["rows"])[0]["id"]
+        elif "title" in facts:
+            self.list.append(row(said["ref"], title=facts["title"], n=len(self.list) + 1))
+        elif "status" in facts:
+            self.list = [r for r in self.list if r["ref"] != said["ref"]]
+
+    def types(self, after, text, *does, first=False, read=True):
+        ident = self.ob.write_message(self.root, "s", self.at + after, text)
+        if read:
+            self.ob.write_parts(self.root, ident, [dict(quote=text, ask=text, type="do", prs=[], does=list(does), first=first)])
+        return ident + "-1"
+
+    def lines(self, now=None):
+        self.told.clear()
+        pr.remind(self.root, lambda _, text: self.told.append(text), now)
+        return [line[2:] for text in self.told for line in text.split("\n") if line.startswith("- ")]
+
+    def test_only_plain_work_gets_a_place_and_a_command(self):
+        for n, (text, does) in enumerate((("pay the invoice", "pays"), ("send this to Ann", "writes"), ("delete the old accounts", "deletes"), ("give Ann access to the repo", "access"), ("rotate the api key", "access"),
+                                          ("refund the last customer", "pays"), ("push it live", "live"), ("squash #12 into main", "merges"))):
+            self.assertIsNone(self.ob.typed_words(self.types(n, text, does, "work")), text)
+        login = self.types(20, "fix the login page", "work")
+        pr.enlist(self.root)
+        self.assertEqual(([r["ref"] for r in self.list], self.ob.typed_words(login)), (["ob " + login], "fix the login page"))
+        lines = self.lines()
+        self.assertEqual((len(lines), [line for line in lines if "park --state" in line]), (9, lines[:1]))
+        self.assertIn(login, lines[0])
+
+    def test_a_send_nobody_confirmed_counts_as_told(self):
+        self.types(0, "fix the login page", "work")
+        send = mock.Mock(side_effect=SystemExit(4))
+        for _ in range(3):
+            pr.remind(self.root, send)
+        self.assertEqual(send.call_count, 1)
+
+    def test_this_first_waits_until_the_message_before_it_is_read(self):
+        self.types(0, "add a dark theme", "work")
+        login = self.types(10, "fix the login page", read=False)
+        this = self.types(15, "this first", first=True)
+        pr.enlist(self.root)
+        self.assertEqual((self.top, [line.split(". ")[0] for line in self.lines()]), (None, ["1 of the list: add a dark theme", "fix the login page", "this first"]))
+        self.ob.write_parts(self.root, login[:-2], [dict(quote="fix the login page", ask="fix the login page", type="do", prs=[], does=["work"])])
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "ob " + login)
+        self.assertNotIn(this, "".join(self.lines(time.time() + 2 * pr.AGAIN_S)))
+
+    def test_what_fits_nothing_or_two_and_what_nobody_read_goes_to_the_lead(self):
+        self.list = [row("red menu"), row("blue menu")]
+        wanted = {self.types(0, "the menu first", "unclear", first=True): "What goes first?", self.types(1, "the footer first", "unclear", first=True): "What goes first?",
+                  self.types(2, "mend the page", read=False)[:-2]: "Nobody read it yet"}
+        pr.enlist(self.root)
+        lines = self.lines()
+        self.assertEqual((self.top, len(lines), [any(ident in line and why in line for line in lines) for ident, why in wanted.items()]), (None, 3, [True] * 3))
+
+    def test_the_same_words_twice_give_one_command_and_name_their_twin(self):
+        one, two = self.types(0, "fix the login page", "work"), self.types(90, "Fix the login page", "work")
+        first, second = self.lines()
+        self.assertEqual(("--typed " + one in first, "park" in second, f"({two}) The same words as {one}" in second), (True, False, True))
+
+    def test_a_task_that_ended_elsewhere_leaves_and_one_pass_runs_at_a_time(self):
+        login = self.types(0, "fix the login page", "work")
+        done = pr.note(self.root, "json")
+        with pr.db.one_sender(done.parent, done.stem):
+            self.assertEqual((pr.enlist(self.root), self.list), ("", []))
+        pr.enlist(self.root)
+        store = self.root / self.ob.STORE
+        was = store.stat()
+        self.ob.append_locked(str(self.root), dict(t="close", id=login, ts=time.time(), evidence="merged", shows="there"))
+        os.utime(store, ns=(was.st_atime_ns, was.st_mtime_ns))  # as when the line came from another machine
+        pr.enlist(self.root)
+        self.assertEqual(self.list, [])
+
+    def test_a_queued_row_without_a_project_holds_up_no_other(self):
+        folders = [self.root / name for name in ("lost", "good")]
+        for folder in folders:
+            folder.mkdir()
+        with mock.patch("record_sync.project", side_effect=[ValueError("no origin"), "o/r"]):
+            by, lost = pr.homes([dict(label=f.name, cwd=str(f)) for f in folders])
+        self.assertEqual((list(by), lost), ([("own", "o/r")], ["lost"]))
 
 
 class Reads(unittest.TestCase):
