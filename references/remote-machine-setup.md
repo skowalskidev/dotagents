@@ -319,6 +319,8 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `systemctl --user is-enabled agents-herdr-start.service` prints `enabled`. Its oneshot starts the
   native core without replacing or restarting an already running one. Check user linger from the
   initial root setup; retain its post-boot start timestamp before probing `hc`.
+  On a Mac given to agents the same script installs one LaunchAgent, `dev.dotagents.herdr-core`, which runs once when that user logs in
+  (Simon's yes, 2026-12-31); it is refused on the config home machine, and it needs that login, so a Mac whose user is not logged in stays down.
 - **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
   runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
   /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
