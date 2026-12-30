@@ -1686,7 +1686,7 @@ def retry_sync(root: Path) -> None:
         sent = json.loads((root / ".context" / "decision-relays-sent.json").read_text())["sent"]
     except (OSError, ValueError, KeyError):
         sent = {}
-    if (words_waiting(root) or any(d.get("pr") and d["status"] == "pending" and d["action"] == "merge" for d in state.values()) or waiting_words(state)
+    if (words_waiting(root) or unextracted(root)[0] or any(d.get("pr") and d["status"] == "pending" and d["action"] == "merge" for d in state.values()) or waiting_words(state)
             or any(d.get("kind") == "unread" for _, d in relay_wants(state).values()) or waits_over(sent, state)):
         sync_in_background(root)
 
@@ -4169,11 +4169,13 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
     asked_merge = bool(MERGE_QUESTION.search(previous))
     binding_reply = payload.get("binding_reply") or ""
     if not each:
-        data, got, failed = first or extract(prompt[:2000])
-    if failed and (not each or back) and MERGE_VERB.search(prompt) and not explicit and not prompt.rstrip().endswith("?"):
-        # The model step timed out or failed on a message that may order a merge: keep it, signed, and extract it
-        # again at the next hook event (retry_unextracted), so a timeout never drops his order (2026-12-09: "ok so
-        # do that ie automerge" for #2043 was never logged, and the merge was refused for hours).
+        data, got, failed = first or extract(prompt[:MIXED_CHARS])
+    elif first:  # beside the wait for its open orders the reading for new ones is kept too
+        data, failed = first[0], first[2]
+    if failed and (first or "words" not in wait if each else not explicit):
+        # The model step timed out, failed or had no time left: that never means "nothing in it". The words are kept, signed, and
+        # read again at the next hook event or by the watch (retry_unextracted), whatever verbs they have (2026-12-09: "ok so do
+        # that ie automerge" was never logged; 30 Dec 2026: nor "yes do it" and "actually dont, the button is broken").
         append(root, {"t": "unextracted", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "typed": whole, "chat": str(payload.get("transcript_path") or ""),
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
@@ -4217,15 +4219,12 @@ def _extract(data: dict, timeout=HAIKU_S) -> tuple:
     return {}, v.get("ok") is None and v.get("source") not in ("off",)
 
 
-def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
-    """Extract again every signed `unextracted` prompt (a timed-out decision-extract on a message holding a merge
-    verb) that no later `extracted` or `lost` record closes; log its decisions exactly as record() would. After
-    UNEXTRACTED_TRIES failed tries it is marked lost for quiet delivery on the next prompt.
-    Newest first, and no new try once `budget_s` has passed, so one hook stays inside its settings.json timeout."""
+def unextracted(root: Path) -> tuple:
+    """({id: words the model step has not read}, {id: [when it was tried again]})."""
     try:
         lines = record_sync.lines(root, "decisions")
     except OSError:
-        return []
+        return {}, {}
     open_, tries = {}, {}
     for line in lines:
         try:
@@ -4239,27 +4238,54 @@ def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1) -> list:
         elif e.get("t") in ("extracted", "lost"):
             open_.pop(e.get("id"), None)
         elif e.get("t") == "extract_try":
-            tries[e.get("id")] = tries.get(e.get("id"), 0) + 1
+            tries.setdefault(e.get("id"), []).append(str(e.get("ts") or ""))
+    return open_, tries
+
+
+def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1, apart_s: float = 0) -> list:
+    """Extract again every signed `unextracted` prompt that no later `extracted` or `lost` record closes; log its decisions exactly
+    as record() would. After UNEXTRACTED_TRIES failed tries it is marked lost for quiet delivery on the next prompt.
+    Newest first, and no new try once `budget_s` is nearly spent, so one hook stays inside its settings.json timeout; the watch leaves
+    `apart_s` between two tries. One pass at a time: three at once wrote three equal orders (30 Dec 2026)."""
+    if not (root / ".context").is_dir():
+        return []
+    with open(root / ".context" / "decision-extract.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return []
+        return _retry_unextracted(root, budget_s, apart_s)
+
+
+def _retry_unextracted(root: Path, budget_s: float, apart_s: float) -> list:
     global _intake_batch
+    open_, tries = unextracted(root)
     lost, started = [], time.monotonic()
     for i, e in reversed(list(open_.items())):
-        if time.monotonic() - started > budget_s:
+        room = min(budget_s - (time.monotonic() - started), WORDS_S if _HOOK_DEADLINE is None else _HOOK_DEADLINE - time.monotonic())
+        if room < HAIKU_S / 2:  # a call with no time to answer is no try: left for the next pass
             break
+        last = _instant((tries.get(i) or [str(e.get("ts") or "")])[-1])
+        if apart_s and last and (_instant(now()) - last).total_seconds() < apart_s:
+            continue
         data = e.get("data") or {}
         message, session = str(data.get("message") or ""), str(e.get("session") or "")
         def typed():
             return said_since(root, e.get("typed") or message, session, str(e.get("chat") or ""), e.get("ts"), re.findall(r"\d+", message))
         later, stopped = typed()
-        got, failed = _extract({**data, **({"later": later[-10:]} if later else {})}, timeout=max(0,budget_s-(time.monotonic()-started)))
+        got, failed = _extract({**data, **({"later": later[-10:]} if later else {})}, timeout=room)
         if not failed and typed() != (later, stopped):
             continue  # he typed while the model read: asked again with it at the next hook event
         if failed:
             append(root, {"t": "extract_try", "id": i})
-            if tries.get(i, 0) + 1 >= UNEXTRACTED_TRIES:
+            if len(tries.get(i, [])) + 1 >= UNEXTRACTED_TRIES:
                 append(root, {"t": "lost", "id": i, "session": e.get("session",""),
                               "message":str(data.get("message") or "")[:200]})
                 lost.append(str(data.get("message") or "")[:200])
             continue
+        if data.get("numbers"):  # beside a number of his the rules' reading stands: a late answer orders none of these
+            got = {**got, "data": {"decisions": [d for d in (got.get("data") or {}).get("decisions") or [] if isinstance(d, dict) and (d.get("action") not in ("merge", "approve")
+                                                 or str(d.get("target")) not in data["numbers"] and not _typed().PR_NUMBERS_RE.search(str(d.get("quote") or "")))]}}
         at, _intake_batch = _instant(str(e.get("ts"))), {"root": root, "ts": e.get("ts"), "rows": []}
         try:
             _log_extracted(root, session, message, got,
@@ -5265,65 +5291,93 @@ def prior_reply(receipt, complete=False):
     return ""
 
 
-def waiting_receipts(directory):
-    """Each receipt once, the oldest first, listed again after every one: what he types while the reader works is read too."""
-    seen = set()
-    while new := [path for path in sorted(directory.glob("*.json")) if path not in seen]:
+def waiting_receipts(directory, seen, end):
+    """Each receipt once until `end`, the oldest first, listed again after every one: what he types while the reader works is read too."""
+    while time.monotonic() <= end and (new := [path for path in sorted(directory.glob("*.json")) if path not in seen]):
         seen.add(new[0])
         yield new[0]
 
 
-def drain_waiting(root, prs, seconds=120):
-    """drain_intakes for a program under no timer: the reader it meets at work can be ended before it is done, so it waits for its turn."""
-    end = time.monotonic() + seconds
-    while drain_intakes(root, prs) is False and time.monotonic() < end:
-        time.sleep(0.2)
+DRAIN_S = 120  # how long one reader reads before the next takes over: a steady stream never keeps the lock for good
 
 
-def drain_intakes(root, prs):
-    """Process accepted inputs in order, serially per project, independently of which session woke the worker. False when another reader is at work."""
-    global _intake_batch
+def hand_over(root):
+    """Start a reader under no timer for the receipts this one leaves."""
+    with contextlib.suppress(OSError):
+        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "drain", "--root", str(root)], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def drain_waiting(root, prs, seconds=2 * DRAIN_S):
+    """drain_intakes for a program under no timer: the reader it meets at work can be ended before it is done, so it waits for its turn.
+    One waits; it lists the receipts when its turn comes, so those of a second one are among them."""
+    directory, end = root/".context"/"decision-intake", time.monotonic() + seconds
+    if not directory.is_dir():
+        return
+    with (directory/".next").open("a") as place:
+        try:
+            fcntl.flock(place, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        while drain_intakes(root, prs, turn=lambda: fcntl.flock(place, fcntl.LOCK_UN)) is False and time.monotonic() < end:
+            time.sleep(0.2)
+
+
+def drain_intakes(root, prs, turn=None):
+    """Process accepted inputs in order, serially per project, independently of which session woke the worker. False when another reader is
+    at work, else `turn` is called first. It takes a receipt only while a whole try of the model fits before the hook's deadline, and
+    hands what is left to a reader under no timer: a receipt goes only after it was read (30 Dec 2026)."""
     directory = root/".context"/"decision-intake"
     if not directory.is_dir():
         return
+    end, seen = time.monotonic() + DRAIN_S if _HOOK_DEADLINE is None else _HOOK_DEADLINE - HAIKU_S, set()
     with (directory/".lock").open("a") as lock:
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
             return False
-        for path in waiting_receipts(directory):
-            try:
-                receipt = json.loads(path.read_text())
-                signature = receipt.pop("sig")
-                if (not hmac.compare_digest(signature,_sig(receipt)) or path.stem!=receipt["id"]
-                        or receipt.get("root")!=str(root.resolve())):
-                    continue
-            except (OSError,ValueError,TypeError,KeyError):
+        if turn:
+            turn()
+        _drain(root, prs, waiting_receipts(directory, seen, end))
+    if any(path not in seen for path in directory.glob("*.json")):  # out of time, or typed since the last look
+        hand_over(root)
+
+
+def _drain(root, prs, paths):
+    global _intake_batch
+    for path in paths:
+        try:
+            receipt = json.loads(path.read_text())
+            signature = receipt.pop("sig")
+            if (not hmac.compare_digest(signature,_sig(receipt)) or path.stem!=receipt["id"]
+                    or receipt.get("root")!=str(root.resolve())):
                 continue
-            # A killed worker can leave the receipt after its batch was appended.
-            marker = {"t":"intake-done","id":receipt["id"],"ts":receipt["ts"]}
-            marker["sig"] = _sig(marker)
-            if (root/STORE).exists() and any(marker["sig"] in line for line in record_sync.lines(root, "decisions")):
-                path.unlink()
-                continue
-            words = receipt_words(receipt)
-            if not words:
-                continue
-            batch = {"root":root,"ts":receipt["ts"],"rows":[]}
-            _intake_batch = batch
-            try:
-                # A head read later is not evidence of the head when the human spoke.
-                answered = prior_reply(receipt, complete=True)
-                record(root,{**receipt,"prompt":words,"prior_reply":answered[-1500:],"binding_reply":answered},
-                       [{**p,"head":""} for p in prs])
-            finally:
-                _intake_batch = None
-            if receipt.get("left"):
-                batch["rows"] = read_late(root, receipt, batch["rows"])
-            with store_lock(root):
-                rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
-                record_sync.save(root, "decisions", [*rows, json.dumps(marker)] if rows else [])
+        except (OSError,ValueError,TypeError,KeyError):
+            continue
+        # A killed worker can leave the receipt after its batch was appended.
+        marker = {"t":"intake-done","id":receipt["id"],"ts":receipt["ts"]}
+        marker["sig"] = _sig(marker)
+        if (root/STORE).exists() and any(marker["sig"] in line for line in record_sync.lines(root, "decisions")):
             path.unlink()
+            continue
+        words = receipt_words(receipt)
+        if not words:
+            continue
+        batch = {"root":root,"ts":receipt["ts"],"rows":[]}
+        _intake_batch = batch
+        try:
+            # A head read later is not evidence of the head when the human spoke.
+            answered = prior_reply(receipt, complete=True)
+            record(root,{**receipt,"prompt":words,"prior_reply":answered[-1500:],"binding_reply":answered},
+                   [{**p,"head":""} for p in prs])
+        finally:
+            _intake_batch = None
+        if receipt.get("left"):
+            batch["rows"] = read_late(root, receipt, batch["rows"])
+        with store_lock(root):
+            rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
+            record_sync.save(root, "decisions", [*rows, json.dumps(marker)] if rows else [])
+        path.unlink()
 
 
 # ------------------------------------------------------------------ hook
@@ -5535,11 +5589,20 @@ def main(argv: list) -> int:
         t = receive(json.loads(sys.stdin.read() or "{}"))
         print(f"received {t['action']} #{t['pr']} on {t['repo']} (decision {t['id']}, until {t['expires']})")
         return 0
+    if argv[0] == "drain":
+        drain_waiting(root, open_prs(root))
+        sync_in_background(root)
+        return 0
     if argv[0] == "sync":
         if "--dry-run" not in argv and words_waiting(root):  # a pass that was cut off left them
             drain_intakes(root, open_prs(root))
         print("\n".join(sync(root, dry="--dry-run" in argv)))  # a wait is carried before the model is asked again
-        if "--dry-run" not in argv and read_again(root):
+        if "--dry-run" in argv:
+            return 0
+        kept = unextracted(root)[0]
+        if kept:
+            retry_unextracted(root, 2 * WORDS_S, WORDS_AGAIN_S)
+        if read_again(root) or kept.keys() - unextracted(root)[0].keys():
             print("\n".join(sync(root)))
         return 0
     if argv[0] == "relay-key-sync":
