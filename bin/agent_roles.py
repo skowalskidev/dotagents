@@ -9,7 +9,7 @@ message goes).
                                  substring; a routes_down_intent matches a self cue AND an act stem with typos
                                  fixed per word ("i wqant to test it"), unless an agent-directed cue matches.
   agent_roles.py owner [kind]    who owns each kind of decision between agents and the command it is made by
-                                 (`decisions.owners`; bin/decision_owner.py holds an order that goes around it)
+                                 (`decisions.owners`; bin/decision_owner.py remarks on an order that goes around it)
   agent_roles.py walk-setup <text...>
                                  the phrase that makes an agent brief set up a walk, preview or copilot test for
                                  Simon (the Reviewer owns setup)
@@ -833,6 +833,8 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
+        if result.get('remark'):
+            print(result['remark'], file=sys.stderr)
         if result.get('refused'):
             if typed and result.get('held'):
                 import worker_liveness

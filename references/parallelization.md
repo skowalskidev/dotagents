@@ -1123,17 +1123,15 @@ The Orchestrator is an agent like the others here. Simon, 28 Dec 2026: "any agen
   DON'T send three leads "nothing else runs, on any machine" (the fix for two servers that stood idle for 20 minutes).
 - **DO object when an order isn't its sender's to give,** with the owner's decision and the better way. A conflict goes up, the owner decides
   and says why. A new fact reopens it at any time.
-- **`bin/decision_owner.py` holds a clear stop or first place outside the sender's area in the existing send programs,** including `worker_liveness.py dispatch` and `agent_roles.py send`, and prints the owner's command. The removed hook no longer checks direct `hc send` or SendMessage. Clear means no other reading is likely. A doubtful one goes out (a clock time, a quotation
-  alone, a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER), and so does an order that places work or starts or ends a worker;
-  the reader of an `hc send` gets one line that names the owner. It never holds a fact, a question, a result, a lead's word to its own workers or a message to an agent above.
-  Not seen: `hc keys`, `hc run --in`, a send inside `hc exec` or ssh, and `hc` by its full path.
-- **DO quote him as he typed it when an order is his.** A quote frees a stop when the whole sentence he typed in the last day orders it, for the work
+- **`bin/decision_owner.py` holds no message.** A clear stop or first place outside the sender's area goes out through `worker_liveness.py dispatch` and
+  `agent_roles.py send`, its sender reads who owns that and the command, and the reader of an `hc send` gets one line that names the owner. Clear means
+  no other reading is likely (a clock time, a quotation alone or a text that opens with READY, FYI, STATUS, RESULT, DONE or ANSWER is doubtful).
+- **DO quote him as he typed it when an order is his.** A quote counts as his stop when the whole sentence he typed in the last day orders it, for the work
   and the machine it names: "priority means first" and "why did you stop the builds?" stop nothing.
-  When the check could not read his words in time, send the goal, or use `agent_roles.py send`, which waits for the search, on the machine where
-  he typed them. DO ask the sender for his message when the line on a message says his words were not found or not checked.
+  DO ask the sender for his message when the line on a message says his words were not found or not checked.
 - **DO open a real emergency with its kind:** `EMERGENCY production break`, `EMERGENCY money fault` or `EMERGENCY memory line on <machine>`.
   The machine's own reading proves the memory line; the other two send the Orchestrator one line.
-  TEST: `noticed.py` shows 0 orders past an owner a day, beside those held, the emergencies and the unclear ones; `bin/decision_owner.test.py`.
+  TEST: `noticed.py` shows 0 orders past an owner a day, beside the remarks, the emergencies and the unclear ones; `bin/decision_owner.test.py`.
   Source: Kubernetes, where a pod with `nodeName` set is ignored by the scheduler and "might lead to failed Pods"
   (https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/).
 
