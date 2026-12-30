@@ -207,6 +207,33 @@ class OnePass(unittest.TestCase):
         _, closes, _ = self.listed([{"id": step, "why": "he reports the step taken", "proof": ""}, {"id": untaken, "why": "x", "proof": ""}])
         self.assertEqual({i: e["kind"] for i, e in closes.items() if i in (step, untaken)}, {step: "one word"})
 
+    def test_the_same_word_typed_after_the_next_step_is_another_message(self):
+        self.reply("Step 1 of 2: tap Export. Reply done.", T - 30)
+        first = self.say("done", at=T)
+        self.reply("Step 2 of 2: open the file. Reply done.", T + 20)
+        second = self.say("done", at=T + 45)
+        self.reply("Seen, both steps passed.", T + 70)
+        _, closes, look = self.listed()
+        self.assertEqual(closes, {}, "a word sent again after our turn is no double")
+        self.assertIn("Step 1 of 2", look[first]["found"]["one word"])
+        self.assertIn("Step 2 of 2", look[second]["found"]["one word"], "each cites the step it answered")
+
+    def test_a_word_answered_together_with_his_next_message_is_offered_too(self):
+        self.reply("Step 1 of 2: tap Export. Reply done.", T - 30)
+        word = self.say("done", at=T)
+        self.say("did the file open the right way for you", at=T + 75)
+        self.reply("Yes. Step 2 of 2: open the file.", T + 140)
+        _, closes, look = self.listed()
+        self.assertNotIn(word, closes, "only a reader closes it")
+        self.assertIn("he wrote again before it", look[word]["found"]["one word"])
+
+    def test_a_word_sent_twice_before_any_answer_stands_once(self):
+        self.reply("Step 1 of 2: tap Export. Reply done.", T - 30)
+        first, again = self.say("done", at=T), self.say("done", at=T + 20)
+        self.reply("Seen.", T + 70)
+        _, closes, _ = self.listed()
+        self.assertEqual({i: e["kind"] for i, e in closes.items()}, {again: "double"})
+
     def test_a_verdict_word_in_a_second_listing_is_no_twin_of_anything(self):
         said = "please add the calendar export button to the menu"
         kept, copy = self.say(said, sid="one"), self.say(said, at=T + 1, sid="two")
