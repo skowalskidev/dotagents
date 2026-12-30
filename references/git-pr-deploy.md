@@ -234,7 +234,7 @@ The goal: Simon is shown a tested thing, and no run is paid for that proves noth
 - **During the build** the PR stays a draft. Push each finished commit for review (`rules/process.md`); start no run just to see what CI says.
 - **The build is finished** when every review and fix round is done, a Deep change's discovery rounds included
   (`references/testing-strategy.md` § Deep-tier discovery rounds). Then main goes in once, the gate list passes locally in one pass on that
-  head (same file, § Defects first), and its last commit gets one full GitHub run: `gh pr ready <n>`, or the repo's own run for a draft. For whole test, type and build rows that run is
+  head (same file, § Defects first), and its last commit gets one full GitHub run: the repo's own run for a draft, and `gh pr ready <n>` only where a draft has none. For whole test, type and build rows that run is
   the pass (25 Dec 2026: the same tests ran on both sides). A red run is repaired and run again.
 - **While it waits for him, green,** main isn't joined in and nothing runs to keep it fresh. His words, 2026-12-27: "told you not to keep up
   to date because that happens at merge time".
