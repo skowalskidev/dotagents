@@ -5148,16 +5148,16 @@ class AdviceTests(unittest.TestCase):
                     self.assertEqual(gate.main(["--root", tmp, "run", "--owner", "t", *argv]), 0, argv)
                 return err.getvalue(), calls, holds
             item = {"pr": "7", "ordered": True}
-            for argv, words, row, hold in (
-                    (("--", "npm", "test"), "GitHub runs these too: ci.yml", {"here": "advised"}, {}),
-                    (("--here", "the red case", "--", "npm", "test"), "GitHub runs these too", {"here": "the red case"}, {}),
-                    (("--max-min", "90", "--", "true"), "over 60 minutes", {"long": "advised"}, {"gap": 3600}),
-                    (("--max-min", "90", "--long", "one film", "--", "true"), "over 60 minutes", {"long": "one film"}, {"gap": 3600}),
-                    (film, "Simon ordered this merge", {"here": "advised"}, {}),
-                    (("--", "true"), "", {}, {}), (("--", "node", "walk.mjs"), "", {}, {}),
-                    (("--simulator", "u", "--max-min", "960", "--", "npm", "hold"), "", {}, {})):
+            for argv, words, row in (
+                    (("--", "npm", "test"), "GitHub runs these too: ci.yml", {"here": "advised"}),
+                    (("--here", "the red case", "--", "npm", "test"), "GitHub runs these too", {"here": "the red case"}),
+                    (("--max-min", "90", "--", "true"), "over 60 minutes", {"long": "advised"}),
+                    (("--max-min", "90", "--long", "one film", "--", "true"), "over 60 minutes", {"long": "one film"}),
+                    (film, "Simon ordered this merge", {"here": "advised"}),
+                    (("--", "true"), "", {}), (("--", "node", "walk.mjs"), "", {}),
+                    (("--simulator", "u", "--max-min", "960", "--", "npm", "hold"), "", {})):
                 said, calls, holds = ran(*argv)
-                self.assertEqual((calls, holds), ([row], [hold]), argv)
+                self.assertEqual((calls, holds), ([row], [{}]), "a long step waits like any other: %s" % (argv,))
                 self.assertIn(words, said)
                 self.assertEqual(said.count("\n"), int(bool(words)), said)
             item = {"pr": "7"}

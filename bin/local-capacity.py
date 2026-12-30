@@ -3926,7 +3926,7 @@ def advice(args):
     return said
 
 
-def heavy_hold_wait(priority, command, owner=None, gap=None):
+def heavy_hold_wait(priority, command, owner=None):
     """Before admission: wait while the orchestrator's heavy-step hold on this machine applies to this step's
     priority (machine_allocator.py hold-wait: a cooperative wait with a wait beacon, nothing running is stopped).
     0 to go on, BUSY after the hold's max wait. A missing allocator or hold file means go."""
@@ -3941,7 +3941,7 @@ def heavy_hold_wait(priority, command, owner=None, gap=None):
                                                     os.environ, command, owner)
     words = [c for c in command or () if c != "--"]
     what = "heavy step: " + (os.path.basename(words[0]) if words else "command")
-    code, reason = machine_allocator.hold_wait(level, what, **({"gap": gap} if gap else {}))
+    code, reason = machine_allocator.hold_wait(level, what)
     if code:
         print("capacity held: %s (priority %s from %s)" % (reason, level, source), file=sys.stderr)
         return BUSY
@@ -4160,7 +4160,7 @@ def main(argv=None):
             said = advice(args)
             for line in said.values():
                 print("advice: %s. The step goes on." % line, file=sys.stderr)
-            held = heavy_hold_wait(args.priority, args.command, args.owner, **({"gap": 3600} if "long" in said else {}))
+            held = heavy_hold_wait(args.priority, args.command, args.owner)
             if held:
                 return held
             with first_step(args.command, args.owner):

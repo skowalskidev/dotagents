@@ -4149,18 +4149,6 @@ class PriorityHeavyHolds(unittest.TestCase):
             alloc.sync_holds([MAC, box], alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now), pushed, now, push)
             self.assertEqual(told, ['box'], 'its worker left and the machine stayed closed')
 
-    def test_a_long_step_keeps_an_hour_away_from_the_first_item(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            folder, hold = self.first(tmp)
-            with alloc.first_step(str(folder), hold):
-                pass
-            at, slept = time.time() + alloc.FIRST_GAP_S + 1, []
-            self.assertIsNone(alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4))
-            self.assertIn('#501', alloc.hold_reason(hold, 'normal', at, (0, 0, 0), 4, 3600))
-            got = alloc.hold_wait('normal', 'x', max_wait_s=30, read=lambda: hold, clock=lambda: at + len(slept) * 30, sleep=slept.append,
-                                  loadavg=lambda: (0, 0, 0), cores=4, beacon=lambda *a: None, log=lambda line: None, gap=3600)
-            self.assertEqual((got[0], len(slept)), (alloc.BUSY, 1))
-
     def test_a_held_step_tells_the_config_check_to_stand_back(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
             now, seen = time.time(), []

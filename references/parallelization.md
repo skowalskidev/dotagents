@@ -471,8 +471,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     workflow does for the pull request anyway, one run per finished push, and the step goes on: a red one there is worth a run here. His daily
     line counts them. DON'T start an extra run there: GitHub's machines may be paid. Where the first item's worker computes, no second heavy step starts until 30 minutes after its last one; a worker that only writes or waits keeps no machine empty.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
-  - **DO cut a step over 60 minutes into parts where you can.** One that stays whole starts an hour
-    after the first item's last step there. A simulator session he sits at is exempt.
+  - **DO cut a step over 60 minutes into parts where you can.** One that stays whole waits like any other. A simulator session he sits at is exempt.
     Source: his words of 25 Dec 2026, "no redundant day long tasks".
 - **DO omit `--on` on ordinary `bin/worker_launch.py` launches:** every launch calls
   `machine_allocator.place` with the boundary, capacity and live load, reserves the slot and launches
