@@ -287,10 +287,8 @@ def due(now=None, terms=None) -> list:
     now = now or quota_resume.now()
     rows, tables, out = latest(), {}, []
     for term in terms if terms is not None else terminals():
-        if term.get('agent') not in LAUNCHER or term.get('state', 'live') != 'live':
-            continue
-        address = term['address']
-        if left_alone(machine_of(address)):
+        address, agent = term['address'], term.get('agent')
+        if term.get('state', 'live') != 'live' or left_alone(machine_of(address)):
             continue
         last = rows.get(address) or {}
         age = now - last.get('at', 0)
@@ -299,7 +297,8 @@ def due(now=None, terms=None) -> list:
         if last and last.get('step') in TERMINAL_STEPS and age < COOLDOWN_H * 3600:
             continue
         info = detail(address)
-        if not shell_hosted(info) or foreground_is_shell(info):
+        agent = 'claude-code' if claude_inside(info) else agent
+        if agent not in LAUNCHER or not shell_hosted(info) or foreground_is_shell(info):
             continue
         machine = machine_of(address)
         if machine not in tables:
@@ -310,7 +309,7 @@ def due(now=None, terms=None) -> list:
         reasons = ([f"age {got['age_h']} h >= {ROTATE_AGE_H} h"] if got['age_h'] >= ROTATE_AGE_H else []) + \
                   ([f"memory {got['rss_mb']} MB >= {ROTATE_RSS_MB} MB"] if got['rss_mb'] >= ROTATE_RSS_MB else [])
         if reasons:
-            out.append({'address': address, 'agent': term['agent'], **got, 'reason': '; '.join(reasons)})
+            out.append({'address': address, 'agent': agent, **got, 'reason': '; '.join(reasons)})
     return out
 
 
@@ -570,7 +569,8 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
         print('rotate %s: its machine is %s; not looked at' % (address, away))
         return 1
     info = detail(address)
-    agent = next((t.get('agent') for t in terminals() if t.get('address') == address), '')
+    agent = 'claude-code' if claude_inside(info) else next((t.get('agent') for t in terminals() if t.get('address') == address), '')
+    silent = not state_of(info)  # Herdr shows no state: its answer is the only sign that its turn ended, as in quiesce()
     if agent not in LAUNCHER or not info:
         print('rotate %s: not a live Claude Code or Codex terminal' % address)
         return 1
@@ -624,9 +624,10 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
     command, watched = relaunch_command(info, agent, session, None if machine else home_of(session)), ''
     facts = dict(note=note, session=session, **base)
     if row['step'] == 'ready':
-        if not wait_until(lambda: idle(address), step_wait, address):
+        time.sleep(ACK_END_S if silent else 0)
+        if not silent and not wait_until(lambda: idle(address), step_wait, address):
             return stop(address, 'the agent stayed busy after its ack; agent left running', **facts)
-        if compact:
+        if compact and not silent:
             if typed_text(address, agent) == 'text':
                 return stop(address, UNSENT + '; agent left running', **facts)
             sent_ms = int(time.time() * 1000)
@@ -636,7 +637,7 @@ def _rotate(address, dry, compact, ack_wait, step_wait, pickup_wait) -> int:
         row = record(address=address, step='compacted', turn=detail(address).get('turn'), **facts)
     if row['step'] == 'compacted':
         current = detail(address)
-        if (current.get('created_ms') != birth or state_of(current) not in ('idle', 'done')
+        if (current.get('created_ms') != birth or state_of(current) not in ('idle', 'done', *[''] * silent)
                 or current.get('turn') != row.get('turn')):
             return stop(address, 'new input reached the agent after compaction; retry after its turn', **facts)
         if simon_typed_recently(session):
@@ -1142,11 +1143,11 @@ def role_skill(info: dict) -> str:
     return next((r.get('skill') or '' for r in roles if r['role'] == role), '')
 
 
-def restart_brief(info: dict, note='', report='', parts=(), before=None) -> str:
+def restart_brief(info: dict, note='', report='', parts=(), before=None, why='') -> str:
     """The resumed session's first prompt: one line, because it is typed into a shell. parts names what changed when the
     restart started by itself; before is moment()'s reading, whose helpers and wake-ups died with the old process."""
-    skill = role_skill(info)
-    why = ('This session restarted by itself, because these parts of the config only reach a new process: %s. ' % ', '.join(parts)
+    skill = '' if why else role_skill(info)
+    why = why or ('This session restarted by itself, because these parts of the config only reach a new process: %s. ' % ', '.join(parts)
            if parts else 'Simon ordered every session restarted onto the current Claude and model. ')
     return (('/sk:%s ' % skill if skill else '') + '[from session-rotate] ' + why + 'This is the same conversation in a fresh process, same terminal address, '
             'files untouched. First: your last tool call may have been cut off, so check its effect before repeating '
@@ -1160,11 +1161,16 @@ def restart_brief(info: dict, note='', report='', parts=(), before=None) -> str:
 
 
 def lost(before: dict) -> str:
-    """The helpers and the one wake-up that ended with the old process, for the brief."""
+    """What ended with the old process, for the brief: its helpers and its one wake-up, and after a restart of the machine
+    (tab_resume.py) its background commands and its terminals."""
     named = ['%s (%s) in %s' % (h['id'], h['task'], h['folder']) for h in before.get('helpers', [])]
     wakes = [t.split(':')[0] + ':' + t.split(':')[1] for t in before.get('timers', []) if t.startswith('wakes ')]
-    return ((' Subagents that had not finished: %s. Each keeps its history and its files: continue it with SendMessage to its id.'
-             % '; '.join(named)) if named else '') + ((' Set your next wake-up again (it %s).' % wakes[0]) if wakes else '')
+    parts = (('Subagents that had not finished', named, 'Each keeps its history and its files: continue it with SendMessage to its id.'),
+             ('Background commands that ended', before.get('shells') or [], 'Start again what is still needed.'),
+             ('Your terminals that ended', before.get('ended') or [], 'Read each with `hc read` and go on with its work.'))
+    return (''.join(' %s: %s%s. %s' % (what, '; '.join(names[:8]), '; and %d more' % (len(names) - 8) if len(names) > 8 else '', then)
+                    for what, names, then in parts if names)
+            + (' Set your next wake-up again (it %s).' % wakes[0] if wakes else ''))
 
 
 def restart_argv(plan: dict, session: str) -> list:

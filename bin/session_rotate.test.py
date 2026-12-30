@@ -41,6 +41,8 @@ d['calls'].append(args)
 def term(a): return next(t for t in d['terminals'] if t['address'] == a)
 def save(): json.dump(d, open(state, 'w'))
 def touch(t, status):
+    if t.get('silent') and not t.get('renewed'):
+        return  # Herdr shows no state for it
     t['status'], t['status_ms'], t['turn'] = status, int(time.time() * 1000) + 5, t.get('turn', 0) + 1
 cmd = args[0]
 if cmd == 'ls':
@@ -316,6 +318,34 @@ def test_orchestrator_rotates_in_place_on_the_same_session():
     check(not any(c[0] == 'kill' for c in state['calls']), 'nothing killed')
     check(len(texts) > 4 and texts[4].startswith('[from session-rotate]'), 'pickup brief framed as an agent message')
     check('do not push' in texts[0] and 'push all' not in texts[0], 'checkpoint asks for no push')
+
+
+def test_a_chat_without_a_state_rotates_too():
+    """31 Dec 2026: after a restart of the Mac three chats stood without a status, and rotate, the way to repair that, refused each of them:
+    'not a live Claude Code or Codex terminal'. restart-all did find them."""
+    tmp, _ = setup(silent=True)
+    state = json.loads((tmp / 'state.json').read_text())
+    state['terminals'][0].update(agent=None, status=None)
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state = run(tmp, 'rotate', 't1', *fast())
+    texts = sent(state, 't1')
+    check(r.returncode == 0 and [t.split()[0] for t in texts] == ['[from', '/exit', 'clear', '[from'],
+          'its own answer says it is at rest, and nothing is typed whose end nobody would see: %s %s' % (r.stdout, [t[:20] for t in texts]))
+    state['terminals'][0].update(ack='none', renewed=False, status=None)
+    (tmp / 'state.json').write_text(json.dumps(dict(state, calls=[])))
+    (tmp / 'agents/state/quota/rotations.jsonl').unlink(missing_ok=True)
+    r, state = run(tmp, 'rotate', 't1', '--ack-wait', '2', '--step-wait', '2', '--pickup-wait', '2')
+    check(r.returncode == 1 and not any(t.startswith(('/exit', 'clear')) for t in sent(state, 't1')), 'without an answer it is left running')
+
+
+def test_the_brief_names_what_a_restart_of_the_machine_cut():
+    import session_rotate as rot
+    said = rot.restart_brief({'labels': {'role': 'orchestrator'}}, before=dict(cut=True, helpers=[], timers=[], shells=['the slow suite'], ended=['t9 build']),
+                             why='This machine restarted. ')
+    check(said.startswith('[from session-rotate] This machine restarted. ') and 'the slow suite' in said and 't9 build' in said and '\n' not in said,
+          'one line, no order of the human named: ' + said[:200])
+    many = rot.lost(dict(shells=['s%d' % n for n in range(20)]))
+    check('s7' in many and 's8' not in many and '12 more' in many, 'a long list is cut and says so')
 
 
 def test_a_dropped_relaunch_is_typed_once_more():
@@ -2020,7 +2050,8 @@ def main() -> int:
              test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
              test_a_restart_never_loosens_a_restricted_session,
              test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
-             test_orchestrator_rotates_in_place_on_the_same_session, test_a_dropped_relaunch_is_typed_once_more,
+             test_orchestrator_rotates_in_place_on_the_same_session, test_a_chat_without_a_state_rotates_too,
+             test_the_brief_names_what_a_restart_of_the_machine_cut, test_a_dropped_relaunch_is_typed_once_more,
              test_codex_agent_resumes_its_thread, test_a_swallowed_first_message_is_sent_once_more_only_into_an_empty_prompt,
              test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
              test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,
