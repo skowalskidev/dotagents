@@ -724,6 +724,11 @@ def fleet_command(cmd, root, sid):
             import session_rotate
             session_rotate.start_finish()
             return ()
+        def missed():
+            # Messages to him that nobody answered, counted apart from the reader that should have brought them.
+            import unanswered
+            unanswered.start_due()
+            return ()
         def orders():
             import decision_ledger
             decision_ledger.retry_sync(root)
@@ -735,7 +740,7 @@ def fleet_command(cmd, root, sid):
             collectors.insert(1,('orders',orders))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
-                               ('restarts',restarts)])
+                               ('restarts',restarts),('unanswered',missed)])
         for part, read in collectors:
             try:
                 for reading in read():

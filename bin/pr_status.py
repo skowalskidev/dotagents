@@ -2571,6 +2571,16 @@ def glance_others(others):
     return rows + ([f'- Others: {left} more open, not listed'] if left > 0 else [])
 
 
+def unanswered_lines():
+    """The one line of messages to him without an answer (bin/unanswered.py), under the tables. It never costs the status."""
+    try:
+        import unanswered
+        said = unanswered.line()
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    return ['', said] if said else []
+
+
 def facts_path(root):
     import hashlib
     import monitoring_only
@@ -2957,6 +2967,7 @@ def render_orchestrator(snapshot, facts, details=True):
         if rows:
             lines += [GLANCE_HEADERS[name], '|'+'---|'*(GLANCE_HEADERS[name].count('|')-1), *(row for _, row in sorted(rows)), '']
     lines += glance_others(snapshot.get('others'))
+    lines += unanswered_lines()
     stamp = facts.get('questions_at')
     read_at = datetime.fromtimestamp(stamp).astimezone() if stamp is not None else None
     clock_format = '%H:%M' if read_at and read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
