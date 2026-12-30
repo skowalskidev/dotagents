@@ -373,8 +373,7 @@ class Real(unittest.TestCase):
         self.connect(port=1)
         self.good("do", "task_add", "title=theirs waits", "area=drain")
         self.connect()
-        with \
-                mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.state / "log.jsonl")):  # whatever the minute is now
+        with mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.state / "log.jsonl")):
             self.assertEqual(self.good("drain")["sent"], {"personal": 120, "acme": 4})
         self.assertEqual((len(self.arrived("mine")), len(self.arrived("theirs", "other"))), (120, 3))
         self.assertEqual(self.sql("select count(*) from config.task where area = 'drain'", "other"), "1")
