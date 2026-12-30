@@ -31,8 +31,8 @@ CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short 
 # such turns, about 18,800 words, while he slept. The reader is still him, so every check on the text stays.
 AGENT_CONTEXT = ("REPLY SHAPE (a turn he did not start; person or unknown reader only): he is not waiting, so send him nothing, or one "
                  "line naming the new fact. What he needs when he is back goes in the plan, and the answer to his next message carries "
-                 "it once. A new failure, block, risk or cost, and a step only he can take, get one line each now. The result of work "
-                 "his message started, and full text he asked for, stay whole. " + PICK)
+                 "it once. A new failure, block, risk or cost, and a step only he can take, get one line each now; an alarm read only once "
+                 "says `one reading, being checked`. The result of work his message started, and full text he asked for, stay whole. " + PICK)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)

@@ -158,6 +158,7 @@ def test_the_line_fits_what_woke_the_turn():
         check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
     check(all(w in rs.AGENT_CONTEXT for w in ("failure", "block, risk or cost", "only he can take", "full text", "his message started")),
           "nothing he needs is cut")
+    check("one reading, being checked" in rs.AGENT_CONTEXT, "an alarm from a worker's first reading says so")
 
 
 test_the_line_fits_what_woke_the_turn()

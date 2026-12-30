@@ -49,9 +49,8 @@ a named terminal input request or full login link passes. Quoted examples stay l
 
 **DO write a decision ask in full once, in the end block only:** the question, each option with its
 one-line meaning, the recommendation and the reply words. A row or bullet above it names the item and
-stops. **DO make every later mention ONE short line naming the thing itself and his reply words** ("Still
-yours: uninstall Conductor? `yes` or `no`"), until he asks about it or it changed; then write it in full
-again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
+stops. **DO make every later mention ONE line** (`rules/communication.md` § Answer first), such as "Still yours: uninstall Conductor? Until you
+answer it stays installed. `yes` or `no`", until he asks about it or it changed; then write it in full again. Drop the mention when the turn adds nothing (§ Background-event turns). **DON'T** write a bare
 "your a/b/c answer", "option 2", "the two decisions" or "see above". `bin/outbound_message.py check-action` checks a draft for undefined options and a first waiting ask with no full question. This writing rule has no Stop backstop. WHY: Simon was sent the same uninstall
 question about five times on 22 Dec 2026 because this section asked for it in full each time.
 TEST: "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer." fails; the same
@@ -788,7 +787,8 @@ An agent's or another session's message, a timer or monitor, a task notification
 not write. He isn't waiting on it, and every text he didn't ask for is one more to scroll past when he looks. Send nothing, or one line
 naming the new fact, an outcome such as a verdict or a merge included. What he needs when he is back goes in the plan and ledger, and the
 answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, and a
-step only he can take. Whole, as on his own turn: the result of work his message started (§ Answer the prompt). A Stop-hook reconcile turn
+step only he can take. An alarm (money lost, something removed or broken) goes with its second reading, else it says
+`one reading, being checked`: three taken back within minutes had reached him on a worker's first reading. Whole, as on his own turn: the result of work his message started (§ Answer the prompt). A Stop-hook reconcile turn
 records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry the same
 `Your call` block (the fix for 7 copies of one merge ask sent on idle agent pings and monitor expiries); `bin/noticed.py` counts the
 replies and words of these turns each night.
