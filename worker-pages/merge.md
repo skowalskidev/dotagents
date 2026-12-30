@@ -16,7 +16,8 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 ### Commit when a task is finished
 
-**DO state "Merging #N (title) now" and merge your own PR at its bar, no ask;** another owner's PR, a
+**DO state "Merging #N (title) now" and merge your own PR at its bar, no ask, in my own tooling repos; a product PR
+waits for my `merge #N`, except monitoring-only changes;** another owner's PR, a
 teammate's hold and a per-write Deploy TLDR yes still need my word; 'merge to main' is LOCAL. Never
 push a remote default branch without my own 'push'. `references/git-pr-deploy.md` § Stated merges,
 § Monitoring-only changes.
