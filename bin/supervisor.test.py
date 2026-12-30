@@ -792,7 +792,7 @@ class QueueAudit(Base):
                 f.write(json.dumps(dict(at=at, root=str(repo.resolve()), ok=ok, **({} if ok else dict(error="near its limit")))) + "\n")
         def offer(hours):
             with mock.patch.object(config_home, "is_home", return_value=(True, "test")):
-                ASKS_PASS(hours * 3600.0, str(repo), False, start=lambda *a, **k: None, send=lambda root, text, profile: told.append(text) or True)
+                ASKS_PASS(hours * 3600.0, str(repo), False, start=lambda *a, **k: None, send=lambda root, text: told.append(text) or True)
             return len(told)
         with mock.patch.object(auditor, "STATE", state):
             ran(0, True); ran(3600, False)
@@ -802,8 +802,9 @@ class QueueAudit(Base):
             self.assertIn("His asks were last checked", auditor.down_line(repo))
             ran(31 * 3600, True)
             self.assertEqual((offer(32), auditor.down_line(repo), auditor.down_line(self.tmp)), (1, "", ""))
-            ran(33 * 3600, False)
-            self.assertEqual(offer(40), 2, "the next outage is told again")
+            ran(41 * 3600, False)
+            self.assertEqual(offer(42), 1, "one failure long after a good run is not yet six hours of failing")
+            self.assertEqual(offer(48), 2, "the next outage is told again")
 
     def test_at_its_stop_the_check_starts_on_another_plan_of_the_same_side(self):
         import boundaries, quota_resume, subscription_balance

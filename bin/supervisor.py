@@ -859,24 +859,24 @@ def paying_login(root: str, own: str) -> str:
     return own
 
 
-def asks_alarm(root, t: float, kept: dict, send) -> bool:
-    """Once per outage: the ask check of this folder has had no good run for six hours. Whether `kept` changed."""
+def asks_alarm(root, t: float, send) -> None:
+    """Once per outage: the ask check of this folder has failed for six hours with no good run between, and its Orchestrator is
+    told. Counted from the first failure: the check runs hours apart, so one failed run after a quiet stretch is no outage."""
     import auditor, boundaries
     runs = auditor.check_runs(root)
     if not runs or runs[-1].get('ok'):
-        return False
-    since = max((r['at'] for r in runs if r.get('ok')), default=None) or runs[0]['at']
-    profile = boundaries.folder_profile(str(root))
-    key = 'alarm:' + (profile or str(root))
-    if t - since < ASKS_DOWN_ALARM_S or kept.get(key, since - 1) >= since:
-        return False
-    text = (f"His asks are not being checked: no good run of the check since {time.strftime('%d %b %H:%M', time.localtime(since))} "
+        return
+    good = max((r['at'] for r in runs if r.get('ok')), default=0)
+    since = min((r['at'] for r in runs if r['at'] > good), default=t)
+    stamp = state_dir() / 'asks-alarm.json'
+    told, key = read_json(stamp) or {}, boundaries.folder_profile(str(root)) or str(root)
+    if t - since < ASKS_DOWN_ALARM_S or told.get(key, since - 1) >= since:
+        return
+    text = (f"His asks are not being checked: every run of the check has failed since {time.strftime('%d %b %H:%M', time.localtime(since))} "
             f"({runs[-1].get('error') or 'some model calls failed'}). Nothing is closed or hidden by this. "
             'The runs: python3 ~/.agents/bin/ask_audit.py report')
-    if send(Path(root), text, profile) is False:
-        return False  # nobody there: the next pass tries again
-    kept[key] = t
-    return True
+    if send(Path(root), text) is not False:  # nobody there: the next pass tries again
+        atomic_file.write_text(stamp, json.dumps({**told, key: t}))
 
 
 def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks', send=None) -> str:
@@ -915,7 +915,7 @@ def asks_pass(t: float, cwd: str, dry: bool, start=subprocess.Popen, kind='asks'
                 env.pop('CLAUDE_CONFIG_DIR', None)
                 env.update({'CLAUDE_CONFIG_DIR': login} if login else {})
             try:
-                asks_alarm(root, t, kept, send or overdue_send)
+                asks_alarm(root, t, send or overdue_send)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, subprocess.SubprocessError):
                 pass  # the check still starts; the next pass tries the alarm again
         try:
