@@ -5,7 +5,7 @@ picks the database; there is no switch to reach another one.
   config_db.py read task_open|ask_open|decision_now|<any table or view> [column=value ...] [--limit 50]
   config_db.py do   <function> [name=value ...]        e.g. do task_claim area=reviews
                                                             do task_finish id=<id> attempt=1 outcome="built in 1a2b3c4"
-  config_db.py add  ask|evidence|decision|trial|kpi_reading column=value ...
+  config_db.py add  ask|evidence|decision|trial|kpi_reading|fact column=value ...
   config_db.py waiting                                 writes kept back and writes refused, for this profile
   config_db.py send                                    send both lists now, 50 writes of each
   config_db.py drain                                   empty the lists of every profile set up here (the hourly check does it)
@@ -68,7 +68,7 @@ READS = {
     "decision_now": ("decision_now", "id, kind, choice, why, level, author, created_at", "", "created_at desc"),
 }
 # These need no answer from the database, so they may wait. Everything else says "not reachable".
-WAIT_ADD = {"ask", "evidence", "decision", "kpi_reading"}
+WAIT_ADD = {"ask", "evidence", "decision", "kpi_reading", "fact"}
 WAIT_DO = {"task_add", "task_finish", "message_send", "message_read"}
 OWN_ID = {"task_add", "message_send"}
 

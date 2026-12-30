@@ -995,34 +995,24 @@ unordered, with no sense of how far along each task was).
 
 ## PR inventory
 
-Simon's words, 2026-12-10: "Next to the links, give me the ready to merge verdict."
+Simon's words, 2026-12-10: "Next to the links, give me the ready to merge verdict." 2026-12-24: "the 1st table is the ones that need tending to.
+The 2nd is the ones which are being worked on. And the 3rd" is the auto-merge list, "Just the merge order". 2026-12-28: "show the questions and answers
+for each one ... so i can see the history up till now and decide". 2026-12-30: "this skill should give me the overview of everything and the
+recommendations which to merge ... it should have all of the questions and answers with regards to everything and all of the PRs, such that I can
+quickly make decisions on which ones to merge", and "it should be able to fetch this near instantaneously".
 
-**DO put the PR’s question history below each row in status and Needs you, its Conclusion line first** (the latest
-delivered answer or Simon's latest decision). `pr_status.py` collects it from every source: each Claude transcript of
-the repository's checkouts and worktrees (an incremental `bin/transcript_index.py` fold, bare PR numbers included),
-the signed decision ledger and the PR's comments. Give one bullet per question with its latest delivered answer
-(an answer is verified when it is in a delivered final reply). Mark corrections. Show an unverified answer when no
-source establishes it. TEST: a fixture transcript question about a PR yields its Q&A row (`bin/pr_status.test.py`).
-**DO answer "what are the questions and answers" for a PR with the questions he typed on it, in his words,** each with the
-answer he got and the later correction, as `pr_status.py` prints them. DON'T write generic questions of your own. TEST: every
-question in the reply is a `Q:` line of that run.
-**DO print the status as three tables, each open PR of his in exactly one** (Simon, 2026-12-24: "the 1st table is the ones that need
-tending to. The 2nd is the ones which are being worked on. And the 3rd" is the auto-merge list, "Just the merge order"):
-1. **Needs you**, `PR | Your words and the answers | What you reply`: he must answer, test or say merge or close now, with a PR or without one.
-2. **Being worked on**, `PR | Your words and the answers | What is left | Ready about`: no question to him in it.
-3. **Merges by itself**, `PR | Your words and the answers | Still open | Merges about`: GitHub's queue first, then auto-merge, then his merge words, oldest first.
-
-Tables 1 and 2 stand by the effect number in each PR body (skill `ship-pr` § The Effect line), buyers lost now first, then the largest gain;
-without a number, below those, by step: payment and paywall, sign-up, first result, upgrade, keeping members, the rest. A PR to close, or folded into another
-open PR (`closes with #N`), stands last in its table. Other people's open PRs follow, one line per person.
-**DO show every message of his about that PR, oldest first, with the whole reply that decided it under it, else "not answered yet"**
-("I want the verbatim questions and answers"): dictated ones, ones typed while you worked and ones in the Reviewer's chat too. Of a message about several
-PRs each row holds the part on its own PR (Simon, 2026-12-28: "show the questions and answers for each one ... so i can see the history up till now and decide").
-An answer over 1,500 characters says that it is cut. DON'T cut, summarise or shorten his words, or print "+N more". Being behind main or in conflict with it is routine, never the reason a PR is not ready.
+**DO answer a status, and "what are the questions and answers", with the print of `python3 ~/.agents/bin/overview.py`, whole and unchanged.** It reads the
+raw facts from the database and works the rest out: every open PR of his once, one line each, under merge (the verdict, in merge order), wait for
+one thing, your choice (what needs tending to) or close, then the line to paste. Behind it a page has before and after, pictures, every message he
+typed about each PR, whole and oldest first, with the answer he got ("I want the verbatim questions and answers"), and the open question with its options.
+**DO say what a lead has not judged as our own guess with its reason,** never a blank. A recommendation older than the PR's newest commit stays out of
+the line to paste until its lead looks again (`overview.py pick`). A conflict with main is ours to end before we recommend the merge, never a step of his.
+**DON'T rebuild, shorten or regroup it by hand.** A wrong line: say so under it and write the fact it lacks. DON'T write generic questions of your own.
+`pr_status.py --orchestrator` still prints the three tables out of the chats, for comparing, until the overview is proven on every machine.
 **DO give every ask to him three things, in the row and in chat alike: a question a stranger understands, a link to what he should look at, and what each
 reply does** (Simon, 2026-12-24, on a row that said only "build it": "is there a decision required from me? ... give me the things to make the
 decision as well"). No real choice for him: decide it, say so, and leave the row out. A look or wording choice waits in table 2 until its picture exists.
-**DO keep every open question to him in table 1 until he answers it, also one that has no PR** (Simon, 2026-12-28: "the needs you section should not only
+**DO keep every open question to him listed until he answers it, also one that has no PR** (Simon, 2026-12-28: "the needs you section should not only
 have things which have PRs, but also things that need me"). `bin/asked_questions.py` writes each ask with reply words down when the top Orchestrator's reply
 is sent; its first time stays and a repeat only adds text. The row stands by effect, then the oldest first, says when he was asked and how many days ago,
 and names what is missing. The print ends by asking each one again, short and numbered.
@@ -1033,20 +1023,12 @@ and names what is missing. The print ends by asking each one again, short and nu
 - DO give each question reply words that name it (`bench yes`, not `yes`). With common words each new wording becomes a row of its own.
 - DO close one that his later order made pointless: `asked_questions.py show` gives the id, then `obligations.py close <id> --evidence "withdrawn: <why>"`.
 - "Don't merge #N yet" in your reply takes back your older ask to merge it. Ask again once it can merge.
-**DON'T rebuild or edit the tables by hand.** A wrong row: say so under the tables and repair its source. The renderer includes each open question and its reply words; Stop does not compare the delivered text.
 **DO read Ready to merge from live GitHub state plus a worker READY report or gate PASS at the current head**, beside
 the native merge handback; a draft, red check or required review keeps it No.
 **DO give each item waiting on Simon's choice a self-contained question in its row and in the end block:** what the
 choice is about in 8+ words, each option with its consequence, the recommendation, the exact reply words.
 `obligations.py handback --kind decision` requires `--question`. These remain writing and handback checks, without a Stop correction.
 Show each research or review finding as added, not added with its reason, or unverified. End with **Ready to merge: Yes/No**, why, and what was added. Missing work and active workers keep the verdict No.
-
-**DO run `pr_status.py --orchestrator --root <checkout>` for generic orchestrator status.**
-It prints the three tables, the time his words were read and each ask that belongs to no PR. Add `--details` for the grouped rows
-below only when he asks for more. When it says that chats changed since then are not read yet, run it again before you send the table.
-Show every authored open PR once. In the details below the table, lead with verified actions, then merges under way, work with its owner, and grouped stale or conflicting rows.
-Use the native handback for feedback details, decision options, recommendation and reply words. A missing handback leaves the PR visible with its verification outstanding.
-Routine base refresh waits until merge preparation. Use `--pr <number>` only for an explicitly named individual PR.
 
 **DO keep every open ask for Simon in the newest `~/.local/state/agents/worker-reports/questions-*.md`:** `pr_status.py` reads
 the open question and its `My pick` column there and in your own replies. Write a table row (Reply, Question, Look at, What each reply does, Pick) or a line with the PR
