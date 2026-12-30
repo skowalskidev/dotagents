@@ -514,7 +514,7 @@ CRITERIA: list[tuple[str, str]] = [
      "the Orchestrator, a review ask in the Orchestrator goes down to the Reviewer, a worker never "
      "addresses Simon (bin/agent_roles.test.py)."),
     ("refresh-merges-replay-stack-churn",
-     "A PR takes main at final merge prep or integrates a named stacked dependency. The churn check at "
+     "A PR takes main when its build is finished and at final merge prep, or integrates a named stacked dependency. The churn check at "
      "bin/refresh_merges.test.py replays the 10 Dec 2026 stack history (8 clean parent "
      "re-merges in a day on a green branch) and fails it, passes a one-clean-one-conflict control, and "
      "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "

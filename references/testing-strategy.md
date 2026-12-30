@@ -395,7 +395,7 @@ for pay-path telemetry where two code reviews and green unit suites missed 5 mis
 hunt, scenario rounds to a clean round, `/sk:ship-verify-with-prod-data`, `/sk:test-automated-full-matrix`,
 one whole-diff review, and a scan for app-wide code that intercepts the new traffic or data (request
 guards, support or preview modes, e2e stubs and fixtures, admin counters). Fix every finding in one
-batch, pass the local gate list once, then start CI under `references/git-pr-deploy.md` § CI runs once.
+batch, pass the local gate list once, then start CI under `references/git-pr-deploy.md` § CI runs on the finished build.
 **DON'T mark a Deep PR ready and run discovery against it,** where each finding restarts CI.
 TEST: on a Deep PR, every discovery stage's evidence predates the first CI run. (the fix for a telemetry
 PR whose stages each found defects after it went ready: about 20 commits and 12 CI runs, plus an e2e
@@ -1494,9 +1494,9 @@ TEST: no skipped row's reason is a fetchable missing tool (the fix for a functio
 skipped as "needs supabase CLI", that CI then failed on a 4.7 MB upload-budget breach;
 `npx -y supabase@<pinned>` ran it locally).
 
-**DO run the whole gate list locally in one pass at merge prep, the last step before the ready-flip
-that starts CI, a merge-queue enqueue, a merge or a deploy** (`references/git-pr-deploy.md` § CI runs
-once, at merge prep). Re-derive it with `bin/ci-gate-list.py` on the final head and run every row (a
+**DO run the whole gate list locally in one pass on the finished build, the last step before the ready-flip
+that starts CI, and before a merge-queue enqueue, a merge or a deploy** (`references/git-pr-deploy.md` § CI runs
+on the finished build). Re-derive it with `bin/ci-gate-list.py` on the final head and run every row (a
 base-merge-only head runs its touched rows, below), over CI's own scope: every static gate,
 typecheck, lint and format, the secret scan over the branch's commit range (e.g.
 `gitleaks git --log-opts="origin/<base>..HEAD"`), design and i18n checks, unit and database/migration
@@ -1510,11 +1510,11 @@ before every later push to a ready PR whose diff touches files any gate reads (a
 takes the scoped pass below): a review fix that edits a test still owes the duplicate-code and
 dead-code gates, not only the suite it touched.
 **DO let the pull request's own run on GitHub be the pass for whole test, type and build rows:** finish the work, commit, push once,
-mark it ready at merge prep and wait in the background. DON'T start an extra run there: its machines may be paid. Run here before the
+mark it ready when the build is finished and wait in the background. DON'T start an extra run there: its machines may be paid. Run here before the
 flip the rows GitHub skips, the quick static ones and the tests that name what you changed. TEST: 0 whole test rows run on both sides at one head.
 Source: his order of 25 Dec 2026, "highest priority tasks are done first according to kpis"; our copy of the tests cost the first item
 87 waiting minutes, GitHub's takes 8.
-**DON'T run a hand-picked or remembered list at merge prep.** TEST: the merge-prep record lists each
+**DON'T run a hand-picked or remembered list there.** TEST: the record of that pass lists each
 CI job step it mirrored, by helper row, with its result, names every step not run locally with its
 reason, and its row count equals the helper's `TOTAL`; no CI run on the pull request, first or later,
 fails on a gate that has a local command (the fix for five gates found one push at a time, for

@@ -12,26 +12,16 @@ parents conflict was needed and is never counted. The merge queue tests the real
         run before `git merge SOURCE`: exit 1 when this merge would be clean and the branch already
         holds --max clean refresh merges today. A conflicting merge, or red CI, always passes.
 
-`check` also says no to main joined into an open pull request without Simon's logged merge word for it, and leaves one row
-`early-refresh`. A repair he asked for on that pull request stays free, and a pull request nobody can read here says nothing.
-
-Rules: references/git-pr-deploy.md § Refresh a PR branch only for a reason, § CI runs once, at merge prep.
+Rules: references/git-pr-deploy.md § Refresh a PR branch only for a reason, § CI runs on the finished build.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as dt
-import json
-import os
-import re
 import subprocess
 import sys
-import time
-from pathlib import Path
 
-MAIN = re.compile(r"(?:(?:refs/)?(?:remotes/|heads/)?(?:origin|upstream)/|refs/heads/)?(?:main|master)")
-REPAIR = re.compile(r"\b(?:fix|repair|conflict|resolve|red|fail|ci)", re.I)
-ASK_LIMIT = 4  # seconds for the one question to GitHub
+WHEN = "main goes in when the build is finished and once more after his merge word, not to keep it fresh"
 
 
 def git(repo: str, *args: str, check: bool = True) -> subprocess.CompletedProcess:
@@ -58,53 +48,6 @@ def refresh_merges(repo: str, branch: str, day: dt.date) -> list[tuple[str, str,
     return rows
 
 
-def pull_request(one: dict) -> dict:
-    """{number, repo, head} of the open pull request the command is about, {} for none or one that cannot be read."""
-    where, name = one["cwd"] or None, one["pr"] or one["branch"]
-    if not name and where:
-        name = git(where, "branch", "--show-current", check=False).stdout.strip()
-    if not name or MAIN.fullmatch(name) or name.startswith("config-update/") or re.search(r"[$`\x00]", name) or not (where or one["repo"]):
-        return {}
-    got = subprocess.run(["gh", "pr", "view", name, *(["-R", one["repo"]] if one["repo"] else []), "--json", "number,state,url,headRefOid"],
-                         cwd=where, capture_output=True, text=True, timeout=ASK_LIMIT)
-    row = json.loads(got.stdout) if got.returncode == 0 else {}
-    slug = re.search(r"github\.com/([^/]+/[^/]+)/pull/", str(row.get("url")))
-    return {"number": str(row["number"]), "repo": slug[1], "head": row.get("headRefOid")} if slug and row.get("state") == "OPEN" else {}
-
-
-def his_word(root: Path, pr: dict) -> str:
-    """What of his carries it: `merge` for his logged merge word on this pull request or its class, `repair` for an open ask of his that names it
-    and a repair, "" for neither."""
-    import decision_ledger
-    import obligations
-    import typed_messages
-    if decision_ledger.merge_orders(root, pr["repo"], pr["number"], pr["head"]) or decision_ledger.class_order_for(root, pr["number"], None, pr["repo"], pr["head"]):
-        return "merge"
-    for row in obligations.store_state(root)[0].values():
-        said = f"{row.get('item') or ''} {row.get('part') or ''}"
-        if str(row.get("id", "")).startswith(("ask-", "work-ask-")) and REPAIR.search(said) and typed_messages.names_pr(said, pr["number"]):
-            return "repair"
-    return ""
-
-
-def early(one: dict) -> str:
-    """The one line for the agent, "" when his word carries the command or nothing can be read. Side work: it never raises."""
-    try:
-        began = time.monotonic()
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
-        import decision_ledger
-        import orchestrator_log
-        pr = pull_request(one)
-        if not pr or his_word(decision_ledger.root_of(one["cwd"] or os.getcwd()), pr):
-            return ""
-        orchestrator_log.signal("early-refresh", what=one["what"], seconds=round(time.monotonic() - began, 2), sid=os.environ.get("CLAUDE_CODE_SESSION_ID", "")[:36])
-        return (f"Too early: {one['what']} on #{pr['number']}, and Simon's merge word for it is not logged. Leave the branch as it is: main goes in "
-                "and CI starts once, at merge prep after his word. Only a repair he asked for on it goes on "
-                "(references/git-pr-deploy.md § CI runs once, at merge prep).")
-    except Exception:  # noqa: BLE001
-        return ""
-
-
 def audit(args: argparse.Namespace) -> int:
     if not args.branch:
         print("audit: no branch given", file=sys.stderr)
@@ -123,27 +66,24 @@ def audit(args: argparse.Namespace) -> int:
             for sha, subject, _ in clean:
                 print(f"  {sha[:9]} {subject}")
     if failed:
-        print("Merge main once at final merge prep, or integrate a required stack dependency; the merge queue tests the "
+        print("Merge main into the finished build and after his merge word, or integrate a required stack dependency; the merge queue tests the "
               "real merge (references/git-pr-deploy.md § Refresh a PR branch only for a reason).")
     return 1 if failed else 0
 
 
 def check(args: argparse.Namespace) -> int:
-    if MAIN.fullmatch(args.source) and (said := early({"what": "main joined in", "pr": "", "branch": "", "repo": "", "cwd": os.path.abspath(args.repo)})):
-        print(f"REFUSE: {said}")
-        return 1
     if not merges_clean(args.repo, args.into, args.source):
-        print(f"ok: {args.source} conflicts with {args.into}; the churn count excludes conflicts; defer main until final merge prep")
+        print(f"ok: {args.source} conflicts with {args.into}; the churn count excludes conflicts; {WHEN}")
         return 0
     if args.ci != "green":
-        print("ok: CI is red; the churn count is advisory. Defer main until final merge prep")
+        print(f"ok: CI is red; the churn count is advisory; {WHEN}")
         return 0
     done = [r for r in refresh_merges(args.repo, args.into, dt.date.today()) if r[2]]
     if len(done) >= args.max:
         print(f"REFUSE: {args.into} already has {len(done)} clean refresh merges today and {args.source} "
-              f"merges clean. Skip it: the merge queue tests the real merge; merge once at merge prep.")
+              f"merges clean. Skip it: the merge queue tests the real merge; {WHEN}.")
         return 1
-    print(f"ok: churn count {len(done) + 1} of {args.max} today; defer main until final merge prep")
+    print(f"ok: churn count {len(done) + 1} of {args.max} today; {WHEN}")
     return 0
 
 
