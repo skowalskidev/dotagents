@@ -1223,6 +1223,10 @@ and advances the baseline past existing surface records. If the log is unavailab
 establish a fresh diagnosis baseline. Simon can cancel a named verification by typing “cancel
 verification for <symptom ID or exact report>”. The native input identifies the cancellation, which
 retires the item independently of verified recovery.
+A date, a new owner and a next step are no close: `obligations.py block <id> "<step>" [--until <time>] [--owner <terminal>]`
+sets them on a fault row like on any other. A report that was no fault (he named a test, not a failure) closes on a
+reader's word only: `obligations.py not-fault <id>` reads his words and the reply that answered them from the chat,
+then a reader in another session answers `not-fault <id> --verdict yes|no --why "<what was read>"`. In doubt it is `no`.
 The final report names the symptom ID, causal chain, supporting records and live results. This
 completion check grants no production permissions.
 

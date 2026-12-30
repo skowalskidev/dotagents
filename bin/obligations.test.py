@@ -457,12 +457,98 @@ def test_our_own_rollback_reopens_and_a_revert_older_than_the_report_does_not():
     check(rows()['r13']['state'] == 'closed', f"a revert older than the report reopened it: {rows()['r13'].get('next')}")
 
 
+def test_a_fault_row_takes_a_date_an_owner_and_a_step():
+    """30 Dec 2026, a copy of one row's shape: a fault row refused a date, an owner and a next step, so it came back in every list."""
+    from unittest.mock import patch
+    import contextlib, io, time
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    with patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(root), OBLIGATIONS_LIVE='', OBLIGATIONS_PR_STATES='{}'):
+        ob.store_add(root, dict(t='open', id='s000000000001', source='symptom', session='talk', item='done but my screen locked on test 19',
+                                owner='t1a', required=3, surface='reported surface', next=ob.SYMPTOM_NEXT, pr='', ts=time.time() - 9 * 86400))
+        row = lambda: ob.store_state(root)[0]['s000000000001']  # noqa: E731
+        listed = lambda: [r for r in ob.collect(root, '', '', include_old=True, facts={})[0] if r['id'] == 's000000000001'][0]  # noqa: E731
+        check(listed()['status'] == 'overdue', f"an old fault row is overdue: {listed()['status']}")
+        until = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() + 86400))
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                ob.main(['block', 's000000000001', 'decide how a test report closes', '--until', until, '--owner', 't2b', '--root', str(root)])
+            refused = ''
+        except SystemExit as stop:
+            refused = str(stop)
+        check(not refused, f'a date, an owner and a next step are no close: {refused}')
+        check((row()['owner'], row()['next'], row()['state'], bool(row().get('quiet_until'))) == ('t2b', 'decide how a test report closes', 'open', True),
+              f"the row did not take them: {row()['owner']}, {row()['next']}, {row()['state']}")
+        check(listed()['status'] != 'overdue', 'it is still overdue before its new date')
+        try:
+            ob.main(['close', 's000000000001', '--evidence', 'it was only a test', '--root', str(root)])
+            refused = ''
+        except SystemExit as stop:
+            refused = str(stop)
+        check('not-fault' in refused and row()['state'] == 'open', f'a plain close is still refused, and names the other way: {refused}')
+
+
+def test_a_report_that_was_no_fault_closes_only_on_a_readers_word():
+    from unittest.mock import patch
+    import contextlib, io, json, time
+    import backlog
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    at, chat = time.time() - 3600, root / 'talk.jsonl'
+    said = 'done but my screen locked on test 19'
+    iso = lambda t: time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(t))  # noqa: E731
+    prompt = dict(type='user', uuid='u1', timestamp=iso(at), origin=dict(kind='human'), message=dict(role='user', content=said))
+    reply = dict(type='assistant', uuid='a1', timestamp=iso(at + 180), message=dict(stop_reason='end_turn', content=[dict(type='text', text='That is the lock of the phone, not the app. Test 19 is step 3 of the list.')]))
+    write = lambda rows: chat.write_text(''.join(json.dumps(r, separators=(',', ':')) + '\n' for r in rows))  # noqa: E731
+    ident = 's000000000002'
+
+    def run(who, *more):
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': who}), contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()):
+            try:
+                ob.main(['not-fault', ident, *more, '--session', who, '--root', str(root)])
+            except SystemExit as stop:
+                return 'refused: ' + str(stop)
+        return out.getvalue()
+
+    with patch.dict(os.environ, CLAUDE_PROJECT_DIR=str(root), OBLIGATIONS_LIVE='', OBLIGATIONS_PR_STATES='{}'), \
+            patch.object(backlog, 'chat_file', lambda sid, named='': chat if sid == 'talk' else None):
+        ob.store_add(root, dict(t='open', id=ident, source='symptom', session='talk', item=said, owner='t1a', required=3,
+                                surface='reported surface', next=ob.SYMPTOM_NEXT, pr='', ts=at + 1))
+        row = lambda: ob.store_state(root)[0][ident]  # noqa: E731
+        write([prompt])
+        check(run('closer').startswith('refused') and not row().get('not_fault'), 'no reply answered him, so it stays a fault')
+        write([prompt, reply])
+        check(run('closer', '--verdict', 'yes', '--why', 'x').startswith('refused') and row()['state'] == 'open', 'a verdict needs a proposal first')
+        shown = run('closer')
+        check(said in shown and 'lock of the phone' in shown and row()['state'] == 'open' and 'not-fault' in row()['next'],
+              f'the proposal shows his words and the reply and closes nothing: {shown[:200]}')
+        for who in ('closer', 'talk'):
+            check(run(who, '--verdict', 'yes', '--why', 'x').startswith('refused') and row()['state'] == 'open', f'{who} cannot judge it')
+        run('reader', '--verdict', 'no', '--why', 'the screen may lock because of us')
+        check(row()['state'] == 'open' and 'fault' in row()['next'] and not row().get('not_fault'), f"a reader's no leaves it a fault: {row()['next']}")
+        run('closer')
+        run('reader', '--verdict', 'yes', '--why', 'the phone locked itself')
+        proof = str(row().get('evidence'))
+        check(row()['state'] == 'closed' and said in proof and 'talk' in proof and 'reader' in proof, f"a reader's yes closes it with the proof: {row()['state']} {proof}")
+        ob.capture_symptom(root, 'talk', 't1a', said)
+        ob.store_add(root, dict(t='recurrence', id=ident, evidence=said, offset=None))
+        check(row()['state'] == 'open' and not row().get('not_fault'), 'the same report again opens it')
+
+
+def test_a_numbered_failed_test_is_no_report_of_a_fault():
+    check(ob.reported_symptom('done but my screen locked on the failed test 19') == '', 'the name of a test is no failure he saw')
+    for said in ('my screen is stuck on the failed test 19', 'I see an error on failed step 3', 'my page failed again',
+                 'my page shows the failed tests'):
+        check(ob.reported_symptom(said) == said, f'a real fault got lost: {said}')
+
+
 test_a_report_of_a_merged_pull_request_closes_itself()
 test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
 test_only_routine_words_close_with_the_merge()
 test_every_named_pull_request_is_read_again_in_turns()
 test_a_revert_opens_the_report_again()
 test_our_own_rollback_reopens_and_a_revert_older_than_the_report_does_not()
+test_a_fault_row_takes_a_date_an_owner_and_a_step()
+test_a_report_that_was_no_fault_closes_only_on_a_readers_word()
+test_a_numbered_failed_test_is_no_report_of_a_fault()
 test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 

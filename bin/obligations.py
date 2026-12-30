@@ -660,6 +660,10 @@ def reporter_words(prompt):
     return own_words(text)
 
 
+# "the failed test 19" names a step of a walk, it reports no failure; any other failure word in the message still counts
+NAMED_STEP = re.compile(r"\b(?:the |a )?failed (?:test|step|case|scenario|check)\s*#?\d+\b", re.I)
+
+
 def reported_symptom(prompt):
     """High-confidence first-person failure reports; agents register other reports at intake."""
     report = reporter_words(prompt)
@@ -668,7 +672,7 @@ def reported_symptom(prompt):
     return report if re.search(
         r"\b(?:I (?:still |keep )?(?:see|saw|get|got|hit|encountered)|my (?:chat|session|page|screen))\b"
         r"[^.!?\n]{0,150}\b(?:errors?|crash(?:es|ed)?|broken|stuck|fail(?:ed|s)?|blocks?|blank|duplicates?)\b",
-        report, re.I) else ''
+        NAMED_STEP.sub(' ', report), re.I) else ''
 
 
 def capture_symptom(root, sid, owner, report):
@@ -2730,6 +2734,18 @@ def state_of(rows, kept=()):
                 items[r['id']].update(r['parts'])
                 if r['parts'].get('owner'):
                     take_owner(items[r['id']], r['parts'])
+        elif t == 'not-fault' and items.get(r['id'], {}).get('source') == 'symptom':  # not_a_fault(): proposed, then judged by another
+            item = items[r['id']]
+            asked = item.get('not_fault')
+            if not r.get('verdict'):
+                item.update(not_fault=r, since=r['ts'], next=f"A reader judges whether it was a fault: obligations.py not-fault {r['id']} --verdict yes|no --why \"...\"")
+            elif asked and item['state'] == 'open':
+                item.pop('not_fault')
+                if r['verdict'] == 'yes':
+                    item.update(state='closed', since=r['ts'], closed_at=r['ts'], evidence=f"no fault: he wrote \"{item['item'][:200]}\", "
+                                f"answered by {asked['reply']}; {r['by']} judged: {r['why'][:200]}")
+                else:
+                    item.update(since=r['ts'], next=f"{r['by']} judged it a fault: {r['why'][:200]}")
         elif t in ('recurrence', 'reowner', 'cancel') and items.get(r['id'], {}).get('source') == 'symptom':
             item = items[r['id']]
             if t == 'reowner':
@@ -2738,6 +2754,8 @@ def state_of(rows, kept=()):
                 item.update(state='cancelled', cancellation=r, since=r['ts'])
             else:
                 item.update(state='open', successes=0, since=r['ts'], recurrence=r['ts'], offset=r.get('offset'), due=r['ts'] + 3600 * DUE_H['symptom'])
+                for key in ('not_fault', 'quiet_until', 'next_check_at'):  # he reported it again: no date or doubt holds it
+                    item.pop(key, None)
                 if r.get('offset') is None:
                     item.pop('diagnosis', None)
         elif t in ('diagnose', 'observe'):
@@ -2826,6 +2844,8 @@ def state_of(rows, kept=()):
                 if o.get('source') in ('symptom','product'):
                     if o['source']=='product' and t=='block' and r.get('owner'):
                         take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
+                    elif o['source']=='symptom' and t in ('block', 'update') and o['state'] == 'open':
+                        fault_wait(o, r)
                     continue
                 if t == 'block' and (o['state'] == 'superseded' or o['state'] == 'withdrawn' and 'a program sent it' in str(o.get('reason'))):
                     continue  # A waiting-state note cannot revive an older delivery report, nor a program's prompt that was never his ask.
@@ -2878,6 +2898,53 @@ def state_of(rows, kept=()):
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
     return items, overrides
+
+
+def fault_wait(o, r):
+    """A date, an owner and a next step are no close: a fault row takes them like any other. Its state still follows what is observed."""
+    new = r.get('changes', {}) if r['t'] == 'update' else {'next': r.get('evidence') or r.get('reason'), 'due': r.get('due'), 'owner': r.get('owner')}
+    if owner_kind(new.get('owner')) == 'simon' != owner_kind(o.get('owner')):
+        o['held_by'] = o.get('owner')
+    if new.get('owner'):
+        take_owner(o, r if r.get('owner') else new)
+    o.update({k: new[k] for k in ('next', 'due', 'needs_you') if new.get(k)})
+    if r['t'] == 'block':
+        wait_dates(o, r)
+    elif new.get('due'):
+        o.pop('quiet_until', None)
+    o['since'] = r['ts']
+    o['next_check_at'] = o.get('quiet_until') or r['ts'] + 3600 * DEFAULT_WITHIN_H
+    if o.get('quiet_until'):
+        o['due'] = max(o.get('due') or 0, o['quiet_until'])
+
+
+def not_a_fault(root, ident, session, verdict='', why=''):
+    """The second honest way a fault row closes: it was never a fault. The one who wants it closed proposes it, and the code reads his
+    words and the reply that answered them from the chat, so that neither can be made up. A reader of another session judges."""
+    with store_lock(root):
+        item = store_state(root)[0].get(ident, {})
+        if item.get('source') != 'symptom' or item['state'] != 'open':
+            raise SystemExit('not-fault: expected an open fault row')
+        if not session:
+            raise SystemExit('not-fault: name your session with --session')
+        asked = item.get('not_fault')
+        if not verdict:
+            import backlog
+            reply = backlog.Chats().look(item.get('session') or '', '', item['item'], item.get('recurrence') or item['ts'])[1]
+            if not reply:
+                raise SystemExit('not-fault: no reply in its chat on this machine answers these words, so it stays a fault')
+            link = reply_link(item['session'], reply[0], reply[1])
+            append_locked(root, dict(t='not-fault', id=ident, by=session, reply=link))
+            return (f"His words: {item['item']}\nThe reply that answered them ({link}):\n{reply[2][:1500]}\n\nNothing is closed. A reader in "
+                    f"another session judges: obligations.py not-fault {ident} --verdict yes|no --why \"...\"")
+        if not asked:
+            raise SystemExit('not-fault: nobody proposed it: run it without --verdict first')
+        if session in (asked['by'], item.get('session')) or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
+            raise SystemExit('not-fault: a reader judges it, not the chat that reported it, proposed it or holds it')
+        if not why.strip():
+            raise SystemExit('not-fault: --why says what was read')
+        append_locked(root, dict(t='not-fault', id=ident, by=session, verdict=verdict, why=why.strip()))
+    return f"{ident}: " + ('closed, no fault' if verdict == 'yes' else 'stays a fault')
 
 
 def take_owner(item, r):
@@ -8322,6 +8389,12 @@ def main(argv):
     held = sub.add_parser("product-hold", help="what holds a revert of this merged PR, read now")
     held.add_argument("pr",type=int)
     held.add_argument("--root")
+    nf = sub.add_parser("not-fault", help="a fault row that was no fault: propose it, then a reader in another session judges")
+    nf.add_argument("id")
+    nf.add_argument("--verdict", choices=("yes", "no"), default="")
+    nf.add_argument("--why", default="")
+    nf.add_argument("--root")
+    nf.add_argument("--session", default=os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID", ""))
     symptom = sub.add_parser("symptom", help="register the reporter's symptom and the live evidence source")
     symptom.add_argument("item")
     symptom.add_argument("--surface", required=True)
@@ -8532,6 +8605,9 @@ def main(argv):
                        required=required, pr='', next='Verify consecutive live observations on '+a.surface)
             print(json.dumps(append_locked(root, row)))
         return 0
+    if a.cmd == 'not-fault':
+        print(not_a_fault(_root(a.root, explicit=True), a.id, a.session, a.verdict, a.why))
+        return 0
     if a.cmd in ('diagnose', 'observe'):
         print(json.dumps(live_event(_root(a.root, explicit=True), a)))
         return 0
@@ -8713,8 +8789,8 @@ def main(argv):
         shows = {p['id']: (a.shows or [])[n] if n < len(a.shows or []) else said_of for n, p in enumerate(parts)} if a.cmd == 'close' else {}
         if a.cmd == 'block' and a.question and not all(asks_him(items, p, a.question) for p in parts):
             print(f'block: saved, but {a.question} is no open question to him that was asked after this part, so it counts as dropped', file=sys.stderr)
-        if any(items.get(i, {}).get('source') == 'symptom' for i in ids):
-            raise SystemExit('symptom closure requires consecutive live observations via observe')
+        if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'symptom' for i in ids):
+            raise SystemExit('symptom closure requires consecutive live observations via observe; a report that was no fault: obligations.py not-fault <id>')
         if a.cmd == 'close' and any(items.get(i, {}).get('source') == 'product' for i in ids):
             # The journal ignores such a row, so it printed as closed and the check stayed open (2026-12-22).
             raise SystemExit('a PR check closes on its deploy, smoke and watch: product-smoke or product-watch <PR> --result pass|fail --evidence "..."')
