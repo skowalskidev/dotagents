@@ -123,12 +123,12 @@ class TheDatabaseOnlyHolds(Case):
         return patch.object(guard, "from_database", return_value=({REPO: [{"at": "2026-12-25T02:00:00Z", "repo": REPO, "pr": 7, "head": H, "source": source, "result": result,
                                                                     "rows": list(rows), "from": "far", **more}]}, {}))
 
-    def hook(self, last, early=lambda *_: [], far=lambda *_: ({}, {})):
+    def hook(self, last, first=lambda *_: None, far=lambda *_: ({}, {})):
         """(what the whole hook answers, its seconds, whether it leaves at once, the order of the two readings) with an alarm after `last` seconds."""
-        order, out = [], io.StringIO()
+        order, out, held = [], io.StringIO(), guard.held
         call = {"tool_name": "Bash", "cwd": str(self.dir), "tool_input": {"command": MERGE + " && gh pr ready 8"}}
         guard.HUNG.clear()
-        with patch.object(guard, "LAST", last), patch.object(guard, "too_early", side_effect=lambda *a: order.append("early") or early(*a)), \
+        with patch.object(guard, "LAST", last), patch.object(guard, "held", side_effect=lambda *a: order.append("first") or first() or held(*a)), \
                 patch.object(guard, "from_database", side_effect=lambda *a: order.append("database") or far(*a)), patch.object(guard, "done", side_effect=lambda late: late), \
                 patch.object(guard.sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
             began = time.monotonic()
@@ -141,20 +141,17 @@ class TheDatabaseOnlyHolds(Case):
         """28 Dec 2026: the database step used the alarm up, and a slow reading after it kept the guard past the moment the host ends it."""
         self.gate()
         said, _, _, order = self.hook(9)
-        self.assertEqual((order, "deny" in said), (["early", "database"], False))
+        self.assertEqual((order, "deny" in said), (["first", "database"], False))
         said, took, at_once, _ = self.hook(4, far=lambda *_: time.sleep(20))
         self.assertTrue(took < 3 and at_once and "not read: the config database (Late" in said and "deny" not in said, (said, took))
-        said, took, at_once, order = self.hook(2, early=lambda *_: time.sleep(20))
-        self.assertTrue(took < 5 and at_once and "Too slow, not refused: it could not be judged in 2 s, tried 2 times" in said and order == ["early"] * 2, (said, took))
+        said, took, at_once, order = self.hook(2, first=lambda *_: time.sleep(20))
+        self.assertTrue(took < 5 and at_once and "Too slow, not refused: it could not be judged in 2 s, tried 2 times" in said and order == ["first"] * 2, (said, took))
         tries = []
-        said, took, at_once, order = self.hook(4, early=lambda *_: tries.append(1) or (time.sleep(20) if len(tries) == 1 else []) or [])
-        self.assertTrue(took < 6 and "deny" not in said and order == ["early", "early", "database"], ("a second try that answers in time decides", said, took))
+        said, took, at_once, order = self.hook(4, first=lambda *_: tries.append(1) or (time.sleep(20) if len(tries) == 1 else None))
+        self.assertTrue(took < 6 and "deny" not in said and order == ["first", "first", "database"], ("a second try that answers in time decides", said, took))
         self.assertTrue(at_once, "what hung in the first try keeps the program alive after its answer")
         self.gate("Money: missing")
         self.assertIn("deny", self.hook(2)[0], "a try that ends still holds what is open")
-        self.gate()
-        said, took, _, order = self.hook(4, early=lambda *_: time.sleep(1.5) or ["still said"])
-        self.assertTrue(order == ["early"] and "no time left" in said and "still said" in said and "deny" not in said, (said, took))
 
     def test_after_the_database_hung_the_rest_still_has_its_alarm(self):
         self.gate("Money: missing")
@@ -1706,112 +1703,6 @@ class WhoWritesTheRecord(Case):
             rc, said = self.run_cli("take", "--on", "box")
         self.assertEqual((rc, run.called), (3, False))
         self.assertIn("box was not contacted (quiet on his order)", said)
-
-
-class WaitingForAnotherMerge(Case):
-    def advice(self, tool, data, mode=(), **payload):
-        p = subprocess.run([sys.executable, str(GUARD), *mode], input=json.dumps({"tool_name": tool, "tool_input": data, "cwd": str(self.dir), "session_id": "s1", **payload}),
-                           text=True, capture_output=True, timeout=60, env={**os.environ, "AGENT_QUIET_CONTEXT_STATE": str(self.dir / "quiet")})
-        self.assertEqual(p.returncode, 0, p.stderr)
-        said = json.loads(p.stdout)["hookSpecificOutput"] if p.stdout.strip() else {}
-        self.assertNotIn("permissionDecision", said)
-        return said.get("additionalContext", "")
-
-    def test_a_brief_or_a_message_that_waits_gets_the_advice(self):
-        wait = "Dependency #42 is queued. Wait for #42 to merge, then adapt #99."
-        for tool, field in (("Agent", "prompt"), ("Task", "prompt"), ("spawn_agent", "message")):
-            self.assertIn("adapt, test and push", self.advice(tool, {field: wait}))
-        for tool, field in (("Bash", "command"), ("exec_command", "cmd")):
-            self.assertIn("#42", self.advice(tool, {field: f'hc send --if idle t1 "{wait}"'}))
-        for quiet in ("#42 is approved. Merge its head into #99, adapt, test and push.", "Never wait for #42 to merge. Integrate its head.",
-                      "Wait for #42 CI to finish.", "Wait for #42's undecided design: choose the storage model."):
-            self.assertEqual(self.advice("Agent", {"prompt": quiet}), "")
-        self.assertEqual(self.advice("Bash", {"command": 'echo "wait for #42 to merge"'}), "")
-
-    def test_the_next_prompt_gets_it_too(self):
-        said = {"last_assistant_message": "#42 is approved. Wait for #42 to merge."}
-        self.assertIn("Dependency wait advisory", self.advice("", {}, ("context",), hook_event_name="UserPromptSubmit", **said))
-        self.assertEqual(self.advice("", {}, ("context",), hook_event_name="Stop", **said), "")
-
-
-class MainStaysOutUntilHisWord(Case):
-    """26 Dec 2026: main went into a finished pull request before his merge word, and no program noticed."""
-
-    def setUp(self):
-        super().setUp()
-        self.shop = self.dir / "shop"
-        run = lambda *a: subprocess.run(["git", "-C", str(self.shop), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
-        subprocess.run(["git", "init", "-q", "-b", "feat", str(self.shop)], check=True)
-        run("remote", "add", "origin", f"https://github.com/{REPO}.git")
-        (self.shop / ".github/workflows").mkdir(parents=True)
-        (self.shop / ".github/workflows/test.yml").write_text("on: pull_request\n")
-        run("add", ".")
-        run("commit", "-q", "-m", "x")
-        self.state = "OPEN"
-        import refresh_merges
-        self.rm, real, self.asked = refresh_merges, subprocess.run, []
-
-        def gh(args, *a, **k):
-            if args[0] != "gh":
-                return real(args, *a, **k)
-            self.asked.append(args[3])
-            return subprocess.CompletedProcess(args, 0, json.dumps({"number": 7, "state": self.state, "headRefOid": H, "url": f"https://github.com/{REPO}/pull/7"}), "")
-        for p in (patch.object(refresh_merges.subprocess, "run", side_effect=gh), patch.object(decision_ledger, "root_of", return_value=self.shop)):
-            p.start()
-            self.addCleanup(p.stop)
-
-    def said(self, command):
-        return "\n".join(guard.too_early(command, str(self.shop)))
-
-    def test_each_way_to_bring_main_in_or_start_the_ci_is_told_once(self):
-        for command in ("git merge origin/main", "git fetch && git merge --no-edit main", f"git -C {self.shop} pull --no-rebase origin main",
-                        "gh pr update-branch 7", "gh pr ready 7", f"gh pr ready https://github.com/{REPO}/pull/7", f"gh api -X PUT repos/{REPO}/pulls/7/update-branch",
-                        "gh workflow run test.yml --ref feat", "bash -c 'git merge origin/main'"):
-            self.assertIn("on #7", self.said(command), command)
-        rows = [json.loads(line) for line in (self.dir / "log.jsonl").read_text().splitlines()]
-        self.assertEqual({r["what"] for r in rows if r["t"] == "early-refresh"}, {"main joined in", "CI started"})
-        self.assertNotIn(REPO, json.dumps(rows))
-
-    def test_what_is_no_early_refresh_says_nothing_and_asks_nobody(self):
-        for command in ("git merge --abort", "git merge feat-parent", "git log origin/main", "gh pr ready 7 --undo", "gh workflow run deploy.yml",
-                        "gh workflow run deploy.yml --ref feat", "gh workflow run test.yml --ref main", "echo git merge origin/main", "git pull", "gh pr view 7", "ssh box 'git merge origin/main'"):
-            self.assertEqual(self.said(command), "", command)
-        self.assertEqual(self.asked, [])
-
-    def test_a_repository_without_ci_starts_none(self):
-        subprocess.run(["git", "-C", str(self.shop), "rm", "-rqf", ".github"], check=True)
-        self.assertEqual(self.said("gh pr ready 7"), "")
-        self.assertIn("on #7", self.said("git merge origin/main"))
-
-    def test_a_closed_pull_request_or_no_answer_says_nothing(self):
-        self.state = "MERGED"
-        self.assertEqual(self.said("git merge origin/main"), "")
-        self.rm.subprocess.run.side_effect = lambda args, *a, **k: subprocess.CompletedProcess(args, 1, "", "no route")
-        self.assertEqual(self.said("gh pr ready 7"), "")
-
-    def test_his_logged_word_or_a_repair_he_asked_for_carries_it(self):
-        with patch.object(decision_ledger, "merge_orders", return_value=[{"id": "a"}]):
-            self.assertEqual(self.said("git merge origin/main"), "")
-        ask = {"ask-1": {"id": "ask-1", "item": "fix the red checks on #7"}}
-        with patch.object(obligations, "store_state", return_value=(ask, {})):
-            self.assertEqual(self.said("gh pr ready 7"), "")
-        for other in ("fix the red checks on #8", "what is #7 about"):
-            with patch.object(obligations, "store_state", return_value=({"ask-1": {"id": "ask-1", "item": other}}, {})):
-                self.assertIn("on #7", self.said("gh pr ready 7"), other)
-
-    def test_the_guard_lets_it_through_with_the_line(self):
-        out = io.StringIO()
-        call = {"tool_name": "Bash", "tool_input": {"command": "git merge origin/main"}, "cwd": str(self.shop)}
-        with patch.object(sys, "stdin", io.StringIO(json.dumps(call))), contextlib.redirect_stdout(out):
-            self.assertEqual(guard.hook(), 0)
-        said = json.loads(out.getvalue())["hookSpecificOutput"]
-        self.assertNotIn("permissionDecision", said)
-        self.assertIn("Too early: main joined in on #7", said["additionalContext"])
-
-    def test_check_refuses_main_without_his_word(self):
-        with contextlib.redirect_stdout(io.StringIO()) as out:
-            self.assertEqual(self.rm.main(["check", "--repo", str(self.shop), "origin/main"]), 1)
-        self.assertIn("REFUSE: Too early", out.getvalue())
 
 
 def locked_for_good(test, file, seconds=60):

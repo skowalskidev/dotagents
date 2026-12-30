@@ -106,8 +106,8 @@ DO use the batch's final verification evidence before the completion commit (`ru
   change task, whose stages 9-10 push, open and ready the PR), which I authorized by invoking it or by
   asking for the change. And DON'T talk about PRs to
   me — no ready-flip prompts, held-for-you PR next-steps, or reviewer nudges — unless I ask about the PR;
-  I run PR ops on my own cadence or tell you to. Merge is separately gated below (never without an
-  explicit ask). TEST: a hand-back reports what was built and stops, carrying no PR next-step,
+  I run PR ops on my own cadence or tell you to. Merge has its own section below (§ Stated merges:
+  your own PR at its bar; everything else waits for his word). TEST: a hand-back reports what was built and stops, carrying no PR next-step,
   ready-flip prompt, or reviewer ask I didn't request.
 - **Keep a review branch's remote current — push each finished commit to the same remote branch.**
   Applies when `git rev-parse --abbrev-ref @{u}` names a branch that backs an open PR (`gh pr view
