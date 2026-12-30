@@ -1394,6 +1394,18 @@ def models_kpi() -> str:
         return f"failed: {type(exc).__name__}"
 
 
+def missed_kpi() -> str:
+    """Messages to him without an answer, goal 0 (bin/unanswered.py): a read is started if one is due, also on a night
+    with no chat open, and the number that stands is said."""
+    try:
+        import unanswered
+        unanswered.prune()   # kept words leave after 7 days also when no read works
+        unanswered.start_due()
+        return unanswered.kpi_text() or "no profile is watched"
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return f"failed: {type(exc).__name__}"
+
+
 def orchestrator_kpi() -> str:
     """Count yesterday of each Orchestrator session once a night (KPIS.md; bin/kpi.py orchestrator-day --record):
     production reads, messages it sent to workers and rows of another area, each with a target of 0."""
@@ -1525,6 +1537,7 @@ def run(trigger: str = "manual", catch_up: bool = False, dry_run: bool = False, 
         print(f"models kpi: {models_kpi()}")
         print(f"what Simon would notice: {noticed_kpi()}")
         print(f"orchestrator day: {orchestrator_kpi()}")
+        print(f"messages left open: {missed_kpi()}")
         print(f"guards: {refusals()}")
         print(f"online checks: {online_checks()}")
         print(f"ten numbers per long chat: {day_kpi()}")

@@ -58,6 +58,7 @@
     "yourorg": {
       "label": "YourOrg",
       "class": "work",
+      "watchMessages": true,
       "match": [
         "YourOrg-Inc"
       ],

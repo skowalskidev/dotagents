@@ -680,6 +680,12 @@ def day_line(chat="", now=None):
         works = ask_audit.works_line(ask_audit.score_now(now))
     except (OSError, ValueError, KeyError) as e:
         works = f"works in real use: unread ({type(e).__name__})"
+    try:
+        import unanswered
+        missed = unanswered.kpi_text(now)   # goal 0 (bin/unanswered.py); "" where no profile's messages are watched
+    except (OSError, ValueError, KeyError, TypeError):
+        missed = "messages to you without an answer: unread"
+    works = f"{works}; {missed}" if missed else works
     return f"KPIs yesterday: {ten}{worse_line(row)}; {works}; {first_item_line(now)}; {task_line(now)}; {guard_line(now)}."
 
 

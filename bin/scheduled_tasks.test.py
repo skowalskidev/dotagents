@@ -671,6 +671,10 @@ def test_the_watch_hands_over_lost_messages():
                 wake_engine.lost_messages(Path(d),'sid')
             check('late two' in str(obligations.pending_context(Path(d),'sid')),'one that could not be staged comes at the next look')
         check(sample('fleet-event-sample',return_value={})[0]==0,'an event look sends none')
+        with mock.patch('unanswered.start_due') as missed:
+            sample('fleet-sample',return_value=dict(sent=[]))
+            sample('fleet-event-sample',return_value={})
+        check(missed.call_count==1,f'each five-minute look starts a due read of messages left open: {missed.call_count}')
         check(restarts[-1]==0,'and starts no restart')
         check(sample('fleet-sample',side_effect=OSError)[3]==['lost-messages','hooks','deploys','config-outcomes'],'a fault costs no other reading')
 
