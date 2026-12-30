@@ -2769,7 +2769,7 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
         taken_back = missed and any(RETRACT_RE.search(t[3].replace("\u2019", "'")) for t in after)
         later = bool(meant) and typed_after(
             {"transcript_path": str(payload["transcript_path"]), "prompt": text, "session_id": sid}, at,
-            "" if scheduled_text(root, payload.get("prompt")) else typed_only(str(payload.get("prompt") or "")))
+            "" if scheduled_text(root, payload.get("prompt")) else str(payload.get("prompt") or ""))
         with store_lock(root):
             state = replay(root)
             rows = [d for d in state.values() if d.get("kind") != "standing"]
@@ -4720,27 +4720,41 @@ def typed_there(path, words, at):
 def typed_after(receipt, at, newest=""):
     """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
     again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests.
-    `newest`: the prompt of the hook that asks, whose row the chat may not have yet."""
+    `newest`: the prompt of the hook that asks, whose row the chat may not have yet. It counts unless it is the order itself.
+    What he dictates arrives as a paste and counts like what he types (bin/ask_audit.py his_words)."""
+    import ask_audit
     path, words = receipt["transcript_path"], receipt["prompt"]
-    rows, said = _typed_rows(path), " ".join(words.lower().split())
+
+    def flat(text):
+        return " ".join(str(text).lower().split())
+
+    def whole(prompt, when):  # everything he put in it, a paste included; "" for what an agent or a program sent
+        stamp = dt.datetime.fromtimestamp(when, dt.timezone.utc).isoformat()
+        return ask_audit.his_words({"type": "user", "timestamp": stamp, "message": {"content": str(prompt or "")}})
+    rows, said = _typed_rows(path), flat(words)
     # The row with these very words first: a later reply that quotes them would make them look like a reply he pasted back.
     own = next((i for i, (text, when) in enumerate(rows) if when >= at - 60 and text == said), None)
     own = _own_row(rows, path, words, at) if own is None else own
     later = [text for text, _ in rows[own + 1:]] if own is not None else [text for text, when in rows if when > at]
-    if " ".join(newest.lower().split()) not in [text for text, _ in rows[:(own or 0) + 1]]:
-        later.append(newest)
+    start = rows[own][1] if own is not None else at
+    try:
+        chat = ask_audit.read_chat(path, start, float("inf"), "", set(), {})[0]  # the typed rows above hold no paste
+    except (OSError, ValueError, TypeError):
+        chat = []
+    itself = {said, *(flat(m["text"]) for m in chat if own is not None and m["t"] == start)}
+    later += [m["text"] for m in chat if m["t"] > start] + [whole(newest, time.time())]
     for saved in (Path(__file__).resolve().parent.parent / "state" / "prompts").glob("*"):
         try:
             if saved.suffix in (".json", ".late") and int(saved.name.split("-")[0]) > at:
                 payload = json.loads(saved.read_text(encoding="utf-8").split("\n", 3)[3])
                 if payload.get("session_id") == receipt["session_id"]:
-                    later.append(typed_only(str(payload.get("prompt") or "")))
+                    later.append(whole(payload.get("prompt"), int(saved.name.split("-")[0])))
         except (OSError, ValueError, IndexError, AttributeError):
             continue
-    flat, named = " ".join(words.lower().split()), set(re.findall(r"\d+", words))
-    return any(text and text != flat and not _LINKS_ONLY.fullmatch(text)
+    named = set(re.findall(r"\d+", words))
+    return any(text and text not in itself and not _LINKS_ONLY.fullmatch(text)
                and not (ONLY_ORDERS.fullmatch(text) and not named & set(re.findall(r"\d+", text)))
-               for text in (" ".join(t.lower().split()) for t in later))
+               for text in map(flat, later))
 
 
 def take_left(payload):

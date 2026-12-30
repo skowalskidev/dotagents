@@ -410,6 +410,23 @@ class TypedNeverLost(unittest.TestCase):
         self.pairs("merge #101", "s5")  # nothing after it: it is logged as before
         self.assertEqual(self.orders(), ["101"])
 
+    def test_a_dictated_or_repeated_word_after_an_order_counts(self):
+        """Most of his messages are dictated, and those arrive as a paste."""
+        paste = '<pasted_content id="1">cancel that</pasted_content id="1">'
+        now = time.time()
+        self.lost("merge #101", at=now - 100)
+        self.says(paste, at=now - 90)  # dictated, in the chat
+        self.next_pass()
+        self.says("merge #101", "s2", at=now - 250, queued=True)
+        self.pairs(paste, "s2")  # dictated, the chat has no row of it yet
+        self.says("cancel that", "s3", at=now - 500)
+        self.says("merge #101", "s3", at=now - 220, queued=True)
+        self.pairs("cancel that", "s3")  # the same words as an earlier cancel
+        self.assertEqual((self.orders(), len(self.refused())), ([], 3))
+        self.says("merge #101", "s4", at=now - 180, queued=True)
+        self.pairs('<hc from="t4">cancel that</hc>', "s4")  # an agent's line is no word of his
+        self.assertEqual(self.orders(), ["101"])
+
     def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
         self.lost("merge when ready v")
         self.says(self.LINK + "101")
