@@ -5054,12 +5054,7 @@ def take_left(payload):
     capture_intake(root, {**payload, "left": True,
                           "unseen": not typed_there(str(payload.get("transcript_path") or ""), words, at)})
     obligations.took(payload["kept"], "ledger")
-    prs, end = open_prs(root), time.monotonic() + 30
-    drain_intakes(root, prs)
-    # One drain at a time and it lists the receipts once: a second recovery at the same moment would leave its own for the next prompt.
-    while any((root/".context"/"decision-intake").glob("*-saved.json")) and time.monotonic() < end:
-        time.sleep(0.2)
-        drain_intakes(root, prs)
+    drain_waiting(root, open_prs(root))
 
 
 def read_late(root, receipt, rows):
@@ -5200,8 +5195,23 @@ def prior_reply(receipt, complete=False):
     return ""
 
 
+def waiting_receipts(directory):
+    """Each receipt once, the oldest first, listed again after every one: what he types while the reader works is read too."""
+    seen = set()
+    while new := [path for path in sorted(directory.glob("*.json")) if path not in seen]:
+        seen.add(new[0])
+        yield new[0]
+
+
+def drain_waiting(root, prs, seconds=120):
+    """drain_intakes for a program under no timer: the reader it meets at work can be ended before it is done, so it waits for its turn."""
+    end = time.monotonic() + seconds
+    while drain_intakes(root, prs) is False and time.monotonic() < end:
+        time.sleep(0.2)
+
+
 def drain_intakes(root, prs):
-    """Process accepted inputs in order, serially per project, independently of which session woke the worker."""
+    """Process accepted inputs in order, serially per project, independently of which session woke the worker. False when another reader is at work."""
     global _intake_batch
     directory = root/".context"/"decision-intake"
     if not directory.is_dir():
@@ -5210,8 +5220,8 @@ def drain_intakes(root, prs):
         try:
             fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         except BlockingIOError:
-            return
-        for path in sorted(directory.glob("*.json")):
+            return False
+        for path in waiting_receipts(directory):
             try:
                 receipt = json.loads(path.read_text())
                 signature = receipt.pop("sig")
