@@ -138,9 +138,9 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - "highest priority tasks are done first according to kpis ie highest ltv to cac / revenue per user ones" (25 Dec)
 
    Added 25 Dec 2026:
-   - DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.
+   - DO work in the one order of `/sk:plan-set-priorities`, which he confirms each morning: what he placed; what has a date (production broken or money wrong: now) or holds up money; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.
    - DON'T let an item without a number go first by itself. It ranks last and is called that.
-   - DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.
+   - DO give every open item its number, buyers or revenue a week: measured, or a guess with its source, or "no sales effect". Never an invented lift.
    - TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.
 
    Added 23 Dec 2026:

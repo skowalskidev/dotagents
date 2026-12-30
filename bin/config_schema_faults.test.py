@@ -446,5 +446,98 @@ class Facts(unittest.TestCase):
         self.assertIn("ERROR", self.run_sql("update config.fact set words = 'x'", "-At").stderr, "not even the owner")
 
 
+class Priorities(unittest.TestCase):
+    """One ordered list: what goes first comes from the facts at each reading, and his own place beats them."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.run_sql = staticmethod(fresh(cls))
+        add_logins(cls.run_sql, PEOPLE)
+
+    def set(self, ref, project="one/project", **facts):
+        return must(self.run_sql, f"select status from config.task_set('{project}', '{ref}', '{json.dumps(facts)}')", "ann")
+
+    def list(self, project="one/project"):
+        return json.loads(must(self.run_sql, f"select coalesce(json_agg(r order by n), '[]') from config.task_ranked r where project = '{project}'", "ann"))
+
+    def refs(self, project="one/project"):
+        return [r["ref"] for r in self.list(project)]
+
+    def place(self, project, *rows):
+        ids = {r["ref"]: r["id"] for r in self.list(project)}
+        said = json.dumps([dict(id=ids[ref], place=place, by=by) for ref, place, by in rows])
+        return must(self.run_sql, f"select config.task_place('{said}', 'as he said it')", "ann")
+
+    def test_a_date_and_blocked_money_come_first_then_money_for_each_hour(self):
+        due = lambda h: f"{must(self.run_sql, f'select now() + interval {chr(39)}{h} hours{chr(39)}')}"  # noqa: E731
+        worth = lambda usd: dict(usd_week=usd, worth="guess", worth_why="made up")  # noqa: E731
+        self.set("big slow", title="t", hours_left=40, **worth(440))
+        self.set("small quick", title="t", hours_left=1, **worth(50))
+        self.set("no number", title="t")
+        self.set("no effect", title="t", hours_left=1, **worth(0))
+        self.set("opens the road", title="t", hours_left=8, **worth(0))
+        self.set("held up", title="t", hours_left=8, blocked_by=["opens the road"], **worth(80))
+        self.set("tonight", title="t", hours_left=2, due=due(5), **worth(0))
+        self.assertEqual(self.refs(), ["tonight", "opens the road", "small quick", "big slow", "held up", "no effect", "no number"])
+        first = self.list()[1]
+        self.assertEqual((first["n"], first["usd_freed"], first["blocks"]), (2, 80, ["held up"]))
+        self.set("opens the road", status="done", outcome="live")
+        self.assertEqual((len(self.refs()), self.list()[-3]["after"]), (6, []), "an ended one holds up nothing")
+
+    def test_his_place_holds_and_a_new_row_finds_its_own(self):
+        p = "his/order"
+        for ref, usd in (("a", 90), ("b", 60), ("c", 30), ("d", 1)):
+            self.set(ref, p, title="t", hours_left=1, usd_week=usd, worth="guess", worth_why="made up")
+        self.assertEqual(self.refs(p), ["a", "b", "c", "d"])
+        self.place(p, ("a", 1, "ok"), ("b", 2, "ok"), ("c", 3, "ok"), ("d", 1.5, "move"))
+        self.assertEqual(self.refs(p), ["a", "d", "b", "c"])
+        self.set("c", p, usd_week=999)
+        self.assertEqual(self.refs(p), ["a", "d", "b", "c"], "a new number does not move what he agreed to")
+        self.set("c", p, usd_week=30)
+        self.set("new", p, title="t", hours_left=1, usd_week=45, worth="measured", worth_why="read there")
+        self.assertEqual(self.refs(p), ["a", "d", "b", "new", "c"], "the row he moved up draws no other along")
+        self.assertIn("a_place_names_his_words", self.run_sql("update config.task set place = 3 where ref = 'new'", "-At").stderr)
+
+    def test_a_step_takes_its_parents_worth_and_his_words_stay_whole(self):
+        p, said = "one/plan", "00000000-0000-4000-8000-000000000077"
+        words = "do five things, and the third exactly like this"
+        must(self.run_sql, f"insert into config.fact (id, kind, at, project, machine, words) values ('{said}', 'said', now(), '{p}', 'mac', '{words}')", "hook")
+        self.set("plan", p, title="t", hours_left=9, usd_week=90, worth="guess", worth_why="made up", said=said)
+        self.set("step", p, title="t", hours_left=1, parent="plan", said=said)
+        step = self.list(p)[0]
+        self.assertEqual((step["ref"], step["parent"], step["usd_week"], step["said_words"]), ("step", "plan", 90, words))
+        self.assertIn("foreign key", self.run_sql(f"select config.task_set('{p}', 'step', '{{\"said\": \"00000000-0000-4000-8000-000000000078\"}}')", "-At", user="ann").stderr)
+
+    def test_a_pull_request_is_on_the_list_from_its_first_reading_to_its_end(self):
+        p = "some/repo"
+        def github(at, **rows):
+            said = json.dumps([dict(number=int(n[1:]), state=s, head="h", seen_at=f"2026-12-30T10:0{at}:00Z", data=dict(title="[T-1] Menu", url="u")) for n, s in rows.items()])
+            must(self.run_sql, f"select config.pr_put('{p}', 'mac', '{said}')", "ann")
+        github(1, n1="OPEN", n2="OPEN", n3="MERGED")
+        must(self.run_sql, f"insert into config.fact (id, kind, at, project, prs, machine, data) values (gen_random_uuid(), 'pick', now(), '{p}', '{{1}}', 'mac', "
+             "'{\"pick\": \"wait\", \"member\": \"A menu\", \"why\": \"w\", \"head\": \"h\", \"holds\": \"#2, which goes first\"}')", "ann")
+        self.set("#1", p, usd_week=70, worth="guess", worth_why="made up", hours_left=1)
+        rows = self.list(p)
+        self.assertEqual([(r["ref"], r["member"], r["after"]) for r in rows], [("#2", "", []), ("#1", "A menu", ["#2"])], "the pick's words say what goes first")
+        github(2, n2="MERGED")
+        self.assertEqual(self.refs(p), ["#1"])
+        github(3, n1="CLOSED")
+        self.assertEqual(must(self.run_sql, f"select string_agg(ref || ' ' || status || ' ' || outcome, ', ' order by ref) from config.task where project = '{p}'"), "#1 dropped closed, #2 done merged")
+        github(4, n1="OPEN")
+        self.assertEqual(self.refs(p), ["#1"], "opened again")
+        must(self.run_sql, f"insert into config.pr values ('{p}', 9, 'OPEN', 'h', '{{}}', now(), 'mac')")
+        self.assertIn("#9", self.refs(p), "an admin, who is no agent, writes one too")
+        must(self.run_sql, f"update config.pr set state = 'MERGED' where project = '{p}' and number = 9")
+        self.assertEqual(self.refs(p), ["#1"])
+
+    def test_a_number_without_a_source_and_an_unknown_word_are_refused(self):
+        self.set("x", "a/b", title="t")
+        for facts, why in ((dict(usd_week=5, worth="guess"), "a_number_names_its_source"), (dict(usd_week=5), "a_number_names_its_source"), (dict(owner="me"), "no fact of a task"),
+                           (dict(blocked_by=["nobody"]), "no task nobody"), (dict(status="open"), "ends done or dropped"), (dict(hours_left=0), "hours_left")):
+            self.assertIn(why, self.run_sql(f"select config.task_set('a/b', 'x', '{json.dumps(facts)}')", "-At", user="ann").stderr)
+        self.assertIn("a new one needs its title", self.run_sql("select config.task_set('a/b', 'y', '{}')", "-At", user="ann").stderr)
+        self.assertIn("permission denied", self.run_sql("update config.task set place = 1", "-At", user="ann").stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
