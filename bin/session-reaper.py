@@ -3624,7 +3624,7 @@ def main(argv=None) -> int:
         os.nice(10)
     except OSError:
         pass
-    if a.cmd in ("run", "ended", "tick"):
+    if __name__ == "__main__" and a.cmd in ("run", "ended", "tick"):  # a program that loaded this file stays what it is
         own_scope(a.event, sys.argv[1:])
     if a.cmd in ("run", "tick"):
         try:
