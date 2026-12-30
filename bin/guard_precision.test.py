@@ -35,7 +35,7 @@ class Night(unittest.TestCase):
         self.rows, self.lines = [], []
         self.log = self.root / "log.jsonl"
         for patch in (mock.patch.dict(os.environ, AGENT_ORCHESTRATOR_LOG=str(self.log)), mock.patch.object(gp.config_events, "STATE", self.state / "config-events"),
-                      mock.patch("blocked_work.roots", return_value={self.chats})):
+                      mock.patch("blocked_work.roots", return_value={self.chats}), mock.patch.object(gp.config_events, "PROJECTS", str(self.chats))):
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -79,6 +79,77 @@ class Night(unittest.TestCase):
             got = gp.report(7, self.state, self.root, NOW)
         self.assertEqual({k: got[k] for k in ("wrong", "right", "unknown", "later")}, {"wrong": 1, "right": 1, "unknown": 1, "later": 1})
         self.assertIn("1 known (goal 0), 1 right stops, 2 unjudged", gp.line(got))
+
+    def chat(self, name, *lines, add=False):
+        path = self.chats / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a" if add else "w") as out:
+            out.write("".join(json.dumps(x, separators=(",", ":")) + "\n" for x in lines))
+
+    def said(self, uuid, text, at=NOW - 60, bad=True, tool="t"):
+        """A call and its answer, as a chat holds them."""
+        stamp = iso(at)[:-1] + ".500Z"
+        return ({"type": "assistant", "timestamp": stamp, "message": {"content": [{"type": "tool_use", "id": tool + uuid, "name": "Bash", "input": {"command": "ls " + tool}}]}},
+                {"type": "user", "uuid": uuid, "timestamp": stamp, "message": {"content": [{"type": "tool_result", "tool_use_id": tool + uuid, "is_error": bad, "content": text}]}})
+
+    def ask(self, *words):
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, AGENT_GUARD_STATE=str(self.state)), mock.patch.object(gp.time, "time", return_value=NOW), \
+                mock.patch.object(gp, "guards", return_value={gp.config_events.UNATTRIBUTED: ""}), contextlib.redirect_stdout(out):
+            gp.main(list(words))
+        return out.getvalue().splitlines()
+
+    def test_a_stop_counts_once_however_many_chats_carry_it(self):
+        """30 Dec 2026: one stop stood four times in the list, once per copy of its chat."""
+        no = "PreToolUse:Bash hook error: Blocked: no "
+        first, twin, helper = self.said("u1", no + "one"), self.said("u2", no + "one"), self.said("u3", no + "helper", NOW - 30)
+        self.chat("p/a.jsonl", *first, *twin)
+        self.chat("p/b.jsonl", *first, *twin, *self.said("u9", "done", NOW - 50, bad=False))
+        self.chat("p/a/subagents/agent-x.jsonl", *helper)
+        self.assertIn("2 known (goal 0), 0 right stops, 1 unjudged", self.ask("report")[0], "both ran later in one of the copies")
+        newest = self.ask("read", "--newest")
+        self.assertEqual([("helper" in x, "agent-x" in x) for x in newest], [(True, True), (False, False), (False, False)], "read at once, a helper's own chat too")
+        copy = [r["id"] for r in gp.config_events.query("hook_block", 0, self.state / "config-events") if r["source_ref"]["uuid"] == "u1"][-1]
+        with mock.patch("nightly_landing.origin", return_value="nightly"):
+            self.ask("mark", copy, "right", "read")
+        self.assertEqual(len(self.ask("read", "--newest")), 2, "a mark on one copy is a mark on the stop")
+        marks = gp._json(self.state / "guard-verdicts.json")
+        gp._save(self.state / "guard-verdicts.json", {copy: mark for mark in marks.values()})
+        with mock.patch("nightly_landing.origin", return_value="attended"), mock.patch.dict(os.environ, CLAUDE_CODE_SESSION_ID="two"):
+            self.assertEqual(len(self.ask("read", "--newest")), 2, "the log was built anew and holds another copy first")
+            self.assertIn("1 known (goal 0), 1 right stops", self.ask("report")[0])
+            self.ask("mark", copy, "right", "read too")
+        self.assertEqual([sorted(m["by"]) for i, m in gp._json(self.state / "guard-verdicts.json").items() if i != copy], [["nightly", "two"]])
+
+    def test_the_number_says_what_it_leaves_out(self):
+        other = self.root / "other"
+        no = "PreToolUse:Bash hook error: Blocked: no"
+        with mock.patch("blocked_work.roots", return_value={self.chats, other}):
+            self.assertNotIn("left out", self.ask("report")[0])
+            self.chat("../other/p/a.jsonl", *self.said("u1", no), *self.said("u2", no, NOW - 9 * DAY), *self.said("u3", "says PreToolUse: too"))
+            os.utime(other / "p/a.jsonl", (NOW, NOW))
+            self.assertIn("records of stops there: 1", self.ask("report")[0])
+
+    def test_two_runs_that_save_at_once_use_two_files(self):
+        used = []
+        with mock.patch.object(gp.os, "replace", side_effect=lambda part, path: used.append(part)):
+            for pid in (1, 2):
+                with mock.patch.object(gp.os, "getpid", return_value=pid):
+                    gp._save(self.state / "x.json", {})
+        self.assertEqual(len(set(used)), 2)
+
+    def test_what_was_read_of_a_chat_is_not_read_again(self):
+        import blocked_work
+        self.chat("p/a.jsonl", *self.said("u1", "PreToolUse:Bash hook error: Blocked: no"))
+        count = lambda days: gp.report(days, self.state, self.root, NOW)["later"]  # noqa: E731
+        with mock.patch.object(blocked_work, "calls", side_effect=blocked_work.calls) as read, mock.patch.object(blocked_work, "TAIL", 200):
+            gp.config_events.update(state=self.state / "config-events")
+            self.assertEqual((count(7), count(7), read.call_count), (0, 0, 1))
+            was = (self.chats / "p/a.jsonl").stat().st_size
+            self.chat("p/a.jsonl", *self.said("u5", "done", bad=False, tool="other"), *self.said("u6", "done", bad=False), add=True)
+            self.assertEqual((count(7), read.call_args.args[1]), (1, was), "from where the last look ended")
+            self.chat("p/a.jsonl", *self.said("u7", "done", bad=False), add=True)
+            self.assertEqual((count(7), read.call_count), (1, 2), "it ran: nothing more to look for")
 
     def test_wrong_too_often_leaves_and_one_in_ten_stays(self):
         for i in range(10):
