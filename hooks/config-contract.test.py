@@ -104,7 +104,7 @@ CRITERIA: list[tuple[str, str]] = [
     ("broker-task-runner-keeps-boundary", "Home-only task broker defers quiet reads, rejects writes and sends projected results directly without an orchestrator turn."),
     ("guarded-rollout-controls-before-rollback", "Switched deploys retain scoped rollback authority, attribution checks and hard/soft policy fixtures at five durable checkpoints."),
     ("pr-status-covers-all-authored-open-prs", "PR status answers include every authored open PR, requested review and session-pushed PR exactly once, beyond session scope and page limits."),
-    ("allocator-paces-admission-and-records-usage", "Normal work is admitted toward a target CPU band at a bounded rate with overload hysteresis, and per-machine daily usage histograms tune that band nightly within bounds."),
+    ("allocator-paces-admission-and-records-usage", "No busy machine paces or refuses a start, and per-machine daily usage histograms are recorded nightly."),
     ("machine-health-native-and-owner-safe", "Native fleet status and periodic health preserve units, missing-data semantics, sanitized metadata, event cadence and the reaper ownership boundary."),
     ("ready-machine-hands-queued-work-out", "A verified machine-ready transition hands fitting queued work out immediately without weakening setup, quota or capacity checks, each queued row is settled by its PR, obligation and worker, and a silent machine's ordered PRs restart elsewhere."),
     ("browser-first-simulator-for-phone-parts",
@@ -167,11 +167,10 @@ CRITERIA: list[tuple[str, str]] = [
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
-     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start "
-     "with the task on it, on two reads a window apart, never beside held high work for low "
-     "work, with no daemon or polling loop."),
+     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start, "
+     "with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
-     "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
+     "All priorities favor capable servers, weight RAM, CPU and normalized load. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
     ("allocator-sleep-quiet", "Verified sleep input closes machine and heavy admission until wake and preserves checkpoint ownership."),
     ("allocator-rebalance-measures-migration-cost",
      "Wake and queue dispatch read fleet load; owner affinity cannot pin new fixes, and running handoffs need "
@@ -1309,12 +1308,11 @@ def check_ready_machine_hands_queued_work_out() -> None:
 
 
 def check_allocator_paces_admission_and_records_usage() -> None:
-    for test, args in (("admission_pacing.test.py", []), ("usage_history.test.py", []),
-                       ("machine_allocator.test.py", ["AdmissionPacing"])):
+    for test, args in (("usage_history.test.py", []), ("machine_allocator.test.py", ["NoMachineLimits"])):
         result = run(["/usr/bin/python3", str(ROOT / "bin" / test)] + args)
         check(result.returncode == 0, f"bin/{test} {' '.join(args)} failed:\n" + result.stdout[-3000:] + result.stderr[-2000:])
     check("usage_history" in (ROOT / "bin" / "nightly_learning.py").read_text(),
-          "the nightly run no longer records usage history or tunes the admission band")
+          "the nightly run no longer records usage history")
 
 
 def check_machine_health_native_and_owner_safe() -> None:
@@ -2889,8 +2887,6 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
           + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
-    for key in ("'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
-        check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
     check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
           "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
     par = flat("references/parallelization.md")
