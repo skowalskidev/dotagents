@@ -1363,9 +1363,9 @@ def _suite_under_lock(root, extra, timeout):
         selected = before_landing(root, selection)
         record_selection(root, len(selected), len(catalog), selection.get("running_code_changed"))
 
-    # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
-    args = ([] if set(selected) == catalog and "--only" not in extra and "--only-id" not in extra
-            else criterion_args(selected, True))
+    # Always by name: a suite started without names leaves out what runs with its own part, so a scope that holds everything came
+    # back without those and counted as incomplete.
+    args = criterion_args(selected, True)
     gaps = set(host_gaps(root)) if host and host != GITHUB else set()  # GitHub's run takes no turn: nothing starts here beside it
     early = [cid for cid in selected if cid in gaps]
     if not extra and set(early) == set(selected):

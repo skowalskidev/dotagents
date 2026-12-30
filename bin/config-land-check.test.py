@@ -27,7 +27,8 @@ from unittest.mock import patch
 import atexit
 import shutil
 _own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
-os.environ.update(HERDR_WAITS_DIR=_own + '/herdr_waits_dir', AGENT_LAND_SUITE_GITHUB='off',  # no case reaches GitHub
+os.environ.update(HERDR_WAITS_DIR=_own + '/herdr_waits_dir', AGENT_MACHINE_REGISTRY=_own + '/no-machines.json',  # nor a real machine: a busy one took 20 s to answer
+                  AGENT_LAND_SUITE_GITHUB='off',  # no case reaches GitHub
                   AGENT_HOME=_own + '/agent_home',  # local-capacity.py, which a yielding case starts, samples the processor there
                   AGENT_LAND_CAPACITY_ROOT=_own + '/capacity')  # and keeps its leases and the priority there
 atexit.register(shutil.rmtree, _own, True)
@@ -660,6 +661,26 @@ def test_reference_scope_fallback_and_foreign_outer_verdict():
                   and (row["scope_difference"] > 0) == foreign, f"wrong observation for actual outer verdicts: {row}")
             check((run.returncode != 0) == foreign and not mod.failed_criteria(run, root),
                   "a foreign outer verdict cleared the run or supplied rollback blame")
+
+
+def test_a_scope_that_holds_everything_names_each_criterion():
+    """The suite started without names leaves out a criterion that runs with its own part (`own` here)."""
+    catalog, asked = ["alpha", "own"], []
+
+    def remote(root, host, args, timeout):
+        asked.append(args)
+        return subprocess.CompletedProcess([], 0, "".join(f"PASS  {c}\n" for c in catalog if c in args or not args and c != "own"), "")
+
+    def local(root, *args, timeout):
+        return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")
+    with tempfile.TemporaryDirectory() as tmp:
+        root = str(Repo(tmp).config)
+        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "calm_host", side_effect=lambda first: first), \
+                patch.object(mod, "github_first", return_value=False), patch.object(mod, "supports_exact_ids", return_value=True), \
+                patch.object(mod, "remote_somewhere", side_effect=lambda r, h, a, t: (h, remote(r, h, a, t))), \
+                patch.object(mod, "local_suite", local):
+            run = mod._suite_under_lock(root, ("--affected", "x"), 30)
+    check(run.returncode == 0 and asked == [["--only-id", "alpha", "--only-id", "own"]], f"{run.returncode}, asked {asked}: {run.stderr}")
 
 
 def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed():
@@ -2938,6 +2959,7 @@ def main():
     tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
+             test_a_scope_that_holds_everything_names_each_criterion,
              test_mixed_reference_timeout_cannot_revert_a_landing,
              test_timeout_then_one_assertion_has_no_rollback_confirmation, test_post_merge_expiry_retry_uses_original_budget,
              test_the_rule_cutter_covers_every_byte_of_a_page, test_a_rule_without_a_row_is_refused_and_one_command_repairs_the_map,
