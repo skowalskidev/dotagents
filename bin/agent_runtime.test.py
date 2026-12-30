@@ -67,6 +67,8 @@ class RuntimeTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.root = self.base / 'shared'
+        import quota_resume
+        self.fresh = patch.object(quota_resume, 'read_codex_meter', side_effect=lambda **kw: quota_resume.codex_windows()).start()   # what meter() wrote
         self.home = self.base / 'home'
         self.cwd = self.base / 'workspace'
         for directory in (self.root / 'rules',
@@ -452,12 +454,18 @@ class RuntimeTests(unittest.TestCase):
         for argv in ([], ['login'], ['mcp', 'list'], ['app-server'], ['--help']):
             with self.subTest(argv=argv):
                 self.launched(argv)
+        self.meter(10)
+        self.fresh.side_effect = OSError
+        with contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            self.launched(['exec', 'x'])
+        self.assertIn('gives no number', said.getvalue(), 'a low number on file is no reading of now')
         self.meter(98)
         self.write('settings.json', {'hooks': {'PostToolUse': [], 'Stop': []}})
         ask = lambda event, **more: runtime.hook(event, {'session_id': 's', 'cwd': str(self.cwd), 'hook_event_name': event, **more})[0]  # noqa: E731
         self.assertEqual(ask('PreToolUse', tool_name='Bash', tool_input={'command': 'ls'})['hookSpecificOutput']['permissionDecision'], 'deny')
         self.assertIn('CODEX STOPS HERE', ask('PostToolUse', tool_name='Bash', tool_input={'command': 'ls'})['hookSpecificOutput']['additionalContext'])
         self.assertIs(ask('Stop')['continue'], False)
+        self.assertIs(ask('PreCompact')['continue'], False)
         with patch.object(runtime, 'intake_hooks', return_value=({}, 0)) as written:
             self.assertEqual(ask('UserPromptSubmit', prompt='go on')['decision'], 'block')
         self.assertTrue(written.called, 'his words are written down first')
@@ -700,13 +708,13 @@ class RuntimeTests(unittest.TestCase):
                 runtime.codex_server({'name': 'test', 'mcp': source}, 'personal')
 
     def test_native_hooks_follow_settings_events(self):
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact'})
         self.write('settings.json', {'hooks': {'Stop': [], 'UserPromptSubmit': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop', 'UserPromptSubmit'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop', 'UserPromptSubmit'})
         self.write('settings.json', {'hooks': {'Stop': [], 'StopFailure': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop'})
         self.write('settings.json', {'hooks': {'Stop': [], 'WorktreeCreate': [], 'WorktreeRemove': []}})
-        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'Stop'})
+        self.assertEqual(set(runtime.native_hooks()), {'SessionStart', 'PreToolUse', 'PreCompact', 'Stop'})
         self.write('settings.json', {'hooks': {'InventedEvent': []}})
         with self.assertRaisesRegex(ValueError, 'Unsupported'):
             runtime.native_hooks()

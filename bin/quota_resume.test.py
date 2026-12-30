@@ -11,6 +11,8 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -834,9 +836,11 @@ def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
         check(resumed([dict(lead, reason='checkpoint', next='go on with A'), lead], {'t2': {'live': True}}) == (
             [('c1', 'go on with A')], {'c0': 'replaced', 'c1': 'resumed'}), 'a cleared terminal gets one prompt, with the return point')
         codex = dict(terminal='t3', runtime='codex', reason='checkpoint')
-        check(resumed([codex], {}) == ([], {'c0': 'pending'}), 'Codex waits for a meter')
         qr.write_json(qr.state() / 'codex-reading.json', {'read_at': RESET + 100, 'windows': {'primary': {'pct': 1.0, 'resets_at': RESET + 9000}}})
-        check(resumed([codex], {})[0] == [('c0', None)], 'and starts once it is read')
+        with patch.object(qr, 'read_codex_meter', side_effect=OSError) as read:
+            check(resumed([codex], {}) == ([], {'c0': 'pending'}), 'Codex waits for a fresh read')
+            read.side_effect = lambda **kw: qr.codex_windows()
+            check(resumed([codex], {})[0] == [('c0', None)], 'and starts once it is read')
         check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
@@ -880,11 +884,16 @@ def test_codex_never_draws_paid_credits():
     env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(T0 + 10), QUOTA_CODEX_SESSIONS=str(e.tmp / 'codex'), AGENT_QUOTA_NO_SCHEDULER='1',
                QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'))
     with patch.dict(os.environ, env), patch.object(qr, 'read_codex_meter', side_effect=OSError) as read:
-        check('95%' in qr.codex_start_refusal() and not read.called, 'the launcher refuses at the stop too')
-        (folder / 'codex-reading.json').unlink()
-        check(qr.codex_start_refusal() == qr.CODEX_UNREAD and read.called, 'and when even a fresh read gives nothing')
-        read.side_effect = lambda **kw: meter(10.0)
+        def fresh(pct):
+            meter(pct, T0 + 10)
+            return qr.codex_windows()
+        meter(10.0)
+        check(qr.codex_start_refusal() == qr.CODEX_UNREAD and read.called, 'a read that fails starts nothing, whatever stands on file')
+        read.side_effect = lambda **kw: fresh(99.0)
+        check('99%' in qr.codex_start_refusal(), 'another machine used the login up since the low number on file')
+        read.side_effect = lambda **kw: fresh(10.0)
         check(qr.codex_start_refusal() == '', 'a read that gives room starts it')
+        meter(10.0)
         chat = dict(session_id='c', transcript_path=str(record), tool_input={'command': 'git status'})
         used(97.9)
         events = ('PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'PreCompact', 'SessionStart')
@@ -896,10 +905,26 @@ def test_codex_never_draws_paid_credits():
         check(decision(said['PreToolUse']) == 'deny' and said['UserPromptSubmit'].get('decision') == 'block' and 'CODEX STOPS HERE' in json.dumps(said['PostToolUse'])
               and all(said[event].get('continue') is False for event in ('Stop', 'SubagentStop', 'PreCompact', 'SessionStart')), 'at 98 every event stops it: %s' % said)
         check(qr.credit_answer('SessionStart', dict(chat, source='startup')) == {}, 'an empty new chat may open')
-        saves = dict(chat, tool_input={'command': 'python3 ~/.agents/bin/quota_resume.py checkpoint --next x'})
-        check(qr.credit_answer('PreToolUse', saves) == {}, 'it may save its return point')
-        qr.save_checkpoint(dict(id='c', session='c', status='pending', resets_at=RESET))
-        check(decision(qr.credit_answer('PreToolUse', saves)) == 'deny', 'once')
+        named = re.search(r'`(python3 [^`]+)`', json.dumps(said['PostToolUse']).replace('\\"', '"'))[1]
+        ask_save = lambda command: decision(qr.credit_answer('PreToolUse', dict(chat, tool_input={'command': command})))
+        for other in ('make x && ' + named, named + '; make x', named + ' | sh', named + ' > a.txt', named + '\nmake x', named.replace('<first', '$(make x) <first'),
+                      named.replace('<first', '`make x` <first'), named.replace('--session c', '--session d'), named.replace('--session c ', '')):
+            check(ask_save(other) == 'deny', 'only the save of this chat runs, and by itself: %s' % other)
+        check(ask_save(named) == 'allow', 'it may save its return point: %s' % named)
+        (e.repo / 'a.txt').write_text('unfinished')
+        saved = e.run(*shlex.split(named)[2:], now=T0 + 10)
+        row = next((c for c in e.checkpoints() if c['session'] == 'c'), {})
+        check(saved.returncode == 0 and (row.get('runtime'), row.get('resets_at'), row.get('next')) == ('codex', RESET, '<first action after the reset>'),
+              'the named command saves this chat, unfinished work or not: %s %s' % (saved.stdout, row))
+        check([str(w) for w in qr.resume_command(row) if w in ('resume', 'c', '--last')] == ['resume', 'c'], 'and that very chat goes on: %s' % qr.resume_command(row))
+        check(ask_save(named) == 'deny', 'once')
+        for broken in ({'primary': {}}, {'primary': {'pct': 99}}, {'primary': {'resets_at': RESET}}, {'primary': None}, ['x'], 'x'):
+            (folder / 'codex-reading.json').write_text(json.dumps({'read_at': T0 + 9, 'windows': broken}))
+            check(qr.codex_live() == {} and [qr.credit_answer(event, dict(chat, transcript_path='')) for event in events] == [{}] * 7, 'unread, and no crash: %s' % broken)
+        read.side_effect = lambda **kw: fresh(99.0)
+        meter(10.0, T0 - 7 * 3600)
+        check(decision(qr.credit_answer('PreToolUse', dict(chat, session_id='e', transcript_path=''))) == 'deny', 'a chat beside a seven hour old number asks anew')
+        used(98.0, T0 + 20)
         with patch.dict(os.environ, QUOTA_NOW=str(RESET + 1)):
             check(qr.credit_answer('PreToolUse', chat) == {}, 'after the reset it goes on')
     meter(98.0)

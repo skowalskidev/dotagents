@@ -54,6 +54,7 @@ Fails open: any error in `hook` or `statusline` prints nothing and exits 0.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as dt
 import fcntl
 import glob
@@ -520,11 +521,20 @@ def claude_account_windows(weekly_reset_at: float | None, tolerance: float = 180
     return {k: v for k, v in (candidates[0].get('windows') or {}).items() if isinstance(v, dict)}
 
 
+def codex_meter() -> dict:
+    """The Codex number on file. One with a row nobody can judge (no number, no reset) counts as unread."""
+    number = lambda value: isinstance(value, (int, float))
+    meter = read_json(state() / 'codex-reading.json', {})
+    meter = meter if isinstance(meter, dict) else {}
+    windows = meter.get('windows')
+    sound = isinstance(windows, dict) and number(meter.get('read_at')) and all(
+        isinstance(w, dict) and number(w.get('pct')) and number(w.get('resets_at')) for w in windows.values())
+    return meter if sound else {**meter, 'windows': {}, 'read_at': 0}
+
+
 def codex_windows() -> dict:
-    meter = read_json(state() / 'codex-reading.json', {}) or {}
-    if meter.get('windows') and meter.get('read_at', 0) > now() - 6 * 3600:
-        return meter['windows']
-    return codex_log_windows()
+    meter = codex_meter()
+    return meter['windows'] if meter['windows'] and meter['read_at'] > now() - 6 * 3600 else codex_log_windows()
 
 
 def codex_log_reading(record: str = '') -> dict:
@@ -670,13 +680,13 @@ def read_claude_meter(folder: str | None = None, unused: bool = False, timeout: 
     return windows
 
 
-def read_codex_meter(timeout: float = 30, binary: str = 'codex') -> dict:
+def read_codex_meter(timeout: float = 30, binary: str = 'codex', home: str = '') -> dict:
     """Codex app-server `account/rateLimits/read` (codex app-server generate-json-schema): the same numbers as
     chatgpt.com/settings/usage. Sends only initialize and that read; never account/rateLimitResetCredit/consume."""
     import selectors
     deadline = time.monotonic() + timeout
     proc = subprocess.Popen([binary, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                            stderr=subprocess.DEVNULL, text=True, env=child_env())
+                            stderr=subprocess.DEVNULL, text=True, env=dict(child_env(), **({'CODEX_HOME': home} if home else {})))
     try:
         for message in ({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'quota-reader', 'version': '1'}}},
                         {'method': 'initialized'}, {'id': 2, 'method': 'account/rateLimits/read', 'params': None}):
@@ -796,14 +806,13 @@ CODEX_UNREAD = ('The Codex meter gives no number, so no Codex work starts: past 
                 '(rules/spend-approval.md). Run `python3 ~/.agents/bin/quota_resume.py read`, then start it again.')
 
 
-def codex_start_refusal(binary: str = 'codex') -> str:
-    """Why no Codex work starts now, '' when it may. Asked by the launcher, which every start of an agent goes through."""
-    if not codex_live():
-        try:
-            read_codex_meter(binary=binary)
-        except Exception:  # noqa: BLE001 - then it stays unread
-            pass
-    windows = codex_live()
+def codex_start_refusal(binary: str = 'codex', home: str = '') -> str:
+    """Why no Codex work starts now, '' when it may. Asked by the launcher, which every start of an agent goes through. The meter is read
+    at each start: another machine may have used the same login since the number on file. The read runs no model."""
+    try:
+        windows = {k: w for k, w in read_codex_meter(binary=binary, home=home).items() if w['resets_at'] > now()}
+    except Exception:  # noqa: BLE001 - then it is unread, and no older number stands in for it
+        windows = {}
     hit = soft_stop('codex', windows, model='')
     return CODEX_UNREAD if not windows else '' if not hit else (
         'Codex stands at %d%% (%s) and starts no work from %d%% on; it resets %s.' % (round(hit[1]), window_label(hit[0]), threshold('codex'), clock(hit[2])))
@@ -812,17 +821,36 @@ def codex_start_refusal(binary: str = 'codex') -> str:
 def credit_stop(payload: dict) -> str:
     """Why a running Codex chat does nothing more, '' below CREDIT_GUARD. Codex writes its number into the chat's own record with every
     answer, so a long run sees its own use here, and leaves it for the other readers of the meter."""
-    meter, seen = read_json(state() / 'codex-reading.json', {}) or {}, codex_log_reading(payload.get('transcript_path') or os.devnull)
-    if seen.get('windows') and seen['read_at'] > (meter.get('read_at') or 0):
-        others = {k: w for k, w in (meter.get('windows') or {}).items() if k not in SHARED}
+    meter, seen = codex_meter(), codex_log_reading(payload.get('transcript_path') or os.devnull)
+    if seen.get('windows') and seen['read_at'] > meter['read_at']:
+        others = {k: w for k, w in meter['windows'].items() if k not in SHARED}
         write_json(state() / 'codex-reading.json', dict(meter, windows={**others, **seen['windows']}, read_at=int(seen['read_at'])))
+    elif meter['read_at'] < now() - 6 * 3600:   # neither the chat nor the file knows: ask once here; after a failed read it goes on
+        with contextlib.suppress(Exception):
+            read_codex_meter(timeout=5)
     full = [(k, w) for k, w in counting(codex_live(), str(payload.get('model') or '')).items() if w['pct'] >= CREDIT_GUARD]
     if not full:
         return ''
     name, w = max(full, key=lambda kw: kw[1]['resets_at'])
     return ('CODEX STOPS HERE: %s at %d%%, resets %s. Past the included limit Codex draws paid credits, which are never spent. End the turn now, '
-            'with no further tool call; only `python3 ~/.agents/bin/quota_resume.py checkpoint --next "<first action after the reset>"` still runs, once.'
-            % (window_label(name), round(w['pct']), clock(w['resets_at'])))
+            'with no further tool call. One command still runs, once and by itself: `python3 ~/.agents/bin/quota_resume.py checkpoint --runtime codex '
+            '--session %s --resets-at %d --allow-dirty --next "<first action after the reset>"`.'
+            % (window_label(name), round(w['pct']), clock(w['resets_at']), payload.get('session_id'), w['resets_at']))
+
+
+def only_saves(command, session) -> bool:
+    """Whether the command is the save of this chat and nothing beside it."""
+    command = command[-1] if isinstance(command, list) and command else command
+    if not session or not isinstance(command, str) or re.search(r'[`\n]|\$\(', command):
+        return False
+    words = shlex.shlex(command, posix=True, punctuation_chars=True)
+    words.whitespace_split, words.commenters = True, ''
+    try:
+        words = list(words)
+    except ValueError:
+        return False
+    return (words[0:1] == ['python3'] and words[1:2] and Path(words[1]).name == HERE.name and words[2:3] == ['checkpoint']
+            and '--session' in words[:-1] and words[words.index('--session') + 1] == session and not any(set(w) <= set('();<>|&') for w in words if w))
 
 
 def credit_answer(event: str, payload: dict) -> dict:
@@ -833,9 +861,8 @@ def credit_answer(event: str, payload: dict) -> dict:
         return {}
     if event == 'PreToolUse':
         data = payload.get('tool_input')
-        command = str(data.get('command') or data.get('cmd') or '') if isinstance(data, dict) else ''
-        saves = re.search(r'quota_resume\.py\s+checkpoint\b', command) and not has_checkpoint(payload.get('session_id'), 0)
-        return {} if saves else deny(text)
+        command, session = (data.get('command') or data.get('cmd')) if isinstance(data, dict) else '', payload.get('session_id')
+        return {} if only_saves(command, session) and not has_checkpoint(session, 0) else deny(text)
     if event == 'UserPromptSubmit':
         return {'decision': 'block', 'reason': text}
     if event in ('Stop', 'SubagentStop', 'PreCompact') or event == 'SessionStart' and payload.get('source') == 'compact':
@@ -1033,7 +1060,7 @@ def login_warning(folder: str | None = None) -> str:
 
 def cmd_checkpoint(args) -> int:
     runtime = runtime_of(args.runtime)
-    session = args.session or (os.environ.get('CLAUDE_CODE_SESSION_ID') if runtime == 'claude' else None)
+    session = args.session or os.environ.get('CLAUDE_CODE_SESSION_ID' if runtime == 'claude' else 'CODEX_THREAD_ID')
     cwd = os.path.abspath(args.cwd or os.getcwd())
     hit = soft_stop(runtime)
     resets = args.resets_at or (hit[2] if hit else None)
@@ -1467,8 +1494,8 @@ def cmd_resume(args) -> int:
                 save_checkpoint(row)
             waiting.append(row)
             continue
-        unread = row.get('runtime') == 'codex' and not codex_live()
-        outcome = 'pending: the Codex meter is unread' if unread else resume_one(row, args.dry_run)
+        refusal = row.get('runtime') == 'codex' and codex_start_refusal()   # a prompt to a chat that is still open passes no launcher
+        outcome = 'pending: ' + refusal if refusal else resume_one(row, args.dry_run)
         if outcome.startswith('pending'):  # nothing was delivered: the checkpoint stays open and is tried again
             row.update(outcome=outcome, retry_at=int(now()) + RETRY)
             if not args.dry_run:

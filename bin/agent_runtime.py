@@ -614,8 +614,8 @@ def toml(value):
 
 
 def native_hooks():
-    """One native dispatcher per event; the real wiring remains in settings.json."""
-    events = (set(read_json(ROOT / 'settings.json').get('hooks', {})) - CLAUDE_ONLY_EVENTS) | {'SessionStart', 'PreToolUse'}
+    """One native dispatcher per event; the real wiring remains in settings.json. PreCompact is there for the credit stop alone."""
+    events = (set(read_json(ROOT / 'settings.json').get('hooks', {})) - CLAUDE_ONLY_EVENTS) | {'SessionStart', 'PreToolUse', 'PreCompact'}
     unsupported = events - EVENTS
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
@@ -773,7 +773,7 @@ def quota_guard(args):
     """Codex starts work below the one stop only, and never on an unread meter: past its limit it draws paid credits by itself."""
     if first_word(args) not in NO_WORK:
         import quota_resume
-        refusal = quota_resume.codex_start_refusal(str(executable()))
+        refusal = quota_resume.codex_start_refusal(str(executable()), str(subscription_home()))   # the login the work runs on
         if refusal:
             raise ValueError(refusal)
 

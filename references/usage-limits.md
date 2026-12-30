@@ -119,8 +119,9 @@ The hooks enforce it, so no session polls the meter:
   subscription it spends: a `codex exec`, `review` or `resume` reads the Codex meter, so a full Claude week never blocks a Codex
   read (the fix for a Slack read refused at Claude 95% with Codex at 18%).
 - Past its limit Codex draws paid credits by itself ([Codex pricing](https://learn.chatgpt.com/docs/pricing)). An unread Codex meter
-  starts nothing on Codex, in the hook and in its launcher. From 98% on, a running chat gets every tool call, prompt, compaction and
-  continued turn refused (`credit_answer`). A request already under way still finishes, and a Codex opened past the launcher has no guard:
+  starts nothing on Codex, in the hook and in its launcher, which reads it anew at each start: another machine may have used the same
+  login since. From 98% on, a running chat gets every tool call, prompt, compaction and
+  continued turn refused (`credit_answer`), but for the one command the stop names: it saves that chat once, unfinished work too. A request already under way still finishes, and a Codex opened past the launcher has no guard:
   no Codex hook can hold back a model request ([Codex hooks](https://learn.chatgpt.com/docs/hooks)).
 - An orchestrator sends `PAUSE` with `SendMessage` to any worker that runs outside this config's hooks.
 DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
