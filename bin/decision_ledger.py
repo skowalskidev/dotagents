@@ -1854,9 +1854,9 @@ def finish_line_order(prompt: str) -> tuple:
 FINISH_LINE = "every finish-line check passes"
 
 
-def _record_finish_line(root: Path, payload: dict, prompt: str) -> None:
+def _record_finish_line(root: Path, payload: dict, prompt: str, refused=frozenset()) -> None:
     numbers, quote = finish_line_order(prompt)
-    for n in numbers if quote else ():
+    for n in [n for n in numbers if n not in refused] if quote else ():
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "finish-line", "target": n, "target_text": "", "exclude": [],
                       "condition": FINISH_LINE, "quote": quote, "supersedes": [],
@@ -2162,7 +2162,6 @@ def hold_word(clause) -> str:
     """"all" or "newest" for a clause that holds merging and names no number, as stop_word reads it, else ""."""
     typed = _typed()
     text = " ".join(re.sub(typed.ATTACHMENT_TAG, " ", str(clause).translate(typed.APOSTROPHES)).split())
-    text = typed.COUNT_RE.sub("some", text)  # "don't merge it, 200 tests fail"
     if len(text) > CLAUSE_MAX or text.endswith("?") or checks_only(text) or _REASON_ORDERS.search(text, re.match(_STOP_LEAD, text).end()):
         return ""
     if said := HOLD_CLAUSE.fullmatch(text):
@@ -2374,7 +2373,7 @@ def holds_now(folder: Path, prompt: str, number: str, repo: str) -> bool:
     Text that carries an agent's label is none of his and holds nothing."""
     words = typed_only(prompt).strip()
     return bool(words and (stop_word(words) or any(
-        not met_or_ordered(words, n, sentence) and (not n or n == number and any(
+        (n in mixed(words) or not met_or_ordered(words, n, sentence)) and (not n or n == number and any(
             where.get("repo", repo).casefold() == repo.casefold() for where in link_repos(folder, n, sentence, words)))
         for n, sentence in typed_holds(folder, words))))
 
@@ -2513,21 +2512,47 @@ def ordered_after(prompt: str, part: str, number: str) -> bool:
                 and (number in _HOLD_PR.findall(last) or not re.search(r"\d", last)) and typed.explicit_order(sentence, number))
 
 
-def typed_holds(root: Path, prompt: str) -> list:
+MIXED_CHARS = 2000  # what the model step is given of a message; a longer text is a pasted one
+# Any word that may stop, put off or exclude something, wide on purpose: it only decides who reads the message.
+_ASIDE = re.compile(r"\b(?:stop|hold|wait|pause|cancel|halt|freeze|skip|close|later|tomorrow|yet|leave|keep|forget|ignore|drop|instead|except|nvm|mind"
+                    r"|no|nope|not|never|dont|cannot|(?:do|ca|wo|is|are|should|must)n'?t)\b", re.I)
+
+
+def mixed(prompt: str) -> list:
+    """The numbers of a message that orders a merge and also holds a word that may stop one, else []. No pattern splits such a
+    sentence surely (30 Dec 2026: "hold 101 and merge 102" ordered both and held none), so the model step reads it."""
+    own = re.sub(r"https?://\S+|(?<!\S)/[a-z][\w:-]*", " ", prompt.translate(_typed().APOSTROPHES))  # a link and a command's name are no words of his
+    if len(prompt) > MIXED_CHARS or not _ASIDE.search(own) or not (order_numbers(prompt) or leanings(prompt)):
+        return []
+    return [n for n in dict.fromkeys((a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(prompt)) if n]
+
+
+def no_order(root: Path, session: str, numbers: list, words: str) -> None:
+    """One line to the chat, once for these words of his."""
+    words = " ".join(words.split())[:300]
+    if numbers and not any(words in str(e.get("line")) for e in signed_rows(root, ("stop-note",))):
+        stop_note(root, session, f'NO ORDER recorded for #{", #".join(numbers)} on his words "{words}". Read them yourself; '
+                                 "if they leave open what he wants merged, ask him with one question.")
+
+
+def verdicts(prompt: str, numbers: list, got: dict) -> dict:
+    """{number: (verdict, his words)} of a mixed message, for each number the model step was sure of. A verdict stands only on words
+    he typed, and a hold it lists beside it wins."""
+    flat, data, typed = " ".join(prompt.split()), got.get("data") or {}, set(re.findall(r"\w+", prompt.lower()))
+    rows = [(str(r.get("n")), r.get("verdict"), " ".join(str(r.get("words") or "").split())) for r in data.get("numbers") or [] if isinstance(r, dict)]
+    rows += [(str(r.get("target")), "hold", flat) for r in data.get("decisions") or [] if isinstance(r, dict) and r.get("action") in ("hold", "cancel")]
+    return {n: (said, words) for n, said, words in rows if n in numbers and said in ("order", "condition", "hold", "none") and words and set(re.findall(r"\w+", words.lower())) <= typed}
+
+
+def typed_holds(root: Path, prompt: str, read=False) -> list:
     """[(PR, sentence)] for every merge hold he typed, with no model step. A hold that names no PR takes the PRs its
     own message names (22 Dec 2026: "... so that i see the video for <#2706 link> and don't merge before i tell you"
     was logged without 2706, so the order stayed open); "" when a plain "don't merge before i tell you" names none.
     Two readings together: the one his orders are set aside by (plain_holds), and one that also takes the numbers of
-    another repository's links. Neither leaves a hold out for what follows it: `met_or_ordered` does that, for the guard."""
+    another repository's links. Neither leaves a hold out for what follows it: `met_or_ordered` does that, for the guard.
+    Until the model step has `read` a mixed message, each number in it is held."""
     both = plain_holds(root, prompt) + _holds(prompt, _numbers, lambda s: hold_word(s) or _BARE_HOLD.fullmatch(s)) + numbered_stop(prompt)
-    return list(dict.fromkeys(both + beside(prompt, both)))
-
-
-def beside(prompt: str, known=()) -> list:
-    """[(PR, his words)] for each number that stands beside a stop word (bin/typed_messages.py held_beside) and that no row of
-    `known` holds for the guard."""
-    held = {n for n, sentence in known if not met_or_ordered(prompt, n, sentence)}
-    return [(n, words[:300]) for n, words in _typed().held_beside(prompt).items() if n not in held]
+    return list(dict.fromkeys(both + [(n, " ".join(prompt.split())) for n in ([] if read else mixed(prompt))]))
 
 
 def _numbers(text) -> list:
@@ -2544,28 +2569,26 @@ def numbered_stop(prompt: str) -> list:
 def plain_holds(root: Path, prompt: str) -> list:
     """The holds that name this repository's numbers, or none: what they cover is dropped for good."""
     import monitoring_only
-    if not _typed().HOLD_MERGE_RE.search(prompt.translate(_typed().APOSTROPHES)) and not _typed().held_beside(prompt):
+    if not _typed().HOLD_MERGE_RE.search(prompt.translate(_typed().APOSTROPHES)):
         return []
     slug = monitoring_only.origin_slug(root).lower()
     def here(text):
         return [n for n in _numbers(text)
                 if slug in {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} or
                 not re.search(r"/pull/" + n + r"\b", text)]
-    found = _holds(prompt, here, _BARE_HOLD.fullmatch)
-    ours = set(here(prompt)) | {n for n in _typed().held_beside(prompt) if n not in _numbers(prompt)}  # a number without a # is this repository's
-    return found + [(n, words) for n, words in beside(prompt, found) if n in ours]
+    return _holds(prompt, here, _BARE_HOLD.fullmatch)
 
 
 def _bare_numbers(sentence: str) -> list:
     """The numbers without a # that a hold names, as an order may ("merge 101"); one behind its condition ("until 500 users are in") is none."""
-    return [bare for _, bare in _typed().PR_NUMBERS_RE.findall(re.split(r"\b(?:before|until|till|unless|if|when|because|since)\b", sentence, maxsplit=1, flags=re.I)[0]) if bare and bare not in _typed().counts(sentence)]
+    return [bare for _, bare in _typed().PR_NUMBERS_RE.findall(re.split(r"\b(?:before|until|till|unless|if|when|because|since)\b", sentence, maxsplit=1, flags=re.I)[0]) if bare]
 
 
 def _holds(prompt: str, named, bare) -> list:
     typed, found = _typed(), []
     if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
         return []
-    ordered = {n for n in named(prompt) if (words := typed.words_order(prompt, n)) and not only_awaited(n, words)}
+    ordered = {n for n, _, _ in explicit_orders(prompt)}
     for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
         if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
                 or _HOLD_EXCEPT.search(clause) or _NOT_A_HOLD.search(clause)):
@@ -2766,6 +2789,9 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
             why = not_his(meant[0][1], str(payload.get("transcript_path") or ""), when) or not_his(text, "", when, root, sid)
             if why:
                 refuse(root, sid, why, meant[0][1], pair_of=uid)
+                continue
+            if missed and mixed(text):  # the model step never read it
+                no_order(root, sid, [n for n, _ in meant], text)
                 continue
         stops = {n for t in ([finite_merge_text(text)] if missed else []) + [a[3] for a in after]  # its own, as record() reads it
                  for n, _ in typed_holds(root, t)}
@@ -3769,7 +3795,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         mark = {"unproven": True, **({"program": True} if program else {})}
         stop = apply_stop(root, session, prompt, reply, mark=mark) if not program and stop_word(prompt) else ""
         plain = plain_holds(root, prompt)
-        for n, sentence in typed_holds(root, prompt):
+        for n, sentence in typed_holds(root, prompt, read=True):
             soft = {"soft": True} if met_or_ordered(prompt, n, sentence) else {}
             for where in hold_places(root, n, sentence, prompt, (n, sentence) in plain):
                 append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
@@ -3807,32 +3833,61 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             policy=standing_policy(d.get('quote',''))
             target=next((x for x in state.values() if x.get('kind')=='standing' and x.get('verified') and policy and x.get('quote')==d.get('quote')),None)
             if target:append(root,dict(t='standing-converted',id=d['id'],standing_id=target['id']))
-    prompt = finite_merge_text(prompt)
+    said_whole, prompt = prompt, finite_merge_text(prompt)
     remaining = [c for c in clauses(prompt) if not standing_clause(c)]
     if not remaining:
         return
     if len(remaining) != len(clauses(prompt)):
         prompt = ' '.join(remaining)
-    _record_finish_line(root, payload, prompt)
+    prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
+    previous = payload.get("prior_reply") if "prior_reply" in payload else last_assistant_text(str(payload.get("transcript_path") or ""))
+    def extract(message, **more):
+        pending = [{k: d.get(k) for k in ("id", "action", "target", "target_text")} for d in replay(root).values() if d["status"] == "pending"]
+        data = {"message": message, "previous_assistant": previous,
+                "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs], "pending": pending, **more}
+        return data, *_extract(data)
+    held, each, found, aside, refused = typed_holds(root, prompt, read=True), mixed(said_whole), {}, [], set()
+    if each:
+        # Of a number he named, the model may hold any and order only one the rules below order too; what it leaves open is held.
+        global _HOOK_DEADLINE
+        if _HOOK_DEADLINE:  # an order waits on this answer: two whole tries, inside the 25 s of the background step
+            _HOOK_DEADLINE = max(_HOOK_DEADLINE, time.monotonic() + 2 * HAIKU_S)
+        for _ in range(2):  # now and then it is late, or judges and leaves the numbers out
+            data, got, failed = extract(said_whole, numbers=each)
+            if found := verdicts(said_whole, each, got):
+                break
+        aside = [(n, found[n][1] if n in found else " ".join(said_whole.split())) for n in each if found.get(n, ("hold",))[0] == "hold"]
+        refused = {n for n in each if found.get(n, ("",))[0] not in ("order", "condition")}
+        ruled = {n for n, _ in order_numbers(prompt)} | {row[0] for row in leanings(prompt)}
+        stopped = {n for n, sentence in held if not met_or_ordered(prompt, n, sentence)}
+        no_order(root, session, [n for n in each if n not in found or found[n][0] == "none" and n in ruled or found[n][0] in ("order", "condition") and n not in ruled - stopped], said_whole)
+        if got:  # his word on a number is read above
+            got = {**got, "data": {"decisions": [d for d in got["data"].get("decisions") or [] if isinstance(d, dict) and str(d.get("target")) not in each
+                                                 and not _typed().PR_NUMBERS_RE.search(str(d.get("quote") or ""))]}}
+    _record_finish_line(root, payload, prompt, {n for n, _ in aside})  # the command he typed is an order in itself
     retract(root, prompt)
     reaffirm(root, prompt, str(payload.get("session_id") or ""))
-    explicit = explicit_orders(prompt)
+    explicit = [row for row in explicit_orders(prompt) if row[0] not in refused]
     def linked(n, sentence):  # a link elsewhere in the same message names the repository too
         named = named_repo(n, sentence, prompt)
         return {} if named == "" else {"repo": named or ""}
-    prs = open_prs(root) if prs is None else prs  # one `gh pr list` per hook run, not one per step
+    def conditions(n, own):  # what the model read as his condition stands when the rules saw none
+        words = found.get(n, ("", ""))
+        if words[0] != "condition" or own.get("condition_text"):
+            return own
+        return {**own, "condition": "when_ready", **({} if _typed()._bar_only(words[1]) or checks_only(words[1]) else {"condition_text": words[1][:300]})}
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
         heads = {p["number"]: p.get("head", "") for p in prs}
         for n, sentence, waits in explicit:
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
-                          **stated(prompt, n, sentence, "when_ready" if waits else "now"), "quote": sentence[:300],
+                          **conditions(n, stated(prompt, n, sentence, "when_ready" if waits else "now")), "quote": sentence[:300],
                           **linked(n, sentence), "supersedes": [], "open_before": list(heads), "head": heads.get(n, "")})
         _set_prev(root, True)
     heads = {p["number"]: p.get("head", "") for p in prs}
     last = {d["pr"]: d["action"] for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing"}
     listed = [(n, quote) for n, quote in list_orders(prompt, str(payload.get("binding_reply") or ""))
-              if n in heads and last.get(n) not in ("hold", "cancel")]
+              if n in heads and n not in refused and last.get(n) not in ("hold", "cancel")]
     for n, quote in listed:
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
@@ -3841,8 +3896,8 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         _set_prev(root, True)
         # "" in the list: the model step's unbound reading of the same words adds no second row
         explicit = explicit + [(n, quote, False) for n, quote in listed] + [("", "", False)]
-    held = typed_holds(root, prompt)  # after the orders of the same message: a hold always wins
-    leans = [row for row in leanings(prompt) if row[0] not in {n for n, _ in held} and "" not in {n for n, _ in held}]
+    held += [row for row in aside if row not in held]  # after the orders of the same message: a hold always wins
+    leans = [row for row in leanings(prompt) if row[0] not in refused and row[0] not in {n for n, _ in held} and "" not in {n for n, _ in held}]
     for n, sentence, asked in leans:
         append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                       "action": "merge", "kind": "explicit", "target": n, "target_text": "", "exclude": [],
@@ -3856,31 +3911,22 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
             stop = apply_stop(root, session, sentence, reply)
         mine = [d["id"] for d in replay(root).values() if d["action"] == "merge" and d.get("kind") != "standing"
                 and (d["status"] in ("pending", "queued") or d.get("stopped")) and d.get("session") == session]
-        soft = {"soft": True} if met_or_ordered(prompt, n, sentence) else {}
-        for where in hold_places(root, n, sentence, prompt, (n, sentence) in plain):
+        soft = {"soft": True} if (n, sentence) not in aside and met_or_ordered(prompt, n, sentence) else {}
+        for where in hold_places(root, n, sentence, prompt, (n, sentence) in plain or (n, sentence) in aside and n in heads):
             append(root, {"t": "decision", "id": uuid.uuid4().hex[:8], "session": payload.get("session_id", ""),
                           "action": "hold", "kind": "typed-hold", "target": n, **typed_target(n, sentence), **where, **soft,
                           **({"stop": stop} if stop else {}),
                           "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
                           "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
     state = replay(root)
-    kept = [n for n in _typed().ordered_alone(prompt) if not any(d["pr"] == n and d["action"] == "merge" and waiting_order(d) for d in state.values())]
-    if kept:
-        named = ", ".join("#" + n for n in sorted(kept, key=int))
-        stop_note(root, session, f'NO ORDER recorded for {named}: he typed "merge" right before it, in a message that also holds another pull request '
-                                 f'("{" ".join(prompt.split())[:160]}"). Ask him now with one question whether {named} is to be merged.')
     unbound = awaits_a_number(state)
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
         return
-    pending = [{k: d.get(k) for k in ("id", "action", "target", "target_text")}
-               for d in state.values() if d["status"] == "pending"]
-    previous = payload.get("prior_reply") if "prior_reply" in payload else last_assistant_text(str(payload.get("transcript_path") or ""))
     asked_merge = bool(MERGE_QUESTION.search(previous))
     binding_reply = payload.get("binding_reply") or ""
-    data = {"message": prompt[:2000], "previous_assistant": previous,
-            "open_prs": [{k: p[k] for k in ("number", "title", "branch")} for p in prs], "pending": pending}
-    got, failed = _extract(data)
-    if failed and MERGE_VERB.search(prompt) and not explicit and not prompt.rstrip().endswith("?"):
+    if not each:
+        data, got, failed = extract(prompt[:2000])
+    if failed and not each and MERGE_VERB.search(prompt) and not explicit and not prompt.rstrip().endswith("?"):
         # The model step timed out or failed on a message that may order a merge: keep it, signed, and extract it
         # again at the next hook event (retry_unextracted), so a timeout never drops his order (2026-12-09: "ok so
         # do that ie automerge" for #2043 was never logged, and the merge was refused for hours).
@@ -3913,7 +3959,7 @@ def _extract(data: dict, timeout=HAIKU_S) -> tuple:
         v = haiku_judge.judge("decision-extract", data, timeout=_budget(timeout))
     except Exception:
         return {}, True
-    if v.get("ok") is True and isinstance(v.get("data"), dict):
+    if (v.get("ok") or data.get("numbers") and v.get("ok") is False) and isinstance(v.get("data"), dict):  # no order in it: still a verdict on each number
         return v, False
     return {}, v.get("ok") is None and v.get("source") not in ("off",)
 
@@ -4242,10 +4288,6 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         if not keep(prompt, item, prev_merge, asked_merge):
             continue  # a question, or a fragment with no order verb outside a merge exchange
         target = re.sub(r"\D", "", str(item.get("target") or ""))
-        if item["action"] in ("merge", "approve"):  # a number beside a stop word, or one that counts something, is no order here either
-            no_order = set(_typed().held_beside(prompt)) | _typed().counts(prompt)
-            if target in no_order or not target and no_order and set(_HOLD_PR.findall(quote) + _bare_numbers(quote)) & no_order:
-                continue
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
         if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):

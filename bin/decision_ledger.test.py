@@ -1483,7 +1483,7 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
                            (f"why don't you merge #2706", []), ("don't merge anything except #2706", []),
                            ("don't merge https://github.com/other/repo/pull/2706", ["2706"]), ("you didn't message sam after merging #2706", []),
                            ("don't merge yet, " + "x" * dl.TYPED_HOLD_CHARS + " #2706", [])):
-            check([n for n, _ in dl.typed_holds(root, text)] == want, "wrong typed hold: " + text[:60])
+            check([n for n, _ in dl.typed_holds(root, text, read=True)] == want, "wrong typed hold: " + text[:60])
     t = dl._typed()
     for text in ("follow-up: merge #12", "pr-2706: merge when ready", "ok: merge #12", "merge #12", "#2706: merge it"):
         check(t.own_text(text) == text, "his own words were read as an agent's: " + text)
@@ -1492,64 +1492,59 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
 
 
 def test_each_number_takes_the_word_beside_it(dl):
-    """30 Dec 2026: "merge #101 but hold #102" and "hold 101 and merge 102" ordered both and held none, and "hold 101. merge 102"
-    left an earlier order on 101 standing. (his words, ordered, held); the model step is at its most willing: it orders every number."""
+    """"hold 101 and merge 102" ordered both and held none. The model step reads a message with both words. It can hold any number and
+    order only what the rules order too; with no answer each number is held and the chat gets one line."""
     from unittest.mock import patch
     import monitoring_only
-    link = "https://github.com/owner/repo/pull/"
-    both = [("merge #101 but hold #102", "101", "102"), ("hold 101 and merge 102", "102", "101"), ("hold 101. merge 102", "102", "101"),
-            ("hold 101\nmerge 102", "102", "101"),
-            (f"merge {link}101 but hold {link}102", "101", "102"), ("merge #101, #102: hold", "101", "102"), ("101: hold, merge 102", "102", "101"),
-            ("merge 101, 102 should wait", "101", "102"), ("merge 101, 102 not yet", "101", "102"), ("merge 101 not 102", "101", "102"),
-            ("merge 101 and put 102 on hold", "101", "102"), ("merge 101, wait with 102", "101", "102"), ("merge 101, cancel 102", "101", "102"),
-            ("merge #101 and #102, hold #103 and #104", "101 102", "103 104"), ("hold 101, 102 and 103, merge 104", "104", "101 102 103"),
-            ("hold 101, the price is wrong, merge 102", "102", "101"), ("hold 101 until i say so and merge 102 when green", "102", "101"),
-            ("merge 101 and 102. can you hold 102?", "101", "102"),
-            ("merge 101 instead of 102", "101", "102"), ("hold 101 until 102 is merged", "", "101"),
-            ("merge everything but hold 102", "", "102"),
-            ("merge 101 and close 102", "101", "102"), ("merge 101, 102 later", "101", "102"), ("merge 101 and 102 later", "101", "102"),
-            ("102 isn't ready, 101 is, merge 101", "101", "102"), ("101 and 102 aren't ready, merge 103", "103", "101 102"),
-            # today's hold covers both, and the chat is told to ask about the one he typed behind "merge"
-            ("don't merge 101 yet, merge 102", "", "101 102"), ("don't merge #101 yet, merge #102", "", "101"), ("don't deploy 101, merge 102", "", "101 102"),
-            ("101 is broken, don't merge it, merge 102", "", "101 102"), ("hold 101 merge 102", "", "101 102"),
-            # unsure: a hold, never an order
-            ("cancel the build of 101, merge 102", "102", "101"), ("merge 101, no wait, 102", "", "101 102"), ("merge 101, hold on", "", "101"),
-            ("you can merge 101 but you can't merge 102", "101", "102"),
-            ("don't merge anything yet, hold 101, merge 102", "", "101 102")]
-    alone = [("merge 101 then stop", "101", ""), ("merge both 101 and 102 but wait with the deploy", "101 102", ""), ("merge 101 and don't stop", "101", ""),
-             ("hold 101 until ci passes then merge it", "101", ""), ("stop the tests on 101 and merge it", "101", ""), ("merge 101, wait for green", "101", ""),
-             ("stop, merge 101 now", "101", ""), ("the hold on 101 is over, merge 101", "101", ""), ("merge 101 tests pass", "101", ""),
-             ("if it shows before the paywall then merge /sk:ship-finish-line-merge-or-close #101", "101", ""), ("merge 101 later", "101", ""), ("102 isn't ready, fix it then merge 102 and 101", "101 102", ""), ("don't close 101", "", ""),
-             # a count is no pull request
-             ("merge 101, 500 is the limit", "101", ""),
-             ("merge 300 branches", "", ""), ("don't ship 500 emails", "", ""), ("merge 101, 200 tests pass now", "101", ""),
-             ("don't merge it, 200 tests fail", "", "it"),
-             # read as a stop once, on the replay of his messages: a choice, an opener, a condition with its own path
-             ("see if we should merge or cancel 101", "", ""), ("#101 Wait, but you said it is live", "", ""),
-             ("merge 101 and if the checks fail stop it", "101", "")]
-    with patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), patch.object(dl, "not_his", return_value=""):
-        for text, ordered, held in both + alone:
-            numbers = [n for n in ("101", "102", "103", "104", "200", "300", "500") if n in text]
-            willing = ({"data": {"decisions": [dict(action="merge", target=n, quote=" ".join(text.split()), condition="now") for n in numbers]}}, False)
-            for model in (({}, False), willing):
-                for earlier in (False, True):
-                    with tempfile.TemporaryDirectory() as tmp:
-                        root = Path(tmp)
-                        for n in [n for n in numbers if n < "105"] if earlier else ():
-                            dl.append(root, {"t": "decision", "id": "old" + n, "session": "s1", "action": "merge", "kind": "explicit", "target": n, "target_text": "",
-                                             "exclude": [], "condition": "now", "quote": "merge #" + n, "supersedes": [], "open_before": [], "head": ""})
-                        with patch.object(dl, "_extract", return_value=model):
-                            dl.record(root, {"prompt": text, "session_id": "s1", "prior_reply": ""}, [dict(number=n, title="t", branch="b", head="h") for n in numbers], captured=True)
-                        rows = dl.replay(root).values()
-                        stands = {d["pr"] for d in rows if d["action"] == "merge" and d["status"] == "pending" and not (earlier and d["id"].startswith("old"))}
-                        holds = {d["pr"] or "it" for d in rows if d["action"] == "hold" and not d.get("soft")}
-                        old = {d["pr"] for d in rows if d["id"].startswith("old") and d["status"] == "pending"}
-                        asks = [e["line"] for e in dl.stop_notes(root, "s1") if "NO ORDER recorded for #102" in e["line"]]
-                        check(len(asks) == (not ordered and "merge 102" in text.replace("#", "") and "anything" not in text), f"{text!r}: the chat was told {asks}")
-                        where = f"{text!r}, model {'willing' if model is willing else 'silent'}, earlier order {earlier}: "
-                        check(stands - {""} == set(ordered.split()), where + f"ordered {sorted(stands)}")
-                        check(holds == set(held.split()) or earlier and held == "it" and "it" not in holds, where + f"held {sorted(holds)}")
-                        check(not old & set(held.split()), where + f"an earlier order on {sorted(old)} still stands")
+    prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102")]
+    def read(text, answers):
+        """({number: (its new order's condition, held, the order before it still stands)}, lines to the chat, times the model was asked)"""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), \
+                patch.object(dl, "not_his", return_value=""), patch.object(dl, "_extract", side_effect=[*answers, *[({}, True)] * 9]) as asked:
+            root = Path(tmp)
+            for n in ("101", "102"):
+                dl.append(root, dict(t="decision", id="old" + n, session="s1", action="merge", kind="explicit", target=n, target_text="", exclude=[],
+                                     condition="now", quote="merge #" + n, supersedes=[], open_before=[], head=""))
+            dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=text))
+            waiting = {n: bool(dl.stop_waiting(root, n, "o/shop")) for n in ("101", "102")}
+            dl.drain_intakes(root, prs)
+            state, notes = dl.replay(root), sum("NO ORDER recorded" in line for line in (root / dl.STORE).read_text().splitlines())
+        rows = {n: [d for i, d in state.items() if d["pr"] == n and i != "old" + n] for n in ("101", "102")}
+        return {n: (next((d.get("condition_text") or d["condition"] for d in rows[n] if d["action"] == "merge" and d["status"] == "pending"), ""),
+                    any(d["action"] == "hold" for d in rows[n]), state["old" + n]["status"] == "pending") for n in rows}, notes, asked.call_count, waiting
+    def says(*numbers, decisions=()):
+        return {"ok": True, "data": {"decisions": list(decisions), "numbers": [dict(n=n, verdict=v, words=w) for n, v, w in numbers]}}, False
+    order, held = ("now", False, True), ("", True, False)
+    for text, answer, want in (
+            ("hold 101 and merge 102", says(("101", "hold", "hold 101"), ("102", "order", "merge 102")), (held, order)),
+            ("merge 101 and close 102", says(("101", "order", "merge 101"), ("102", "hold", "close 102")), (order, held)),
+            ("merge 101 and 102. never mind 102", says(("101", "order", "merge 101 ... 102"), ("102", "hold", "never mind 102")), (order, held)),
+            ("merge 101 but wait until ci is green", says(("101", "condition", "wait until ci is green")), (("wait until ci is green", False, True), ("", False, True))),
+            ("merge 101, not sure what 102 does", says(("101", "order", "merge 101"), ("102", "none", "102")), (order, ("", False, True)))):
+        got, notes, asked, waiting = read(text, [answer])
+        check((got["101"], got["102"]) == want, f"{text}: {got}")
+        check(asked == 1, "asked again after a full answer")
+        check(all(waiting[n] for n in ("101", "102") if n in text), "a number was not held before the answer: " + text)
+        check(notes == ("not sure" in text), f"{notes} lines to the chat: {text}")
+    both = says(("101", "order", "merge 101"), ("102", "order", "merge 102"))
+    for name, answers in (("late", []), ("no numbers", [says(), says()]), ("words he never typed", [says(("101", "order", "land it"), ("102", "order", "land it"))] * 2)):
+        got, notes, asked, _ = read("merge 101 and close 102", answers)
+        check(got == {"101": held, "102": held} and (notes, asked) == (1, 2), f"{name}: {got}, {notes} lines, asked {asked} times")
+    check(read("merge 101 and close 102", [({}, True), both])[0]["101"] == order, "the second try was not taken")
+    got, notes, _, _ = read("don't merge 101 yet, merge 102", [both])
+    check(not got["101"][0] and not got["102"][0] and notes == 1, f"the model ordered what the rules do not: {got}")
+    for text in ("merge 101 payments fix", "don't merge 101, 200 tests fail", "hold 101 until morning", "merge https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close"):
+        with patch.object(dl, "verdicts", side_effect=AssertionError("read by the model: " + text)):
+            read(text, [says()])
+
+
+def rules_answer(dl):
+    """From here on a model that answers nothing reads a mixed message as the rules do, so each test shows its own rule."""
+    real = dl.verdicts
+    def verdicts(prompt, numbers, got):
+        ruled = {n for n, _ in dl.order_numbers(prompt)} | {row[0] for row in dl.leanings(prompt)}
+        return {**{n: ("order" if n in ruled else "none", prompt) for n in numbers}, **real(prompt, numbers, got)}
+    dl.verdicts = verdicts
 
 
 def test_a_headless_chat_orders_nothing(dl):
@@ -1766,10 +1761,9 @@ def test_every_clear_merge_word_gets_a_row(dl):
         check(chat([("A", "Reading the logs now. " * 40), ("U", typed)]) == [], "an order was read without the replies before it")
     both = chat([("U", "merge #12 and #13")], open_numbers=("13",))
     check(both == [("13", "explicit")], f"the transcript ordered a PR that is not open: {both}")
-    run_on = chat([("U", "merge #12 and #13 the sre bot needs a fix to merge more and only hold off on critical ones")])
-    check(run_on == [("12", "explicit"), ("13", "explicit")], f"a queued order with a second sentence was not logged: {run_on}")
-    held = chat([("U", "merge #12 and #13. don't merge #13 yet")])
-    check(held == [("12", "explicit")], f"a hold in the same queued message lost: {held}")
+    for text in ("merge #12 and #13 the sre bot needs a fix to merge more and only hold off on critical ones", "merge #12 and #13. don't merge #13 yet"):
+        with patch.object(dl, "stop_note") as told:
+            check(chat([("U", text)]) == [] and told.call_count == 1, f"a queued message with a stop word was ordered unread, or the chat was not told: {text}")
     none = {"it has its row": dict(talk=[("U", typed)], before=[row("merge")]),
             "a hold stands": dict(talk=[("U", typed)], before=[row("hold")]),
             "a later hold": dict(talk=[("U", typed), ("U", "don't merge #12")]),
@@ -3583,6 +3577,7 @@ def main() -> int:
     test_an_empty_git_folder_is_no_checkout(dl)
     test_the_order_of_several_pull_requests(dl)
     test_each_number_takes_the_word_beside_it(dl)
+    rules_answer(dl)
     test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)
 

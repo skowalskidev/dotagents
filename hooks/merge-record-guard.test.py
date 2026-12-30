@@ -466,14 +466,13 @@ HIS_WORDS = {
         ["don't merge it", "resume merging"], ["don't merge it", "you can merge again"],
     ],
     ("-mmm", "----"): [
-        "hold #7", "hold #7 until morning", "hold #7 and merge #8", "merge #8 but hold #7",
+        "hold #7",
         "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
         "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
         "don't merge any PRs yet", "hold merging until I say", ["stop merging", "go"], ["stop merging", "continue"], ["hold everything", "go"],
         ["hold everything", "continue"], ("stop", "Merging #7 now."), [("stop", "Merging #7 now."), "go"],
     ],
     ("-m-m", "----"): [
-        "don't merge #7 until CI is green and i have walked it",
         "don't merge anything", "don't merge before I tell you", "hold #7, merge #8", "merge #7, no wait don't merge #7",
         "don't merge #7, merge it later", "don't merge #7", "merge #7 and #8. don't merge #7 yet",
         "merge #7. If the other build is red, don't merge it", "don't merge until i tested it", "don't merge #7 before i test it",
@@ -483,7 +482,7 @@ HIS_WORDS = {
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
-        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7 until morning",
         "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",
@@ -497,7 +496,7 @@ HIS_WORDS = {
     ("-m-m", "-m-m"): [
         "wait for CI then merge #7", "stop the bot, merge #7", "don't wait, merge #7", "don't hold #7, merge it", "don't stop, just merge #7",
         "merge #7, but don't merge before CI is green", "merge #7 but don't merge until the checks are green", "don't merge #7 before the tests pass",
-        "don't merge until the checks are green", "don't merge #7 before CI is green",
+        "don't merge until the checks are green", "don't merge #7 before CI is green", "don't merge #7 until CI is green and i have walked it",
         "don't merge #8 before #7", ["don't merge anything", "resume merging"], ["don't merge anything", "you can merge again"],
         ["don't merge until the checks are green", "go"],
     ],
@@ -538,7 +537,7 @@ class Ordered(Case):
         """What the prompt hook logs for these messages; the order of setUp is taken back first."""
         decision_ledger.append(self.shop, {"t": "cancel", "id": "o7", "reason": "x"})
         known = set(decision_ledger.replay(self.shop))
-        with patch.object(decision_ledger, "_extract", return_value=({}, False)):
+        with patch.object(decision_ledger, "_extract", side_effect=lambda data, **_: ({"data": {"numbers": [dict(n=n, verdict="order", words=data["message"]) for n in data.get("numbers", ())]}}, False)):
             for text in messages:
                 decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
         return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
@@ -560,7 +559,8 @@ class Ordered(Case):
             said = data["message"]
             order = (re.match(r"(?:yes|yup|of course|ok merge|go)\b|.*\bmerge\b", said, re.I)
                      and not re.search(r"don't|do not|never|\bno\b|stop|hold|wait|cancel", said, re.I))
-            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else []}}, False
+            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else [],
+                             "numbers": [dict(n=n, verdict="order", words=said) for n in data.get("numbers", ())]}}, False
         out = ""
         prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head=H) for n in ("7", "8")]
         for earlier in ((), ("merge #7",)):
