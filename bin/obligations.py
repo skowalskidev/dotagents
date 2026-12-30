@@ -2837,6 +2837,8 @@ def state_of(rows, kept=()):
                     o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if {'item', 'next'} & set(r.get('changes', {})) and 'kind_of' not in r['changes']:
+                        o['rewritten'] = True
                     if r.get('changes', {}).get('owner'):
                         take_owner(o, r['changes'])
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
@@ -2855,6 +2857,7 @@ def state_of(rows, kept=()):
                 if t=='block':
                     o['by_step'] = bool(r.get('by_step'))  # belongs to every affected item, including a #PR block
                     o['next']=o['reason']
+                    o['rewritten']=True  # a new step: standing_hold
                     o['question']=r.get('question') or ''
                     o['due']=r.get('due') or o.get('due')
                     if o.get('quiet_until'):  # its own deadline waits as long
@@ -2916,6 +2919,21 @@ def pr_states(root, numbers=(), complete=False):
 def pr_authors(root, numbers):
     """{number: who opened it, '' for this account's own and for a bot} of every PR that was answered."""
     return {n: f[2] for n, f in _pr_facts(root, numbers, authors=True).items() if len(f) > 2}
+
+
+# A pull request named with its repository: a link, owner/repo#12 or repo#12.
+OTHER_REPO_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+|(?<![\w./-])([A-Za-z][\w.-]*/[\w.-]+)#\d+|(?<![\w#/.-])([A-Za-z][\w.-]{2,})#\d+")
+
+
+def origin_repo(root):
+    """(owner, name) of the folder's GitHub origin, None when it cannot be read."""
+    import subprocess
+    try:
+        url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
+    return (m.group(1), m.group(2)) if m else None
 
 
 def _pr_facts(root, numbers, authors=False):
@@ -3085,25 +3103,26 @@ MERGE_WORD_NEXT = re.compile('^' + MERGE_WORD, re.I)  # somebody wrote: the merg
 # The next step is the merge and nothing else, as written by a person or by handoff_next.
 MERGE_NEXT = re.compile(r"^(?:hand #\d+(?: at [0-9a-f]+)? to the Reviewer for Simon's look, or queue it on his logged word\s*$"
                         r"|queue #\d+(?: at [0-9a-f]+)?: gh pr merge\b[^;\n]*$|" + MERGE_WORD + ')', re.I)
-# What such a report asks beyond the merge: a live check, a choice, a follow-up.
-BEYOND_MERGE = re.compile(OUTLIVES_MERGE.pattern + r"|\bnot (?:done|walked|read|checked)\b|\bopen (?:for\b|:)|\balso open\b|\bplease (?:send|run|check|read|walk)\b"
-                          r"|\b(?:live|production|post-deploy) (?:check|smoke|read|walk)\b|\bsmoke\b[^.\n]{0,30}\b(?:owed|open|pending|missing)\b"
-                          r"|\bcheck (?:right after|within|after|tomorrow)\b|\b(?:is|are|gets?) (?:read|checked)\b|\?(?=\s|$)", re.I)
-# "for Simon's merge word" says what the merge settles, so it asks nothing beyond it.
-MERGE_SAID = re.compile(r"\b(?:for|needs|awaits?|waits? (?:for|on)) (?:Simon(?:'s)?|his) (?:merge )?(?:word|yes|look)\b", re.I)
-# A report written after the merge can hold a fault found in production.
-FAULT = re.compile(r"\b(?:fail(?:ed|s|ing)?|broke|broken|crash(?:ed|es)?|rolled back|reverted|not (?:yet )?(?:live|deployed)|blocked|red)\b", re.I)
+# What a merge settles by itself, as pieces of one sentence: the report's heading, the pull request and its commit, the wait for
+# his word, and checks that passed. A sentence made of these alone may close with the merge. One other word keeps it: there is no
+# list of danger words, which lost "Rollback needed" and "12 members lost their plan" (outside read, 30 Dec 2026).
+ROUTINE = re.compile('(?i)' + '|'.join((
+    r"\[from [^\]\n]*\]", r"\breport\s*:", r"\b(?:ready|deployed|merged|done|live)\b",
+    r"\b(?:functions|site|hosting|rules)(?:(?:,| and) (?:functions|site|hosting|rules))* deployed\b", r"\brun \d+\b",
+    r"(?:\bpr\s*)?#\d+(?: is green\b)?", r"\([A-Z]{2,6}-\d+\)", r"\b(?=[a-f]*\d)[0-9a-f]{7,40}\b", r"\b(?:at|final head|head|as|is|are|and)\b",
+    r"['\"]?\bmerge #?\d+\b['\"]?",
+    r"\b(?:for|needs|awaits?|wait(?:s|ing)?(?: only)? for) (?:(?:the|simon(?:'s)?|his) )?merge (?:word|yes|look)\b",
+    r"\b(?:for|awaits?|wait(?:s|ing)?(?: only)? for) (?:simon(?:'s)?|his) (?:word|yes|look)\b",
+    r"\b(?:ci|checks?|tests?|all (?:checks|tests))(?: is| are)? (?:green|pass(?:ed)?)\b", r"\bsmoke pass(?:ed)?\b",
+    r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
 
 
 def beyond_merge(text):
-    """(what a report says before its first ask beyond the merge, everything from that sentence on). The second is '' when nothing is
-    asked; the first is '' when the report asks from its first sentence, and then the whole report stays."""
-    hidden = lambda m: 'x' * len(m.group(0))  # noqa: E731
-    found = BEYOND_MERGE.search(MERGE_SAID.sub(hidden, URL_RE.sub(hidden, text)))
-    if not found:
-        return text, ''
-    start = max((m.end() for m in re.finditer(r"[.!?](?=\s)|\n", text[:found.start()])), default=0)
-    return text[:start].strip(), text[start:].strip()
+    """(the sentences of a report that are known routine, every other one). A question is never routine."""
+    routine, more = [], []
+    for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
+        (more if '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+    return ' '.join(routine), ' '.join(more)
 
 
 def settle_reports(root, now=None, terms=None):
@@ -3114,8 +3133,9 @@ def settle_reports(root, now=None, terms=None):
     nothing_left() proves it.
 
     A READY or landed report whose next step is only the merge (or a row that waits for the merge word) closes once GitHub
-    says merged, also when it is blocked on that word; a landed one also when it was written after the merge and names no
-    fault. What it asks beyond the merge stays in a row of its own, quiet for a day."""
+    says merged, also when it is blocked on that word; a landed one also when it was written after the merge. Every sentence of it
+    that is not known routine stays, in a row of its own, quiet for a day (four hours when written after the merge). One with no
+    routine sentence stays whole, and so does one that names another repository's pull request."""
     now, rows, named, closed = _now(now), [], {}, 0
     merge_only = {}  # id -> (the report, it says the change is out, the older rules alone would leave it)
     for row in ours(store_state(root)[0].values()):
@@ -3130,6 +3150,10 @@ def settle_reports(root, now=None, terms=None):
         text = str(row.get('report') or '') + ' ' + str(row.get('item') or '')
         if HIS_WORDS_RE.search(text):
             continue  # an ask of his that an agent passed on
+        if named_repos := {(a or b or c).casefold() for a, b, c in OTHER_REPO_RE.findall(text)}:
+            here = origin_repo(root)  # a number means this repository's pull request only when every name beside one is this one
+            if not here or named_repos - {'/'.join(here).casefold(), here[1].casefold()}:
+                continue
         if row.get('from') and (left := nothing_left(root, text)):
             terms = live_terminals(fresh=True) if terms is None else terms
             if owner_alive(row['from'], terms) is False:
@@ -3156,8 +3180,8 @@ def settle_reports(root, now=None, terms=None):
         if prs & ordered or not ended or held and any(ends[n][0] != 'MERGED' for n in ended):
             continue
         before, asked = beyond_merge(said) if row['id'] in merge_only and all(ends[n][0] == 'MERGED' for n in ended) else (said, '')
-        if asked and not before or any(ends[n][1] <= written for n in ended) and FAULT.search(before):
-            continue
+        if asked and not before:
+            continue  # no routine sentence: the report stays as it is
         if ended != prs:
             if str(row.get('pr')) not in ended:
                 continue
@@ -3181,9 +3205,11 @@ def settle_reports(root, now=None, terms=None):
         if asked:  # written before the report closes, so a break between the two loses nothing
             rest = 'report-after-' + hashlib.sha256(row['id'].encode()).hexdigest()[:12]
             item = f"Merged ({proof}); still open from its report: {asked}"
+            # written after the merge it can be a fault on production: it keeps the report's own short deadline
+            later = DEFAULT_WITHIN_H * 3600 if any(ends[n][1] <= written for n in ended) else 86400
             store_add(root, dict(t='open', id=rest, ts=now, source='handoff', session=row.get('session') or '', owner=row.get('owner') or '',
                                  item=item, report=item, next='Do what the report still asks beyond the merge', summary=row['id'], beyond=True,
-                                 evidence='', next_check_at=now + 86400, **({'from': row['from']} if row.get('from') else {})), blocking=False)
+                                 evidence='', next_check_at=now + later, **({'from': row['from']} if row.get('from') else {})), blocking=False)
         store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request: ' + proof
                              + ('' if ended == prs else f"; its sender {row['from']} ended")
                              + (f'; what it asks beyond the merge is {rest}' if rest else '')), blocking=False)
@@ -3229,13 +3255,30 @@ def gone_everywhere(paths, run=None):
 
 CONFIG_CONTACT = 'sub-orchestrator'
 CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
-PROGRAM_IDS = ('outcome-', 'refused-', 'check-', 'repair-', 'flaky-', 'machine-', 'balancer-')  # rows a program made
+PROGRAM_SOURCES = ('config-check', 'config-repair', 'real-use', 'machine-health')  # rows a program made
+LEAD_MISSING, LEAD_WAIT_S = '.context/config-lead-missing.json', 5 * 3600
+
+
+def lead_missing(root, now, missing):
+    """For how long no config lead could be told. `missing` False is a list it took: the clock starts again."""
+    path = Path(root) / LEAD_MISSING
+    if not missing:
+        path.unlink(missing_ok=True)
+        return 0
+    try:
+        since = float(json.loads(path.read_text())['since'])
+    except (OSError, ValueError, KeyError, TypeError):
+        import atomic_file
+        since = now
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps({'since': now}))
+    return now - since
 
 
 def lead_alone(row, target):
     """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
     would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
-    if str(row.get('id')).startswith(PROGRAM_IDS):
+    if row.get('source') in PROGRAM_SOURCES:
         return True
     return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
             and not (row.get('source') == 'promise' and row.get('silent')))
@@ -3465,8 +3508,11 @@ def alert_overdue(root, send, now=None, mine=None):
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     asleep, dropped = his_sleep(root, now)
-    for target, items in sorted(groups.items()):
-        if not heard(target): continue
+    order = sorted(groups, key=lambda t: (t != CONFIG_LEAD, t))  # first: what it cannot take goes on to '' in the same pass
+    if CONFIG_LEAD in groups and '' not in groups: order.append('')
+    for target in order:
+        items = groups.get(target)
+        if not items or not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
         if asleep and target not in (CONFIG_CONTACT, CONFIG_LEAD) and not target.startswith(AREA_TARGET):
@@ -3477,13 +3523,17 @@ def alert_overdue(root, send, now=None, mine=None):
         if target in busy or gap:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
-            _alert(root,send,now,target,items,out)
+            got = _alert(root,send,now,target,items,out)
+            if target == CONFIG_LEAD and got is not None and lead_missing(root, now, got is False) >= LEAD_WAIT_S:
+                groups[''] = [i for i in items if i[0].get('source') not in PROGRAM_SOURCES] + groups.get('', [])
     return out
 
 
 def standing_hold(row):
-    """A hold of his: it stands until he lifts it, so nothing about it is ever overdue. It stays on every open list."""
-    return row.get('kind_of') == 'hold' or str(row.get('next') or '').startswith('Standing hold')
+    """A hold of his, as his words were typed when they were read: it stands until he lifts it, so it is never overdue and stays
+    on every open list. One with a date or a wait runs out like any row. One whose text or step was written again is no longer
+    known to be a hold."""
+    return row.get('kind_of') == 'hold' and not (row.get('quiet_until') or row.get('after') or row.get('rewritten'))
 
 
 def only_typed(row):
@@ -3607,7 +3657,7 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    programs = [i for i in rest if target == CONFIG_LEAD and str(i[0]['id']).startswith(PROGRAM_IDS)]
+    programs = [i for i in rest if target == CONFIG_LEAD and i[0].get('source') in PROGRAM_SOURCES]
     shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
@@ -3641,8 +3691,10 @@ def _alert(root, send, now, target, items, out):
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
+    sent = got
     if got is False and not _missed_alert(root,now,target): reached = None
     _log_alert(now,reached,due,unknown)
+    return sent
 
 
 def owner_alive(owner, terminals):

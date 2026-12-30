@@ -169,6 +169,7 @@ class OverdueRowsAcrossRoots(Base):
         rows+=[report('has-an-owner','READY #2001'),dict(t='block',id='has-an-owner',ts=10001,evidence='look at the page',reason='look at the page',owner='t1')]
         (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
         with mock.patch.dict(os.environ,{'OBLIGATIONS_PR_STATES':json.dumps(states),'OBLIGATIONS_LIVE':json.dumps(live)}), \
+             mock.patch.object(self.ob,'origin_repo',return_value=('o','r')), \
              mock.patch.object(self.ob,'_decisions',return_value=[{'pr':'2002'}]):
             self.assertEqual(self.ob.settle_reports(self.root,11000),2)
             self.ob._decisions.return_value=[]
