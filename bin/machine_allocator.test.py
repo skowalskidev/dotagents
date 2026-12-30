@@ -4025,7 +4025,7 @@ class PriorityHeavyHolds(unittest.TestCase):
             subprocess.run(['git', '-C', str(folder), *argv], check=True, capture_output=True)
         return folder, alloc.with_first([MAC], {'mac': None}, self.ITEMS, time.time())['mac']
 
-    def test_lower_steps_wait_only_while_the_first_item_uses_the_machine(self):
+    def test_lower_steps_wait_only_while_a_step_of_the_first_item_is_there(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, hold = self.first(tmp)
             why = lambda level, at=None: alloc.hold_reason(hold, level, at or time.time(), (0, 0, 0), 4)
@@ -4035,15 +4035,12 @@ class PriorityHeavyHolds(unittest.TestCase):
                 for level in ('high', 'normal', 'low'):
                     self.assertIn('#501 goes first', why(level))
                 self.assertIsNone(why('live'), 'what he waits for now was held')
-            self.assertIn('#501', why('normal'), 'its next step found the machine taken')
-            self.assertIsNone(why('normal', time.time() + alloc.FIRST_GAP_S + 1))
-            self.assertIsNone(why('normal', time.time() + alloc.FIRST_KEEP_S + 1))
+            self.assertIsNone(why('normal'), 'finished work waited on an idle machine after its last step')
+            with alloc.first_step(str(folder), hold):
+                self.assertIsNone(why('normal', time.time() + alloc.FIRST_KEEP_S + 1))
             with alloc.first_step(str(Path(tmp) / 'app-502'), hold) as place:
                 self.assertEqual(place, 1)
-                alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=999999999, at=1)))
-                self.assertIsNone(why('normal'), 'a step that died held the machine')
-                alloc.first_step_file().write_text(json.dumps(dict(pr='777', pid=os.getpid(), at=1)))
-                self.assertIsNone(why('normal'), 'the item before it still held the machine')
+                self.assertIsNone(why('normal'), 'a step of the second item closed the machine')
 
     def test_a_step_started_from_the_main_checkout_is_still_the_items(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4097,19 +4094,15 @@ class PriorityHeavyHolds(unittest.TestCase):
         self.assertEqual([x.get('workers') for x in plans['mac']['first']], [None, None], "another machine's terminal number counted here")
         self.assertEqual(plans['box']['first_from'], 'mac')
 
-    def test_the_first_items_step_is_known_alive_by_its_lock_not_by_its_pid(self):
+    def test_the_first_items_step_is_known_alive_by_its_lock(self):
         with tempfile.TemporaryDirectory() as tmp:
             folder, hold = self.first(tmp)
-            why = lambda later=0: alloc.hold_reason(hold, 'normal', time.time() + later, (0, 0, 0), 4)
+            why = lambda: alloc.hold_reason(hold, 'normal', time.time(), (0, 0, 0), 4)
             with alloc.first_step(str(folder), hold):
-                mark = json.loads(alloc.first_step_file().read_text())
-                alloc.first_step_file().write_text(json.dumps(dict(mark, pid=999999999)))  # a sandbox's pid, as the host reads it
-                self.assertIn('#501 goes first', why())
                 with alloc.first_step(str(folder), hold):
                     pass
-                self.assertIn('#501 goes first', why(alloc.FIRST_GAP_S + 1), 'one step ended and the running one was forgotten')
-            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=os.getpid(), at=1)))
-            self.assertIsNone(why(), 'a dead step whose number names a stranger here still held the machine')
+                self.assertIn('#501 goes first', why(), 'one step ended and the running one was forgotten')
+            self.assertIsNone(why())
 
     def test_the_first_item_is_known_by_its_branch_head_or_folder(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4123,31 +4116,6 @@ class PriorityHeavyHolds(unittest.TestCase):
                 self.assertEqual(alloc.item_place(hold, path)[0], place, path)
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-501', None, {}), ('live', 'first item #501'))
             self.assertEqual(alloc.step_priority('low', hold, '/w/app-502', None, {})[0], 'low')
-
-    def test_no_second_heavy_step_where_its_worker_computes(self):
-        worker = lambda **k: dict(dict(worker='box/t1', machine='box', cwd='/w/other', label='x', priority='normal'), **k)
-        for w, homes in ((worker(cwd='/w/app-501'), {'box'}), (worker(label='finish #501'), {'box'}), (worker(cwd='/w/page-test'), {'box'}),
-                         (worker(cwd='/w/app-5012'), set()), (worker(cwd='/w/501/app'), set()), (worker(), set()),
-                         (worker(label='pr-501-shots'), {'box'}), (worker(label='fix-501'), {'box'}), (worker(label='x', pr=501), {'box'}),
-                         (worker(label='xx-501-login'), set()), (worker(label='wait 501 s'), set())):
-            self.assertEqual(alloc.lives_on(self.ITEMS[0], [w]), homes, w)
-        now, box = time.time(), dict(LINUX, name='box')
-        plans = alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now, [worker(cwd='/w/app-501')])
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):
-            why = lambda name, level: alloc.hold_reason(plans[name], level, now, (0, 0, 0), 4)
-            self.assertIsNone(why('box', 'normal'), 'a worker that computes nothing kept the whole machine empty')
-            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=1, at=1, ended=now - alloc.HOME_GAP_S + 60)))
-            self.assertIn('its worker computes on this machine', why('box', 'normal'))
-            self.assertIsNone(why('box', 'live'))
-            alloc.first_step_file().write_text(json.dumps(dict(pr='501', pid=1, at=1, ended=now - alloc.HOME_GAP_S - 1)))
-            self.assertIsNone(why('box', 'normal'), 'its last step is long over and the machine stayed closed')
-            self.assertIsNone(why('mac', 'normal'), 'the other machine was closed too')
-            told = []
-            push = lambda m, plan: told.append(m['name']) or True
-            _, pushed = alloc.sync_holds([MAC, box], plans, {}, now, push)
-            told.clear()
-            alloc.sync_holds([MAC, box], alloc.with_first([MAC, box], {'mac': None, 'box': None}, self.ITEMS, now), pushed, now, push)
-            self.assertEqual(told, ['box'], 'its worker left and the machine stayed closed')
 
     def test_a_held_step_tells_the_config_check_to_stand_back(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_HEAVY_HOLD_FILE=str(Path(tmp) / 'heavy-hold.json')):

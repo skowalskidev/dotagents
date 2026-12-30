@@ -2905,13 +2905,7 @@ def _terminal_short(address):
 # --- The first item: what goes before everything else
 # 24 and 25 Dec 2026: his first pull request waited behind config checks of 45 minutes and other work's tests. The hold below
 # was there and nobody fed it. Now the order the lead agent wrote names the first item on every machine by itself.
-FIRST_GAP_S = 600        # the first item's next step mostly starts this soon after its last one; lower steps stay out so long
-HOME_GAP_S = 1800        # where the first item's worker lives, lower steps stay out this long after its last step there
 FIRST_KEEP_S = 4 * 3600  # an order nobody renewed ends by itself on the machines
-
-
-def first_step_file():
-    return heavy_hold_file().with_name('first-step.json')
 
 
 SHELL_DIRS = re.compile(r'''(?:^|[;&|(\s])(?:cd|git\s+-C)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)''')
@@ -2992,7 +2986,7 @@ def item_place(hold, cwd, now_ts=None, command=(), who=()):
 
 
 def first_lock_file(pr):
-    return first_step_file().with_name('first-step-%s.lock' % pr)
+    return heavy_hold_file().with_name('first-step-%s.lock' % pr)
 
 
 def first_step_lives(pr):
@@ -3011,50 +3005,33 @@ def first_step_lives(pr):
 
 @contextmanager
 def first_step(cwd, hold=None, command=(), who=()):
-    """While the first item's heavy step waits or runs here, lower steps on this machine stay out, and for a short while after."""
+    """While the first item's heavy step waits or runs here, lower steps on this machine stay out."""
     hold = read_hold() if hold is None else hold
     place, item = item_place(hold, cwd, command=command, who=who)
     if place != 0:
         yield place
         return
-    # pid: only for a waiter that loaded this module before the lock did its work
-    path, mark, lock = first_step_file(), dict(pr=item['pr'], pid=os.getpid(), at=time.time()), None
+    lock = None
     try:
         lock = open(first_lock_file(item['pr']), 'a')
-        fcntl.flock(lock, fcntl.LOCK_SH)  # before the mark: no reader sees a running step unlocked
-        _write_rows(path, mark)
+        fcntl.flock(lock, fcntl.LOCK_SH)
     except OSError:
-        pass  # a mark is a hint: the step itself goes on
+        pass  # the lock is a hint: the step itself goes on
     try:
         yield place
     finally:
-        try:
-            _write_rows(path, dict(mark, ended=time.time()))
-        except OSError:
-            pass
         if lock:
             lock.close()
 
 
 def first_here(hold, now_ts):
-    """Why lower work waits for the first item on this machine, or None: its step waits or runs here, or ended just now. A
-    machine the first item doesn't use stays open to the rest."""
+    """Why lower work waits for the first item on this machine, or None: a step of it waits or runs here now. No gap after
+    its last step (Simon: no limits of our own that hold work up): finished jobs waited on an idle server for an item whose
+    commit was already done."""
     items = (hold or {}).get('first') or ()
-    if not items or (hold.get('first_until') or 0) <= now_ts:
+    if not items or (hold.get('first_until') or 0) <= now_ts or not first_step_lives(items[0]['pr']):
         return None
-    # Longer where its worker lives and computes. A worker that only writes or waits keeps no machine empty: on 28 Dec 2026 a landing
-    # check stood still for 12 minutes on an idle server, for an item with no step to run.
-    home = hold.get('home')
-    gap = HOME_GAP_S if home else FIRST_GAP_S
-    try:
-        if not first_step_lives(items[0]['pr']):  # else only a step that ended just now holds; a dead one left no end
-            mark = json.loads(first_step_file().read_text())
-            if str(mark['pr']) != str(items[0]['pr']) or mark.get('ended') is None or now_ts - mark['ended'] >= gap:
-                return None
-    except (OSError, ValueError, KeyError, TypeError):
-        return None
-    return '#%s goes first (%s) and %s this machine' % (items[0]['pr'], items[0].get('why') or 'the written order',
-                                                       'its worker computes on' if home else 'uses')
+    return '#%s goes first (%s) and uses this machine' % (items[0]['pr'], items[0].get('why') or 'the written order')
 
 
 def names_item(item, row):
@@ -3068,11 +3045,6 @@ def names_item(item, row):
                 or pr in (str(row.get('pr') or ''), work_queue.row_pr(row))
                 or pr in work_queue.named_prs(row.get('label'))
                 or item.get('branch') and cwd.endswith('/' + item['branch'].rsplit('/', 1)[-1]))
-
-
-def lives_on(item, workers):
-    """The machines where a worker of this item is at work."""
-    return {w.get('machine') for w in workers if names_item(item, w)}
 
 
 def item_workers(item, machine, machines, workers, rows=(), terms=()):
@@ -3098,7 +3070,7 @@ def with_first(machines, plans, items, now_ts, workers=(), rows=(), terms=()):
     """The plans with the first items added on every machine that may be contacted now."""
     if not items:
         return plans
-    out, homes = dict(plans), lives_on(items[0], workers)
+    out = dict(plans)
     sender = next((m['name'] for m in machines if m.get('local')), None)
     for m in machines:
         if is_ruled_out(m) or quiet_active(m.get('_quiet_order')):
@@ -3109,7 +3081,7 @@ def with_first(machines, plans, items, now_ts, workers=(), rows=(), terms=()):
             first.append(dict(item, workers=named) if named else item)
         out[m['name']] = dict(plans.get(m['name']) or {'v': 1, 'machine': m['name'], 'floor': None, 'reason': '', 'since': int(now_ts),
                                                        'until': int(now_ts), 'release': {}, 'workers': []},
-                              first=first, first_until=int(now_ts + FIRST_KEEP_S), home=m['name'] in homes, first_from=sender)
+                              first=first, first_until=int(now_ts + FIRST_KEEP_S), first_from=sender)
     return out
 
 
@@ -3365,7 +3337,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
         same = (plan and last and last.get('floor') == plan['floor'] and last.get('workers') == plan['workers']
                 and last.get('release') == plan.get('release')
                 and (plan['floor'] is None or last.get('until', 0) - now_ts > HOLD_REFRESH_S)
-                and last.get('first') == plan.get('first') and bool(last.get('home')) == bool(plan.get('home'))
+                and last.get('first') == plan.get('first')
                 and (not plan.get('first') or last.get('first_until', 0) - now_ts > FIRST_KEEP_S / 2))
         if same:
             continue
@@ -3377,7 +3349,7 @@ def sync_holds(machines, plans, pushed, now_ts, push=push_hold):
             pushed.pop(name, None)
             lines.append('heavy-release %s: under its line again; held heavy steps go ahead' % name)
         else:
-            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'release', 'until', 'first', 'first_until', 'home') if k in plan}
+            pushed[name] = {k: plan[k] for k in ('floor', 'workers', 'release', 'until', 'first', 'first_until') if k in plan}
             if plan.get('first') and (last or {}).get('first') != plan['first']:
                 lines.append('first item on %s: #%s (%s); lower heavy steps wait while it uses the machine' % (
                     name, plan['first'][0]['pr'], plan['first'][0].get('why')))

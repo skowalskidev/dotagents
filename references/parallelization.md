@@ -447,7 +447,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     free Mac; the hold lifts at 0.4 per core (the fix for ~17 workers on the 3-slot box while Simon's priority
     PRs waited and the orchestrator messaged each worker by hand, 2026-12-10).
   - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
-    every awake machine. While the first item's heavy step waits or runs there, and for 10 minutes after, lower heavy steps
+    every awake machine. While the first item's heavy step waits or runs there, and no longer, lower heavy steps
     wait and a config check waits between two criteria (at most 30 minutes per run). A machine it doesn't use stays open to
     the rest. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
     item's branch or head, or its terminal or `--owner` is a worker the hold names for it; a number in free text never
@@ -460,8 +460,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   - **DO work out a time before you promise it: `finish_time.py timetable ci+review=20 deploy --pr <PR> --at HH:MM`.** Steps
     joined by + run at the same time. Past twice the sum it refuses until `--held-by "<step>: <why>"` names the step. At
     `SLIPPED TWICE` look at the item yourself, now. Source: his words of 25 Dec 2026, "it shouldn't take that long".
-    TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on 10 minutes
-    after it; "about 13:00" for 13 minutes of work is refused.
+    TEST (`Timetable`, `PriorityHeavyHolds`): a lower step waits while the first item's step runs and goes on when
+    it ends; "about 13:00" for 13 minutes of work is refused.
   - **DO give every open item its number: `work_queue.py value` lists them all, `value <PR> <+n or -n> --why "<source>"` writes an estimate,**
     `none` says no sales effect, and `value <step> <n> --step --why "<source>"` writes how many people pass a step in a week. The unit is
     buyers a week: with the same spend and price it moves LTV:CAC and revenue per user alike. A reach is shown as a reach, never as
@@ -469,7 +469,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     Source: his order of 25 Dec 2026, "highest ltv to cac / revenue per user ones".
   - **DON'T run on our machines what GitHub can run.** The heavy-step door says so for whole test, type and build runs that a
     workflow does for the pull request anyway, one run per finished push, and the step goes on: a red one there is worth a run here. His daily
-    line counts them. DON'T start an extra run there: GitHub's machines may be paid. Where the first item's worker computes, no second heavy step starts until 30 minutes after its last one; a worker that only writes or waits keeps no machine empty.
+    line counts them. DON'T start an extra run there: GitHub's machines may be paid.
     Source: 25 Dec 2026, its tests waited 87 of its 252 minutes beside a workflow that runs them in 8.
   - **DO cut a step over 60 minutes into parts where you can.** One that stays whole waits like any other. A simulator session he sits at is exempt.
     Source: his words of 25 Dec 2026, "no redundant day long tasks".
