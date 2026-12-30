@@ -318,7 +318,7 @@ Hey, someone asked for [feature] on Android so I started a draft PR: [link]
 - I have an Android to test with so I can finish it, or you can take it over if you want
 ```
 
-He approved the last one. TEST: `bin/outbound_message.py check` names what is off in the second and says `ok` to the last; a cold text says `ok`
+He approved the last one. TEST: `bin/outbound_message.py check` refuses the second and passes the last; a cold text passes it
 too, so read the draft for its tone yourself.
 
 **DO bind a relayed or bare send ask to Simon's own newest open ask first** (`bin/ask_binding.py bind`,
@@ -404,12 +404,14 @@ and again before sending it by any route the hook cannot see (a `codex-app` run,
 Use the same measure the hook uses: `python3 ~/.agents/bin/outbound_message.py check <draft-file|->`.
 DO send a test of an outbound message only to Simon's own self-DM (`selfSlackDm` in `identity.local.json`), never
 to anyone else. Simon, 2026-12-03: "if you need to test you can use my simon dm ie self".
-What the check prints is a note: a program never refuses, shortens or splits a message for how it reads. The hook holds
-only a relayed or headless send that names no ask of Simon's (`references/parallelization.md` § Agent roles). Shared channels count as human.
+Length and shape get a note; no program refuses, cuts or splits a text for them. On a Slack or Gmail send the hook does refuse
+words he never uses (§ His voice), a broken table and an action block with a step missing, and it holds a relayed or
+headless send that names no ask of Simon's (`references/parallelization.md` § Agent roles). Shared channels count as human.
+An exact draft he saw passes on his typed send word, whatever its words or table. No file or marker an agent writes grants that.
 Simon's own ask to send or reply is the approval: send it after the check and report the exact text
 with its link; show a draft first only when he asks to see it or did not name the recipient
 (`references/connectors-setup.md` § Official account connectors and completion messages).
-DO run the check in the same turn as drafting, before any draft is shown, so the text he approves is the text that goes
+DO run the check in the same turn as drafting, before any draft is shown, so the text he approves is the text that can go
 out. An Orchestrator relaying a worker's draft checks it before relaying it. Once he answers "send", send that exact text
 unchanged, long or not. DON'T shorten an approved draft after his word; the changed text is one he never saw.
 Evidence (2026-12-03): a 9-line Slack draft was refused after his "send", its shortened version was refused as unapproved,

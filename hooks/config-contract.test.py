@@ -160,7 +160,7 @@ CRITERIA: list[tuple[str, str]] = [
      "calling hook's settings timeout covers the helper's."),
     ("reply-watch-owns-sent-asks", "A Slack ask sent as Simon opens a t1 reply watch, a Slack read surfaces the reply in the same turn, and only a harness-observed word-for-word pick of an option Simon typed counts as his word."),
     ("outbound-message-guard-caps-messages-to-others",
-     "A relayed Slack or headless send that names no ask of Simon's is held; how a message to a person reads gets a note at most, and a read or a canvas passes."),
+     "A relayed Slack or headless send that names no ask of Simon's is held, a Slack or Gmail text with words he never uses, a broken table or a broken action block is refused, length and shape get a note, and a read or a canvas passes."),
     ("worker-reports-verify-human-readiness",
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
@@ -3565,7 +3565,7 @@ def check_kpi_default_builds_and_asks_only_the_human_step() -> None:
             check(len(human) == 3 and "sql/new" in human[0] and "vault.create_secret" in human[1]
                   and "minted" in human[2], "supabase-readonly-server asks Simon more than the role mint")
             check(route.get("readOnly") is True and route.get("quietWindow"),
-                  "supabase-readonly-server lost read-only or the quiet window it names")
+                  "supabase-readonly-server lost read-only or its quiet window")
 
 
 def check_broker_task_runner_keeps_boundary() -> None:
