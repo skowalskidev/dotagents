@@ -328,7 +328,7 @@ def test_a_codex_run_is_judged_on_the_codex_meter():
     codex(96.0)
     check(ask(launch) == 'deny', 'a Codex run is refused once Codex itself is at its threshold')
     (folder / 'codex-reading.json').unlink()
-    check(ask(launch) == 'deny', 'with no Codex reading the session meter still holds')
+    check(ask(launch) == 'deny', 'with no Codex reading nothing starts on Codex')
 
 
 def test_post_only_submits_identity():
@@ -833,6 +833,10 @@ def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
         check(resumed([dict(lead, reason='checkpoint')], {})[0] == [('c0', None)], 'a chat that saved itself comes back as before')
         check(resumed([dict(lead, reason='checkpoint', next='go on with A'), lead], {'t2': {'live': True}}) == (
             [('c1', 'go on with A')], {'c0': 'replaced', 'c1': 'resumed'}), 'a cleared terminal gets one prompt, with the return point')
+        codex = dict(terminal='t3', runtime='codex', reason='checkpoint')
+        check(resumed([codex], {}) == ([], {'c0': 'pending'}), 'Codex waits for a meter')
+        qr.write_json(qr.state() / 'codex-reading.json', {'read_at': RESET + 100, 'windows': {'primary': {'pct': 1.0, 'resets_at': RESET + 9000}}})
+        check(resumed([codex], {})[0] == [('c0', None)], 'and starts once it is read')
         check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
@@ -848,6 +852,59 @@ def test_a_broken_limit_of_his_leaves_the_one_number():
             check(qr.threshold('codex') == 95 and qr.said_stops() == [], 'a broken row counts for nothing: %s' % broken)
         qr.write_json(qr.state() / 'stop-at.json', ['x', good])
         check(len(qr.said_stops()) == 1, 'and hides no sound one')
+
+
+def test_codex_never_draws_paid_credits():
+    """Past 100 Codex pays with credits by itself. A start meets the one number and needs a meter; a running chat meets 98 at every event."""
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    e.statusline(10.0)
+    folder, record = e.home / 'state' / 'quota', e.tmp / 'chat.jsonl'
+    ask = lambda command: decision(e.hook({'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'tool_input': {'command': command}}))
+    starts = ('codex exec "x"', 'codex review --base main', 'codex resume abc', 'python3 ~/.agents/bin/codex_print.py x')
+
+    def meter(pct, at=T0):
+        (folder / 'codex-reading.json').write_text(json.dumps({'read_at': at, 'credits_balance': '7', 'windows': {'primary': {'pct': pct, 'resets_at': RESET}}}))
+
+    def used(pct, at=T0 + 5):
+        record.write_text(json.dumps({'timestamp': dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat(), 'payload': {'rate_limits': {
+            'limit_id': 'codex', 'primary': {'used_percent': pct, 'window_minutes': 300, 'resets_at': RESET}, 'secondary': None, 'plan_type': 'pro'}}},
+            separators=(',', ':')) + '\n')
+
+    check({ask(c) for c in starts} == {'deny'}, 'an unread meter starts nothing on Codex')
+    meter(94.0)
+    check({ask(c) for c in starts} == {'allow'}, 'under the stop all of them start')
+    meter(95.0)
+    check({ask(c) for c in starts} == {'deny'}, 'at the stop none does')
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(T0 + 10), QUOTA_CODEX_SESSIONS=str(e.tmp / 'codex'), AGENT_QUOTA_NO_SCHEDULER='1',
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'))
+    with patch.dict(os.environ, env), patch.object(qr, 'read_codex_meter', side_effect=OSError) as read:
+        check('95%' in qr.codex_start_refusal() and not read.called, 'the launcher refuses at the stop too')
+        (folder / 'codex-reading.json').unlink()
+        check(qr.codex_start_refusal() == qr.CODEX_UNREAD and read.called, 'and when even a fresh read gives nothing')
+        read.side_effect = lambda **kw: meter(10.0)
+        check(qr.codex_start_refusal() == '', 'a read that gives room starts it')
+        chat = dict(session_id='c', transcript_path=str(record), tool_input={'command': 'git status'})
+        used(97.9)
+        events = ('PreToolUse', 'PostToolUse', 'UserPromptSubmit', 'Stop', 'SubagentStop', 'PreCompact', 'SessionStart')
+        check([qr.credit_answer(event, chat) for event in events] == [{}] * 7, 'under 98 a running chat goes on')
+        check(json.loads((folder / 'codex-reading.json').read_text()) == {'read_at': T0 + 5, 'credits_balance': '7', 'windows': {
+            'primary': {'pct': 97.9, 'resets_at': RESET, 'window_minutes': 300}}}, 'its number is there for every other reader')
+        used(98.0, T0 + 6)
+        said = {event: qr.credit_answer(event, dict(chat, source='compact')) for event in events}
+        check(decision(said['PreToolUse']) == 'deny' and said['UserPromptSubmit'].get('decision') == 'block' and 'CODEX STOPS HERE' in json.dumps(said['PostToolUse'])
+              and all(said[event].get('continue') is False for event in ('Stop', 'SubagentStop', 'PreCompact', 'SessionStart')), 'at 98 every event stops it: %s' % said)
+        check(qr.credit_answer('SessionStart', dict(chat, source='startup')) == {}, 'an empty new chat may open')
+        saves = dict(chat, tool_input={'command': 'python3 ~/.agents/bin/quota_resume.py checkpoint --next x'})
+        check(qr.credit_answer('PreToolUse', saves) == {}, 'it may save its return point')
+        qr.save_checkpoint(dict(id='c', session='c', status='pending', resets_at=RESET))
+        check(decision(qr.credit_answer('PreToolUse', saves)) == 'deny', 'once')
+        with patch.dict(os.environ, QUOTA_NOW=str(RESET + 1)):
+            check(qr.credit_answer('PreToolUse', chat) == {}, 'after the reset it goes on')
+    meter(98.0)
+    blocked = e.run('credit-hook', stdin=json.dumps({'session_id': 'c', 'prompt': 'go on'}))
+    check('"decision": "block"' in blocked.stdout, 'the prompt hook answers in the words Codex obeys: ' + blocked.stdout)
 
 
 def test_the_linux_timer_is_there_after_a_reboot():
@@ -1264,7 +1321,7 @@ def main():
                test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
                test_the_stop_names_the_number_of_the_plan_it_speaks_of, test_an_idle_lead_gets_its_saved_restart,
                test_the_notice_reaches_a_lead_that_has_a_saved_restart, test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt,
-               test_a_broken_limit_of_his_leaves_the_one_number,
+               test_a_broken_limit_of_his_leaves_the_one_number, test_codex_never_draws_paid_credits,
                test_the_linux_timer_is_there_after_a_reboot,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()

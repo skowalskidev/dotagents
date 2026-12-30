@@ -116,8 +116,12 @@ The hooks enforce it, so no session polls the meter:
   machine, Herdr terminal, branch, head, unpushed count, plan path and reset time.
 - PreToolUse denies new heavy work: Agent/Task, `worker_launch.py`, `claude -p`, `codex exec`,
   `hc run`, leased builds. Finishing, committing and pushing stay allowed. Each launch is judged on the
-  subscription it spends: a `codex exec` reads the Codex meter, so a full Claude week never blocks a Codex
+  subscription it spends: a `codex exec`, `review` or `resume` reads the Codex meter, so a full Claude week never blocks a Codex
   read (the fix for a Slack read refused at Claude 95% with Codex at 18%).
+- Past its limit Codex draws paid credits by itself ([Codex pricing](https://learn.chatgpt.com/docs/pricing)). An unread Codex meter
+  starts nothing on Codex, in the hook and in its launcher. From 98% on, a running chat gets every tool call, prompt, compaction and
+  continued turn refused (`credit_answer`). A request already under way still finishes, and a Codex opened past the launcher has no guard:
+  no Codex hook can hold back a model request ([Codex hooks](https://learn.chatgpt.com/docs/hooks)).
 - An orchestrator sends `PAUSE` with `SendMessage` to any worker that runs outside this config's hooks.
 DEFAULT: still check at every task boundary and before a heavy agent or walk; with no status-line
 reading, read the meter page every 30 to 60 minutes of agent work.
@@ -197,11 +201,11 @@ earliest pending reset plus 2 minutes:
 - Linux: a systemd user timer in a file with `Persistent=true`, so a reboot keeps it and a reset missed while the box was
   off runs at boot. It goes with the last resume; user linger keeps it running logged out.
 A lead that is idle when its login reaches the stop has no tool call or prompt to save itself at, so `save-leads` saves it.
+One whose terminal is closed after that stays closed, unless the machine restarted in between.
 `resume` takes a lock and resumes each due checkpoint exactly once: skipped when Claude Code's own
 in-session auto-continue already took it (transcript written after the reset;
 [wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode.md)), `hc send
 --if idle` to a live terminal, else a new Herdr terminal running the launcher with `--resume`. A
-One whose terminal is closed after that stays closed, unless the machine restarted in between.
 window still full (the session reset, the weekly did not) moves the checkpoint to that reset.
 Child environments drop every API-key variable. The resume prompt makes the session re-read its
 checkpoint, plan and `obligations.py status` and re-check PR heads and CI with `gh` before continuing.

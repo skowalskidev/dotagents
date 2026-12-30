@@ -17,9 +17,11 @@ SIGNALS (no polling, zero model calls):
 SOFT STOP at STOP_PCT, one number for every plan on every machine, of either window, until its reset:
   PostToolUse        schedules a notice for the next tool result or prompt: finish the step, commit, run `checkpoint`,
                      end the turn.
-  PreToolUse         denies new heavy work: Agent/Task launches and worker, `claude -p`, `codex exec`, `hc run`
-                     and leased-build commands.
+  PreToolUse         denies new heavy work: Agent/Task launches and worker, `claude -p`, `codex exec|review|resume`, `hc run`
+                     and leased-build commands. An unread Codex meter starts nothing on Codex, here and in its launcher.
   UserPromptSubmit   one line naming the stop, so a prompt from Simon still runs knowingly.
+  A running Codex chat   from CREDIT_GUARD on, every tool call, prompt, compaction and continued turn is refused (`credit_answer`,
+                     called by bin/agent_runtime.py): past its limit Codex draws paid credits by itself.
 
 RESUME (one-shot, self-removing, survives reboot):
   macOS   a LaunchAgent (LABEL) with one StartCalendarInterval at the reset plus RunAtLoad; launchd runs a calendar
@@ -82,7 +84,6 @@ METER_READ = re.compile(r"""\bclaude\s+(?:-p|--print)\s+(?:'/usage'|"/usage"|/us
 HEAVY = re.compile(r'(worker_launch\.py|superspeed-dispatch|local-capacity\.py\s+run|\bclaude(-launch\.py)?\s+(.*\s)?'
                    r'(-p|--print)\b|\bcodex(-launch\.py)?\s+exec\b|\bhc\s+run\b)')
 CODEX_RUN = re.compile(r'\bcodex(-launch\.py)?\s+(exec|resume|review)\b|codex_print\.py|codex-launch\.py\s+-p\b')
-CODEX_EXEC = re.compile(r'\bcodex(-launch\.py)?\s+exec\b')
 WINDOW_NAMES = {'five_hour': '5h', 'seven_day': '7d', 'primary': 'codex', 'secondary': 'codex-2'}
 SHARED = ('five_hour', 'seven_day', 'primary', 'secondary')   # the limits all work on a login draws from
 
@@ -526,10 +527,10 @@ def codex_windows() -> dict:
     return codex_log_windows()
 
 
-def codex_log_reading() -> dict:
+def codex_log_reading(record: str = '') -> dict:
+    """The newest number in the records of Codex's chats, or in one chat's own `record`."""
     root = Path(os.environ.get('QUOTA_CODEX_SESSIONS') or Path.home() / '.codex' / 'sessions')
-    files = sorted(glob.glob(str(root / '**' / '*.jsonl'), recursive=True), key=os.path.getmtime, reverse=True)[:3]
-    for name in files:
+    for name in [record] if record else sorted(glob.glob(str(root / '**' / '*.jsonl'), recursive=True), key=os.path.getmtime, reverse=True)[:3]:
         try:
             with open(name, 'rb') as fh:
                 fh.seek(max(0, os.path.getsize(name) - 256 * 1024))
@@ -669,12 +670,12 @@ def read_claude_meter(folder: str | None = None, unused: bool = False, timeout: 
     return windows
 
 
-def read_codex_meter(timeout: float = 30) -> dict:
+def read_codex_meter(timeout: float = 30, binary: str = 'codex') -> dict:
     """Codex app-server `account/rateLimits/read` (codex app-server generate-json-schema): the same numbers as
     chatgpt.com/settings/usage. Sends only initialize and that read; never account/rateLimitResetCredit/consume."""
     import selectors
     deadline = time.monotonic() + timeout
-    proc = subprocess.Popen(['codex', 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    proc = subprocess.Popen([binary, 'app-server'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.DEVNULL, text=True, env=child_env())
     try:
         for message in ({'id': 1, 'method': 'initialize', 'params': {'clientInfo': {'name': 'quota-reader', 'version': '1'}}},
@@ -787,15 +788,74 @@ def soft_stop(runtime: str, windows=None, folder: str | None = None, model: str 
     return max(hits, key=lambda h: (h[2], h[0] in SHARED)) if hits else None
 
 
-def spent_runtimes(runtime: str, tool: str, command: str, codex) -> set:
-    """The subscriptions a heavy launch spends. A `codex exec` spends Codex, so it is judged on the Codex meter; with
-    no live Codex reading, or beside any other heavy launch in the same command, the session's own meter still holds."""
-    if tool != 'Bash' or not CODEX_EXEC.search(command):
+def codex_live() -> dict:
+    return {k: w for k, w in codex_windows().items() if w.get('resets_at', 0) > now()}
+
+
+CODEX_UNREAD = ('The Codex meter gives no number, so no Codex work starts: past its included limit Codex draws paid credits by itself '
+                '(rules/spend-approval.md). Run `python3 ~/.agents/bin/quota_resume.py read`, then start it again.')
+
+
+def codex_start_refusal(binary: str = 'codex') -> str:
+    """Why no Codex work starts now, '' when it may. Asked by the launcher, which every start of an agent goes through."""
+    if not codex_live():
+        try:
+            read_codex_meter(binary=binary)
+        except Exception:  # noqa: BLE001 - then it stays unread
+            pass
+    windows = codex_live()
+    hit = soft_stop('codex', windows, model='')
+    return CODEX_UNREAD if not windows else '' if not hit else (
+        'Codex stands at %d%% (%s) and starts no work from %d%% on; it resets %s.' % (round(hit[1]), window_label(hit[0]), threshold('codex'), clock(hit[2])))
+
+
+def credit_stop(payload: dict) -> str:
+    """Why a running Codex chat does nothing more, '' below CREDIT_GUARD. Codex writes its number into the chat's own record with every
+    answer, so a long run sees its own use here, and leaves it for the other readers of the meter."""
+    meter, seen = read_json(state() / 'codex-reading.json', {}) or {}, codex_log_reading(payload.get('transcript_path') or os.devnull)
+    if seen.get('windows') and seen['read_at'] > (meter.get('read_at') or 0):
+        others = {k: w for k, w in (meter.get('windows') or {}).items() if k not in SHARED}
+        write_json(state() / 'codex-reading.json', dict(meter, windows={**others, **seen['windows']}, read_at=int(seen['read_at'])))
+    full = [(k, w) for k, w in counting(codex_live(), str(payload.get('model') or '')).items() if w['pct'] >= CREDIT_GUARD]
+    if not full:
+        return ''
+    name, w = max(full, key=lambda kw: kw[1]['resets_at'])
+    return ('CODEX STOPS HERE: %s at %d%%, resets %s. Past the included limit Codex draws paid credits, which are never spent. End the turn now, '
+            'with no further tool call; only `python3 ~/.agents/bin/quota_resume.py checkpoint --next "<first action after the reset>"` still runs, once.'
+            % (window_label(name), round(w['pct']), clock(w['resets_at'])))
+
+
+def credit_answer(event: str, payload: dict) -> dict:
+    """The stop in the words Codex obeys at each event (learn.chatgpt.com/docs/hooks). No hook can hold back a model request, so what is
+    stopped is everything that leads to the next one: a tool call, a prompt, a compaction and a turn that would go on."""
+    text = credit_stop(payload)
+    if not text:
+        return {}
+    if event == 'PreToolUse':
+        data = payload.get('tool_input')
+        command = str(data.get('command') or data.get('cmd') or '') if isinstance(data, dict) else ''
+        saves = re.search(r'quota_resume\.py\s+checkpoint\b', command) and not has_checkpoint(payload.get('session_id'), 0)
+        return {} if saves else deny(text)
+    if event == 'UserPromptSubmit':
+        return {'decision': 'block', 'reason': text}
+    if event in ('Stop', 'SubagentStop', 'PreCompact') or event == 'SessionStart' and payload.get('source') == 'compact':
+        return {'continue': False, 'stopReason': text}
+    return context(event, text) if event == 'PostToolUse' else {}
+
+
+def cmd_credit_hook(_args) -> int:
+    said = credit_answer('UserPromptSubmit', json.load(sys.stdin))
+    if said:
+        print(json.dumps(said))
+    return 0
+
+
+def spent_runtimes(runtime: str, tool: str, command: str) -> set:
+    """The subscriptions a heavy launch spends. A Codex run, review or resume spends Codex, so it is judged on the Codex meter;
+    beside any other heavy launch in the same command the session's own meter still holds."""
+    if tool != 'Bash' or not CODEX_RUN.search(command):
         return {runtime}
-    live = any(w.get('resets_at', 0) > now() for w in (codex or {}).values())
-    if not live or HEAVY.search(CODEX_EXEC.sub(' ', command)):
-        return {'codex', runtime}
-    return {'codex'}
+    return {'codex', runtime} if HEAVY.search(CODEX_RUN.sub(' ', command)) else {'codex'}
 
 
 # ------------------------------------------------------------------ status line
@@ -1290,7 +1350,47 @@ def resume_one(row: dict, dry: bool) -> str:
         return resume_admitted(row, dry)
 
 
+def machine_started() -> float:
+    """When this machine started; unknown counts as just now, so a saved lead is started again rather than lost."""
+    try:
+        if sys.platform == 'darwin':
+            text = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'], capture_output=True, text=True, timeout=5).stdout
+        else:
+            text = Path('/proc/stat').read_text()
+        return float(re.search(r'(?m)(?:^btime |\bsec = )(\d+)', text)[1])
+    except (OSError, TypeError, subprocess.SubprocessError):
+        return now()
+
+
+def closed_since(row: dict) -> str:
+    """For the restart kept for an idle lead: 'closed' when its terminal went while the machine stayed up, so somebody closed it;
+    'unread' when the terminals cannot be read; '' when it is there, or the machine restarted in between."""
+    if row.get('reason') != 'idle-lead' or machine_started() > row['created_at']:
+        return ''
+    import agent_roles  # noqa: PLC0415
+    terminals = (agent_roles.seats('') or {}).get('terms')
+    return 'unread' if not terminals else '' if (terminals.get(row['terminal']) or {}).get('live') else 'closed'
+
+
+def one_per_terminal() -> None:
+    """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out."""
+    newest = {}
+    for row in sorted(checkpoints(), key=lambda r: r.get('created_at', 0)):
+        if row.get('status') != 'pending' or row.get('machine') != machine() or not row.get('terminal'):
+            continue
+        seat = (row['terminal'], row.get('runtime'))
+        old, newest[seat] = newest.get(seat), row
+        if old:
+            save_checkpoint(dict(old, status='replaced', outcome='a newer chat is in terminal %s' % row['terminal']))
+            if old.get('next') and not row.get('next'):
+                row['next'] = old['next']
+                save_checkpoint(row)
+
+
 def resume_admitted(row: dict, dry: bool) -> str:
+    gone = closed_since(row)
+    if gone:
+        return 'not started again: its terminal was closed after it was saved' if gone == 'closed' else 'pending: the terminals are unread'
     transcript = row.get('transcript')
     status, answered = live_terminal(row), answered_since(transcript, row['resets_at'])
     if answered and status in ('', 'working'):
@@ -1352,50 +1452,12 @@ def cmd_resume(args) -> int:
         print('%s: timer started early (login); waiting for %s' % (machine(), clock(timer['due'])))
         return 0
     done, waiting = [], []
+    if not args.dry_run:
+        one_per_terminal()
     for row in checkpoints():
         if row.get('status') != 'pending' or row.get('machine') != machine():
             continue
-def machine_started() -> float:
-    """When this machine started; unknown counts as just now, so a saved lead is started again rather than lost."""
-    try:
-        if sys.platform == 'darwin':
-            text = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'], capture_output=True, text=True, timeout=5).stdout
-        else:
-            text = Path('/proc/stat').read_text()
-        return float(re.search(r'(?m)(?:^btime |\bsec = )(\d+)', text)[1])
-    except (OSError, TypeError, subprocess.SubprocessError):
-        return now()
-
-
-def closed_since(row: dict) -> str:
-    """For the restart kept for an idle lead: 'closed' when its terminal went while the machine stayed up, so somebody closed it;
-    'unread' when the terminals cannot be read; '' when it is there, or the machine restarted in between."""
-    if row.get('reason') != 'idle-lead' or machine_started() > row['created_at']:
-        return ''
-    import agent_roles  # noqa: PLC0415
-    terminals = (agent_roles.seats('') or {}).get('terms')
-    return 'unread' if not terminals else '' if (terminals.get(row['terminal']) or {}).get('live') else 'closed'
-
-
-def one_per_terminal() -> None:
-    """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out."""
-    newest = {}
-    for row in sorted(checkpoints(), key=lambda r: r.get('created_at', 0)):
-        if row.get('status') != 'pending' or row.get('machine') != machine() or not row.get('terminal'):
-            continue
-        seat = (row['terminal'], row.get('runtime'))
-        old, newest[seat] = newest.get(seat), row
-        if old:
-            save_checkpoint(dict(old, status='replaced', outcome='a newer chat is in terminal %s' % row['terminal']))
-            if old.get('next') and not row.get('next'):
-                row['next'] = old['next']
-                save_checkpoint(row)
-
-
         if max(row['resets_at'] + GRACE, row.get('retry_at') or 0) > now():
-    gone = closed_since(row)
-    if gone:
-        return 'not started again: its terminal was closed after it was saved' if gone == 'closed' else 'pending: the terminals are unread'
             waiting.append(row)
             continue
         still = soft_stop(row.get('runtime') or 'claude', folder=row.get('login') or '', model=session_model(row.get('session') or ''))
@@ -1405,7 +1467,8 @@ def one_per_terminal() -> None:
                 save_checkpoint(row)
             waiting.append(row)
             continue
-        outcome = resume_one(row, args.dry_run)
+        unread = row.get('runtime') == 'codex' and not codex_live()
+        outcome = 'pending: the Codex meter is unread' if unread else resume_one(row, args.dry_run)
         if outcome.startswith('pending'):  # nothing was delivered: the checkpoint stays open and is tried again
             row.update(outcome=outcome, retry_at=int(now()) + RETRY)
             if not args.dry_run:
@@ -1457,8 +1520,6 @@ def is_orchestrator(payload: dict) -> bool:
         return False
 
 
-    if not args.dry_run:
-        one_per_terminal()
 SWITCH_REMIND_S = 30 * 60
 
 
@@ -1611,8 +1672,8 @@ def cmd_hook(_args) -> int:
         tool = payload.get('tool_name')
         command = (payload.get('tool_input') or {}).get('command') or ''
         credit = tool == 'Bash' and CODEX_RUN.search(command)
-        heavy = tool in ('Agent', 'Task') or (tool == 'Bash' and HEAVY.search(METER_READ.sub(' ', command)) and 'quota_resume.py' not in command)
-        if not (credit or heavy):
+        if not (credit or tool in ('Agent', 'Task')
+                or tool == 'Bash' and HEAVY.search(METER_READ.sub(' ', command)) and 'quota_resume.py' not in command):
             return 0
         windows = None
         named = launched_models(tool, payload.get('tool_input') or {})
@@ -1620,17 +1681,19 @@ def cmd_hook(_args) -> int:
             windows = codex_windows()
             windows = {k: w for k, w in windows.items() if not named or not limit_model(k) or any(limit_model(k) in m for m in named)}
             codex = [w['pct'] for w in windows.values() if w.get('resets_at', 0) > now()]
-            if codex and max(codex) >= CREDIT_GUARD:
+            if not codex:
+                print(json.dumps(deny(CODEX_UNREAD)))
+                return 0
+            if max(codex) >= CREDIT_GUARD:
                 print(json.dumps(deny('Codex is at %d%% of its included limit; past it Codex draws paid credits '
                                       '(rules/spend-approval.md). Wait for its reset.' % round(max(codex)))))
                 return 0
-        if heavy:
-            hits = [(r, soft_stop(r, windows if r == 'codex' else None, model=m))
-                    for r in sorted(spent_runtimes(runtime, tool, command, windows))
-                    for m in (named or [session_model(payload.get('session_id') or '')])]
-            spent, hit = next((h for h in hits if h[1]), ('', None))
-            if hit:
-                print(json.dumps(deny(stop_text(hit, spent) + ' Denied: this launches new heavy work.')))
+        hits = [(r, soft_stop(r, windows if r == 'codex' else None, model=m))
+                for r in sorted(spent_runtimes(runtime, tool, command))
+                for m in (named or [session_model(payload.get('session_id') or '')])]
+        spent, hit = next((h for h in hits if h[1]), ('', None))
+        if hit:
+            print(json.dumps(deny(stop_text(hit, spent) + ' Denied: this launches new heavy work.')))
         return 0
     session = payload.get('session_id') or ''
     hit = soft_stop(runtime, model=session_model(session))
@@ -1678,6 +1741,7 @@ def main(argv=None) -> int:
     sub.add_parser('statusline').set_defaults(fn=cmd_statusline)
     sub.add_parser('hook').set_defaults(fn=cmd_hook)
     sub.add_parser('post-notice').set_defaults(fn=cmd_hook)
+    sub.add_parser('credit-hook').set_defaults(fn=cmd_credit_hook)
     p = sub.add_parser('checkpoint')
     p.add_argument('--next')
     p.add_argument('--session')
@@ -1707,7 +1771,7 @@ def main(argv=None) -> int:
     sub.add_parser('read').set_defaults(fn=cmd_read)
     sub.add_parser('report').set_defaults(fn=cmd_report)
     args = parser.parse_args(argv)
-    if args.cmd in ('hook', 'post-notice', 'statusline'):
+    if args.cmd in ('hook', 'post-notice', 'credit-hook', 'statusline'):
         try:
             return args.fn(args)
         except Exception:  # noqa: BLE001 - a hook must never break the session
