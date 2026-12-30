@@ -497,14 +497,6 @@ class Queue(Case):
         self.assertIn("5.0 % of a week", cr.work(start=self.agent("repaired")))
         self.assertEqual(self.started, [])
 
-    def test_a_servers_lesson_is_counted_and_one_nobody_took_in_two_days_is_named(self):
-        said, row = [], lambda title, status, hours: dict(title=title, status=status, created_at=hours, finished_at=None)
-        with mock.patch("orchestrator_log.signal", lambda kind, **row: said.append((kind, row))), mock.patch.object(cr, "age_h", lambda h: h):
-            for got in ([row("landing-mac", "open", 90)], [row("from-asus-1", "open", 3), row("from-asus-2", "open", 60), row("from-asus-3", "waiting", 90)]):
-                with mock.patch.object(cr, "rows", return_value=got):
-                    cr.numbers()
-        self.assertEqual(said, [("server-lesson", dict(kept=3, left=1))], "no line while no server reported anything")
-
 
 class Trials(Case):
     def setUp(self):

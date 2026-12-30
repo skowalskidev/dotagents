@@ -899,6 +899,8 @@ class Fleet(unittest.TestCase):
         self.assertTrue(sent[1][1].startswith("[from lost-report] box/t9 (pr-1757) could not deliver this to t17y at "), sent)
         self.assertIn("#1757 done, PASS", sent[1][1])
 
+    config_lead = ""
+
     def fleet_of(self, folder, rows, codes=None):
         """relay_lost on stand-in terminals {address: record} and folders of this test alone. Returns what was sent."""
         sent = []
@@ -913,7 +915,8 @@ class Fleet(unittest.TestCase):
             return 0, {}
         for wrap in (patch.dict(os.environ, WORKER_LIVENESS_STATE=folder + "/live", AGENT_DOOR_STATE=folder + "/door"),
                      patch.object(r, "STATE", Path(folder) / "reaper"), patch.object(r, "hc", side_effect=hc), patch.object(r, "labelled", return_value=[]),
-                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="", role="orchestrator": "t17y" if profile == "p" else "")):
+                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="", role="orchestrator", scope="project":
+                                                                                                   self.config_lead if scope == "config" else "t17y" if profile == "p" else "")):
             wrap.start()
             self.addCleanup(wrap.stop)
         return sent
@@ -1049,6 +1052,35 @@ class Fleet(unittest.TestCase):
                 wl.keep_texts("t2", [dict(text, profile="p", at=1400)])
                 r.relay_lost(1500)
             self.assertEqual(len(sent), 2, "it had arrived there after all")
+
+    def test_a_kept_text_for_the_config_lead_goes_there_else_to_the_senders_own_orchestrator(self):
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            rows = {"t2": dict(address="t2", state="live", name="worker-a", parent="t3"), **{a: dict(address=a, state="live") for a in ("t3", "t8", "t17y")}}
+            sent, self.config_lead = self.fleet_of(folder, rows), "t8"
+            report = lambda *of: wl.keep_texts("t2", [dict(to="config Sub-orchestrator", role="sub-orchestrator", scope="config", profile=profile,  # noqa: E731
+                                                           text=f"the check lies {at}", at=at) for at, profile in of])
+            report((1000, "other"))
+            r.relay_lost(1100)
+            self.assertEqual([to for to, _ in sent], ["t8"], "one config lead for every profile")
+            self.assertIn("could not deliver this to config Sub-orchestrator", sent[0][1])
+            rows["t8"]["status"] = dict(state="blocked")
+            report((1200, "p"), (1201, "other"))
+            r.relay_lost(1300)
+            self.assertEqual(len(sent), 1, "an open dialog there is waited for")
+            self.config_lead = ""
+            r.relay_lost(1400)
+            r.relay_lost(1500)
+            self.assertEqual([to for to, _ in sent[1:]], ["t17y"], "with none live: the Orchestrator of the sender's profile, never one of another")
+            self.assertIn("the check lies 1200", sent[1][1])
+
+    def test_the_config_lead_is_found_by_its_labels(self):
+        import agent_roles
+        there = dict(address="t8", state="live", agent="claude-code", parent="t17y")
+        full = subprocess.CompletedProcess([], 0, json.dumps(dict(there, labels=dict(role="sub-orchestrator", scope="config", area="config", profile="q"))), "")
+        with patch.object(agent_roles, "profile_here", return_value=("p", False)), patch.object(agent_roles, "_run", return_value=full), \
+                patch.object(agent_roles, "_terminals", side_effect=lambda *label: [dict(there)] if label in (("role=sub-orchestrator",), ("scope=config",)) else []):
+            self.assertEqual((r.lead("/r", "p", "sub-orchestrator", "config"), r.lead("/r", "p", "sub-orchestrator")), ("t8", ""))
 
     def test_real_git_ties_a_checkout_to_the_pull_request_that_holds_its_commits(self):
         with tempfile.TemporaryDirectory() as folder:
