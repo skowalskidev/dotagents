@@ -81,6 +81,28 @@ class Groups(unittest.TestCase):
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[*order, said("c", -2, f"don't merge {link}1", prs=[1])])[1], NOW), "he took it back")
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[said("a", -5, f"should we merge {link}1?", prs=[1])])[1], NOW), "a question is no order")
 
+    def test_old_pictures_or_video_keep_it_out_of_merge_unless_he_ordered_it(self):
+        half = lambda found=0, **commits: {"found": found, "commits": commits}  # noqa: E731
+        newest = {"commit": "c", "behind": 3, "at": at(-30), "file": "web/a.tsx"}
+        old = f"(a page changed after, {ov.clock(NOW - dt.timedelta(minutes=30), NOW)})"
+        for pictures, video, last, left, words in (
+                (half(2, a=0), half(1, a=0), None, "", "Pictures and video of the newest version."),
+                (half(2, a=3), half(1, a=3), newest, "", "Pictures and video of the newest version."),
+                (half(2, a=3), half(), newest, "video", "Pictures of the newest version, no video."),
+                (half(2, a=5), half(1, b=4), newest, "pictures and video", f"Old pictures and video {old}."),
+                (half(2, a=5), half(), None, "video", "Pictures of the newest version, no video."),
+                (half(2, a=9, b=4), half(1, b=0), newest, "pictures", f"Video of the newest version, old pictures {old}."),
+                (half(2), half(), None, "pictures and video", "Pictures that name no version, no video."), (half(), half(), None, "pictures and video", "No pictures or video.")):
+            row = pr(1, screens={"files": ["web/a.tsx"], "count": 1, "newest": last, "pictures": pictures, "video": video})
+            got, one = self.one(row, picks=[pick(1)])
+            self.assertEqual((got, one["shown"], one["holds"]), ("wait" if left else "merge", words, left and f"{left} of the newest version"))
+            self.assertIn(f" {words}", ov.line(one, NOW))
+            ordered = self.one(row, picks=[pick(1)], said=[said("b", -5, "merge https://github.com/o/r/pull/1", prs=[1])])[1]
+            self.assertTrue(ordered["ordered"])
+            self.assertNotRegex(ordered["holds"], "pictures|video", "his order stands")
+        self.assertEqual(self.one(pr(1, screens={"unread": True}), picks=[pick(1)])[1]["shown"], "Its pictures could not be read this time.")
+        self.assertEqual(self.one(pr(1, screens=None), picks=[pick(1)])[1]["shown"], "", "no screen, no word about it")
+
     def test_an_open_question_is_his_choice_until_he_answers(self):
         asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "A or B?", "data": {"options": [{"reply": "one a", "effect": "it stays"}], "pick": "one a"}}]
         key, one = self.one(pr(1), picks=[pick(1)], asked=asked)
@@ -103,9 +125,16 @@ class Groups(unittest.TestCase):
     def test_a_wait_says_its_time_and_when_it_is_late(self):
         line = lambda **data: ov.line(self.one(pr(1), picks=[pick(1, "wait", holds="the pictures", **data)])[1], NOW)  # noqa: E731
         self.assertIn("**Waits for** the pictures, no time yet.", line())
-        self.assertIn(f"the pictures, ~{ov.clock(NOW + dt.timedelta(minutes=30), NOW)}.", line(until=at(30)))
+        self.assertIn(f"the pictures, ~{ov.clock(NOW + dt.timedelta(minutes=30), NOW)}, a guess.", line(until=at(30)))
         self.assertIn("and is late.", line(until=at(-30)))
         self.assertIn("(Said before its newest commit.)", line(head="h0"))
+
+    def test_buyers_money_comes_first_and_our_own_tools_last(self):
+        prs = [pr(1), pr(2), pr(3), pr(4, effect=5), pr(5)]
+        for kind in ("merge", "wait"):
+            got = ov.groups(answer(prs, picks=[pick(1, kind, holds="x", rank="inside", until=at(5)), pick(2, kind, holds="x"), pick(3, kind, holds="x", rank="money", until=at(9)),
+                                               pick(4, kind, holds="x", until=at(7)), pick(5, kind, holds="x", rank="member", until=at(6))]), NOW)[kind]
+            self.assertEqual([i["number"] for i in got], [4, 3, 5, 2, 1] if kind == "wait" else [4, 3, 2, 5, 1])
 
     def test_words_reach_a_pull_request_by_number_by_a_tie_and_by_the_question(self):
         facts = answer([pr(1), pr(2)], said=[said("a", -9, prs=[1]), said("b", -8, "menu back"), said("c", -7, "B", reply_to="r")],
@@ -151,6 +180,13 @@ class Texts(unittest.TestCase):
         self.assertEqual([p["name"] for p in got["pictures"]], ["After, dark", ""])
         self.assertEqual(ov.of_body(None), {"before_after": [], "pictures": []})
 
+    def test_a_text_says_what_it_shows_and_the_commits_beside_it(self):
+        film = "https://github.com/user-attachments/assets/aaaaaaaa-1111-2222-3333-444444444444"
+        got = ov.shots_of(f"at 1234567\n## Verification runs (head abcdef1234)\r\n\r\n{film}\r\n## Screenshots\nBEFORE is main `1111111`, AFTER is `2222222`.\n"
+                          f'<img src="{film}"> ![badge](https://ci.example/badge.png)\n## Notes\n3333333')
+        self.assertEqual(got, {"pictures": {"found": 1, "names": [["2222222"], ["abcdef1234"]]}, "video": {"found": 1, "names": [["abcdef1234"], ["2222222"]]}})
+        self.assertEqual(ov.shots_of(None)["pictures"], {"found": 0, "names": [[], []]})
+
     def test_a_pick_says_all_it_needs_and_fits_on_a_phone(self):
         for bad in (dict(pick="wait"), dict(pick="his", ask="A or B?"), dict(pick="merge", member="x" * 201), dict(pick="his", ask="q", options=["no effect"]),
                     dict(pick="his", ask="q", options=["a = b"], ours="c")):
@@ -163,6 +199,39 @@ class Texts(unittest.TestCase):
         self.assertEqual(ov.when(ov.until("00:15", now)).astimezone(ov.ZONE).day, 31)
         self.assertEqual(ov.when(ov.until("23:10", now)).astimezone(ov.ZONE).day, 30, "it just passed: late, not tomorrow")
         self.assertEqual(ov.until("2026-12-31 14:00"), "2026-12-31T07:00:00+00:00", "his zone, on a server too")
+
+
+class Screens(unittest.TestCase):
+    OWN = [f"{n}" * 40 for n in "abcde"]  # oldest first
+
+    def read(self, shots, history=None, files=("web/a.tsx", "web/a.test.tsx", "server/a.ts"), project=None):
+        asked = []
+
+        def graphql(query, timeout):
+            asked.append(query)
+            if "history" in query:
+                return {"data": {"repository": {"p1": history}}}
+            path, more = (files[-1:], False) if '"next"' in query else (files[:-1], True)
+            return {"data": {"repository": {"p1": {"files": {"nodes": [{"path": p} for p in path], "pageInfo": {"hasNextPage": more, "endCursor": "next"}},
+                                                   "commits": {"nodes": [{"commit": {"oid": o}} for o in self.OWN]}}}}}
+        with mock.patch("monitoring_only.project_manifest", return_value=(project, "")):
+            return ov.screens_of(mock.Mock(graphql=graphql), "o/r", [{"number": 1, "shots": {k: {"found": 1, "names": n} for k, n in shots.items()}}]), asked
+
+    def test_the_newest_change_of_a_screen_is_ours_and_no_merge(self):
+        change = lambda oid, parents=1: {"oid": oid, "committedDate": at(0), "parents": {"totalCount": parents}}  # noqa: E731
+        got, asked = self.read({"pictures": [["bbbbbbb", "9999999"], ["eeeeeee"]], "video": [["9999999"], ["ccccccc"]]},
+                               {"f0": {"nodes": [change("f" * 40), change(self.OWN[4], 2), change(self.OWN[2]), change(self.OWN[0])]}})
+        self.assertEqual(got[1], {"files": ["web/a.tsx"], "count": 1, "newest": {"commit": self.OWN[2], "behind": 2, "at": at(0), "file": "web/a.tsx"},
+                                  "pictures": {"found": 1, "commits": {"bbbbbbb": 3}}, "video": {"found": 1, "commits": {"ccccccc": 2}}})
+        self.assertEqual(len(asked), 3, "two pages of files, one question for the changes")
+
+    def test_nothing_more_is_asked_for_the_head_or_without_a_screen(self):
+        named = {"pictures": [["eeeeeee"], []], "video": [["eeeeeee"], []]}
+        got, asked = self.read(named)
+        self.assertEqual((got[1]["pictures"]["commits"], len(asked)), ({"eeeeeee": 0}, 2))
+        self.assertEqual(self.read(named, files=("server/a.ts", "docs/a.html"))[0], {})
+        self.assertEqual(self.read(named, project={"screens": "^server/"})[0][1]["files"], ["server/a.ts"], "the project's own rule")
+        self.assertEqual(self.read({"pictures": [["aaaaaaa"], []], "video": [[], []]}, history=None)[0], {1: {"unread": True}}, "a failed read is said, and the rest goes out")
 
 
 class Reading(unittest.TestCase):
@@ -186,16 +255,18 @@ class Reading(unittest.TestCase):
 
     def test_a_reading_names_no_other_side_and_the_list_that_lacks_one_asks_for_it(self):
         row = dict(number=7, url="https://github.com/o/r/pull/7", headRefOid="h", title="for acme", state="OPEN", mergeStateStatus="DIRTY", isDraft=False,
-                   before_after=[{"what": "acme"}], pictures=[], statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-30T10:00:00Z"}])
+                   before_after=[{"what": "acme"}], pictures=[], shots=ov.shots_of("![a](https://github.com/user-attachments/assets/1)\n## Screenshots\n" + "a" * 40), statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-30T10:00:00Z"}])
+        files = {"p7": {"files": {"nodes": [{"path": "acme/a.tsx"}], "pageInfo": {"hasNextPage": False, "endCursor": None}}, "commits": {"nodes": [{"commit": {"oid": "a" * 40}}]}}}
+        route = mock.Mock(side_effect=lambda _: {"state": "closed", "merged": True, "html_url": "u", "head": {"sha": "h9"}}, graphql=lambda *_, **__: {"data": {"repository": files}})
         with mock.patch.object(ov.boundaries, "without_other", side_effect=lambda t, _: t.replace("acme", "[other work]")), \
              mock.patch("record_sync.private", return_value=False), mock.patch("record_sync.me", return_value="mac"), \
              mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch.object(ov.db, "login_for", return_value="x"), \
-             mock.patch("guarded_rollback.github", return_value=lambda _: {"state": "closed", "merged": True, "html_url": "u", "head": {"sha": "h9"}}), \
+             mock.patch("guarded_rollback.github", return_value=route), mock.patch("monitoring_only.project_manifest", return_value=(None, "")), \
              mock.patch.object(ov.db, "query", side_effect=[{"changed": 1, "left": [6]}, {"changed": 1, "left": []}]) as sent:
             self.assertEqual(ov.send_prs(".", {"ok": True, "repo": "O/r", "read_at": NOW.timestamp(), "prs": [row]}), {"open": 1, "changed": 1, "left": 1})
         first, second = (c[0][2] for c in sent.call_args_list)
         self.assertNotIn("acme", first)
-        for part in ('"conflict": true', '"red": ["unit"]', "'o/r'", "true)"):
+        for part in ('"conflict": true', '"red": ["unit"]', '"files": ["[other work]/a.tsx"]', '"commits": {"' + "a" * 40 + '": 0}', "'o/r'", "true)"):
             self.assertIn(part, first)
         self.assertIn('"state": "MERGED"', second)
 

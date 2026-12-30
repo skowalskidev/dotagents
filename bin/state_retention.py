@@ -595,23 +595,6 @@ def prune_evidence_dir(ctx: Path, owner: Path, state: str, body: str = "", cwds=
     return out
 
 
-def media_blocks(worktree: Path, merged: bool) -> str:
-    """Why removing this worktree would lose evidence media, '' when it would not: after prune_evidence, media
-    still in .context is its only copy (a CLOSED or unmatched PR's capture, or one written in the last hour)."""
-    ctx = Path(worktree) / ".context"
-    if ctx.is_symlink() or not ctx.is_dir():
-        return ""
-    cutoff = now() - EVIDENCE_IDLE_S
-    for f in _media_files(ctx):
-        try:
-            recent = f.lstat().st_mtime > cutoff
-        except OSError:
-            continue
-        if recent or not merged:
-            return f".context holds evidence media with no proof it is on a PR ({f.name})"
-    return ""
-
-
 def media_bytes(worktree: Path) -> int:
     return media_bytes_dir(Path(worktree) / ".context")
 

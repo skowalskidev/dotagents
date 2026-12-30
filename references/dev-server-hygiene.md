@@ -813,18 +813,22 @@ session or a PR someone else merged, so `tick` sweeps every repo of the machine 
 LaunchAgent runs it on macOS, an hourly systemd user timer (`install-timer`) on a Linux agent box. Simon,
 2026-12-10: "I asked you to do it automatically but you haven't". It also ends each finished worker terminal
 whose PRs are merged or closed and whose worktrees are gone (`hc kill`), and closes each Herdr space whose
-folder is gone with no agent working. It removes only what the gates in its header pass: merged, clean,
-idle ordinary worktrees and their merged refs, merged `worktree-agent-*` refs,
-worktrees and branch-only refs at a MERGED or CLOSED PR head (the squash-merge proof, from one cached
-`gh pr list --state all`; anything backing an OPEN PR, by branch, tip or a PR number in the folder name,
-is kept), the ended session's own PR-proven worktree at hand-back with no idle wait,
-PR evidence media whose PR merged or closed, or that the open PR's body already carries, a PR-proven worktree's differing `.env.local`/`Local.xcconfig` (archived mode 600 under `state/local-archive/` first), a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
+folder is gone with no agent working. Simon, 2026-12-30: "if it's not required to be on there then clean it up". So a
+worktree goes once nobody used it for 6 hours (`IDLE_HOURS`) and GitHub has all of it: its commit is in a branch or a
+pull request there, open ones too, and nothing in it is uncommitted, stashed or its own (a picture or video in a test's output counts
+as its own; one in `.context` until its branch's pull request is merged). A chat parked in the last 7 days keeps its folder, and a commit only the folder's
+HEAD log names is kept under `refs/keep/` first. Both are asked again right before it goes, and
+what can't be read keeps it. A folder that must always stay stands in `cleanupKeep` of `identity.local.json`; the project of
+another owner is never touched. Coming back to a pull request means making its worktree again. Its `.env.local`/`Local.xcconfig` is
+archived mode 600 under `state/local-archive/` first. It also removes the ended session's own worktree at hand-back with no idle wait, code
+copies beside worker reports whose commit's work is finished (`src-<commit>`; the report stays), merged `worktree-agent-*` refs, branch-only
+refs at a MERGED or CLOSED PR head, PR evidence media whose PR merged or closed, or that the open PR's body already carries, a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session created (`references/ios-simulator.md`
 § One warmed agent device) and idle rebuildable Docker data. Its `docker_sweep` docstring is the one
 Docker cleanup policy: unused anonymous volumes, build cache unused 7 days, images no sweep saw in
-use for 7 days (never the newest tag per Supabase stack repository), and per-worktree stack volumes whose folder is gone; never
-`system prune -a --volumes`, so the next stack start downloads nothing. Every path is learn-first: it
-removes a session's leftovers only once `bin/session_learning.py covered <sid>` holds
-(`references/session-performance.md` § End-of-session learning). `sweep --repo <root> --dry-run` prints
+use for 7 days (never the newest tag per Supabase stack repository), and in every sweep the stack volumes whose folder is gone; never
+`system prune -a --volumes`, so the next stack start downloads nothing. A session's own
+leftovers wait for `bin/session_learning.py covered <sid>` (`references/session-performance.md` § End-of-session learning); a worktree
+does not, its ledger is copied out first. `sweep --repo <root> --dry-run` prints
 each verdict; its log is `~/.agents/state/session-reaper/log.jsonl`.
 **A program that outlives its run is found and ended by the config's hourly check, never by Simon.**
 What a killed test of the config left in its own folder under the temp dir is ended when nobody of its run lives and it is 4 h old

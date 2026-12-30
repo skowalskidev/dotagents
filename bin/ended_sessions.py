@@ -189,6 +189,33 @@ def paused_sessions() -> set:
     return out
 
 
+WAITS_D = 7  # a stopped chat's note to come back holds its folder this long
+
+
+def waiting_folders(now: float) -> list:
+    """The folders of chats that were stopped on purpose and come back: parked ones and those waiting for a quota reset, each while its
+    note is younger than WAITS_D days. None when a note can't be read: then nobody knows who still needs his folder."""
+    import calendar
+    import session_park
+    parked, since = {}, now - WAITS_D * 86400
+    try:
+        ledger = session_park.ledger_path()
+        for line in ledger.read_text().splitlines() if ledger.exists() else ():
+            row = json.loads(line)
+            if row.get("t") == "parked":  # a terminal's name is used again, so it can hold more than one parked chat
+                parked.setdefault(row["address"], []).append((calendar.timegm(time.strptime(row["at"], "%Y-%m-%dT%H:%M:%SZ")), row["cwd"]))
+            elif row.get("t") == "resumed" and parked.get(row["address"]):
+                parked[row["address"]].pop()
+        notes = [note for rows in parked.values() for note in rows]
+        for f in (HOME / ".agents" / "state" / "quota" / "checkpoints").glob("*.json"):
+            row = json.loads(f.read_text())
+            if row.get("status") == "pending":
+                notes.append((float(row["created_at"]), row["cwd"]))
+        return [os.path.realpath(folder) for at, folder in notes if at > since and folder]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def transcripts() -> dict:
     """{session id: newest transcript path} of every Claude session of this user."""
     out = {}
@@ -392,9 +419,38 @@ def checkouts(path) -> list:
     return found
 
 
+def beyond(repo, revs, heads, *more):
+    """The commits REVS and MORE (options as --branches) reach and none of HEADS does, each with its parents; None when git can't say.
+    A head this clone never fetched is passed over, so its commits only count as missing."""
+    try:
+        r = subprocess.run(["git", "-C", str(repo), "rev-list", "--parents", "--ignore-missing", "--stdin", *more], capture_output=True, text=True,
+                           input="".join(f"{rev}\n" for rev in [*revs, *("^" + h for h in heads)]), timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None if r.returncode else [line.split() for line in r.stdout.splitlines()]
+
+
+def left_behind(repo, heads):
+    """The newest commits only this checkout's own HEAD log still names, in no branch, tag or kept ref here and in none of HEADS, what
+    the remote has: they would go with the folder. A remote-tracking ref doesn't count, a prune drops it. None when git can't say."""
+    rc, own = git(repo, "rev-parse", "--absolute-git-dir")
+    try:
+        log = "" if rc else Path(own, "logs", "HEAD").read_text(errors="replace")
+    except FileNotFoundError:
+        log = ""  # a bare clone keeps no log
+    except OSError:
+        rc = 1
+    if rc:
+        return None
+    named = {oid for line in log.splitlines() for oid in line.split(" ", 2)[:2] if oid.strip("0")}
+    rows = beyond(repo, sorted(named), heads, "--not", *(f"--exclude=refs/{own}/*" for own in ("remotes", "bisect", "worktree", "rewritten")), "--all") if named else []
+    return None if rows is None else sorted({row[0] for row in rows} - {parent for row in rows for parent in row[1:]})
+
+
 def unsaved(repo) -> str:
-    """'' when everything in this checkout is committed and on its remote, else why not. A pull request's head on the
-    remote counts, so the clone of a merged PR whose branch was deleted is not kept for ever."""
+    """'' when everything in this checkout is committed and on its remote, else why not. The remote is asked now: a remote-tracking ref
+    stays here when its branch is gone there. A pull request's head on the remote counts, so the clone of a merged PR whose branch
+    was deleted is not kept for ever."""
     rc, facts = git(repo, "rev-parse", "--path-format=absolute", "--is-bare-repository", "--git-dir", "--git-common-dir")
     if rc or len(facts.splitlines()) != 3:
         return "its git state is unreadable"
@@ -417,15 +473,10 @@ def unsaved(repo) -> str:
     refs = [*(["HEAD"] if head else []), *(["--branches", "--tags"] if tips else [])]
     if not refs:
         return ""  # a repo with no commit and no file
-    rc, ahead = git(repo, "rev-list", *refs, "--not", "--remotes", timeout=120)
-    if rc:
-        return "its commits are unreadable"
-    if not ahead:
-        return ""
-    wanted = {head, *tips.split()} & set(ahead.split())
     rc, remote = git(repo, "ls-remote", "origin", timeout=60)
-    known = {line.split()[0] for line in remote.splitlines()} if rc == 0 else set()
-    return "" if wanted and wanted <= known else "unpushed commits"
+    ahead = beyond(repo, [r for r in refs if r == "HEAD"], {line.split()[0] for line in remote.splitlines()} if rc == 0 else (),
+                   *(r for r in refs if r != "HEAD"))
+    return "its commits are unreadable" if ahead is None else "unpushed commits" if ahead else ""
 
 
 def owner(path) -> str:

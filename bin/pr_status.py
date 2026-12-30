@@ -70,7 +70,7 @@ def search(route, query, *, document=QUERY, timeout=120, expected_repo=None, asi
             if 'body' in pr:
                 body = pr.pop('body')
                 pr['effect'] = effect_of(body)
-                pr.update(overview.of_body(body))
+                pr.update(overview.of_body(body), shots=overview.shots_of(body))
             rows[pr["number"]] = pr
     if expected is None or len(rows) != expected:
         raise RuntimeError(f"Incomplete PR inventory: fetched {len(rows)} of {expected}; narrow the repo/date query")

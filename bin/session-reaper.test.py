@@ -101,20 +101,310 @@ raise SystemExit(m.main())
     return script
 
 
-def age(path: Path, gitdir: bool = True):
-    """Make a worktree look idle: its root, .git file and git dir entries get an old mtime."""
-    targets = [path, path / ".git"]
-    if gitdir:
-        gd = Path(git(path, "rev-parse", "--absolute-git-dir"))
-        targets += [gd, gd / "HEAD", gd / "index", gd / "logs" / "HEAD"]
-    for t in targets:
-        if t.exists():
-            os.utime(t, (OLD, OLD))
+def age(path: Path):
+    """Make a worktree look unused: its files and the entries in git's log are old; the log file itself is written now, as `git gc` does."""
+    for base, dirs, files in os.walk(path):
+        dirs[:] = [d for d in dirs if d != ".git"]
+        for f in files:
+            if f != "fresh.mp4":
+                os.utime(os.path.join(base, f), (OLD, OLD), follow_symlinks=False)
+    log = Path(git(path, "rev-parse", "--absolute-git-dir")) / "logs" / "HEAD"
+    log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))
 
 
 def enc(path) -> str:
     return re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(path))
 
+
+def hard_stops():
+    """What must never go, each with a worktree of its own beside ones that go; then every reading that can fail. Runs in a process
+    of its own (`--hard-stops`), with a home, a remote and readings made here."""
+    import importlib.util
+    from unittest import mock
+    tmp = Path(tempfile.mkdtemp(prefix="reaper-test-")).resolve()
+    home, up, repo, trees = tmp / "home", tmp / "up.git", tmp / "proj", tmp / "trees"
+    reports, sessions, projects = tmp / "reports", home / ".claude" / "sessions", home / ".claude" / "projects"
+    (tmp / "leases").mkdir(mode=0o700)  # there, so the real lease reading runs: it broke unseen when its slot list went
+    for folder in (home / ".agents", reports, sessions, projects, trees):
+        folder.mkdir(parents=True)
+    (tmp / "identity.json").write_text(json.dumps({"workOrgMatch": "acme", "cleanupKeep": ["kept-by-name", str(trees / "kept-by-path")]}))
+    os.environ.update({
+        "HOME": str(home), "AGENT_IDENTITY_FILE": str(tmp / "identity.json"), "AGENT_SESSION_REAPER_STATE": str(tmp / "state"), "AGENT_STATE_RETENTION": "off",
+        "CLAUDE_PROJECTS_DIR": str(projects), "AGENT_CLAUDE_SESSIONS_DIR": str(sessions), "AGENT_WORKER_REPORTS": str(reports), "AGENT_HOME": str(home / ".agents"),
+        "AGENT_SESSION_LEARNING_DIR": str(tmp / "learned"), "AGENT_SESSION_REAPER_DOCKER": "off", "LOCAL_CAPACITY_ROOT": str(tmp / "leases"),
+        "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"), "AGENT_ORCHESTRATOR_LOG": str(tmp / "log.jsonl"), "AGENT_CONFIG_REPO": str(home / ".agents"),
+        "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"), "AGENT_SESSION_REAPER_REPOS": str(repo),
+        "AGENT_PARK_LEDGER": str(tmp / "parked.jsonl"), "AGENT_LOCAL_ARCHIVE": str(tmp / "local-archive")})
+    os.environ.pop("AGENT_SESSION_REAPER_IDLE_HOURS", None)
+    url = "https://github.com/acme/proj.git"
+    (tmp / "gitconfig").write_text(f'[user]\n name = t\n email = t@example.invalid\n[url "{up}"]\n insteadOf = {url}\n')
+    spec = importlib.util.spec_from_file_location("reaper_hard", REAPER)
+    r = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(r)
+
+    def g(at, *args):
+        return subprocess.run(["git", "-C", str(at), *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    def put(path, text="x"):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    g(tmp, "init", "-q", "--bare", "-b", "main", str(up))
+    g(tmp, "init", "-q", "-b", "main", str(repo))
+    g(repo, "remote", "add", "origin", url)
+    put(repo / ".gitignore", "node_modules\n.context/\n.fallow/\nnotes/\n.env.local\ntest-results/\nplaywright-report/\nout/\nbuild/\n\n# Small pictures, written by `npm run pictures`.\nweb/sized/\nweb/own/\n")
+    put(repo / "code.txt", "one\n")
+    put(repo / "web" / "page.txt")
+    put(repo / "web" / "logo.png", "the logo")
+    g(repo, "add", ".")
+    g(repo, "commit", "-q", "-m", "init")
+    g(repo, "push", "-q", "origin", "main")
+    g(repo, "remote", "set-head", "origin", "main")
+    prs = []
+
+    def tree(name, push=True, pr=""):
+        path = trees / name
+        g(repo, "worktree", "add", "-q", "-b", name, str(path), "main")
+        put(path / "work.txt", name)
+        g(path, "add", ".")
+        g(path, "commit", "-q", "-m", name)
+        if pr:
+            prs.append({"number": 100 + len(prs), "state": pr, "headRefName": name, "headRefOid": g(path, "rev-parse", "HEAD")})
+            g(path, "push", "-q", "origin", f"HEAD:refs/pull/{prs[-1]['number']}/head")
+        elif push:
+            g(path, "push", "-q", "origin", name)
+        return path
+
+    goes = {n: tree(n, pr=p) for n, p in (("pushed", ""), ("open", "OPEN"), ("merged", "MERGED"), ("closed", "CLOSED"),
+                                                ("built", ""), ("left-in-log", ""), ("clone-with-env", ""))}
+    put(goes["pushed"] / "web" / "sized" / "a.webp")
+    put(goes["pushed"] / "node_modules" / "x.js")
+    stays = {  # name: the reason
+        "only-here": "commits GitHub does not have", "gone-there": "commits GitHub does not have", "changed": "uncommitted", "untracked": "uncommitted",
+        "stashed": "a stash", "program": "a program", "chat": "a live chat", "locked": "locked", "kept-by-name": "keep list", "kept-by-path": "keep list",
+        "leased": "a lease", "mounted": "a running container", "stack": "a running container", "lends": "another worktree uses its packages",
+        "file-today": "active in the last 6 h", "log-today": "active in the last 6 h", "picture": "evidence media", "own-ignored": "unclassified ignored",
+        "own-beside-built": "unclassified ignored", "inner-clone": "a clone inside holds", "tkt-1234-big-cards-own-word": "a running container",
+        "film-in-tests": "evidence media", "film-merged": "evidence media", "film-in-report": "evidence media", "film-in-out": "evidence media", "film-in-build": "evidence media",
+        "detached-picture": "evidence media", "parked": "a parked chat", "quota-wait": "a parked chat", "clone-gone-branch": "holds unpushed commits",
+        "clone-log": "only its log names", "clone-own-file": "holds unclassified ignored", "clone-film": "holds evidence media"}
+    at = {n: tree(n, push=n != "only-here", pr="MERGED" if n in ("detached-picture", "film-merged") else "") for n in stays}
+    g(up, "update-ref", "-d", "refs/heads/gone-there")  # its remote-tracking ref still stands here
+    put(at["changed"] / "code.txt", "two\n")
+    put(at["untracked"] / "new.txt")
+    put(at["stashed"] / "code.txt", "set aside\n")
+    g(at["stashed"], "stash")
+    put(projects / enc(at["chat"]) / f"{SID}.jsonl", "{}")
+    put(sessions / "1.json", json.dumps({"pid": os.getpid(), "sessionId": SID}))
+    g(repo, "worktree", "lock", str(at["locked"]))
+    put(at["lends"] / "web" / "node_modules" / "x.js")
+    (at["only-here"] / "web" / "node_modules").symlink_to(at["lends"] / "web" / "node_modules")
+    put(at["changed"] / ".fallow" / "cache")
+    put(at["changed"] / "node_modules" / "x.js")
+    put(at["picture"] / ".context" / "shot.png", "taken here")
+    put(at["own-ignored"] / "notes" / "mine.txt")
+    put(at["own-beside-built"] / "web" / "own" / "mine.txt")
+    inner = at["inner-clone"] / ".context" / "a" / "b"
+    inner.mkdir(parents=True)
+    g(inner, "init", "-q")
+    put(inner / "f")
+    g(inner, "add", ".")
+    g(inner, "commit", "-q", "-m", "only here")
+
+    # a test's film, a report's picture and a film among a build's output are evidence; a build's copies of known pictures are not
+    put(at["film-in-tests"] / "web" / "test-results" / "a-before-and-after" / "video.webm", "taken here")
+    put(at["film-merged"] / "test-results" / "a" / "video.webm", "taken here")  # its merged pull request doesn't prove a test's film
+    put(at["film-in-report"] / "playwright-report" / "data" / "shot.png", "taken here")
+    put(at["film-in-out"] / "web" / "out" / "receipt.mp4", "taken here")
+    put(at["film-in-build"] / "build" / "receipt.mp4", "taken here")
+    put(goes["built"] / "web" / "out" / "logo.png", "the logo")
+    put(goes["built"] / "web" / "sized" / "small.webp", "a small picture")
+    put(goes["built"] / "web" / "out" / "small.webp", "a small picture")
+    put(goes["built"] / "playwright-report" / "index.html")
+    # pictures at a merged head: posted from the pull request's own branch, never proven in a detached checkout of it
+    put(goes["merged"] / ".context" / "posted.png", "taken here")
+    g(at["detached-picture"], "checkout", "-q", "--detach")
+    put(at["detached-picture"] / ".context" / "walk" / "new.png", "taken here")
+    # commits left behind on a detached HEAD: one on no ref, one whose branch is gone on GitHub and only its remote-tracking ref stands
+    left = []
+    for push in ("", "for-a-day"):
+        g(goes["left-in-log"], "checkout", "-q", "--detach", "left-in-log")
+        g(goes["left-in-log"], "commit", "-q", "--allow-empty", "-m", f"left behind {push}")
+        left.append(g(goes["left-in-log"], "rev-parse", "HEAD"))
+        if push:
+            g(goes["left-in-log"], "push", "-q", "origin", f"HEAD:refs/heads/{push}")
+            g(up, "update-ref", "-d", f"refs/heads/{push}")
+    g(goes["left-in-log"], "checkout", "-q", "left-in-log")
+    # clones two folders deep
+    clones = {n: p / ".context" / "a" / "b" for n, p in {**goes, **at}.items() if n.startswith("clone-")}
+    for n, clone in clones.items():
+        g(tmp, "clone", "-q", url, str(clone))
+    put(clones["clone-with-env"] / ".env.local", "OWN=1")
+    put(clones["clone-own-file"] / "notes" / "mine.txt")
+    put(clones["clone-film"] / "test-results" / "video.webm", "taken here")
+    for n in ("clone-gone-branch", "clone-log"):
+        g(clones[n], "checkout", "-q", "-b", n + "-inner")
+        g(clones[n], "commit", "-q", "--allow-empty", "-m", n)
+    g(clones["clone-gone-branch"], "push", "-q", "origin", "clone-gone-branch-inner")
+    g(up, "update-ref", "-d", "refs/heads/clone-gone-branch-inner")
+    g(clones["clone-log"], "checkout", "-q", "main")
+    g(clones["clone-log"], "branch", "-q", "-D", "clone-log-inner")
+    # stopped chats: parked in a subfolder under a terminal name used twice, waiting for a quota reset; an old note and a resumed chat hold nothing
+
+    def day(ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago * 86400))
+    (tmp / "parked.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+        {"t": "parked", "at": day(8), "address": "t1", "cwd": str(goes["pushed"])}, {"t": "parked", "at": day(6), "address": "t1", "cwd": str(at["parked"] / "web")},
+        {"t": "parked", "at": day(1), "address": "t1", "cwd": str(goes["open"])}, {"t": "resumed", "at": day(1), "address": "t1"})))
+    put(home / ".agents" / "state" / "quota" / "checkpoints" / "a.json", json.dumps({"status": "pending", "created_at": time.time() - 86400, "cwd": str(at["quota-wait"])}))
+
+    def old(*paths):
+        for path in paths:
+            for base, _, files in os.walk(path):
+                for f in files:
+                    os.utime(os.path.join(base, f), (OLD, OLD), follow_symlinks=False)
+            log = Path(g(path, "rev-parse", "--absolute-git-dir")) / "logs" / "HEAD"
+            log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))  # written now, as git's own housekeeping does
+
+    old(*goes.values(), *at.values())
+    os.utime(at["file-today"] / "code.txt")
+    g(at["log-today"], "commit", "-q", "--allow-empty", "-m", "today")
+    g(at["log-today"], "push", "-q", "origin", "log-today")
+    # code copies beside a worker's report: only the finished one that holds nothing of its own goes
+    copies = {}
+    for name, branch in (("done", "merged"), ("own-file", "merged"), ("open", "open"), ("picture", "merged")):
+        sha = g(repo, "rev-parse", branch)[:10]
+        copies[name] = reports / name / f"src-{sha}"
+        put(copies[name] / "work.txt", branch)
+        put(copies[name] / "code.txt", "one\n")
+        put(copies[name] / "node_modules" / "x.js")
+        put(reports / name / "report.md")
+        put(reports / name / "shot.png")
+    put(copies["own-file"] / "mine.txt", "only here")
+    put(copies["picture"] / "test-results" / "shot.png", "a picture of the report")
+    put(reports / "scratch" / "old-notes" / "work.txt", "nobody has read this")
+    for base, _, files in os.walk(reports, topdown=False):
+        for f in [*files, "."]:
+            os.utime(os.path.join(base, f), (OLD, OLD))
+    (tmp / "prs.json").write_text(json.dumps(prs))
+
+    readings = r.readings
+    given = {"cwds": {str(at["program"] / "web")}, "held": {str(at["leased"])}, "stacks": [("", f"vol,{at['mounted']}/db"), ("proj-stack-7", "vol"), ("proj-tkt-1234-big-cards-own-wor-113", "vol")]}
+    r.unclear_worktree = lambda *a: None
+    import ended_sessions
+    snapshot, r.cwd_snapshot, ended_sessions.open_paths = r.cwd_snapshot, lambda: {"/"}, set  # this machine's own programs never decide here
+    everything = [*goes.values(), *at.values(), *copies.values()]
+
+    def sweep(dry=False, **changed):
+        with mock.patch.object(r, "readings", lambda root: {**readings(root), **given, **changed}):
+            return r.sweep(str(repo), [], dry)
+    try:
+        ctx = {"root": str(repo), "main": str(repo), "exclude": [], "default": "origin/main", "default_name": "main", "prs": r.pr_index(prs), "prs_read": True,
+               **readings(str(repo)), **given}
+        wt = next(w for w in ctx["all"] if w["worktree"] == str(goes["pushed"]))
+        merged = g(repo, "rev-parse", "merged")
+        check("a finished worktree and a finished code copy may go", (r.judge(wt, ctx), r.copy_stays(str(copies["done"]), merged, ctx)) == ("", ""))
+        for key in ("cwds", "chats", "parked", "stacks", "keep", "held", "heads"):
+            said = r.judge(wt, {**ctx, key: None}), r.copy_stays(str(copies["done"]), merged, {**ctx, key: None})
+            check(f"nothing goes while `{key}` can't be read", all(w.startswith("can't read") for w in said), said)
+        rep = sweep(heads=None)
+        check("a run that can't ask GitHub removes nothing", not rep["removed"] and not rep["code_copies"]["removed"] and all(p.is_dir() for p in everything), rep["stays"])
+        real = subprocess.run
+        for tool, reads in (("lsof", snapshot), ("docker", r.containers), ("ls-remote", lambda: r.github_heads(str(repo)))):
+            r._HEADS.clear()
+
+            def broken(argv, *a, tool=tool, **k):
+                return subprocess.CompletedProcess(argv, 2, "", "broken") if tool in argv else real(argv, *a, **k)
+            with mock.patch.object(r.subprocess, "run", broken):
+                check(f"a broken {tool} reads as unknown, never as none", reads() is None)
+        r._HEADS.clear()
+        check("a commit this clone does not have is unknown, not on GitHub", r.on_github(str(repo), "0" * 40, {g(repo, "rev-parse", "main")}) is None)
+        (tmp / "broken.json").write_text("{")
+        with mock.patch.dict(os.environ, {"AGENT_PARK_LEDGER": str(tmp / "broken.json")}):
+            check("a broken note of a parked chat is unknown, not none", ended_sessions.waiting_folders(time.time()) is None)
+        with mock.patch.dict(os.environ, {"AGENT_IDENTITY_FILE": str(tmp / "broken.json")}):
+            check("a broken identity file is no empty keep list", r.kept_names() is None)
+            rep = sweep()
+            check("another owner's project is never touched", "another owner" in rep["skipped"] and all(p.is_dir() for p in everything), rep)
+            os.environ.pop("AGENT_SESSION_REAPER_REPOS")
+            put(tmp / "state" / "log.jsonl", json.dumps({"repo": str(repo)}))
+            with mock.patch.object(r, "fixture_repo", return_value=False):
+                check("nor is it among the repos of this machine", r.machine_repos() == [], r.machine_repos())
+
+        dry = sweep(True)
+        check("a preview names what would go and removes nothing", {Path(p).name for p in dry["removed"]} == set(goes) and all(p.is_dir() for p in everything)
+              and (at["changed"] / ".fallow").is_dir(), (dry["removed"], dry["retained"]))
+        with mock.patch.object(r, "readings", lambda root: {**readings(root), **given, "cwds": {str(goes["pushed"])}}):
+            check("each item is judged again right before it goes: somebody who came in between keeps it",
+                  r.judge(wt, ctx) == "" and "a program" in r.remove(wt, ctx) and goes["pushed"].is_dir())
+        with mock.patch.object(r, "keep_commits", return_value=False):
+            loose = next(w for w in ctx["all"] if w["worktree"] == str(goes["left-in-log"]))
+            check("a worktree stays while a commit only its log names can't be kept", "could not be kept" in r.remove(loose, ctx) and goes["left-in-log"].is_dir())
+        rep = sweep()
+        kept = {Path(p).name: why for p, why in rep["retained"].items()}
+        g(repo, "update-ref", "-d", "refs/remotes/origin/for-a-day")
+        g(repo, "gc", "-q", "--prune=now")
+        named = g(repo, "for-each-ref", "--format=%(objectname)", "refs/keep").split()
+        check("each commit only a removed worktree's log named is kept in the repository", sorted(named) == sorted(left)
+              and all(subprocess.run(["git", "-C", str(repo), "cat-file", "-e", oid]).returncode == 0 for oid in left), (left, named))
+        check("the machine-local file of a clone inside is archived before it goes",
+              [p.read_text() for p in (tmp / "local-archive").glob("clone-with-env-*/.context/a/b/.env.local")] == ["OWN=1"])
+        for name, path in goes.items():
+            check(f"goes: a clean, idle worktree whose commit is on GitHub ({name})", not path.exists(), kept.get(name))
+        for name, why in stays.items():
+            check(f"stays: {name}", at[name].is_dir() and why in kept.get(name, ""), kept.get(name))
+        check("the main checkout stays", kept.get("proj") == "main checkout" and (repo / "code.txt").is_file(), kept)
+        check("the stash itself stays", "stashed" in g(repo, "stash", "list"))
+        check("an open pull request keeps its local branch, a merged one's goes", g(repo, "branch", "--list", "open", "merged").split() == ["open"])
+        check("a worktree with own changes loses only the checker's cache", not (at["changed"] / ".fallow").exists() and (at["changed"] / "node_modules").is_dir())
+        check("a finished code copy goes; one with a file or picture of its own, one of an open pull request, every report and unread scratch stay",
+              not copies["done"].exists() and all(copies[n].is_dir() for n in ("own-file", "open", "picture")) and (reports / "scratch" / "old-notes" / "work.txt").is_file()
+              and all((reports / n / f).is_file() for n in copies for f in ("report.md", "shot.png")), rep["code_copies"])
+        check("the run counts what stays by reason, the folders and the free space", rep["stays"]["commits GitHub does not have"] == 2
+              and rep["folders"] == [len(goes) + len(at) + 1, len(at) + 1] and len(rep["free_gb"]) == 2, (rep["stays"], rep["folders"], rep["free_gb"]))
+
+        # a finished stack's volumes
+        asked, state = [], {"running": "", "rc": 0}
+
+        def docker(*a, **_):
+            asked.append(a)
+            if a[:2] == ("volume", "ls"):
+                return 0, "\n".join(f"db_{n}\tproj-{n}-7" for n in ("pushed", "changed", "tkt-1234-big-cards-own-wor"))
+            return (state["rc"], "c1" if "-a" in a else state["running"]) if a[0] == "ps" else (0, "")
+        with mock.patch.object(r, "docker", docker), mock.patch.object(r, "machine_repos", return_value=[str(repo)]):
+            state["running"] = "c1"
+            check("the volumes of a running stack stay", r.stack_volumes(str(repo), False, ()) == {"removed": [], "retained": {"db_pushed": "a running container uses it"}})
+            state.update(running="", rc=1)
+            check("volumes stay while Docker can't say who uses them", not r.stack_volumes(str(repo), False, ())["removed"])
+            state["rc"] = 0
+            with mock.patch.object(r, "worktrees", return_value=[]):
+                check("volumes stay while git can't list the folders", not r.stack_volumes(str(repo), False, ())["removed"])
+            check("nothing was removed so far", not any(a[0] == "rm" or a[:2] == ("volume", "rm") for a in asked), asked)
+            check("a stack belongs to every folder and repo its cut name can mean", r.folder_stands("proj-web-x-7", ["proj", "proj-web"], {"x"})
+                  and r.folder_stands("proj-local-7", ["proj"], {r.slug("---")}) and not r.folder_stands("proj-gone-7", ["proj"], {"changed"}))
+            check("a finished stack's volume goes with its folder, one of a folder that stands does not", r.stack_volumes(str(repo), False, ())["removed"] == ["db_pushed"]
+                  and [a for a in asked if a[0] == "rm" or a[:2] == ("volume", "rm")] == [("rm", "c1"), ("volume", "rm", "db_pushed")], asked)
+
+        # the message to the config lead
+        import agent_roles
+        import state_retention
+        said = []
+        with mock.patch.object(agent_roles, "load", return_value={}), mock.patch.object(agent_roles, "send", lambda *a, **k: said.append((a, k)) or (0, "t1")), \
+                mock.patch.object(r.shutil, "disk_usage", return_value=mock.Mock(total=100e9, free=0)):
+            for free, want in ((0.2, 0), (0.12, 0), (0.105, 1), (0.105, 1)):
+                with mock.patch.object(state_retention, "free_fraction", return_value=free):
+                    r.floor_alert([("/", 0.1)], [rep])
+                check(f"at 10 % before and {free:.1%} after, the config lead has {want} message(s)", len(said) == want, said)
+        check("it says what stays and why", "2 commits GitHub does not have" in said[0][0][3] and said[0][1] == {"scope": "config", "wake": False}, said)
+    finally:
+        assert tmp.name.startswith("reaper-test-"), "refuse an unowned cleanup target"
+        subprocess.run(["rm", "-rf", str(tmp)], check=True)
+    print("ALL PASSED" if not FAILS else f"{len(FAILS)} FAILED")
+    sys.exit(bool(FAILS))
+
+
+if "--hard-stops" in sys.argv:
+    hard_stops()
 
 tmp = Path(tempfile.mkdtemp(prefix="reaper-test-")).resolve()
 home = tmp / "home"
@@ -131,11 +421,18 @@ ENV = {**os.environ, "AGENT_HERDR_UPDATE": "off", "AGENT_SUPERVISOR": "off", "AG
        "PATH": f"{shim}{os.pathsep}{os.environ['PATH']}", "DOCKER_LOG": str(docker_log),
        "AGENT_SIM_DEVICES_DIR": str(tmp / "Devices"), "AGENT_LOCAL_CAPACITY_STATE": str(tmp / "capacity"),
        "AGENT_SUPERVISOR_TASKS_ROOT": str(tmp / "tasks"),  # never this machine's real sessions: they change under the test
-       "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"),
+       "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"), "AGENT_IDENTITY_FILE": str(tmp / "identity.json"), "AGENT_WORKER_REPORTS": str(tmp / "reports"),
+       "LOCAL_CAPACITY_ROOT": str(tmp / "no-leases"), "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"),
        "AGENT_DISK_FREE_FRACTION": "0.5", "AGENT_DISK_FLOOR_PATHS": str(tmp),
        "AGENT_ORCHESTRATOR_LOG": str(tmp / "orchestrator-log.jsonl")}  # the host's real disk never decides
 for k in ("AGENT_SESSION_ROOT_DIR", "AGENT_SESSION_REAPER", "AGENT_SESSION_REAPER_DOCKER"):
     ENV.pop(k, None)
+
+(home / ".claude" / "sessions").mkdir(parents=True)
+(tmp / "identity.json").write_text('{"workOrgMatch": "acme"}')
+(tmp / "gitconfig").write_text(f'[url "{tmp}/origin.git"]\n insteadOf = https://github.com/acme/proj.git\n')
+(shim / "lsof").write_text(f"#!/bin/sh\nprintf 'p1\\nfcwd\\nn/\\nn{home}/.herdr/worktrees/proj/.busy\\n'\n")  # the machine's own list is slow
+(shim / "lsof").chmod(0o755)
 
 # A docker shim: `info` fails unless DOCKER_UP is set; volume ls lists two per-worktree stack volumes.
 (shim / "docker").write_text("""#!/bin/sh
@@ -143,7 +440,8 @@ echo "$*" >> "$DOCKER_LOG"
 case "$1 $2" in
   "info "*) [ -n "$DOCKER_UP" ] || exit 1; echo 29.0.0 ;;
   "volume ls") printf 'supabase_db_proj-gone-folder-7\\tproj-gone-folder-7\\nsupabase_db_proj-live-7\\tproj-live-7\\nsupabase_db_proj-used-7\\tproj-used-7\\nsupabase_db_fixed\\tfixed\\n' ;;
-  "ps -a") case "$*" in *volume=*proj-used*) echo abc123 ;; *volume=*) ;; *) echo c1 ;; esac ;;
+  "ps --no-trunc") [ -n "$DOCKER_UP" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; } ;;
+  "ps -a"|"ps -q") case "$*" in *volume=*proj-used*) echo abc123 ;; *volume=*) ;; *) echo c1 ;; esac ;;
   "inspect --format") echo sha256:used ;;
   "events --since") echo "$DOCKER_CREATED" ;;
   "image ls") printf 'supabase/postgres\t17.1\tsha256:old\t2026-01-01 00:00:00 +0000 UTC\nsupabase/postgres\t17.2\tsha256:new\t2026-02-01 00:00:00 +0000 UTC\npublic.ecr.aws/supabase/kong\t2.8\tsha256:kong\t2026-01-01 00:00:00 +0000 UTC\nnode\t20\tsha256:used\t2025-01-01 00:00:00 +0000 UTC\nredis\t7\tsha256:redis\t2025-01-01 00:00:00 +0000 UTC\n<none>\t<none>\tsha256:dangling\t2025-01-01 00:00:00 +0000 UTC\n' ;;
@@ -167,7 +465,7 @@ exit 0
 origin = tmp / "origin.git"
 sh("git", "init", "-q", "--bare", "-b", "main", str(origin), env=ENV)
 repo = tmp / "proj"
-sh("git", "clone", "-q", str(origin), str(repo), env=ENV)
+sh("git", "clone", "-q", "https://github.com/acme/proj.git", str(repo), env=ENV)
 git(repo, "checkout", "-q", "-b", "main")
 (repo / ".gitignore").write_text("node_modules/\n.context/\n.env.local\nnotes.db\n.claude-slot.json\nstate/\n"
                                   ".gradle/\n.mcp-widget/\nLocal.xcconfig\nsupabase/.branches/\n"
@@ -326,6 +624,7 @@ closed2 = add(".shut-pr", "closed-two")
 closed2_tip = commit_in(closed2, "c2.txt")
 closed_unposted = media(closed2 / ".context" / "unposted.png")
 ENV["AGENT_SESSION_REAPER_PR_BODIES"] = str(tmp / "bodies.json")
+ENV["WORKER_LIVENESS_STATE"] = str(tmp / "worker-liveness")  # a text no chat could be found for is kept there
 gone_pid = subprocess.Popen(["true"])
 gone_pid.wait()
 lock_dead = add(".lock-dead", "lock-dead")
@@ -364,6 +663,9 @@ for wt in (lock_dead, lock_live, lock_text, closed2, *hidden.values()):
     {"number": 108, "state": "MERGED", "headRefName": "merged-only", "headRefOid": merged_only_tip},
     {"number": 109, "state": "MERGED", "headRefName": "status-read", "headRefOid": status_read_tip},
 ]))
+for row in json.loads((tmp / "prs.json").read_text()):  # GitHub keeps every pull request's head
+    if row["headRefOid"].strip("0"):
+        git(repo, "push", "-q", "origin", f"{row['headRefOid']}:refs/pull/{row['number']}/head")
 # a days-old worktree: its files predate its index, so a status has no stat data left to refresh
 for f in git(status_read, "ls-files").splitlines():
     os.utime(status_read / f, (OLD - 60, OLD - 60))
@@ -455,15 +757,15 @@ try:
     check("its git-ignored notes are archived though no pull request proves it", any("only-here-plan.md" in tarfile.open(t).getnames()
           for t in (home / ".agents" / "state" / "ledger-archive").glob("*/contexts/*.tar.gz")))
     check("worktree under /tmp-like root outside the worktree root is removed", gone(tmpwt), kept.get(str(tmpwt)))
-    check("unmerged tip is retained", unmerged.exists() and kept.get(str(unmerged)) == "tip not merged")
+    check("unmerged tip is retained", unmerged.exists() and kept.get(str(unmerged)) == "commits GitHub does not have")
     check("dirty worktree is retained", dirty.exists() and "uncommitted" in kept.get(str(dirty), ""))
-    check("worktree active in the last 24 h is retained", recent.exists() and "active" in kept.get(str(recent), ""))
+    check("worktree active in the last 6 h is retained", recent.exists() and "active" in kept.get(str(recent), ""))
     check("unclassified ignored data is retained", data.exists() and "notes.db" in kept.get(str(data), ""))
     check("a config-repo worktree's ignored state/ does not hold it (2026-12-13)", gone(cfgstate),
           kept.get(str(cfgstate)))
-    check("a branch whose change already reached main as another commit is removed", gone(landed),
-          kept.get(str(landed)))
-    check("a process cwd inside retains it", busy.exists() and "cwd" in kept.get(str(busy), ""))
+    check("a branch whose change reached main as another commit stays: its own commit is on no remote", landed.exists()
+          and kept.get(str(landed)) == "commits GitHub does not have", kept.get(str(landed)))
+    check("a process cwd inside retains it", busy.exists() and "a program" in kept.get(str(busy), ""))
     check("a merged, idle worktree at the Herdr root is removed", gone(spaced), kept.get(str(spaced)))
     # disk growth (Simon, 17 Dec 2026)
     check("a merged PR's worktree with a .context over 20 MB, .gradle, .mcp-widget and a differing .env.local "
@@ -479,7 +781,7 @@ try:
     names = tarfile.open(tars[0]).getnames() if tars else []
     check("a merged PR's .context text is archived without its media", "ev/report.md" in names
           and not any(n.endswith(".mp4") for n in names), (tars, names))
-    check("an open PR keeps its worktree; the video whose SHA-256 its body carries goes with its AFTER clip",
+    check("a worktree with a file of today stays; the video whose SHA-256 its body carries goes with its AFTER clip",
           openpr.exists() and not review.exists() and not after_clip.exists())
     check("an open PR's BEFORE clip, unattached video and a just-written file stay",
           before_clip.exists() and loose.exists() and fresh_video.exists())
@@ -497,8 +799,6 @@ try:
     check("a worktree with another nested inside is retained", nest_parent.exists()
           and "nests" in kept.get(str(nest_parent), ""))
     check("the nested worktree itself is removable", gone(nested), kept.get(str(nested)))
-    check("unlearned session in the ledger retains the worktree (learn before clean)", unlearned.exists()
-          and "unlearned" in kept.get(str(unlearned), ""))
     check("learned worktree is removed", gone(learned), kept.get(str(learned)))
     check("the ledger's learning coverage was copied out before removal", (
         home / ".agents" / "state" / "session-learning" / "22222222-2222-4333-8444-555555555555.json").is_file())
@@ -510,16 +810,13 @@ try:
     check("a closed PR's worktree (head kept at GitHub's refs/pull/N/head) is removed", gone(closed),
           (kept.get(str(closed)), str(closed) in rep["removed"], closed.exists() and sorted(
               str(x.relative_to(closed)) for x in closed.rglob("*"))[:8]))
-    check("a worktree backing an OPEN PR is retained", openpr.exists() and "open PR" in kept.get(str(openpr), ""),
-          kept.get(str(openpr)))
-    check("a merged-commit worktree named after an open PR number is retained",
-          walk_open.exists() and "open PR #104" in kept.get(str(walk_open), ""), kept.get(str(walk_open)))
+    check("a number in the folder's name is no reason to stay", gone(walk_open), kept.get(str(walk_open)))
     check("a clone with an unpushed commit inside a merged worktree retains it, at any depth",
           all(wt.exists() and "unpushed commits" in kept.get(str(wt), "") for wt in hidden.values()), {p: kept.get(str(wt)) for p, wt in hidden.items()})
     check("commits after the merged PR head retain the worktree", post_merge.exists()
-          and kept.get(str(post_merge)) == "tip not merged", kept.get(str(post_merge)))
-    check("a PR-proven worktree is not held by the learning backlog; its ledger is archived first",
-          gone(sq_unlearned) and any((home / ".agents" / "state" / "session-learning" / "ledgers").glob("*.md")),
+          and kept.get(str(post_merge)) == "commits GitHub does not have", kept.get(str(post_merge)))
+    check("a worktree is not held by the learning backlog, pull request or not; its ledger is archived first",
+          gone(sq_unlearned) and gone(unlearned) and any((home / ".agents" / "state" / "session-learning" / "ledgers").glob("*.md")),
           kept.get(str(sq_unlearned)))
     check("a merged PR's idle worktree is removed although a read-only `git status` just ran in it (2026-12-10)",
           gone(status_read), kept.get(str(status_read)))
@@ -590,7 +887,7 @@ try:
     # ends finished worker terminals and closes spaces whose folder is gone (2026-12-10: a days-long orchestrator
     # session never reached its hand-back sweep; 21 finished workers sat on the server for days).
     hclog, sessions = tmp / "hc.log", home / ".claude" / "sessions"
-    sessions.mkdir(parents=True)
+
     tproj = home / ".claude" / "projects" / enc(repo)
     tproj.mkdir(parents=True, exist_ok=True)
     old_ms, new_ms = (time.time() - 5 * 3600) * 1000, (time.time() - 600) * 1000
@@ -645,14 +942,12 @@ echo "herdr-app $*" >> {hclog}
 exit 0
 """)
     (shim / "herdr-app").chmod(0o755)
-    git(repo, "remote", "set-url", "origin", "https://github.com/acme/proj.git")
     tick_env = {**ENV, "AGENT_SESSION_REAPER_DOCKER": "off", "AGENT_SESSION_REAPER_REPOS": str(repo),
                 "AGENT_CLAUDE_SESSIONS_DIR": str(sessions), "AGENT_RESUME_NOTES": str(tmp / "resume-notes"),
                 "AGENT_PARK_LEDGER": str(tmp / "parked-sessions.jsonl"),
                 "AGENT_ORCHESTRATOR_LOG": str(tmp / "orchestrator-log.jsonl")}
     n0 = len(rlog.read_text().splitlines())
     tk = sh(sys.executable, str(REAPER), "tick", env=tick_env)
-    git(repo, "remote", "set-url", "origin", str(origin))
     entries = [json.loads(l) for l in rlog.read_text().splitlines()[n0:]]
     # A host with a Docker firewall logs that step first, so pick this repo's own line.
     tick_rep = next((e for e in entries if e.get("event") == "Timer" and e.get("repo") == str(repo)), {})
@@ -739,9 +1034,6 @@ exit 0
     noted.write_text(json.dumps({f"sha256:{i}": time.time() - week - 3600 for i in old_ids}))
     (rstate / "docker.stamp").unlink(missing_ok=True)
     docker_log.write_text("")
-    (home / ".claude" / "projects" / "-x-proj-gone-folder").mkdir(parents=True)
-    (home / ".claude" / "projects" / "-x-proj-gone-folder" / "66666666-2222-4333-8444-555555555555.jsonl"
-     ).write_text(json.dumps({"type": "user", "message": {"content": "start the stack"}}) + "\n")
     r1 = sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
     d1 = json.loads((home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1])["docker"]
     calls = docker_log.read_text()
@@ -757,20 +1049,14 @@ exit 0
           and "supabase/postgres:17.2" in d1["images_kept_stack"], d1.get("images_kept_stack"))
     check("image removal is never forced", not any("-f" in l.split() for l in calls.splitlines()
                                                    if l.startswith("image rm")))
-    check("orphan stack volume of an unlearned folder is retained",
-          "unlearned" in d1["retained"].get("supabase_db_proj-gone-folder-7", ""), d1)
+    d1 = d1["stack_volumes"]
+    check("the volume of a finished stack goes in the same run", d1["removed"] == ["supabase_db_proj-gone-folder-7"]
+          and "volume rm supabase_db_proj-gone-folder-7" in calls, d1)
     check("a stack volume of a live folder is untouched", "supabase_db_proj-live-7" not in calls.split("volume rm")[-1]
-          and "supabase_db_proj-live-7" not in d1["orphan_stack_volumes"], d1)
+          and "supabase_db_proj-live-7" not in d1["removed"], d1)
     check("a stack volume a container references is retained",
-          d1["retained"].get("supabase_db_proj-used-7") == "a container references it", d1)
+          d1["retained"].get("supabase_db_proj-used-7") == "a running container uses it", d1)
     check("a fixed (non per-worktree) project id is retained", "supabase_db_fixed" in d1["retained"], d1)
-    sh(sys.executable, str(LEARN), "record", "66666666-2222-4333-8444-555555555555", "--verdict", "done",
-       "--source", "test", env=ENV)
-    (home / ".agents" / "state" / "session-reaper" / "docker.stamp").unlink()
-    docker_log.write_text("")
-    sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
-    check("once learned, the orphan stack volume is removed",
-          "volume rm supabase_db_proj-gone-folder-7" in docker_log.read_text(), docker_log.read_text())
     docker_log.write_text("")
     sh(sys.executable, str(REAPER), "sweep", "--repo", str(repo), env=env_up)
     check("docker step runs at most every 6 h", "prune" not in docker_log.read_text())
@@ -906,10 +1192,8 @@ exit 0
     last = low_rows[0] if low_rows else {}
     for st_ in key_stamp:
         os.utime(st_, (time.time() - 700, time.time() - 700))
-    a2 = sh(sys.executable, str(REAPER), "run", "--event", "SessionStart", "--repo", str(repo), env=fenv)
-    check("14% free: the run sweeps past the hourly debounce and prints one disk floor line",
-          "removed" in last and a1.stderr.count("disk floor:") == 1, (last.keys(), a1.stderr[-300:]))
-    check("a second floor sweep within 6 h does not alert again", "disk floor:" not in a2.stderr, a2.stderr[-300:])
+    check("14% free: the run sweeps past the hourly debounce and has a line for the config lead",
+          "removed" in last and last.get("disk_floor", {}).get("line", "").count("disk floor:") == 1, (last.keys(), a1.stderr[-300:]))
     check("a floor sweep keeps every gate: unmerged and dirty worktrees survive", unmerged.exists() and dirty.exists())
     # ---- docker firewall: the tick ensures the DOCKER-USER rule, or warns about public binds without sudo
     import importlib.util
@@ -973,10 +1257,10 @@ exit 0
     for name in ("old-done", "held", "old-open"):
         log = own / ".git" / "logs" / "refs" / "heads" / name
         log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))
-    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "open_pr_reason", return_value=""), mock.patch.object(rp, "pr_done", return_value=False):
+    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
         rows = [n for n, _ in rp.done_refs(str(own), "main", {"held"}, {})]
         check("a config branch main holds for over a day is done; a new, checked out or unmerged one is not", rows == ["old-done"], rows)
-    with mock.patch.object(rp, "open_pr_reason", return_value=""), mock.patch.object(rp, "pr_done", return_value=False):
+    with mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
         check("any other project still needs its pull request", rp.done_refs(str(own), "main", set(), {}) == [])
 finally:
     sleeper.kill()
@@ -1029,7 +1313,9 @@ def test_an_image_leaves_by_last_use():
 
 
 test_an_image_leaves_by_last_use()
-
+own = subprocess.run([sys.executable, __file__, "--hard-stops"], capture_output=True, text=True)
+print(own.stdout, end="")
+check("every hard stop holds", own.returncode == 0, own.stderr[-600:])
 
 print(f"\n{'ALL PASSED' if not FAILS else str(len(FAILS)) + ' FAILED'}")
 sys.exit(1 if FAILS else 0)

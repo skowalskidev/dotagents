@@ -34,7 +34,7 @@ TEST: `priorities.py` ends without "rows lack a fact", and no name in the first 
 ## 2 · Ask him, once
 
 Make the print of `priorities.py` the reply, whole: the first ten, how to answer, the page with all rows. Leave out the part for the lead (it is
-gone when step 1 is done). He says `ok` or moves rows. No answer: the shown order runs, and you don't ask again that day.
+gone when step 1 is done). He says `ok` or moves rows. The order runs before and without his answer, and you don't ask again that day.
 
 Store what he said in his own words: `priorities.py order "<his words>"`. Any answer agrees to the list as shown; a move then changes that one
 row. Words it can't read: work out which row he means and give it as `<name> <place>` or `<name> before <name>`, then show him the new first ten.

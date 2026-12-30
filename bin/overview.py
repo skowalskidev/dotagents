@@ -4,10 +4,15 @@ which choice is his, which to close. No chat is opened and nobody writes a state
 
   overview.py                                    print the answer for the chat and write the page behind it
   overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>"] [--until 21:15]
+              [--rank money|member|inside]
               [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--head <sha>]
                                                  the recommendation of the lead who owns the pull request, for its newest commit
   overview.py about <id of his message> <n> ...  his message was about these, though he named no number (ids: the page, behind each message)
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
+
+Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
+One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when
+both do. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
 
 Facts: `config.pr` (what GitHub said) and `config.fact` (what he typed, the answers, our questions, picks), supabase/migrations/0016_facts.sql.
 In a folder of a work profile: the pull requests of that profile alone. Anywhere else: those of every profile set up on this machine.
@@ -35,9 +40,14 @@ LINE = 200  # one line of a pick: longer is no longer read on a phone
 OLD_READ_S = 20 * 60
 ZONE = dt.timezone(dt.timedelta(hours=7))  # his, as in bin/reply_watch.py: a server runs on UTC
 FACTS = uuid.uuid5(uuid.NAMESPACE_URL, "config.fact")
+RANKS = ("money", "member", "inside")  # the order inside a group
 GROUPS = (("merge", "Merge"), ("wait", "Wait for one thing"), ("his", "Your choice"), ("close", "Close"))
 READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p;"
 PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"', re.I)
+VIDEO = re.compile(r"^\s*https://github\.com/user-attachments/assets/\S+\s*$|https://[^\s)\"'>]+\.(?:mp4|mov|webm)\b|<video\b", re.I | re.M)
+SCREEN = r"\.(?:tsx|jsx|vue|svelte|css|scss|html|swift|kt|xib|storyboard|strings|xcstrings)$|(?:^|/)(?:locales?|i18n|ui-text)/"  # a project's own: `screens` in its registry entry
+NO_SCREEN = re.compile(r"(?:^|/)design/|Tests?(?:/|\.\w+$)")  # beside native_reach.NO_SCREEN
+KINDS = ((r"\.(?:swift|kt|xib|storyboard)$", "the phone app"), (r"\.s?css$", "the styling"), (r"strings$|(?:^|/)(?:locales?|i18n|ui-text)/", "the wording"), ("", "a page"))
 OURS = re.compile(r"https://(?:github\.com/(?:user-attachments/|[^/]+/[^/]+/(?:assets|blob|raw)/)|(?:user-images|raw|private-user-images)\.githubusercontent\.com/)")
 
 
@@ -68,7 +78,70 @@ def of_body(body):
     return {"before_after": rows, "pictures": pictures[:8]}
 
 
-def rows_of(prs, seen_at, profile):
+def shots_of(body):
+    """{pictures: {found, names}, video: {found, names}}: how many a text shows, and every commit-like word beside them, those of its own section
+    first, then those of the other half's: one evidence set stands for one version. A Screenshots section that says `AFTER is <sha>` means that one."""
+    text = (body or "").replace("\r", "")
+    parts = re.split(r"(?m)^(?=## )", text)
+    names = lambda head: sorted({n for part in parts if re.match(rf"## .*(?:{head})", part, re.I)  # noqa: E731
+                                 for n in re.findall(r"\b[0-9a-f]{7,40}\b", re.sub(r"https?://\S+", "", part))})
+    stills, runs = names("screenshot|picture"), names("verification run|video")
+    stills = [n for n in stills if re.search(rf"\bafter\b[^\n.|]{{0,25}}\b{n}\b", text, re.I)] or stills
+    return {"pictures": {"found": sum(bool(OURS.match(m[2] or m[3])) for m in PICTURE.finditer(text)), "names": [stills, runs]},
+            "video": {"found": len(VIDEO.findall(text)), "names": [runs, stills]}}
+
+
+def screen_rule(repo):
+    """Whether a file is one a person sees: the project's own rule, else the usual endings."""
+    import monitoring_only
+    import native_reach
+    rule = re.compile(((monitoring_only.project_manifest(repo)[0] or {}).get("screens") or SCREEN))
+    return lambda path: rule.search(path) and not native_reach.NO_SCREEN.search(path) and not NO_SCREEN.search(path)
+
+
+def screens_of(route, repo, prs):
+    """{number: the raw facts its pictures are judged by}, for those that change a screen. `behind` counts the commits after one, 0 is the head.
+
+    Asked for all of them together, never one by one: files and commits (100 a page), then the newest change of each screen file. GitHub knows no
+    files of a commit, only the commits of a file, and is slow at it (14 s for 174 files on 30 Dec 2026), so that is asked only where the pictures
+    name an older commit. A merge of main is no change of ours."""
+    owner, name = repo.split("/")
+    ask = lambda parts: route.graphql(f"query {{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{{' '.join(parts)}}}}}", timeout=60)["data"]["repository"]  # noqa: E731
+    shows, files, own, page = screen_rule(repo), {}, {}, {p["number"]: None for p in prs}
+    while page:
+        got = ask([f"p{n}:pullRequest(number:{n}){{files(first:100,after:{json.dumps(at)}){{nodes{{path}} pageInfo{{hasNextPage endCursor}}}} "
+                   "commits(last:100){nodes{commit{oid}}}}" for n, at in page.items()])
+        for n in list(page):
+            pull = got[f"p{n}"]
+            files.setdefault(n, []).extend(f["path"] for f in pull["files"]["nodes"] if shows(f["path"]))
+            own[n] = {c["commit"]["oid"]: behind for behind, c in enumerate(reversed(pull["commits"]["nodes"]))}
+            page[n] = pull["files"]["pageInfo"]["endCursor"]
+            if not pull["files"]["pageInfo"]["hasNextPage"]:
+                del page[n]
+    out = {}
+    for p in prs:
+        n = p["number"]
+        ours = lambda names: {name: behind for name in names for oid, behind in own[n].items() if oid.startswith(name)}  # noqa: B023, E731
+        if files[n]:
+            out[n] = {"files": files[n][:12], "count": len(files[n]), "newest": None, **{
+                half: {"found": shot["found"], "commits": next(filter(None, map(ours, shot["names"])), {})} for half, shot in p["shots"].items()}}
+    older = [n for n, s in out.items() if any(s[half]["found"] and s[half]["commits"] and min(s[half]["commits"].values()) for half in ("pictures", "video"))]
+    changes_of = lambda n: " ".join(f"f{i}:history(first:20,path:{json.dumps(path)}){{nodes{{oid committedDate parents(first:2){{totalCount}}}}}}"  # noqa: E731
+                                    for i, path in enumerate(files[n]))
+    try:
+        got = ask([f"p{n}:object(oid:{json.dumps(next(iter(own[n])))}){{... on Commit{{{changes_of(n)}}}}}" for n in older]) if older else {}
+        for n in older:
+            changes = [(own[n][c["oid"]], c, path) for i, path in enumerate(files[n]) for c in got[f"p{n}"][f"f{i}"]["nodes"]
+                       if c["oid"] in own[n] and c["parents"]["totalCount"] < 2]
+            if changes:
+                behind, commit, path = min(changes, key=lambda change: change[0])
+                out[n]["newest"] = {"commit": commit["oid"], "behind": behind, "at": commit["committedDate"], "file": path}
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):  # the rest of the reading goes out all the same
+        out.update({n: {"unread": True} for n in older})
+    return out
+
+
+def rows_of(prs, seen_at, profile, screens=None):
     """The rows for `config.pr` from one read of the open list. A text that names another profile's work goes without those names."""
     import pr_status
     import record_sync
@@ -82,8 +155,11 @@ def rows_of(prs, seen_at, profile):
         checks = p.get("statusCheckRollup") or []
         red = [] if p.get("baseFailureChecks") else sorted({c.get("name") or c.get("context") or "" for c in pr_status.failed_checks(p)})
         running = any((c.get("status") or "COMPLETED") != "COMPLETED" or c.get("state") in ("PENDING", "EXPECTED") for c in checks)
+        seen = (screens or {}).get(p["number"])
+        if seen and "files" in seen:  # its commits stay as they are: to `clean` they look like keys
+            seen = {**seen, "files": clean(seen["files"]), "newest": seen["newest"] and {**seen["newest"], "file": clean(seen["newest"]["file"])}}
         out.append({"number": p["number"], "state": p.get("state") or "OPEN", "head": p["headRefOid"], "seen_at": seen_at, "data": {
-            "url": p["url"], "draft": bool(p.get("isDraft")), "conflict": p.get("mergeStateStatus") == "DIRTY", "landing": p.get("landing"), "effect": p.get("effect"),
+            "url": p["url"], "draft": bool(p.get("isDraft")), "conflict": p.get("mergeStateStatus") == "DIRTY", "landing": p.get("landing"), "effect": p.get("effect"), "screens": seen,
             "checks": {"state": "red" if red else "running" if running else "green" if checks else "none", "red": red},
             **clean({"title": p.get("title") or "", "before_after": p.get("before_after") or [], "pictures": p.get("pictures") or []})}})
     return out
@@ -102,11 +178,12 @@ def send_prs(root, held):
     if not held.get("ok") or not held.get("repo"):
         raise ValueError("GitHub gave no complete list")
     profile, project = db.profile_here(root), held["repo"].lower()
+    route = guarded_rollback.github(root, "github.read")
+    screens = screens_of(route, held["repo"], held["prs"])
     stamp = lambda at: dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()  # noqa: E731
-    said = put(profile, project, rows_of(held["prs"], stamp(held["read_at"]), profile), whole=True)
+    said = put(profile, project, rows_of(held["prs"], stamp(held["read_at"]), profile, screens), whole=True)
     gone = []
     if said["left"]:
-        route = guarded_rollback.github(root, "github.read")
         for number in said["left"]:
             pull = route(["api", f"repos/{held['repo']}/pulls/{int(number)}"])
             if pull.get("state") == "closed":
@@ -204,6 +281,29 @@ def trouble(pr):
     return f"a fix for the check {red[0]}" + (f" and {len(red) - 1} more" if red[1:] else "") if red else ""
 
 
+def shown(data, now):
+    """(what its pictures and video show, in words, what of them a merge still needs or ""); nothing to say without a changed screen."""
+    screens = data.get("screens")
+    if not screens:
+        return "", ""
+    if screens.get("unread"):
+        return "Its pictures could not be read this time.", "our next read of its pictures and video"
+    newest, is_ = screens["newest"], {}
+    for half in ("pictures", "video"):
+        found, at = screens[half]["found"], screens[half]["commits"].values()
+        is_[half] = "none" if not found else "unnamed" if not at else "new" if not min(at) or not newest or min(at) <= newest["behind"] else "old"
+    words = []
+    for state, form in (("new", "{} of the newest version"), ("old", "old {}"), ("unnamed", "{} that name no version"), ("none", "no {}")):
+        some = [half for half in is_ if is_[half] == state]
+        if some:
+            words.append(form.format((" or " if state == "none" else " and ").join(some)))
+            if state == "old":
+                words[-1] += f" ({next(kind for rule, kind in KINDS if re.search(rule, newest['file']))} changed after, {clock(when(newest['at']), now)})"
+    text = ", ".join(words)
+    left = " and ".join(half for half in is_ if is_[half] != "new")
+    return stop(text[0].upper() + text[1:]), left and f"{left} of the newest version"
+
+
 def item(answer, pr, now):
     """One pull request with its group and the one thing it waits for, from the facts alone."""
     number, data = pr["number"], pr["data"]
@@ -211,12 +311,14 @@ def item(answer, pr, now):
     words = his_words(answer, number)
     out = {"number": number, "url": data["url"], "title": re.sub(r"^\s*\[[^\]]+\]\s*", "", data["title"]), "data": data, "words": words, "holds": "", "until": None,
            "old": False, "by": "", "options": [], "ours": "", "ask": "", "at": "", "alone": False, "ordered": False, "effect": data.get("effect") or 0}
+    out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
+    out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
     asked = [q for q in last if not any(when(s["at"]) > when(q["at"]) for s, _ in words) and (not pick or when(q["at"]) > when(pick["at"]))]
     if not pick:
         row = next(iter(data["before_after"]), {})
         out.update(member=stop(out["title"]), why=stop(row.get("why") or "its text gives no reason"), alone=True, group="wait")
-        bad = trouble(pr)
+        bad = trouble(pr) or stale
         if bad:
             out["holds"] = bad
         elif data["checks"]["state"] == "running":
@@ -232,7 +334,7 @@ def item(answer, pr, now):
         if out["group"] == "merge":
             unread = [s for s, told in words if when(s["at"]) > when(pick["at"]) and not told]
             bad = "our second look: a newer commit came after we said merge" if out["old"] else trouble(pr) or (
-                f"our answer to what you wrote at {clock(when(unread[-1]['at']), now)}" if unread else "")
+                f"our answer to what you wrote at {clock(when(unread[-1]['at']), now)}" if unread else stale)
             if bad:
                 out.update(group="wait", holds=bad, until=None, old=False)
         elif out["group"] == "wait":
@@ -259,7 +361,7 @@ def groups(answer, now):
         out[one["group"]].append(one)
     far = now + dt.timedelta(days=9999)
     for key, some in out.items():
-        some.sort(key=(lambda i: (not i["ordered"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (-i["effect"], i["at"], i["number"])))
+        some.sort(key=(lambda i: (not i["ordered"], i["rank"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (i["rank"], -i["effect"], i["at"], i["number"])))
     return out
 
 
@@ -272,7 +374,7 @@ def choice(one):
 def line(one, now):
     text = f"- [#{one['number']}]({one['url']}) {one['member']} Why: {one['why']}"
     if one["group"] == "wait":
-        due = f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}" if one["until"] else ", no time yet"
+        due = f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}, a guess" if one["until"] else ", no time yet"
         text += f" **Waits for** {one['holds'].rstrip('.')}{'' if one['alone'] else due}."
     elif one["group"] == "his":
         text += f" **You choose:** {choice(one)}" if one["ask"] or one["options"] else ""
@@ -280,7 +382,7 @@ def line(one, now):
         text += f" Say `close #{one['number']}`."
     elif one["data"]["checks"]["state"] != "green":
         text += " Its checks run after your word."
-    return text + (" (Said before its newest commit.)" if one["old"] else "")
+    return text + (f" {one['shown']}" if one["shown"] else "") + (" (Said before its newest commit.)" if one["old"] else "")
 
 
 def reply(answers, now, page="", away=""):
@@ -398,9 +500,9 @@ def until(text, now=None):
     return at.astimezone(dt.timezone.utc).isoformat()
 
 
-def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours=""):
+def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank=""):
     """The body of a pick, or ValueError with what is missing or too long."""
-    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours}
+    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank}
     long = [k for k in ("member", "why", "holds", "ask") if len(said[k]) > LINE]
     if long:
         raise ValueError(f"{', '.join(long)}: at most {LINE} characters, it is one line on a phone")
@@ -446,7 +548,7 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="verb")
     sub.add_parser("fetch", help=argparse.SUPPRESS).add_argument("--root", default=argparse.SUPPRESS)
     github = sub.add_parser("github")
-    github.add_argument("--kept", action="store_true", help="send the queue's last read, ask GitHub nothing")
+    github.add_argument("--kept", action="store_true", help="send the queue's last read; GitHub is asked for its pictures alone")
     pick = sub.add_parser("pick")
     pick.add_argument("number", type=int)
     pick.add_argument("pick", choices=["merge", "wait", "close", "his"])
@@ -455,6 +557,7 @@ def main(argv=None):
     for name in ("--holds", "--until", "--ask", "--ours", "--head"):
         pick.add_argument(name, default="")
     pick.add_argument("--option", action="append", default=[])
+    pick.add_argument("--rank", choices=RANKS, default="", help="its place in the group; without it: money with an Effect line in its text, else member")
     about = sub.add_parser("about")
     about.add_argument("said", type=uuid.UUID)
     about.add_argument("numbers", type=int, nargs="+")
@@ -479,7 +582,7 @@ def main(argv=None):
             return 0
         if args.verb == "pick":
             code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or newest_head(root, args.number), args.holds,
-                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours))
+                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank))
         else:
             code, said = add(root, "about", args.numbers, reply_to=str(args.said))
         said.pop("rows", None)
