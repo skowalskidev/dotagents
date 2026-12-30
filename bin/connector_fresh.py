@@ -8,17 +8,14 @@ found', five tries) and Simon was asked for /mcp several times. A new `claude -p
 
   connector_fresh.py read <provider>/<route> --task-file F [--tool NAME ...]
 
-READS ONLY. The command built here allows read tools and denies every other one; nothing here sends. A send is the
-command `send_command()` prints into the connector ladder, so the session runs it itself and every gate on a send sees
-it: the hooks, the permission check and Simon's yes for that exact text.
-The run takes the login of the session's own boundary (login_env), never another profile's.
+READS ONLY. The command built here allows the read tools listed by their full name (READ_TOOLS) and nothing else, and
+there is no send recipe: a send goes on over the other routes, each with Simon's yes for that exact text.
+The run takes only a login that the session's own profile lists (login_env).
 """
 from __future__ import annotations
 
 import argparse
 import os
-import re
-import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -32,14 +29,19 @@ MODEL = 'haiku'
 SECONDS = 170
 SLACK_READS = ('slack_read_channel', 'slack_read_thread', 'slack_search_channels', 'slack_search_public_and_private',
                'slack_search_users', 'slack_read_user_profile')
-# Denied by name as well, because his settings stay on in the run (without them the account's connectors are not there).
+# The only tools a fresh start may ever be given, by full name. A service with none listed gets no fresh start.
+READ_TOOLS = {
+    'slack': SLACK_READS + ('slack_get_reactions', 'slack_list_channel_members', 'slack_list_user_channels',
+                            'slack_read_canvas', 'slack_read_file', 'slack_read_list', 'slack_read_list_comments',
+                            'slack_search_emojis', 'slack_search_public'),
+    'linear': ('list_issues', 'get_issue', 'list_comments', 'list_projects', 'get_project', 'list_teams', 'get_team',
+               'list_users', 'get_user', 'list_documents', 'get_document'),
+}
+# Denied by name as well, so their descriptions never reach the model.
 SLACK_WRITES = ('send_message', 'send_message_draft', 'schedule_message', 'add_reaction', 'create_conversation',
                 'create_canvas', 'update_canvas', 'create_list', 'update_list', 'add_list_record', 'update_list_record',
                 'add_list_comment', 'update_list_comment', 'get_file_upload_url', 'complete_file_upload')
 BUILTINS_DENIED = ('Bash', 'Edit', 'Write', 'NotebookEdit', 'WebFetch', 'WebSearch')
-READ_WORDS = {'read', 'get', 'list', 'search', 'query', 'fetch', 'find'}
-WRITE_WORDS = {'send', 'create', 'update', 'delete', 'add', 'remove', 'save', 'post', 'schedule', 'upload', 'write', 'set',
-               'reply', 'react', 'complete', 'move', 'archive', 'merge', 'close', 'assign', 'edit', 'mark', 'invite'}
 
 
 def prefix(provider, record=None):
@@ -48,21 +50,22 @@ def prefix(provider, record=None):
     return named or 'mcp__claude_ai_' + provider.replace('-', ' ').title().replace(' ', '_') + '__'
 
 
-def reads_only(tool):
-    words = set(tool.lower().split('_'))
-    return bool(re.fullmatch(r'[a-z0-9_]+', tool.lower())) and bool(words & READ_WORDS) and not words & WRITE_WORDS
+def reads_only(provider, tool):
+    return tool in READ_TOOLS.get(provider, ())
 
 
 def read_command(provider, tools=None, record=None, model=MODEL, seconds=SECONDS, stream=False):
-    """argv of one read-only run; the task goes to its standard input. ValueError for a tool that is not a read."""
-    tools = list(tools if tools is not None else SLACK_READS if provider == 'slack' else [])
-    if not tools or not all(reads_only(tool) for tool in tools):
-        raise ValueError('name the read tools this needs with --tool (read, get, list, search names only)')
+    """argv of one read-only run; the task goes to its standard input. ValueError for a tool that is not on the list.
+    No settings are loaded, so no allow rule of theirs reaches the run: with dontAsk only the tools named here work."""
+    tools = list(tools if tools is not None else SLACK_READS if provider == 'slack' else READ_TOOLS.get(provider, ()))
+    if not tools or not all(reads_only(provider, tool) for tool in tools):
+        raise ValueError('not on the list of read tools of ' + provider + ': ' + (', '.join(READ_TOOLS.get(provider, ())) or
+                         'no read tool is listed, add them to connector_fresh.READ_TOOLS'))
     pre = prefix(provider, record)
     denied = list(BUILTINS_DENIED) + ([pre + 'slack_' + name for name in SLACK_WRITES] if provider == 'slack' else [])
     return (['timeout', str(seconds), str(Path.home() / '.agents/bin/claude-launch.py'), '-p', '--model', model]
             + (['--output-format', 'stream-json', '--verbose'] if stream else [])
-            + ['--tools', '', '--no-session-persistence', '--permission-mode', 'dontAsk',
+            + ['--setting-sources', '', '--tools', '', '--no-session-persistence', '--permission-mode', 'dontAsk',
                '--allowedTools', ','.join(pre + tool for tool in tools), '--disallowedTools', ','.join(denied)])
 
 
@@ -89,14 +92,14 @@ def login_home(profile):
 
 
 def login_env(profile, account=None):
-    """The environment of a run for PROFILE: its login, no terminal of its own. ValueError when the only login at hand
-    belongs to the other side of the work and personal boundary."""
+    """The environment of a run for PROFILE: its login, no terminal of its own. ValueError unless the login it would run
+    on can be read and stands in that profile's own list."""
     env = {key: value for key, value in os.environ.items() if key != 'HC_TERMINAL_ID'}
     env.update(AGENT_ALLOW_CROSS_PROVIDER='1', AGENT_DELEGATED_WORKER='1')
     profiles = _profiles()
     own = profiles.get(profile)
     if not own:
-        return env
+        raise ValueError('no profile ' + (profile or '(unknown)') + ' in the identity overlay: no fresh start')
     if login_home(profile):
         env['CLAUDE_CONFIG_DIR'] = login_home(profile)
     elif env.get('CLAUDE_CONFIG_DIR') in {login_home(name) for name in profiles if name != profile} - {''}:
@@ -105,9 +108,9 @@ def login_env(profile, account=None):
         import quota_resume
         account = quota_resume.login_address
     who = (account(env.get('CLAUDE_CONFIG_DIR', '')) or '').lower()
-    if who and own['emails'] and who not in own['emails'] and any(
-            who in other['emails'] and other['class'] != own['class'] for other in profiles.values()):
-        raise ValueError('the login at hand is not one of profile ' + profile + ': no fresh start across the boundary')
+    if not who or who not in own['emails']:
+        raise ValueError(('the login at hand cannot be read' if not who else
+                          'the login at hand is not one listed for profile ' + profile) + ': no fresh start')
     return env
 
 
@@ -116,26 +119,13 @@ def read_step(provider, route):
             ' --task-file <file that says what to read>']
 
 
-def send_command(provider, record=None, home=''):
-    """What the ladder prints for a send. It is not run from here."""
-    pre = prefix(provider, record)
-    names = ('slack_read_channel', 'slack_read_thread', 'slack_send_message') if provider == 'slack' else (
-        '<the read tools>', '<the one send tool>')
-    task = '<the exact text and where it goes; look for a copy first; send once, never retry; print the permalink>'
-    return ['only with Simon\'s yes for this exact text, and after reply_watch.py before-send on that conversation:',
-            ('CLAUDE_CONFIG_DIR=' + shlex.quote(home) + ' ' if home else '') + 'timeout ' + str(SECONDS) + ' claude -p ' +
-            shlex.quote(task) + ' --allowedTools "' + ','.join(['ToolSearch'] + [pre + name for name in names]) +
-            '" --disallowedTools "Bash,Edit,Write" </dev/null',
-            'then: reply_watch.py sent <permalink> --text-file <file with the text>']
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='cmd', required=True)
     read = sub.add_parser('read')
     read.add_argument('route', help='<provider>/<route>, as resolve prints it')
     read.add_argument('--task-file', required=True)
-    read.add_argument('--tool', action='append', help='a read tool of the connector, without its mcp__ prefix')
+    read.add_argument('--tool', action='append', help='a tool from READ_TOOLS, without its mcp__ prefix')
     read.add_argument('--model', default=MODEL)
     read.add_argument('--cwd', default=os.getcwd())
     args = parser.parse_args(argv)

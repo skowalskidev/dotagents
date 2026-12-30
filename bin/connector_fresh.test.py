@@ -28,9 +28,33 @@ class Fresh(unittest.TestCase):
     def test_another_service_names_its_read_tools_and_no_write_passes(self):
         argv = fresh.read_command('linear', tools=['list_issues', 'get_issue'])
         self.assertIn('mcp__claude_ai_Linear__list_issues', argv[argv.index('--allowedTools') + 1])
-        for bad in ([], ['save_issue'], ['create_comment'], ['get_or_create_issue'], ['list_issues,delete_issue']):
+        for bad in ([], ['save_issue'], ['create_comment'], ['get_or_create_issue'], ['list_issues,delete_issue'],
+                    ['execute_query'], ['fetch_and_run'], ['get_secret'], ['slack_read_thread']):
             with self.assertRaises(ValueError):
                 fresh.read_command('linear', tools=bad)
+
+    def test_a_fresh_start_only_reads(self):
+        self.assertFalse(hasattr(fresh, 'send_command'), 'no send recipe: a send goes over the routes that have his yes')
+        argv = fresh.read_command('slack')
+        self.assertEqual(argv[argv.index('--setting-sources') + 1], '', 'no allow rule of the settings reaches the run')
+        for tool in ('execute_query', 'fetch_and_run', 'slack_send_message', 'run_query'):
+            with self.assertRaises(ValueError):
+                fresh.read_command('slack', tools=[tool])
+        with self.assertRaises(ValueError):
+            fresh.read_command('unheard-of')
+
+    def test_a_login_that_cannot_be_proven_is_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            identity = dict(profiles={'own': dict(label='Own', **{'class': 'personal'}, owner=True, emails=['me@home.test']),
+                                      'bare': dict(label='Bare', **{'class': 'work'}, match=['BareOrg/'])})
+            path = Path(temp) / 'identity.json'
+            path.write_text(json.dumps(identity))
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(path)):
+                self.assertTrue(fresh.login_env('own', account=lambda folder: 'Me@home.test'))
+                for profile, who in (('own', ''), ('own', None), ('own', 'stranger@else.test'), ('bare', 'me@home.test'),
+                                     ('', 'me@home.test'), ('nobody', 'me@home.test')):
+                    with self.assertRaises(ValueError, msg=(profile, who)):
+                        fresh.login_env(profile, account=lambda folder, who=who: who)
 
     def test_the_login_is_the_one_of_the_sessions_own_boundary(self):
         with tempfile.TemporaryDirectory() as temp:

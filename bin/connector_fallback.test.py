@@ -69,6 +69,13 @@ class Outcomes(unittest.TestCase):
         with contextlib.redirect_stdout(again):fallback.hook(payload)
         self.assertEqual(again.getvalue(),'')
 
+    def test_a_missing_item_or_a_failed_send_advises_no_fresh_start(self):
+        for use, tool, error in (('item-1', 'slack_read_channel', '404: channel not found'),
+                                 ('send-1', 'slack_send_message', '404: Server not found')):
+            payload=self.payload();payload.update(hook_event_name='PostToolUseFailure',tool_name='mcp__claude_ai_Slack__'+tool,
+                                                  tool_use_id=use,error=error)
+            self.call(payload)
+
     def test_session_and_helper_start_emit_catalog_information_only(self):
         for event in ('SessionStart','SubagentStart'):
             payload=self.payload();payload['hook_event_name']=event

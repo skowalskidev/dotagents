@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Silent startup connector catalogs and route outcome recording.
 
-One note only: a claude.ai connector that answers 404 or is not connected gets its fresh start as the next step.
+One note only: a claude.ai connector that is not connected ('Server not found') gets its fresh start as the next step of a read.
 
 Record actual outcomes, including the existing bounded Stop replay. This callback
 grants no login, spend, retry or production-write approval.
@@ -370,7 +370,7 @@ def fresh_start(attempt, cwd):
     for route in routes:
         base = route['provider'] + '/' + route['route'][:-len(registry.FRESH)]
         if route['kind'] == 'claude-fresh' and base in attempt['candidates'] and not route['blocker']:
-            return ('This chat\'s claude.ai connector does not answer (404 or not connected). Next step, before any /mcp or '
+            return ('This chat\'s claude.ai connector does not answer (not connected). Next step, before any /mcp or '
                     '/login ask: a fresh start, because connectors load when a session starts.\n' + '\n'.join(route['recipe'])
                     + '\nRecord its outcome as ' + route['provider'] + '/' + route['route'] + '.')
     return ''
@@ -429,7 +429,7 @@ def observe_outcome(payload, declared=None):
                     state['attempts'].setdefault(attempt['capability'], {})[key] = outcome
             state['events'][event_id] = {**attempt, 'outcome': outcome, 'errorClass': failure}
             registry.write_json(path, {'events': state['events']})
-            if tool.startswith('mcp__claude_ai_') and failure in {'not-connected', 'http-404'}:
+            if tool.startswith('mcp__claude_ai_') and failure == 'not-connected':  # the connection, not a missing item
                 note = fresh_start(attempt, cwd)
             else:
                 note = ''

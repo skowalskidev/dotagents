@@ -1066,25 +1066,23 @@ def work_logins(identity, boundary):
 FRESH = '-fresh'  # the ladder step that restarts a claude.ai connector in a new process (bin/connector_fresh.py)
 
 
-def with_fresh_steps(out, capability, identity, roots, boundary):
+def with_fresh_steps(out, roots):
     """OUT with one fresh start per provider, right after its first claude.ai connector route that may be tried (two
     such routes restart into the same signed-in account). A dead connector sorts its own route last; its fresh start
-    stays where that route stood."""
+    stays where that route stood. Reads only, and only for a service whose read tools are listed."""
     import connector_fresh
     ordered, restarted = [], set()
     for item in out:
         key = item['_key']
         ordered.append((key + (0,), item))
-        if item['kind'] != 'claude-connector' or item['blocker'] or item['provider'] in restarted:
+        if (item['kind'] != 'claude-connector' or item['blocker'] or item['provider'] in restarted
+                or item['provider'] not in connector_fresh.READ_TOOLS):
             continue
         restarted.add(item['provider'])
         root = next(root for root in roots if str(root['path']) == item['root'])
-        record = next((route for route in flat_routes(root) if (route['provider'], route['route']) ==
-                       (item['provider'], item['route'])), None)
         entry = root['health'].get(item['provider'] + '/' + item['route'] + FRESH, {})
         state = health_state(entry, now_utc())
-        recipe = (connector_fresh.read_step(item['provider'], item['route']) if is_read(capability) else
-                  connector_fresh.send_command(item['provider'], record, connector_fresh.login_home(boundary)))
+        recipe = connector_fresh.read_step(item['provider'], item['route'])
         step = dict(item, route=item['route'] + FRESH, kind='claude-fresh', state=state, recipe=recipe, secret=None,
                     lastSuccess=entry.get('lastSuccess'), lastFailure=entry.get('lastFailure'))
         proven = item['lastSuccess'] or entry.get('lastSuccess')
@@ -1168,8 +1166,8 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
                          -(last_ok.timestamp() if last_ok else 0), route['provider']),
             })
     out.sort(key=lambda item: item['_key'])
-    if fresh:
-        out = with_fresh_steps(out, capability, identity, roots, session_profile(remote, identity, cwd, roots)[0])
+    if fresh and is_read(capability):
+        out = with_fresh_steps(out, roots)
     for rank, item in enumerate(out, 1):
         item['rank'] = rank
         del item['_key']
@@ -1996,7 +1994,7 @@ def route_words(words):
     """['record', PROVIDER, ROUTE, ...] from any way resolve's line names a route: `provider route`,
     `provider provider/route` or `provider/route`. Other commands come back unchanged."""
     words = list(words)
-    if len(words) > 1 and words[0] in ('record', 'run'):
+    if len(words) > 1 and words[0] in ('record', 'run') and not words[1].startswith('-'):
         if '/' in words[1]:
             words[1:2] = words[1].split('/', 1)
         elif len(words) > 2 and words[2].startswith(words[1] + '/'):

@@ -16,8 +16,8 @@ or boot recipe (it produces a bogus auth gate).
 **DO try the routes in the printed order and record every outcome:** `connector_registry.py record
 <provider> <route> ok|fail --reason "<what failed>"`. On a failure, take the next route in the same turn
 without asking; a permission or classifier denial is a failure too.
-**DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A claude.ai tool that is
-missing or answers 404 takes its `-fresh` step (catalog § Fresh start of a claude.ai connector). A route in
+**DON'T ask Simon to reconnect, log in or pick a host while an unblocked route is untried.** A claude.ai read tool that is
+missing or not connected takes its `-fresh` step (catalog § Fresh start of a claude.ai connector). A route in
 the registry carries his standing authorization to use it. `serves` only ranks a route: a route declared for another project
 of the same boundary is still tried, after the ones that serve this project.
 **Delegating it? Put the resolver output, route record and reference IN the subagent's prompt**
