@@ -466,6 +466,7 @@ HIS_WORDS = {
         ["don't merge it", "resume merging"], ["don't merge it", "you can merge again"],
     ],
     ("-mmm", "----"): [
+        "hold #7",
         "stop merging", "no merging", "stop all merges", "no merges today", "hold all", "hold everything", "please hold off merging",
         "wait, no more merges", "stop merging prs", "stop merging, I want to check something first", "no merge yet", "never merge without asking me",
         "don't merge any PRs yet", "hold merging until I say", ["stop merging", "go"], ["stop merging", "continue"], ["hold everything", "go"],
@@ -481,7 +482,7 @@ HIS_WORDS = {
     ],
     ("-mmm", "-mmm"): [
         "The banner is fine. Stop all merges.", "stop merging the two lists", "don't merge main into the branch yet",
-        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7", "hold #7 until morning",
+        "wait, I meant the other button", "don't merge it?", "stop merging, merge it now", "hold #7 until morning",
         "stop merging until CI is green", "hold the merge until the checks pass", "don't merge https://github.com/other/repo/pull/7",
         "hold https://github.com/other/repo/pull/7 and #7", "don't merge https://github.com/other/repo/pull/7 before i tell you", "merge it",
         "merge it after checks pass", "yes", "yup", "of course", "yes merge", "ok merge", "merge", "yes merge it", "go", "continue", "resume merging",

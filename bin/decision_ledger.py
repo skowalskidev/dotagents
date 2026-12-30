@@ -1642,7 +1642,7 @@ def sync_in_background(root: Path) -> None:
 
 def retry_sync(root: Path) -> None:
     """From the five-minute watch: an order that reached nobody goes on without waiting for his next message."""
-    if (Path(root) / STORE).exists() and any(d.get("pr") and d["status"] == "pending" and d["action"] == "merge" for d in replay(Path(root)).values()):
+    if any(d.get("pr") and d["status"] == "pending" and d["action"] == "merge" for d in replay(Path(root)).values()):
         sync_in_background(Path(root))
 
 
