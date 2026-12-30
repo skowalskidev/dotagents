@@ -92,6 +92,16 @@ class OnePass(unittest.TestCase):
         self.assertEqual(list(backlog.twins({"ask-held": ask("add the menu")}, msgs)), ["ask-held"])
         self.assertEqual(backlog.twins({"ask-more": ask("add the menu and fix the login")}, msgs), {})
 
+    def test_words_that_stand_apart_in_several_rows_do_not_hold_an_ask(self):
+        said = {"source_message": {"at": T, "session": "chat"}}
+        whole = "send the report to the team. the login page is broken. fix it now"
+        msgs = backlog.messages({"work-ask-1": {"part": 0, "item": f"{whole} and fix the report page", "state": "superseded", **said},
+                                 "work-ask-1-1": {"part": 1, "item": "send the report to the team", "state": "open", **said},
+                                 "work-ask-1-2": {"part": 2, "item": "the login page is broken. fix it now", "state": "open", **said}})
+        ask = lambda item: {"item": item, "at": T, "sid": "chat", "state": "open"}  # noqa: E731
+        self.assertEqual(backlog.twins({"ask-apart": ask("fix the report page")}, msgs), {})
+        self.assertEqual(list(backlog.twins({"ask-across": ask("to the team. the login page is broken")}, msgs)), ["ask-across"])
+
     def test_a_long_ledger_ask_keeps_every_word(self):
         text = "add the export button " * 20 + "and then fix the login"
         rows = ob.ask_verdicts([(T, "chat", text)], "", NOW)

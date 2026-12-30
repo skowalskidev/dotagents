@@ -17,6 +17,7 @@ a row open against any of these. No word decides a close; no line means open.
 Nothing is deleted: a closed row keeps its text, gets its reason and can be opened again."""
 # mainstream: {"capability":"ask-audit","option":"Python standard library","selected":"Python standard library","adoption":{"kind":"official","value":"Python Software Foundation","source":"https://docs.python.org/3/library/json.html"},"maintenance":{"at":"2026-12-08","source":"https://www.python.org/downloads/","event":"Python 3.15.3 released 2026-12-08"},"decision":{"kind":"extend"}}
 import argparse
+import difflib
 import hashlib
 import json
 import re
@@ -158,6 +159,19 @@ def twin_message(ask, by_time):
     return next((ident for _, _, ident, text in near if want and f" {want} " in f" {text} "), "")
 
 
+def together(said, rows):
+    """Whether these rows hold the text where it stands, not word by word: all but a tenth of its words lie in runs of three or more
+    (or a whole shorter row) that one of them has too."""
+    said = said.split()
+    covered = [False] * len(said)
+    for row in rows:
+        words = ask_audit.flat(row).split()
+        for at, _, size in difflib.SequenceMatcher(None, said, words, autojunk=False).get_matching_blocks():
+            if size and size >= min(3, len(words), len(said)):
+                covered[at:at + size] = [True] * size
+    return covered.count(False) <= len(said) // 10
+
+
 def twins(asks, msgs):
     """{ask id: (where it is kept, why, the rows that hold it, whether one of those is closed)}: a ledger ask whose message has a row
     of its own, or the same ask of a resumed chat's copy."""
@@ -176,8 +190,9 @@ def twins(asks, msgs):
             opened = [i for i, w in live.items() if w in f" {said} " or f" {said} " in w] or [i for i, w in live.items() if words & set(w.split())]
             gone = not held(LIVE) or bool(closed)
             kept = closed or [i for i, r in rows.items() if r["state"] == "closed" and words & set(ask_audit.flat(r["item"]).split())]
-            out[ident] = (message, f"the newer path holds this message as {message}", kept if gone else opened, gone)
-            continue
+            if gone or together(said, [rows[i]["item"] for i in opened]):
+                out[ident] = (message, f"the newer path holds this message as {message}", kept if gone else opened, gone)
+                continue
         key = (round(a["at"]), ask_audit.flat(a["item"]))
         if key in first and first[key][1] != a["sid"]:
             out[ident] = (first[key][0], f"the same ask of the same second stands as {first[key][0]}", [first[key][0]], False)
