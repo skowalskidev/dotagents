@@ -288,7 +288,7 @@ sys.exit(prompt_hook.main(["dispatch"]))
         told = self.watch(400)
         self.assertEqual(len(told), 1)
         line, = [row for row in told[0].splitlines() if row.startswith("- ")]
-        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no order or "
+        self.assertRegex(line, r"^- chat s1 \(no terminal, shop\) \d\d \w{3} \d\d:\d\d: merge words with a pull request, and no "
                                r'order row\. Starts: "merge ')
         self.assertEqual(self.watch(800), told)
         self.py("import typed_messages as g\nfor text in (%r, '<hc from=\"t1\">' + %r + '</hc>'):\n    assert g.own_text(text) == ''" % (told[0], told[0]))

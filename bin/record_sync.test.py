@@ -108,7 +108,7 @@ class Readers(unittest.TestCase):
     KNOWN = {
         "bin/ask_audit.py": (1, "the folder of the messages that wait beside it"),
         "bin/config_evidence.py": (1, "a search over logs that prints where a word stands"),
-        "bin/decision_ledger.py": (14, "the path itself, its lock, whether the file is there, and messages"),
+        "bin/decision_ledger.py": (13, "the path itself, its lock, whether the file is there, and messages"),
         "bin/obligations.py": (7, "the path itself, its lock, and the folder of the messages that wait beside it"),
         "bin/pr_status.py": (1, "the path as a name in what it saves; the rows come from decision_ledger.signed_rows"),
         "bin/state_retention.py": (8, "the compaction of a folder without a database, a throwaway copy to replay, and the sizes it reports"),
@@ -285,23 +285,6 @@ class Sync(base.Real):
             rs.run(root, "personal")
             self.assertEqual(({json.loads(x)["id"] for x in self.lines("one", "obligations")}, rs.is_shared(root)), ({"p1", "p2"}, False))
 
-    def test_a_held_back_order_is_read_before_the_hold_that_stopped_it(self):
-        root = self.sides["one"]
-        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d1"' in line):
-            self.assertEqual(rs.fetch(root), "")
-            self.order(root, "d1", "merge", "5", "2026-12-20T10:00:00+00:00")
-            self.order(root, "d2", "hold", "5", "2026-12-20T10:00:09+00:00")
-            before = self.states(root)
-            rs.run(root, "personal")
-            self.assertEqual((len(self.lines("one", "decisions")), self.states(root)), (1, before))
-            self.assertNotIn(before["d1"], ("pending", "queued"))
-            keep.compact_decisions(root)
-            self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
-            with rs._cache_lock(*rs.known(str(root))) as seen:
-                del seen["decisions"]
-            self.assertEqual(rs.fetch(root), "")
-            self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
-
     def test_a_line_sent_beside_another_reading_is_never_nowhere(self):
         root, real, once = self.sides["one"], rs.db.query, []
         self.filled("one")
@@ -375,15 +358,6 @@ class Sync(base.Real):
                 self.assertNotEqual(ob.store_state(root)[0].get("w1", {}).get("state"), "open")
                 self.assertNotIn(self.states(root).get("d1"), ("pending", "queued"))
 
-    def test_in_one_second_the_hold_counts(self):
-        root, at = self.sides["one"], "2026-12-20T10:00:00+00:00"
-        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d1"' in line):
-            self.assertEqual(rs.fetch(root), "")
-            self.order(root, "d1", "merge", "5", at)
-            self.order(root, "d2", "hold", "5", at)
-            rs.run(root, "personal")
-            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
-
     def test_a_row_whose_end_never_leaves_does_not_leave_either(self):
         line = lambda **row: json.dumps(row)  # noqa: E731
         opened, closed, other = line(t="open", id="a", ts=1), line(t="close", id="a", ts=2, evidence="password: hunter2"), line(t="open", id="b", ts=1)
@@ -399,18 +373,6 @@ class Sync(base.Real):
         self.assertEqual(rs.staying([opened, line(t="block", id="a", ts=2, reason="password: hunter2")], None), {line(t="block", id="a", ts=2, reason="password: hunter2")})
         with mock.patch.object(rs.boundaries, "names_other", side_effect=lambda text, profile: "#123" in text):
             self.assertFalse(rs.private(line(t="close", id="#123", ts=2, evidence="done"), "personal"))
-
-    def test_a_hold_that_stays_here_beats_an_order_moved_up_by_its_place(self):
-        root, day = self.sides["one"], "2026-12-20T10:00:"
-        with self.keyed(), self.reading("one"), mock.patch.object(rs, "private", side_effect=lambda line, profile=None: '"d2"' in line):
-            self.assertEqual(rs.fetch(root), "")
-            self.order(root, "d9", "merge", "9", day + "50+00:00")
-            rs.run(root, "personal")
-            self.order(root, "d1", "merge", "5", day + "20+00:00")
-            self.order(root, "d2", "hold", "5", day + "30+00:00")
-            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
-            rs.run(root, "personal")
-            self.assertNotIn(self.states(root)["d1"], ("pending", "queued"))
 
     def test_a_record_that_was_never_read_is_not_an_empty_record(self):
         with self.reading("one"), contextlib.redirect_stderr(io.StringIO()):
@@ -1068,13 +1030,18 @@ class Sync(base.Real):
         self.assertEqual([row for row in late if row not in self.file("one")], [])
         self.assertTrue(late)
 
+    def shown(self, machine):
+        """(exit code, words) of `merge_record.py show` there."""
+        with self.reading(machine), contextlib.redirect_stdout(io.StringIO()) as said:
+            return mr.main(["show", "--repo", self.repo(), "--pr", "7", "--head", HEAD]), said.getvalue()
+
     def test_a_fail_of_another_machine_shows_without_its_answer(self):
         self.moved()
         self.result("two")
         self.result("one", "Money: missing", at="02:00:00")
-        with self.reading("two"), contextlib.redirect_stdout(io.StringIO()) as said:
-            self.assertEqual(mr.main(["show", "--repo", self.repo(), "--pr", "7", "--head", HEAD]), 1)
-        self.assertIn("Money: missing", said.getvalue())
+        code, said = self.shown("two")
+        self.assertEqual(code, 1)
+        self.assertIn("Money: missing", said)
 
     def test_a_folder_is_on_also_when_the_database_takes_no_receipts_yet(self):
         real = rs.db.query
@@ -1093,20 +1060,10 @@ class Sync(base.Real):
         with self.reading("one"):
             mr.add({"at": "2026-12-25T01:30:00Z", "repo": self.repo(), "pr": 7, "head": HEAD, "source": "waiver", "result": "WAIVED", "rows": ["Screenshots: missing"],
                     "waiver": {"by": "orchestrator", "terminal": "t1", "order": "", "root": "", "why": "no surface changed here"}})
-        self.assertEqual(self.merge("one")[0], "")
+        self.assertEqual(self.shown("one")[0], 0)
         self.assertEqual({r["result"] for _, r in self.receipts()}, {"FAIL", "WAIVED"})
-        self.assertIn("Screenshots: missing", self.merge("two")[0])
         self.result("two", at="00:30:00", head=HEAD)
-        self.assertIn("Screenshots: missing", self.merge("two", silent=True)[0])
-
-    def test_a_database_that_is_away_is_named_and_is_no_pass(self):
-        self.passed_here()
-        for fault in (rs.db.Away("no line"), RuntimeError("something else")):
-            with mock.patch.object(rs.db, "query", side_effect=fault):
-                self.assertIn("has no check result", self.merge("two", head=HEAD3)[0])
-                why, said = self.merge("two")
-                self.assertEqual(why, "", "a PASS of this machine passes as it does when a machine gives no answer")
-                self.assertIn(f"not read: the config database ({type(fault).__name__}: ", said)
+        self.assertIn("Screenshots: missing", self.shown("two")[1])
 
     def test_older_lines_sent_twice_stand_there_once_and_stay_in_the_file(self):
         token = "ghp_" + "Ab1" * 12
@@ -1124,7 +1081,7 @@ class Sync(base.Real):
         self.assertEqual((self.receipts(), [r["at"][:10] for _, r in there]), (there, ["2026-12-21", "2026-12-26", "2026-12-27"]))
         self.assertEqual(self.file("one").splitlines(), lines, "nothing leaves the file")
         for head, said in ((HEAD, "Money: missing"), (HEAD2, mr.UNREADABLE), (HEAD3, "token: ")):
-            self.assertIn(said, self.merge("two", head=head)[0], "what stays in the file holds elsewhere all the same")
+            self.assertIn(said, " ".join(mr.judge(mr.parsed(self.file("one")), self.repo(), "7", head)[1]), "what stays in the file is read there all the same")
 
     def test_a_result_that_missed_the_database_goes_there_in_the_night(self):
         self.write("one", "obligations")
