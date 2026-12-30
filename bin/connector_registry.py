@@ -1050,7 +1050,51 @@ def is_read(capability):
     return 'read' in parts[1:]
 
 
-def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_account=None, at=None, _with_catalog=True, _with_repo_files=True):
+def work_logins(identity, boundary):
+    """The Claude accounts of a work boundary, empty for a personal one: a claude.ai connector on any of them may
+    serve this session's work (references/connectors-setup.md § Official account connectors)."""
+    try:
+        profiles = boundaries.profiles(identity)
+    except (ValueError, KeyError):
+        return set()
+    own = profiles.get(boundary)
+    if own:
+        return set(own['emails']) if own['class'] == 'work' else set()
+    return {email for item in profiles.values() if boundary == 'work' and item['class'] == 'work' for email in item['emails']}
+
+
+FRESH = '-fresh'  # the ladder step that restarts a claude.ai connector in a new process (bin/connector_fresh.py)
+
+
+def with_fresh_steps(out, capability, identity, roots, boundary):
+    """OUT with the fresh start after every claude.ai connector route. A dead connector sorts its own route last; its
+    fresh start stays where that route stood."""
+    import connector_fresh
+    ordered = []
+    for item in out:
+        key = item['_key']
+        if item['kind'] != 'claude-connector':
+            ordered.append((key + (0,), item))
+            continue
+        ordered.append((key + (0,), item))
+        root = next(root for root in roots if str(root['path']) == item['root'])
+        record = next((route for route in flat_routes(root) if (route['provider'], route['route']) ==
+                       (item['provider'], item['route'])), None)
+        entry = root['health'].get(item['provider'] + '/' + item['route'] + FRESH, {})
+        state = health_state(entry, now_utc())
+        recipe = (connector_fresh.read_step(item['provider'], item['route']) if is_read(capability) else
+                  connector_fresh.send_command(item['provider'], record, connector_fresh.login_home(boundary)))
+        step = dict(item, route=item['route'] + FRESH, kind='claude-fresh', state=state, recipe=recipe, secret=None,
+                    lastSuccess=entry.get('lastSuccess'), lastFailure=entry.get('lastFailure'))
+        proven = item['lastSuccess'] or entry.get('lastSuccess')
+        fresh_key = key[:2] + (state == 'open', key[3], key[4], 0 if proven and state != 'open' else 1) + key[6:]
+        ordered.append((fresh_key + (1,), step))
+    ordered.sort(key=lambda pair: pair[0])
+    return [item for _, item in ordered]
+
+
+def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_account=None, at=None, _with_catalog=True, _with_repo_files=True,
+            fresh=False):
     """Routes for a capability inside the session boundary, in the order to try them.
 
     Order: available before needs-a-human-step, closed circuit before open, routes that serve this
@@ -1069,6 +1113,14 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
     project = manifest.get('project')
     layered = {item['name'] for item in manifest.get('connectors', [])}
     account = current_claude_account() if claude_account is None else claude_account
+    logins = work_logins(identity, session_profile(remote, identity, cwd, roots)[0]) if account else set()
+
+    def wants(route):
+        named = (route.get('requires') or {}).get('claudeAccount', '')
+        return (identity.get(named, '') if named and '@' not in named else named).lower()
+
+    own_route = {route['provider'] for root in roots if in_session(root, boundary) for route in flat_routes(root)
+                 if route.get('kind') == 'claude-connector' and account and wants(route) == account.lower()}
     out, found = [], {}
     for root in roots:
         if not in_session(root, boundary):
@@ -1086,10 +1138,11 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
                            or (project and project in route['serves'])
                            or (project and success.get('project') == project))
             blocker = ''
-            wanted = (route.get('requires') or {}).get('claudeAccount', '')
-            if wanted and '@' not in wanted:
-                wanted = identity.get(wanted, '')
-            if wanted and account and wanted.lower() != account.lower():
+            wanted = wants(route)
+            # another work login's claude.ai connector: the account signed in now holds its own, unless it has its own route
+            other_login = (route.get('kind') == 'claude-connector' and route['provider'] not in own_route
+                           and account.lower() in logins and wanted in logins)
+            if wanted and account and wanted != account.lower() and not other_login:
                 blocker = 'needs the Claude CLI signed in as ' + wanted + ' (human step: /login)'
             elif route.get('enabledOnDemand'):
                 blocker = 'on-demand pathway: enable it and get the per-write yes first'
@@ -1114,6 +1167,8 @@ def resolve(capability, cwd, remote=None, identity=None, roots=None, claude_acco
                          -(last_ok.timestamp() if last_ok else 0), route['provider']),
             })
     out.sort(key=lambda item: item['_key'])
+    if fresh:
+        out = with_fresh_steps(out, capability, identity, roots, session_profile(remote, identity, cwd, roots)[0])
     for rank, item in enumerate(out, 1):
         item['rank'] = rank
         del item['_key']
@@ -1936,6 +1991,31 @@ def run_with_key(provider, route_id, command, cwd, opener=None, wait=False, slee
     return subprocess.run(command, env=env, cwd=str(cwd)).returncode
 
 
+def route_words(words):
+    """['record', PROVIDER, ROUTE, ...] from any way resolve's line names a route: `provider route`,
+    `provider provider/route` or `provider/route`. Other commands come back unchanged."""
+    words = list(words)
+    if len(words) > 1 and words[0] in ('record', 'run'):
+        if '/' in words[1]:
+            words[1:2] = words[1].split('/', 1)
+        elif len(words) > 2 and words[2].startswith(words[1] + '/'):
+            words[2] = words[2][len(words[1]) + 1:]
+    return words
+
+
+def declared_route(root, provider, name):
+    """The id ROOT records NAME under: a route id, its connector name when only one route has it, or the fresh start of
+    a claude.ai connector route. '' when none."""
+    routes = root['providers'][provider].get('routes', [])
+    name = name[len(provider) + 1:] if name.startswith(provider + '/') else name
+    base = name[:-len(FRESH)] if name.endswith(FRESH) else None
+    for route in routes:
+        if route['id'] == name or route['id'] == base and route.get('kind') == 'claude-connector':
+            return name
+    named = [route['id'] for route in routes if route.get('name') == name]
+    return named[0] if len(named) == 1 else ''
+
+
 def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, identity=None, at=None,
            expires='', lifetime=''):
     """Write a route's outcome to its root's health.json (locked, atomic). Same boundary only."""
@@ -1948,8 +2028,8 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
         manifest, boundary = {}, session_boundary(remote, identity, cwd, roots)
     root = next((item for item in roots if in_session(item, boundary)
                  and provider in item['providers']), None)
-    local = root is not None and route_id in [
-        route['id'] for route in root['providers'][provider].get('routes', [])]
+    local = declared_route(root, provider, route_id) if root is not None else ''
+    route_id = local or (route_id[len(provider) + 1:] if route_id.startswith(provider + '/') else route_id)
     if not local:
         # A route resolve exposes from the same-boundary catalog can record its observed outcome.
         # This does not install it, provide a recipe/key, or change its catalog-only execution state.
@@ -2250,7 +2330,7 @@ def main(argv=None):
             cmd.add_argument('--write', action='store_true')
             cmd.add_argument('--force', action='store_true')
             cmd.add_argument('--provider-map', default='{}')
-    args = parser.parse_args(argv)
+    args = parser.parse_args(route_words(sys.argv[1:] if argv is None else argv))
     try:
         return run(args)
     except QuietWindow as exc:
@@ -2307,7 +2387,7 @@ def run(args):
         return 0
     if args.command == 'resolve':
         connector_catalog(args.cwd)
-        routes, boundary, project = resolve(args.capability, args.cwd, claude_account=args.claude_account)
+        routes, boundary, project = resolve(args.capability, args.cwd, claude_account=args.claude_account, fresh=True)
         profile = session_profile(origin(args.cwd), read_identity(), args.cwd)[0]
         if args.json:
             print_json({'boundary': boundary, 'profile': profile, 'project': project, 'routes': routes})
@@ -2321,6 +2401,9 @@ def run(args):
         print('LADDER: a failure, refusal or denial (permission, auto-mode classifier) of one route is that '
               "route's outcome: record it and run the next route in this turn; ask Simon only after every "
               'route failed (rules/connectors.md)')
+        if any(item['kind'] == 'claude-fresh' for item in routes):
+            print("A claude.ai connector whose tool is missing here or answers 404 'Server not found': run its fresh "
+                  'start, the line after it. Ask for no /mcp or /login while a step is untried.')
         for item in routes:
             last = item['lastSuccess'] or {}
             fail = item['lastFailure'] or {}
@@ -2352,11 +2435,13 @@ def run(args):
                              (' as ' + ', '.join(secret['var']) if secret['var'] else ''))
             if item['layer'] == COMMON:
                 notes.append('common layer (account-free, both boundaries)')
-            if item['recipe'] and is_read(args.capability) and not any(
+            if item['recipe'] and item['kind'] != 'claude-fresh' and is_read(args.capability) and not any(
                     APPROVE_ALL.search(str(step)) for step in item['recipe']):
                 notes.append('read recipe: ' + str(item['recipe'][1] if len(item['recipe']) > 1 else item['recipe'][0]))
             print('%d. %s/%s  [%s %s]  %s' % (item['rank'], item['provider'], item['route'],
                                              item['kind'], item['name'], '; '.join(notes)))
+            if item['kind'] == 'claude-fresh':
+                print('\n'.join('     ' + step for step in item['recipe']))
         shown = set()
         for item in routes:
             if item['provider'] in shown or not item['repoFiles']:
