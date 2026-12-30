@@ -2565,7 +2565,7 @@ def _holds(prompt: str, named, bare) -> list:
     typed, found = _typed(), []
     if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
         return []
-    ordered, alone = {n for n, _, _ in explicit_orders(prompt)}, typed.ordered_alone(prompt)
+    ordered = {n for n in named(prompt) if (words := typed.words_order(prompt, n)) and not only_awaited(n, words)}
     for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
         if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
                 or _HOLD_EXCEPT.search(clause) or _NOT_A_HOLD.search(clause)):
@@ -2574,7 +2574,7 @@ def _holds(prompt: str, named, bare) -> list:
                          if typed.HOLD_MERGE_RE.search(s)), clause)
         everywhere, plain = named(prompt), _bare_numbers(sentence)
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or ([] if plain else everywhere)
-        numbers = [n for n in dict.fromkeys([*numbers, *plain]) if n not in alone]
+        numbers = list(dict.fromkeys([*numbers, *plain]))
         if numbers:
             found += [(n, sentence) for n in numbers]
         elif bare(sentence.strip()):
@@ -3864,6 +3864,11 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
                           "exclude": [], "condition": "until the developer says so", "quote": sentence[:300],
                           "supersedes": [] if n else mine, "open_before": [p["number"] for p in prs], "head": ""})
     state = replay(root)
+    kept = [n for n in _typed().ordered_alone(prompt) if not any(d["pr"] == n and d["action"] == "merge" and waiting_order(d) for d in state.values())]
+    if kept:
+        named = ", ".join("#" + n for n in sorted(kept, key=int))
+        stop_note(root, session, f'NO ORDER recorded for {named}: he typed "merge" right before it, in a message that also holds another pull request '
+                                 f'("{" ".join(prompt.split())[:160]}"). Ask him now with one question whether {named} is to be merged.')
     unbound = awaits_a_number(state)
     if not prompt or not (DECISION_WORDS.search(prompt) or unbound):  # a clarification follows an unbound order
         return

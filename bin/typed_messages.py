@@ -710,12 +710,13 @@ _THINGS = (r"(?:tests?|checks?|e?mails?|branches|commits|files|lines|users|custo
            r"|machines|calls|payments|refunds|subscriptions|sales|signups|visits|clicks|views)\b")
 _WHICH = r"(?:(?:of\s+(?:the|our|my)|new|old|open|more|other|different|failed|failing|broken|real|active|dead|stale|unit)\s+)?"
 _COUNT_AFTER = rf"(?=\s+{_WHICH}{_THINGS})(?!\s+(?:tests?|checks?)\s+(?:are|is|all|look|pass|green)\w*)"  # "merge 101 tests pass" names #101
-COUNT_RE = re.compile(rf"(?<![\w.#/:%$-])(\d{{3,6}}){_COUNT_AFTER}|(?<=, )(\d{{3,6}})(?=\s+(?:tests?|checks?)\b)", re.I)
+COUNT_RE = re.compile(rf"(?<![\w.#/:%$-])(\d{{3,6}}){_COUNT_AFTER}|(?<=, )(\d{{3,6}})(?=\s+(?:tests?|checks?)\b)"
+                      r"|(?<![\w.#/:%$-])(\d{3,6})(?=\s+is\s+(?:the|our|a|my)\s+(?:\w+\s+)?(?:limit|max(?:imum)?|min(?:imum)?|cap|total|goal|target|threshold)\b)", re.I)
 
 
 def counts(text: str) -> set:
     """The numbers in the text that only count something ("merge 300 branches", "200 tests fail"): no pull requests."""
-    found = {(a or b).lstrip("0") for a, b in COUNT_RE.findall(text)}
+    found = {"".join(groups).lstrip("0") for groups in COUNT_RE.findall(text)}
     left = COUNT_RE.sub(" ", text) if found else ""
     return {n for n in found if n not in {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(left)}}
 
@@ -725,13 +726,15 @@ _NO = r"(?:don'?t|do\s+not|never|not)"
 _MERGES = r"(?:auto[- ]?)?(?:merg(?:e|ing)|land(?:ing)?|ship(?:ping)?|deploy(?:ing)?|releas(?:e|ing)|enqueue|queue)"
 _ASIDE = r"(?:out|alone|open|unmerged|back|on\s+hold|as\s+(?:it\s+)?is|draft|for\s+(?:now|later|tomorrow))\b"
 _VERDICT_RE = re.compile(
-    rf"(?P<none>\b(?:{_NO}|no\s+need\s+to|without|stop|didn'?t|doesn'?t)\s+(?:\w+\s+)?(?:{_STOPS}(?:p?ing)?|forget|ignore|drop)\b"
+    rf"(?P<none>\b(?:{_NO}|no\s+need\s+to|without|stop|didn'?t|doesn'?t)\s+(?:\w+\s+)?(?:{_STOPS}(?:p?ing)?|forget|ignore|drop|close)\b"
     rf"|\b(?:the|that|this|my|your)\s+(?:hold|stop|pause|freeze|wait)\b|\bno\s+(?:hold|pause|freeze)\b|\b(?:didn'?t|did\s+not)\s+(?:\w+\s+){{0,4}}?{_MERGES}\b)"
     rf"|(?P<stop>\bon\s+hold\b|\bnot\s+(?:yet|now)\b|\b(?:un-?|de-?)queue\b|\b(?:{_NO}|no|stop|hold(?:\s+off)?(?:\s+on)?|pause|cancel|halt|freeze|wait\s+(?:with|on))"
     rf"\s+(?:(?:the|yet|please|pls|just|ever|auto)\s+)*(?:{_MERGES}|touch)\b|\bnot\s+(?=(?:prs?\s*)?#?\d)|\b(?:leave|keep)\b(?=[^.!?;]*?\d[^.!?;,]*?\s{_ASIDE})"
-    rf"|\b(?:never\s*mind|forget(?:\s+about)?|ignore|drop|instead\s+of)\s+(?=(?:(?:the\s+)?prs?\s*)?#?\d)"
+    rf"|\b(?:never\s*mind|forget(?:\s+about)?|ignore|drop|instead\s+of|close(?:\s+out)?)\s+(?=(?:(?:the\s+)?prs?\s*)?#?\d)"
     rf"|\b(?:can'?t|cannot|can\s+not|won'?t|(?:could|should|must|would)(?:n'?t|\s+not))\s+{_MERGES}\b"
     rf"|\b{_STOPS}\b|\b(?:actually|please|no|but)\W+(?:don'?t|do\s+not)(?=\W*$))"
+    r"|(?P<aside>(?<=\d)\s+(?:(?:maybe|can|could|should|comes?|goes?|go|is|are|be|a\s+bit)\s+)*(?:later|tomorrow)\b"
+    r"|(?<=\d)\s+(?:(?:is|are)\s+not|isn'?t|aren'?t|not)\s+(?:yet\s+|quite\s+|really\s+)*ready\b)"
     rf"|(?P<merge>\b(?:auto[- ]?)?merg(?:e|ing)\b)", re.I)
 _BUT_THEN = r"\b(?:before|until|till|unless|without|if|when|whenever|once|after|because|cause|since|as\s+soon\s+as)\b"
 _REF = r"(?:(?:the\s+)?(?:prs?|pull\s+requests?)\s*)?(?:#\s*)?\d+"
@@ -750,13 +753,13 @@ _NOT_NOW_RE = re.compile(r"\b(?:later|tomorrow|not|never)\b", re.I)
 
 
 def _plain(text: str) -> str:
-    """The text with each link as "#N" and each picture tag, quoted line and code left out, every character in its place."""
+    """The text with each link as "#N" and each picture tag, command name, quoted line and code left out, every character in its place."""
     flat = text.translate(APOSTROPHES)
     blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))  # noqa: E731
     flat = re.sub(ATTACHMENT_TAG + r"|(`{3,}).*?(?:\1|\Z)|^[ \t]*>.*?$|\"[^\"\n]*\"", blank, flat, flags=re.S | re.M)
     flat = re.sub(r"(?:https?://)?[\w./-]*/pull/(\d+)(?:/\w+)*/?|\b[\w.-]+/[\w.-]+#(\d+)",
                   lambda m: ("#" + (m[1] or m[2])).rjust(len(m.group(0))), flat)
-    return re.sub(r"https?://\S+", blank, flat)
+    return re.sub(r"https?://\S+|(?<![\w/.])/[a-z][\w-]*(?::[\w-]+)?", blank, flat)  # "/sk:ship-finish-line-merge-or-close #7" closes nothing
 
 
 @functools.lru_cache(maxsize=256)
@@ -764,10 +767,10 @@ def _held_beside(text: str) -> tuple:
     flat, found, last = _plain(text), {}, []  # last: the numbers named latest, what "it" means
     amounts = counts(flat)
     numbers = lambda s: [n for n in dict.fromkeys((a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(s)) if n and n not in amounts]  # noqa: E731
-    ordered = lambda n: bool(_words_order(text, n))  # noqa: E731
+    ordered = lambda n: bool(words_order(text, n))  # noqa: E731
     own_bar = lambda waits: _bar_only(re.sub(_BUT_THEN + r"|\d+", " ", waits, flags=re.I))  # noqa: E731  only what the guard proves itself
     def conditional(n):
-        said = _words_order(text, n)
+        said = words_order(text, n)
         return bool(said and (order_conditions(said) or condition_beside(text, n, said) or check_beside(said)))
     at, touched, unnamed = 0, set(), False
     for sentence in SENTENCE_SPLIT_RE.split(flat):
@@ -786,11 +789,20 @@ def _held_beside(text: str) -> tuple:
             if m["merge"]:
                 # "hold 101 until ci passes, then merge it": his later word on the same number, when nothing of his own is still open
                 own = _LIST_RE.match(rest)
-                again = numbers(own[1]) if own else last if _PRONOUN_RE.match(rest) else []
-                if not _NOT_NOW_RE.search(tail) and own_bar(waits):
+                it = _PRONOUN_RE.match(rest) or not rest.strip(" ,.!") and len(numbers(flat)) == 1
+                again = numbers(own[1]) if own else last if it else []
+                if not _NOT_NOW_RE.search(sentence[m.end():end + len(marks[i + 1][0]) if i + 1 < len(marks) and marks[i + 1]["aside"] else end]) and own_bar(waits):
                     for n in again:
                         if n in found and found[n][1]:
                             del found[n]
+                continue
+            if m["aside"]:  # "102 isn't ready, merge 101", "merge 101, 102 later": told of the number before it, never sure
+                own = re.split(r"[,;:]|\bbut\b", ahead, flags=re.I)[-1] if re.search(r"later|tomorrow|are", m[0], re.I) else _SPLIT_RE.split(ahead)[-1]
+                here = [] if re.search(r"\b(?:if|when|once|unless|until|till|whenever)\b", own, re.I) else numbers(own)
+                if i and marks[i - 1]["merge"] and own == ahead:
+                    here = here[1:][-1:]  # "merge 101 later" is one order; in "merge 101 and 102 later" the last one waits either way
+                found.update({n: ((at + start, at + m.end()), True) for n in here if ordered(n)})
+                touched.update(n for n in here if n in found)
                 continue
             if not m["stop"] or re.search(r"\bor\s+$", ahead, re.I) and i and marks[i - 1]["merge"]:
                 continue  # "see if we should merge or cancel 101" is a choice
@@ -800,7 +812,7 @@ def _held_beside(text: str) -> tuple:
                 here.pop()  # "hold 101, 102 can be merged"
             parts = _SPLIT_RE.split(ahead)
             beside = numbers(parts[-1]) if not re.search(r"\b(?:if|when|once|unless|until|till|whenever)\b", parts[-1], re.I) else []
-            sure = not re.match(r"can(?!cel)|could|should|must|wo|would", m[0], re.I)  # "you can't merge 102" may be a report
+            sure = not re.match(r"close|can(?!cel)|could|should|must|wo|would", m[0], re.I)  # "you can't merge 102" may be a report
             sure = sure and not re.match(r"(?:if|when|whenever|once)\b(?!\s+i\b)", waits, re.I)  # "stop 101 if the build is red"
             if not here and beside and (_SHOULD_RE.search(ahead) or _ALONE_RE.fullmatch(_SPLIT_RE.split(rest)[0])):
                 here = beside  # "102 should wait", "102 not yet"; "102 is not yet live" is a report
@@ -847,20 +859,20 @@ def ordered_alone(text: str) -> set:
     stop on merging that names no number ("don't merge anything")."""
     held, flat, out = held_beside(text), _plain(str(text or "")), set()
     for sentence in SENTENCE_SPLIT_RE.split(flat) if held and not _held_beside(str(text))[2] else ():
-        for m in _VERDICT_RE.finditer(sentence):
+        for m in _VERDICT_RE.finditer(sentence) if not (sentence.rstrip().endswith("?") or QUESTION_RE.match(sentence)) else ():
             if m["merge"] and (own := _LIST_RE.match(sentence[m.end():])):
                 out |= {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(own[1])}
-    return {n for n in out - _held_beside(str(text or ""))[1] - counts(flat) if explicit_order(text, n)}
+    return out - _held_beside(str(text or ""))[1] - counts(flat)
 
 
 def explicit_order(text: str, number: str) -> str:
-    """The sentence of one typed message that orders #N merged (_words_order), else "": a number beside a stop word is held,
+    """The sentence of one typed message that orders #N merged (words_order), else "": a number beside a stop word is held,
     and one that counts something is no pull request."""
     n = number.lstrip("0") or "0"
-    return "" if n in held_beside(text) or n in counts(_plain(text)) else _words_order(text, number)
+    return "" if n in held_beside(text) or n in counts(_plain(text)) else words_order(text, number)
 
 
-def _words_order(text: str, number: str) -> str:
+def words_order(text: str, number: str) -> str:
     """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
     opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
     ("merge ready", "merge queue", "merge main into"); the sentence names #N and does not exclude it ("merge #1877

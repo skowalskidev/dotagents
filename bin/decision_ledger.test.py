@@ -1498,15 +1498,20 @@ def test_each_number_takes_the_word_beside_it(dl):
     import monitoring_only
     link = "https://github.com/owner/repo/pull/"
     both = [("merge #101 but hold #102", "101", "102"), ("hold 101 and merge 102", "102", "101"), ("hold 101. merge 102", "102", "101"),
-            ("hold 101\nmerge 102", "102", "101"), ("don't merge 101 yet, merge 102", "102", "101"), ("don't merge #101 yet, merge #102", "102", "101"),
+            ("hold 101\nmerge 102", "102", "101"),
             (f"merge {link}101 but hold {link}102", "101", "102"), ("merge #101, #102: hold", "101", "102"), ("101: hold, merge 102", "102", "101"),
             ("merge 101, 102 should wait", "101", "102"), ("merge 101, 102 not yet", "101", "102"), ("merge 101 not 102", "101", "102"),
             ("merge 101 and put 102 on hold", "101", "102"), ("merge 101, wait with 102", "101", "102"), ("merge 101, cancel 102", "101", "102"),
             ("merge #101 and #102, hold #103 and #104", "101 102", "103 104"), ("hold 101, 102 and 103, merge 104", "104", "101 102 103"),
             ("hold 101, the price is wrong, merge 102", "102", "101"), ("hold 101 until i say so and merge 102 when green", "102", "101"),
-            ("merge 101 and 102. can you hold 102?", "101", "102"), ("101 is broken, don't merge it, merge 102", "102", "101"),
-            ("merge 101 instead of 102", "101", "102"), ("don't deploy 101, merge 102", "102", "101"), ("hold 101 until 102 is merged", "", "101"),
+            ("merge 101 and 102. can you hold 102?", "101", "102"),
+            ("merge 101 instead of 102", "101", "102"), ("hold 101 until 102 is merged", "", "101"),
             ("merge everything but hold 102", "", "102"),
+            ("merge 101 and close 102", "101", "102"), ("merge 101, 102 later", "101", "102"), ("merge 101 and 102 later", "101", "102"),
+            ("102 isn't ready, 101 is, merge 101", "101", "102"), ("101 and 102 aren't ready, merge 103", "103", "101 102"),
+            # today's hold covers both, and the chat is told to ask about the one he typed behind "merge"
+            ("don't merge 101 yet, merge 102", "", "101 102"), ("don't merge #101 yet, merge #102", "", "101"), ("don't deploy 101, merge 102", "", "101 102"),
+            ("101 is broken, don't merge it, merge 102", "", "101 102"), ("hold 101 merge 102", "", "101 102"),
             # unsure: a hold, never an order
             ("cancel the build of 101, merge 102", "102", "101"), ("merge 101, no wait, 102", "", "101 102"), ("merge 101, hold on", "", "101"),
             ("you can merge 101 but you can't merge 102", "101", "102"),
@@ -1514,7 +1519,9 @@ def test_each_number_takes_the_word_beside_it(dl):
     alone = [("merge 101 then stop", "101", ""), ("merge both 101 and 102 but wait with the deploy", "101 102", ""), ("merge 101 and don't stop", "101", ""),
              ("hold 101 until ci passes then merge it", "101", ""), ("stop the tests on 101 and merge it", "101", ""), ("merge 101, wait for green", "101", ""),
              ("stop, merge 101 now", "101", ""), ("the hold on 101 is over, merge 101", "101", ""), ("merge 101 tests pass", "101", ""),
+             ("if it shows before the paywall then merge /sk:ship-finish-line-merge-or-close #101", "101", ""), ("merge 101 later", "101", ""), ("102 isn't ready, fix it then merge 102 and 101", "101 102", ""), ("don't close 101", "", ""),
              # a count is no pull request
+             ("merge 101, 500 is the limit", "101", ""),
              ("merge 300 branches", "", ""), ("don't ship 500 emails", "", ""), ("merge 101, 200 tests pass now", "101", ""),
              ("don't merge it, 200 tests fail", "", "it"),
              # read as a stop once, on the replay of his messages: a choice, an opener, a condition with its own path
@@ -1537,6 +1544,8 @@ def test_each_number_takes_the_word_beside_it(dl):
                         stands = {d["pr"] for d in rows if d["action"] == "merge" and d["status"] == "pending" and not (earlier and d["id"].startswith("old"))}
                         holds = {d["pr"] or "it" for d in rows if d["action"] == "hold" and not d.get("soft")}
                         old = {d["pr"] for d in rows if d["id"].startswith("old") and d["status"] == "pending"}
+                        asks = [e["line"] for e in dl.stop_notes(root, "s1") if "NO ORDER recorded for #102" in e["line"]]
+                        check(len(asks) == (not ordered and "merge 102" in text.replace("#", "") and "anything" not in text), f"{text!r}: the chat was told {asks}")
                         where = f"{text!r}, model {'willing' if model is willing else 'silent'}, earlier order {earlier}: "
                         check(stands - {""} == set(ordered.split()), where + f"ordered {sorted(stands)}")
                         check(holds == set(held.split()) or earlier and held == "it" and "it" not in holds, where + f"held {sorted(holds)}")
