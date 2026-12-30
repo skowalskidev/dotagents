@@ -115,14 +115,18 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
     def test_the_kept_message_goes_when_its_row_stands_and_a_second_start_writes_no_second_row(self):
         kept = self.root / "1798000000-7.json"
         given = {"at": T, "session_id": "chat", "transcript_path": "/x", "cwd": "/x", "prompt": "add the export button", "kept": str(kept)}
-        for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
+        with mock.patch.object(aa, "STATE_DIR", self.root / "state"):
+            for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
+                kept.write_text("x")
+                aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
+                self.assertEqual((kept.exists(), len(self.open_rows())), (True, rows), "the order ledger has not had it: " + prompt)
+                aa.obligations.took(kept, "ledger")
+                self.assertEqual((kept.exists(), kept.with_suffix(".ask").exists()), (False, False), prompt)
             kept.write_text("x")
-            aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
-            self.assertEqual((kept.exists(), len(self.open_rows())), (False, rows), prompt)
-        kept.write_text("x")
-        with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            aa.typed(given, lambda *_: ({"asks": []}, {}))
-        self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
+            with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                aa.typed(given, lambda *_: ({"asks": []}, {}))
+            aa.obligations.took(kept, "ledger")
+            self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
 
     def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
         nothing = lambda *_: ({"asks": []}, {})  # noqa: E731

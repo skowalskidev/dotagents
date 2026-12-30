@@ -4549,9 +4549,102 @@ def capture_intake(root, payload):
     else:
         receipt["prompt"] = words
     directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+    if payload.get("kept"):  # the saved file names the time he typed, so whoever takes it, and however often, writes one receipt
+        at, pid = (int(x) for x in Path(payload["kept"]).stem.split("-"))
+        ident = f"{at*10**9+pid:020d}-saved"
+        receipt.update(id=ident, ts=dt.datetime.fromtimestamp(at).isoformat())
+    if payload.get("left"):  # read from the file later: a reply the chat has now is no reply he had then, so it binds nothing
+        receipt.pop("prompt_digest", None)
+        receipt.update(prompt=words, end=None, left=True, unseen=bool(payload.get("unseen")))
     atomic_file.write_text(directory/(ident+".json"),json.dumps({**receipt,"sig":_sig(receipt)}),mode=0o600)
     if _typed().unnamed_order(words):
         (directory/"open-order").touch(mode=0o600)
+
+
+def typed_there(path, words):
+    """Whether the chat's own file holds these words as typed by him (bin/human_record.py)."""
+    import human_record
+    try:
+        typed = [human_record._flat(t) for t in human_record._typed_texts(path)]
+    except (OSError, ValueError):
+        return False
+    said = human_record._flat(_typed().strip_echoes(words, _typed().said_corpus(path)))
+    return not said or said in typed or said.startswith("/") and any(t and said.endswith(t) for t in typed)
+
+
+def take_left(payload):
+    """The ledger's receipt from a saved file whose hook was ended before its intake (bin/obligations.py left_prompts). A saved file
+    is a file: merge words order only when the chat holds them as typed by him, and never in a chat a launcher started."""
+    import ask_audit
+    import obligations
+    words = typed_only(str(payload.get("prompt") or "")).strip()
+    if not words or str(payload.get("session_id") or "") in ask_audit.worker_chats():
+        obligations.took(payload["kept"], "ledger")
+        return
+    root = intake_root(payload.get("cwd"))
+    could = bool(ORDERS.search(words) or _typed().PR_NUMBERS_RE.search(words))
+    capture_intake(root, {**payload, "left": True,
+                          "unseen": could and not typed_there(str(payload.get("transcript_path") or ""), words)})
+    obligations.took(payload["kept"], "ledger")
+    prs, end = open_prs(root), time.monotonic() + 30
+    drain_intakes(root, prs)
+    # One drain at a time and it lists the receipts once: a second recovery at the same moment would leave its own for the next prompt.
+    while any((root/".context"/"decision-intake").glob("*-saved.json")) and time.monotonic() < end:
+        time.sleep(0.2)
+        drain_intakes(root, prs)
+
+
+def read_late(root, receipt, rows):
+    """The rows of a message read from its saved file, so perhaps after newer ones: it never undoes what he said later, and pairing from
+    the chat may have logged it already. Words the chat does not hold order and lift nothing; a hold in them stays, the safe side."""
+    at = _instant(receipt["ts"])
+    newer = [d for d in replay(root).values() if d.get("kind") != "standing" and (t := _instant(str(d.get("ts") or ""))) and t > at]
+    answered = {d.get("pr") or d.get("target") for d in newer} - {""}
+    holds = [d for d in newer if d.get("action") == "hold"]
+    stopped = any(not d.get("pr") and not d.get("target") for d in holds)
+    named = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(receipt["prompt"])}
+    unseen, kept = receipt.get("unseen"), []
+    for r in rows:
+        kind, gives = r.get("t"), r.get("t") == "decision" and r.get("action") != "hold"
+        if (kind == "decision" and r.get("target") in answered or kind == "cancel" and r.get("id") in {d["id"] for d in newer}
+                or (kind in ("lift", "rearm") or gives) and (unseen or (holds if kind != "decision" else stopped))
+                or kind == "unextracted" and (unseen or stopped or named & answered)  # the model's retry would not look for newer words
+                or unseen and kind == "standing"):
+            continue
+        kept.append(r)
+    if unseen and not any(r.get("t") == "unproven" for r in kept):
+        ident = uuid.uuid4().hex[:8]
+        kept.append({"t": "unproven", "id": ident, "session": receipt["session_id"], "ts": receipt["ts"],
+                     "reason": "the chat does not hold these words as typed by him", "quote": " ".join(receipt["prompt"].split())[:300]})
+        count_refusal("unproven", ident)
+    return kept
+
+
+MERGE_ASKED = re.compile(r"\b(?:auto[- ]?)?merge\b|\bland\b|\bship\b", re.I)
+
+
+def unanswered(roots, at: float, words: str) -> bool:
+    """Whether a message typed at `at` holds a merge verb with a pull request and no ledger of `roots` answered it: no order row, no hold
+    row and no refusal row. It reads nothing into the words; bin/ask_audit.py watch tells it (30 Dec 2026: a merge word with a question
+    behind it left nothing)."""
+    g = _typed()
+    numbers = {(a or b).lstrip("0") for a, b in g.PR_NUMBERS_RE.findall(words.translate(g.APOSTROPHES))}
+    if not numbers or not MERGE_ASKED.search(words):
+        return False
+    flat = " ".join(words.split())
+
+    def new(row):
+        t = _instant(str(row.get("ts") or ""))
+        return bool(t and t.timestamp() >= at - REPEAT_S)
+    for root in roots:
+        for d in replay(root).values():
+            if (d.get("kind") != "standing" and d.get("action") in ("merge", "approve", "hold", "cancel")
+                    and (numbers & {d.get("pr"), d.get("target")} or d.get("quote") and d["quote"] in flat)
+                    and (d.get("status") in ("pending", "queued") or new(d))):
+                return False
+        if any(new(e) and e.get("quote") and (e["quote"] in flat or flat in e["quote"]) for e in signed_rows(root, ("unproven",))):
+            return False
+    return True
 
 
 def receipt_words(receipt):
@@ -4662,6 +4755,8 @@ def drain_intakes(root, prs):
                        [{**p,"head":""} for p in prs])
             finally:
                 _intake_batch = None
+            if receipt.get("left"):
+                batch["rows"] = read_late(root, receipt, batch["rows"])
             with store_lock(root):
                 rows = [json.dumps({**r,"sig":_sig(r)},ensure_ascii=False) for r in batch["rows"]]
                 record_sync.save(root, "decisions", [*rows, json.dumps(marker)] if rows else [])
@@ -4673,6 +4768,9 @@ def main(argv: list) -> int:
     if not argv:
         print(__doc__)
         return 2
+    if argv[0] == "left":
+        take_left(json.load(sys.stdin))
+        return 0
     if argv[0] in ("hook","refresh"):
         try:
             payload = json.loads(sys.stdin.read() or "{}")

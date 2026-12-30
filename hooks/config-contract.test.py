@@ -2009,6 +2009,8 @@ def check_prompt_dispatch_is_bounded() -> None:
     # The native adapter imports tomllib; use its installed Python, as its owning suite does.
     result = run(["python3", str(ROOT / "bin/prompt_hook.test.py")], timeout=30)
     check(result.returncode == 0, "Prompt latency regression:\n" + result.stdout + result.stderr)
+    result = run(["python3", str(ROOT / "hooks/prompt-intake.test.py")], timeout=RUN_TIMEOUT_CAP_S)
+    check(result.returncode == 0, "A message of his can get lost:\n" + result.stdout + result.stderr)
 
 
 def check_hooks_all_wired_and_executable() -> None:

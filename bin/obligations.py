@@ -6626,11 +6626,23 @@ REPLY_AT = re.compile(r"\breply\W+([0-9a-f]{8}[0-9a-f-]*)\W+(\d{1,2}:\d{2})\b", 
 HIS_WORD = re.compile(r"\bhis word\W+[\"“](.+?)[\"”]", re.I | re.S)
 
 
-def list_in_background(payload, kept='', whose=None):
+def _apart(command, data, whose=None):
+    """Start one program of this folder apart from the caller, `data` on its stdin. `whose`: the folder, terminal and login of the chat the
+    message was typed in, in place of the caller's."""
+    import tempfile
+    env = {k: v for k, v in os.environ.items() if k != 'AGENT_PROMPT_FILE' and (whose is None or k not in (*whose, 'AGENT_DELEGATED_WORKER', 'CLAUDE_CODE_ENTRYPOINT'))}
+    with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
+        given.write(json.dumps(data).encode())
+        given.seek(0)
+        subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / command[0]), *command[1:]], stdin=given,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
+
+
+def list_in_background(payload, kept='', whose=None, at=None):
     """Start the listing of a message he typed (bin/ask_audit.py typed) and return at once. It gets his text from here: the file of a new chat
     is not there yet. Only the installed config does it, never for a chat in a temporary folder: a test starts no model. `kept`: the file
-    hooks/prompt-intake.sh wrote. The listing deletes it once the row stands, so nothing that dies on the way loses the message, and the
-    time in its name makes a second start write the same row. `whose`: the folder, terminal and login of the chat it was typed in."""
+    hooks/prompt-intake.sh wrote, held until the row stands, so nothing that dies on the way loses the message, and the time in its name makes
+    a second start write the same row. `whose`: see _apart. `at`: when he typed it, for a message no hook saved."""
     try:
         import tempfile
         prompt, path = payload.get('prompt') or '', str(payload.get('transcript_path') or '')
@@ -6638,33 +6650,57 @@ def list_in_background(payload, kept='', whose=None):
         if not (payload.get('session_id') and config_repo(Path(__file__).resolve().parent.parent) and his_typing(PASTE_MARK.sub(' ', prompt))
                 and not (path and Path(path).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))):
             if kept:
-                Path(kept).unlink(missing_ok=True)
+                took(kept, 'ask')  # none of his asks: the list has nothing to take from it
             return False
-        env = {k: v for k, v in os.environ.items() if k != 'AGENT_PROMPT_FILE' and (whose is None or k not in (*whose, 'AGENT_DELEGATED_WORKER', 'CLAUDE_CODE_ENTRYPOINT'))}
-        with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
-            given.write(json.dumps(dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')},
-                                        at=float(Path(kept).name.split('-')[0]) if kept else _now(), kept=kept)).encode())
-            given.seek(0)
-            subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / 'ask_audit.py'), 'typed'], stdin=given,
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
+        _apart(['ask_audit.py', 'typed'], dict({k: payload.get(k) for k in ('session_id', 'transcript_path', 'cwd', 'prompt')},
+               at=float(Path(kept).name.split('-')[0]) if kept else at or _now(), kept=kept), whose)
         return True
     except Exception:  # noqa: BLE001 - his prompt goes on; the next prompt, or the next read of his chats, brings the message
         return False
 
 
-def left_prompts(folder=None, now=None):
-    """Start the listing of each message whose hook, or whose listing, was ended before its row stood. Returns how many."""
+SAVED_READERS = ('ask', 'ledger')  # who has to have a message before its saved file goes: the ask list and the order ledger
+SAVED_LATE_S = 300  # Simon, 30 Dec 2026: "you should not be missing anything"; one recorded later than this is told
+
+
+def took(kept, reader):
+    """One reader has the message saved in `kept` (hooks/prompt-intake.sh). The file goes only when both have it; one that took over five
+    minutes stays as `.late` until bin/ask_audit.py watch has told it."""
+    kept = Path(kept)
+    if not kept.is_file():
+        return
+    kept.with_suffix('.' + reader).touch(mode=0o600)
+    if not all(kept.with_suffix('.' + r).exists() for r in SAVED_READERS):
+        return
+    typed_at = kept.name.split('-')[0]
+    with contextlib.suppress(FileNotFoundError):  # the other reader finished in the same moment
+        if typed_at.isdigit() and _now() - int(typed_at) > SAVED_LATE_S:
+            kept.replace(kept.with_suffix('.late'))
+        else:
+            kept.unlink()
+    for r in SAVED_READERS:
+        kept.with_suffix('.' + r).unlink(missing_ok=True)
+
+
+def left_prompts(folder=None, now=None, one=None):
+    """Give each message whose hook, or whose reader, was ended before it was done to the reader that lacks it. Returns how many messages.
+    `one`: the file of a hook that was just ended, taken at once."""
     folder, now, count = Path(folder or Path(__file__).resolve().parent.parent / 'state' / 'prompts'), _now(now), 0
-    for path in sorted(folder.glob('*.json')):
+    for path in [Path(one)] if one else sorted(folder.glob('*.json')):
         try:
-            if now - path.stat().st_mtime < 60:
-                continue  # its hook or its listing is still at work
-            if now - float(path.name.split('-')[0]) > 2 * 86400:
-                path.unlink()  # never readable: the daily check found the message in the chat itself
-                continue
+            idle = now - path.stat().st_mtime
+            if not one and idle < 60 or idle < 86400 and now - float(path.name.split('-')[0]) > 2 * 86400:
+                continue  # a reader is at work; a file nobody could take in two days is tried once a day, and never deleted
             os.utime(path, (now, now))
             folder_of, terminal, login, payload = path.read_text(encoding='utf-8', errors='replace').split('\n', 3)
-            count += list_in_background(json.loads(payload), path, dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login))
+            payload, whose = json.loads(payload), dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login)
+            started = False
+            if not path.with_suffix('.ask').exists():
+                started = list_in_background(payload, path, whose)
+            if not path.with_suffix('.ledger').exists() and config_repo(Path(__file__).resolve().parent.parent):
+                _apart(['decision_ledger.py', 'left'], dict(payload, kept=str(path)), whose)
+                started = True
+            count += started
         except (OSError, ValueError):
             continue
     return count
@@ -6696,7 +6732,7 @@ def write_message(root, sid, at, text, owner='', transcript=''):
     key = message_key(sid, text)
     ident = 'work-ask-' + hashlib.sha256(f'{key} {at}'.encode()).hexdigest()[:12]
     row = shaped(dict(t='open', ts=at, id=ident, source='request', session=sid, owner=owner, item=scrub(text, limit=len(text)), next=TYPED_NEXT, pr='', part=0,
-                         source_message=dict(session=sid, at=at, key=key, transcript=transcript),
+                         source_message=dict(session=sid, at=at, key=key, transcript=transcript, written=_now()),
                          next_check_at=at + DROPPED_S, due=at + DROPPED_S, proof=RECEIPT))
     set_down(root, row)
     return ident

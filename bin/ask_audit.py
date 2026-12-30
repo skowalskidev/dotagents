@@ -67,13 +67,16 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import agent_sends  # noqa: E402
+import atomic_file  # noqa: E402
 import auditor  # noqa: E402
 import intent_intake  # noqa: E402
 import noticed  # noqa: E402
 import obligations  # noqa: E402
 import orchestrator_log  # noqa: E402
 import quota_resume  # noqa: E402
+import record_sync  # noqa: E402
 import typed_messages  # noqa: E402
+from config_events import scrub  # noqa: E402
 
 PROJECTS = Path(os.environ.get("CLAUDE_PROJECTS_DIR") or Path.home() / ".claude" / "projects")
 CODEX = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "sessions"
@@ -335,6 +338,56 @@ def other_logins():
     return [Path(home).expanduser() / "projects" for home in boundaries.claude_homes()]
 
 
+def read_chat(path, since, until, origin_root, workers, sends, offset=0):
+    """One chat file from `offset`: (his messages, the replies and reports, the briefs that only look like his words, where its last
+    whole line ends). `sends` collects what the chat sent into other terminals (typed_by_a_chat)."""
+    path, mine, answers, briefs, first, began, marked, end = Path(path), [], [], [], not offset, None, False, offset
+    with open(path, "rb") as f:
+        f.seek(offset)
+        for line in f:
+            if line.endswith(b"\n"):
+                end += len(line)
+            before = began
+            if began is None:
+                began = typed_messages.stamped(line)
+                marked = marked or typed_messages.from_another_chat(line)
+            reply = b'"end_turn"' in line
+            sent = b"hc send" in line and b'"tool_use"' in line
+            if not reply and not sent and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            t = epoch(row.get("timestamp"))
+            if sent and row.get("type") == "assistant":
+                for at, digest_ in sends_of(row):
+                    sends.setdefault(digest_, []).append((at, path.stem))
+                if not reply:
+                    continue
+            if row.get("type") == "assistant":
+                text = text_of([p for p in (row.get("message") or {}).get("content") or [] if p.get("type") == "text"])
+                if since <= t <= until and text and not row.get("isSidechain"):
+                    answers.append({"t": t, "sid": path.stem, "text": text})
+                continue
+            text = his_words(row)
+            if not text:
+                if path.stem in workers and sent_by_an_agent(row):
+                    first = False  # that was its brief: what he types into this terminal next is his
+                report = report_of(row) if since <= t <= until else ""
+                if report:
+                    answers.append({"t": t, "sid": path.stem, "text": report, "kind": "report"})
+                continue
+            brief, first = first and (path.stem in workers or text.startswith(sub_brief()) or typed_messages.launched_opener(row, text, before, marked)), False
+            if brief and since <= t <= until:
+                briefs.append({"t": t, "sid": path.stem, "text": text, "kind": "brief"})
+            if not brief and since <= t <= until:
+                raw = (row.get("attachment") or {}).get("prompt") or (row.get("message") or {}).get("content") or ""
+                pasted = {} if typed_messages.own_text(text_of(raw)) else {"pasted": True}  # a paste and nothing typed beside it
+                mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path), **pasted})
+    return mine, answers, briefs, end
+
+
 def read_chats(root, since, until):
     """(his messages, the replies he got) from every chat of this project and of the config repo, oldest first. Among the replies
     stand the agents' reports that carry a link (kind report) and the briefs that only look like his words (kind brief)."""
@@ -346,47 +399,13 @@ def read_chats(root, since, until):
     for path in (p for d in dirs for p in d.glob("*.jsonl")):
         if path.stat().st_mtime < since:
             continue
-        mine, answers, briefs, first, began, marked = [], [], [], True, None, False
         origin_root = str(CONFIG if path.parent.name in config else root)
-        with open(path, "rb") as f:
-            for line in f:
-                before = began
-                if began is None:
-                    began = typed_messages.stamped(line)
-                    marked = marked or typed_messages.from_another_chat(line)
-                reply = b'"end_turn"' in line
-                sent = b"hc send" in line and b'"tool_use"' in line
-                if not reply and not sent and b'"type":"user"' not in line and b'"queued_command"' not in line or b'"tool_result"' in line:
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError:
-                    continue
-                t = epoch(row.get("timestamp"))
-                if sent and row.get("type") == "assistant":
-                    for at, digest_ in sends_of(row):
-                        sends.setdefault(digest_, []).append((at, path.stem))
-                    if not reply:
-                        continue
-                if row.get("type") == "assistant":
-                    text = text_of([p for p in (row.get("message") or {}).get("content") or [] if p.get("type") == "text"])
-                    if since <= t <= until and text and not row.get("isSidechain"):
-                        answers.append({"t": t, "sid": path.stem, "text": text})
-                    continue
-                text = his_words(row)
-                if not text:
-                    if path.stem in workers and sent_by_an_agent(row):
-                        first = False  # that was its brief: what he types into this terminal next is his
-                    sent = report_of(row) if since <= t <= until else ""
-                    if sent:
-                        answers.append({"t": t, "sid": path.stem, "text": sent, "kind": "report"})
-                    continue
-                brief, first = first and (path.stem in workers or text.startswith(sub_brief()) or typed_messages.launched_opener(row, text, before, marked)), False
-                if brief and since <= t <= until:
-                    briefs.append({"t": t, "sid": path.stem, "text": text, "kind": "brief"})
-                if not brief and since <= t <= until and (round(t), text) not in seen:  # a resumed chat repeats its history
-                    seen.add((round(t), text))
-                    mine.append({"t": t, "sid": path.stem, "text": text, "origin_root": origin_root, "transcript": str(path)})
+        got, answers, briefs, _ = read_chat(path, since, until, origin_root, workers, sends)
+        mine = []
+        for m in got:
+            if (round(m["t"]), m["text"]) not in seen:  # a resumed chat repeats its history
+                seen.add((round(m["t"]), m["text"]))
+                mine.append(m)
         said += mine
         replies += briefs + (answers if mine else [{**r, "kind": "report"} for r in answers if LINK.search(r["text"])])
     for mine, answers in codex_chats(root, since, until):
@@ -1242,24 +1261,331 @@ def every_sentence(text, parts):
     return [*parts, *({"quote": "\n".join(run), "type": "do", "tells": False, "prs": [], "unlisted": True} for run in runs)], False
 
 
+def listable(prompt, sid, at):
+    """His own words in a prompt as the hook brought it, "" when the ask list takes nothing from it."""
+    stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+    text = his_words({"type": "user", "timestamp": stamp, "message": {"content": prompt}})
+    return "" if not obligations.his_typing(text) or text.startswith(sub_brief()) or sid in worker_chats() else text
+
+
 def typed(payload, model=auditor.model):
     """His message, written down while his prompt goes on (bin/obligations.py list_in_background): one row for all of it first, then a
     row for each part in its place. Returns the id of the message, '' when it is not his."""
-    at, sid = payload["at"], payload["session_id"]
-    stamp = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
-    text = his_words({"type": "user", "timestamp": stamp, "message": {"content": payload["prompt"]}})
-    kept = Path(payload.get("kept") or os.devnull)  # its row stands, or it is none of his: hooks/prompt-intake.sh need not keep it
-    if not obligations.his_typing(text) or text.startswith(sub_brief()) or sid in worker_chats():
-        if payload.get("kept"):
-            kept.unlink(missing_ok=True)
+    at, sid, kept = payload["at"], payload["session_id"], payload.get("kept")
+    text = listable(payload["prompt"], sid, at)
+    if not text:
+        if kept:  # none of his: the list has nothing to take from the saved file
+            obligations.took(kept, "ask")
         return ""
     root = obligations._root(payload.get("cwd"))
     ident = obligations.write_message(root, sid, at, text, os.environ.get("HC_TERMINAL_ID", ""), payload.get("transcript_path") or "")
-    if payload.get("kept"):
-        kept.unlink(missing_ok=True)
+    if kept:  # its row stands: hooks/prompt-intake.sh need not keep it for this reader
+        note_chat(payload, at)
+        obligations.took(kept, "ask")
     if not quota_resume.soft_stop("claude"):
         obligations.write_parts(root, ident, *list_parts(text, model, at))
     return ident
+
+
+# ------------------------------------------------------------------ nothing he types gets lost (30 Dec 2026)
+# Simon: "We have the new database, so you should not be missing anything."
+STATE_DIR = HERE.parent / "state"
+LIST_AFTER_S = 15  # the prompt hook has saved its file by then; a message queued while an agent works has none, and no hook at all
+SAME_S = 3  # the file's time and the chat's row of one message are this close
+TWIN_S = 60  # the same words this close are one message read twice, further apart he typed them twice
+TOLD_NAMED = 20
+
+
+def note_chat(payload, at):
+    """The chats he types in, for the watch: a message he queues while an agent works reaches no prompt hook, only the chat's file."""
+    path, sid = payload.get("transcript_path"), re.sub(r"[^\w.-]", "", str(payload.get("session_id") or ""))
+    if not path or not sid:
+        return
+    file = STATE_DIR / "typed-chats" / (sid + ".json")
+    if file.exists():
+        os.utime(file)
+        return
+    file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_file.write_text(file, json.dumps(dict(transcript=str(path), since=at, folder=os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or "",
+                                                 terminal=os.environ.get("HC_TERMINAL_ID", ""), login=os.environ.get("CLAUDE_CONFIG_DIR", ""))), mode=0o600)
+
+
+def database_lines(root):
+    """The lines of this folder's record that carry a message of his, as the database holds them; None when it gave no answer."""
+    db = record_sync.db
+    try:
+        profile, name = record_sync.known(str(root))
+        return db.query(profile, db.login_for(profile, "hook"), "select coalesce(json_agg(r.line order by r.n), '[]') from config.record r "
+                        f"where r.project = {db.literal(name)} and r.store = 'obligations' and r.line like '%source_message%';", 60)
+    except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, TypeError, OSError):
+        return None
+
+
+def listed_rows(root, unread=None):
+    """[(id, source_message, in the database)] of every message of his that has a row in this folder's record. The watch asks the database
+    nothing and reads this machine's copy of it. With a list for `unread`, the count's way, a shared folder's database is read once,
+    because that copy keeps only what a reader still needs; a folder whose database gave no answer is added to the list."""
+    lines = []
+    with contextlib.suppress(OSError):
+        shared = record_sync.is_shared(root)
+        if shared:
+            there = None if unread is None else database_lines(root)
+            if unread is not None and there is None:
+                unread.append(str(root))
+            lines += [(line, True) for line in there or ()]
+            lines += [(line, True) for _, _, line in record_sync.held(root, "obligations")]
+        with contextlib.suppress(FileNotFoundError):
+            lines += [(line, not shared) for line in record_sync.unsent(root, "obligations")]
+        for path in (Path(root) / obligations.STORE).parent.glob(obligations.WAITING + "*.json"):
+            lines.append((path.read_text(encoding="utf-8"), False))
+    rows = {}
+    for line, there in lines:
+        r = record_sync.row_of(line)
+        if r and r.get("t") == "open" and r.get("part") == 0 and isinstance(r.get("source_message"), dict):
+            rows[r.get("id")] = (r.get("id"), r["source_message"], there or rows.get(r.get("id"), (0, 0, False))[2])
+    return list(rows.values())
+
+
+def rows_for(said, rows):
+    """[the row of each message, or None], one row for one message: first the row of the same moment, then of the same words."""
+    out, used = [None] * len(said), set()
+    for near in (True, False):
+        for i, m in enumerate(said):
+            if out[i]:
+                continue
+            key = obligations.message_key(m["sid"], m["text"])
+            fit = [r for r in rows if r[0] not in used and r[1].get("session") == m["sid"]
+                   and (abs(r[1]["at"] - m["t"]) <= SAME_S if near else r[1].get("key") == key and abs(r[1]["at"] - m["t"]) <= obligations.LATE_S)]
+            if fit:
+                out[i] = min(fit, key=lambda r: abs(r[1]["at"] - m["t"]))
+                used.add(out[i][0])
+    return out
+
+
+def saved_messages(folder, now):
+    """(his messages in the saved files that a reader still lacks or took late, the files nobody can read)."""
+    said, broken = [], []
+    for path in [*folder.glob("*.json"), *folder.glob("*.late")]:
+        try:
+            at = int(path.name.split("-")[0])
+            if path.suffix == ".json" and now - at < 60:
+                continue
+            where, terminal, login, payload = path.read_text(encoding="utf-8", errors="replace").split("\n", 3)
+            payload = json.loads(payload)
+            sid = str(payload.get("session_id") or "")
+            text = listable(payload.get("prompt") or "", sid, at)
+        except FileNotFoundError:
+            continue  # both readers had it in the meantime
+        except (OSError, ValueError, AttributeError):
+            if path.exists() and now - path.stat().st_mtime >= obligations.SAVED_LATE_S:
+                broken.append(path.name)
+            continue
+        late = path.suffix == ".late"  # bin/obligations.py took: the second reader had it after five minutes
+        if text:
+            said.append(dict(t=at, sid=sid, text=text, path=str(payload.get("transcript_path") or ""), folder=where or payload.get("cwd") or "",
+                             terminal=terminal, login=login, file=str(path), late=late))
+        elif late:
+            path.unlink(missing_ok=True)
+    return said, broken
+
+
+def one_message(a, b):
+    """Whether the saved file and the chat's row, or two looks, are one message."""
+    if a["sid"] != b["sid"]:
+        return False
+    one, two, apart = " ".join(a["text"].split()), " ".join(b["text"].split()), abs(a["t"] - b["t"])
+    return one == two and apart <= TWIN_S or apart <= SAME_S and (one in two or two in one)
+
+
+def tell(root, text):
+    """To the Orchestrator of this folder's profile, the way an overdue row goes (bin/supervisor.py)."""
+    import supervisor
+    if subprocess.run(["git", "-C", str(root), "rev-parse", "--git-dir"], capture_output=True, timeout=10).returncode:
+        root = HERE.parent
+    return supervisor.overdue_send(Path(root), text)
+
+
+def watch(now=None, send=None):
+    """Each message he typed is looked at once, when it is five minutes old: is it in the ask list, was it there in time, and do merge
+    words that name a pull request stand in the order ledger. What fails is told, once, to the Orchestrator of the chat's profile.
+    It runs from each prompt's background worker, an agent's and the wake's included, and from the fleet's five-minute sampler."""
+    if not obligations.config_repo(HERE.parent):
+        return 0
+    obligations.left_prompts()
+    STATE_DIR.mkdir(exist_ok=True)
+    with open(STATE_DIR / "typed-watch.lock", "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return 0
+        return _watch(now or time.time(), send or tell)
+
+
+def _watch(now, send):
+    import decision_ledger
+    file, state = STATE_DIR / "typed-watch.json", {}
+    with contextlib.suppress(OSError, ValueError):
+        state = json.loads(file.read_text(encoding="utf-8"))
+    waiting, offsets, told, unsent = (state.get(k) or empty for k, empty in (("waiting", []), ("offsets", {}), ("told", []), ("unsent", [])))
+    saved, broken = saved_messages(STATE_DIR / "prompts", now)
+    chats = {}
+    for note in (STATE_DIR / "typed-chats").glob("*.json"):
+        try:
+            if now - note.stat().st_mtime > 2 * DAY:
+                note.unlink()
+                continue
+            row = json.loads(note.read_text(encoding="utf-8"))
+            chats[row["transcript"]] = row
+        except (OSError, ValueError, KeyError):
+            continue
+    for m in saved:  # a chat whose first message was lost on the way is known by its file alone
+        chats.setdefault(m["path"], dict(since=m["t"], folder=m["folder"], terminal=m["terminal"], login=m["login"]))
+    workers, sends, found = worker_chats(), {}, []
+    for path, chat in chats.items():
+        try:
+            offset = offsets.get(path, 0)
+            mine, _, _, offsets[path] = read_chat(path, chat["since"] - 10, now, "", workers, sends,
+                                                  offset if offset <= os.path.getsize(path) else 0)
+        except (OSError, ValueError, KeyError):
+            continue
+        found += [dict(t=m["t"], sid=m["sid"], text=m["text"], path=path, folder=chat["folder"], terminal=chat.get("terminal", ""),
+                       login=chat.get("login", "")) for m in mine
+                  if obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief())]
+    for m in [*saved, *(m for m in found if not typed_by_a_chat(m, sends))]:
+        twin = next((w for w in waiting if one_message(w, m)), None)
+        if twin:
+            twin.update({k: m[k] for k in ("file", "late") if m.get(k)})
+        elif not any(t[0] == m["sid"] and abs(t[1] - m["t"]) <= TWIN_S
+                     and t[2] == obligations.message_key(m["sid"], m["text"]) for t in told):
+            waiting.append(m)
+    roots, rows = {}, {}
+    for m in waiting:
+        if m["folder"] not in roots:
+            try:
+                roots[m["folder"]] = str(obligations._root(m["folder"] or HERE.parent, explicit=True))
+            except ValueError:
+                roots[m["folder"]] = str(m["folder"] or HERE.parent)
+        root = roots[m["folder"]]
+        if root not in rows:
+            obligations.take_in(root)
+            rows[root] = listed_rows(root)
+    matched = {}
+    for root in set(roots.values()):
+        mine = [m for m in waiting if roots[m["folder"]] == root]
+        matched.update({id(m): r for m, r in zip(mine, rows_for(mine, rows[root]))})
+    keep, done_files = [], []
+    for m in waiting:
+        row, root, saved_file = matched.get(id(m)), roots[m["folder"]], Path(m.get("file") or os.devnull)
+        pending = saved_file.suffix == ".json" and saved_file.exists()
+        if not row and not pending and now - m["t"] >= LIST_AFTER_S and not m.get("listed"):
+            m["listed"] = obligations.list_in_background(
+                dict(session_id=m["sid"], transcript_path=m["path"], cwd=m["folder"], prompt=m["text"]), at=m["t"],
+                whose=dict(CLAUDE_PROJECT_DIR=m["folder"], HC_TERMINAL_ID=m["terminal"], CLAUDE_CONFIG_DIR=m["login"]))
+        if now - m["t"] < obligations.SAVED_LATE_S:
+            keep.append(m)
+            continue
+        why, written = [], (row[1].get("written") if row else None)
+        if not row:
+            why.append("not in the ask list after 5 min")
+        elif written and written - m["t"] > obligations.SAVED_LATE_S:
+            why.append(f"in the ask list only after {round((written - m['t']) / 60)} min")
+        if pending and not saved_file.with_suffix(".ledger").exists():
+            why.append("the order ledger has not read it")
+        elif m.get("late") and not why:
+            why.append("recorded more than 5 min after he typed it")
+        if decision_ledger.unanswered([decision_ledger.checkout_of(m["folder"] or root)], m["t"], m["text"]):
+            why.append("merge words with a pull request, and no order, hold or refusal row")
+        if why:
+            start = scrub(" ".join(m["text"].split()[:10]), limit=80)
+            unsent.append([root, f'- chat {m["sid"][:8]} ({m["terminal"] or "no terminal"}, {Path(root).name}) {local(m["t"])}: '
+                                 f'{"; ".join(why)}. Starts: "{start}"'])
+        told.append([m["sid"], m["t"], obligations.message_key(m["sid"], m["text"])])
+        done_files.append(m.get("file"))
+    for path in [*STATE_DIR.glob("prompt-unsaved-*")]:
+        _, _, at, _, terminal = (path.name.split("-", 4) + [""])[:5]
+        unsent.append([str(HERE.parent), f"- {local(int(at) if at.isdigit() else now)}, terminal {terminal or 'unknown'}: a message of his "
+                                         "could not be saved (the hook's write failed); find it in that chat"])
+        done_files.append(str(path))
+    for name in broken:
+        if name not in state.get("broken", []):
+            unsent.append([str(HERE.parent), f"- a saved message cannot be read: state/prompts/{name}"])
+    by_root, held_back = {}, []
+    for root, line in unsent:
+        by_root.setdefault(root, []).append(line)
+    for root, lines in by_root.items():
+        text = ("[from typed watch] Messages of his that are not safely recorded. Look at each in its chat; ask him when an order is "
+                "unclear.\n" + "\n".join(lines[:TOLD_NAMED]))
+        try:
+            gone = send(Path(root), text) is not False
+        except (Exception, SystemExit):  # noqa: BLE001 - nobody there, or no way to them: it stays for the next look
+            gone = False
+        held_back += [[root, line] for line in lines[TOLD_NAMED if gone else 0:]]
+    atomic_file.write_text(file, json.dumps(dict(waiting=keep, offsets={p: offsets[p] for p in chats if p in offsets}, told=told[-500:],
+                                                 unsent=held_back[-200:], broken=broken)), mode=0o600)
+    for path in filter(None, done_files):  # only now: a look that dies before this tells it again, never not at all
+        if not path.endswith(".json"):
+            Path(path).unlink(missing_ok=True)
+    return len(unsent) - len(held_back)
+
+
+def chats_of(folder):
+    """The chat files of one folder, in every login's home: this folder's own directory and no other."""
+    name = re.sub(r"[^A-Za-z0-9]", "-", str(Path(folder).expanduser().resolve()))
+    return [p for home in [PROJECTS, *other_logins()] for p in (home / name).glob("*.jsonl")]
+
+
+def count(since, folders=(), chats=(), now=None):
+    """Every message he typed since `since` in the chats of these folders, and these chat files, against the record of their folders.
+    Agents' messages, hook text, sdk and delegated runs are not his (read_chat); a paste with nothing typed beside it is counted apart."""
+    now = now or time.time()
+    files = {}
+    for folder in folders:
+        files.update({p: str(Path(folder).expanduser().resolve()) for p in chats_of(folder)})
+    for chat in chats:
+        with open(chat, "rb") as f:
+            cwd = next((row["cwd"] for row in map(record_sync.row_of, (line.decode("utf-8", "replace") for line in f)) if row and row.get("cwd")), "")
+        files[Path(chat)] = cwd
+    workers, sends, said, seen = worker_chats(), {}, [], set()
+    for path, folder in sorted(files.items()):
+        if path.stat().st_mtime >= since:
+            said += read_chat(path, since, now, folder, workers, sends)[0]
+    for folder in (str(Path(f).expanduser().resolve()) for f in folders):
+        for mine, _ in codex_chats(folder, since, now):
+            said += [m for m in mine if m["origin_root"] == folder]
+    mine = []
+    for m in sorted(said, key=lambda m: m["t"]):
+        if (round(m["t"]), m["text"]) not in seen and obligations.his_typing(m["text"]) and not m["text"].startswith(sub_brief()) and not typed_by_a_chat(m, sends):
+            seen.add((round(m["t"]), m["text"]))
+            mine.append(m)
+    rows, unread = {}, []
+    roots = {str(obligations._root(f, explicit=True)) for f in {*files.values(), *(str(Path(f).expanduser().resolve()) for f in folders)} if f}
+    for root in sorted(roots):  # two folders of one project share its record: one read
+        rows.update({r[0]: r for r in listed_rows(root, unread)})
+    out = dict(typed=[], pasted=[], unread=unread)
+    for m, row in zip(mine, rows_for(mine, list(rows.values()))):
+        written = row[1].get("written") if row else None
+        state = ("missing" if not row and now - m["t"] >= obligations.SAVED_LATE_S else "waiting" if not row
+                 else "late" if written and written - m["t"] > obligations.SAVED_LATE_S else "recorded")
+        out["pasted" if m.get("pasted") else "typed"].append(dict(m, state=state, timed=bool(written), there=bool(row and row[2])))
+    return out
+
+
+def count_lines(since, got):
+    said = got["typed"]
+    n = lambda *states: sum(m["state"] in states for m in said)  # noqa: E731
+    here = sum(m["state"] in ("recorded", "late") and not m["there"] for m in said)
+    untimed = sum(m["state"] == "recorded" and not m["timed"] for m in said)
+    lines = [f"since {local(since)}: typed {len(said)}, recorded {n('recorded', 'late')}, late {n('late')}, missing {n('missing')}, "
+             f"younger than 5 min {n('waiting')}",
+             f"of the recorded: {here} on this Mac only, not in the database yet; {untimed} with no write time, so nobody knows if late",
+             f"pasted with nothing typed beside it, not counted: {len(got['pasted'])}, of them missing "
+             f"{sum(m['state'] == 'missing' for m in got['pasted'])}"]
+    if got["unread"]:
+        lines.append("database not read for " + ", ".join(Path(r).name for r in got["unread"]) + ": this machine's copy only, which drops "
+                     "closed rows, so some counted missing may be there")
+    lines += [f"{m['state']} {local(m['t'])} {m['sid'][:8]} {Path(m['origin_root']).name} \"{scrub(' '.join(m['text'].split()[:6]), limit=60)}\""
+              for m in said if m["state"] in ("missing", "late")]
+    return "\n".join(lines)
 
 
 DRAWN = 10  # messages a day read again although each has its row
@@ -2005,6 +2331,11 @@ def main(argv=None):
     k.add_argument("--every", type=float, default=EVERY_H, help="hours between two runs")
     k.add_argument("--file", action="store_true")
     sub.add_parser("typed", help="write down one message he just typed, part by part (the prompt hook's JSON on stdin)")
+    sub.add_parser("watch", help="tell the Orchestrator of each message of his that is missing or late")
+    c = sub.add_parser("count", help="every message he typed since a date, against the record: typed, recorded, late, missing")
+    c.add_argument("--since", required=True, help="ISO date or time")
+    c.add_argument("--folder", action="append", default=[], help="a folder whose chats are read; repeat")
+    c.add_argument("--chat", action="append", default=[], help="one chat file; repeat")
     n = sub.add_parser("report")
     n.add_argument("--days", type=float, default=7)
     w = sub.add_parser("works").add_subparsers(dest="action", required=True)
@@ -2038,6 +2369,15 @@ def main(argv=None):
         return works(a)
     if a.cmd == "typed":
         typed(json.load(sys.stdin))
+        return 0
+    if a.cmd == "watch":
+        watch()
+        return 0
+    if a.cmd == "count":
+        since = epoch(a.since)
+        if not since or not (a.folder or a.chat):
+            raise SystemExit("count needs --since <ISO date> and at least one --folder or --chat")
+        print(count_lines(since, count(since, a.folder, a.chat)))
         return 0
     if a.cmd != "run":
         return {"tick": tick, "report": report}[a.cmd](a)

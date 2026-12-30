@@ -709,6 +709,11 @@ def fleet_command(cmd, root, sid):
         def publish(reading):
             print(json.dumps(reading), flush=True)
         def sample_fleet():
+            try:
+                import ask_audit
+                ask_audit.watch()  # the clock that runs while he types nothing: a message of his that is missing or late is told
+            except Exception:  # noqa: BLE001 - the fleet reading goes on; each prompt runs the same watch
+                pass
             alloc.observation_readings(root, publish=publish)
             return ()
         def restarts():

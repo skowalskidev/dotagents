@@ -70,7 +70,8 @@ CONTRACTS: dict[str, dict] = {
     "hooks/prompt-intake.sh": {
         "mission": "Simon's prompt reaches the host within two seconds even when background bookkeeping is slow.",
         "purpose": "Provide a single native UserPromptSubmit entry with a wall-clock deadline.",
-        "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open."],
+        "criteria": ["Sync admission includes startup and process cleanup. Deferred workers do not keep host pipes open.",
+                     "His message is on disk before the deadline can end anything, and it stays there until the ask list and the order ledger both have it, so a killed hook on a busy Mac costs time and never the words; the killed hook starts that pickup itself (hooks/prompt-intake.test.py)."],
     },
     "bin/prompt_hook.py": {
         "mission": "Durable input and completed context reach the session without waiting for maintenance work.",
@@ -2676,6 +2677,7 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Nothing Simon asked is lost or called finished by an agent's word: every ask he typed has a state that proof carries, and an open one has an owner.",
         "purpose": "Lists every ask from the messages he typed, searches pull requests, commits, rows, workers and replies for proof, lets a model name the state and lets code decide whether that proof carries it.",
         "criteria": [
+            "A message of his that is not recorded within five minutes, was recorded later, or holds merge words for a pull request with no row, is told once to the Orchestrator with chat, time and first words, so that he never has to find the gap himself; count reads the chats of the folders it is given against their record (hooks/prompt-intake.test.py).",
             "At most two clauses that worked are to be looked at again at one time: while two looks are owed, a landing asks for no more (bin/ask_audit.test.py).",
             'works keeps one row per clause in state/auditor/clauses.json, apart from the ask lists: a row is works only on a passing event after its live time; its builder cannot mark it, a script-ran, test or registration reading is no event, evidence names a file and line or a time and session, and his quoted words typed again after live time fail it (bin/ask_audit.test.py Works).',
             "Filed asks retain source_message with session and time only, separate from initially empty evidence and an explicit next check. The read-only background switch remains unchanged until its separately reviewed accuracy proof (EveryOpenAskHasAnOwner).",
