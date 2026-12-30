@@ -422,15 +422,16 @@ def my_role(repo):
     return role, role == "orchestrator" and me["address"] in live["tops"] and me.get("scope") == "project" and same, profile
 
 
-def terminal_session(address):
-    """The Claude session that runs in this terminal now, or "" when it cannot be read (another host, no such program)."""
+def terminal_session(address, homes=()):
+    """The Claude session that runs in this terminal now, or "" when it cannot be read (another host, no such program).
+    HOMES: session folders of other logins, for a caller that must find a chat on any of them."""
     import machine_allocator
     import session_park
     import subprocess
     try:
         got = machine_allocator.run_hc(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=5)
         pid = json.loads(got.stdout)["pid"] if got.returncode == 0 else 0
-        return session_park.claude_session([pid, *session_park.descendants(pid)])[0] or "" if pid else ""
+        return session_park.claude_session([pid, *session_park.descendants(pid)], homes)[0] or "" if pid else ""
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return ""
 

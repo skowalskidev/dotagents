@@ -491,6 +491,23 @@ def messages_in(words):
     return {w.strip() for w in (words, *re.findall(r'<hc from=[^>]*>(.*?)</hc>', words, re.S))}
 
 
+def login_folders():
+    """Every profile's own Claude login folder on this machine: a chat on one keeps its records there, not in ~/.claude."""
+    try:
+        import boundaries
+        return [Path(home).expanduser() for home in boundaries.claude_homes()]
+    except (Exception, SystemExit):  # an identity that cannot be read leaves the default folder
+        return []
+
+
+def chat_file(session):
+    """The transcript of this Claude session on any login, or None; WORKER_LIVENESS_PROJECTS names the only folder."""
+    folders = [projects_dir()]
+    if not os.environ.get("WORKER_LIVENESS_PROJECTS"):
+        folders += [home / "projects" for home in login_folders()]
+    return next((path for folder in folders for path in folder.glob("*/" + session + ".jsonl")), None) if session else None
+
+
 def taken(address, text, since, session=None):
     """Does the receiver's own transcript show that it took this text at or after `since`? Its turn number moves only when it comes to rest,
     and one background job keeps it from that: summaries it had read within two minutes counted as lost for nine hours (29 Dec 2026).
@@ -499,8 +516,8 @@ def taken(address, text, since, session=None):
         return False
     if session is None:
         import merge_record
-        session = merge_record.terminal_session(address)
-    path = next(projects_dir().glob('*/' + session + '.jsonl'), None) if session else None
+        session = merge_record.terminal_session(address, [home / "sessions" for home in login_folders()])
+    path = chat_file(session)
     try:
         with open(path, 'rb') if path else open(os.devnull, 'rb') as f:
             size = f.seek(0, os.SEEK_END)
