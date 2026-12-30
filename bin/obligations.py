@@ -2045,6 +2045,26 @@ def unread_smokes(delivery):
     return [f'{n} ({s[:60]})' for n,s in enumerate(delivery.get('smokes') or [],1) if s not in lines]
 
 
+def reread_smokes(common,number):
+    """A pass with no Smoke line on record: read the PR's text once, now, before that is refused. A round of observe_due_products reads it only while it has time, and a line written after the merge
+    was still unread 22 hours later (30 Dec 2026). Returns why it could not be read, else ''."""
+    item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
+               and r.get('landed_at')),None)
+    delivery=(item or {}).get('delivery') or {}
+    if (delivery.get('deploy') or {}).get('state')!='success' or delivery.get('smokes'):
+        return ''
+    import guarded_rollback
+    try:
+        route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+20)
+        smokes=tldr_smokes(route(['api',f"repos/{item['repo']}/pulls/{item['pr']}"]).get('body'))
+    except (OSError,RuntimeError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as error:
+        return type(error).__name__
+    if smokes:
+        with store_lock(common):
+            append_locked(common,dict(t='product-delivery',id=item['id'],deploy=delivery['deploy'],smokes=smokes,no_smoke=''))
+    return ''
+
+
 def product_smoke(root,number,result,evidence,now=None,lines=()):
     """Record what a merged PR's Smoke lines showed on production. A pass needs its deploy to have succeeded."""
     common=product_root(root)
@@ -2054,6 +2074,7 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
     if result=='fail' and not FAULT_WORD.search(evidence):
         raise ValueError('a fail says which it is: "real", "logging fault" or "not known yet", from a second signal our own logging does '
                          'not write (references/git-pr-deploy.md, step 5 of the smoke after a deploy)')
+    unread=reread_smokes(common,number) if result=='pass' else ''
     with store_lock(common):
         item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                    and r.get('landed_at')),None)
@@ -2064,7 +2085,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
         if result=='pass' and not item['delivery'].get('smokes'):
-            raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, wait for the next five-minute reading, then record what it showed')
+            raise ValueError(f'#{number} has no Smoke line on record and its text could not be read now ({unread}): run this again' if unread
+                             else f'#{number} has no Smoke line in its Deploy TLDR (its text was read now): add one, then run this again')
         smokes=(item.get('delivery') or {}).get('smokes') or []
         if lines and not set(lines)<=set(range(1,len(smokes)+1)):
             raise ValueError(f'#{number} has {len(smokes)} Smoke lines: --line takes their numbers from 1')
@@ -2510,6 +2532,10 @@ def observe_due_products(root, deadline):
                 unknown=True
         if not hit:
             values['missing']+=1
+    # A round whose time was up before its first read is no good reading: it says so, and deploy_rows counts it.
+    if tried and not done and not errors:
+        unknown=True
+        errors.append(f'nothing read: the time was up before any of {tried} merges waiting for a reading')
     heartbeat='unknown' if unknown else 'pass'
     values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
@@ -2586,8 +2612,10 @@ def deploy_rows(root, reading, now):
         want['deploy-failed-'+sha[:9]]=(f'The production deploy of {change} failed ({flow}, {sha[:9]})',
                                         f'read its failed run, then repair it forward or revert {change}. It closes by itself on the next good deploy')
     if note.get('fails',0)>=READ_FAILS and now-note['since']>=READ_SILENT_S:
+        step=('the round had no time left: hand this row to the config (the 15 s in bin/scheduled_tasks.py deployed_reading)'
+              if note['why'].startswith('nothing read') else 'run `gh auth status` in this project; when that is good, hand this row to the config')
         want[DEPLOY_SOURCE]=(f"Nobody reads this project's deploys: {note['fails']} rounds in a row failed. Last error: {note['why']}",
-                             'run `gh auth status` in this project; when that is good, hand this row to the config. It closes by itself on the next good reading')
+                             step+'. It closes by itself on the next good reading')
     items=store_state(root)[0]
     held={i for i,r in items.items() if r.get('source')==DEPLOY_SOURCE and r['state'] in ('open','blocked')}
     done={i for i in held-set(want) if (not note if i==DEPLOY_SOURCE else red is not None)}

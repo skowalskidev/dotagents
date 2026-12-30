@@ -2745,12 +2745,14 @@ def delivery_contract():
             ob.product_smoke(root,1,'fail','edge logs 17:08 UTC show no deal step',merged+4*3600)
             check(False,'a failed smoke was recorded without saying whether our own logging is at fault')
         except ValueError as e: check('logging fault' in str(e),f'the refusal does not name the three words: {e}')
-        for number,evidence in ((5,'the screen opened and showed the list'),(1,'ok')):
-            try:
-                ob.product_smoke(root,number,'pass',evidence,merged+4*3600)
-                check(False,f'#{number} passed without a Smoke line or without evidence')
-            except ValueError:
-                pass
+        def refused(number,evidence,at,**read):  # what a pass is told when the text is read at that moment
+            with patch.object(guarded_rollback,'github',**(read or dict(return_value=route))):
+                try: ob.product_smoke(root,number,'pass',evidence,at); return ''
+                except ValueError as e: return str(e) or 'refused'
+        check('its text was read now' in refused(5,'the screen opened and showed the list',merged+4*3600),'#5 passed without a Smoke line')
+        unreadable=refused(5,'the screen opened and showed the list',merged+4*3600,side_effect=subprocess.TimeoutExpired('gh',1))
+        check('could not be read now (TimeoutExpired)' in unreadable,f'an unreadable text was called empty: {unreadable}')
+        check(refused(1,'ok',merged+4*3600),'#1 passed without evidence')
         ob.product_smoke(root,1,'pass','edge logs 17:08 UTC show each of the five steps twice',merged+8*3600)
         check(states()['1']=='closed','a recorded passing smoke left the merge open')
         ob.product_smoke(root,3,'fail','real: edge logs 17:08 UTC show no deal step',merged+8*3600)
@@ -2776,11 +2778,11 @@ def delivery_contract():
         tick(merged+39*3600)
         check([r for r in ob.store_rows(root) if r['t']=='product-delivery']==quiet,'an unchanged reading was written again')
         runs[2]=[run(2,merged)]
-        bodies[5]=body
         tick(merged+40*3600)
+        bodies[5]=body  # written after the last reading: the pass itself reads it, no round comes between
         for number in (2,5):
-            ob.product_smoke(root,number,'pass','edge logs 17:08 UTC show each step twice',merged+40*3600)
-            check(states()[str(number)]=='closed',f'#{number}: a repaired deploy or an added Smoke line could not close')
+            check(refused(number,'edge logs 17:08 UTC show each step twice',merged+40*3600)=='' and states()[str(number)]=='closed',
+                  f'#{number}: a repaired deploy or an added Smoke line could not close')
         flows[:]=[dict(name='tests',path='.github/workflows/tests.yml')]
         named=ids(tick(merged+40*3600+600))
         check('#6 no deploy workflow in its repository' in named and '#6 has no deploy result' not in named,f'a repository without a deploy workflow: {named}')
@@ -3543,6 +3545,13 @@ def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
                 reading=ob.observe_due_products(root,time.monotonic()+30)
                 ob.deploy_rows(root,dict(reading,red=[]),now+n*600)
             return reading
+        with patch.object(ob.time,'time',return_value=now):
+            with patch.object(guarded_rollback,'github',return_value=slow):
+                late=ob.observe_due_products(root,time.monotonic())
+        check((late['tried'],late['read'],late['heartbeat'])==(3,0,'unknown') and late['errors'][0].startswith('nothing read') and not asked,f'a round that read nothing did not say so: {late}')
+        ob.deploy_rows(root,dict(late,red=[]),now)
+        check(json.loads((root/'.context'/'deploy-reading.json').read_text())['fails']==1,'a round that read nothing counted as a good one')
+        (root/'.context'/'deploy-reading.json').unlink()
         firsts=[]
         for n in range(5):
             asked.clear(); got=tick(n,slow); firsts.append(list(asked))
