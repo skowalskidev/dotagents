@@ -708,35 +708,18 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
                       f"{mode}: expired reference did not retry its exact scope once at double budget: {calls}")
 
 
-def test_a_quick_red_ends_the_check_before_the_long_run():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        root = str(repo.config)
-        (repo.config / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
-        times = Path(mod.common_dir(root)) / "agent-config-contract-durations.json"
-        for case, reds, stops in (("green", [[]], False), ("red", [["quick-one"]] * 2, True), ("flake", [["quick-one"], []], False),
-                                  ("another", [["slow-one"]], False), ("slow", None, False), ("unread", [], False), ("full", [], False)):
-            times.write_text("{" if case == "unread" else json.dumps({"quick-one": .4, "slow-one": 300}))
-            calls, answers = [], iter(reds or [])
-            def local(r, *args, timeout):
-                calls.append(args)
-                if reds is None:
-                    raise subprocess.TimeoutExpired(["x"], timeout)
-                red = next(answers)
-                return subprocess.CompletedProcess([], int(bool(red)), "".join(f"FAIL  {c}\n" for c in red), "")
-            passed = subprocess.CompletedProcess([], 0, "PASS  quick-one\n", "")
-            with patch.object(mod, "local_suite", local), patch.object(mod, "run_suite", return_value=passed) as long, \
-                 patch.object(mod, "suite_timeout", return_value=10), patch.object(mod, "recorded_suite_pass", return_value=None), \
-                 patch.object(mod, "record_suite_pass"):
-                try:
-                    mod.contract_suite(root, "tree", affected=None if case == "full" else ["bin/a.py"])
-                    stopped = False
-                except SystemExit:
-                    stopped = True
-            check(stopped is stops and long.called is not stops, f"{case}: stopped {stopped}, long run {long.called}")
-            if case in ("green", "red"):
-                check(calls[0] == ("--affected", "bin/a.py", "--only-id", "quick-one"), f"{case}: ran {calls[:1]}")
-            check(len(calls) == {"unread": 0, "full": 0, "red": 2, "flake": 2}.get(case, 1), f"{case}: {len(calls)} quick runs")
+def test_a_small_fix_waits_for_its_own_tests_and_a_guard_for_all_it_can_break():
+    chosen = ["own-slow", "other-quick", "other-slow", "not-timed"]
+    selection = {"selected": chosen, "own": ["own-slow"]}
+    small = ["own-slow", "other-quick", "not-timed"]
+    with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
+        for files, extra, want in ((["bin/pr_status.py", "README.md"], {}, small), (["hooks/config-contract.test.py"], {}, small),
+                                   (["hooks/config-contract.test.py"], {"running_code_changed": True}, chosen),
+                                   *(([f, "README.md"], {}, chosen) for f in (
+                                       "hooks/secret-echo-guard.py", "settings.json", "rules/spend-approval.md", "bin/decision_ledger.py",
+                                       "bin/human_record.py", "bin/outbound_message.py", "bin/config_db.py", "bin/config-land-check.py"))):
+            got = mod.before_landing("/r", files, dict(selection, **extra))
+            check(got == want, f"{files} {extra}: waits for {got}")
 
 
 def test_mixed_reference_timeout_cannot_revert_a_landing():
@@ -1920,17 +1903,6 @@ def test_a_stacked_unit_is_judged_on_its_own_commits():
         (wt / "high.md").write_text("one\n")
         git(wt, "add", "high.md")
         git(wt, "commit", "-q", "-m", "fix: the unit above")
-        times = Path(mod.common_dir(str(wt))) / "agent-config-contract-durations.json"
-        (wt / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
-        said = subprocess.CompletedProcess
-        for case, kept, answer, code, line in (
-                ("green", '{"quick-one": 0.4}', said([], 0, "PASS  quick-one\n", ""), 0, "none red of 1"),
-                ("no times", "{}", None, 1, "NOT RUN"), ("a bad call", '{"quick-one": 0.4}', said([], 2, "", "usage"), 1, "NOT RUN")):
-            times.write_text(kept)
-            shown = io.StringIO()
-            with patch.object(mod, "local_suite", return_value=answer), patch.object(mod, "receipt_problems", return_value=[]), contextlib.redirect_stdout(shown):
-                check(mod.preview(str(wt), "config-update/stack-low") == code, f"{case}: wrong exit code")
-            check(line in shown.getvalue(), f"{case}: {shown.getvalue()}")
         with patch.object(mod, "receipt_problems", return_value=[]) as judged, contextlib.redirect_stdout(io.StringIO()):
             mod.show_receipts(str(wt), git(wt, "rev-parse", "config-update/stack-low").strip())
         check(set(judged.call_args[0][2]) == {"high.md"}, f"judged with the unit below: {judged.call_args}")
@@ -2953,7 +2925,7 @@ def main():
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_pass_covers_a_shorter_file_list_on_its_own_tree_only,
              test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
-             test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
+             test_a_small_fix_waits_for_its_own_tests_and_a_guard_for_all_it_can_break, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,

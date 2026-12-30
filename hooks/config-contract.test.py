@@ -4060,6 +4060,10 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
     with patch.dict(globals(), CRITERIA=[('runs-obligations', 'asks resurface'), ('runs-setup', 'setup regression')]):
         started = [cid for cid, _ in affected_criteria(['bin/session-reaper.py'],
                                                        {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test})]
+        own = {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test}
+        with patch.dict(globals(), CRITERION_IDS=['runs-obligations', 'runs-setup']):
+            check([own_criteria([f], own) for f in ('bin/obligations.py', 'bin/obligations.test.py', 'bin/session-reaper.py')]
+                  == [['runs-obligations']] * 2 + [[]], "a small fix waits for its own test, and for no other program's")
         check(started == ['runs-obligations'], f'a program the tested module starts must select its criterion, and only that: {started}')
     # 28 Dec 2026: four changed lines in this file ran all 187 before a landing, on a server that then stood still.
     before = ('import os\nCRITERIA = [("a-one", "one"), ("b-two", "two")]\nLIMIT = 3\ndef helper(): return LIMIT\ndef check_a_one(): helper()\n'
@@ -4748,6 +4752,14 @@ def affected_criteria(files: list[str], checks: dict) -> list:
     return chosen
 
 
+def own_criteria(files: list[str], checks: dict) -> list:
+    """Of the affected criteria, those that run a changed file's own test, whose own code changed, or that read many files at once."""
+    tests = {t for f in map(Path, files) for t in ((f.name,) if TEST_FILE_RE.fullmatch(f.name) else (f.stem + ".test.py", f.stem + ".test.sh"))}
+    own = changed_checks(checks, suite_before()) or set() if any(f.endswith("hooks/config-contract.test.py") for f in files) else set()
+    return [cid for cid in CRITERION_IDS if cid in own or any(a in cid for a in AFFECTED_ALWAYS)
+            or tests & {Path(t).name for t in TEST_FILE_RE.findall(inspect.getsource(checks[cid.replace("-", "_")]))}]
+
+
 def _run_test_text(src: str) -> str:
     """The text of each *.test.py/.test.sh a criterion's check names, so a module those tests copy into a temp
     fixture (shutil.copy2(SOURCE / '<module>')) selects the criterion (the fix for f8664eff, reverted 68be623c)."""
@@ -4841,6 +4853,7 @@ def main() -> int:
     if args.selection_json:
         ours = any(f.endswith("hooks/config-contract.test.py") for f in args.affected or [])
         print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected],
+                          "own": own_criteria(args.affected or [], checks),
                           "running_code_changed": ours and changed_checks(checks, suite_before()) is None}))
         return 0
     if not selected:
@@ -4966,6 +4979,7 @@ def check_stop_needs_only_human_answer():
 
 
 if __name__ == "__main__":
-    run_in_background_priority()
+    if "--selection-json" not in sys.argv:  # it only reads, and a landing waits for it: 34 s at that priority under load, 3 s without
+        run_in_background_priority()
     with isolated_tmpdir():
         sys.exit(main())

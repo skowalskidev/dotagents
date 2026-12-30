@@ -4,10 +4,8 @@
 The config repo's standing authorization (rules/self-healing-config.md) covers landing a validated
 repair with no question. This script verifies the reviewed head before pushing:
 
-  0. --check           before queuing: private details, secret scan and the affected criteria on the branch's own tree. The
-                       pass is recorded; the landing reuses it only when the merged tree is that same tree.
-     --preview         about a minute, before queuing: this unit's own texts and the quick checks. `--on <branch>` names the
-                       unit it stands on.
+  0. --check           only for a branch that waits for the human: the landing's checks on its own tree. The pass is recorded; the
+                       landing reuses it when the merged tree is that same tree.
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
                        the checks below WITHOUT the landing lock; then, holding the lock only to land,
@@ -42,7 +40,7 @@ Checks, all on the exact HEAD that will be pushed:
   - the reviewed hash matches the diff after that merge, so a later edit, or a main change that
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
-  - the contract criteria the diff affects pass (hooks/config-contract.test.py --affected <files>);
+  - the diff's own tests and the quick criteria it affects pass, all it affects for a guard (before_landing);
     the full suite runs after the landing (trunk-based: each unit lands on its own), coalesced: the
     landing is recorded in <git-common-dir>/agent-config-postmerge-pending.json and one run
     (--post-merge-pending, low priority) covers every pending landing on the newest sha. Under the
@@ -1353,6 +1351,7 @@ def _suite_under_lock(root, extra, timeout):
         return suite_result([plan], {}, 2)
 
     if "--affected" in extra:
+        selected = before_landing(root, extra[1:], selection)  # contract_suite names the files, and nothing after them
         record_selection(root, len(selected), len(catalog), selection.get("running_code_changed"))
 
     # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
@@ -1654,43 +1653,20 @@ def check_branch(root, remote, base):
     return 0
 
 
-QUICK_S, QUICK_RUN_S = 2.0, 120
+QUICK_S = 10  # seconds on a runner
 
 
-def quick_first(root, *extra):
-    """The selected criteria that took at most QUICK_S last time run here first, and a real red ends the check. 91 of 135 are that
-    short, 32 s together; 11 of 43 red landings had one of them red and still waited for the long run, 11 minutes at the median
-    (2026-12-25), one of them 30 minutes for a text one byte too long. A slow or unreadable quick run decides nothing."""
-    try:
-        with open(os.path.join(common_dir(root), "agent-config-contract-durations.json"), encoding="utf-8") as kept:
-            quick = sorted(cid for cid, seconds in json.load(kept).items() if 0 <= float(seconds) <= QUICK_S)
-    except (OSError, ValueError, TypeError, AttributeError, SystemExit):  # common_dir ends the program outside a repository
-        return
-    if not quick or not supports_exact_ids(root):
-        return
-    try:
-        first = local_suite(root, *extra, *criterion_args(quick, True), timeout=QUICK_RUN_S)
-        red = [cid for cid in failed_criteria(first, root) if cid in quick] if first.returncode else []
-        again = local_suite(root, *criterion_args(red, True), timeout=QUICK_RUN_S) if red else None
-        red = [cid for cid in failed_criteria(again, root) if cid in red] if again is not None and again.returncode else []
-    except subprocess.TimeoutExpired:
-        note("the quick checks took too long here; the full run decides")
-        return
-    if first.returncode and not failed_criteria(first, root):
-        return
-    if red:
-        sys.stderr.write(again.stdout[-4000:] + again.stderr[-2000:])
-        fail(f"a quick check is red, so the long run was not started: {', '.join(red)}")
-    return len(quick)
-
-
-def preview(root, below):
-    """Exit code: 0 when what HEAD adds to `below` holds no private detail and no quick check is red. On 26 Dec 2026 a stack
-    of five units stopped the queue four times for faults this finds in a minute."""
-    problems = show_receipts(root, git(root, "merge-base", below, "HEAD"))
-    ran = quick_first(root)
-    print(f"quick checks: none red of {ran}" if ran else "quick checks: NOT RUN (no times on record, or too slow here)")
-    return 0 if ran and not problems else 1
+def before_landing(root, files, selection):
+    """The criteria a change waits for: those that run its own tests, and of the others it can break the ones that take seconds. The
+    rest runs once after the landing, with its undo. A change to what guards money, access, secrets, production, messages, the merge
+    word or data (RUNS_ALONE and the nightly run's own lists), or to the code that runs the checks, waits for all it can break."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import nightly_landing
+    guards = nightly_landing.RULES - {"hooks/config-contract.test.py"} | {f"bin/{name}.py" for name in nightly_landing.APPROVALS}
+    if selection.get("running_code_changed") or any(RUNS_ALONE.fullmatch(f) or f in guards for f in files):
+        return selection["selected"]
+    took, own = github_seconds(root), set(selection.get("own", selection["selected"]))
+    return [cid for cid in selection["selected"] if cid in own or took.get(cid, 0) <= QUICK_S]
 
 
 def show_receipts(root, start):
@@ -1719,8 +1695,6 @@ def contract_suite(root, tree, affected=None):
             note(f"contract suite already passed on tree {tree[:12]} ({seen.get('by', 'unknown')} at "
                  f"{seen.get('at', 'an unknown time')}); not run again")
             return
-    if affected:
-        quick_first(root, *extra)
     load1, cpus = host_load()
     budget = suite_timeout(load1, cpus)
     try:
@@ -2021,9 +1995,11 @@ POST_PENDING_LOCK = "agent-config-postmerge-pending.lock"
 # unverified, so main is never unverified for long under a constant queue.
 POST_MAX_PENDING = 5
 POST_MAX_AGE_S = 30 * 60  # also the longest one waits for a fix that is still coming (orchestrator order, 23 Dec 2026)
-# A change to a guard, the landing step or the ask recorder gets a full run of its own: nothing shares it.
+# A change to a guard, the landing step, the ask recorder, his word, a message, a secret or stored data: all it can break runs before
+# the landing (before_landing), and its full run starts at once.
 RUNS_ALONE = re.compile(r"hooks/[\w-]*(guard|gate)[\w-]*\.(py|sh)|hooks/intent-ledger\.sh|settings\.json|dotfiles/secret-scan\.sh"
-                        r"|bin/(config-land-check|config_land_queue|intent_intake)\.py")
+                        r"|bin/(config-land-check|config_land_queue|intent_intake|human_record|merge_record|monitoring_only|outbound_message"
+                        r"|set_secret|config_db(_\w+)?|record_sync|item_sync)\.py")
 
 
 @contextlib.contextmanager
@@ -2076,7 +2052,7 @@ def post_merge_due(pending, queued, now=None, coming=(), alone=()):
     """Why one shared full run should start now, or '' to keep landing or waiting. It starts when nothing is queued
     and no fix is coming (`coming`: branches just finished), at POST_MAX_PENDING landings
     (AGENT_LAND_POST_MERGE_MAX_PENDING), when the oldest is POST_MAX_AGE_S old (AGENT_LAND_POST_MERGE_MAX_AGE_S), or
-    when `alone` names files of the newest or the next landing that share no run. bin/config_land_queue.py's marshal
+    when `alone` names files of the newest landing that wait for no other. bin/config_land_queue.py's marshal
     asks before each landing."""
     if not pending:
         return ""
@@ -2432,7 +2408,6 @@ def main():
     mode.add_argument("--diff", action="store_true", help="print the landing diff and its sha256")
     mode.add_argument("--check", action="store_true",
                       help="before queuing: receipts, secret scan and the affected criteria on this branch, recorded")
-    mode.add_argument("--preview", action="store_true", help="before queuing: own receipts and the quick checks, about a minute")
     mode.add_argument("--reviewed", metavar="SHA256", help="the --diff hash you read in full; lands it")
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
     mode.add_argument("--post-merge-pending", action="store_true",
@@ -2441,7 +2416,6 @@ def main():
                       help="print each lock's holder, last progress and whether its lease is stale (read-only)")
     mode.add_argument("--suite-part", metavar="I/N", help="on a GitHub runner: run that share of the suite (.github/workflows/suite.yml)")
     ap.add_argument("--carrier", metavar="SHA", help="with --suite-part: the pushed commit that names what to run")
-    ap.add_argument("--on", metavar="BRANCH", help="with --preview: the unlanded unit this one stands on (default: main)")
     ap.add_argument("--before", metavar="SHA", help="with --post-merge: main before that landing")
     ap.add_argument("--from-marshal", action="store_true",
                     help="with --post-merge-pending: the marshal decided to run it now (bin/config_land_queue.py)")
@@ -2481,9 +2455,6 @@ def main():
 
     if args.check:
         return check_branch(root, args.remote, base)
-
-    if args.preview:
-        return preview(root, args.on or base)
 
     if args.diff:
         git(root, "fetch", "--quiet", args.remote, "main")
