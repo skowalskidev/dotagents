@@ -3893,7 +3893,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         ruled = typed_out | {n for n, _ in order_numbers(prompt)}
         no_order(root, session, [n for n in each if n in unread or n in found and (n in typed_out if found[n][0] == "none" else found[n][0] != "hold" and n not in ruled - stopped)], said_whole)
         if got and found:  # his word on a number is read above
-            got = {**got, "data": {"decisions": [d for d in got["data"].get("decisions") or [] if isinstance(d, dict) and str(d.get("target")) not in each
+            got = {**got, "data": {"decisions": [d for d in (got.get("data") or {}).get("decisions") or [] if isinstance(d, dict) and str(d.get("target")) not in each
                                                  and not _typed().PR_NUMBERS_RE.search(str(d.get("quote") or ""))]}}
     _record_finish_line(root, payload, prompt, {n for n, _ in aside} | set(unread))  # the command he typed is an order in itself
     retract(root, prompt)
