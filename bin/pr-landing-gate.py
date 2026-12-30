@@ -1634,10 +1634,6 @@ VALUE_PARTS = ("Paid paths", "payment or entitlement path", "ship-verify-with-pr
 NO_AGENT_PARTS = VALUE_PARTS + ("open blocking result",)
 
 
-def value_rows(texts):
-    """The rows of money, access or data: the only ones his own merge order does not carry past a merge (bin/merge_record.py)."""
-    return [t for t in texts if t.split(":", 1)[0] in VALUE_ROWS or any(part in t for part in VALUE_PARTS)]
-
 def no_agent_rows(texts):
     return [t for t in texts if t.split(":", 1)[0] in NO_AGENT_ROWS or any(part in t for part in NO_AGENT_PARTS)]
 

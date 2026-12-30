@@ -13,7 +13,7 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (2.1 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (2.0 KB: checks, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (0.4 KB: visual, merge)
-- `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.0 KB: design, merge)
+- `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.1 KB: design, merge)
 - `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (0.3 KB: merge)
 - `~/.agents/worker-pages/end.md`: before your last report and the cleanup (0.5 KB: cleanup)
 - `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (3.8 KB)

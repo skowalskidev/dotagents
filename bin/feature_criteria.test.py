@@ -152,27 +152,6 @@ class FeatureCriteria(unittest.TestCase):
         self.proof(['second'],feature='second')
         self.assertIn('PASS',f.check(self.repo,required=True))
 
-    def test_a_merge_rechecks_a_later_accepted_clause_after_an_earlier_gate_pass(self):
-        self.seed()
-        self.proof(['1965.2'])
-        script=Path(__file__).resolve().parents[1]/'hooks/merge-record-guard.py'
-        spec=importlib.util.spec_from_file_location('feature_merge_guard',script)
-        guard=importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(guard)
-        head=self.git('rev-parse','HEAD')
-        merge='gh pr merge 1965 -R o/shop --match-head-commit '+head
-        with patch.dict(os.environ,{'AGENT_ORCHESTRATOR_LOG':str(self.root/'log.jsonl')}):
-            import merge_record
-            for source in ('gate','stages'):
-                merge_record.add(dict(repo='o/shop',branch='main',head=head,source=source,tier='light',result='PASS'))
-            nested=self.repo/'site'/'web'
-            nested.mkdir(parents=True)
-            self.assertEqual(guard.held(merge,str(self.repo))+guard.held(merge,str(nested)),[])
-            f.capture(self.repo,dict(feature='story-video',pr='pr:1965',parents=[],criteria=[self.watch]))
-            problems=guard.held(merge,str(self.repo))
-            self.assertEqual(guard.held(merge,str(self.root)),[],'not checked out there: the PASS stands')
-        self.assertIn('followup.watch',' '.join(problems))
-
     def hook(self,*args):
         return subprocess.run(['bash',str(Path(__file__).resolve().parents[1]/'hooks/intent-ledger.sh'),*args],
                               cwd=self.repo,env=self.env,text=True,capture_output=True)

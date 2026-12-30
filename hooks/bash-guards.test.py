@@ -134,15 +134,6 @@ class Runner(unittest.TestCase):
         time.sleep(2.5)
         self.assertFalse(mark.exists())
 
-    def test_every_command_the_merge_guard_judges_starts_it(self):
-        spec = importlib.util.spec_from_file_location("merge_guard", HERE / "merge-record-guard.py")
-        merge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(merge)
-        words = next(h["own_start"] for h in bg.catalog() if "merge-record-guard" in h["command"])
-        for text in ("gh pr merge 7", "gh api -X PUT repos/a/b/merges", "enqueuePullRequest", "mergePullRequest", "enablePullRequestAutoMerge", "gh api graphql"):
-            self.assertTrue(merge.MAYBE.search(text) and bg.re.search(words, text, bg.re.I), text)
-        self.assertFalse(bg.re.search(words, "git status && ls", bg.re.I))
-
     def test_guards_do_not_see_each_other(self):
         first = self.guard("first.py", "import json as j; j.dumps = None; os.environ['LEAK'] = '1'; os.chdir('/')")
         second = self.guard("second.py", "time.sleep(.2); print(json.dumps([os.environ.get('LEAK'), os.getcwd()]))")

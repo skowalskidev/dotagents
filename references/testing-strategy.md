@@ -347,23 +347,14 @@ order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
 round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still fails that gate (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
-**DO run the merge at once on his order for that pull request, whatever the record lacks:** `hooks/merge-record-guard.py` lets it
-through with one line and one `merge-note` row when no check ran, it ran on another commit, rows are open, the tier is too low or
-a check outside money, access and data failed. The line names a failure first, and the open rows become a row of the area that
-runs the checks. Only this still holds it: changed files that touch money, access or data, with a seen failure or an open
-finding. Missing evidence (a video, a walk of the old app, pictures, no result at all) and the name of a row never hold. Run the command it names at once.
-**DO begin the reason of a BLOCKED stage record with what it means:** "Failed: <what>", or "Nothing failed." and then only the "Not run:" list. With neither it counts as a failure on money, access or data.
-An order for a class of changes, or none, changes nothing. His newest order for the pull request decides. It waits only for what a
-record says: the condition the intake wrote down, met by the PASS on this commit whatever he names, or every other pull request he
-puts before this one by number, met by its merge; numbers in an order nobody can read wait for the PASS, with an alert. A closed list of
-phrases is no condition ("as soon as possible", "when you can", "if possible", "even if the checks fail", "before #N", "and make sure
-it is live", "and after deploy <next step>": `IDIOM` in `bin/decision_ledger.py`) when nothing but plain words of the order stands beside it. An order
-counts only for the repository its link names, else the project he typed it in, from whichever folder the merge runs. Each hold on his
-order leaves a `merge-order-held` row and tells the config lead at once; that open row closes by itself once the merge is seen. `HIS_ORDER_HOLDS` in `bin/merge_record.py` turned to
-False makes every such hold a note plus an alert.
-TEST: the daily count names each such merge, and its row closes on the checks, never on the merge; no held order names a word of his
-as its only reason (`hooks/merge-record-guard.test.py` `WhatHisWordsSay`).
-Source: his order of 25 Dec 2026: a missing record is a note, never a stop, but for money, access and data.
+**DO queue a pull request he ordered as soon as GitHub's checks are green, each one alone:** no missing check, row or record of ours holds
+it, and no program does. What is still open is finished after the merge. A condition or a pull request that he puts before the merge in
+his own words stands on the order row (`decision_ledger.py list`): keep it. An order counts only for the repository its link names,
+else the project he typed it in.
+**DO obey his later "stop" or "hold #N" yourself:** no program reads his words for one. Take the pull request out of the queue, end the
+order with `decision_ledger.py cancel <id> --reason "<his words>"`, and pass it on to a worker on another machine.
+TEST: 0 ordered pull requests with green checks outside the queue for more than a minute.
+Source: his order of 30 Dec 2026: the merge guard goes, GitHub's own rule is the guard.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
 screens keep their proof. TEST: 0 films started after his merge word for anything else.
 Source: his order of 25 Dec 2026, "no redundant day long tasks".
