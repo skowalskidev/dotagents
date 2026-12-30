@@ -41,6 +41,10 @@ command lines, a printenv of a secret-looking name) only MIGHT print a value, so
 whether this exact command's output can carry one; ok clears the keyword hit. A definite printer
 (`gh auth token`, `stripe config --list`, ...) is never sent: its job is to print the value. No verdict
 (timeout, error, CLAUDE_HAIKU_JUDGE=off) keeps the deny: this guard fails CLOSED on the judgement.
+
+TWO READINGS: find_violation decides first. Only what it lets through gets the finer reading (`fine`: an environment beside harmless
+columns, a list that a typed program or a `read` prints again, a command word that `$(which ps)` spells). So the finer one can add a
+stop but never take one away, and an error in it leaves the first answer standing.
 """
 
 import itertools
@@ -327,45 +331,66 @@ def _cluster_has(args, letters):
     return any(re.fullmatch(r"-[A-Za-z]+", a) and any(ch in a[1:] for ch in letters) for a in args)
 
 
-def _ps_prints(args):
-    """What ps prints beside metadata: "the environment" (`e` without a dash, `-E` on a Mac, also beside harmless columns), "command arguments"
-    (where a launcher key can sit) unless -c limits the command column to the executable name or every -o/-O list names only
-    argument-free fields, else "". Options: https://man7.org/linux/man-pages/man1/ps.1.html and ps(1) of macOS."""
-    specs, others, adds, name_only, skip = [], [], False, False, False
+def _ps_prints_arguments(args):
+    """ps prints each process's full argument list (where a launcher key can sit) unless -c limits the
+    command column to the executable name or every -o/-O list names only argument-free fields."""
+    specs, adds, name_only, skip = [], False, False, False
     for i, a in enumerate(args):
         if skip:
             skip = False
             continue
-        after = args[i + 1] if i + 1 < len(args) else ""
+        m = re.fullmatch(r"-([A-Za-z]*?)([oO])(.*)", a)
+        if m:
+            name_only = name_only or "c" in m.group(1)
+            adds = adds or m.group(2) == "O"
+            if m.group(3):
+                specs.append(m.group(3))
+            else:
+                specs.append(args[i + 1] if i + 1 < len(args) else "")
+                skip = True
+        elif re.fullmatch(r"-[A-Za-z]+", a) and "c" in a[1:]:
+            name_only = True
+    if name_only:
+        return False
+    if adds or not specs:
+        return True  # default columns end in the full command line
+    fields = {f.split("=")[0].strip().lower() for spec in specs for f in re.split(r"[,\s]+", spec) if f}
+    return bool(fields & {"command", "args", "cmd"})
+
+
+def _ps_hides(args):
+    """What _ps_prints_arguments misses: "the environment" (`e` without a dash, `-E` on a Mac, the environ column) or "command arguments"
+    (a column list in another spelling: `args:200`, `%a`, `--format args`, `o args`), else "".
+    Options: https://man7.org/linux/man-pages/man1/ps.1.html and ps(1) of macOS."""
+    specs, value = [], False
+    for a, after in zip(args, [*args[1:], ""]):
+        if value and not a.startswith("-"):
+            value = False
+            continue
+        value = False
         if a.startswith("--"):
-            name, given, value = a[2:].partition("=")
-            skip = not given and name in PS_LONG and (name == "sort" or not after.startswith("-"))
-            if name == "format":
-                others.append(value if given else after)
+            name, given, said = a[2:].partition("=")
+            value = not given and name in PS_LONG
+            specs += [said if given else after] * (name == "format")
             continue
         dash = a.startswith("-")
-        for k, letter in enumerate(a[dash:], dash + 1):
-            if letter == ("E" if dash else "e"):
-                return "the environment"
-            if not letter.isalpha():
-                break
-            if letter in ("pUuGgtCsqoO" if dash else "pUtqkoO"):  # it takes a value: the rest of the word, or the next one
-                skip = not a[k:] and (letter in "oO" and dash or not after.startswith("-"))
-                if letter in "oO":
-                    adds = adds or letter == "O"
-                    (specs if dash else others).append(a[k:] or after)
-                break
-            name_only = name_only or (dash and letter == "c")
-    fields = {re.split("[=:]", f)[0].strip().lower() for spec in specs + others for f in re.split(r"[,\s]+", spec) if f}
+        letters = re.match(r"[A-Za-z]*", a[dash:])[0]
+        before, listed, _ = re.split("([oO])", letters + "o", maxsplit=1)
+        if ("E" if dash else "e") in re.split("[pUuGgtsq]" if dash else "[pUtqk]", before)[0]:
+            return "the environment"
+        if before != letters:
+            rest = a[dash + len(before) + 1:]
+            specs.append(rest or after)
+            value = not rest
+        else:
+            value = letters[-1:] in tuple("pUuGgtsqC" if dash else "pUtqk")
+    fields = {re.split("[=:]", f)[0].strip().lower() for spec in specs for f in re.split(r"[,\s]+", spec) if f}
     if "environ" in fields:
         return "the environment"
-    if name_only:
-        return ""
-    # without a list the default columns end in the full command line
-    return "command arguments" if adds or not specs or fields & {"command", "args", "cmd"} or "%a" in "".join(specs + others) else ""
+    return "command arguments" if fields & {"command", "args", "cmd"} or "%a" in "".join(specs) else ""
 
 
-def classify(words, env_bare):
+def classify(words, env_bare, fine=False):
     """Return (what, instead, stream, narrowing) when the command prints a credential, else None.
     stream is 'stdout', 'stderr' (security -g) or 'both' (stripe listen); narrowing marks env dumps, where a grep/cut that
     narrows the output to non-secret names counts as consumed."""
@@ -439,7 +464,7 @@ def classify(words, env_bare):
                     "no arguments), or pgrep -f <pattern> for PIDs only "
                     "(references/dev-server-hygiene.md § Private process inspection)", "stdout", False)
     elif cmd == "ps":
-        shown = _ps_prints(args)
+        shown = "command arguments" if _ps_prints_arguments(args) else fine and _ps_hides(args)
         if shown:
             return ("ps with " + shown,
                     "ps -p <pid> -o pid=,ppid=,pgid=,comm=, or pgrep -l <name> "
@@ -459,7 +484,8 @@ def _named(cmd):
     words, env_bare = effective(cmd.texts())
     if not words or DYN not in words[0]:
         return words, env_bare
-    inner = cmd.substs[sum(w.count(DYN) for w in cmd.texts()) - sum(w.count(DYN) for w in words)]
+    at = sum(w.count(DYN) for w in cmd.texts()) - sum(w.count(DYN) for w in words)
+    inner = cmd.substs[at] if at < len(cmd.substs) else []  # none: the text of a `bash -c` whose own substitution is read elsewhere
     said = inner[0].texts() if inner else []
     if said[:2] == ["command", "-v"]:
         said = said[1:]
@@ -488,7 +514,7 @@ def _redirect_hides(cmd, stream):
 
 def _pipe_continues(nxt_cmd, narrowing):
     """Does the next stage of a pipeline pass the value through to the transcript?"""
-    words, _ = _named(nxt_cmd)
+    words, _ = effective(nxt_cmd.texts())
     if not words:
         return False
     base, args = os.path.basename(words[0]), words[1:]
@@ -523,9 +549,15 @@ def _loop_prints(cmds, j):
                and any(shown.search(w) for w in cmds[k].texts() + [target for _, _, target in cmds[k].redirs]) for k in range(j + 1, end))
 
 
-def echoed(cmds, idx, stream, narrowing, parent_echoed, listing=False):
-    """Does the output of cmds[idx] reach the transcript? LISTING: it is a process list, which nobody needs to hand to a program, so
-    one that a typed program or a `read` prints again counts too, as long as every stage before passed whole lines on."""
+def _names_only(cmd):
+    """`grep -oE '^NAME='` behind an environment, one variable a line: it prints names."""
+    words = cmd.texts()
+    return words[:1] == ["grep"] and _cluster_has(words[1:], "o") and bool(re.fullmatch(r"\^[\w()|\[\]?*+-]*=", words[-1]))
+
+
+def echoed(cmds, idx, stream, narrowing, parent_echoed, fine=False):
+    """Does the output of cmds[idx] reach the transcript? FINE: it is a process list, which nobody needs to hand to a program, so one
+    that a typed program or a `read` prints again counts too, as long as every stage before passed whole lines on."""
     if not parent_echoed:
         return False
     if stream == "both":
@@ -535,12 +567,14 @@ def echoed(cmds, idx, stream, narrowing, parent_echoed, listing=False):
     merged = any(fd == "2" and op == ">&" and t == "1" for fd, op, t in first.redirs)
     if stream == "stderr" and not merged:
         return not _redirect_hides(first, "stderr")  # a pipe carries stdout only
-    j, whole = idx, listing
+    j, whole = idx, fine
     while True:
         cmd = cmds[j]
         if _redirect_hides(cmd, stream if j == idx else "stdout"):
             return False
         if cmd.op in ("|", "|&") and j + 1 < len(cmds):
+            if fine and _names_only(cmds[j + 1]):
+                return False
             if not _pipe_continues(cmds[j + 1], narrowing) and not (whole and _typed_program(cmds[j + 1])):
                 return whole and _loop_prints(cmds, j + 1)
             j += 1
@@ -564,61 +598,67 @@ def shell_body(words):
     return None
 
 
-def find_violation(cmds, parent_echoed=True, depth=0, parent_listed=True):
-    """PARENT_LISTED: whether a process list printed here would be seen, when these commands are part of another one."""
+def find_violation(cmds, parent_echoed=True, depth=0, fine=False, listed=True):
+    """FINE is the finer reading; LISTED then says whether a process list printed here would be seen (echoed)."""
     if depth > 6:
         return None
     for idx, cmd in enumerate(cmds):
-        words, env_bare = _named(cmd)
-        hit = classify(words, env_bare)
-        listing = bool(hit) and hit[0].startswith(("pgrep -f", "ps with"))
-        if hit and echoed(cmds, idx, hit[2], hit[3], parent_listed if listing else parent_echoed, listing):
+        words, env_bare = _named(cmd) if fine else effective(cmd.texts())
+        hit = classify(words, env_bare, fine)
+        listing = fine and bool(hit) and hit[0].startswith(("pgrep -f", "ps with"))
+        if hit and echoed(cmds, idx, hit[2], hit[3], listed if listing else parent_echoed, listing):
             return hit
-        seen = [echoed(cmds, idx, "stdout", False, parent_echoed), echoed(cmds, idx, "stdout", False, parent_listed, True)]
+        cmd_echoed = echoed(cmds, idx, "stdout", False, parent_echoed)
+        cmd_listed = fine and echoed(cmds, idx, "stdout", False, listed, True)
         body = shell_body(words)
         if body:
-            found = find_violation(parse(body), seen[0], depth + 1, seen[1])
+            found = find_violation(parse(body), cmd_echoed, depth + 1, fine, cmd_listed)
             if found:
                 return found
-        if not words or os.path.basename(words[0]) not in ECHOERS:
-            seen = [False, False]
+        printed = bool(words) and os.path.basename(words[0]) in ECHOERS
         for inner in cmd.substs:
-            found = find_violation(inner, seen[0], depth + 1, seen[1])
+            found = find_violation(inner, printed and cmd_echoed, depth + 1, fine, printed and cmd_listed)
             if found:
                 return found
     return None
 
 
+def finer_violation(cmds):
+    """What only the finer reading sees, else None; also None when it fails."""
+    try:
+        return find_violation(cmds, fine=True)
+    except Exception:
+        return None
+
+
 PAT = r"""(?P<pat>'[^'\n]*'|"[^"$`\\\n]*"|[^\s|;&<>$`'"()]+)"""
-PGREP_FULL = re.compile(r"^\s*pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT + r"\s*$")
-PS_GREP = re.compile(r"^\s*ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT
-                     + r"\s*(?:\|\s*grep\s+-v\s+grep\s*)?$")
-STEP = re.compile(r"(?:^|&&|\|\||[;(\n])\s*(?P<find>pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT
-                  + r"|ps\s+(?:-?auxw*|-efw*|-axww)\s*\|\s*grep\s+(?:-[iF]+\s+)?" + PAT.replace("<pat>", "<pat2>")
-                  + r"(?:\s*\|\s*grep\s+-v\s+grep)?)(?=\s*(?:$|[;|&)\n]))")
-SAFE_LIST = "pgrep {flags} {pat} | paste -sd, - | xargs -I{{}} ps -o pid=,ppid=,etime=,ucomm= -p {{}}"
+FIND = (r"(?P<find>pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT
+        + r"|ps\s+(?=-|aux)-?(?P<form>aux|ef|axww)w*\s*\|\s*grep\s+(?P<options>-[iF]+\s+)?" + PAT.replace("<pat>", "<pat2>") + r"(?:\s*\|\s*grep\s+-v\s+grep)?)")
+FULL = re.compile(r"^\s*" + FIND + r"\s*$")
+STEP = re.compile(r"(?:^|&&|\|\||[;(\n])\s*" + FIND + r"(?=\s*(?:$|[;|&)\n]))")
+SAFE_LIST = "pgrep {flags} {pat} | paste -sd, - | xargs -I{{}} ps -o {columns} -p {{}}"
+# Every column stays where the typed command has it, so a later `awk '{print $2}'` still reads the process's own number: only the arguments
+# become the short program name and the start time becomes the age. `ucomm`, as `comm` on a Mac can be a title the process gave itself.
+COLUMNS = {"aux": "user=,pid=,pcpu=,pmem=,vsz=,rss=,tt=,stat=,etime=,time=,ucomm=", "ef": "user=,pid=,ppid=,pcpu=,etime=,tt=,time=,ucomm=",
+           "axww": "pid=,tt=,time=,ucomm=", None: "pid=,ucomm=,ppid=,etime="}
 PLAIN = re.compile(r"(?:[\w /:@=,.-]|\\\.|\[\w\]|(?<!^)\|(?!$))+", re.A)  # a pattern that means the same to grep and to pgrep
 ALL = re.compile(r"-auxw*|-[AaefhjlmrvwxX]*o?|[aefhjlmruvwxX]+")  # options of ps that pick no process by its id, user or terminal
+KEYLIKE = re.compile(r"(?=[\w+/-]*\d)(?=[\w+/-]*[A-Za-z])[\w+/-]{20,}|\b(?:[spr]k|gh[a-z]|whsec|xox[a-z])[_-]|\bAKIA")
 
 
-def _columns_kept(rest):
-    """False when a stage behind the list may read a column: the private list has others, and the second one is the parent, not the pid."""
-    rest = rest.lstrip(" \t)")
-    if rest[:1] != "|" or rest[:2] == "||":
-        return True
-    stages = parse(rest)
-    last = next((k for k, cmd in enumerate(stages) if cmd.op not in ("|", "|&")), len(stages) - 1)
-    return all(cmd.texts()[:1] and cmd.texts()[0] in ("grep", "egrep", "head", "tail", "wc", "cat") for cmd in stages[:last + 1])
+def _private(m):
+    """The private list for one search that FIND read. grep's "or" is `\\|`, that of pgrep `|`."""
+    return SAFE_LIST.format(flags="-if" if "i" in (m["options"] or "") else "-f", pat=m["pat"] or m["pat2"].replace("\\|", "|"), columns=COLUMNS[m["form"]])
 
 
 def safe_process_listing(command):
     """The private form of the two process searches agents reach for first, or None. `pgrep -fl X` and
     `ps aux | grep X` print every match's full argument list (where tokens live); the rewrite keeps the same
-    full-command match through `pgrep -f` and prints pid, parent, age and executable only. A search inside
+    full-command match through `pgrep -f` and prints the same columns with the short program name for the arguments. A search inside
     quotes, beside a heredoc or in an unusual form returns None and keeps the deny."""
-    m = PGREP_FULL.match(command) or PS_GREP.match(command)
+    m = FULL.match(command)
     if m:
-        return SAFE_LIST.format(flags="-f", pat=m.group("pat"))
+        return _private(m)
     # As one step of a longer command: each search that starts a step outside quotes gets the same private form in braces.
     if "<<" in command:  # the match could sit in text that is only written
         return None
@@ -626,24 +666,22 @@ def safe_process_listing(command):
     for m in STEP.finditer(command):
         if any(len(re.findall(r"(?<!\\)" + q, command[:m.start("find")])) % 2 for q in ("'", '"')):
             continue
-        if m.group("pat2") and not _columns_kept(command[m.end("find"):]):
-            return None
-        out += [command[at:m.start("find")], "{ " + SAFE_LIST.format(flags="-f", pat=m.group("pat") or m.group("pat2")) + "; }"]
+        out += [command[at:m.start("find")], "{ " + _private(m) + "; }"]
         at = m.end("find")
     new = "".join(out) + command[at:]
     return new if out and not find_violation(parse(new)) else None
 
 
 def _own_list(cmds, idx, command):
-    """(the private list for the search at cmds[idx], the index behind it), or None. The list is written here: of the typed command only
-    the pattern goes in, quoted, and only when it is plain and stands in the text as the shell passes it on."""
-    words, at = cmds[idx].texts(), idx + 1
+    """The private list for the search at cmds[idx], or None. The list is written here: of the typed command only the pattern goes in,
+    quoted, and only when it is plain, no key and stands in the text as the shell passes it on."""
+    words = cmds[idx].texts()
     if os.path.basename(words[0]) == "ps":  # of all processes, into one plain grep
         said = [w for k, w in enumerate(words[1:]) if not (k and words[k].endswith("o"))]
-        if (not all(map(ALL.fullmatch, said)) or cmds[idx].op != "|" or at >= len(cmds) or not cmds[at].words
+        if (not all(map(ALL.fullmatch, said)) or cmds[idx].op != "|" or idx + 1 >= len(cmds) or not cmds[idx + 1].words
                 or not any("A" in w or "e" in w and w[0] == "-" or {"a", "x"} <= set(w) for w in said)):
             return None
-        words, at = cmds[at].texts(), at + 1
+        words = cmds[idx + 1].texts()
     base, options = os.path.basename(words[0]), words[1:-1]
     flags = "".join(w[1:] for w in options)
     if (len(words) < 2 or any(w[:1] != "-" for w in options) or base not in ("grep", "egrep", "pgrep")
@@ -653,9 +691,9 @@ def _own_list(cmds, idx, command):
     if base == "grep" and "E" not in flags:  # its "or" is `\|`, that of pgrep `|`
         pat = pat.replace("\\|", "|")
         typed = pat.replace("|", "\\|")
-    if pat[:1] == "-" or not PLAIN.fullmatch(pat) or typed not in command:
+    if pat[:1] == "-" or not PLAIN.fullmatch(pat) or typed not in command or SECRETISH.search(pat) or KEYLIKE.search(pat):
         return None
-    return SAFE_LIST.format(flags="-if" if "i" in flags else "-f", pat=shlex.quote(pat)), at
+    return SAFE_LIST.format(flags="-if" if "i" in flags else "-f", pat=shlex.quote(pat), columns="pid=,ppid=,etime=,ucomm=")
 
 
 def ready_list(command):
@@ -665,7 +703,7 @@ def ready_list(command):
         if cmd.words and (classify(*effective(cmd.texts())) or ("",))[0].startswith(("pgrep -f", "ps with")):
             found = _own_list(cmds, idx, command)
             if found:
-                return found[0]
+                return found
     return ""
 
 
@@ -677,21 +715,26 @@ def main() -> int:
         command = payload.get("tool_input", {}).get("command", "")
         if not isinstance(command, str) or not command.strip():
             return 0
-        hit = find_violation(parse(command))
+        cmds = parse(command)
+        hit = find_violation(cmds)
     except Exception:
         return 0  # fail open
+    hit = hit or finer_violation(cmds)
     if not hit:
         return 0
     what, instead, _stream, _narrowing = hit
-    safe = None
+    judged, safe = what.startswith(JUDGED), None
     if what.startswith(("pgrep -f", "ps with")):
         try:
             safe = safe_process_listing(command)
+            if safe and finer_violation(parse(safe)):
+                judged, safe = False, None  # another part of it still prints: refused, and nobody lets the typed one run
             ready = "" if safe else ready_list(command)
         except Exception:
             ready = ""  # the deny stands
         if ready:
-            instead = ready + "\n(as it stands, in a call of its own: the same match with id, parent, age and short program name)"
+            instead = ready + ("\n(as it stands, in a call of its own: id, parent, age and short program name of what matches this pattern; "
+                               "a later step of yours, `grep -v` too, is not in it)")
     if safe:
         # rewrite in place instead of denying: 127 of these denials in four weeks each cost a turn. No
         # permissionDecision, so the normal permission flow still decides the rewritten call
@@ -699,12 +742,13 @@ def main() -> int:
         print(json.dumps({"hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "updatedInput": {**payload.get("tool_input", {}), "command": safe},
-            "additionalContext": (f"secret-echo-guard rewrote `{command.strip()[:120]}` to `{safe}`: same match, "
-                                  "pid/parent/age/short program name only, no argument lists (rules/security.md)."),
+            "additionalContext": (f"secret-echo-guard rewrote `{command.strip()[:120]}` to `{safe}`: `pgrep -f` searches "
+                                  "the pattern, and the columns stand where they stood, with the short program name for the arguments and the age for the start "
+                                  "time. A later step sees names, never arguments (rules/security.md)."),
         }}))
         return 0
     second = ""
-    if what.startswith(JUDGED):
+    if judged:
         verdict = _judge(command, what)
         if verdict.get("ok") is True:
             return 0  # the model read this exact command as unable to print a value
