@@ -139,7 +139,7 @@ check "home capture works with unpublished commits and remote drift" '[ $rc -eq 
 cp "$LINK" "$A/bin/agents-link.sh"
 printf 'pass\n' > "$A/bin/settings_split.py"
 remote_before="$(git -C "$DNR" rev-parse main)"
-TEST_IS_HOME=1 XDG_STATE_HOME="$T/state" bash "$HERE/../hooks/config-status.sh" > "$T/startup.out"
+TEST_IS_HOME=1 AGENT_START_BUDGET_S=60 XDG_STATE_HOME="$T/state" bash "$HERE/../hooks/config-status.sh" > "$T/startup.out"
 check "session start surfaces held look commits to the agent" 'grep -q "LOCAL LOOK" "$T/startup.out" && grep -q "local look commit waiting for push" "$T/startup.out"'
 python3 - "$T/state/agents/herdr-theme-sync.log" "$TMPDIR/agents-herdr-theme-sync.lock" <<'PY'
 import pathlib,sys,time
