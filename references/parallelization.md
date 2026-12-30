@@ -677,8 +677,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   `place` and `fill` use this score at every priority; low work uses productive faster workers too.
   A machine answers itself whether it takes new work (`room` in its reading, `host_platform.py room` on it, `references/remote-machine-setup.md` § CPU budget on a burstable VPS);
   after a no, or with no answer from a machine that has its own rules, the work goes to the next one. CPU steal discounts both
-  placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds,
-  or one-minute load over 1.5 per logical CPU (Linux). Swap occupancy alone never defers; low available
+  placement and local heavy-build admission, with refusal only above 60% sustained for 300 seconds;
+  placement also refuses one-minute load over 1.5 per logical CPU (Linux). Swap occupancy alone never defers; low available
   memory, paging and kernel memory pressure (macOS level, Linux PSI) retain their admission guards. No hosting-plan change is involved.
   Each real reservation records a `placement` event in the private orchestrator log for outcome checks.
   At each orchestrator check-in, include `machine_allocator.py status`'s **Tasks / capacity** line:

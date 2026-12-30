@@ -5,12 +5,12 @@ At most heavy_cap() owners hold a heavy lease at once (one on a machine with up 
 there only while memory is free, never over HEAVY_SLOTS), one lease per owner, and at most
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
 by `prioritize` reserves one slot while absent; other owners use spare slots. Proven session workers share
-its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. One supervised priority command may progress through CPU contention within the
-heavy-slot and 1.5 load-per-core limits (Linux). On a Mac memory holds a heavy step only on what the machine itself says
-is wrong now (machine_reason): kernel pressure critical, a nearly full disk, or a process of ours the kernel killed in
-the last minutes; a warn level, swap, a RAM line of ours, load and a busy processor are no reason. On Linux CPU idle and
-the allocator's memory guard (thrash_reason: PSI memory stall, swap paging, available RAM under its floor) decide;
-swap in use alone never defers. `run` watches its own step: while
+its priority under their own --owner, and `background-wait` holds background work (config suites) behind it. Load and a
+busy processor refuse no start: the machine shares its processor itself. On a Mac memory holds a heavy step only on what
+the machine itself says is wrong now (machine_reason): kernel pressure critical, a nearly full disk, or a process of ours
+the kernel killed in the last minutes; a warn level, swap and a RAM line of ours are no reason. On Linux the allocator's
+memory guard decides (thrash_reason: PSI memory stall, swap paging, available RAM under its floor), and on a full-budget
+server its measured steal and provider room too; swap in use alone never defers. `run` watches its own step: while
 pressure stays critical, the newest leased step of the lowest priority is ended by its own run (critical_end, exit 76),
 never anything without a lease.
 Explicitly pause-safe foreground runs yield their own group under primary contention.
@@ -1241,19 +1241,18 @@ def simulator_waits(load, cores, others):
 
 
 def host_reading(priority_allowance=False, sample=None, profile=None, simulator=False, processor=False):
-    """Apply the CPU and memory guards before local heavy work starts; a simulator's memory is machine_reason's. On
-    macOS no processor line refuses a start; `processor` reads it all the same, for the callers that only slow
-    (a lower step paused beside the priority, the `cpu` line a worker sizes its slices by). Linux: 1-minute load over 1.5 per logical core
-    refuses, a priority allowance included. macOS: load counts disk wait, so measured CPU idle decides, and a
-    priority allowance (Simon's named PR or route) passes CPU contention and every memory line short of critical."""
+    """Apply the guards before local heavy work starts; a simulator's memory is machine_reason's. No processor line
+    refuses a start; `processor` reads them all the same, for the callers that only slow (a lower step paused beside the
+    priority, the `cpu` line a worker sizes its slices by): 1-minute load over 1.5 per logical core, on macOS only with
+    CPU idle under the minimum too (its load counts disk wait), and that idle line. On macOS a priority allowance
+    (Simon's named PR or route) passes every memory line short of critical."""
     import machine_allocator
     if machine_allocator.quiet_active(machine_allocator.read_hold()):
         return "DEFER quiet machine", "machine quiet by verified sleep order"
     idle, load, cores, *rest = sample_host() if sample is None else sample
     swap = rest[0] if rest else None
     macos = load_counts_io()
-    lines = processor or not macos
-    if lines and load > LOAD_PER_CORE * cores and not (macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
+    if processor and load > LOAD_PER_CORE * cores and not (macos and (priority_allowance or idle >= MIN_IDLE_PERCENT)):
         reason = "1-minute load %.1f exceeds %s x %s logical cores" % (load, LOAD_PER_CORE, cores)
         if macos:
             reason += " and CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT)
@@ -1262,9 +1261,10 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
         machine, health = full_budget_profile()
         if machine is not None:
             import machine_allocator
-            reason = (machine_allocator.budget_reason(machine, health or {}) or
-                      machine_allocator.cpu_backlog_reason(machine, health or {}) or
-                      machine_allocator.room(health).get('no'))
+            said = health or {}
+            if not processor:
+                said = dict(said, load_per_core=0)  # one minute's run queue is a processor line
+            reason = machine_allocator.budget_reason(machine, said) or machine_allocator.room(health).get('no')
             return ("DEFER full CPU budget" if reason else "GO full CPU budget: measured steal and memory/swap healthy"), reason
     dedicated, memory = dedicated_profile() if profile is None else profile
     # A remote placement and a locally started heavy job share one memory guard.
@@ -1287,7 +1287,7 @@ def host_reading(priority_allowance=False, sample=None, profile=None, simulator=
             idle, load, cores, mem.get("psi_memory_some10"), mem.get("mem_available_gib"))
         return line, None
     reasons = []
-    if lines and not priority_allowance and idle < MIN_IDLE_PERCENT:
+    if processor and not priority_allowance and idle < MIN_IDLE_PERCENT:
         reasons.append("CPU idle %.0f%% is below %d%%" % (idle, MIN_IDLE_PERCENT))
     line = "%s idle=%.0f%% (min %d) load=%.1f (%s on %d cores)" % (
         "DEFER" if reasons else "GO", idle, MIN_IDLE_PERCENT, load,
@@ -2707,7 +2707,7 @@ def deferral_text(reason, priority, is_priority, child_pending, allowance_holder
             command += "".join(" --workspace " + shlex.quote(ws) for ws in dict.fromkeys([*workspaces, here]))
             return ("heavy work deferred: %s; this checkout is outside the prioritized workspaces %s; "
                     "Simon's priority covers it after: %s" % (reason, workspaces, command))
-        nxt = ("only the priority session (%s) may pass CPU contention; this owner waits for the "
+        nxt = ("only the priority session (%s) has the allowance; this owner waits for the "
                "host to recover" % priority_text(priority) if priority else
                "no session is prioritised; waits for the host to recover. Only Simon's own message may name a "
                "priority (prioritize)")

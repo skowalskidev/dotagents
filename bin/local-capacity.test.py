@@ -288,12 +288,12 @@ class GateTests(unittest.TestCase):
                 gate.acquire(self.root, "mine", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
 
-    def test_load_preflight_blocks_every_heavy_command(self):
-        with mock.patch.object(gate, "simulator_pressure", return_value=(17, 8)), \
-             mock.patch.object(gate, "cpu_idle_percent", return_value=30):
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "build", os.getpid(), None)
-        self.assertIsNone(gate.read_state(self.root))
+    def test_a_busy_processor_refuses_no_heavy_step_on_linux(self):
+        """Other programs' processor use alone kept a worker's checks waiting while memory and every slot were free."""
+        with mock.patch.object(gate, "simulator_pressure", return_value=(40, 4)), \
+             mock.patch.object(gate, "cpu_idle_percent", return_value=3), \
+             mock.patch.object(gate, "dedicated_profile", return_value=(False, {"mem_available_gib": 8.0, "ram_gib": 15.0})):
+            gate.release(self.root, gate.acquire(self.root, "build", os.getpid(), None))
 
     def test_a_machine_with_up_to_four_cores_runs_one_heavy_step(self):
         # 24 Dec 2026: two to three at once per machine, 126 ran and 2 were put off; load went to 600 on the Mac
@@ -365,15 +365,6 @@ class GateTests(unittest.TestCase):
             gate.acquire(self.root, "alpha", os.getpid(), None)
         self.assertIn("one owner holds at most one lease", str(refused.exception))
         self.assertIn("stage", str(refused.exception))
-        self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
-
-    def test_load_guard_defers_the_second_admission_too(self):
-        gate.acquire(self.root, "alpha", os.getpid(), None)
-        with mock.patch.object(gate, "simulator_pressure", return_value=(17, 8)), \
-             mock.patch.object(gate, "cpu_idle_percent", return_value=30):
-            with self.assertRaises(gate.Busy) as refused:
-                gate.acquire(self.root, "beta", os.getpid(), None)
-        self.assertIn("1-minute load 17.0 exceeds 1.5 x 8 logical cores", str(refused.exception))
         self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
 
     def test_a_lease_already_in_the_second_file_still_counts_with_no_migration(self):
@@ -528,7 +519,7 @@ class GateTests(unittest.TestCase):
         # asus 2026-12-11: 4 cores at 0.7% idle, load 5.8, PSI memory 0, 5 GiB of 7.1 available
         saturated = (0.7, 5.8, 4, 0.0)
         calm = {"psi_memory_some10": 0.0, "mem_available_gib": 5.0, "ram_gib": 7.1}
-        before = gate.host_reading(sample=saturated, profile=(False, None))
+        before = gate.host_reading(sample=saturated, profile=(False, None), processor=True)
         self.assertTrue(before[0].startswith("DEFER"))
         self.assertIn("CPU idle", before[1])
         line, reason = gate.host_reading(sample=saturated, profile=(True, calm))
@@ -568,8 +559,7 @@ class GateTests(unittest.TestCase):
         self.assertIn("swap paging 10.0 MiB/s", reason)
         self.assertIsNone(gate.host_reading(sample=(60, 1, 8, 0.0))[1])
         # a priority waives CPU contention, never memory thrash (2026-12-03: load 768, paging 14.7 MiB/s)
-        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
-        self.assertIn("1-minute load", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 0.0))[1])
+        self.assertIn("swap paging", gate.host_reading(priority_allowance=True, sample=(0, 768, 8, 14.7))[1])
         samples = iter([(60, 1, 8, 10.0), (60, 1, 8, 0.2)])
         with mock.patch.object(gate, "sample_host", side_effect=lambda: next(samples)), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05):
@@ -702,8 +692,8 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate.sys, "platform", "linux"):
             self.assertEqual(REAL_BACKGROUND_CPU_PERCENT(8), 0.0)
         # Reclaimable CPU helps below the backlog ceiling. Above it, new work still waits.
-        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 12.0, 8, None))[1])
-        self.assertIn('1-minute load 15.0 exceeds', gate.host_reading(sample=(15 + 22.5, 15.0, 8, None))[1])
+        self.assertIsNone(gate.host_reading(sample=(15 + 22.5, 12.0, 8, None), processor=True)[1])
+        self.assertIn('1-minute load 15.0 exceeds', gate.host_reading(sample=(15 + 22.5, 15.0, 8, None), processor=True)[1])
 
     def test_a_memory_defer_runs_the_session_park_once_and_a_cpu_defer_does_not(self):
         with mock.patch.object(gate, "stack_sweep", return_value=[]), \
@@ -739,22 +729,14 @@ class GateTests(unittest.TestCase):
         finally:
             self.idle.start()
 
-    def test_choked_cpu_defers_acquire_and_claim_with_the_reading(self):
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=12):
-            for call in (lambda: gate.acquire(self.root, "build", os.getpid(), None),
-                         lambda: gate.claim_sim(self.root, SIM, "build")):
-                with self.assertRaises(gate.Busy) as refused:
-                    call()
-                self.assertIn("CPU idle 12% is below 20%", str(refused.exception))
-        self.assertIsNone(gate.read_state(self.root))
-        self.assertEqual(gate.read_claims(self.root), {})
-
     def test_admission_samples_cpu_and_load_once_even_when_deferred(self):
-        for idle in (90, 2):
-            with self.subTest(idle=idle), \
-                 mock.patch.object(gate, "cpu_idle_percent", return_value=idle) as cpu, \
+        import machine_allocator
+        for pressure in (None, "memory stall"):
+            with self.subTest(pressure=pressure), \
+                 mock.patch.object(machine_allocator, "thrash_reason", return_value=pressure), \
+                 mock.patch.object(gate, "cpu_idle_percent", return_value=90) as cpu, \
                  mock.patch.object(gate, "simulator_pressure", return_value=(0, 8)) as load:
-                if idle == 90:
+                if pressure is None:
                     gate.release(self.root, gate.acquire(self.root, "sample", os.getpid(), None))
                 else:
                     with self.assertRaises(gate.Busy):
@@ -797,23 +779,10 @@ class GateTests(unittest.TestCase):
         finally:
             self.idle.start()
 
-    def test_load_guard_is_one_and_a_half_per_core(self):
+    def test_load_guard_is_one_and_a_half_per_core_for_the_callers_that_only_slow(self):
         self.assertEqual(gate.LOAD_PER_CORE, 1.5)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=30):
-            with mock.patch.object(gate, "simulator_pressure", return_value=(12, 8)):
-                gate.release(self.root, gate.acquire(self.root, "at-limit", os.getpid(), None))
-            with mock.patch.object(gate, "simulator_pressure", return_value=(12.5, 8)):
-                with self.assertRaises(gate.Busy):
-                    gate.acquire(self.root, "over", os.getpid(), None)
-
-    def test_overloaded_host_defers_with_or_without_measured_idle(self):
-        for idle in (10, 30, 57):
-            with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
-                 mock.patch.object(gate, "cpu_idle_percent", return_value=idle):
-                self.assertIn("1-minute load 200.0 exceeds", gate.host_reading()[1])
-                with self.assertRaises(gate.Busy):
-                    gate.acquire(self.root, "saturated", os.getpid(), None)
-        self.assertIsNone(gate.read_state(self.root))
+        self.assertIsNone(gate.host_reading(sample=(30, 12, 8, 0), processor=True)[1])
+        self.assertIn("1-minute load 12.5 exceeds", gate.host_reading(sample=(30, 12.5, 8, 0), processor=True)[1])
 
     def test_explicit_migration_preserves_old_live_receipt(self):
         token = gate.acquire(self.root, "mine", os.getpid(), None)
@@ -1636,9 +1605,9 @@ class AutoReleaseTests(unittest.TestCase):
         reading = dict(available_gib=5.3, committed_gib=4, paging_mib_s=0.6, working_agents=1, idle_agents=2)
         for effect, expected in ((dict(return_value=reading), reading), (dict(side_effect=OSError("hc gone")), {})):
             with self.subTest(expected=expected), \
-                 mock.patch.object(gate, "sample_host", return_value=(2, 1.0, 8, 0.6)), \
+                 mock.patch.object(gate, "sample_host", return_value=(60, 1.0, 8, 10.0)), \
                  mock.patch.object(machine_allocator, "refusal_reading", **effect):
-                with self.assertRaisesRegex(gate.Busy, "CPU idle 2% is below"):
+                with self.assertRaisesRegex(gate.Busy, "swap paging 10.0 MiB/s"):
                     gate.run_command(self.root, "waiter", None, ["true"], wait_seconds=0, resource="compute")
                 row = self.telemetry()[-1]
                 self.assertEqual((row["event"], row["result"]), ("deferred", gate.BUSY))
@@ -1835,7 +1804,7 @@ class AutoReleaseTests(unittest.TestCase):
              mock.patch.object(gate, "session_owns_workspace", side_effect=failure):
             token = gate.acquire(self.root, "vip", os.getpid(), None, child_pending=True)
             self.assertEqual(gate.read_state(self.root)["owner"], "vip")
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
+            with mock.patch("machine_allocator.thrash_reason", return_value="memory stall"):
                 with self.assertRaisesRegex(gate.Busy, "ownership is unknown"):
                     gate.acquire(self.root, "vip", os.getpid(), None, child_pending=True)
         gate.write_state(self.root, None, gate.LEASE_SLOT)
@@ -2379,24 +2348,12 @@ class PriorityTests(unittest.TestCase):
         gate.release(self.root, token)
         self.assertIsNone(gate.read_state(self.root, slot=gate.SECOND_SLOT))
 
-    def test_priority_owner_keeps_the_saturation_guards_but_load_alone_does_not_block_it(self):
+    def test_priority_owner_keeps_the_memory_guard(self):
         gate.prioritize(self.root, "vip", 30, False)
-        saturated = (
-            (("simulator_pressure", (52.5, 8)), ("cpu_idle_percent", 30)),  # load confirmed by a busy CPU
-            (("cpu_idle_percent", 5),),
-        )
-        for probes in saturated:
-            with contextlib.ExitStack() as stack:
-                for probe, value in probes:
-                    stack.enter_context(mock.patch.object(gate, probe, return_value=value))
-                for simulator in (None, SIM):
-                    with self.assertRaises(gate.Busy):
-                        gate.acquire(self.root, "vip", os.getpid(), simulator)
+        with mock.patch("machine_allocator.thrash_reason", return_value="memory stall"), \
+             self.assertRaisesRegex(gate.Busy, "memory stall"):
+            gate.acquire(self.root, "vip", os.getpid(), None)
         self.assertIsNone(gate.read_state(self.root))
-        with mock.patch.object(gate, "simulator_pressure", return_value=(200, 8)), \
-             mock.patch.object(gate, "cpu_idle_percent", return_value=57):
-            with self.assertRaises(gate.Busy):
-                gate.acquire(self.root, "vip", os.getpid(), None)
 
     def test_prioritize_does_not_bypass_the_simulator_cap(self):
         gate.acquire(self.root, "harbor", os.getpid(), SIM)
@@ -2475,7 +2432,7 @@ class PriorityTests(unittest.TestCase):
             gate.release(self.root, gate.acquire(self.root, "first", os.getpid(), None))
         self.assertIn("capacity notice: priority replaced: your grant (first) was replaced by second", stderr.getvalue())
         self.assertIn("only his word restores it: local-capacity.py prioritize --owner first --replace", stderr.getvalue())
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
+        with mock.patch("machine_allocator.thrash_reason", return_value="memory stall"):
             with self.assertRaisesRegex(gate.Busy, r"heavy work deferred.*priority replaced: your grant \(first\)"):
                 gate.acquire(self.root, "first", os.getpid(), None)
         stderr = io.StringIO()
@@ -2675,7 +2632,7 @@ class PriorityTests(unittest.TestCase):
                 held_during_probe.append(True)
             finally:
                 os.close(fd)
-            return 5, 0, 8  # CPU contention defers this non-priority waiter
+            return 60, 0, 8, 10.0  # swap paging defers this non-priority waiter
 
         with mock.patch.object(gate, "sample_host", side_effect=probe):
             with self.assertRaisesRegex(gate.Busy, "no session is prioritised"):
@@ -3000,7 +2957,7 @@ class CooperativeTests(unittest.TestCase):
 
     def test_compute_keeps_pressure_and_simulator_guards(self):
         PriorityTests.hold_bridge(self)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=1):
+        with mock.patch("machine_allocator.thrash_reason", return_value="memory stall"):
             with self.assertRaises(gate.Busy):
                 gate.run_command(self.root, "compute", None, ["unused"], resource="compute", wait_seconds=0)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):  # it holds back only another simulator
@@ -3054,10 +3011,11 @@ class MacLoadTests(unittest.TestCase):
             self.assertIsNone(gate.host_reading()[1])
             gate.release(self.root, gate.acquire(self.root, "ordinary", os.getpid(), None))
 
-    def test_linux_keeps_the_load_ceiling(self):
+    def test_linux_reads_the_load_line_only_to_slow(self):
         with mock.patch.object(gate, "simulator_pressure", return_value=(33, 8)), \
              mock.patch.object(gate, "cpu_idle_percent", return_value=53):
-            self.assertIn("1-minute load 33.0 exceeds", gate.host_reading()[1])
+            self.assertIn("1-minute load 33.0 exceeds", gate.host_reading(processor=True)[1])
+            self.assertIsNone(gate.host_reading()[1])
 
     def test_a_priority_run_admits_at_once_unless_memory_is_critical(self):
         gate.prioritize(self.root, "primary", 30, False)  # Simon's grant, as `prioritize --pr 2408` records it
@@ -3462,6 +3420,17 @@ class MachineSaysNoTests(unittest.TestCase):
         self.assertTrue(sys.modules["capacity_probes"].allowed(["/bin/ps", "-axo", "pid=,ppid="]))
 
 
+def a_line_only_the_allowance_passes():
+    """Admission refuses all but the priority allowance, as a memory line short of critical does on a Mac."""
+    real = gate.host_reading
+
+    def reading(priority_allowance=False, **kwargs):
+        if priority_allowance or kwargs.get("processor"):
+            return real(priority_allowance=priority_allowance, **kwargs)
+        return "DEFER: memory line", "memory line"
+    return mock.patch.object(gate, "host_reading", side_effect=reading)
+
+
 class PriorityAllowanceTests(unittest.TestCase):
     setUp = PriorityTests.setUp
 
@@ -3489,13 +3458,6 @@ class PriorityAllowanceTests(unittest.TestCase):
             marker.unlink()
             self.assertFalse(any(gate.read_state(self.root, slot=s) for s in gate.SLOTS))
 
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=2), \
-             mock.patch.object(gate, "simulator_pressure", return_value=(300, 8)), \
-             mock.patch.object(gate, "launch_granted") as launch:
-            with self.assertRaisesRegex(gate.Busy, "1-minute load 300.0 exceeds"):
-                self.run_payload()
-            launch.assert_not_called()
-
     def test_allowed_live_payload_survives_transient_priority_state_lock(self):
         gate.prioritize(self.root, "primary", 30, False)
         marker = Path(self.tmp.name) / "completed"
@@ -3519,7 +3481,7 @@ class PriorityAllowanceTests(unittest.TestCase):
             return original(root, owner, binding)
 
         try:
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+            with a_line_only_the_allowance_passes(), \
                  mock.patch.object(gate, "RETRY_SECONDS", 1), \
                  mock.patch.object(gate, "CLEANUP_RETRY_SECONDS", 0.01), \
                  mock.patch.object(gate, "check_priority_allowance", side_effect=check):
@@ -3534,7 +3496,7 @@ class PriorityAllowanceTests(unittest.TestCase):
 
     def test_allowance_uses_admission_proof_without_repeating_ownership_probe(self):
         gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+        with a_line_only_the_allowance_passes(), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
              mock.patch.object(gate, "priority_scope", side_effect=[True, gate.GateError("ownership timeout")]) as match:
             self.assertEqual(self.run_payload("import time; time.sleep(0.25)"), 0)
@@ -3553,7 +3515,7 @@ class PriorityAllowanceTests(unittest.TestCase):
     def test_contention_requires_supervision_and_one_machine_wide_allowance(self):
         gate.prioritize(self.root, "primary", 30, False)
         holder = gate.acquire(self.root, "secondary", os.getpid(), None)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
+        with a_line_only_the_allowance_passes():
             self.assertEqual(self.run_payload(), 0)
             self.assertEqual(gate.read_state(self.root)["token"], holder)
             gate.release(self.root, holder)
@@ -3574,21 +3536,12 @@ class PriorityAllowanceTests(unittest.TestCase):
     def test_prioritized_simulator_run_with_stages_is_admitted_under_cpu_contention(self):
         gate.prioritize(self.root, "primary", 30, False)
         staged = [sys.executable, str(SCRIPT), "stage", "--timeout-seconds", "5", "--", sys.executable, "-c", "pass"]
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+        with a_line_only_the_allowance_passes(), \
              mock.patch.object(gate, "shutdown_owned") as shutdown:
             self.assertEqual(gate.run_command(self.root, "primary", SIM, staged, wait_seconds=0), 0)
         shutdown.assert_called_once_with(SIM)
         self.assertIsNone(gate.read_state(self.root))
         self.assertIsNone(gate.allowance_token(self.root))
-
-    def test_non_priority_simulator_run_still_defers_under_cpu_contention(self):
-        gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
-             mock.patch.object(gate, "launch_granted") as launch:
-            with self.assertRaisesRegex(gate.Busy, "only the priority session"):
-                gate.run_command(self.root, "secondary", SIM, ["unused"], wait_seconds=0)
-            launch.assert_not_called()
-        self.assertIsNone(gate.read_state(self.root))
 
     def test_compute_allowance_runs_beside_native_simulator_and_releases_only_itself(self):
         PriorityTests.hold_bridge(self)
@@ -3596,7 +3549,7 @@ class PriorityAllowanceTests(unittest.TestCase):
         before = gate.read_state(self.root)
         gate.prioritize(self.root, "primary", 30, False)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]), \
-             mock.patch.object(gate, "cpu_idle_percent", return_value=2):
+             a_line_only_the_allowance_passes():
             self.assertEqual(self.run_payload(resource="compute"), 0)
             self.assertEqual(gate.read_state(self.root), before)
             self.assertEqual(gate.read_state(self.root)["token"], native)
@@ -3606,7 +3559,7 @@ class PriorityAllowanceTests(unittest.TestCase):
         for owner in ("one", "two", "three"):
             gate.acquire(self.root, owner, os.getpid(), None)
         gate.prioritize(self.root, "primary", 30, False)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
+        with a_line_only_the_allowance_passes():
             with self.assertRaisesRegex(gate.Busy, "all 3 heavy slots busy"):
                 self.run_payload()
         self.assertIsNone(gate.allowance_token(self.root))
@@ -3624,12 +3577,12 @@ class PriorityAllowanceTests(unittest.TestCase):
         gate.prioritize(self.root, "primary", 30, False)
         for resource in ("native", "compute"):
             err = io.StringIO()
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+            with a_line_only_the_allowance_passes(), \
                  contextlib.redirect_stderr(err):
                 self.assertEqual(self.run_payload(max_seconds=7200, resource=resource), 0)
             self.assertIn("runs up to --max-min (7200 seconds)", err.getvalue())
             err = io.StringIO()
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+            with a_line_only_the_allowance_passes(), \
                  contextlib.redirect_stderr(err):
                 self.assertEqual(self.run_payload("import time; time.sleep(30)", max_seconds=1, resource=resource),
                                  gate.TIMEOUT)
@@ -3650,7 +3603,7 @@ class PriorityAllowanceTests(unittest.TestCase):
                         record["expires"] = time.time() - 1
                         gate.write_priority(root, record)
             return original(root, owner, binding)
-        with mock.patch.object(gate, "cpu_idle_percent", return_value=5), \
+        with a_line_only_the_allowance_passes(), \
              mock.patch.object(gate, "RETRY_SECONDS", 0.05), \
              mock.patch.object(gate, "check_priority_allowance", side_effect=check):
             code = "from pathlib import Path; import time; Path(%r).touch(); time.sleep(30)" % str(marker)
@@ -3668,7 +3621,7 @@ class PriorityAllowanceTests(unittest.TestCase):
                 record = gate.read_priority(self.root)
                 record["expires"] = time.time() - 1
                 gate.write_priority(self.root, record)
-            with mock.patch.object(gate, "cpu_idle_percent", return_value=5):
+            with a_line_only_the_allowance_passes():
                 with self.assertRaises(gate.Busy):
                     self.run_payload()
             self.assertIsNone(gate.read_priority(self.root))
@@ -5230,6 +5183,10 @@ class FullBudgetAdmission(unittest.TestCase):
             line, reason = gate.host_reading(sample=(0, 4.8, 4, 0))
             self.assertIsNone(reason)
             self.assertIn('full CPU budget', line)
+        with mock.patch.object(gate, 'PRESSURE_FIXTURE', None), mock.patch.object(gate, 'DEDICATED_FIXTURE', None), \
+             mock.patch.object(gate, 'full_budget_profile', return_value=(machine, dict(healthy, load_per_core=4))):
+            self.assertIsNone(gate.host_reading(sample=(0, 16, 4, 0))[1])
+            self.assertIn('load backlog', gate.host_reading(sample=(0, 4.8, 4, 0), processor=True)[1])
         for change, expected in (({'steal_percent': 61, 'cpu_average_window_s':300}, 'CPU steal'), ({'steal_percent': None}, 'unavailable'),
                                  ({'mem_available_gib': 2}, 'available RAM'), ({'swap_io_mib_s': 20}, 'swap paging')):
             with self.subTest(change=change), mock.patch.object(gate, 'PRESSURE_FIXTURE', None), \

@@ -1925,7 +1925,8 @@ def load_counts_io(machine, load):
 
 def on_mac(machine):
     """A processor line or pacing band of ours refuses no start on a Mac: macOS shares a busy processor itself and its
-    load counts disk wait (Simon 30 Dec 2026, "the MacBook already self regulates"). Linux servers keep theirs."""
+    load counts disk wait (Simon 30 Dec 2026, "the MacBook already self regulates"). Linux servers keep theirs for placing
+    work; none refuses a step that is there already (bin/local-capacity.py host_reading)."""
     return (machine.get('audit') or {}).get('os') == 'macos'
 
 

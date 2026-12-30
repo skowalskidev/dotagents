@@ -258,7 +258,7 @@ MacHeavyCapTests` (the fix for a second step held back at a normal level by a RA
 
 DO hold a simulator, and on a Mac every heavy step, only on what the machine itself says is wrong now (`machine_reason`): kernel pressure
 critical, under 10 GiB free where swap grows, or a process of ours the kernel killed in the last 10 minutes. DON'T hold it
-on a warn level, swap in use, a RAM line of ours or, on macOS, load or a busy processor: Apple's yellow means
+on a warn level, swap in use, a RAM line of ours, load or a busy processor: Apple's yellow means
 "your Mac might eventually need more RAM"
 ([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
 A Mac level still unread after a second read holds it only while available memory is unread too or under the floor.
@@ -268,7 +268,7 @@ run it again once the level drops. TEST: `local-capacity.test.py MachineSaysNoTe
 2026-12-29).
 
 DO run a dedicated machine flat out (`dedicated: true` in its own registry entry, `machine_allocator.py
-profile --name <n> --dedicated on`): admission there skips the CPU idle and load lines and defers only on
+profile --name <n> --dedicated on`): admission there, as everywhere, has no CPU idle or load line and defers on
 memory, the way CI runners and build farms size work (Gradle workers and Bazel jobs default to the core
 count, [Gradle](https://docs.gradle.org/current/userguide/build_environment.html),
 [Bazel](https://bazel.build/reference/command-line-reference) caps concurrent actions by the CPU AND RAM each
@@ -277,7 +277,7 @@ and 1 with up to 4 cores; `jobs` splits the cores across them: a 4-core box runs
 suites at once OOM-killed npm ci there; per-job memory measured 1.1-2.5 GiB, a deno matrix 4.4).
 The floor is memory: swap paging, PSI memory "some" avg10 at 20% ([kernel PSI](https://docs.kernel.org/accounting/psi.html);
 systemd-oomd kills at 60% for 30 s, [oomd.conf](https://www.freedesktop.org/software/systemd/man/latest/oomd.conf.html))
-or available RAM under max(1 GiB, 10% of RAM) is the second guard behind the slot count; a run queue 1.5x the cores with no idle CPU still queues,
+or available RAM under max(1 GiB, 10% of RAM) is the second guard behind the slot count,
 and a provider `cpu_budget` still binds first. Simon's daily laptop stays conservative.
 DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
 `systemd-run --user --scope -p MemoryHigh= -p MemoryMax= -p MemorySwapMax=` from
@@ -334,10 +334,9 @@ command stored in a string variable, which zsh does not word-split, so nothing r
 DON'T run a later step that reads a deferred step's output (the fix for two chained verification runs
 whose 75 under host contention let later steps read missing output for about 20 minutes).
 TEST: no leased step's exit 75 is followed by a step that reads its output. Ordinary admission (`acquire`, `run`,
-`claim-sim`) on Linux defers while current CPU idle is below 20% (`MIN_IDLE_PERCENT`, the second
-`iostat -d -C -n 0 -c 2 -w 1` sample) or the 1-minute load exceeds 1.5 x logical cores (`LOAD_PER_CORE`). On a Mac no
-processor line refuses a start (macOS shares a busy processor itself and its load counts disk wait); it only pauses a
-lower step beside the priority. On Linux it also defers while swap paging (pages in + out over the same iostat
+`claim-sim`) has no processor line that refuses a start (the machine shares a busy processor itself). CPU idle below
+20% (`MIN_IDLE_PERCENT`, the second `iostat -d -C -n 0 -c 2 -w 1` sample) or 1-minute load over 1.5 x logical cores
+(`LOAD_PER_CORE`) only pauses a lower step beside the priority. On Linux admission defers while swap paging (pages in + out over the same iostat
 interval, `/proc/vmstat`) is at or over 4 MiB/s (`host_platform.SWAP_THRASH_MIB_S`, the one line placement reads too);
 the exit-75 reason carries the reading. On a Mac paging only makes placement go one start at a time.
 CPU idle is `min(now, EWMA)` over every recent probe (`host_platform.smoothed_idle`, 30 s time constant, 120 s
@@ -489,7 +488,7 @@ TEST: reaped or foreign children receive no signal, and a live signal refusal pr
 Keep explicit runner worker limits.
 Use serial phases and resume admission automatically; do not ask Simon to close apps for ordinary
 contention. Never kill another live owner's job, steal a lease or bypass `run`.
-TEST: 2% CPU idle admits exactly one priority command, a secondary waits, an unknown probe starts no
+TEST: under memory pressure a secondary waits, an unknown probe starts no
 payload, and expiry stops only the owned group and releases its verified lease.
 
 DO keep `run` for commands that finish: builds, test suites, simulator lifecycles, browser batches.
