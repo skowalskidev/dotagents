@@ -960,6 +960,10 @@ def overdue_send(root, text, target=None):
         text = ('No after-merge Sub-orchestrator is live (role sub-orchestrator, area after-merge). Start it: python3 '
                 '~/.agents/bin/agent_roles.py start sub-orchestrator --area after-merge --cwd <repo> "<brief>"\n' + text)
         target = None
+    if target == obligations.CONFIG_LEAD:  # what a program made never reaches an Orchestrator: with no config lead it waits
+        if not agent_roles.find(roles,obligations.CONFIG_CONTACT,cwd=str(root),scope='config'): return False
+        code = agent_roles.send(roles,obligations.CONFIG_CONTACT,str(root),text,scope='config',wake=False)[0]
+        return 'pending' if code == 2 else code == 0
     config = Path(root).resolve() == Path(os.environ.get('AGENT_HOME', Path.home()/'.agents')).resolve()
     if config and not target:  # no Orchestrator lives there as a rule: two rows were tried 116 times on the morning of 24 Dec 2026, never told
         profile, owner = agent_roles.profile_here(str(root))

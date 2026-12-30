@@ -77,6 +77,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import collections
 import contextlib
 import functools
 import hashlib
@@ -3173,6 +3174,17 @@ def gone_everywhere(paths, run=None):
 
 
 CONFIG_CONTACT = 'sub-orchestrator'
+CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
+PROGRAM_IDS = ('outcome-', 'refused-', 'check-', 'repair-', 'flaky-', 'machine-', 'balancer-')  # rows a program made
+
+
+def lead_alone(row, target):
+    """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
+    would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
+    if str(row.get('id')).startswith(PROGRAM_IDS):
+        return True
+    return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
+            and not (row.get('source') == 'promise' and row.get('silent')))
 
 
 AREA_TARGET = 'area:'  # a summary for a Sub-orchestrator: area:<profile>:<area>
@@ -3208,7 +3220,7 @@ def rehome(root, rows, live, now):
         lead = live['subs'].get(agent_roles.home(row, live, mine, config_root=config_repo(root))[0])
         owner = 'orchestrator' if not lead else CONFIG_CONTACT if lead['scope'] == 'config' else f"{CONFIG_CONTACT}:{lead['area']}"
         store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone", handed=True,
-                             changes=dict(owner=owner, next_check_at=now)), blocking=False)
+                             changes=dict(owner=owner, next_check_at=now, handed_at=now)), blocking=False)
         with contextlib.suppress(Exception, SystemExit):  # nobody is there to name his messages: what can be found goes along
             import raw_words
             everything = everything or store_state(root)[0]
@@ -3245,7 +3257,7 @@ def receiver_profile(root, target=''):
     """The profile of whoever hears a list for `target`, as alert_overdue names it."""
     if str(target or '').startswith(AREA_TARGET):
         return target[len(AREA_TARGET):].split(':', 1)[0]
-    if target and target not in (CONFIG_CONTACT, AFTER_MERGE_OWNER):
+    if target and target not in (CONFIG_CONTACT, CONFIG_LEAD, AFTER_MERGE_OWNER):
         return target
     import agent_roles
     return agent_roles.profile_here(str(root))[0]
@@ -3321,9 +3333,19 @@ def alert_overdue(root, send, now=None, mine=None):
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
+        if standing_hold(row): continue
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
         fired = row.get('after') and row['state'] == 'open' and after_fired(row['after'], merged, evts)[0]
+        # A date somebody gave (--until, or the day an untouched promise is due) is its owner's until half an hour after it:
+        # the lead's list says nothing before. Earlier only when what it waited for happened, its owner is gone, or a told
+        # promise changed. Every other deadline is filled in by shaped() and silences nothing.
+        date = row.get('quiet_until') or row['state'] == 'open' and row.get('source') == 'promise' and row.get('due')
+        last = row.get('last_overdue_alert') or {}
+        if (date and (known or row.get('quiet_until')) and row.get('source') not in OWN_CLOCK and now < date + agent_roles.SILENT_S and not fired
+                and (row.get('handed_at') or 0) <= last.get('at', 0)
+                and not (last and not row.get('quiet_until') and last.get('version') != alert_version(row))):
+            continue
         # Its owner hears of the deadline first, from its own hook; whoever leads it hears once, half an hour later.
         past = bool(row.get('due')) and now >= row['due'] + agent_roles.SILENT_S
         quiet = row.get('quiet_until')
@@ -3335,9 +3357,9 @@ def alert_overdue(root, send, now=None, mine=None):
             if row['id'] not in late: continue
         row['note'] = 'past its deadline' if past else 'what it waited for has happened' if fired else ''
         version = alert_version(row) + row['note']
-        last = row.get('last_overdue_alert') or {}
         if last.get('version') == version:
-            if not (str(last.get('to','')).startswith(AREA_TARGET) and now - last.get('at',now) >= agent_roles.SILENT_S
+            told_lead = str(last.get('to','')).startswith(AREA_TARGET) or row.get('source') == 'promise' and last.get('to') == CONFIG_LEAD
+            if not (told_lead and now - last.get('at',now) >= agent_roles.SILENT_S
                     and not (live and agent_roles.on_it(live, row))): continue
             row['silent'] = True
         selected.append((row,version,known))
@@ -3375,6 +3397,10 @@ def alert_overdue(root, send, now=None, mine=None):
                 target = CONFIG_CONTACT if seat['scope'] == 'config' else f"{AREA_TARGET}{profile}:{seat['area']}"
             elif item[0].get('source') == 'product':
                 continue
+        if config_repo(root) and lead_alone(item[0], target):
+            target = CONFIG_LEAD
+        elif config_repo(root) and item[0].get('source') == 'promise' and item[0].get('silent'):
+            target = ''  # its lead was told and left it
         groups.setdefault(target,[]).append(item)
     attempted = {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
@@ -3389,7 +3415,7 @@ def alert_overdue(root, send, now=None, mine=None):
         if not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
-        if asleep and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
+        if asleep and target not in (CONFIG_CONTACT, CONFIG_LEAD) and not target.startswith(AREA_TARGET):
             kept = [i for i in items if i[0]['id'] in dropped or not waits_for_his_answer(i[0])]
             if len(kept) < len(items): out['held'] = 1
             if not kept: continue
@@ -3399,6 +3425,11 @@ def alert_overdue(root, send, now=None, mine=None):
         else:
             _alert(root,send,now,target,items,out)
     return out
+
+
+def standing_hold(row):
+    """A hold of his: it stands until he lifts it, so nothing about it is ever overdue. It stays on every open list."""
+    return row.get('kind_of') == 'hold' or str(row.get('next') or '').startswith('Standing hold')
 
 
 def only_typed(row):
@@ -3522,7 +3553,8 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    shown = his[:ALERT_NAMED] + rest[:ALERT_NAMED]
+    programs = [i for i in rest if target == CONFIG_LEAD and str(i[0]['id']).startswith(PROGRAM_IDS)]
+    shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
     lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
@@ -3533,7 +3565,10 @@ def _alert(root, send, now, target, items, out):
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
-    more = due - len(shown)
+    if programs:  # one line, however many: its owner reads them in the list below
+        kinds = collections.Counter(str(i[0]['id']).split('-')[0] for i in programs)
+        lines.append(f'- {len(programs)} rows a program made: ' + ', '.join(f'{kind} {n}' for kind, n in kinds.most_common()))
+    more = due - len(shown) - len(programs)
     lines.append((f'{more} more are not named here. ' if more else '')+'List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
     named = {row['id']:version for row,version,_ in his[:ALERT_NAMED] + rest}  # the rest of his asks wait for the next one
@@ -3632,6 +3667,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             status, d['late'] = 'overdue', 'past its deadline of ' + time.strftime('%d %b %H:%M', time.localtime(d['due']))
         if status == 'overdue' and d.get('on_machine'):
             status = 'worker'  # its own machine follows it up
+        if status == 'overdue' and standing_hold(d):
+            status, d['late'] = 'waiting', ''
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d
