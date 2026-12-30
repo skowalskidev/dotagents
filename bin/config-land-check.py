@@ -40,13 +40,12 @@ Checks, all on the exact HEAD that will be pushed:
   - the reviewed hash matches the diff after that merge, so a later edit, or a main change that
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
-  - the diff's own tests and the quick criteria it affects pass, all it affects for a guard (before_landing);
+  - the diff's own tests and the quick criteria it affects pass, and the guards' own always (before_landing);
     the full suite runs after the landing (trunk-based: each unit lands on its own), coalesced: the
     landing is recorded in <git-common-dir>/agent-config-postmerge-pending.json and one run
     (--post-merge-pending, low priority) covers every pending landing on the newest sha. Under the
-    marshal (bin/config_land_queue.py) it runs when the queue empties or POST_MAX_PENDING (5) landings
-    or POST_MAX_AGE_S (2 h) wait unverified, so a queue of N drains in about N affected runs, not N
-    full suites. On a failure the failing criteria alone run at the range's base and at each landing,
+    marshal (bin/config_land_queue.py) it runs beside the next landings, when the queue is empty or a landing
+    has waited ten minutes for it. On a failure the failing criteria alone run at the range's base and at each landing,
     oldest first, and only the landing that first fails one is reverted; a criterion already red on
     the base reverts nothing.
     AGENT_LAND_PRELAND=full runs the full suite before landing instead. A clean full pass
@@ -1163,13 +1162,15 @@ def remote_suite(root, host, extra, timeout):
 
 
 def run_suite(root, *extra, timeout):
-    """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), run on suite_host() when
-    there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
+    """One config suite at a time per machine (SUITE_LOCK in the shared Git directory), but any number on GitHub's runners, so a
+    landing never waits for the full run of the one before; run on suite_host() when there is one; the criteria that host skips or fails run here and decide; local when no host can be used."""
     first = None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)
-    if not github_first(root) and suite_host() is None:
+    free = github_first(root)
+    if not free and suite_host() is None:
         yield_to_priority()  # admission before the lock: a yielding process holds no lock
-    with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
-                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
+    with contextlib.nullcontext() if free else landing_lock(
+            os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
+            {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock", defer_to=first):
         started = time.monotonic()
         try:
             return _suite_under_lock(root, extra, timeout)
@@ -1299,27 +1300,23 @@ def record_host_gaps(root, here, host_passed, catalog=None):
         os.replace(tmp, path)
 
 
-def run_the_skipped(root, selected, verdicts, diagnostics, timeout):
-    """After a run that asked GitHub first, a criterion that is still SKIP ran nowhere (the runner and this machine both
-    skipped it). A registered machine runs those; while none can, the landing waits (Deferred) and names them. A failure
-    beside them is reported as the failure it is."""
-    unrun = [cid for cid in selected if verdicts.get(cid) == "SKIP"]
-    if not unrun:
-        return
+def run_again(root, ids, verdicts, diagnostics, timeout):
+    """What GitHub failed or skipped runs once more: on a server of ours, else what failed on GitHub again. Returns what neither could
+    run, which only then runs on this machine: it is where people work, and its load made such a run red."""
     try:
         machine = calm_host(next(iter(remote_machines()), None))
     except (Exception, SystemExit):  # noqa: BLE001 - no registry here: no machine to ask
         machine = None
-    there = remote_suite(root, machine, criterion_args(unrun, True), timeout) if machine else None
-    if there is not None:
-        run = CriterionRun(there, unrun)
-        if not run.difference:
-            note(f"{', '.join(unrun)}: skipped on GitHub's runner and here, run on {machine}")
+    failed = [cid for cid in ids if verdicts[cid] != "SKIP"]
+    for host, wanted in ((machine, ids), (GITHUB, failed)):
+        there = remote_suite(root, host, criterion_args(wanted, True), timeout) if host and wanted else None
+        run = there and CriterionRun(there, wanted)
+        if run and not run.difference:
+            note(f"{', '.join(wanted)}: run again on {host}")
             diagnostics.append(there)
             verdicts.update(run.verdicts)
-    unrun = [cid for cid in unrun if verdicts[cid] == "SKIP"]
-    if unrun and set(verdicts.values()) <= {"PASS", "SKIP"}:
-        raise Deferred(f"no machine of ours can run these criteria now, so the landing waits: {', '.join(unrun)}")
+            return [cid for cid in ids if cid not in wanted or verdicts[cid] not in ("PASS", "FAIL")]
+    return ids
 
 
 def _suite_under_lock(root, extra, timeout):
@@ -1351,7 +1348,7 @@ def _suite_under_lock(root, extra, timeout):
         return suite_result([plan], {}, 2)
 
     if "--affected" in extra:
-        selected = before_landing(root, extra[1:], selection)  # contract_suite names the files, and nothing after them
+        selected = before_landing(root, selection)
         record_selection(root, len(selected), len(catalog), selection.get("running_code_changed"))
 
     # Preserve the native full-suite mode and avoid repeating impact analysis during execution.
@@ -1359,7 +1356,7 @@ def _suite_under_lock(root, extra, timeout):
             else criterion_args(selected, True))
     gaps = set(host_gaps(root)) if host and host != GITHUB else set()  # GitHub's run takes no turn: nothing starts here beside it
     early = [cid for cid in selected if cid in gaps]
-    if set(early) == catalog:
+    if not extra and set(early) == set(selected):
         early = []  # never start a speculative full suite
 
     def local(ids, options):
@@ -1393,7 +1390,7 @@ def _suite_under_lock(root, extra, timeout):
                     verdicts.update(evidence.verdicts)
                     required = [cid for cid in selected if verdicts[cid] != "PASS"]
                     if host == GITHUB and required:
-                        note(f"GitHub's runners did not pass {', '.join(required)}: each of these runs on a machine of ours")
+                        note(f"GitHub's runners did not pass {', '.join(required)}: each of these runs once more")
                     # Out of time under load says nothing about the machine: on the list it ran on the Mac at every later landing.
                     if host != GITHUB:
                         record_host_gaps(root, [cid for cid in required if verdicts[cid] != "TIMEOUT"], set(selected) - set(required), catalog)
@@ -1407,6 +1404,8 @@ def _suite_under_lock(root, extra, timeout):
             references.append((early, first.result()))
         started_ids = set(early)
         remaining = [cid for cid in required if cid not in started_ids]
+        if remaining and asked_github and verdicts and not invalid_remote:
+            remaining = run_again(root, remaining, verdicts, diagnostics, timeout)
         if remaining and not invalid_remote:
             options = args if remaining == selected else criterion_args(remaining, True)
             references.append((remaining, local(remaining, options)))
@@ -1422,11 +1421,12 @@ def _suite_under_lock(root, extra, timeout):
         else:
             invalid_reference |= bool(run.difference)
             verdicts.update((cid, status) for cid, status in run.verdicts.items() if cid in required_set)
-    if asked_github and not invalid_remote and not invalid_reference:
-        run_the_skipped(root, selected, verdicts, diagnostics, timeout)
+    unrun = [cid for cid in selected if verdicts.get(cid) == "SKIP"]
+    if unrun and asked_github and not invalid_remote and not invalid_reference and set(verdicts.values()) <= {"PASS", "SKIP"}:
+        raise Deferred(f"no machine of ours can run these criteria now, so the landing waits: {', '.join(unrun)}")
     for cid, lines in said.items():
         if verdicts.get(cid) == "PASS":
-            note(f"{cid} passed here, failed on GitHub:" + "".join(f"\n      {line}" for line in lines[-5:]))
+            note(f"{cid} passed the second time, failed on GitHub:" + "".join(f"\n      {line}" for line in lines[-5:]))
     if host and (references or invalid_remote):
         reference_passes = {cid for _, run in references for cid, status in run.verdicts.items() if status == "PASS"}
         unresolved = len((required_set | started_ids) - reference_passes)
@@ -1435,7 +1435,10 @@ def _suite_under_lock(root, extra, timeout):
         return suite_result(diagnostics, {}, 1)
     statuses = set(verdicts.values())
     code = EXIT_LOAD_TIMEOUT if statuses & {"EXPIRED", "TIMEOUT"} else int(statuses != {"PASS"})
-    return suite_result(diagnostics, verdicts, code)
+    result = suite_result(diagnostics, verdicts, code)
+    result.failed_twice = asked_github and bool(said) and all(
+        status == "PASS" or status == "FAIL" and cid in said for cid, status in verdicts.items())
+    return result
 
 
 def legacy_suite(root, host, extra, timeout):
@@ -1555,7 +1558,7 @@ def rerun_failed_once(root, suite, what, budget):
     verdicts = getattr(suite, "criterion_verdicts", None)
     wanted = ([cid for cid, status in verdicts.items() if status != "PASS"]
               if verdicts is not None else failed_criteria(suite, root))
-    if not wanted:
+    if not wanted or getattr(suite, "failed_twice", False):  # on a runner and then alone here: that was the rerun
         return suite
     note(f"{what} has unresolved criteria {', '.join(wanted)}; rerunning those once")
     for line in first_failure(suite, wanted):  # a pass on the rerun left no trace of what failed (four landings, 23 Dec 2026)
@@ -1656,17 +1659,13 @@ def check_branch(root, remote, base):
 QUICK_S = 10  # seconds on a runner
 
 
-def before_landing(root, files, selection):
-    """The criteria a change waits for: those that run its own tests, and of the others it can break the ones that take seconds. The
-    rest runs once after the landing, with its undo. A change to what guards money, access, secrets, production, messages, the merge
-    word or data (RUNS_ALONE and the nightly run's own lists), or to the code that runs the checks, waits for all it can break."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import nightly_landing
-    guards = nightly_landing.RULES - {"hooks/config-contract.test.py"} | {f"bin/{name}.py" for name in nightly_landing.APPROVALS}
-    if selection.get("running_code_changed") or any(RUNS_ALONE.fullmatch(f) or f in guards for f in files):
+def before_landing(root, selection):
+    """The criteria a change waits for: its own tests, those of the guards always (`own`), and of the others it can break the ones that take
+    seconds. The rest runs once after the landing, with its undo. A change to the code that runs the checks waits for all it can break."""
+    if selection.get("running_code_changed"):
         return selection["selected"]
-    took, own = github_seconds(root), set(selection.get("own", selection["selected"]))
-    return [cid for cid in selection["selected"] if cid in own or took.get(cid, 0) <= QUICK_S]
+    took, own = github_seconds(root), selection.get("own", selection["selected"])
+    return [*own, *(cid for cid in selection["selected"] if cid not in own and took.get(cid, 0) <= QUICK_S)]
 
 
 def show_receipts(root, start):
@@ -1991,16 +1990,6 @@ POST_LOG = "agent-config-postmerge.jsonl"
 # batches and Bors-NG bisects: https://bors.tech/documentation/). One run on the newest covers them all.
 POST_PENDING = "agent-config-postmerge-pending.json"
 POST_PENDING_LOCK = "agent-config-postmerge-pending.lock"
-# Run the coalesced post-merge before the next landing once this many landings, or a landing this old, wait
-# unverified, so main is never unverified for long under a constant queue.
-POST_MAX_PENDING = 5
-POST_MAX_AGE_S = 30 * 60  # also the longest one waits for a fix that is still coming (orchestrator order, 23 Dec 2026)
-# A change to a guard, the landing step, the ask recorder, his word, a message, a secret or stored data: all it can break runs before
-# the landing (before_landing), and its full run starts at once.
-RUNS_ALONE = re.compile(r"hooks/[\w-]*(guard|gate)[\w-]*\.(py|sh)|hooks/intent-ledger\.sh|settings\.json|dotfiles/secret-scan\.sh"
-                        r"|bin/(config-land-check|config_land_queue|intent_intake|human_record|merge_record|monitoring_only|outbound_message"
-                        r"|set_secret|config_db(_\w+)?|record_sync|item_sync)\.py")
-
 
 @contextlib.contextmanager
 def _pending_locked(root):
@@ -2041,33 +2030,6 @@ def clear_pending(root, shas):
     """Drop exactly these shas: a landing recorded while their run went on stays pending."""
     with _pending_locked(root):
         _write_pending(root, [r for r in read_pending(root) if r["sha"] not in set(shas)])
-
-
-def runs_alone(root, before, head):
-    """The files of this range that must not share a full run with another landing."""
-    return sorted(f for f in changed_files(root, before, head) if RUNS_ALONE.fullmatch(f))
-
-
-def post_merge_due(pending, queued, now=None, coming=(), alone=()):
-    """Why one shared full run should start now, or '' to keep landing or waiting. It starts when nothing is queued
-    and no fix is coming (`coming`: branches just finished), at POST_MAX_PENDING landings
-    (AGENT_LAND_POST_MERGE_MAX_PENDING), when the oldest is POST_MAX_AGE_S old (AGENT_LAND_POST_MERGE_MAX_AGE_S), or
-    when `alone` names files of the newest landing that wait for no other. bin/config_land_queue.py's marshal
-    asks before each landing."""
-    if not pending:
-        return ""
-    if alone:
-        return f"{alone[0]} shares no full run"
-    if not queued and not coming:
-        return "the land queue is empty and no fix is coming"
-    limit = int(os.environ.get("AGENT_LAND_POST_MERGE_MAX_PENDING") or POST_MAX_PENDING)
-    if len(pending) >= limit:
-        return f"{len(pending)} landings wait unverified (cap {limit})"
-    max_age = float(os.environ.get("AGENT_LAND_POST_MERGE_MAX_AGE_S") or POST_MAX_AGE_S)
-    age = (time.time() if now is None else now) - min(float(r.get("epoch", 0)) for r in pending)
-    if age >= max_age:
-        return f"the oldest unverified landing is {age / 60:.0f} min old (cap {max_age / 60:.0f} min)"
-    return ""
 
 
 def start_post_merge(root, remote, sha, before, branch=""):
@@ -2229,7 +2191,8 @@ def attribute(root, batch, failing):
 
 def verify_landings(root, remote, batch, lock_wait):
     """One full suite on the newest landing in batch covers every one; on a failure the failing criteria alone run
-    at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted."""
+    at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted. A landing leaves the pending
+    list only when it was judged and, if it broke something, undone; 75 means that some are still there for the next run."""
     newest = batch[-1]["sha"]
     shas = [b["sha"] for b in batch]
     covers = f" (covers {len(batch)} landings: {', '.join(s[:12] for s in shas)})" if len(batch) > 1 else ""
@@ -2238,11 +2201,13 @@ def verify_landings(root, remote, batch, lock_wait):
     if recorded_suite_pass(root, tree):
         report(root, {"sha": newest, "result": "pass", "reused": True, "range": shas},
                f"post-merge suite: {newest[:12]} already passed{covers}")
+        clear_pending(root, shas)
         return 0
     suite = full_suite_at(root, newest)
     if suite.returncode == 0:
         record_suite_pass(root, tree, "post-merge")
         report(root, {"sha": newest, "result": "pass", "range": shas}, f"post-merge suite passed on {newest[:12]}{covers}")
+        clear_pending(root, shas)
         return 0
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         report(root, {"sha": newest, "result": "unknown", "why": "timed out under load", "range": shas},
@@ -2275,13 +2240,16 @@ def verify_landings(root, remote, batch, lock_wait):
                       "range": shas},
                f"post-merge suite on {newest[:12]} failed {', '.join(before_range)}, which already fails on main "
                f"before these landings ({batch[0]['before'][:12]}): no landing reverted for it; fix main as its own unit")
+    kept = []
     for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
         entry, crits = culprits[sha]
         revert_sha = auto_revert(root, remote, sha, entry["before"], sorted(crits), lock_wait)
+        kept += [] if revert_sha else [sha]
         report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
                f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
                f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
-    return 1
+    clear_pending(root, set(shas) - set(kept))
+    return 75 if kept else 1
 
 
 def queue_state(root):
@@ -2307,12 +2275,11 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
             return 0
         if not from_marshal:
             running, queued = queue_state(root)
-            if running and queued and not post_merge_due(batch, queued):
+            if running and queued:
                 print(f"post-merge: {len(batch)} landing(s) pending and {queued} queued; the marshal runs one "
                       f"post-merge when its queue empties")
                 return 0
         result = verify_landings(root, remote, batch, lock_wait)
-        clear_pending(root, [b["sha"] for b in batch])  # a crash keeps them pending for the next run
         if result == 0:
             start_restarts(root, batch[0]["before"], batch[-1]["sha"])
         return result
@@ -2324,7 +2291,6 @@ def post_merge(root, remote, sha, before, lock_wait):
         yield_to_priority()  # admission before the lock
     with landing_lock(os.path.join(common_dir(root), POST_LOCK), lock_wait, {"root": root, "branch": f"post-merge {sha[:12]}"}):
         result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
-        clear_pending(root, [sha])
         if result == 0:
             start_restarts(root, before, sha)
         return result

@@ -459,7 +459,9 @@ def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
             catalog = json.loads(broad.stdout)["catalog"]
             cache.write_text(json.dumps({"criteria": catalog}))
             result = mod._suite_under_lock(str(repo.config), [], 30)
-            check(result.returncode == 0 and remote.call_args.args[2] == [],
+            whole = json.loads(real_local(str(repo.config), "--selection-json", timeout=30).stdout)["selected"]
+            check(0 < len(catalog) - len(whole) < 5, f"the whole run leaves out {len(catalog) - len(whole)} criteria")
+            check(result.returncode == 0 and remote.call_args.args[2] == mod.criterion_args(whole, True),
                   "a cache covering the entire catalog duplicated the full suite or changed its scope")
             check(cid not in json.loads(cache.read_text())["criteria"],
                   "a current criterion the remote now passes remained in the gap cache")
@@ -708,18 +710,11 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
                       f"{mode}: expired reference did not retry its exact scope once at double budget: {calls}")
 
 
-def test_a_small_fix_waits_for_its_own_tests_and_a_guard_for_all_it_can_break():
-    chosen = ["own-slow", "other-quick", "other-slow", "not-timed"]
-    selection = {"selected": chosen, "own": ["own-slow"]}
-    small = ["own-slow", "other-quick", "not-timed"]
-    with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
-        for files, extra, want in ((["bin/pr_status.py", "README.md"], {}, small), (["hooks/config-contract.test.py"], {}, small),
-                                   (["hooks/config-contract.test.py"], {"running_code_changed": True}, chosen),
-                                   *(([f, "README.md"], {}, chosen) for f in (
-                                       "hooks/secret-echo-guard.py", "settings.json", "rules/spend-approval.md", "bin/decision_ledger.py",
-                                       "bin/human_record.py", "bin/outbound_message.py", "bin/config_db.py", "bin/config-land-check.py"))):
-            got = mod.before_landing("/r", files, dict(selection, **extra))
-            check(got == want, f"{files} {extra}: waits for {got}")
+def test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds():
+    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard"]}
+    with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "a-guard": 70, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
+        check(mod.before_landing("/r", selection) == ["own-slow", "a-guard", "other-quick", "not-timed"], "a small fix waits for the wrong ones")
+        check(mod.before_landing("/r", dict(selection, running_code_changed=True)) == selection["selected"], "the code that runs the checks")
 
 
 def test_mixed_reference_timeout_cannot_revert_a_landing():
@@ -1582,6 +1577,13 @@ def test_a_timeout_under_load_retries_once():
               and time.monotonic() - started < 20,
               f"timeout: two timeouts did not fail once, promptly, naming the load: {twice.stderr!r}")
         check(repo.origin_main() == before, "timeout: a suite that never finished pushed")
+
+
+def test_a_red_on_a_runner_and_then_alone_here_is_not_run_a_third_time():
+    suite = mod.suite_result([subprocess.CompletedProcess([], 1, "", "")], {"alpha": "FAIL"}, 1)
+    with patch.object(mod, "run_suite") as again, patch.object(mod, "supports_exact_ids", return_value=True):
+        suite.failed_twice = True
+        check(mod.rerun_failed_once("/r", suite, "x", 9) is suite and not again.called, "a third run")
 
 
 def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
@@ -2845,7 +2847,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
 
         def remote(root, host, extra, timeout):
             if host == "github":
-                got = lines(catalog, *github)
+                got = lines(named(extra), *github)
                 got.said = {"beta": [f"why {n}" for n in range(7)]}
                 return got
             asked.append((host, named(extra)))
@@ -2860,19 +2862,18 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
             except mod.Deferred as why:
                 waits = str(why)
         return code, waits, asked, said.getvalue()
-    skipped = (["beta"], [])
-    code, waits, asked, said = run(skipped)
-    check(code == 0 and not waits and not asked and "did not pass beta" in said, f"run here and named: {code} {waits} {asked} {said}")
-    code, waits, asked, said = run(skipped, here=(["beta"], []))
-    check(code == 0 and asked == [("box", ["beta"])] and "run on box" in said, f"run on a machine of ours: {code} {waits} {asked} {said}")
-    for label, how in (("skipped there too", dict(there=(["beta"], []))), ("no machine", dict(machines=())),
-                       ("the machine gives no result", dict(there=None))):
-        code, waits, asked, said = run(skipped, here=(["beta"], []), **how)
+    skipped, red = (["beta"], []), ([], ["beta"])
+    code, waits, asked, said = run(skipped, here=red)
+    check(code == 0 and asked == [("box", ["beta"])] and "run again on box" in said, f"a server of ours runs it, not this machine: {code} {asked} {said}")
+    for label, how in (("skipped there too", dict(there=skipped)), ("no machine", dict(machines=())), ("the machine gives no result", dict(there=None))):
+        code, waits, asked, said = run(skipped, here=skipped, **how)
         check(code is None and "waits: beta" in waits, f"{label}: a skip counted as passed, or the wait names nothing: {code} {waits}")
-    code, waits, asked, said = run(([], ["beta"]), here=([], ["beta"]))
-    check(code == 1 and not waits and "passed here" not in said, f"a real failure is a failure: {code} {waits} {said}")
-    code, waits, asked, said = run(([], ["beta"]))
-    check(code == 0 and "beta passed here, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
+        check(run(skipped, **how)[0] == 0, f"{label}: this machine is the last one that can run it")
+    code, waits, asked, said = run(red, there=red)
+    check(code == 1 and not waits and "passed the second time" not in said, f"a real failure is a failure: {code} {waits} {said}")
+    check(run(red, machines=())[0] == 1, "red on GitHub twice is a failure, without a run here")
+    code, waits, asked, said = run(red, here=red)
+    check(code == 0 and "beta passed the second time, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
           f"why it failed there is not shown: {code} {said}")
     code, waits, asked, said = run((["alpha"], ["beta"]), here=(["alpha"], ["beta"]), machines=())
     check(code == 1 and not waits, f"a failure beside a skip is reported as the failure: {code} {waits}")
@@ -2924,8 +2925,8 @@ def main():
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_pass_covers_a_shorter_file_list_on_its_own_tree_only,
              test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
-             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
-             test_a_small_fix_waits_for_its_own_tests_and_a_guard_for_all_it_can_break, test_a_stacked_unit_is_judged_on_its_own_commits,
+             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_red_on_a_runner_and_then_alone_here_is_not_run_a_third_time, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
+             test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
