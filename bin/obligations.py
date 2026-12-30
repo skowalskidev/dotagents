@@ -2852,7 +2852,7 @@ def state_of(rows, kept=()):
                 o["state"] = ("withdrawn" if WITHDRAWN.match(r.get("evidence") or "") else "closed") if t == "close" else "blocked"
                 o["since"], o["reason"] = r["ts"], r.get("evidence") or r.get("reason", "")
                 o['no_proof'] = t == 'close' and bool(r.get('no_proof'))
-                if t == 'close': o['evidence'], o['shows'] = r.get('evidence') or '', r.get('shows') or ''
+                if t == 'close': o['evidence'], o['shows'], o['closed_at'] = r.get('evidence') or '', r.get('shows') or '', r['ts']
                 elif o.get('next_check_at') is not None: o['next_check_at'] = r['ts'] + DEFAULT_WITHIN_H * 3600
                 wait_dates(o, r)
                 if t=='block':
@@ -2992,7 +2992,7 @@ def pr_turns(root, numbers, reverts=None):
 def _pr_facts(root, numbers, authors=False, reverts=None):
     """{number: [state, closedAt, author, merge commit, updatedAt]} of every number that was answered; the state of a number that is
     no PR is ''. A merged one is final: it is read once. An answer cached before the author was kept is read again only for authors.
-    `reverts`: a dict to fill from the same call, {number: the merged pull request that reverted it}."""
+    `reverts`: a dict to fill from the same call, {number: (the merged pull request that reverted it, when it merged)}."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
         return {n: [*(f if isinstance(f, list) else [f]), "", "", "", ""][:5] for n, f in json.loads(stub or "{}").items()}
@@ -3017,7 +3017,7 @@ def _pr_facts(root, numbers, authors=False, reverts=None):
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
                 [f"p{n}:pullRequest(number:{n}){{state closedAt updatedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:PR_READ]]
-                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body}}"]
+                + (["reverts:pullRequests(states:MERGED,first:30,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{number title body mergedAt}}"]
                    if reverts is not None else [])))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
@@ -3032,11 +3032,11 @@ def _pr_facts(root, numbers, authors=False, reverts=None):
                               "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or "",
                               (pr.get("mergeCommit") or {}).get("oid") or "", pr.get("updatedAt") or ""]
                     cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
-            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button: 'Revert "..."', "Reverts owner/repo#12"
+            for pr in (repo.get("reverts") or {}).get("nodes") or []:  # GitHub's revert button, and our own guarded_rollback.py
                 if str(pr.get("title") or "").startswith("Revert"):
-                    for where, n in re.findall(r"(?i)\breverts (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
+                    for where, n in re.findall(r"(?i)\b(?:reverts|guarded rollback of) (?:([\w.-]+/[\w.-]+))?#(\d+)", str(pr.get("body") or "")):
                         if not where or where.casefold() == f"{m.group(1)}/{m.group(2)}".casefold():
-                            reverts[n] = str(pr.get("number"))
+                            reverts[n] = str(pr.get("number")), _local(pr.get("mergedAt")) or 0
         except Exception:
             pass
         try:
@@ -3210,7 +3210,7 @@ def settle_reports(root, now=None, terms=None):
     for row in ours(store_state(root)[0].values()):
         proof = str(row.get('evidence') or '')
         if (row['state'] == 'closed' and row.get('source') == 'handoff' and proof.startswith('settled by its pull request')
-                and not row.get('reverted') and now - (row.get('since') or 0) < REVERT_WATCH_S):
+                and not row.get('reverted') and now - (row.get('closed_at') or row.get('since') or 0) < REVERT_WATCH_S):
             for number in re.findall(r'#(\d+) merged', proof):
                 watched.setdefault(number, []).append(row)
         if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond')
@@ -3249,9 +3249,11 @@ def settle_reports(root, now=None, terms=None):
         return closed
     numbers, reverts = set().union(set(), *named.values()), {} if watched else None
     facts = pr_turns(root, numbers, reverts)
-    for number, by in (reverts or {}).items():
+    for number, (by, at) in (reverts or {}).items():
         for row in watched.get(number, []):
-            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row['since']), blocking=False)
+            if at <= row['ts']:
+                continue  # merged before the report was written: it speaks of what came after
+            store_add(root, dict(t='reopen', ts=now, id=row['id'], closed_at=row.get('closed_at') or row['since']), blocking=False)
             store_add(root, dict(t='update', ts=now, id=row['id'], evidence='', changes=dict(
                 reverted=True, next=f'#{by} reverted #{number}, which this report was closed on: say what is open again')), blocking=False)
     ends, ordered = pr_ends(root, numbers, facts), {str(d['pr']) for d in _decisions(root)}

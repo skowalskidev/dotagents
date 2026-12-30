@@ -861,7 +861,7 @@ def asks_alarm(root, t: float, send) -> None:
     """Once per outage, its Orchestrator is told that the ask check of this folder has failed for six hours with no good run
     between, or has not run at all: its last good run is over a day old and six hours after a pass offered it nothing has run.
     Failures count from the first one: the check runs hours apart, so one failed run after a quiet stretch is no outage."""
-    import auditor, boundaries
+    import auditor
     runs = auditor.check_runs(root)
     if not runs:
         return
@@ -870,7 +870,7 @@ def asks_alarm(root, t: float, send) -> None:
     if not failed and t - good < auditor.STALE_S:
         return
     stamp = state_dir() / 'asks-alarm.json'
-    told, key = read_json(stamp) or {}, boundaries.folder_profile(str(root)) or str(root)
+    told, key = read_json(stamp) or {}, str(Path(root).resolve())  # by folder: one profile can have two, each with its own outage
     if key in told and (good is None or told[key] > good):
         return
     day = lambda at: time.strftime('%d %b %H:%M', time.localtime(at))  # noqa: E731

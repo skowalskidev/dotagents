@@ -369,14 +369,14 @@ def test_a_link_to_another_repository_closes_nothing():
         check((n == 1) == closes, f'{"left open" if closes else "closed"}: {text!r} in {here}')
 
 
-def turns_world(numbers, merged=(), reverts=()):
+def turns_world(numbers, merged=(), reverts=(), say=None):
     """A made-up record with one READY report for each pull request, and a GitHub that answers the closer: (pass, rows, reads)."""
     from unittest.mock import patch
     import json
     import re
     import subprocess as sp
     root = Path(tempfile.mkdtemp(dir=_T)).resolve()
-    events = [dict(t='open', id=f'r{n}', source='handoff', ts=200, pr=str(n), session='s', owner='lead', item=f'READY #{n}.', report=f'READY #{n}.',
+    events = [dict(t='open', id=f'r{n}', source='handoff', ts=200, pr=str(n), session='s', owner='lead', item=(say or {}).get(n, f'READY #{n}.'), report=(say or {}).get(n, f'READY #{n}.'),
                    next=f"waits for 'merge {n}'") for n in numbers]
     events += [dict(t='block', id=f'r{n}', ts=200, reason=f"waits for 'merge {n}'") for n in numbers]
     state = {str(n): 'MERGED' if n in merged else 'OPEN' for n in numbers}
@@ -402,6 +402,7 @@ def turns_world(numbers, merged=(), reverts=()):
                 patch.object(sp, 'run', run), patch.object(ob, 'store_state', side_effect=lambda _root: ob.state_of(events)), \
                 patch.object(ob, 'store_add', side_effect=add), patch.object(ob, '_decisions', return_value=[]):
             return ob.settle_reports(root, clock[0], [])
+    passed.events = events
     return passed, lambda: ob.state_of(events)[0], reads, state, reverted
 
 
@@ -438,11 +439,30 @@ def test_a_revert_opens_the_report_again():
     check(rows()['r102']['state'] != 'closed', "another repository's revert touched a row")
 
 
+def test_our_own_rollback_reopens_and_a_revert_older_than_the_report_does_not():
+    passed, rows, _, _, reverts = turns_world((101,), merged=(101,))
+    check(passed() == 1, 'the report did not close on its merge')
+    passed.events.append(dict(t='update', id='r101', ts=1100, changes=dict(area='shop')))  # anybody's later note on the closed row
+    reverts.append(dict(number=103, title='Revert add the export button', mergedAt='1970-01-01T00:20:00Z',
+                        body='Guarded rollback of #101. Confirmed a failed smoke; signed home evidence retained.'))
+    passed(600)
+    row = rows()['r101']
+    check(row['state'] in ('open', 'blocked') and '#103 reverted #101' in str(row.get('next')), f"our own rollback left it closed: {row['state']}, {row.get('next')}")
+
+    passed, rows, _, _, reverts = turns_world((9, 13), merged=(9, 13), say={13: 'READY #13. It lands #9 again.'})
+    reverts.append(dict(number=11, title='Revert "add it"', body='Reverts made-up/shop#9', mergedAt='1970-01-01T00:01:40Z'))  # before the report
+    passed()
+    check(rows()['r13']['state'] == 'closed', f"the report did not close: {rows()['r13']['state']}")
+    passed(600)
+    check(rows()['r13']['state'] == 'closed', f"a revert older than the report reopened it: {rows()['r13'].get('next')}")
+
+
 test_a_report_of_a_merged_pull_request_closes_itself()
 test_what_a_report_asks_beyond_the_merge_stays_in_its_own_row()
 test_only_routine_words_close_with_the_merge()
 test_every_named_pull_request_is_read_again_in_turns()
 test_a_revert_opens_the_report_again()
+test_our_own_rollback_reopens_and_a_revert_older_than_the_report_does_not()
 test_a_link_to_another_repository_closes_nothing()
 test_a_report_that_waits_for_more_than_the_merge_stays()
 
