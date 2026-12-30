@@ -2256,7 +2256,9 @@ if '--selection-json' in sys.argv:
 ids = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == '--only-id']
 red = 'RED' in open('seed').read()
 for cid in ids:
-    if cid != 'beta' or not red:
+    if cid == 'beta' and 'LACKS' in open('seed').read():
+        print('SKIP  beta: a tool is missing')
+    elif cid != 'beta' or not red:
         print('PASS  ' + cid)
     else:  # as the real suite says why: under its FAIL line, on stderr
         why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), *(['AKIA' + 'QWERTYUIOP' + '234567'] if 'KEY' in open('seed').read() else []), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
@@ -2680,8 +2682,7 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
     catalog = ["alpha", "beta", "gamma"]
     real = mod.yield_to_priority
     with github_fixture() as fx:
-        fx.commit("seed", "RED\n", "test: red")
-        fx.conclusion = "failure"
+        fx.commit("seed", "LACKS\n", "test: a check only this machine can run")
         capacity = fx.tmp.resolve() / "capacity"
         capacity.mkdir(mode=0o700)
         (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
@@ -2708,7 +2709,7 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
                "AGENT_LAND_SUITE_GITHUB": "", "AGENT_LAND_SUITE_HOST": "github"}
         with patch.dict(os.environ, env), patch.object(mod, "gh", fx.gh), patch.object(mod, "main", landing), \
                 patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
-                patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
+                patch.object(mod, "remote_machines", return_value=[]), patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
             subprocess.run([*grant, "--minutes", "30"], check=True, capture_output=True, text=True)
             code = mod.run()
         views = sum(call[:2] == ("repo", "view") for call in fx.calls)
@@ -2856,7 +2857,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
     def named(options):
         return [options[i + 1] for i, a in enumerate(options) if a == "--only-id"] or catalog
 
-    def run(github, here=((), ()), there=((), ()), machines=("box",)):
+    def run(github, here=((), ()), there=((), ()), machines=("box",), repeat=None):
         asked = []
 
         def local(root, *options, timeout):
@@ -2866,7 +2867,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
 
         def remote(root, host, extra, timeout):
             if host == "github":
-                got = lines(named(extra), *github)
+                got = lines(named(extra), *(repeat if repeat and extra else github))
                 got.said = {"beta": [f"why {n}" for n in range(7)]}
                 return got
             asked.append((host, named(extra)))
@@ -2891,6 +2892,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
     code, waits, asked, said = run(red, there=red)
     check(code == 1 and not waits and "passed the second time" not in said, f"a real failure is a failure: {code} {waits} {said}")
     check(run(red, machines=())[0] == 1, "red on GitHub twice is a failure, without a run here")
+    check(run(red, here=red, machines=(), repeat=((), ()))[0] == 0, "red on GitHub once and green the second time there is a pass")
     code, waits, asked, said = run(red, here=red)
     check(code == 0 and "beta passed the second time, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
           f"why it failed there is not shown: {code} {said}")
