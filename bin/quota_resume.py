@@ -1349,10 +1349,10 @@ def switch_text(provider: str) -> str:
 
 
 def stop_text(hit) -> str:
-    return ('QUOTA SOFT STOP: %s at %d%% (threshold %d%%), resets %s. Finish the current atomic step, commit and push '
-            'it, write the return point into the living plan, run `python3 ~/.agents/bin/quota_resume.py checkpoint '
-            '--next "<first action after the reset>"`, then end the turn. Launch no new agents, workers or builds. '
-            'The one-shot timer resumes this session after the reset (references/usage-limits.md).'
+    return ('QUOTA SOFT STOP: %s at %d%% (threshold %d%%), resets %s. Near the limit, save your place first and start only '
+            'what will finish or can resume. Never buy credits. Your place: commit, the return point in the living plan, and '
+            '`python3 ~/.agents/bin/quota_resume.py checkpoint --next "<first action after the reset>"`, which resumes this '
+            'session by itself after the reset. New agents, workers and builds wait until then (references/usage-limits.md).'
             % (window_label(hit[0]), round(hit[1]), threshold(runtime_of()), clock(hit[2])))
 
 

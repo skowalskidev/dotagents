@@ -104,7 +104,7 @@ def test_soft_stop_then_resume_once():
     check(not any('private-fixture-response' in p.read_text() for p in (e.tmp/'prompt-state').rglob('*') if p.is_file()),
           'raw tool response stays out of deferred state')
     text = (note.get('hookSpecificOutput') or {}).get('additionalContext', '')
-    check('QUOTA SOFT STOP' in text and 'checkpoint' in text and 'commit and push' in text,
+    check('QUOTA SOFT STOP' in text and 'checkpoint' in text and 'commit' in text,
           'a later tool result carries the deferred soft-stop instruction')
     check(e.hook({'hook_event_name': 'PostToolUse', 'tool_name': 'Read'}) == {}, 'the notice comes once per window')
     for tool, command, want in (('Agent', None, 'deny'), ('Task', None, 'deny'),
