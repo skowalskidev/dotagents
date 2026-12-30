@@ -251,12 +251,12 @@ class Workers(unittest.TestCase):
         self.info["labels"] = {"queue.role": "helper", "queue.state": "done"}
         self.assertEqual(self.verdict(), "")
 
-    def open_draft(self, name="voice-rest-a", tip="feed01", head="feed01", history=("feed01",), holding=("origin/fix-the-rest",)):
+    def open_draft(self, name="voice-rest-a", tip="feed01", head="feed01", history=("feed01",), holding=("origin/fix-the-rest",), here="feed01 commit: one"):
         """A worker whose own branch has another name than the pull request it pushes to; all it has is its commits."""
         self.term["name"], self.info["status_ms"] = name, 99000000
         self.prs = r.pr_index([{"number": 415, "state": "OPEN", "isDraft": True, "headRefOid": head, "headRefName": "fix-the-rest"}])
         os.makedirs(self.root + "/wt", exist_ok=True)
-        r.git.side_effect = lambda path, *a, **k: (0, tip if "rev-parse" in a else "\n".join(history) if "rev-list" in a else
+        r.git.side_effect = lambda path, *a, **k: (0, tip if "rev-parse" in a else "\n".join(history) if "rev-list" in a else here if "reflog" in a else
                                                    "\n".join(holding) if "for-each-ref" in a else "")
         return r.worker_verdict(self.term, self.root, self.prs, [self.root + "/wt"], "acme/repo", 107000)
 
@@ -267,9 +267,22 @@ class Workers(unittest.TestCase):
         self.assertEqual(self.open_draft(tip="feed02", history=("feed02", "feed01"), holding=()), found, "one commit further here")
         self.assertEqual(self.open_draft(head="feed09"), found, "one commit further there")
         self.assertEqual(self.open_draft(name="double-415-c", head="feed09", history=(), holding=()), found, "its own name says it")
+        for here in ("feed01 checkout: moving from main to feed01", "feed01 merge origin/x: Fast-forward", "feed01 pull: Fast-forward", "feed77 commit: of its own", ""):
+            self.assertEqual(self.open_draft(here=here), r.PARK + "reads PR #415, which is open and not its own", here)
+        for here in ("commit (amend): one", "commit (merge): one", "rebase (pick): one", "rebase -i (squash): one", "cherry-pick: one", "merge origin/main: Merge made by the 'ort' strategy."):
+            self.assertEqual(self.open_draft(here="feed01 " + here), found, here)
         nobody = self.open_draft(name="ticket-3706-a", head="feed09", holding=("origin/another",))
         self.assertIn("no PR of this repo found", nobody)
         self.assertIn("no PR of this repo found", self.open_draft(head="feed09", history=()), "a branch that adds nothing belongs to no pull request")
+
+    def test_a_done_helper_with_a_commit_nobody_else_has_is_parked(self):
+        """Its own commit lay on top of somebody else's open pull request, and its terminal would have ended with no resume note."""
+        self.info["labels"] = {"queue.role": "helper", "queue.state": "done"}
+        r.tip_merged.return_value = False
+        for name in ("read-it-a", "pr-415"):
+            with self.subTest(name):
+                self.assertEqual(self.open_draft(name=name, here=""), "", "it only read what the remote has")
+                self.assertIn("unmerged work", self.open_draft(name=name, here="feed02 commit: mine", tip="feed02", history=("feed02", "feed01"), holding=()))
 
     def test_what_cannot_be_read_parks_nobody(self):
         self.term["name"], self.info["status_ms"] = "voice-rest-a", 99000000
@@ -1056,12 +1069,19 @@ class Fleet(unittest.TestCase):
             g("checkout", "-q", "-b", "local/voice-rest-a")
             first = commit("one")
             g("push", "-q", "origin", "HEAD:fix-the-rest")
-            self.assertEqual(r.open_prs_at(tree, index(first)), {415})
-            self.assertEqual(r.open_prs_at(tree, index("0" * 40)), {415}, "somebody pushed on top: the branch there still holds it")
-            commit("two, not pushed")
-            self.assertEqual(r.open_prs_at(tree, index(first)), {415})
+            self.assertEqual(r.open_prs_at(tree, index(first)), ({415}, set()))
+            self.assertEqual(r.open_prs_at(tree, index("0" * 40)), ({415}, set()), "somebody pushed on top: the branch there still holds it")
+            self.assertTrue(r.on_remote(tree, first, index("0" * 40)))
+            second = commit("two, not pushed")
+            self.assertEqual(r.open_prs_at(tree, index(first)), ({415}, set()))
+            self.assertFalse(r.on_remote(tree, second, index(first)))
             g("checkout", "-q", "--detach", "origin/main")
-            self.assertEqual(r.open_prs_at(tree, index(first)), set(), "the default branch itself is no pull request's work")
+            self.assertEqual(r.open_prs_at(tree, index(first)), (set(), set()), "the default branch itself is no pull request's work")
+            other = folder + "/reader"  # a second checkout of the same repository, as a reader has it
+            g("worktree", "add", "-q", "--detach", other, first)
+            self.assertEqual(r.open_prs_at(other, index(first)), (set(), {415}), "it reads what another checkout made")
+            g("commit", "-q", "--allow-empty", "-m", "a try on top", at=other)
+            self.assertEqual(r.open_prs_at(other, index(first)), (set(), {415}), "a commit on top does not make the pull request its own")
             self.assertIsNone(r.open_prs_at(folder, index(first)), "no repository there: unread, not none")
 
     def test_a_count_that_cannot_be_written_costs_no_hand_over(self):

@@ -1624,7 +1624,7 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
-    Its PR is found by name, branch, link and the commits of its worktrees. What could not be read (the PR list, a worktree, its background
+    Its PR is found by name, branch, link and the commits its worktrees made; one it only checked out is named as read. What could not be read (the PR list, a worktree, its background
     jobs) is no "none": the worker stays and the pass says why.
   - **The cadence:** every `machine_allocator.py rebalance --event wake` and `work_queue.py check --apply` starts one
     detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or on a remote

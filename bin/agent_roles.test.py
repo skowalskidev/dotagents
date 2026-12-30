@@ -5,7 +5,7 @@ import json
 import os
 import re
 import sys
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 import atexit, os as _state_os, shutil as _state_shutil, tempfile as _state_tempfile  # noqa: E401,E402
 _state = _state_tempfile.mkdtemp()  # a test never writes into the live message count or start lock
@@ -767,7 +767,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
     import worker_liveness as wl
     lead = {"address": "home/t2", "state": "live", "parent": "home/t1", "status": {"app": "claude-code", "state": "idle"}, "labels": {"role": ar.SUB, "profile": "p"}}
     boss = {"address": "home/t1", "state": "live", "status": {"app": "claude-code", "state": "idle"}, "labels": {"role": "orchestrator", "profile": "p"}}
-    fleet, sent, labels, answer = {}, [], [], {}
+    fleet, sent, labels, answer, handed = {}, [], [], {}, MagicMock()
 
     def run(cmd, **_):
         if cmd[0] == "herdr-app":
@@ -787,7 +787,8 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
                 patch.object(ar, "profile_here", return_value=("p", False)), patch.object(ar, "find", return_value=None), patch.object(ar, "_run", side_effect=run), \
                 patch.object(ar, "own_login", side_effect=lambda _p, argv, ident=None: argv), patch.object(ar, "_terminals", return_value=[]), \
                 patch("machine_allocator.run_hc", side_effect=lambda cmd, *_a, **_k: run(cmd)), patch("agent_door._get", side_effect=lambda a: fleet.get(a) or {}), \
-                patch("agent_door.across_profiles", return_value=""), patch.object(wl, "dispatch", side_effect=dispatch), patch.object(wl, "hand_over_now"):
+                patch("agent_door.across_profiles", return_value=""), patch.object(wl, "dispatch", side_effect=dispatch), patch.object(wl, "hand_over_now", handed):
+            handed.reset_mock()
             code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed)
             kept = [k for f in wl.lost_dir().glob("*.json") for k in json.loads(f.read_text())]
         return code, line, [(k["to"], k.get("role"), k.get("profile"), k["text"]) for k in kept]
@@ -798,23 +799,24 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
     for name, given in (("nobody above can be read", {"home/t2": {}}), ("the one above leads another profile", {"home/t1": dict(boss, labels={"role": "orchestrator", "profile": "q"})}),
                         ("the one above has ended", {"home/t1": dict(boss, state="finished")})):
         code, line, kept = send(**given)
-        check(code == 0 and line.startswith("KEPT") and "Don't send it again" in line and kept == [("orchestrator", *row)] and not sent, f"{name}: {code} {line} {kept} {sent}")
+        check(code == ar.KEPT != 0 and line.startswith("KEPT") and "Don't send it again" in line and kept == [("orchestrator", *row)] and not sent, f"{name}: {code} {line} {kept} {sent}")
         check(labels and labels[-1][:4] == ["hc", "label", "t5", "report.lost=1"], f"{name}: not marked for the home machine: {labels}")
     check(send(typed=False, **{"home/t2": {}})[2] == [("orchestrator", *row)], "a program's message is dropped")
     code, line, kept = send("reviewer")
-    check(code == 0 and kept == [("reviewer", "reviewer", *row[1:])], f"a message to the Reviewer: {code} {line} {kept}")
+    check(code == ar.KEPT and kept == [("reviewer", "reviewer", *row[1:])], f"a message to the Reviewer: {code} {line} {kept}")
     answer["send"] = {"delivered": False}
     code, line, kept = send()
-    check(code == 0 and line.startswith("KEPT") and kept == [("home/t1", *row)] and len(sent) == 1, f"a send that fails: {code} {line} {kept}")
+    check(code == ar.KEPT and line.startswith("KEPT") and kept == [("home/t1", *row)] and len(sent) == 1, f"a send that fails: {code} {line} {kept}")
     answer["send"] = {"delivered": False, "pending": True}
     check(send()[0] == 2 and not send()[2], "one that waits in a busy chat is not kept beside it")
     answer["send"] = {"delivered": True}
     code, line, kept = send(**{"home/t1": dict(boss, status={"app": "claude-code", "state": "blocked"})})
     check(code == 3 and kept == [("home/t1", *row)] and not sent, f"an open dialog: {code} {line} {kept}")
-    check(send(me="", **{"home/t2": {}})[::2] == (2, []) and "NOT SENT" in send(me="")[1], "without a terminal nobody would find a kept text, so none is promised")
+    check(send(me="", **{"home/t2": {}})[::2] == (4, []) and "NOT SENT" in send(me="")[1], "without a terminal nobody would find a kept text, so none is promised")
     answer["label"] = 1
     code, line, kept = send(**{"home/t2": {}})
-    check(code == 2 and line.startswith("NOT SENT") and "final message" in line, f"a text the home machine cannot see is promised: {code} {line}")
+    check(code == 4 and line.startswith("NOT SENT") and "final message" in line, f"a text the home machine cannot see is promised: {code} {line}")
+    check(kept == [] and not handed.called, f"after NOT SENT a copy goes out later: {kept}")
     with patch.object(ar, "_run", side_effect=run):
         try:
             ar._spaces()

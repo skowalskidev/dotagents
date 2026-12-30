@@ -30,7 +30,7 @@ message goes).
                                  send to the live one, or start one with the message as its brief. Exit 3,
                                  typing nothing, when it is blocked on a dialog. Simon's view never moves.
                                  A server has no Herdr app and starts nobody: there it goes to the role's agent above
-                                 the caller, else it is KEPT and the home machine hands it over.
+                                 the caller. Exit 5, KEPT: the home machine hands it over. Exit 4: not sent, not kept.
 
 The Orchestrator and Reviewer have no parent and a pane in their role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
@@ -771,21 +771,24 @@ def above(role, profile):
     return None
 
 
+KEPT = 5  # send()'s exit code for a text that waits for the home machine: on its way, not delivered
+
+
 def keep_for(role, profile, message, to=""):
     """(exit code, line): the text is kept for whoever holds the role, and the home machine hands it over (bin/session-reaper.py
     relay_lost). Nothing is promised for a text it could not find."""
     import worker_liveness
     me = os.environ.get("HC_TERMINAL_ID", "")
-    if me and worker_liveness.keep_marked(me, [dict(to=to or role, role=role, profile=profile, text=message, at=time.time())]):
-        return 0, (f"KEPT: the {role} of {profile} could not be reached from this machine now. The home machine hands the text over, "
+    if me and worker_liveness.keep_marked(me, [dict(to=to or role, role=role, profile=profile, text=message, at=time.time())], or_none=True):
+        return KEPT, (f"KEPT: the {role} of {profile} could not be reached from this machine now. The home machine hands the text over, "
                    "with a look every few minutes. Don't send it again")
-    return 2, (f"NOT SENT: the {role} of {profile} could not be reached from this machine, and the home machine would not find a kept text. "
+    return 4, (f"NOT SENT: the {role} of {profile} could not be reached from this machine, and the home machine would not find a kept text. "
                "Write the whole report as your final message")
 
 
 def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True, typed=False):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
-    wake=False starts nobody. typed=True: an agent wrote the message; exit code 4 when it was refused."""
+    wake=False starts nobody. typed=True: an agent wrote the message; exit code 4 when it was refused. KEPT is on its way, not delivered."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
     if target_profile is not None:

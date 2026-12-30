@@ -393,22 +393,48 @@ def open_named(name: str, prs: dict) -> list:
     return [int(n) for n in re.findall(r"(?:(?<![0-9A-Za-z])|(?<=pr))([0-9]{3,6})(?![0-9])", name) if int(n) in prs["open_numbers"]]
 
 
+MADE_HERE = re.compile(r"(\S+) (?:commit|cherry-pick|revert|am|rebase[^:]*\((?:pick|reword|edit|squash|fixup|continue)\))(?=[: ])|(\S+) .*Merge made by")
+
+
 def open_prs_at(path: str, prs: dict):
-    """The open PRs that hold this worktree's own commits, None when git cannot say. A worker often commits on a branch of its own name
-    and pushes to the PR's (`git push origin HEAD:<branch>`), so the branch names differ and only the commits tell (30 Dec 2026)."""
+    """(own, read): the open PRs that hold this worktree's commits, None when git cannot say. A worker often commits on a branch of its own
+    name and pushes to the PR's (`git push origin HEAD:<branch>`), so the branch names differ and only the commits tell (30 Dec 2026).
+    A PR is its own when this checkout made one of the PR's commits (its own reflog); a reader only checked them out. The PR's author
+    cannot tell: every agent pushes with the same account."""
     rc, tip = git(path, "rev-parse", "HEAD")
     if rc:
         return None
-    if tip in prs["open_by_oid"]:
-        return {prs["open_by_oid"][tip]}
-    rc, own = git(path, "rev-list", "--first-parent", "--max-count=300", "HEAD", "--not", "origin/HEAD")
+    rc, line = git(path, "rev-list", "--first-parent", "--max-count=300", "HEAD", "--not", "origin/HEAD")
     if rc:
         return None
-    found = {prs["open_by_oid"][c] for c in own.split() if c in prs["open_by_oid"]}
-    if found or not own:  # a checkout that adds nothing to the default branch is part of every PR, so of none
-        return found
-    rc, refs = git(path, "for-each-ref", "--contains", "HEAD", "--format=%(refname:short)", "refs/remotes/origin")
-    return None if rc else {prs["open_by_branch"][b] for b in (ref.removeprefix("origin/") for ref in refs.split()) if b in prs["open_by_branch"]}
+    line = line.split()
+    upto = {prs["open_by_oid"][c]: c for c in reversed([tip, *line]) if c in prs["open_by_oid"]}  # {PR: its newest commit here}
+    if not upto and line:  # a checkout that adds nothing to the default branch is part of every PR, so of none
+        rc, refs = git(path, "for-each-ref", "--contains", "HEAD", "--format=%(refname:short)", "refs/remotes/origin")
+        if rc:
+            return None
+        upto = {prs["open_by_branch"][b]: tip for b in (ref.removeprefix("origin/") for ref in refs.split()) if b in prs["open_by_branch"]}
+    if not upto:
+        return set(), set()
+    rc, log = git(path, "reflog", "show", "--format=%H %gs", "HEAD")
+    if rc:
+        return None
+    made, own = {m[1] or m[2] for m in map(MADE_HERE.match, log.splitlines()) if m}, set()
+    for number, commit in upto.items():
+        rc, held = git(path, "rev-list", "--first-parent", "--max-count=300", commit, "--not", "origin/HEAD")
+        if rc:
+            return None
+        if made & set(held.split()):
+            own.add(number)
+    return own, set(upto) - own
+
+
+def on_remote(path: str, tip: str, prs: dict) -> bool:
+    """Whether the remote has this commit already, so nothing of it is lost with the checkout."""
+    if tip in prs["open_by_oid"]:
+        return True
+    rc, refs = git(path, "for-each-ref", "--count=1", "--contains", tip, "--format=%(refname)", "refs/remotes")
+    return rc == 0 and bool(refs)
 
 
 def open_pr_reason(path: str, branch: str, tip: str, prs: dict) -> str:
@@ -2215,20 +2241,22 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
     nums |= set(open_named(str(term.get("name") or ""), prs))
     if any(n not in prs["state"] for n in nums):
         return "PR state unavailable"
+    reads = set()
     if not any(prs["state"][n] == "OPEN" for n in nums):
         for path in filter(os.path.isdir, live):
-            held = open_prs_at(path, prs)
-            if held is None:
+            found_here = open_prs_at(path, prs)
+            if found_here is None:
                 return f"its worktree could not be read: {path}"
-            nums |= held
-    if not nums and labels.get("queue.state") != "done" and now - status_ms / 1000 < NO_PR_IDLE_HOURS * 3600:
+            nums, reads = nums | found_here[0], reads | found_here[1]
+    reads -= nums
+    if not nums and not reads and labels.get("queue.state") != "done" and now - status_ms / 1000 < NO_PR_IDLE_HOURS * 3600:
         return PARK + f"no PR of this repo found; finished less than {NO_PR_IDLE_HOURS:g} h ago"
     still = sorted(n for n in nums if prs["state"][n] == "OPEN")
+    helper_done = labels.get("queue.role") in ("helper", "capture", "verifier", "reviewer") and \
+        labels.get("queue.state") in ("done", "superseded")
     if still:
         # Only explicitly completed helpers or a source with a live replacement
         # may leave an open PR. Unknown/source owners are its resume point.
-        helper_done = labels.get("queue.role") in ("helper", "capture", "verifier", "reviewer") and \
-            labels.get("queue.state") in ("done", "superseded")
         replacement = labels.get("queue.resume") or labels.get(f"owner_{still[0]}")
         replaced = False
         if replacement and replacement != term["address"] and labels.get("queue.state") == "superseded":
@@ -2244,8 +2272,11 @@ def worker_verdict(term: dict, root: str, prs: dict, listed: list, slug_: str, n
             return PARK + f"its worktree has uncommitted work: {path}"
         tip = git(path, "rev-parse", "HEAD")[1]
         branch = git(path, "branch", "--show-current")[1]
-        if not still and not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD", False):
+        if not pr_done(root, tip, prs, branch) and not tip_merged(root, tip, "origin/HEAD", False) and \
+                not ((still or reads) and on_remote(path, tip, prs)):  # an open PR keeps only what was pushed
             return PARK + f"its worktree has unmerged work: {path}"
+    if reads and not still and not helper_done and labels.get("queue.state") != "done":
+        return PARK + "reads PR %s, which is open and not its own" % ", ".join("#%d" % n for n in sorted(reads))
     return ""
 
 

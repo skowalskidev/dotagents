@@ -981,7 +981,7 @@ def overdue_send(root, text, target=None):
         profile, owner = agent_roles.profile_here(str(root))
     if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): return False
     code = agent_roles.send(roles,'orchestrator',str(root),text,**({'target_profile':target} if target else {}))[0]
-    return 'pending' if code == 2 else code == 0
+    return 'pending' if code in (2,agent_roles.KEPT) else code == 0
 
 
 def overdue_pass(t, cwd='', dry=False, send=overdue_send):
