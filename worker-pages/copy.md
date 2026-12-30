@@ -8,7 +8,7 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 - Read the thread first: a stale or repeated message can't be unsent. Whether it may go out: `rules/connectors.md` § Prod / live safety.
 - The ask, or the verdict on their report, comes first, then only the facts they need, short and in his voice
-  (tldr § His voice). A sent ask owns its reply (`references/planning-and-tracking.md` § Reply watches).
+  (tldr § His voice); a table goes as a picture, since a chat shows no table (tldr § Data table). A sent ask owns its reply (`references/planning-and-tracking.md` § Reply watches).
 - Work an agent can do is handed over as one prompt ready to paste, not as a ticket.
 
 ## From `rules/copy-quality.md`

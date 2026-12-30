@@ -132,7 +132,7 @@ disturb my uncommitted WIP** in the main repo. **DON'T write repository config f
   `references/dev-server-hygiene.md` § Private process inspection.
 - Ports, builds and simulators are shared: take `bin/port-slot.sh` and `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>` before
   you bind, build or boot, or other sessions stall (same file, § Machine-wide capacity).
-- **Never install a persistent background process** (login item, LaunchAgent/LaunchDaemon, cron,
+- Hard stop, what keeps running on his machine: **Never install a persistent background process** (login item, LaunchAgent/LaunchDaemon, cron,
   always-on watcher) without asking first — and if you add one for a task, remove it AND its
   registration when done. Only the nightly job, its Linux cleanup timer and the self-removing quota resume
   timer are allowed.

@@ -24,7 +24,7 @@ Simon can provide. An explicit hold or rejected change overrides this standing a
 DO land an evidence-backed safeguard change (guard hook, deny rule, approval gate, security rule)
 in EITHER direction, tighten, loosen or revert, via `/sk:agent-config-update` and
 `/sk:agent-config-sync`, unasked (2026-11-22; `references/session-performance.md` § Finish a config repair).
-One looser on money, access, secrets, production, messages or others' work waits on a
+Hard stop: one looser on money, access, secrets, production, messages or others' work waits on a
 `by-hand-*` branch for his yes, unasked (`dotfiles/set-up-once.py --looser`). Each change:
 1. names its evidence and exact behaviour before and after in its commit body;
 2. is listed under `Safeguard changes:` in the session's hand-back;

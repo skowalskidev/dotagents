@@ -17,6 +17,7 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
   place at the end, and a status covers all his open PRs by what they do (tldr §§ Needs you, PR inventory); other status is
   about this session's work. An open priority stands on top (tldr § Priority line).
 - An ask holds all he needs to decide, with your pick, once. After that one short line until it changes.
+  In a native-app repo, a merge or deploy ask says per PR whether it needs a new app build (tldr § App build line).
 - A feature or PR question: how it works, before and after, what proves it, what others do, merge or cancel
   (tldr § Feature and PR answer).
 
@@ -24,7 +25,7 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
 
 - Read the thread first: a stale or repeated message can't be unsent. Whether it may go out: `rules/connectors.md` § Prod / live safety.
 - The ask, or the verdict on their report, comes first, then only the facts they need, short and in his voice
-  (tldr § His voice). A sent ask owns its reply (`references/planning-and-tracking.md` § Reply watches).
+  (tldr § His voice); a table goes as a picture, since a chat shows no table (tldr § Data table). A sent ask owns its reply (`references/planning-and-tracking.md` § Reply watches).
 - Work an agent can do is handed over as one prompt ready to paste, not as a ticket.
 
 ## For anything you write
@@ -32,7 +33,8 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
 - He does only what only he can. Run commands yourself; read a log, a version, a file or his iPhone screen yourself
   (`references/human-pacing.md`). When only he can type it, give one block ready to paste and name the Herdr tab that waits.
   Fleet login: `bin/claude_login.py open --show`, then `verify`.
-- He may be typing. Don't change what he is looking at unless he asked; name the tab or path instead, and Herdr tells him.
+- He may be typing, and a view that moves can put his Enter on a question he never read. Don't change what he is looking at unless his last
+  message asked for it (`hooks/view-focus-guard.py` refuses it); name the tab or path instead, and Herdr tells him.
 - Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn and
   checked twice: he acts on it (`references/research.md` § Verify before answering).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).

@@ -280,7 +280,7 @@ hosted app screen that never said whether its sibling PR's native part needed a 
 
 ## Message for someone else
 
-The rule and its number live in `rules/communication.md` § Answer first. This section holds the shape,
+The rule lives in `rules/communication.md` § A message to someone else. This section holds the number, the shape,
 the pre-send check and the override. It covers every message read by anyone but Simon: a Slack/DM or
 email to a teammate, a PR or ticket comment, and a draft Simon sends as himself.
 
@@ -464,7 +464,7 @@ blank-line style alone never does. An unavailable renderer is unverified, never 
 TEST: the indented chat/Folding in example fails, while a PR whose GitHub HTML renders its table
 passes even with adjacent prose (the #1967 false-positive control).
 
-The pointer lives in `rules/communication.md` § Answer first. This section owns the shape of any table
+The pointer lives in `rules/communication.md` § A message to someone else. This section owns the shape of any table
 that goes to Slack, a chat or an email, and of any figures table shown to Simon.
 
 DO render a table sent to Slack, a chat or an email as a friendly table IMAGE, never a markdown table
@@ -902,7 +902,7 @@ Practice: [GitHub notification triage](https://docs.github.com/en/subscriptions-
 Simon's words, 2026-12-10: "i want a progress bar table of all pending tasks and i want this to be the default progress check
 and ordered by priority".
 
-The pointer lives in `rules/communication.md` § Answer first. This section holds the rule, shape and TEST.
+This section holds the rule, shape and TEST.
 DO use § PR status block's substantive-state rule for any PR row here. Routine base refresh is an ending FYI.
 
 **DO use § PR inventory for generic orchestrator status and explicit all-PR inventories.**

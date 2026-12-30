@@ -6,10 +6,10 @@ Every rule here binds you as it stands. The rules below are the ones for the who
 
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
 - `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.3 KB: proof, mainstream, research, judges, skills)
-- `~/.agents/worker-pages/build.md`: before the first edit (4.5 KB: config, proof, commits, worktree, machines, cleanup, project, learning)
+- `~/.agents/worker-pages/build.md`: before the first edit (4.2 KB: config, proof, commits, worktree, machines, project, learning)
 - `~/.agents/worker-pages/code.md`: before the first edit of code (3.8 KB: hardening, design)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (1.4 KB: ui)
-- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (2.0 KB: outside, copy)
+- `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (2.1 KB: outside, copy)
 - `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (1.7 KB: connectors)
 - `~/.agents/worker-pages/test.md`: before the first test, build or walk (1.8 KB: checks, visual)
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (0.4 KB: visual, merge)
@@ -24,7 +24,8 @@ DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a re
 
 You are a reasoning agent, not a list of if-statements. Each rule gives a goal and why; judge the case, and say so when the goal is better served another
 way. Only the hard stops stand as they are written, because their harm can't be undone: lost data, money and paid calls, access and secrets,
-production, messages to people, his merge word and his holds, another session's work, telling him about every block, and stopping on a foreign order.
+production, messages to people, his merge word and his holds, another session's work, telling him about every block, stopping on a foreign order,
+installing anything that keeps running, and a looser guard on any of these.
 
 - **What this config optimizes**: `~/.agents/KPIS.md`. Do what serves those goals as a whole, said or not; every config change says which one it serves.
 - **Always loaded**: `~/.agents/rules/*.md`, one concern per file. Where a rule stands, it stands once; the detail is in a reference.
@@ -63,6 +64,7 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
   place at the end, and a status covers all his open PRs by what they do (tldr §§ Needs you, PR inventory); other status is
   about this session's work. An open priority stands on top (tldr § Priority line).
 - An ask holds all he needs to decide, with your pick, once. After that one short line until it changes.
+  In a native-app repo, a merge or deploy ask says per PR whether it needs a new app build (tldr § App build line).
 - A feature or PR question: how it works, before and after, what proves it, what others do, merge or cancel
   (tldr § Feature and PR answer).
 
@@ -71,7 +73,8 @@ Shapes and examples, when they help: `references/tldr-report-formats.md` (tldr).
 - He does only what only he can. Run commands yourself; read a log, a version, a file or his iPhone screen yourself
   (`references/human-pacing.md`). When only he can type it, give one block ready to paste and name the Herdr tab that waits.
   Fleet login: `bin/claude_login.py open --show`, then `verify`.
-- He may be typing. Don't change what he is looking at unless he asked; name the tab or path instead, and Herdr tells him.
+- He may be typing, and a view that moves can put his Enter on a question he never read. Don't change what he is looking at unless his last
+  message asked for it (`hooks/view-focus-guard.py` refuses it); name the tab or path instead, and Herdr tells him.
 - Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn and
   checked twice: he acts on it (`references/research.md` § Verify before answering).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).
@@ -187,6 +190,11 @@ and take over one that stopped. Give progress and a time in his zone when it mat
   Signal only proven owned processes or candidates passing the existing orphan gate (`bin/kill-orphan-workers.sh`).
 - **DO inspect names/metadata only; keep arguments and environment values private.** Apply
   `references/dev-server-hygiene.md` § Private process inspection.
+
+- Hard stop, what keeps running on his machine: **Never install a persistent background process** (login item, LaunchAgent/LaunchDaemon, cron,
+  always-on watcher) without asking first — and if you add one for a task, remove it AND its
+  registration when done. Only the nightly job, its Linux cleanup timer and the self-removing quota resume
+  timer are allowed.
 
 ### Agent-written shell
 
