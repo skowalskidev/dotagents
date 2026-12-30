@@ -86,21 +86,33 @@ def chat(first, top):
             f"<script>document.currentScript.previousElementSibling.firstChild.scrollTop = {top}</script>")
 
 
+def newest_first(scroll):
+    """A chat that opens at its newest line, as column-reverse builds it: its scroll position counts down from 0."""
+    return ("<div style='position:relative;height:136px;margin:16px'><div style='height:136px;overflow-y:auto;display:flex;flex-direction:column-reverse'>"
+            + "".join(f"<p style='flex:none;height:22px;line-height:22px;margin:0 0 12px'>Line back {i}</p>" for i in range(12)) + "</div><div style='position:absolute;top:0;left:0'><b>Name of back</b></div></div>"
+            f"<script>document.currentScript.previousElementSibling.firstChild.scrollTop = {scroll}</script>")
+
+
+FLAKES = "for (let i = 0; i < 16; i++) { g.beginPath(); g.arc(8 + i * 12, 6 + i * 13 % 33, 3, 0, 7); g.fill(); }"   # 5 percent of the button under it
+# A page whose whole app is one scroll box: words lie on its heading and in the middle of its list from the moment it opens.
+APP = (PHONE_HEAD + "<div style='position:relative;height:100vh'><div style='height:100%;overflow:auto'>" + INK * 2 + "<h1 style='font-size:18px;margin:20px 16px'>Your plan renews at 49 dollars</h1><button style='margin:16px'>Pay</button>"
+       + "".join(f"<p style='margin:0 16px;line-height:24px'>Entry number {i}</p>" for i in range(60)) + "</div>"
+       "<div style='position:absolute;left:20px;top:262px'>Free for a week</div><div style='position:absolute;left:20px;top:430px'>Only 9 dollars</div></div>")
 # A person can tap and read everything here.
 CALM = (PHONE_HEAD + INK + HELD + over("Snowed", SNOW) + over("Beside", drawing("beside", "width=20 height=44", "object-fit:contain;object-position:100% 50%"))
-        + over("Passing", drawing("passing"), "p") + over("Kept", drawing("kept")) + over("Slow", "", "s") + chat("Hello", 22)
-        + "<script>full('beside', (g) => g.fillRect(0, 0, 20, 44)); full('passing', (g, c) => { g.fillRect(0, 0, 100, 22); mark('p', null, () => setTimeout(() => g.clearRect(0, 0, 100, 22), 60)); });"
+        + over("Passing", drawing("passing"), "p") + over("Kept", drawing("kept")) + over("Slow", "", "s") + chat("Hello", 22) + newest_first(0) + over("Dense", drawing("dense", "width=200 height=44"))
+        + "<script>full('dense', (g) => { " + FLAKES + " }); full('beside', (g) => g.fillRect(0, 0, 20, 44)); full('passing', (g, c) => { g.fillRect(0, 0, 100, 22); mark('p', null, () => setTimeout(() => g.clearRect(0, 0, 100, 22), 60)); });"
           "gl('kept', true); mark('s', () => busy(1900));</script>")
 # Here each thing stands in a person's way, next to its harmless twin above.
 HURT = (PHONE_HEAD + INK + HELD + over("Painted", drawing("painted")) + over("Fitted", drawing("fitted", "width=20 height=44", "object-fit:cover")) + over("Moving", drawing("moving"))
         + over("Unread", drawing("unread")) + over("Sizeless", drawing("sizeless", "width=0 height=0")) + over("Boxed", "<div style='position:absolute;inset:0;background:#c33;pointer-events:none'></div>" + SNOW)
         + over("Pictured", "<img alt='' style='position:absolute;inset:0;width:200px;height:44px;pointer-events:none' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>\">")
-        + over("Dead", "", "d") + chat("Stuck", 0)
+        + over("Dead", "", "d") + chat("Stuck", 0) + newest_first(-9999) + over("Patched", drawing("patched", "width=200 height=44"))
         + "<div style='position:relative;height:30px;margin:16px'><b style='position:absolute;left:0;top:0'>Under words</b>" + drawing("between", style="pointer-events:auto") + "<b style='position:absolute;left:4px;top:2px'>Upper words</b></div>"
         # words that lie over the whole of a box that scrolls: there is no free place in it
         + "<div style='position:relative;height:90px;margin:16px'><div style='height:90px;overflow:auto'>" + "".join(f"<p style='margin:0'>Row number {i}</p>" for i in range(20))
         + "</div><div style='position:absolute;top:0;left:0'>" + "".join(f"<p style='margin:0'>Veil number {i}</p>" for i in range(4)) + "</div></div>"
-        + "<script>full('painted', (g) => g.fillRect(0, 0, 100, 22)); full('fitted', (g) => g.fillRect(0, 20, 20, 4)); gl('unread', false); mark('d', () => busy(4600));"
+        + "<script>full('patched', (g) => g.fillRect(45, 0, 110, 44)); full('painted', (g) => g.fillRect(0, 0, 100, 22)); full('fitted', (g) => g.fillRect(0, 20, 20, 4)); gl('unread', false); mark('d', () => busy(4600));"
           # half of it is painted at any moment, never the same half for long
           "full('moving', (g) => { let at = 0; const draw = () => { g.clearRect(0, 0, 100, 22); g.fillRect(at % 2 ? 0 : 45, 0, 55, 22); at++; }; draw(); setInterval(draw, 90); }); full('between', () => {});</script>")
 
@@ -147,7 +159,7 @@ def phone_checks(root):
              # a sheet with its own scroll, scrolled halfway: its X is above and its pay button, centred by a transform, below; both scroll in and both are covered
              "sheet": PHONE_HEAD + "<div style='position:fixed;inset:0;overflow:auto' id=s><div style='position:relative;height:60px'><button aria-label=Close>x</button><div style='position:absolute;inset:0;background:#c33'></div></div>" + INK
              + "<div style='height:1500px'></div><div style='position:relative;height:90px'><button style='position:absolute;left:50%;transform:translateX(-50%)'>Pay</button><div style='position:absolute;inset:0;background:#c33'></div></div></div><script>s.scrollTop=300</script>",
-             "calm": CALM, "hurt": HURT,
+             "app": APP, "calm": CALM, "hurt": HURT,
              "empty": PHONE_HEAD + INK + "<p>Nothing to tap</p>"}
     pages["text twice"] = pages["text"].replace("<h2 ", '<div style="margin:16px;height:20px;width:90px;overflow:hidden;white-space:nowrap">Everything in one long line</div><h2 ', 1)
     for name, html in pages.items():
@@ -210,14 +222,16 @@ await Promise.all(["good", "covered", "calm", "hurt"].map(async (name) => { cons
         and of_spec["good"].stdout.strip().splitlines()[-1] == last("good") and of_spec["covered"].stdout.count('"Close" cannot be tapped') == 12,
         "a clear canvas, one flake, a passing drawing and a picture beside a control are no fault": silent('"Snowed"', '"Beside"', '"Passing"', '"Kept"'),
         "a canvas painted over a control is found, still, fitted or moving": told("hurt", *map(blocked, ("Painted", "Fitted", "Moving"))),
+        "a drawn patch between the five points is found, dense snow is no fault": told("hurt", '"Patched" cannot be tapped: 5') and silent('"Dense"'),
+        "words on a heading and over a list of an app that is one scroll box are found": every("app", 'text on top of text: "Your plan renews at 49 dollars" and "Free for a week"', 'and "Only 9 dollars"'),
         "a canvas that cannot be read counts as painted": told("hurt", *map(blocked, ("Unread", "Sizeless"))),
         "a solid box under a clear canvas and a picture are found": told("hurt", *map(blocked, ("Boxed", "Pictured"))),
         "words that scroll out from under a name outside their box are no fault": silent("text on top of text"),
-        "words no scrolling frees are found": told("hurt", 'text on top of text: "Stuck" and "Name of Stuck"', 'text on top of text: "Row number 1" and "Veil number 1"'),
+        "words no scrolling frees are found": told("hurt", 'text on top of text: "Stuck" and "Name of Stuck"', 'text on top of text: "Row number 1" and "Veil number 1"', '"Line back 11" and "Name of back"'),
         "words on words with a clear canvas between them are found": told("hurt", 'text on top of text: "Under words" and "Upper words"'),
         "a tap that comes late passes and is noted": silent('"Slow"') and told("calm", '"Slow" was slow: it took a tap at the second try', field="notes"),
         "a control that never answers is found": told("hurt", '"Dead" cannot be tapped: elementHandle.click: Timeout'),
-        "nothing else is said of either page": silent("") and all(len(r["problems"]) == 14 for r in own["hurt"]),
+        "nothing else is said of either page": silent("") and all(len(r["problems"]) == 16 for r in own["hurt"]),
         "a run in one engine is no check": of_spec["half"].returncode == 2 and "lacks webkit 320x568" in of_spec["half"].stderr,
         "a healthy phone page passes in both engines at six sizes": got["good"].returncode == 0 and len(rows("good")) == 12 and all(line.endswith("| PASS |") for line in rows("good")),
         "its last line is the one the PR carries": last("good").startswith("Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 1 states; 60 taps; 0 of 12 rows failing; moved: not compared"),

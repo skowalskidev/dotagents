@@ -75,39 +75,49 @@ PHONE_JS = r"""
 const CONTROLS = "a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=switch],[role=checkbox],[role=radio],[role=menuitem],[role=option],[onclick]";
 // What lies behind an open dialog is not on offer, when that dialog or its backdrop really covers the page: a banner does not.
 const armPhone = () => {
-  // Is a canvas really painted at this point of the screen? Its pixel says so. One that cannot be read (other origin, WebGL without a
-  // kept buffer, no size, drawn by a worker, turned by a transform) counts as painted.
-  const drawn = (c, x, y) => {
+  // Where is a canvas really painted? Reads its pixels under one part of the screen, once, and answers for each point in it. null for
+  // one that cannot be read (other origin, WebGL without a kept buffer, no size, turned by a transform): that one counts as painted.
+  window.__drawn = (c, part) => {
     try {
-      if (!c.width || !c.height) return true;
+      if (!c.width || !c.height) return null;
       for (let a = c; a; a = a.parentElement) {
         const s = getComputedStyle(a), m = new DOMMatrix(s.transform === "none" ? "" : s.transform);
-        if (!m.is2D || Math.abs(m.b) > .001 || Math.abs(m.c) > .001 || m.a <= 0 || m.d <= 0 || (s.rotate && s.rotate !== "none") || /-/.test(s.scale || "")) return true;
+        if (!m.is2D || Math.abs(m.b) > .001 || Math.abs(m.c) > .001 || m.a <= 0 || m.d <= 0 || (s.rotate && s.rotate !== "none") || /-/.test(s.scale || "")) return null;
       }
       const s = getComputedStyle(c), r = c.getBoundingClientRect(), px = (v) => parseFloat(v) || 0;
       const left = px(s.borderLeftWidth) + px(s.paddingLeft), top = px(s.borderTopWidth) + px(s.paddingTop);
       const W = c.offsetWidth - left - px(s.borderRightWidth) - px(s.paddingRight), H = c.offsetHeight - top - px(s.borderBottomWidth) - px(s.paddingBottom);
-      const u = (x - r.left) * c.offsetWidth / r.width - left, v = (y - r.top) * c.offsetHeight / r.height - top;
+      const u = (x) => (x - r.left) * c.offsetWidth / r.width - left, v = (y) => (y - r.top) * c.offsetHeight / r.height - top;
       let w = W, h = H;
       if (s.objectFit !== "fill") {
         const fits = Math.min(W / c.width, H / c.height), by = { contain: fits, cover: Math.max(W / c.width, H / c.height), none: 1, "scale-down": Math.min(1, fits) }[s.objectFit];
         w = c.width * by; h = c.height * by;
       }
       const at = s.objectPosition.split(" ");
-      if (at.length !== 2 || !at.every((p) => /^-?[\d.]+(px|%)$/.test(p))) return true;
+      if (at.length !== 2 || !at.every((p) => /^-?[\d.]+(px|%)$/.test(p))) return null;
       const from = (p, room) => p.endsWith("%") ? room * parseFloat(p) / 100 : parseFloat(p);
-      const i = Math.floor((u - from(at[0], W - w)) / w * c.width), j = Math.floor((v - from(at[1], H - h)) / h * c.height);
-      if (u < 0 || v < 0 || u >= W || v >= H || i < 0 || j < 0 || i >= c.width || j >= c.height) return false;
-      const own = document.createElement("canvas"); own.width = own.height = 1;
-      const g = own.getContext("2d"); g.drawImage(c, i, j, 1, 1, 0, 0, 1, 1);
-      if (g.getImageData(0, 0, 1, 1).data[3] > 127) return true;
-      return !c.getContext("2d") && !(c.getContext("webgl") || c.getContext("webgl2")).getContextAttributes().preserveDrawingBuffer;
-    } catch { return true; }
+      const i = (x) => Math.floor((u(x) - from(at[0], W - w)) / w * c.width), j = (y) => Math.floor((v(y) - from(at[1], H - h)) / h * c.height);
+      const within = (n, most) => Math.max(0, Math.min(most - 1, n));
+      const i0 = within(i(part.left), c.width), j0 = within(j(part.top), c.height), wide = within(i(part.right), c.width) - i0 + 1, high = within(j(part.bottom), c.height) - j0 + 1;
+      const own = document.createElement("canvas"); own.width = wide; own.height = high;
+      const g = own.getContext("2d"); g.drawImage(c, i0, j0, wide, high, 0, 0, wide, high);
+      const d = g.getImageData(0, 0, wide, high).data;
+      // Nothing there: clear, or WebGL that keeps nothing to read? Only the canvas itself can say. No copy of it can, a canvas without a
+      // context reads just as empty; asking gives that one a 2D context, so a page that starts WebGL on it after this check would fail.
+      if (!d.some((n, k) => k % 4 === 3 && n) && !c.getContext("2d") && !(c.getContext("webgl") || c.getContext("webgl2")).getContextAttributes().preserveDrawingBuffer) return null;
+      return (x, y) => {
+        const a = i(x), b = j(y);
+        return u(x) >= 0 && v(y) >= 0 && u(x) < W && v(y) < H && a >= i0 && b >= j0 && a < i0 + wide && b < j0 + high && d[((b - j0) * wide + a - i0) * 4 + 3] > 127;
+      };
+    } catch { return null; }
   };
   // Does this element paint something solid at this point: a background, a picture, or what is drawn on a canvas?
-  window.__solid = (e, x, y) => {
+  window.__solid = (e, x, y, read = (c) => window.__drawn(c, { left: x, right: x, top: y, bottom: y })) => {
     const s = getComputedStyle(e), m = s.backgroundColor.match(/^rgba?\(([^)]+)\)/), v = m ? m[1].split(",").map(Number) : [0, 0, 0, 0];
-    return (v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO)$/.test(e.tagName) || (e.tagName === "CANVAS" && (s.backgroundImage !== "none" || drawn(e, x, y)));
+    if ((v.length < 4 ? 1 : v[3]) > .5 || /^(IMG|VIDEO)$/.test(e.tagName)) return true;
+    if (e.tagName !== "CANVAS") return false;
+    const painted = s.backgroundImage === "none" && read(e);
+    return !painted || painted(x, y);
   };
   const covers = (n) => { const b = n.getBoundingClientRect(); return Math.min(b.right, innerWidth) - Math.max(b.left, 0) > innerWidth * .9 && Math.min(b.bottom, innerHeight) - Math.max(b.top, 0) > innerHeight * .9; };
   const modal = [...document.querySelectorAll("[aria-modal=true],dialog[open]")].filter((m) => m.getClientRects().length && getComputedStyle(m).visibility === "visible" && Number(getComputedStyle(m).opacity) > 0).pop();
@@ -188,7 +198,7 @@ const afterTap = (e, last) => {
     }
     return false;
   };
-  let why = "", drawn = 0;
+  let why = "", drawn = 0, part = 0, patch = "";
   for (const [a, x, y, l, t] of e.__held) if ((x && Math.abs(a.scrollLeft - l) > 1) || (y && Math.abs(a.scrollTop - t) > 1)) why = `out of reach: ${name(a)} hides it and does not scroll`;
   if (!why) {
     const r = spot(), over = new Map(), add = (hit) => over.set(name(hit), (over.get(name(hit)) || 0) + 1);
@@ -201,27 +211,39 @@ const afterTap = (e, last) => {
     }
     if (floating && freed()) over.clear();
     // Paint that lets the tap through still hides the control: words or a solid box over it. A field's own floating label does.
-    const paints = (hit, x, y) => window.__solid(hit, x, y)
+    const reads = new Map(), read = (c) => { if (!reads.has(c)) reads.set(c, window.__drawn(c, r)); return reads.get(c); };
+    const paints = (hit, x, y) => window.__solid(hit, x, y, read)
       || [...hit.childNodes].some((n) => { if (n.nodeType !== 3 || !n.data.trim()) return false; const g = document.createRange(); g.selectNodeContents(n);
         return [...g.getClientRects()].some((b) => b.left <= x && b.right >= x && b.top <= y && b.bottom >= y); });
     if (r && !over.size && !/^(INPUT|SELECT|TEXTAREA|LABEL)$/.test(e.tagName)) {
       const all = document.createElement("style"); all.textContent = "*{pointer-events:auto!important}"; document.head.append(all);
-      for (const [fx, fy] of dots) {
-        const x = r.left + r.width * fx, y = r.top + r.height * fy, first = root.elementFromPoint(x, y), clear = [];
+      const cover = (x, y) => {
+        const first = root.elementFromPoint(x, y), clear = [];
         // Where a canvas is clear, what lies under it and under the box that holds it is what a person sees.
         for (const hit of first && first.tagName === "CANVAS" ? root.elementsFromPoint(x, y) : [first]) {
           if (!alien(hit)) break;
           const canvas = hit.tagName === "CANVAS", solid = paints(hit, x, y);
           if (canvas ? !solid || unseen(hit) : !solid && clear.some((c) => hit.contains(c))) { if (canvas) clear.push(hit); continue; }
-          if (solid && !(floats(hit) && !floats(e)) && !unseen(hit)) { add(hit); if (canvas) drawn++; }
-          break;
+          return solid && !(floats(hit) && !floats(e)) && !unseen(hit) ? hit : null;
         }
+        return null;
+      };
+      for (const [fx, fy] of dots) { const hit = cover(r.left + r.width * fx, r.top + r.height * fy); if (hit) { add(hit); if (hit.tagName === "CANVAS") drawn++; } }
+      // A drawn patch can lie between the five points: from 30 percent of the control on it hides it. Dense snow is about 5, a line of words 10 to 29.
+      const near = [...document.querySelectorAll("canvas"), ...root.querySelectorAll("canvas")].some((c) => { const b = c.getBoundingClientRect(); return b.left < r.right && b.right > r.left && b.top < r.bottom && b.bottom > r.top; });
+      const by = new Map(), across = 24, down = 8;
+      if (near) for (let k = 0; k < across * down; k++) {
+        const x = r.left + r.width * (k % across + .5) / across, y = r.top + r.height * (Math.floor(k / across) + .5) / down;
+        const hit = cover(x, y);   // reads only a canvas that lies in front, never one behind the control
+        if (hit && hit.tagName === "CANVAS" && read(hit)) by.set(hit, (by.get(hit) || 0) + 1);
       }
+      part = [...by.values()].reduce((a, b) => a + b, 0) / (across * down); patch = [...by.keys()].map(name).join(", ");
       all.remove();
     }
     const n = [...over.values()].reduce((a, b) => a + b, 0);
     if (n > 1) why = `covered at ${n} of 5 points by ${[...over.keys()].join(", ")}`;
-    drawn = n > 1 && n - drawn < 2;
+    else if (part >= .3) why = `${Math.round(part * 100)}% of it covered by ${patch}`;
+    drawn = !!why && n - drawn < 2;
   }
   for (const [a, x, y, l, t] of e.__held) { if (x) a.scrollLeft = l; if (y) a.scrollTop = t; }
   if (!drawn || last) delete e.__held;
@@ -294,7 +316,8 @@ const textProblems = (skips) => {
   };
   const lines = ({ n }) => { const g = document.createRange(); g.selectNodeContents(n); return [...g.getClientRects()].filter((r) => r.width > 1 && r.height > 1); };
   // Words in a box that scrolls by itself, under something outside that box: a finger frees them when each line that is hit has a place
-  // in the box where it can be read and no words from outside show through it.
+  // in the box where it can be read and no words from outside show through it. Where the box starts, nothing has been scrolled yet: a
+  // line that is hit there too lies under those words by design, not by a finger.
   const freed = (A, B) => {
     const hit = A.rects.map((a, i) => B.rects.some((b) => meet(inner(a), inner(b))) ? i : -1).filter((i) => i >= 0);
     for (let box = A.p; box && box !== document.body && !box.contains(B.p); box = box.parentElement) {
@@ -302,7 +325,9 @@ const textProblems = (skips) => {
       const across = can(s.overflowX, box.scrollWidth - box.clientWidth), down = can(s.overflowY, box.scrollHeight - box.clientHeight);
       if (!across && !down) continue;
       const left = box.scrollLeft, top = box.scrollTop, others = items.filter((o) => o.fixed === A.fixed && !box.contains(o.p));
-      const free = hit.every((i) => [.5, .25, .75].some((f) => {
+      box.scrollTo({ left: across ? (s.direction === "rtl" ? 1e9 : -1e9) : left, top: down ? -1e9 : top, behavior: "instant" });
+      const now = lines(A), stuck = hit.some((i) => !now[i] || lines(B).some((b) => meet(inner(now[i]), inner(b))));
+      const free = !stuck && hit.every((i) => [.5, .25, .75].some((f) => {
         const r = lines(A)[i], b = box.getBoundingClientRect();
         if (!r) return false;
         box.scrollTo({ left: across ? box.scrollLeft + r.left + r.width / 2 - b.left - b.width * f : left, top: down ? box.scrollTop + r.top + r.height / 2 - b.top - b.height * f : top, behavior: "instant" });
