@@ -385,5 +385,15 @@ class Items(unittest.TestCase):
         must(self.run_sql, "delete from config.item_was", "broom")
         self.assertEqual(must(self.run_sql, "select count(*) from config.item_was"), "2", "the clean-up takes only versions older than 30 days")
 
+    def test_a_promise_keeps_its_newest_version_alone(self):
+        """30 Dec 2026: each check of a promise stored the whole promise again, so the database filled up."""
+        own = "00000000-0000-4000-8000-00000000000b"
+        before = must(self.run_sql, "select count(*) from config.item_was")
+        for rev in range(4):
+            self.assertEqual(self.put(store="promise", id=own, rev=rev, body={"checked": rev})["rev"], rev + 1)
+        late = self.put("bob", store="promise", id=own, rev=1, body={"checked": 9})
+        self.assertEqual((late["saved"], late["rev"], late["body"]), (False, 4, {"checked": 3}))
+        self.assertEqual(must(self.run_sql, "select count(*) from config.item_was"), before)
+
 if __name__ == "__main__":
     unittest.main()

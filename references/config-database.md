@@ -223,7 +223,7 @@ More than 20 items and over half of a file gone at once stops a pass and marks n
   machine's home where that is a checkout (not a link). No recorded origin, two answers that differ or a path with `..` leave the item
   in its file. A launch records the origin and `machine_allocator.py park` reads it on the folder's machine (the homes each audit reads).
 - Two changes of one item: the later writer gets the newer row back and merges field by field; for one field the machine that works on the item wins.
-  The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it.
+  The older version stays in `config.item_was` for 30 days, then the nightly clean-up archives it. A promise keeps only its newest one.
 - Another machine's item: `item_sync.py show <profile> <store>`, then `change <profile> <id> field=value`. Its machine takes the change over at its next pass.
 - A note is a `.context/*.md` of a shared folder, or a page under `~/.local/state/agents/` in `worker-reports`, `resume-notes` or `briefs`.
   Such a page has no folder, so it goes by what it names (a work repository, its organization, its ticket numbers); one that names none stays in its file.
