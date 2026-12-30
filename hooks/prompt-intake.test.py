@@ -236,7 +236,7 @@ class TypedNeverLost(unittest.TestCase):
         self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
                 "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
                 "print(decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'}))"
-                % (str(self.project), json.dumps(self.payload("x"))))
+                % (str(self.project), json.dumps(self.payload("merge 101"))))
         self.assertEqual(self.orders(), ["101"])
         self.next_pass()
         self.assertEqual((self.orders(), self.left()), (["101"], []))
@@ -389,6 +389,26 @@ class TypedNeverLost(unittest.TestCase):
         self.py("import json,decision_ledger\nfrom pathlib import Path\nimport monitoring_only\n"
                 "monitoring_only.origin_slug=lambda root: 'acme/shop'\n"
                 "decision_ledger.pair_orders(Path(%r), json.loads(%r), {'101'})" % (str(self.project), json.dumps(self.payload(newest, sid))))
+
+    def test_the_catch_up_from_the_chat_orders_nothing_he_typed_something_after(self):
+        self.says("merge #101", at=time.time() - 200, queued=True)  # typed while an agent worked: no hook at all
+        self.says("actually cancel that", at=time.time() - 190)
+        self.pairs("actually cancel that")
+        self.pairs("actually cancel that")
+        self.assertEqual((self.orders(), [r["quote"] for r in self.refused()]), ([], ["merge #101"]))
+        self.lost("merge 101", sid="s2", at=time.time() - 200)  # read from the chat before its saved file is
+        self.says("leave it", "s2", at=time.time() - 190)
+        self.pairs("leave it", "s2")
+        self.next_pass()
+        self.says("merge #101", "s3", at=time.time() - 200)
+        self.pairs("park that one", "s3")  # the hook runs before the chat has its row
+        self.assertEqual(self.orders(), [])
+        self.says("merge #101", "s4", at=time.time() - 200)
+        self.says("add the export button", "s4", at=time.time() - 190)
+        self.says("you asked: add the export button", "s5", at=time.time() - 200)
+        self.says("merge #101", "s5", at=time.time() - 190)
+        self.pairs("merge #101", "s5")  # nothing after it: it is logged as before
+        self.assertEqual(self.orders(), ["101"])
 
     def test_the_bare_link_after_an_order_is_its_second_half_not_a_later_word(self):
         self.lost("merge when ready v")

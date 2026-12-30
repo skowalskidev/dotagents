@@ -2710,7 +2710,8 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
     reply before it asked to merge (23 Dec 2026: "merge when ready v", then the #2709 link one second later, gave no
     order, so its worker waited). An order that opens a longer message takes only a link sent right after it. An order
     that names an open PR and has no row is logged too, from the transcript every message stands in. A hold on that PR,
-    or one typed after the order, still wins. [(PR, quote)] logged."""
+    or one typed after the order, still wins. After anything else he typed that could touch it (typed_after) it is no order
+    but a question for the lead. [(PR, quote)] logged."""
     import monitoring_only
     typed, sid = _typed(), str(payload.get("session_id") or "")
     slug = monitoring_only.origin_slug(root).lower()
@@ -2755,7 +2756,8 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
                      and not _settled(rows, n, since_floor)]
         if meant and (missed or not any(d.get("pair_of") == uid for d in replay(root).values())):
             if any(e.get("pair_of") == uid or e.get("held") and e.get("quote") == " ".join(text.split())[:300]
-                   and abs(_instant(e["ts"]).timestamp() - at) <= REPEAT_S for e in signed_rows(root, ("unproven",))):
+                   and abs(_instant(e["ts"]).timestamp() - at) <= (REPEAT_S if e.get("session") == sid else 3)  # 3: a resumed chat's copy
+                   for e in signed_rows(root, ("unproven",))):
                 continue
             when = dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
             why = not_his(meant[0][1], str(payload.get("transcript_path") or ""), when) or not_his(text, "", when, root, sid)
@@ -2765,14 +2767,21 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
         stops = {n for t in ([finite_merge_text(text)] if missed else []) + [a[3] for a in after]  # its own, as record() reads it
                  for n, _ in typed_holds(root, t)}
         taken_back = missed and any(RETRACT_RE.search(t[3].replace("\u2019", "'")) for t in after)
+        later = bool(meant) and typed_after(
+            {"transcript_path": str(payload["transcript_path"]), "prompt": text, "session_id": sid}, at,
+            "" if scheduled_text(root, payload.get("prompt")) else typed_only(str(payload.get("prompt") or "")))
         with store_lock(root):
             state = replay(root)
             rows = [d for d in state.values() if d.get("kind") != "standing"]
+            asks = []
             new = [dict(t="cancel", id=d["id"], reason="his next message named another PR") for d in rows
                    if (unnamed or opening) and d.get("pair_of") == uid and waiting_order(d) and meant
                    and d["pr"] not in [n for n, _ in meant]]
             for n, quote in meant:
                 if taken_back or stops & {n, ""} or _settled(rows, n, at - REPEAT_S if missed else at):
+                    continue
+                if later:
+                    asks.append(n)
                     continue
                 new += [dict(t="cancel", id=d["id"], reason=f"paired with #{n}") for d in rows if not d["pr"]
                         and d["action"] == "merge" and waiting_order(d) and d.get("session") == sid
@@ -2786,6 +2795,10 @@ def pair_orders(root: Path, payload: dict, open_numbers: set = frozenset()) -> l
                                 "when_ready" if typed.CONDITIONAL_RE.search(quote if missed else text) or typed.order_conditions(quote) else "now")),
                             **({"followups": FOLLOWUP_MAX} if finish else {})})
                 logged.append((n, quote))
+            if asks:  # once: the row stops the next look, above
+                new.append({"t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": sid,
+                            "ts": dt.datetime.fromtimestamp(at).isoformat(), "quote": " ".join(text.split())[:300],
+                            "reason": f"he typed more in that chat after it, so #{', #'.join(asks)} is not ordered"})
             if new:
                 _append_many_locked(root, new)
     return logged
@@ -4704,13 +4717,18 @@ def typed_there(path, words, at):
         time.sleep(0.5)
 
 
-def typed_after(receipt, at):
+def typed_after(receipt, at, newest=""):
     """Whether he typed something in that chat after this message that touches it or could: everything does, but the same words
-    again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests."""
+    again, a bare pull request link (the second half of "merge when ready v") and a bare merge order of other pull requests.
+    `newest`: the prompt of the hook that asks, whose row the chat may not have yet."""
     path, words = receipt["transcript_path"], receipt["prompt"]
-    rows = _typed_rows(path)
-    own = _own_row(rows, path, words, at)
+    rows, said = _typed_rows(path), " ".join(words.lower().split())
+    # The row with these very words first: a later reply that quotes them would make them look like a reply he pasted back.
+    own = next((i for i, (text, when) in enumerate(rows) if when >= at - 60 and text == said), None)
+    own = _own_row(rows, path, words, at) if own is None else own
     later = [text for text, _ in rows[own + 1:]] if own is not None else [text for text, when in rows if when > at]
+    if " ".join(newest.lower().split()) not in [text for text, _ in rows[:(own or 0) + 1]]:
+        later.append(newest)
     for saved in (Path(__file__).resolve().parent.parent / "state" / "prompts").glob("*"):
         try:
             if saved.suffix in (".json", ".late") and int(saved.name.split("-")[0]) > at:
