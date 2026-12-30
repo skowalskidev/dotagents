@@ -1,0 +1,178 @@
+#!/usr/bin/env python3
+"""bin/machine_onboard.py: the owner gets everything in one list, a done step is never asked again, a key is never shown."""
+import contextlib
+import importlib.util
+import io
+import os
+from pathlib import Path
+import pty
+import select
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("machine_onboard", ROOT / "bin/machine_onboard.py")
+on = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(on)
+
+MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
+       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes"}
+NOW = ("27.3", "26.6", 3.1)
+KEY = "github_pat_" + "a" * 30
+
+
+class OwnersList(unittest.TestCase):
+    def test_a_mac_owner_gets_every_step_of_the_night_of_31_december_in_one_message(self):
+        with mock.patch.object(on, "store", return_value=NOW):
+            text = on.owner("macos", key="ssh-ed25519 AAAA us", xcode=True)
+        for part in ("macOS to 26.6", "Xcode 27.3", "Standard user", "Remote Login", "AllowUsers", "ssh-ed25519 AAAA us", "sleep 0 autorestart 1",
+                     "Tailscale", "Automatically log in", "whoever stands at the Mac", "FileVault off", "what else runs"):
+            self.assertIn(part, text)
+        self.assertLess(text.index("Update macOS"), text.index("Standard user"), "the longest step goes first")
+        self.assertNotIn("\u2014", text)
+
+    def test_the_paste_blocks_are_valid_shell_and_let_our_user_past_an_existing_allowusers_line(self):
+        for system in on.BLOCK:
+            script = on.BLOCK[system] % {"user": "agents", "key": "ssh-ed25519 AAAA us"}
+            self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).stderr, "", system)
+        inner = on.BLOCK["linux"].split("'")[1] % {"user": "agents", "key": "ssh-ed25519 AAAA us"}
+        with tempfile.TemporaryDirectory() as tmp:
+            home, conf = Path(tmp, "home"), Path(tmp, "conf")
+            home.mkdir(), conf.mkdir()
+            fake = (f"id() {{ :; }}; getent() {{ echo agents:x:1:1::{home}:/bin/bash; }}; chown() {{ :; }}; loginctl() {{ :; }}; systemctl() {{ :; }}\n"
+                    'sshd() { echo "allowusers $ALLOWED"; }\n')
+            for allowed, added in (("ann", True), ("ann agents", False)):
+                (conf / "050-agents.conf").unlink(missing_ok=True)
+                for _ in range(2):  # a second paste changes nothing
+                    subprocess.run(["bash", "-c", fake + inner.replace("/etc/ssh/sshd_config.d", str(conf))], check=True, capture_output=True, env={**os.environ, "ALLOWED": allowed})
+                self.assertEqual((conf / "050-agents.conf").exists(), added, allowed)
+            keys = home / ".ssh/authorized_keys"
+            self.assertEqual((keys.read_text(), keys.stat().st_mode & 0o777), ("ssh-ed25519 AAAA us\n", 0o600))
+
+
+class Check(unittest.TestCase):
+    def left(self, **change):
+        facts = {k: v for k, v in {**MAC, **change}.items() if v is not None}
+        return {what: (who, detail) for who, what, detail in on.judge(facts, True, NOW) if who != "done"}
+
+    def test_a_finished_mac_asks_nobody_for_anything(self):
+        self.assertEqual(self.left(), {})
+
+    def test_what_is_missing_names_whose_part_it_is(self):
+        left = self.left(system="macOS 26.3.1", xcode="", auto=None, entry=None, claude=None, power="0", free="20")
+        self.assertEqual({k: v[0] for k, v in left.items()}, {
+            "Xcode": "OWNER", "free disk": "OWNER", "starts after a power cut": "OWNER", "comes back after a restart": "OWNER",
+            "reachable before a login": "NOTE", "Herdr starts by itself": "AGENTS", "signed in": "AGENTS"})
+        self.assertIn("macOS to 26.6", self.left(system="macOS 26.3.1")["Xcode"][1], "an Xcode that this macOS can't run is not done")
+
+    def test_an_encrypted_disk_is_never_switched_off_for_us(self):
+        who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]
+        self.assertEqual(who, "NOTE")
+        self.assertIn("never switch it off", detail)
+
+    def test_the_reading_runs_on_this_machine_and_changes_nothing(self):
+        done = subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, timeout=60)
+        facts = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+        self.assertIn(facts.get("os"), ("macos", "linux"), done.stderr)
+        self.assertTrue(int(facts["free"]) >= 0 and facts["system"])
+
+
+class Sitting(unittest.TestCase):
+    def test_the_page_opens_once_and_whole_and_only_for_a_sign_in_of_ours(self):
+        opened = []
+        say = ("print('see https://evil.example/login '); print('Visit: \\x1b[36mhttps://claude.ai/oauth/authorize?code=true&state=' + 'x' * 600 + '\\x1b[39m');"
+               "print('again https://claude.ai/oauth/authorize?second')")
+        with mock.patch.object(on, "open_page", side_effect=lambda url, email: opened.append((url, email))), mock.patch.object(on.subprocess, "run"), \
+                mock.patch.object(on.os, "write", side_effect=lambda fd, data: len(data)):
+            on.drive([sys.executable, "-c", say], "you@work.example")
+        self.assertEqual(opened, [("https://claude.ai/oauth/authorize?code=true&state=" + "x" * 600, "you@work.example")])
+
+    def key(self, answers, typed=(KEY,), saved=0):
+        said, sent = io.StringIO(), []
+
+        def run(argv, **more):
+            sent.append((argv, more.get("input")))
+            return subprocess.CompletedProcess(argv, saved, "", "")
+        with mock.patch.object(on, "ask", side_effect=answers), mock.patch.object(on, "open_page") as page, \
+                mock.patch.object(on.getpass, "getpass", side_effect=typed), mock.patch.object(on.subprocess, "run", side_effect=run), contextlib.redirect_stdout(said):
+            why = on.github_key(["ssh", "box"], "box", "Acme/app", "you@work.example")
+        self.assertNotIn(KEY, said.getvalue() + why + str([argv for argv, _ in sent]), "the key travels on standard input only")
+        return why, page, sent
+
+    def test_the_github_page_is_filled_in_and_the_key_is_tried_before_it_counts(self):
+        why, page, sent = self.key([(200, b'{"login": "ann"}'), (200, b"")])
+        self.assertEqual((why, sent[0][1]), ("", f"ann\n{KEY}\n"))
+        for part in ("target_name=Acme", "contents=write", "pull_requests=write", "name=agents+box"):
+            self.assertIn(part, page.call_args[0][0])
+        self.assertIn("can't push", self.key([(200, b'{"login": "ann"}'), (403, b"")])[0])
+        self.assertEqual(self.key([], typed=("",))[0], "skipped")
+        self.assertEqual(self.key([(401, b""), (200, b'{"login": "ann"}'), (200, b"")], typed=("nonsense", KEY, KEY))[0], "", "a wrong paste is asked again")
+
+    def test_the_key_lands_in_a_private_file_and_never_over_a_login_that_is_there(self):
+        with tempfile.TemporaryDirectory() as home:
+            save = lambda: subprocess.run(["bash", "-c", on.SAVE], input=f"ann\n{KEY}\n", text=True, env={**os.environ, "HOME": home}).returncode
+            self.assertEqual((save(), save()), (0, 8))
+            file = Path(home, ".config/gh/hosts.yml")
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(file.read_text().count(KEY), 2)
+
+    def test_a_finished_machine_is_asked_for_nothing(self):
+        said = io.StringIO()
+        with mock.patch.object(on, "facts_of", return_value=MAC), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                mock.patch.object(on, "drive", side_effect=AssertionError), mock.patch.object(on, "github_key", side_effect=AssertionError), \
+                mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), contextlib.redirect_stdout(said):
+            self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
+        self.assertEqual(said.getvalue().count("Already signed in."), 3)
+
+    def test_the_whole_sitting_in_a_real_terminal(self):
+        """31 Dec 2026: every part passed alone, and the program did not start without --repo."""
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            (t / "bin").mkdir()
+            (t / "bin/ssh").write_text(f"""#!/bin/bash
+case "${{@: -1}}" in
+ "bash -s") echo os=linux; echo me=ann; for f in github claude codex; do [ -e {t}/$f ] && echo $f=yes; done; cat > /dev/null ;;
+ *"gh auth login"*) echo "First copy your one-time code: AB12-CD34"; echo "Open https://github.com/login/device in your browser"; read -r x; touch {t}/github ;;
+ *"claude auth login"*) echo "visit: https://claude.ai/oauth/authorize?code=true "; printf "Paste code here: "; read -r x; [ "$x" = good ] && touch {t}/claude ;;
+ *"codex login"*) echo "Open https://auth.openai.com/codex/device "; echo " Code: WXYZ-12345"; read -r x; touch {t}/codex ;;
+esac
+""")
+            (t / "bin/open").write_text(f'#!/bin/bash\necho "${{@: -1}}" >> {t}/opened\n')
+            (t / "bin/pbcopy").write_text(f"#!/bin/bash\ncat >> {t}/clip; echo >> {t}/clip\n")
+            for file in (t / "bin").iterdir():
+                file.chmod(0o755)
+            (t / "id.json").write_text('{"workEmail": "you@work.example", "profiles": {"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}}')
+            env = {**os.environ, "PATH": f"{t}/bin:{os.environ['PATH']}", "AGENT_IDENTITY_FILE": str(t / "id.json"), "BROWSER": f"{t}/bin/open"}
+            master, slave = pty.openpty()
+            child = subprocess.Popen([sys.executable, str(ROOT / "bin/machine_onboard.py"), "signin", "ann@box.example", "--profile", "acme"],
+                                     stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+            os.close(slave)
+            said, feeds, end = b"", [(b"login/device in", b"\n"), (b"Paste code here", b"good\n"), (b"WXYZ", b"\n")], time.time() + 60
+            while time.time() < end:
+                if select.select([master], [], [], 0.2)[0]:
+                    try:
+                        got = os.read(master, 4096)
+                    except OSError:  # Linux says it so when the other end closed, macOS with an empty read
+                        break
+                    if not got:
+                        break
+                    said += got
+                elif child.poll() is not None:
+                    break
+                if feeds and feeds[0][0] in said:
+                    time.sleep(0.3)
+                    os.write(master, feeds.pop(0)[1])
+            os.close(master)
+            self.assertEqual(child.wait(10), 0, said.decode())
+            self.assertIn(b"All three are signed in", said)
+            self.assertEqual((t / "opened").read_text().split(), ["https://github.com/login/device", "https://claude.ai/oauth/authorize?code=true", "https://auth.openai.com/codex/device"])
+            if sys.platform == "darwin":
+                self.assertEqual((t / "clip").read_text().split(), ["AB12-CD34", "WXYZ-12345"])
+
+
+if __name__ == "__main__":
+    unittest.main()

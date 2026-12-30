@@ -1,9 +1,9 @@
 # Remote machine setup — an agent box that does real work
 
-How `/sk:setup-remote-machine-copilot` turns a fresh remote Linux machine (a VPS, a cloud VM, a spare
-box) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
+How `/sk:setup-remote-machine-copilot` turns a fresh remote machine (a VPS, a cloud VM, a spare
+box, a Mac given to agents) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
 subscriptions, this config and its skills, the project runtimes, and a verified pass over each.
-The Mac setup is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
+Simon's own Mac is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
 covers what a remote machine adds and owns § Setup learnings for any multi-step setup.
 
 WHY: each step below failed once when it was done by hand, with a later session wrongly reporting
@@ -113,7 +113,7 @@ TEST: boot-scoped VPS/wired hosts get no speculative network change, reboot or s
 an affected worker's receipt proves its authorized startup fix without human login. Encryption
 needing human authentication remains an explicit risk and is never disabled.
 
-## Run order: three scripts, one prepared setup window
+## Run order: one list for the owner, one sitting for Simon
 
 DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
 every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
@@ -123,40 +123,31 @@ script for all of it, one `# cap: <id>` section per row; a capability found miss
 in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
 "the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
 sudo and login steps over one night.)
-DO run the setup in this order. The two command recipes below are agent preparation/evidence, not
-lines Simon must paste. Front-load the password, login and permission approvals in the named window:
-1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). An initial DHCP address
-   is only the bootstrap route until tailnet enrollment. Each `FIX (Simon):` line
-   it prints becomes a prepared native human step; it also prints the box's `hostname -s`, the machine's name (§ 2).
-2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
-3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
-   (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
-   repo's pins, Codex, Claude Code, Bun, ripgrep, uv, Node/Python Playwright with matching Chromium,
-   and the PATH block (§§ 4, 6). A working user-space `rg` counts; its absence is an agent install,
-   never a new sudo request or an authentication failure.
-4. Prepare a named Mac/Herdr terminal with the checksum-pinned root/login recipe (it needs a tty).
-   Launch the authorized command yourself and leave its existing sudo prompt for Simon:
-   ```
-   ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
-   ```
-   Take it from the preflight's `Simon's line` output as the agent recipe, not a human paste request.
-   It pins the home copy's checksum; a box whose clone differs stops before any sudo.
-   The root script installs Tailscale and joins it before later setup work. Watch for its login URL
-   and open its approval tab. Resolve the existing connector route for key expiry; use an authorized
-   capable API or the available signed-in admin UI to apply the requested **Disable key expiry**
-   setting for that exact trusted worker yourself. Missing API tooling does not make an accessible
-   UI setting human-only. Simon acts only when access, login or consent actually requires him.
-   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
-   completes in the browser tabs you opened (the box has no browser or clipboard), then `github: <login>`,
-   `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
-   prepared `additionalDirectories` approval from § 4. Recover the known accounts first; ask only for a missing account choice
-   (work or personal), for the allocator's `--sub` (§ 2).
-5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
-   clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
-   yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-TEST: the fresh-box window contains the preflight human gates and both agent recipes; Simon only
-types the password/login code or approves. A rerun of `remote-box-login.sh` on a set-up box prints
-`already logged in` three times and asks nothing.
+DO run the setup in this order, and prepare all of it before a person is called: the owner once, Simon once, at the end.
+1. **The owner's list, before anything else.** `python3 ~/.agents/bin/machine_onboard.py owner --os macos|linux [--xcode] [--own] --key <public key>`
+   prints everything only the machine's owner can do, in one message: user, key and `AllowUsers` in one paste block, sleep and power-cut start,
+   the macOS that today's Xcode needs, Tailscale, automatic login with what it means, what else runs there. It goes out with Simon's word.
+2. `machine_onboard.py check <user@host> [--xcode]` as soon as SSH answers: it names what is left for the owner and for you, and changes nothing.
+   Linux: `bin/remote-box-preflight.sh <user@host> [key]` too (§ 1); each `FIX (Simon):` line becomes a prepared step.
+3. `dotfiles/cloud-setup.sh` on the box (§ 5), then `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` in the background (`hc exec` stops
+   at about 60 s): programs, browsers and PATH without a password, on Linux and on a Mac (§§ 4, 6), and Herdr's start entry once `hc` is there.
+4. **Linux, the one root script:** open a terminal tab with the preflight's checksum-pinned `Simon's line` and leave its password prompt for him.
+   It pins the home copy; a box whose clone differs stops before any sudo. It joins Tailscale: open its approval page yourself, and
+   set **Disable key expiry** for that machine through a capable API or the signed-in admin page.
+5. **Simon's one sitting, last:** open a tab with `python3 ~/.agents/bin/machine_onboard.py signin <name> --profile <profile> [--repo Org/repo]`
+   and bring it to the front when he says he is ready. Each page opens by itself in the browser profile of that side, one-time codes are in
+   his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
+   his own. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
+6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
+   Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
+TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already signed in.` three times and asks nothing.
+
+**A Mac for agents.** Herdr's start entry is a LaunchAgent at the login of the agents' user, so the Mac comes back by itself only with automatic
+login ([GitLab Runner does the same and advises it](https://docs.gitlab.com/runner/install/osx/)). That works only with FileVault off
+([Apple](https://support.apple.com/en-us/102316)): never switch FileVault off for us, a person logs in after a restart then. Tailscale's app also
+starts only after a login. The open-source `tailscaled` starts before it, and [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants)
+only for unattended Macs that an experienced administrator looks after. Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
+Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
 
 ### After setup: agents work without a password
 
@@ -319,8 +310,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `systemctl --user is-enabled agents-herdr-start.service` prints `enabled`. Its oneshot starts the
   native core without replacing or restarting an already running one. Check user linger from the
   initial root setup; retain its post-boot start timestamp before probing `hc`.
-  On a Mac given to agents the same script installs one LaunchAgent, `dev.dotagents.herdr-core`, which runs once when that user logs in
-  (Simon's yes, 2026-12-31); it is refused on the config home machine, and it needs that login, so a Mac whose user is not logged in stays down.
+  On a Mac given to agents it installs the LaunchAgent `dev.dotagents.herdr-core` (§ Run order, A Mac for agents), never on the config home machine.
 - **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
   runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
   /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
@@ -445,9 +435,7 @@ TEST: `machine_allocator.test.py ThroughputRegression FullCpuBudget` and
 - **DO copy the git identity from the local machine** (`git config --global user.name` and
   `user.email` read locally, written on the box). Never print the email into chat.
 - **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
-  through `dotfiles/remote-box-sudo.sh`, and sign it in through `dotfiles/remote-box-login.sh` (device
-  flow: the box has no browser, so it prints https://github.com/login/device and a code), or
-  `gh auth login --with-token` from a fine-grained token he mints.
+  through `dotfiles/remote-box-sudo.sh`, and sign it in through `bin/machine_onboard.py signin` (§ Run order).
   Verify `gh auth status` names the expected account.
 TEST: `gh api user --jq .login` returns the account; `git config user.email` matches the local one.
 
@@ -473,8 +461,8 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
 - **DO put every tool the repo's git hooks call (e.g. `npm`, `deno`) on that same non-login PATH.** TEST:
   `ssh <host> 'command -v <tool>'` prints a path for each (the fix for commits whose hooks failed on two
   servers because only a login shell found the tools).
-- **DO sign both in on the subscription, never an API key:** prepare `dotfiles/remote-box-login.sh` in the setup terminal
-  (`claude auth login` and `codex login --device-auth`, each skipped when already done). Keep each
+- **DO sign both in on the subscription, never an API key:** `bin/machine_onboard.py signin` (§ Run order) starts both logins
+  there and skips one that is done. Keep each
   authentication store local; never copy `auth.json` or credential directories to avoid a login
   ([Codex device authentication](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`

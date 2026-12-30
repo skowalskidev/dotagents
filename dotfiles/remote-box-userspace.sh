@@ -10,6 +10,7 @@
 # uv, ripgrep and gitleaks, Claude Code via Anthropic's native installer, the PATH block above the .bashrc interactive guard, and,
 # for a repo with an android/ app (or REMOTE_BOX_ANDROID=1), the JDK, Android SDK and an `agent` emulator.
 set -euo pipefail
+[ "$(uname -s)" != Darwin ] || exec bash "$(cd "$(dirname "$0")" && pwd)/mac-worker-userspace.sh" "$@"
 repo="${1:-}"
 mkdir -p "$HOME/.local/bin" "$HOME/.cache/remote-box" && cd "$HOME/.cache/remote-box"
 unz() { python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"; }
