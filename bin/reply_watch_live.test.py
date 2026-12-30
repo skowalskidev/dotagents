@@ -365,6 +365,53 @@ class Live(unittest.TestCase):
         self.assertIn("old-02.", shown)
         self.assertNotIn("old-00.", shown)
 
+    def test_the_next_talk_shows_what_was_announced_and_never_opened(self):
+        self.send()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        self.reply(SENT + 38, "announced.")
+        self.run_reader()  # the chat gets the line and never runs show
+        with rw._live(self.profile()) as entries:
+            entries.clear()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 3090)
+        self.send(at=SENT + 3000)
+        self.world({f"{DM} {SENT + 3000:.6f}": [self.mine(SENT + 3000), message(SENT + 3038, "later.")]})
+        shown = self.show(self.pre_send()["permissionDecisionReason"], "talking")
+        self.assertIn("later.", shown)
+        self.assertLess(shown.index("announced."), shown.index("later."))
+
+    def test_a_broken_line_loses_only_itself(self):
+        path = rw._words(self.profile(), rw.live_id(DM))
+        row = lambda n, text: json.dumps({"ts": "%.6f" % (SENT + n), "name": "Ana Test", "text": text})
+        path.write_text(row(1, "one.") + "\n{broken\n" + row(2, "two.") + "\n")
+        self.assertEqual([m["text"] for m in rw.words(self.profile(), rw.live_id(DM))], ["one.", "two."])
+        rw.forget_old_words(self.profile())
+        self.assertEqual(self.kept(), ["one.", "two."])
+        path.write_text("{broken\n")  # nothing in it can be read: a failed read deletes nothing
+        rw.forget_old_words(self.profile())
+        self.assertEqual(path.read_text(), "{broken\n")
+        with rw._live(self.profile()):
+            rw.keep_words(self.profile(), DM, [{"ts": "%.6f" % (SENT + 3), "name": "Ana Test", "text": "three."}])
+        self.assertIn("{broken", path.read_text())
+        self.assertEqual([m["text"] for m in rw.words(self.profile(), rw.live_id(DM))], ["three."])
+
+    def test_a_line_the_transcript_never_holds_is_typed_twice_then_the_orchestrator_once(self):
+        self.send()
+        self.terminal_runs("talking")
+        self.took("talking", "something else")
+        key, others, before = next(iter(rw.live_entries(self.profile()))), [], len(FAKE.sent)
+
+        def sender(to, line, **kw):
+            if to:
+                return rw.send_line(to, line, **kw)
+            others.append(line)
+            return True
+        os.environ["REPLY_WATCH_NOW"] = str(SENT + 90)
+        read = [dict(m, uid=m["user"], email="") for m in (self.mine(), message(SENT + 38, "never taken"))]
+        for _ in range(6):
+            rw._handle(self.profile(), key, read, "", sender)
+        self.assertEqual(len([t for to, t in FAKE.sent[before:] if to == "t5"]), 2)
+        self.assertEqual(len(others), 1)
+
     def test_words_are_kept_for_seven_days(self):
         self.older_words(2, SENT - 8 * 86400)
         self.send()

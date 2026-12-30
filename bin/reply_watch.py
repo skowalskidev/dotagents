@@ -652,7 +652,8 @@ def talk(channel, ts, thread="", *, cwd, sid="", text=None, anchor="", seen=""):
             e = entries[key] = {"channel": channel, "anchor": anchor or thread or ts, "threads_only": not channel.startswith("D"),
                                 "seen": start, "heard": ts, "last": 0, "sent": [], "terminal": terminal, "sid": sid,
                                 "cwd": str(cwd), "root": str(_obligations()._root(cwd)), "fails": 0}
-            _mark(profile, live_id(key), **{"from": _shown(profile, live_id(key)).get("handed") or start})
+            # fixed for the talk: what another chat opens meanwhile is still unread to the one that talks
+            _mark(profile, live_id(key), **{"from": _shown(profile, live_id(key)).get("opened") or start})
         e["last"] = max(e["last"], _now())
         if text is None:
             e["sent"] = sorted(set(e["sent"]) | {ts})
@@ -677,18 +678,39 @@ def _words(profile, ident):
     return _state() / f"reply-watch-words-{profile}-{ident}.jsonl"
 
 
-def words(profile, ident):
-    """The kept messages of one conversation, none older than KEEP_WORDS_S."""
+def _read_words(profile, ident):
+    """Every row that can be read; a broken line is skipped alone. None when the read failed: the file cannot be opened,
+    or it holds lines and not one of them can be read."""
     try:
-        rows = [json.loads(line) for line in _words(profile, ident).read_text(encoding="utf-8").splitlines() if line]
-    except (OSError, ValueError):
+        text = _words(profile, ident).read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
         return []
+    except OSError:
+        return None
+    rows, lines = [], [line for line in text.splitlines() if line]
+    for line in lines:
+        try:
+            row = json.loads(line)
+            float(row["ts"]), row["name"], row["text"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        rows.append(row)
+    return rows if rows or not lines else None
+
+
+def _fresh(rows):
     return [row for row in rows if _now() - float(row["ts"]) <= KEEP_WORDS_S]
 
 
+def words(profile, ident):
+    """The kept messages of one conversation, none older than KEEP_WORDS_S."""
+    return _fresh(_read_words(profile, ident) or [])
+
+
 def _shown(profile, ident):
-    """What is known of one conversation's kept words: "handed" the last message a chat or a row has been given, "from"
-    where the present talk starts for a chat that printed none, and {session: ts} what each chat has had printed."""
+    """What is known of one conversation's kept words: "opened" the last message any chat has had printed (at first,
+    the one before the first that was kept), "from" what "opened" was when the present talk began, and {session: ts}
+    what each chat has had printed. A line or a row only announces a message: it opens nothing."""
     try:
         return json.loads((_state() / f"reply-watch-shown-{profile}-{ident}.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -702,19 +724,19 @@ def _mark(profile, ident, **values):
     path.chmod(0o600)
 
 
-def _hand_over(profile, ident, ts):
-    """Somebody has the messages up to TS."""
-    _mark(profile, ident, handed=max(_shown(profile, ident).get("handed") or "0", ts, key=float))
-
-
 def keep_words(profile, key, messages):
     """The caller holds the lock of the live list."""
-    ident, rows = live_id(key), words(profile, live_id(key))
-    if messages and "handed" not in _shown(profile, ident):  # what stood here before these counts as handed over
-        _mark(profile, ident, handed="%.6f" % (min(float(m["ts"]) for m in messages) - 0.000001))
-    kept = {row["ts"] for row in rows}
-    rows += [{k: m[k] for k in ("ts", "name", "text")} for m in messages if m["ts"] not in kept]
-    _write_words(_words(profile, ident), rows)
+    ident = live_id(key)
+    if messages and "opened" not in _shown(profile, ident):  # what stood here before these counts as opened
+        _mark(profile, ident, opened="%.6f" % (min(float(m["ts"]) for m in messages) - 0.000001))
+    held, path = _read_words(profile, ident), _words(profile, ident)
+    kept = {row["ts"] for row in held or []}
+    added = [{k: m[k] for k in ("ts", "name", "text")} for m in messages if m["ts"] not in kept]
+    if held is None:  # what could not be read is not written over
+        with path.open("a", encoding="utf-8") as f:
+            f.write("".join("\n" + json.dumps(row) for row in added) + "\n")
+    else:
+        _write_words(path, _fresh(held) + added)
 
 
 def _write_words(path, rows):
@@ -725,13 +747,19 @@ def _write_words(path, rows):
 
 
 def forget_old_words(profile):
-    """Messages older than KEEP_WORDS_S leave the disk, with the files left empty and records long untouched."""
+    """Messages older than KEEP_WORDS_S leave the disk, with the files left empty and the records of those."""
     with _live(profile):
         for path in _state().glob(f"reply-watch-words-{profile}-*.jsonl"):
-            rows = words(profile, path.stem.rsplit("-", 1)[1])
+            held = _read_words(profile, path.stem.rsplit("-", 1)[1])
+            if held is None:  # never delete after a failed read
+                continue
             with contextlib.suppress(OSError):
-                _write_words(path, rows) if rows else path.unlink()
+                _write_words(path, _fresh(held)) if _fresh(held) else path.unlink()
         for path in _state().glob(f"reply-watch-shown-{profile}-*.json"):
+            with contextlib.suppress(OSError):
+                if not _words(profile, path.stem.rsplit("-", 1)[1]).exists():
+                    path.unlink()
+        for path in _state().glob(f"reply-watch-typed-{profile}-*"):
             with contextlib.suppress(OSError):
                 if time.time() - path.stat().st_mtime > KEEP_WORDS_S:
                     path.unlink()
@@ -856,11 +884,17 @@ def send_line(to, line, *, profile, cwd, sid=""):
         readable = worker_liveness.chat_file(sid) is not None
         if proved():
             return True
+        count = _state() / f"reply-watch-typed-{profile}-{hashlib.sha1((sid + line).encode()).hexdigest()[:10]}"
+        typed = int(count.read_text() or 0) if count.exists() else 0
+        if typed >= 2:  # twice in the box and in the transcript neither time: somebody else is told
+            return False
         result = worker_liveness.dispatch(to, line)
         if proved() or result.get("delivered") and not readable:
             return True
-        # said delivered and not in the transcript: dropped, or not written yet. The next tick looks again.
-        return None if result.get("pending") or result.get("delivered") else False
+        if result.get("delivered"):  # and not in the transcript: dropped, or not written yet. The next tick looks again.
+            count.write_text(str(typed + 1))
+            return None
+        return None if result.get("pending") else False
     except (Exception, SystemExit):
         return False
 
@@ -941,7 +975,6 @@ def _handle(profile, key, messages, why, sender):
             with _live(profile) as entries:
                 if key in entries:
                     entries[key]["seen"] = max(entries[key]["seen"], later[-1]["ts"], key=float)
-                    _hand_over(profile, live_id(key), later[-1]["ts"])
 
 
 def _newest(profile):
@@ -1187,7 +1220,7 @@ def show(profile, ident):
         return 1
     rows.sort(key=lambda m: float(m["ts"]))
     me, marks = _own_session(), _shown(profile, ident)
-    # this chat's own mark, else where the present talk began, else the newest page
+    # this chat's own mark, else the first message no chat had opened when this talk began, else the newest page
     start = marks.get(me) or marks.get("from") or (rows[-SHOW_AT_ONCE - 1]["ts"] if len(rows) > SHOW_AT_ONCE else "0")
     unread = [m for m in rows if float(m["ts"]) > float(start)] if me else []
     printed = unread[:SHOW_AT_ONCE] if unread else rows[-SHOW_AT_ONCE:] if me else rows
@@ -1200,10 +1233,10 @@ def show(profile, ident):
     if unread and not nested_run(me):
         upto = printed[-1]["ts"]
         with _live(profile) as entries:  # the lock of the list also guards the record of what was printed
-            _mark(profile, ident, **{me: upto})
+            opened = max(_shown(profile, ident).get("opened") or "0", upto, key=float)
+            _mark(profile, ident, **{me: upto, "opened": opened})
             for key, e in entries.items():
                 if live_id(key) == ident and e.get("sid") == me:
-                    _hand_over(profile, ident, upto)
                     e["seen"] = max(e["seen"], upto, key=float)
                     e["heard"] = max(e["heard"], e["seen"], key=float)
     return 0
