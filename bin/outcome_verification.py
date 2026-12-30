@@ -1106,13 +1106,28 @@ def silent_reader(row, now):
     return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
 
 
+ENDS = re.compile(r'^Ends:[ \t]*([a-z0-9][\w-]*)[ \t]*:[ \t]*(\S.{15,})$', re.M)  # Ends: <criterion>: <what it watched is gone, on whose word>
+
+
+def ended_by(row):
+    """The criteria whose watched part went away, as this landing's `Ends:` lines say."""
+    if not re.fullmatch('[0-9a-f]{40}', row.get('sha') or '') or not re.fullmatch('[0-9a-f]{40}', row.get('range_base') or ''):
+        return set()
+    try:
+        said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--no-merges', '--format=%B', row['range_base']+'..'+row['sha']],
+                              capture_output=True, text=True, timeout=5).stdout
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return set()
+    return {name for name, _ in ENDS.findall(said)}
+
+
 def reads_again(row, data, evidence):
-    """Whether a later landing named in the evidence carries every criterion of this row that has not passed."""
+    """Whether a later landing named in the evidence carries every criterion of this row that has not passed, or says that it ended."""
     passed = {c['id'] for c in row.get('criteria') or []
               if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
               and not any(h['result']=='fail' for h in c.get('checks',[]))}
     later = [r for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence and not r.get('staged')]
-    newer = {c['id'] for r in later for c in r.get('criteria', [])}
+    newer = {c['id'] for r in later for c in r.get('criteria', [])}.union(*map(ended_by, later))
     return {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer
 
 

@@ -428,6 +428,18 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(outcome.judge(read,'superseded','read again by '+landed)['state'],'observed')
         self.assertEqual(outcome.judge(old,'holds','40 of 40 pull requests, report.md:3',now=9)['state'],'observed')
 
+    def test_a_landing_that_says_a_criterion_ended_settles_the_row_that_waited_for_it(self):
+        home=self.root/'config';home.mkdir();on_main(home)
+        git=lambda *a:subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
+        base=git('rev-parse','HEAD')
+        git('commit','-q','--allow-empty','-m','two\n\nEnds: copied: the copy went, his words of 27 Dec\n')
+        last=git('rev-parse','HEAD')
+        with mock.patch.dict(os.environ,AGENT_HOME=str(home)):
+            row=dict(sha='a'*40,required=3,criteria=[dict(id='copied')])
+            later=dict(session='config',root=str(home),sha=last,range_base=base,criteria=[])
+            again=lambda **over:outcome.reads_again(dict(row,**over),{'l':later},'ended by '+last)
+            self.assertEqual((again(),again(criteria=[dict(id='copied'),dict(id='kept')])),(True,False))
+
 
 ASK_TS=1797865390.0  # 2026-12-21T15:03:10Z
 
