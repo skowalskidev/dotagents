@@ -1450,24 +1450,27 @@ with tempfile.TemporaryDirectory() as backlog:
               f'a launch whose plan cannot travel was not queued here: {row}')
 
 
-# A start by name goes and leaves a note of where it stood; a restart, a takeover and machine setup are no new work.
+# A start by name leaves a note of where it stood and waits only when it is told to: queued, not placed. A restart, a takeover
+# and machine setup are no new work.
 state, run = fake_hc(True)
-for by_name, setup, succeeds, noted in ((None, False, '', False), (dict(claim=None), True, '', False),
-                                        (dict(claim=None), False, 'box/t1', False), (dict(claim=None), False, '', True)):
+mine = dict(terms=[], claim=None)
+for by_name, setup, succeeds, waits, noted in ((None, False, '', '', False), (mine, True, '', '', False), (mine, False, 'box/t1', '', False),
+                                               (mine, False, '', '', True), (mine, False, '', '"a" takes the last place', True)):
     request = args(None)
     request.by_name, request.setup, request.past_queue, request.label, request.priority = by_name, setup, 'money-fault', None, None
-    with mock.patch.object(work_queue, 'start_by_name', return_value=({'past_queue': 'money-fault'}, 'money-fault', 'more value waits')) as note, \
+    with mock.patch.object(work_queue, 'start_by_name', return_value=(waits, {'past_queue': 'money-fault'}, 'money-fault', 'more value waits')) as note, \
             mock.patch.dict(os.environ, WORKER_SUCCEEDS=succeeds), \
             mock.patch.object(worker_launch, 'place_worker', side_effect=lambda a, b: (alloc.BUSY, None, 'full at ' + str(a.priority))) as place:
         rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
-    check(note.called == noted and place.called and rc == alloc.BUSY, f'a start by name went wrong: {by_name} {setup} {succeeds}')
-    check(('live' in result['error']) == noted, f'a money fault did not get the first level: {result}')
+    check(note.called == noted and place.called != bool(waits) and rc == alloc.BUSY, f'a start by name went wrong: {by_name} {setup} {succeeds}')
+    check(result['error'] == (waits or 'full at ' + ('live' if noted else 'None')), f'a money fault did not get the first level: {result}')
+    check(bool(result.get('queue_context')), f'a start that found no place is not queued: {result}')
 with tempfile.TemporaryDirectory() as backlog, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
         mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \
         mock.patch.object(work_queue, 'agent_terminals', return_value=None), contextlib.redirect_stdout(io.StringIO()), \
         mock.patch.object(worker_launch, 'launch', return_value=(0, {'address': 't9'})) as launched:
     worker_launch.main(['--name', 'x', '--cwd', backlog, '--past-queue', 'he waits for it', 'Fix a script.'])
-    check((launched.call_args[0][0].by_name, launched.call_args[0][0].past_queue) == (dict(claim=None), 'he waits for it'), 'main lost the reason')
+    check((launched.call_args[0][0].by_name, launched.call_args[0][0].past_queue) == (dict(terms=None, claim=None), 'he waits for it'), 'main lost the reason')
 
 
 def test_destination_worker_page_fallback_is_classified_only_from_task():

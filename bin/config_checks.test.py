@@ -89,7 +89,7 @@ class Case(unittest.TestCase):
         """Run once with these answers in place of the commands; a check that is not named finds nothing."""
         def look(name):
             return got.get(name.replace("-", "_"), ("ok", [], ""))
-        with mock.patch.object(cc, "look", look):
+        with mock.patch.object(cc, "look", look), mock.patch.object(cc, "quota_reports", return_value={}):   # it writes this machine's plan readings
             return cc.run()
 
     def changes(self):

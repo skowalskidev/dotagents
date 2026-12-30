@@ -1580,8 +1580,7 @@ def account_reason(load, task, machine=None):
         return None
     try:
         import subscription_balance
-        return (subscription_balance.machine_stop(provider, windows, task.get('role'), identity=identity) if identity else
-                subscription_balance.machine_stop(provider, windows, task.get('role')))
+        return subscription_balance.machine_stop(provider, windows, identity)
     except Exception:  # noqa: BLE001 - the session's own soft stop still applies
         return None
 
@@ -3036,15 +3035,16 @@ def first_step(cwd, hold=None, command=(), who=()):
             lock.close()
 
 
-def first_here(hold, now_ts, gap=None):
+def first_here(hold, now_ts):
     """Why lower work waits for the first item on this machine, or None: its step waits or runs here, or ended just now. A
     machine the first item doesn't use stays open to the rest."""
     items = (hold or {}).get('first') or ()
     if not items or (hold.get('first_until') or 0) <= now_ts:
         return None
-    home, gap = hold.get('home'), gap or FIRST_GAP_S
-    if home:  # its worker lives here and computes here. A worker that only writes or waits keeps no machine empty: on 28 Dec 2026
-        gap = max(gap, HOME_GAP_S)  # a landing check stood still for 12 minutes on an idle server, for an item with no step to run
+    # Longer where its worker lives and computes. A worker that only writes or waits keeps no machine empty: on 28 Dec 2026 a landing
+    # check stood still for 12 minutes on an idle server, for an item with no step to run.
+    home = hold.get('home')
+    gap = HOME_GAP_S if home else FIRST_GAP_S
     try:
         if not first_step_lives(items[0]['pr']):  # else only a step that ended just now holds; a dead one left no end
             mark = json.loads(first_step_file().read_text())
@@ -3133,12 +3133,12 @@ def step_priority(explicit, hold, cwd, terminal, env, command=(), owner=None):
     return 'normal', 'default'
 
 
-def hold_reason(hold, level, now_ts, loadavg, cores, gap=None):
+def hold_reason(hold, level, now_ts, loadavg, cores):
     """Why a heavy step of `level` waits now, or None. No hold, a lapsed hold, a step at or above the floor, or a
     machine whose own load fell under the hold's release line all mean go."""
     if quiet_active(hold, now_ts):
         return 'machine quiet by verified sleep order'
-    first = first_here(hold, now_ts, gap) if level != 'live' else None
+    first = first_here(hold, now_ts) if level != 'live' else None
     if first:
         return '%s heavy step held: %s' % (level, first)
     if not hold or hold.get('quiet') is not None or hold.get('until', 0) <= now_ts or hold.get('floor') not in LEVEL_ORDER:
@@ -3191,7 +3191,7 @@ def held_here(now_ts):
 
 
 def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S, read=read_hold, clock=None,
-              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None, gap=None):
+              sleep=None, loadavg=os.getloadavg, cores=None, beacon=_beacon, log=None):
     """Wait while a hold applies to a heavy step of `level`; (0, None) to go, (BUSY, reason) after max_wait_s.
     A cooperative wait at the step boundary: nothing running is signalled or stopped."""
     import time
@@ -3199,7 +3199,7 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
     cores = cores or os.cpu_count() or 1
     log = log or (lambda line: print(line, file=sys.stderr))
     start = clock()
-    reason = hold_reason(read(), level, start, loadavg(), cores, gap)
+    reason = hold_reason(read(), level, start, loadavg(), cores)
     if not reason:
         return 0, None
     b = beacon(what or 'heavy step', start + max_wait_s)
@@ -3218,7 +3218,7 @@ def hold_wait(level, what, max_wait_s=HOLD_MAX_WAIT_S, recheck_s=HOLD_RECHECK_S,
                 return BUSY, '%s for %d min; park this task and report the hold' % (reason, max_wait_s // 60)
             log('heavy-hold: %s; re-checking in %ds' % (reason, recheck_s))
             sleep(recheck_s)
-            reason = hold_reason(read(), level, clock(), loadavg(), cores, gap)
+            reason = hold_reason(read(), level, clock(), loadavg(), cores)
         log('heavy-release: %s step goes ahead after %ds' % (level, int(clock() - start)))
         return 0, None
     finally:
@@ -5070,6 +5070,40 @@ def event_key(payload):
     return hashlib.sha256(json.dumps([event, native], sort_keys=True).encode()).hexdigest()
 
 
+SUCCESSOR_S = 600  # a branch started 11 s after its session ended; closing a chat and resuming it by hand takes minutes
+
+
+def left_subscription(marker):
+    """Where a session that ends in this terminal leaves its subscription for the chat that goes on there; None outside Herdr."""
+    terminal = os.environ.get('HC_TERMINAL_ID', '')
+    return marker.parent.parent / ('left-' + terminal + '.json') if re.fullmatch(r't[0-9a-z]+', terminal) else None
+
+
+def leave_subscription(sid, root, marker):
+    left = left_subscription(marker)
+    if left:
+        atomic_file.write_text(left, json.dumps(dict(sid=sid, root=str(root), at=time.time())), mode=0o600)
+
+
+def take_over_subscription(payload, cwd, marker):
+    """A chat that is branched or cleared goes on under a new session id, and a resumed one under its old id, after SessionEnd dropped
+    the subscription. 29 Dec 2026: the Orchestrator branched, so the five-minute watch and the health passes stopped for the night.
+    A new chat in the same terminal gets nothing."""
+    left = left_subscription(marker)
+    try:
+        row = json.loads(left.read_text()) if left else None
+    except (OSError, ValueError):
+        return
+    if not row or payload.get('source') == 'compact':
+        return
+    left.unlink(missing_ok=True)
+    root = Path(row['root'])
+    goes_on = payload.get('source') in ('fork', 'clear') or payload.get('source') == 'resume' and payload['session_id'] == row['sid']
+    if goes_on and 0 <= time.time() - row['at'] < SUCCESSOR_S and (cwd == root or root in cwd.parents):
+        marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_file.write_text(marker, str(root), mode=0o600)
+
+
 def trigger_event(payload):
     import prompt_hook
     if isinstance(payload, dict):
@@ -5089,13 +5123,16 @@ def trigger_event(payload):
         return
     cwd, directory = session
     marker = directory / 'subscription'
+    event = payload['hook_event_name']
+    if event == 'SessionStart' and event_leader():
+        take_over_subscription(payload, cwd, marker)
     if not marker.is_file() or not event_leader():
         return
     root = Path(marker.read_text())
     if cwd != root and root not in cwd.parents:
         return
-    event = payload['hook_event_name']
     if event == 'SessionEnd':
+        leave_subscription(sid, root, marker)
         marker.unlink(missing_ok=True)
         import scheduled_tasks
         scheduled_tasks.stop_fleet(directory)

@@ -132,7 +132,7 @@ python3 ~/.agents/bin/connector_registry.py list | roots | manifest | project <n
 The resolver returns only the session boundary's routes whose capabilities match the query (the
 provider name, an exact capability, or a prefix such as `slack`), in this order:
 1. Unblocked before BLOCKED: `requires.claudeAccount` differing from the CLI's signed-in account (read
-   from `~/.claude.json` `oauthAccount`, never a token), or `enabledOnDemand`. Both are human steps.
+   from `~/.claude.json` `oauthAccount`, never a token; work logins: § Official account connectors), or `enabledOnDemand`.
 2. A closed circuit before an open one: a route whose last failure is newer than its last success and
    under 24 h old is `open`; after 24 h it is `half-open` and ranks like an untested route.
 3. Routes serving this project (shared-account, listed in `serves`, or with a recorded success here)
@@ -159,6 +159,26 @@ line (long token-like runs masked, capped at 160 characters); put no value or ac
 A route registered under another capability but declaring `alsoServes: ["<capability>"]` is listed after
 the direct routes as `related route: registered under <x>`; match is exact or prefix, never fuzzy. Try it
 like any other route (the fix for a deploy-pipeline route the cloud-read ladder never listed).
+
+### Fresh start of a claude.ai connector
+
+Simon's words, 2026-12-30: "you have a backup ladder of connects so fix config but also in this case as a backup
+ladder step ie technique which you jist accomplished so next teim it's seameless".
+
+Connectors load when a session starts, so after a `/login` an open chat keeps the old connector id (Slack: 404
+`Server not found`) while a new process gets the right one. `resolve` prints that step as `<route>-fresh` right after
+the first claude.ai connector route of a provider that may be tried, for a read, and "not connected" / "Server not
+found" from a `mcp__claude_ai_*` read tool prints it unasked (a 404 for a missing item does not).
+DO run it before any `/mcp` or `/login` ask, and record its outcome under the `-fresh` name.
+- Run `connector_fresh.py read <provider>/<route> --task-file F`. It allows only the read tools listed by full name
+  (`READ_TOOLS`), loads no settings, and takes only a login that the session's own profile lists; a login that cannot
+  be read is refused.
+- It never sends. A send goes on over the other routes of the ladder, each with Simon's yes for that exact text.
+TEST: `bin/connector_fresh.test.py` and `bin/connector_registry.test.py`; a chat with a dead connector reads a
+channel with no question to him.
+
+`record` and `run` take a route the way `resolve` names it: `slack codex-app`, `slack slack/codex-app`,
+`slack/codex-app` or the connector name when one route has it.
 
 ### Shared connector catalog and mechanical fallback
 
@@ -425,8 +445,9 @@ a work account: a claude.ai connector on any of them is authorized for work task
 connectors follow the CLI's signed-in account, so before calling one unavailable run `claude mcp list`
 and read the overlay; to reach a connector held by another listed account, sign the CLI in as that
 account (`/login`) or connect the same connector on the signed-in account. Record each account as its
-own route with `requires.claudeAccount`, so the resolver marks the other login BLOCKED and runs the
-next route instead of asking.
+own route with `requires.claudeAccount`. The resolver reads the account signed in now: inside one work profile,
+another work login's route counts (the signed-in account holds its own connector) unless that login has its own
+route; any other login is BLOCKED and the next route runs instead of asking.
 DON'T extend this to the personal account; the work/personal boundary stays as written.
 TEST: an "unavailable" verdict on a claude.ai connector names the signed-in account, the overlay's
 work accounts and the `claude mcp list` result.

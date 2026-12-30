@@ -903,6 +903,7 @@ def scan_acceptance(now=None, budget_s=1):
     """Run due checks fairly under a time budget. Retry unknown reads at the declared cadence."""
     now = time.time() if now is None else now
     recover_config_landings(now)
+    over = ended_criteria(read().values())  # git is asked before the store is locked
     stop = time.monotonic()+budget_s
     observed, failed, incidents = 0, [], []
     with transaction(skip_busy=True) as data:
@@ -913,7 +914,7 @@ def scan_acceptance(now=None, budget_s=1):
         due = sorted(((c.get('next_read_at',0), r['id'], c['id'], r, c) for r in data.values()
                       if not r.get('staged')  # a parked row too: what it waits for shows in these checks
                       and judged(r).get('result') != 'superseded'  # what replaced it is read in its place
-                      for c in r.get('criteria', []) if c.get('next_read_at',0)<=now),
+                      for c in r.get('criteria', []) if c.get('next_read_at',0)<=now and (r['id'], c['id']) not in over),
                      key=lambda x:x[:3])
         for index,(scheduled_at, _, _, row, criterion) in enumerate(due):
             tick = time.monotonic()
@@ -957,10 +958,11 @@ def scan_acceptance(now=None, budget_s=1):
                 reopen(row, 'criterion observation deadline missed: '+criterion['id'], now)
             elif row['state']=='pending' and all(len(current(c)) >= c.get('required_observations',row['required']) and
                                                   all(h['result']=='pass' for h in current(c))
-                                                  for c in row['criteria']):
+                                                  for c in row['criteria'] if (row['id'], c['id']) not in over):
                 row.pop('waiting', None)
                 row.update(state='observed', observed_at=now, successes=row['required'])
-                row['history'].append(dict(result='observed',at=now))
+                gone = [c['id'] for c in row['criteria'] if (row['id'], c['id']) in over]
+                row['history'].append(dict(result='observed',at=now,**({'ended':gone} if gone else {})))
         healthy = all(c.get('reader_healthy') for _,_,_,_,c in due)
     explain_misses()
     return dict(part='config-outcomes',result='fail' if failed else 'pass' if healthy else 'unknown',
@@ -1119,6 +1121,48 @@ def ended_by(row):
     except (OSError, ValueError, subprocess.SubprocessError):
         return set()
     return {name for name, _ in ENDS.findall(said)}
+
+
+def written_signals(root, rev, kinds):
+    """Which of these signals the programs and hooks of this commit name. A test that names one writes nothing."""
+    if not kinds:
+        return set()
+    found = subprocess.run(['git', '-C', str(root), 'grep', '-ohE', '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', rev,
+                            '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
+    if found.returncode > 1:
+        raise ValueError(found.stderr.strip()[:200])
+    return {line.strip('"\'') for line in found.stdout.splitlines()}
+
+
+def signal_of(criterion):
+    """The kind of native event a criterion reads, '' when it reads something else."""
+    kind = ((criterion.get('check') or {}).get('where') or {}).get('t')
+    named = isinstance(kind, str) and re.fullmatch(r'[\w.-]+', kind) and Path(criterion.get('source') or '').name == 'orchestrator-log.jsonl'
+    return kind if named else ''
+
+
+def ended_criteria(rows):
+    """{(row, criterion)} that a landing after them ended with an `Ends:` line on main, while no program on main writes their signal (a
+    landing taken back writes it again). Nothing can read such a one any more, so neither its old failures nor its date decide. When git
+    does not answer, none has ended. A row that ended well counts too: its dates are read on. 30 Dec 2026: three rows stayed red on a signal that Simon's own order had taken out."""
+    open_ones = [(r, c, signal_of(c)) for r in rows if r.get('session') == 'config' and not r.get('staged')
+                 for c in r.get('criteria') or [] if signal_of(c)]
+    if not open_ones:
+        return set()
+    root = repo_of(open_ones[0][0])
+    try:
+        said = subprocess.run(['git', '-C', str(root), 'log', '--no-merges', '-E', '--grep=^Ends:', '--format=%ct%n%B%x00', 'main'],
+                              capture_output=True, text=True, timeout=5, check=True).stdout
+        ended = {}
+        for entry in said.split('\0'):
+            at, _, body = entry.strip().partition('\n')
+            for name, _ in ENDS.findall(body):
+                ended[name] = max(int(at), ended.get(name, 0))
+        found = [(r['id'], c['id'], kind) for r, c, kind in open_ones if ended.get(c['id'], 0) > c.get('registered_at', 0)]
+        there = written_signals(root, 'main', {kind for _, _, kind in found})
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return set()
+    return {(row, name) for row, name, kind in found if kind not in there}
 
 
 def reads_again(row, data, evidence):

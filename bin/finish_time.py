@@ -71,7 +71,7 @@ OWN_TOOL = (r'\bgradlew?\b', r'\bpytest\b')
 def on_github(command, cwd):
     """How this pull request gets these tests or this build from GitHub anyway, or '' when they stay here: no workflow runs any for
     a pull request, the step is a walk, a simulator or a database, or it names at most three test files (a diagnosis). A shell
-    script counts by what it starts. No extra run is started: GitHub's machines may be paid. The first item's tests waited 87 of
+    script counts by what it starts. The first item's tests waited 87 of
     its 252 minutes on 24 and 25 Dec 2026, beside the pull request's own run of 8. A web build there never stands for a Gradle
     build here: on 25 Dec 2026 that left Android code with no compile anywhere."""
     text = said_by(command, cwd)
@@ -89,9 +89,8 @@ def on_github(command, cwd):
             continue
         if re.search(r'^\s+pull_request:|^on:.*\bpull_request\b', said, re.M) and any(
                 kind in kinds and re.search(pattern, said) for kind, pattern in KINDS):
-            return (f'{flow.name} runs them for this pull request anyway: finish the work, commit, push once, mark it ready when it is a draft '
-                    '(`gh pr ready <PR>`), and wait in the background with `python3 ~/.agents/bin/pr-ci-wait.py --repo <owner/name> --pr <PR> '
-                    '--sha <pushed head>`. Start no extra run')
+            return (f'{flow.name} runs them for this pull request anyway, after a push and once it is no draft; `python3 ~/.agents/bin/pr-ci-wait.py '
+                    '--repo <owner/name> --pr <PR> --sha <pushed head>` waits for them')
     return ''
 
 

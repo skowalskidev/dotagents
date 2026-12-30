@@ -287,10 +287,10 @@ THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sta
 
 
 def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS) -> dict:
-    """Tune one balancing threshold from measured evidence; the history keeps every change and why."""
+    """Tune one balancing threshold from measured evidence; the history keeps every change and why. None ends one nothing reads."""
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from machine_allocator import THRESHOLDS as DEFAULTS
-    if key not in DEFAULTS:
+    if key not in DEFAULTS and value is not None:
         raise SystemExit(f"unknown threshold {key}; known: {', '.join(sorted(DEFAULTS))}")
     if len(evidence.split()) < 4:
         raise SystemExit("a threshold change needs its evidence: the measured finding that moves it")
@@ -298,8 +298,10 @@ def set_threshold(key: str, value: float, evidence: str, path: str = THRESHOLDS)
     if os.path.exists(path):
         with open(path) as fh:
             data = json.load(fh)
-    old = data.get("values", {}).get(key, DEFAULTS[key])
+    old = data.get("values", {}).get(key, DEFAULTS.get(key))
     data.setdefault("values", {})[key] = value
+    if value is None:
+        del data["values"][key]
     data.setdefault("history", []).append({"at": _now(), "key": key, "from": old, "to": value, "evidence": evidence})
     os.makedirs(os.path.dirname(path), exist_ok=True)
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
