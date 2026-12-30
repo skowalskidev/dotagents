@@ -22,11 +22,13 @@ touched. It removes ONLY:
      (`remove`). A reading that fails keeps it: not knowing is never a yes. It stays while
        - it is the main or the session's own checkout, locked (a lock whose recorded pid is gone no longer counts) or named in
          `cleanupKeep` of the identity file; it was worked in within IDLE_HOURS (`newest_activity`; no wait for the worktree whose session
-         just ended); a program, live chat, lease, running container or another worktree is in it or needs it;
+         just ended); a program, live chat, lease, running container or another worktree is in it or needs it, or a chat parked in the last
+         7 days comes back to it (`ended_sessions.waiting_folders`);
        - its commit is in no branch and no pull request on GitHub (`on_github`); it has uncommitted or untracked files, a stash of its branch,
-         an ignored file that neither a tool nor the project's own ignore file calls generated, pictures in .context with no proof that they
-         are on a pull request, or a clone inside with work of its own.
-     Its machine-local files (.env*, *.xcconfig), ledger and .context text are archived first; then `git worktree remove` WITHOUT
+         an ignored file that neither a tool nor the project's own ignore file calls generated, a picture or video that no commit and no build has,
+         a test's output included, except in .context once its own branch's pull request is merged (`pictures`), or a clone inside with anything of its own (`clone_holds`).
+     A commit that only its HEAD log names is first kept under `refs/keep/` in the repository (`keep_commits`). Its machine-local
+     files (.env*, *.xcconfig), ledger and .context text are archived first; then `git worktree remove` WITHOUT
      --force, and its local branch when that is merged or its pull request is finished.
   1a. a copy of the code beside a worker's report, named after its commit, once that commit's work is finished (`code_copies`); the
      report and its pictures stay. Out of a worktree that stays for its work only the CLEARED caches go;
@@ -222,7 +224,7 @@ def newest_activity(path: str, gitdir: str) -> float:
 
 def ignored_verdict(path: str, main: str, archive: list) -> str:
     """'' when every ignored path is disposable, else the first path that is not. A machine-local file that differs from the main
-    checkout's is appended to `archive`; the text of .context is archived on removal and its media judged by state_retention.media_blocks."""
+    checkout's is appended to `archive`; the text of .context is archived on removal and pictures anywhere are judged by `pictures`."""
     r = subprocess.run(["git", "-C", path, "--no-optional-locks", "status", "--porcelain", "--ignored", "-z"], capture_output=True, timeout=120)
     if r.returncode:
         return f"{UNREAD} its ignored files"
@@ -246,6 +248,52 @@ def ignored_verdict(path: str, main: str, archive: list) -> str:
     return ""
 
 
+OUTPUT_DIRS = {"out", "build", "dist"}  # a build's copies, and where a tool may also put a film
+EVIDENCE_DIRS = {"test-results", "playwright-report", "blob-report", "coverage"}  # may hold a report's pictures
+
+
+def own_pictures(path: str):
+    """The pictures and videos in this checkout that are neither in its commit nor made by its build (built_dirs, and a build's copies of
+    both): evidence, wherever it lies, in a test's or a build's output too. A checkout inside is asked by itself."""
+    import state_retention
+    known, found = {}, []
+
+    def unread(error):
+        raise error
+    for line in git(path, "ls-tree", "-r", "-l", "-z", "HEAD", timeout=120)[1].split("\0"):
+        if line:
+            known.setdefault(line.split(None, 4)[3], set()).add(line.split(None, 4)[2])
+
+    def blob(full):
+        data = Path(full).read_bytes()
+        return str(len(data)), hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+    built = [os.path.join(path, d) for d in built_dirs(path)]
+    for base, dirs, files in os.walk(path, onerror=unread):
+        dirs[:] = [d for d in dirs if d != ".git" and d not in GENERATED_DIRS - EVIDENCE_DIRS - OUTPUT_DIRS and not os.path.exists(os.path.join(base, d, ".git"))]
+        for full in (os.path.join(base, f) for f in files if state_retention.MEDIA.search(f)):
+            if os.path.islink(full):
+                continue
+            if any(inside(full, b) for b in built):
+                size, oid = blob(full)
+                known.setdefault(size, set()).add(oid)
+            else:
+                found.append(full)
+    for full in found:
+        same = known.get(str(os.path.getsize(full)))
+        if not same or blob(full)[1] not in same:
+            yield full
+
+
+def pictures(path: str, posted: bool) -> str:
+    """Why removing this checkout would lose evidence, '' when it would not. POSTED: its own pull request is merged, so what lies in
+    .context for over an hour is on it (state_retention.prune_evidence). That proves nothing for a film in a test's or build's output."""
+    for full in own_pictures(path):
+        rel = os.path.relpath(full, path)
+        if not (posted and rel.startswith(".context/")) or time.time() - os.lstat(full).st_mtime < 3600:
+            return f"evidence media with no proof it is on a PR ({rel})"
+    return ""
+
+
 def tip_merged(root: str, tip: str, default: str) -> bool:
     if git(root, "merge-base", "--is-ancestor", tip, default)[0] == 0:
         return True
@@ -259,27 +307,32 @@ def tip_merged(root: str, tip: str, default: str) -> bool:
 _HEADS = {}
 
 
+def ls_remote(repo: str):
+    """What the remote of this repo has right now, None when it does not answer."""
+    try:
+        rc, out = git(repo, "ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return {line.split("\t")[0] for line in out.splitlines()} if rc == 0 else None
+
+
 def github_heads(root: str):
     """The newest commit of every branch and of every pull request on the remote, asked there; None when it does not answer. GitHub keeps
     each pull request's head, merged and closed ones too. A remote-tracking ref here proves nothing: its branch may be gone there."""
     at, heads = _HEADS.get(root, (0, None))
     if time.time() - at >= HEADS_S:
-        try:
-            rc, out = git(root, "ls-remote", "origin", "refs/heads/*", "refs/pull/*/head", timeout=120)
-            heads = {line.split("\t")[0] for line in out.splitlines()} if rc == 0 else None
-        except (OSError, subprocess.TimeoutExpired):
-            heads = None
+        heads = ls_remote(root)
         _HEADS[root] = time.time(), heads
     return heads or None
 
 
 def on_github(path: str, tip: str, heads):
     """THE question before anything goes: does GitHub have this commit? None when nobody can tell."""
+    import ended_sessions
     if not heads or git(path, "cat-file", "-e", tip + "^{commit}")[0]:
         return None
-    r = subprocess.run(["git", "-C", path, "rev-list", "--max-count=1", "--ignore-missing", "--stdin"], capture_output=True, text=True,
-                       input="\n".join([tip, *("^" + h for h in heads)]) + "\n", timeout=120)
-    return None if r.returncode else not r.stdout.strip()
+    missing = ended_sessions.beyond(path, [tip], heads, "--max-count=1")
+    return None if missing is None else not missing
 
 
 def pr_list(root: str):
@@ -587,19 +640,22 @@ def readings(root: str) -> dict:
         held = None
     trees = worktrees(root)
     return {"now": time.time(), "all": trees, "cwds": None if cwds is None or opened is None else cwds | opened, "held": held,
-            "chats": ended_sessions.live_sessions(), "stacks": containers(), "keep": kept_names(), "heads": github_heads(root),
+            "chats": ended_sessions.live_sessions(), "parked": ended_sessions.waiting_folders(time.time()),
+            "stacks": containers(), "keep": kept_names(), "heads": github_heads(root),
             "links": [(p, os.path.realpath(p)) for w in trees for p in package_links(w["worktree"])]}
 
 
 def kept_out(path: str, ctx: dict) -> str:
     """Why nothing at this path may go, whatever it is: a reading that failed, the keep list, or a program inside."""
     real = os.path.realpath(path)
-    for name, what in (("keep", "the keep list"), ("cwds", "the process list"), ("chats", "the list of live chats"),
+    for name, what in (("keep", "the keep list"), ("cwds", "the process list"), ("chats", "the list of live chats"), ("parked", "the parked chats"),
                        ("stacks", "the running containers"), ("held", "the leases"), ("heads", "what GitHub has")):
         if ctx[name] is None:
             return f"{UNREAD} {what}"
     if any(inside(real, os.path.realpath(k)) if "/" in k else k == Path(path).name for k in ctx["keep"]):
         return "on the keep list"
+    if any(inside(folder, real) for folder in ctx["parked"]):
+        return "a parked chat comes back to it"
     return "a program runs or has a file open inside" if any(inside(c, real) for c in ctx["cwds"]) else ""
 
 
@@ -631,8 +687,8 @@ def in_use(wt: dict, ctx: dict) -> str:
         return "a live chat works inside"
     if any(inside(h, real) for h in ctx["held"]):
         return "a lease holds it"
-    ours = f"{Path(ctx['root']).name.lower()}-{slug(Path(path).name)}-"
-    if any(pid.startswith(ours) and pid[len(ours):].isdigit() or any(inside(m, real) for m in mounts.split(",")) for pid, mounts in ctx["stacks"]):
+    repo, mine = {Path(ctx["root"]).name.lower()}, {slug(Path(path).name)}
+    if any(folder_stands(pid, repo, mine) or any(inside(m, real) for m in mounts.split(",")) for pid, mounts in ctx["stacks"]):
         return "a running container uses it"
     if any(inside(target, real) and not inside(link, real) for link, target in ctx["links"]):
         return "another worktree uses its packages"
@@ -655,15 +711,41 @@ def only_here(wt: dict, ctx: dict) -> str:
     rc, stashes = git(path, "stash", "list", "--format=%gs")
     if rc or re.search(rf"^(?:WIP on|On) {re.escape(branch) if branch else re.escape('(no branch)')}:", stashes, re.M):
         return f"{UNREAD} its stashes" if rc else "a stash of its branch"
-    wt["archive"] = []
     import ended_sessions
-    import state_retention
-    why = ignored_verdict(path, ctx["main"], wt["archive"]) or \
-        state_retention.media_blocks(Path(path), "MERGED" in pr_done(ctx["root"], tip, ctx["prs"], branch))
+    wt["archive"], wt["left"] = [], ended_sessions.left_behind(path, ctx["heads"])
+    if wt["left"] is None:
+        return f"{UNREAD} which commits only its log names"
+    # only the pull request of its own branch proves its pictures: a detached checkout at a merged head took new ones nobody posted
+    why = ignored_verdict(path, ctx["main"], wt["archive"]) or pictures(path, evidence_pr(wt, ctx)[0] == "MERGED")
     for repo in () if why else ended_sessions.checkouts(path):  # a clone at any depth, build folders included, goes with the worktree
-        if os.path.realpath(repo) != os.path.realpath(path) and (left := ended_sessions.unsaved(repo)):
+        if os.path.realpath(repo) != os.path.realpath(path) and (left := clone_holds(repo, path, ctx, wt["archive"])):
             return f"a clone inside holds {left}: {os.path.relpath(repo, path)}"
     return why
+
+
+def clone_holds(repo: str, path: str, ctx: dict, archive: list) -> str:
+    """What this clone inside the worktree at PATH has that exists nowhere else; its machine-local files join ARCHIVE."""
+    import ended_sessions
+    if left := ended_sessions.unsaved(repo):
+        return left
+    if ended_sessions.left_behind(repo, ls_remote(repo) or ()) != []:
+        return "commits only its log names"
+    if git(repo, "rev-parse", "--is-bare-repository")[1] == "true":
+        return ""
+    own = []
+    left = ignored_verdict(repo, ctx["main"], own) or pictures(repo, False)
+    archive += [os.path.join(os.path.relpath(repo, path), rel) for rel in own]
+    return left
+
+
+def keep_commits(root: str, path: str, oids: list) -> bool:
+    """Each commit only this worktree's log names gets a ref in the repository before the folder goes: `refs/keep/<folder>-<commit>`."""
+    for oid in oids:
+        ref = f"refs/keep/{slug(Path(path).name)}-{oid[:12]}"
+        git(root, "update-ref", "-m", "session-reaper: only in the log of a removed worktree", ref, oid)
+        if git(root, "rev-parse", "-q", "--verify", ref) != (0, oid):
+            return False
+    return True
 
 
 def judge(wt: dict, ctx: dict) -> str:
@@ -710,6 +792,8 @@ def remove(wt: dict, ctx: dict) -> str:
     archive_ledger(path)
     if not archive_local_files(path, wt["archive"]):
         return "local-file archive failed"
+    if not keep_commits(ctx["root"], path, wt["left"]):
+        return "a commit only its log names could not be kept"
     try:
         import state_retention
         state_retention.archive_context(Path(path), Path(ctx["root"]))
@@ -730,7 +814,6 @@ def remove(wt: dict, ctx: dict) -> str:
 
 
 REPORTS = Path(os.environ.get("AGENT_WORKER_REPORTS") or HOME / ".local" / "state" / "agents" / "worker-reports")
-EVIDENCE_DIRS = {"test-results", "playwright-report", "blob-report", "coverage"}  # may hold a report's pictures
 
 
 def copy_stays(path: str, tip: str, ctx: dict) -> str:
@@ -898,9 +981,15 @@ SUPA_ID_RE = re.compile(r"^(?P<prefix>[a-z0-9]+(?:-[a-z0-9]+)*?)-(?P<slug>[a-z0-
 
 
 def slug(name: str) -> str:
-    """The folder part of a per-worktree Supabase project id: lowercase, non-alphanumeric runs to '-',
-    trimmed, at most 30 characters (the convention a repo's local-stack config derives its id with)."""
-    return re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", name.lower()))[:30]
+    """The folder part of a per-worktree Supabase project id, uncut: lowercase, non-alphanumeric runs to '-', trimmed."""
+    return re.sub(r"^-|-$", "", re.sub(r"[^a-z0-9]+", "-", name.lower())) or "local"
+
+
+def folder_stands(pid: str, repos, slugs) -> bool:
+    """Whether this stack id can belong to one of these folders. Each project cuts the folder's name at a length of its own, so the id only
+    has to begin like the name; two folders that begin alike both keep it."""
+    parts = [pid[len(r) + 1:pid.rfind("-")] for r in repos if SUPA_ID_RE.match(pid) and pid.startswith(r + "-")]
+    return any(s.startswith(part) for part in parts for s in slugs)
 
 
 def docker(*args, timeout=60):
@@ -970,11 +1059,8 @@ def live_folder_slugs(roots: list, gone: list = ()) -> set:
         names |= {p.name for t in trees for p in (t, *(t.parent.iterdir() if t.parent.is_dir() else ())) if str(p) not in gone}  # a clone beside them too
         names |= {p.name for p in Path(root).glob(".claude/worktrees/*") if p.is_dir() and str(p) not in gone}
     for pattern in ("*", "*/*", "*/*/*", "*/*/.context/*"):
-        try:
-            names |= {p.name for p in WORKTREE_ROOT.glob(pattern) if p.is_dir() and str(p) not in gone}
-        except OSError:
-            pass
-    return {slug(n) for n in names if slug(n)}
+        names |= {p.name for p in WORKTREE_ROOT.glob(pattern) if p.is_dir() and str(p) not in gone}
+    return {slug(n) for n in names}
 
 
 def stack_volumes(swept: str, dry: bool, gone: list) -> dict:
@@ -995,7 +1081,7 @@ def stack_volumes(swept: str, dry: bool, gone: list) -> dict:
         except OSError:
             out["retained"][name] = f"{UNREAD} which folders stand"
             continue
-        if slug(pid[len(prefix) + 1:pid.rfind("-")]) in live:
+        if folder_stands(pid, repos, live):
             continue  # its folder still exists
         (rc, running), (rc2, stopped) = (docker("ps", *every, "-q", "--filter", f"volume={name}") for every in ((), ("-a",)))
         if rc or rc2 or running:
@@ -1207,6 +1293,8 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                     report["unclear"].append(row)
             else:
                 report["removed"].append(wt["worktree"])
+                if wt.get("left"):  # refs/keep/ holds them now
+                    report.setdefault("kept_commits", {})[wt["worktree"]] = len(wt["left"])
         report["code_copies"] = code_copies(ctx, dry)
         stays = [*report["retained"].values(), *report["code_copies"]["retained"].values()]
         report["stays"] = dict(collections.Counter(re.split(r" \(|: | path ", why)[0] for why in stays).most_common())
@@ -1244,7 +1332,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
 # ---------------------------------------------------------------- what code can't decide: one list per machine
 UNCLEAR = "unclear.json"
 PLAIN_OWNER = re.compile(r"^(main checkout|current session checkout|bare|on the keep list|active in the last|a program runs|a live chat|"
-                         r"a lease|a running container|another worktree uses|sweep budget reached|can't read)")
+                         r"a lease|a running container|a parked chat|another worktree uses|sweep budget reached|can't read)")
 LEFTOVER_S = 86400
 
 

@@ -132,7 +132,8 @@ def hard_stops():
         "CLAUDE_PROJECTS_DIR": str(projects), "AGENT_CLAUDE_SESSIONS_DIR": str(sessions), "AGENT_WORKER_REPORTS": str(reports), "AGENT_HOME": str(home / ".agents"),
         "AGENT_SESSION_LEARNING_DIR": str(tmp / "learned"), "AGENT_SESSION_REAPER_DOCKER": "off", "LOCAL_CAPACITY_ROOT": str(tmp / "leases"),
         "AGENT_SESSION_REAPER_PRS": str(tmp / "prs.json"), "AGENT_ORCHESTRATOR_LOG": str(tmp / "log.jsonl"), "AGENT_CONFIG_REPO": str(home / ".agents"),
-        "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"), "AGENT_SESSION_REAPER_REPOS": str(repo)})
+        "GIT_CONFIG_GLOBAL": str(tmp / "gitconfig"), "AGENT_SESSION_REAPER_REPOS": str(repo),
+        "AGENT_PARK_LEDGER": str(tmp / "parked.jsonl"), "AGENT_LOCAL_ARCHIVE": str(tmp / "local-archive")})
     os.environ.pop("AGENT_SESSION_REAPER_IDLE_HOURS", None)
     url = "https://github.com/acme/proj.git"
     (tmp / "gitconfig").write_text(f'[user]\n name = t\n email = t@example.invalid\n[url "{up}"]\n insteadOf = {url}\n')
@@ -150,9 +151,10 @@ def hard_stops():
     g(tmp, "init", "-q", "--bare", "-b", "main", str(up))
     g(tmp, "init", "-q", "-b", "main", str(repo))
     g(repo, "remote", "add", "origin", url)
-    put(repo / ".gitignore", "node_modules\n.context/\n.fallow/\nnotes/\n\n# Small pictures, written by `npm run pictures`.\nweb/sized/\nweb/own/\n")
+    put(repo / ".gitignore", "node_modules\n.context/\n.fallow/\nnotes/\n.env.local\ntest-results/\nplaywright-report/\nout/\nbuild/\n\n# Small pictures, written by `npm run pictures`.\nweb/sized/\nweb/own/\n")
     put(repo / "code.txt", "one\n")
     put(repo / "web" / "page.txt")
+    put(repo / "web" / "logo.png", "the logo")
     g(repo, "add", ".")
     g(repo, "commit", "-q", "-m", "init")
     g(repo, "push", "-q", "origin", "main")
@@ -172,7 +174,8 @@ def hard_stops():
             g(path, "push", "-q", "origin", name)
         return path
 
-    goes = {n: tree(n, pr=p) for n, p in (("pushed", ""), ("open", "OPEN"), ("merged", "MERGED"), ("closed", "CLOSED"))}
+    goes = {n: tree(n, pr=p) for n, p in (("pushed", ""), ("open", "OPEN"), ("merged", "MERGED"), ("closed", "CLOSED"),
+                                                ("built", ""), ("left-in-log", ""), ("clone-with-env", ""))}
     put(goes["pushed"] / "web" / "sized" / "a.webp")
     put(goes["pushed"] / "node_modules" / "x.js")
     stays = {  # name: the reason
@@ -180,8 +183,11 @@ def hard_stops():
         "stashed": "a stash", "program": "a program", "chat": "a live chat", "locked": "locked", "kept-by-name": "keep list", "kept-by-path": "keep list",
         "leased": "a lease", "mounted": "a running container", "stack": "a running container", "lends": "another worktree uses its packages",
         "file-today": "active in the last 6 h", "log-today": "active in the last 6 h", "picture": "evidence media", "own-ignored": "unclassified ignored",
-        "own-beside-built": "unclassified ignored", "inner-clone": "a clone inside holds"}
-    at = {n: tree(n, push=n != "only-here") for n in stays}
+        "own-beside-built": "unclassified ignored", "inner-clone": "a clone inside holds", "tkt-1234-big-cards-own-word": "a running container",
+        "film-in-tests": "evidence media", "film-merged": "evidence media", "film-in-report": "evidence media", "film-in-out": "evidence media", "film-in-build": "evidence media",
+        "detached-picture": "evidence media", "parked": "a parked chat", "quota-wait": "a parked chat", "clone-gone-branch": "holds unpushed commits",
+        "clone-log": "only its log names", "clone-own-file": "holds unclassified ignored", "clone-film": "holds evidence media"}
+    at = {n: tree(n, push=n != "only-here", pr="MERGED" if n in ("detached-picture", "film-merged") else "") for n in stays}
     g(up, "update-ref", "-d", "refs/heads/gone-there")  # its remote-tracking ref still stands here
     put(at["changed"] / "code.txt", "two\n")
     put(at["untracked"] / "new.txt")
@@ -194,7 +200,7 @@ def hard_stops():
     (at["only-here"] / "web" / "node_modules").symlink_to(at["lends"] / "web" / "node_modules")
     put(at["changed"] / ".fallow" / "cache")
     put(at["changed"] / "node_modules" / "x.js")
-    put(at["picture"] / ".context" / "shot.png")
+    put(at["picture"] / ".context" / "shot.png", "taken here")
     put(at["own-ignored"] / "notes" / "mine.txt")
     put(at["own-beside-built"] / "web" / "own" / "mine.txt")
     inner = at["inner-clone"] / ".context" / "a" / "b"
@@ -203,6 +209,53 @@ def hard_stops():
     put(inner / "f")
     g(inner, "add", ".")
     g(inner, "commit", "-q", "-m", "only here")
+
+    # a test's film, a report's picture and a film among a build's output are evidence; a build's copies of known pictures are not
+    put(at["film-in-tests"] / "web" / "test-results" / "a-before-and-after" / "video.webm", "taken here")
+    put(at["film-merged"] / "test-results" / "a" / "video.webm", "taken here")  # its merged pull request doesn't prove a test's film
+    put(at["film-in-report"] / "playwright-report" / "data" / "shot.png", "taken here")
+    put(at["film-in-out"] / "web" / "out" / "receipt.mp4", "taken here")
+    put(at["film-in-build"] / "build" / "receipt.mp4", "taken here")
+    put(goes["built"] / "web" / "out" / "logo.png", "the logo")
+    put(goes["built"] / "web" / "sized" / "small.webp", "a small picture")
+    put(goes["built"] / "web" / "out" / "small.webp", "a small picture")
+    put(goes["built"] / "playwright-report" / "index.html")
+    # pictures at a merged head: posted from the pull request's own branch, never proven in a detached checkout of it
+    put(goes["merged"] / ".context" / "posted.png", "taken here")
+    g(at["detached-picture"], "checkout", "-q", "--detach")
+    put(at["detached-picture"] / ".context" / "walk" / "new.png", "taken here")
+    # commits left behind on a detached HEAD: one on no ref, one whose branch is gone on GitHub and only its remote-tracking ref stands
+    left = []
+    for push in ("", "for-a-day"):
+        g(goes["left-in-log"], "checkout", "-q", "--detach", "left-in-log")
+        g(goes["left-in-log"], "commit", "-q", "--allow-empty", "-m", f"left behind {push}")
+        left.append(g(goes["left-in-log"], "rev-parse", "HEAD"))
+        if push:
+            g(goes["left-in-log"], "push", "-q", "origin", f"HEAD:refs/heads/{push}")
+            g(up, "update-ref", "-d", f"refs/heads/{push}")
+    g(goes["left-in-log"], "checkout", "-q", "left-in-log")
+    # clones two folders deep
+    clones = {n: p / ".context" / "a" / "b" for n, p in {**goes, **at}.items() if n.startswith("clone-")}
+    for n, clone in clones.items():
+        g(tmp, "clone", "-q", url, str(clone))
+    put(clones["clone-with-env"] / ".env.local", "OWN=1")
+    put(clones["clone-own-file"] / "notes" / "mine.txt")
+    put(clones["clone-film"] / "test-results" / "video.webm", "taken here")
+    for n in ("clone-gone-branch", "clone-log"):
+        g(clones[n], "checkout", "-q", "-b", n + "-inner")
+        g(clones[n], "commit", "-q", "--allow-empty", "-m", n)
+    g(clones["clone-gone-branch"], "push", "-q", "origin", "clone-gone-branch-inner")
+    g(up, "update-ref", "-d", "refs/heads/clone-gone-branch-inner")
+    g(clones["clone-log"], "checkout", "-q", "main")
+    g(clones["clone-log"], "branch", "-q", "-D", "clone-log-inner")
+    # stopped chats: parked in a subfolder under a terminal name used twice, waiting for a quota reset; an old note and a resumed chat hold nothing
+
+    def day(ago):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - ago * 86400))
+    (tmp / "parked.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+        {"t": "parked", "at": day(8), "address": "t1", "cwd": str(goes["pushed"])}, {"t": "parked", "at": day(6), "address": "t1", "cwd": str(at["parked"] / "web")},
+        {"t": "parked", "at": day(1), "address": "t1", "cwd": str(goes["open"])}, {"t": "resumed", "at": day(1), "address": "t1"})))
+    put(home / ".agents" / "state" / "quota" / "checkpoints" / "a.json", json.dumps({"status": "pending", "created_at": time.time() - 86400, "cwd": str(at["quota-wait"])}))
 
     def old(*paths):
         for path in paths:
@@ -235,7 +288,7 @@ def hard_stops():
     (tmp / "prs.json").write_text(json.dumps(prs))
 
     readings = r.readings
-    given = {"cwds": {str(at["program"] / "web")}, "held": {str(at["leased"])}, "stacks": [("", f"vol,{at['mounted']}/db"), ("proj-stack-7", "vol")]}
+    given = {"cwds": {str(at["program"] / "web")}, "held": {str(at["leased"])}, "stacks": [("", f"vol,{at['mounted']}/db"), ("proj-stack-7", "vol"), ("proj-tkt-1234-big-cards-own-wor-113", "vol")]}
     r.unclear_worktree = lambda *a: None
     import ended_sessions
     snapshot, r.cwd_snapshot, ended_sessions.open_paths = r.cwd_snapshot, lambda: {"/"}, set  # this machine's own programs never decide here
@@ -250,7 +303,7 @@ def hard_stops():
         wt = next(w for w in ctx["all"] if w["worktree"] == str(goes["pushed"]))
         merged = g(repo, "rev-parse", "merged")
         check("a finished worktree and a finished code copy may go", (r.judge(wt, ctx), r.copy_stays(str(copies["done"]), merged, ctx)) == ("", ""))
-        for key in ("cwds", "chats", "stacks", "keep", "held", "heads"):
+        for key in ("cwds", "chats", "parked", "stacks", "keep", "held", "heads"):
             said = r.judge(wt, {**ctx, key: None}), r.copy_stays(str(copies["done"]), merged, {**ctx, key: None})
             check(f"nothing goes while `{key}` can't be read", all(w.startswith("can't read") for w in said), said)
         rep = sweep(heads=None)
@@ -266,6 +319,8 @@ def hard_stops():
         r._HEADS.clear()
         check("a commit this clone does not have is unknown, not on GitHub", r.on_github(str(repo), "0" * 40, {g(repo, "rev-parse", "main")}) is None)
         (tmp / "broken.json").write_text("{")
+        with mock.patch.dict(os.environ, {"AGENT_PARK_LEDGER": str(tmp / "broken.json")}):
+            check("a broken note of a parked chat is unknown, not none", ended_sessions.waiting_folders(time.time()) is None)
         with mock.patch.dict(os.environ, {"AGENT_IDENTITY_FILE": str(tmp / "broken.json")}):
             check("a broken identity file is no empty keep list", r.kept_names() is None)
             rep = sweep()
@@ -281,8 +336,18 @@ def hard_stops():
         with mock.patch.object(r, "readings", lambda root: {**readings(root), **given, "cwds": {str(goes["pushed"])}}):
             check("each item is judged again right before it goes: somebody who came in between keeps it",
                   r.judge(wt, ctx) == "" and "a program" in r.remove(wt, ctx) and goes["pushed"].is_dir())
+        with mock.patch.object(r, "keep_commits", return_value=False):
+            loose = next(w for w in ctx["all"] if w["worktree"] == str(goes["left-in-log"]))
+            check("a worktree stays while a commit only its log names can't be kept", "could not be kept" in r.remove(loose, ctx) and goes["left-in-log"].is_dir())
         rep = sweep()
         kept = {Path(p).name: why for p, why in rep["retained"].items()}
+        g(repo, "update-ref", "-d", "refs/remotes/origin/for-a-day")
+        g(repo, "gc", "-q", "--prune=now")
+        named = g(repo, "for-each-ref", "--format=%(objectname)", "refs/keep").split()
+        check("each commit only a removed worktree's log named is kept in the repository", sorted(named) == sorted(left)
+              and all(subprocess.run(["git", "-C", str(repo), "cat-file", "-e", oid]).returncode == 0 for oid in left), (left, named))
+        check("the machine-local file of a clone inside is archived before it goes",
+              [p.read_text() for p in (tmp / "local-archive").glob("clone-with-env-*/.context/a/b/.env.local")] == ["OWN=1"])
         for name, path in goes.items():
             check(f"goes: a clean, idle worktree whose commit is on GitHub ({name})", not path.exists(), kept.get(name))
         for name, why in stays.items():
@@ -303,7 +368,7 @@ def hard_stops():
         def docker(*a, **_):
             asked.append(a)
             if a[:2] == ("volume", "ls"):
-                return 0, "\n".join(f"db_{n}\tproj-{n}-7" for n in ("pushed", "changed"))
+                return 0, "\n".join(f"db_{n}\tproj-{n}-7" for n in ("pushed", "changed", "tkt-1234-big-cards-own-wor"))
             return (state["rc"], "c1" if "-a" in a else state["running"]) if a[0] == "ps" else (0, "")
         with mock.patch.object(r, "docker", docker), mock.patch.object(r, "machine_repos", return_value=[str(repo)]):
             state["running"] = "c1"
@@ -314,6 +379,8 @@ def hard_stops():
             with mock.patch.object(r, "worktrees", return_value=[]):
                 check("volumes stay while git can't list the folders", not r.stack_volumes(str(repo), False, ())["removed"])
             check("nothing was removed so far", not any(a[0] == "rm" or a[:2] == ("volume", "rm") for a in asked), asked)
+            check("a stack belongs to every folder and repo its cut name can mean", r.folder_stands("proj-web-x-7", ["proj", "proj-web"], {"x"})
+                  and r.folder_stands("proj-local-7", ["proj"], {r.slug("---")}) and not r.folder_stands("proj-gone-7", ["proj"], {"changed"}))
             check("a finished stack's volume goes with its folder, one of a folder that stands does not", r.stack_volumes(str(repo), False, ())["removed"] == ["db_pushed"]
                   and [a for a in asked if a[0] == "rm" or a[:2] == ("volume", "rm")] == [("rm", "c1"), ("volume", "rm", "db_pushed")], asked)
 

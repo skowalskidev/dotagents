@@ -475,11 +475,6 @@ def evidence_case():
     check(vid.exists(), "a hash outside a Playback: PASS line is not proof the video is on the PR")
     sr.prune_evidence(openpr, "OPEN", "Playback: PASS, Chrome 140, video SHA-256 " + h.upper(), cwds=set())
     check(not vid.exists() and shot.exists(), "open PR: the attached video goes, an unproven still stays")
-    check(sr.media_blocks(openpr, merged=True) == "", "merged: old media is pruned before removal, nothing blocks")
-    check(sr.media_blocks(openpr, merged=False) != "", "closed or no PR: remaining media blocks worktree removal")
-    fresh = openpr / ".context" / "ev" / "new.png"
-    fresh.write_bytes(b"n")
-    check(sr.media_blocks(openpr, merged=True) != "", "a capture written in the last hour blocks removal")
     link = wt("linked")
     import shutil as _sh
     _sh.rmtree(link / ".context")

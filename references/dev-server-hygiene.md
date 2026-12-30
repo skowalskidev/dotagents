@@ -889,7 +889,9 @@ LaunchAgent runs it on macOS, an hourly systemd user timer (`install-timer`) on 
 whose PRs are merged or closed and whose worktrees are gone (`hc kill`), and closes each Herdr space whose
 folder is gone with no agent working. Simon, 2026-12-30: "if it's not required to be on there then clean it up". So a
 worktree goes once nobody used it for 6 hours (`IDLE_HOURS`) and GitHub has all of it: its commit is in a branch or a
-pull request there, open ones too, and nothing in it is uncommitted, stashed or its own. Both are asked again right before it goes, and
+pull request there, open ones too, and nothing in it is uncommitted, stashed or its own (a picture or video in a test's output counts
+as its own; one in `.context` until its branch's pull request is merged). A chat parked in the last 7 days keeps its folder, and a commit only the folder's
+HEAD log names is kept under `refs/keep/` first. Both are asked again right before it goes, and
 what can't be read keeps it. A folder that must always stay stands in `cleanupKeep` of `identity.local.json`; the project of
 another owner is never touched. Coming back to a pull request means making its worktree again. Its `.env.local`/`Local.xcconfig` is
 archived mode 600 under `state/local-archive/` first. It also removes the ended session's own worktree at hand-back with no idle wait, code
