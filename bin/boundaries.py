@@ -115,6 +115,20 @@ def origin(cwd):
     return _origin_of(str(shared[0]), shared[1]) if shared else _ask_origin(cwd)
 
 
+def _origins(places):
+    """origin() of each folder, in their order. Each repository is asked once, and all side by side: one after the other, 20 questions took 1 to
+    5 s of the 12 s the merge guard has on a busy machine (30 Dec 2026). A caller that is stopped waits for none of them, and what git
+    answered by then stays known."""
+    from concurrent.futures import ThreadPoolExecutor
+    named = [_shared_config(Path(place)) or str(place) for place in places]
+    asked, pool = dict(zip(named, places)), ThreadPoolExecutor(8)
+    try:
+        got = dict(zip(asked, pool.map(origin, asked.values())))
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
+    return [got[name] for name in named]
+
+
 def _shared_config(folder):
     """(the main git folder, its config as it is now) of a checkout or a worktree; None where only git can say it."""
     try:
@@ -210,13 +224,12 @@ def _other_clones(profile, ident):
     """(folder, origin) of each clone under ~/dev that belongs to another profile. For a work profile that is also what stands under the
     owner's own account, which no profile has to name; a stranger's public code is nobody's secret."""
     own = re.search(r'[:/]([^/:]+)/[^/]+$', origin(Path(__file__).resolve().parent.parent) or '')
-    for place in [*Path.home().glob('dev/*'), *Path.home().glob('dev/*/*')]:
-        if (place / '.git').exists():
-            remote = origin(place)
-            hits = matching(remote, str(place), ident, fold=True)
-            his = not hits and own and profiles(ident)[profile]['class'] == 'work' and re.search(r'[:/]%s/' % re.escape(own[1]), remote, re.I)
-            if profile not in hits and (hits or his):
-                yield place, remote
+    places = [place for place in [*Path.home().glob('dev/*'), *Path.home().glob('dev/*/*')] if (place / '.git').exists()]
+    for place, remote in zip(places, _origins(places)):
+        hits = matching(remote, str(place), ident, fold=True)
+        his = not hits and own and profiles(ident)[profile]['class'] == 'work' and re.search(r'[:/]%s/' % re.escape(own[1]), remote, re.I)
+        if profile not in hits and (hits or his):
+            yield place, remote
 
 
 def _other_repos(profile, ident):

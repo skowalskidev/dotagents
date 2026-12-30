@@ -2,6 +2,7 @@
 """boundaries.py: profiles resolve a repo to exactly one company or client, with its own login homes."""
 import hashlib
 import os
+import shutil
 import sys
 import tempfile
 from pathlib import Path
@@ -267,6 +268,69 @@ with _tf.TemporaryDirectory() as td:
         check(got == ('client', None, mac), f'a path of the other machine in a `match` counts, and beside another origin it is two profiles: {got}')
     for part in (b.folder_profile, b._other_homes, b.foreign_names):
         part.cache_clear()
+
+# _other_clones(): a slow git is asked for all clones side by side. One after the other they took the merge guard's time (30 Dec 2026).
+import signal  # noqa: E402
+import time  # noqa: E402
+
+busy = Path(HOME) / 'busy'
+for n in range(12):
+    clone = busy / f'dev/c{n}'
+    clone.mkdir(parents=True)
+    git('init', '-q', at=clone)
+    git('remote', 'add', 'origin', f"https://example.test/{'ClientLLC' if n % 3 else 'AcmeCorp'}/c{n}.git", at=clone)
+git('commit', '-q', '--allow-empty', '-m', 'x', at=busy / 'dev/c1')
+for n in range(6):
+    git('worktree', 'add', '-q', '--detach', str(busy / f'dev/trees/t{n}'), at=busy / 'dev/c1')
+real, slow, log = shutil.which('git'), busy / 'bin/git', busy / 'asked'
+slow.parent.mkdir()
+slow.write_text(f'#!/bin/sh\necho x >> "{log}"\nsleep 0.4\nexec "{real}" "$@"\n')
+slow.chmod(0o755)
+
+
+class Stopped(BaseException):
+    pass
+
+
+def stop(*_):
+    raise Stopped
+
+
+def clones():
+    return sorted((place.name, remote) for place, remote in b._other_clones('acme', ident))
+
+
+with unittest.mock.patch.dict(os.environ, HOME=str(busy)):
+    b._origin_of.cache_clear()
+    right = [(f'c{n}', f'https://example.test/ClientLLC/c{n}.git') for n in range(12) if n % 3] + [(f't{n}', 'https://example.test/ClientLLC/c1.git') for n in range(6)]
+    check(clones() == sorted(right), f'the clones of another profile, each with its own origin: {clones()}')
+    with unittest.mock.patch.dict(os.environ, PATH=f"{slow.parent}:{os.environ['PATH']}"):
+        b.origin(Path(b.__file__).resolve().parent.parent)  # asked before the clones, and not one of them
+        b._origin_of.cache_clear()
+        b.origin(Path(b.__file__).resolve().parent.parent)
+        log.write_text('')
+        began = time.monotonic()
+        check(clones() == sorted(right), 'a slow git gives the same clones')
+        took, times = time.monotonic() - began, len(log.read_text().split())
+        check(took < 0.4 * 12 * 0.7, f'12 slow answers of git are waited for one after the other: {took:.1f} s')
+        check(times == 12, f'git is asked once for each repository, worktrees included, not {times} times for 12')
+        b._origin_of.cache_clear()
+        b.origin(Path(b.__file__).resolve().parent.parent)
+        slow.write_text(slow.read_text().replace('sleep 0.4', f'case "$*" in *c1/*|*c11/*) sleep 3;; esac'))
+        signal.signal(signal.SIGALRM, stop)
+        signal.setitimer(signal.ITIMER_REAL, 1.5)
+        began = time.monotonic()
+        try:
+            clones()
+            check(False, 'the caller was to be stopped')
+        except Stopped:
+            took = time.monotonic() - began
+            check(took < 2.5, f'a stopped caller waits for git all the same: {took:.1f} s')
+        log.write_text('')
+        check(clones() == sorted(right), 'the second try has all of them')
+        times = len(log.read_text().split())
+        check(times <= 4, f'the second try asks again only for what had no answer yet, not {times} times')
+b._origin_of.cache_clear()
 
 if FAILS:
     print('boundaries.test: FAIL\n  ' + '\n  '.join(FAILS))
