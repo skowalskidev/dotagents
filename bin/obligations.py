@@ -1448,27 +1448,6 @@ def open_missing_line(root, repo, pr, what, now=None):
     return ident
 
 
-CHECKS_OWNER = 'sub-orchestrator:pr-checks'  # the area that runs the checks of a pull request
-
-
-def open_left_checks(root, repo, pr, head, rows, now=None, alert=False):
-    """What his merge order carried past the merge becomes one row of the area that runs the checks, once per commit. A busy store is
-    waited for half a second. `alert`: due at once, so the five-minute pass tells its owner."""
-    import monitoring_only
-    common=product_root(root)
-    if (monitoring_only.origin_slug(root) or '').lower()!=repo.lower():
-        raise ValueError('this checkout is not '+repo)
-    now=time.time() if now is None else now
-    ident=step_id(str(pr),'checks left open at '+head)
-    due=now if alert else now+STEP_DUE_S
-    set_down(common,shaped(dict(
-        t='open',id=ident,source=AFTER_MERGE,session='',repo=repo,pr=str(pr),owner=CHECKS_OWNER,
-        item=f'Finish the checks of #{pr} that were open at its merge: '+'; '.join(rows)[:400],due=due,ts=now,
-        proof='each named check run on the merged code, a failure fixed in a new pull request',evidence='',next_check_at=due,
-        next=(f'Run each one on {head[:12]}, fix what fails, then: obligations.py close {ident} --evidence "...". The merge is no proof.'))),attempts=2)
-    return ident
-
-
 ON_THE_PR = re.compile(r'/pull/\d+\S*#(?:issuecomment|discussion_r|pullrequestreview)')  # a sent comment, read back
 
 
@@ -3418,7 +3397,6 @@ def gone_everywhere(paths, run=None):
 CONFIG_CONTACT = 'sub-orchestrator'
 CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
 PROGRAM_SOURCES = ('config-check', 'config-repair', 'real-use', 'machine-health')  # rows a program made
-HELD_ORDER = 'order-held-'  # a merge he ordered waits (bin/merge_record.py leave_held): named at once, never a count, never kept for a lead
 ACCESS_CHECKS = ('check-keys-', 'check-logins-', 'check-database-')  # bin/config_checks.py: named, and told an Orchestrator when no lead takes it
 LEAD_MISSING, LEAD_WAIT_S = '.context/config-lead-missing.json', 5 * 3600
 
@@ -3441,14 +3419,12 @@ def lead_missing(root, now, missing):
 
 def only_counted(row):
     """Is this one of the rows a program made that a list only counts? A row about a login, a key or a database is named."""
-    return row.get('source') in PROGRAM_SOURCES and not str(row.get('id')).startswith((HELD_ORDER, *ACCESS_CHECKS))
+    return row.get('source') in PROGRAM_SOURCES and not str(row.get('id')).startswith(ACCESS_CHECKS)
 
 
 def lead_alone(row, target):
     """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
     would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
-    if str(row.get('id')).startswith(HELD_ORDER):
-        return False
     if row.get('source') in PROGRAM_SOURCES:
         return True
     return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
@@ -3548,10 +3524,6 @@ def _own_steps(root, send, now, out):
         out['typed'] = 0
     with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):  # side work: the next pass tries it
         read_again_in_background(root, now)
-    if config_repo(root):  # before anything is told: a held merge that is done since needs nobody
-        import merge_record
-        with contextlib.suppress(OSError, RuntimeError, ValueError, KeyError, TypeError):
-            merge_record.close_held(root, now)
     try:
         steps = after_merge_tell(root, send, now)
         out['sent'] += steps; out['messages'] += bool(steps)
@@ -4914,7 +4886,7 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
         held = [r for r in rows if not set(re.findall(r"#(\d+)", r)) & set(merged)]
         if merged:
             f.append("MERGE ORDERED: " + ", ".join("#" + n for n in merged) + " have Simon's logged merge order, so "
-                     "their draft rows are released: drive each to merged now (merge main, fix every gate, CI green "
+                     "their draft rows are released: drive each to merged now (merge main; once GitHub's checks are green "
                      "on the exact head, gh pr merge --match-head-commit <head>); never ask him again" + _merge_conditions(root, merged))
         release = _draft_release(sid) if held else None
         if release:

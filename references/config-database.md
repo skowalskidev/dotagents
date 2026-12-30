@@ -196,7 +196,7 @@ What was checked on which commit, and what was left open on purpose, is the thir
 1. On each machine: `record_sync.py on <folder>`, also for a folder that is on. It copies this machine's lines from `state/landing-gates.jsonl` and prints how many were there before and after. A second run copies nothing twice. Its exit code speaks of the decisions and the open work; for the receipts it is the next line. A database that says it does not take them yet needs `config_db_setup.py update` first.
 2. `merge_record.py send --dry-run <folder>`: exit 0 means every line that may leave is there. The nightly job sends what is missing.
 
-- Every line stays in the file, so a merge judges the files of this machine and of each machine that answers exactly as it does without a database.
+- Every line stays in the file, so the daily count judges the files of this machine and of each machine that answers exactly as it does without a database.
 - Only when all of that lets the merge through, a program of its own asks the database, for 3 s at most. A FAIL there holds the merge. A PASS there carries none: the machine may hold a newer FAIL that never went out.
 - Of another machine only a PASS or a FAIL counts, never a waiver. That goes for a second machine of the same name too, and a FAIL counts from a machine at rest.
 - A hold that stands on the database alone ends with a newer result recorded on the merging machine: the landing gate for its rows, `intent-ledger.sh gate` for a stage or tier row. The text names the one it needs.

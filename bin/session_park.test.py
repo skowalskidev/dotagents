@@ -32,6 +32,22 @@ def setUpModule():
     unittest.addModuleCleanup(nobody.stop)
 
 
+class Holds(unittest.TestCase):
+    def test_every_held_lease_is_read_from_the_real_gate(self):
+        """30 Dec 2026: the gate's fixed list of slots went, and parking said "capacity state unreadable" for every session."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, LOCAL_CAPACITY_ROOT=tmp + '/capacity'):
+            spec = park.importlib.util.spec_from_file_location('gate_here', park.HERE / 'local-capacity.py')
+            gate = park.importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gate)
+            root = gate.root_path(tmp + '/capacity')
+            gate.secure_root(root)
+            with mock.patch.object(gate, 'slots', return_value=['a', 'b', 'c']), \
+                    mock.patch.object(gate, 'read_state', side_effect=lambda root, slot: {'pid': ord(slot)}), \
+                    mock.patch.object(park.importlib.util, 'module_from_spec', return_value=gate), \
+                    mock.patch.object(type(spec.loader), 'exec_module'):
+                self.assertEqual(park.capacity_holds(), ({97, 98, 99}, set()))
+
+
 class Candidates(unittest.TestCase):
     def setUp(self):
         patcher = mock.patch.object(park, 'descendants', side_effect=lambda pid: [pid + 1])

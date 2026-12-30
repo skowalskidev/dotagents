@@ -25,13 +25,6 @@
       "timeout": 60
     },
     {
-      "hard_stop": "his merge word",
-      "type": "command",
-      "command": "$HOME/.agents/hooks/merge-record-guard.py",
-      "own_start": "merge|pullrequest|graphql",
-      "timeout": 30
-    },
-    {
       "hard_stop": "messages to people",
       "type": "command",
       "command": "$HOME/.agents/hooks/outbound-message-guard.py",

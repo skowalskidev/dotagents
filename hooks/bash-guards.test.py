@@ -134,15 +134,6 @@ class Runner(unittest.TestCase):
         time.sleep(2.5)
         self.assertFalse(mark.exists())
 
-    def test_every_command_the_merge_guard_judges_starts_it(self):
-        spec = importlib.util.spec_from_file_location("merge_guard", HERE / "merge-record-guard.py")
-        merge = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(merge)
-        words = next(h["own_start"] for h in bg.catalog() if "merge-record-guard" in h["command"])
-        for text in ("gh pr merge 7", "gh api -X PUT repos/a/b/merges", "enqueuePullRequest", "mergePullRequest", "enablePullRequestAutoMerge", "gh api graphql"):
-            self.assertTrue(merge.MAYBE.search(text) and bg.re.search(words, text, bg.re.I), text)
-        self.assertFalse(bg.re.search(words, "git status && ls", bg.re.I))
-
     def test_guards_do_not_see_each_other(self):
         first = self.guard("first.py", "import json as j; j.dumps = None; os.environ['LEAK'] = '1'; os.chdir('/')")
         second = self.guard("second.py", "time.sleep(.2); print(json.dumps([os.environ.get('LEAK'), os.getcwd()]))")
@@ -572,7 +563,7 @@ class Wiring(unittest.TestCase):
         seen = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PreToolUse"] if g["matcher"] == "Bash|Monitor"
                 for h in g["hooks"]]
         self.assertEqual(seen, [h["command"] for h in bg.catalog()])
-        self.assertEqual(len(seen), 8)
+        self.assertEqual(len(seen), 7)
         self.assertIn("$HOME/.agents/hooks/work-resource-guard.sh", seen)
         after = [h["command"] for g in config_events.expand(hooks, HERE.parent)["PostToolUse"] if g["matcher"] == "Bash" for h in g["hooks"]]
         self.assertEqual(after, [h["command"] for h in bg.catalog(bg.AFTER)])

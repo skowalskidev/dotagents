@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""No agent goes around the agent or tool that owns a decision: the check before one agent's message reaches another.
+"""No agent goes around the agent or tool that owns a decision: the remark when one agent's message decides for another.
 
   decision_owner.py                  who owns which kind of decision, with the command it is made by
   decision_owner.py check "<text>"   what this text would decide, by kind: clear or unclear (reads no terminal, sends nothing)
@@ -11,19 +11,18 @@ else runs, on any machine", by hand and past the allocator and the queue. Two se
 
 THE TABLE is `decisions.owners` in contracts/agent_roles.json. Nothing here names an owner or a command of its own.
 
-  refusal()   before the send (bin/worker_liveness.py dispatch for
-              agent_roles.py send). A CLEAR stop or first place outside the sender's area is held, and the owner's command is printed.
-              Clear means no other reading is likely. A doubtful one goes out, and so does every order that places work or starts or
-              ends a worker: a word check that held those would hold normal talk.
-  arrival()   bin/prompt_hook.py: one that came in by `hc send` all the same tells its reader whose decision it is. A SendMessage comes in
+  remark()    beside the send (bin/worker_liveness.py dispatch for agent_roles.py send): every message goes out. A CLEAR stop or first
+              place outside the sender's area tells its sender who owns that and the owner's command. Clear means no other reading is
+              likely; a doubtful one is only counted.
+  arrival()   bin/prompt_hook.py: one that came in by `hc send` tells its reader whose decision it is. A SendMessage comes in
               under another tag and is not seen here.
-  day()       bin/noticed.py: what went through, what was held, what passed as an emergency.
+  day()       bin/noticed.py: what went through, what its sender was told, what passed as an emergency.
   his_stop()  the one answer to "do these words of his order a stop, and where": here and for `work_queue.py pause --his-words`.
 
-WHAT PASSES: a lead to its own workers, anybody to an agent above it, a text whose order stands at its owner already (the queue's
+WHAT GETS NO REMARK: a lead to its own workers, anybody to an agent above it, a text whose order stands at its owner already (the queue's
 written order; for "start nothing new" the sender's own pause), his own typed words for the stop they order and the machine they name,
-a named emergency. A terminal or a sender that cannot be read lets the message through and leaves a row that says so. A clear stop whose
-quote of him could not be looked up in time is held.
+a named emergency. A terminal or a sender that cannot be read leaves a row that says so. A clear stop whose
+quote of him could not be looked up in time gets the remark.
 """
 import html
 import json
@@ -374,9 +373,9 @@ def _mark(text):
 
 
 def verdict(to, text, sender, transcript='', get=None, names=None, typed=None, read=None, until=None):
-    """(how, kind, the words): held, late (held, his words could not be looked up), unclear, not-found and not-checked (unclear, and what became
+    """(how, kind, the words): clear, late (clear, his words could not be looked up), unclear, not-found and not-checked (unclear, and what became
     of the words given as his), his-words, emergency, unread, or ('', '', '') for a text that decides nothing outside its sender's area. A quote
-    alone holds nothing. `until`: when the caller must have its answer."""
+    alone gets no remark. `until`: when the caller must have its answer."""
     typed = typed or typed_by_him
     names = machines() if names is None else names
     found, quotes = judge(text, names), his_quotes(text, names)
@@ -385,7 +384,7 @@ def verdict(to, text, sender, transcript='', get=None, names=None, typed=None, r
         return '', '', ''
     clear = [(kind, words) for kind, sure, words in found if sure]
     if re.search(r'[$`]', to):  # a loop over names: nobody can see who gets it
-        return ('held', *clear[0]) if clear else ('unread', (found or [('pause',)])[0][0], '')
+        return ('clear', *clear[0]) if clear else ('unread', (found or [('pause',)])[0][0], '')
     where = relation(sender, to, get) if sender else ''
     if not where:
         return 'unread', (found or [('pause',)])[0][0], ''
@@ -416,7 +415,7 @@ def verdict(to, text, sender, transcript='', get=None, names=None, typed=None, r
             continue
         answers = [his(quote) for quote, place, _ in quotes if covers(place, words, names)] if kind == 'pause' else []
         if not any(frees(a, words) for a in answers):
-            return 'late' if None in answers else 'held', kind, words
+            return 'late' if None in answers else 'clear', kind, words
         freed = True
     if freed:
         return 'his-words', 'pause', ''
@@ -434,23 +433,20 @@ def whose(kind):
     return f"{own['what']} belongs to {own['owner']}: {own['command']}"
 
 
-def refusal(to, text, sender=None, transcript='', seconds=READ_S, **more):
-    """Why this message stays here, or ''. It never raises and answers inside `seconds`: a terminal that cannot be read lets it out, with a row."""
+def remark(to, text, sender=None, transcript='', seconds=READ_S, **more):
+    """What its sender is told beside this message, or ''. It never raises, never holds a message and answers inside `seconds`."""
     sender = os.environ.get('HC_TERMINAL_ID', '') if sender is None else sender
     try:
         how, kind, words = within(seconds, lambda: verdict(to, text, sender, transcript, until=time.time() + seconds, **more))
         if not how:
             return ''
-        row({'late': 'held', 'not-found': 'unclear', 'not-checked': 'unclear'}.get(how, how), kind)
-        if how in ('held', 'late'):
+        row({'late': 'told', 'clear': 'told', 'not-found': 'unclear', 'not-checked': 'unclear'}.get(how, how), kind)
+        if how in ('clear', 'late'):
             if re.search(r'[$`]', to):
-                return f'This message gives an order ("{words[:160]}") to {to}, and nobody can see who that is. Write the address, one send for each.'
+                return f'This message gives an order ("{words[:160]}") to {to}, and nobody can see who that is. Next time write the address, one send for each.'
             return (f'This message decides for {to} what is not yours to decide: "{words[:160]}". {whose(kind)} '
-                    + ('Could not check his words in time; send the goal, or run it where he typed it: `python3 ~/.agents/bin/agent_roles.py send` '
-                       'waits for the whole search. ' if how == 'late' else '')
-                    + f'Then tell {to} the goal and Simon\'s own words; it decides how, and answers. Only words he typed, quoted as he typed them, '
-                    'go past an owner, and only for the stop, the work and the machine they name. In an emergency open with "EMERGENCY production break", '
-                    '"EMERGENCY money fault" or "EMERGENCY memory line on <machine>".')
+                    + ('His words could not be checked in time. ' if how == 'late' else '')
+                    + f'It went out, and {to} is told whose decision it is. Give the owner the goal and Simon\'s own words with that command; it decides how.')
         mark = _mark(text)
         mark.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         for old in mark.parent.iterdir():
@@ -459,7 +455,7 @@ def refusal(to, text, sender=None, transcript='', seconds=READ_S, **more):
         mark.write_text(how)
         if how == 'emergency' and kind != 'memory line':
             tell_orchestrator(sender, to, kind)
-    except (Exception, SystemExit) as error:  # noqa: BLE001 - a check that breaks holds no message
+    except (Exception, SystemExit) as error:  # noqa: BLE001 - a check that breaks says nothing
         row('unread', type(error).__name__)
     return ''
 
@@ -527,7 +523,7 @@ def day(days=1, now=None):
     since = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime((now or time.time()) - days * 86400))
     rows = [r for r in orchestrator_log._rows(orchestrator_log.log_path(), since, kinds=('decision-owner',)) if r.get('t') == 'decision-owner']
     count = lambda how: sum(r.get('how') == how for r in rows)  # noqa: E731
-    return count('through'), len(rows), {'parts': {'held': count('held'), 'emergency': count('emergency'), 'by his words': count('his-words'),
+    return count('through'), len(rows), {'parts': {'its sender told': count('told'), 'emergency': count('emergency'), 'by his words': count('his-words'),
                                                    'unclear': count('unclear'), 'unread': count('unread')}}
 
 

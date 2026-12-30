@@ -148,8 +148,6 @@ class Registry:
     origin = staticmethod(lambda cwd: CONFIG["origin"])
     resolve = staticmethod(lambda *a, **k: ([dict(provider="provider-status", route="public-history", kind="api")], "work", "fixture"))
     locate = staticmethod(lambda *a: ({}, dict(readOnly=True, publicStatusHosts=["www.cloudflarestatus.com"]), "fixture"))
-    route_windows = staticmethod(lambda *a: [])
-    quiet_block = staticmethod(lambda *a: None)
     secret_location = staticmethod(lambda raw: raw.get("secret"))
     record = staticmethod(lambda *a, **k: None)
 calls = []
@@ -165,15 +163,9 @@ def opener(req, **kwargs):
     return Response(status()("www.cloudflarestatus.com", urlparse(req.full_url).path))
 result = db.execute_template(CONFIG, PROVIDER, registry=Registry, opener=opener, now=AT)
 check(result["verdict"] == "ran" and result["rows"][0]["read_complete"] and len(calls) == 5, "account-free fixed GET route failed")
-with mock.patch.object(Registry, "quiet_block", return_value=True):
-    result = db.execute_template(CONFIG, PROVIDER, registry=Registry, opener=opener, now=AT)
-check(result["verdict"] == "deferred" and len(calls) == 5, "connector quiet window made an HTTP call")
 with mock.patch.object(Registry, "locate", return_value=({}, {"readOnly": True, "publicStatusHosts": ["www.cloudflarestatus.com"], "secret": {"path": "not-read"}}, "fixture")):
     result = db.execute_template(CONFIG, PROVIDER, registry=Registry, opener=opener, now=AT)
 check(result["verdict"] == "refused" and len(calls) == 5, "public route consumed secret metadata")
-clock = iter([AT, AT, AT.replace(minute=25)])
-result = db.execute_template(CONFIG, PROVIDER, registry=Registry, opener=opener, clock=lambda: next(clock))
-check(result["verdict"] == "deferred" and len(calls) == 5, "quiet transition mid-read was signed as finished")
 
 gh_calls = []
 def gh(args):

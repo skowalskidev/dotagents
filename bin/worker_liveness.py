@@ -564,11 +564,10 @@ def dispatch(address, text, typed=False, **kwargs):
             return {'delivered': False, 'address': address, 'next': untagged_sender(text, to=address)[0]}
         label = sender_label()
         text = label + text
+    beside = ''
     if typed and not pending:
         import decision_owner
-        beside = decision_owner.refusal(address, text, seconds=decision_owner.SEARCH_S)  # a command may wait for the search of his words; a hook may not
-        if beside:
-            return {'delivered': False, 'refused': True, 'address': address, 'next': beside + ' Nothing was sent.'}
+        beside = decision_owner.remark(address, text, seconds=decision_owner.SEARCH_S)  # a command may wait for the search of his words; a hook may not
     import machine_allocator as alloc
     held = '' if pending or kwargs.get('already_sent') else alloc.restart_holds([address])
     if held:
@@ -581,6 +580,8 @@ def dispatch(address, text, typed=False, **kwargs):
         if not allowed:
             return {'delivered':False,'address':address,'next':'source quiet; route the task through fleet placement'}
         result = confirm_send(address, text, **kwargs)
+    if beside:
+        result['remark'] = beside
     if pending and result.get('pending') and taken(address, text, pending.get('at', time.time())):
         result = {'delivered': True, 'address': address, 'receipt': pending.get('receipt'), 'taken': True}
     if not pending and not kwargs.get('already_sent'):

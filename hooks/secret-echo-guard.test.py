@@ -103,41 +103,9 @@ MUST_FIRE = [
     ("env piped to grep for keys under sh -c", "sh -c 'env | grep KEY'", "env"),
     ("printenv of a token variable", "printenv GITHUB_TOKEN", "printenv"),
     ("printenv of an api key variable", "printenv STRIPE_API_KEY", "printenv"),
-    # process arguments (a launcher argument can hold a key)
-    ("ps aux", "ps aux", "ps with command arguments"),
-    ("ps -ef", "ps -ef", "ps with command arguments"),
-    ("ps default columns for one pid", "ps -p 123", "ps with command arguments"),
-    ("ps command field", "ps -axo pid,command", "ps with command arguments"),
-    ("ps attached args field", "ps -oargs= -p 3", "ps with command arguments"),
-    ("ps -O adds to default columns", "ps -O rss -p 3", "ps with command arguments"),
-    ("ps aux, a chain it cannot rewrite", "ps aux | grep -v node && echo hi", "ps with command arguments"),
-    ("pgrep -fl inside quotes", "bash -c 'echo a; pgrep -fl node'", "pgrep -f"),
-    ("pgrep -fl beside a heredoc", "pgrep -fl node; cat > n.md <<'E'\nx; pgrep -fl y\nE", "pgrep -f"),
-    ("a second listing in the chain", "pgrep -fl node; ps aux", "pgrep -f"),
-    ("pgrep -af with a substitution", "pgrep -af $(whoami)", "pgrep -f"),
-    # a refused search names the private list, built from its pattern alone and ready to run
-    ("ready list behind a step", "uptime; ps -Ao pid,etime,command | grep \"[r]eader_a\" | cut -c1-90", "Run instead: (ids=$(pgrep -f '[r]eader_a') && ps -o pid=,ppid=,etime=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")\n"),
-    ("ready list, one of two names", "ps -axo pid,command | grep -E 'a.test|b c' | grep -v grep | cut -c1-9", "Run instead: (ids=$(pgrep -f 'a.test|b c') && ps"),
-    ("ready list, one of two names of a plain grep", "ps axww -o pid,command | grep -i 'a\\|b' | cut -c1-9", "Run instead: (ids=$(pgrep -if 'a|b') && ps"),
-    ("ready list says what is not in it", "pgrep -l -f a.test | grep -v b.test", "a later step of yours, `grep -v` too, is not in it"),
-    ("ready list for pgrep", "pgrep -l -f a.test | cut -c1-80", "Run instead: (ids=$(pgrep -f a.test) && ps"),
-    # a later step chooses by the text, which the list no longer holds: refused, never rewritten
-    *((f"text read later: {rest}", "ps aux | grep a.test" + rest, "Run instead: (ids=$(pgrep -f a.test)") for rest in (
-        " | grep -v b.test | awk '{print $2}'", " | grep -v grep | grep -v b.test | awk '{print $2}' | xargs kill; pgrep -fl a.test", " | grep b.test", " | grep -c b.test; ps aux",
-        " | awk '/b.test/ {print $2}'", " | awk '$11 ~ \"b\" {print $2}'", " | sed -n '/b.test/p'", " | cut -c1-90 | rg b.test", " | python3 -c 'import sys; print(sys.stdin.read())'",
-        ' | while read -r l; do echo "$l"; done', " | tee l.txt; grep -v b.test l.txt", " | cut -c1-90 > l.txt; grep -v b.test l.txt; pgrep -fl b.test")),
-    ("text read later, a group", "(ps aux | grep a.test; date) | grep -v b.test", "Run instead: (ids=$(pgrep -f a.test)"),
-    ("text read later, braces", "{ date; ps aux | grep a.test; } 2>&1 | grep -v b.test", "Run instead: (ids=$(pgrep -f a.test)"),
-    ("text read later, a loop", "for i in 1 2; do date; ps aux | grep a.test; done | grep -v b.test", "Run instead: (ids=$(pgrep -f a.test)"),
-    ("text read later, a function", "l() {\n ps aux | grep a.test\n}\nl | grep -v b.test", "Run instead: (ids=$(pgrep -f a.test)"),
-    ("text read later, a variable", "P=$(ps aux | grep a.test); echo \"$P\" | grep -v b.test; pgrep -fl a.test", "Run instead: (ids=$(pgrep -f a.test)"),
-    ("text read later, pgrep", "pgrep -fl a.test | grep -v b.test", "a later step of yours, `grep -v` too, is not in it"),
-    # a pattern longer than anybody types costs time, so it is refused before it is read
-    ("a very long pattern", "ps aux | grep " + "a" * 100000, "ps with command arguments"),
-    ("a very long pattern behind a step", "uptime; pgrep -l -f " + "a" * 60000 + " | cut -c1-90", "pgrep -f"),
     # too deep or too broken to read: refused when it names a program of the list
     ("nested too deep", "echo $(" * 8 + "gh auth token" + ")" * 8, "too deep"),
-    ("nested past the reader's own depth", "echo $(" * 900 + "ps aux", "too deep"),
+    ("nested past the reader's own depth", "echo $(" * 900 + "gh auth token", "too deep"),
     ("nested too deep, the name split by a backslash", "echo $(" * 8 + "g\\h auth token" + ")" * 8, "too deep"),
     ("nested too deep, the name split by quotes", "echo $(" * 8 + "g''h auth token" + ")" * 8, "too deep"),
     ("nested too deep, the name split over two lines", "echo $(" * 8 + "g\\\nh auth token" + ")" * 8, "too deep"),
@@ -147,35 +115,18 @@ MUST_FIRE = [
     ("a value behind eval of an agent", 'eval "$(ssh-agent -s)"; gh auth token', "gh auth token"),
     ("the environment behind a script from a file", 'sh -c "$(cat i.sh)"; env', "env"),
     ("a list behind eval of a substitution", 'eval "$(brew shellenv)" && ps eww -o pid,comm', "ps with the environment"),
-    ("ps -C takes no value on a Mac", "ps -o pid= -Co args", "ps with command arguments"),
-    ("ps found in a folder with a space", '"$(echo my dir)/ps" aux', "ps with command arguments"),
-    ("a private list beside the environment", "ps aux | grep node; ps eww -o pid,comm", "ps with command arguments"),
+    ("a private list beside the environment", "ps aux | grep node; ps eww -o pid,comm", "ps with the environment"),
     # the environment, or the arguments under another name, beside harmless columns
     ("ps with the environment", "ps eww -o pid,comm", "ps with the environment"),
+    ("ps with the environment beside the arguments", "ps auxe", "ps with the environment"),
     ("ps with the environment, options in another order", "ps -p 3 -o pid,comm ewwww", "ps with the environment"),
     ("ps with the environment of all", "ps axe -o pid=,comm=", "ps with the environment"),
     ("ps with the environment on a Mac", "ps -Eww -o pid,comm", "ps with the environment"),
     ("ps with the environment beside names only", "ps -c -E", "ps with the environment"),
     ("ps environment column", "ps -eo pid,environ", "ps with the environment"),
-    ("ps arguments with a width", "ps -eo pid,args:200", "ps with command arguments"),
-    ("ps arguments as a format", "ps -eo '%p %a'", "ps with command arguments"),
-    ("ps arguments behind a harmless list", "ps -o pid --format=cmd", "ps with command arguments"),
-    ("ps arguments behind a harmless list, in the next word", "ps -o pid= --format args", "ps with command arguments"),
-    ("ps arguments behind a harmless list, without a dash", "ps -o pid= axo args", "ps with command arguments"),
     # a later step that prints what it read
     ("names and values out of an environment", "ps -E -o pid=,comm= -p 3 | grep -oE '[A-Z_]*=.*'", "ps with the environment"),
-    ("ps read by a small perl program", "ps -ef | perl -ne 'print if /node/'", "ps with command arguments"),
-    ("ps read by a small node program", "ps -ef | node -e 'process.stdin.pipe(process.stdout)'", "ps with command arguments"),
-    ("ps read line by line, the rest of the line", "ps aux | while IFS= read u p rest; do sleep 0; printf '%s\\n' \"${rest}\"; done", "ps with command arguments"),
-    ("ps read line by line without a name", "ps aux | while read; do echo $REPLY; done", "ps with command arguments"),
-    ("ps read once in braces", "ps aux | { read l; echo $l; }", "ps with command arguments"),
-    ("pgrep -fl read line by line", "pgrep -fl node | sort | while read l; do cat <<< \"$l\"; done", "pgrep -f"),
-    ("ps in bash -c, read by a small program", "bash -c 'ps aux' | python3 -c 'print(input())'", "ps with command arguments"),
     # a command word that another command prints
-    ("ps spelled by echo", "$(echo ps) aux", "ps with command arguments"),
-    ("ps spelled by echo with its options", "`echo ps aux`", "ps with command arguments"),
-    ("ps found by which", "$(which ps) aux", "ps with command arguments"),
-    ("ps found by command -v, behind an assignment", "A=$(date) \"$(command -v ps)\" -ef | grep node", "ps with command arguments"),
     ("gh found by which", "$(which gh) auth token", "gh auth token"),
 ]
 
@@ -285,6 +236,54 @@ MUST_NOT_FIRE = [
     ("a found program", "$(which node) x.mjs"),
     ("a command word nobody can read", "$(cat p) aux"),
     ("the rewritten private listing", "(ids=$(pgrep -f node) && ps -o pid=,ppid=,etime=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
+    # a list of programs runs as typed where it cannot be trimmed (a launcher argument can hold a key in a rare case)
+    ("ps aux", "ps aux"),
+    ("ps -ef", "ps -ef"),
+    ("ps default columns for one pid", "ps -p 123"),
+    ("ps command field", "ps -axo pid,command"),
+    ("ps attached args field", "ps -oargs= -p 3"),
+    ("ps -O adds to default columns", "ps -O rss -p 3"),
+    ("ps aux, a chain it cannot rewrite", "ps aux | grep -v node && echo hi"),
+    ("pgrep -fl inside quotes", "bash -c 'echo a; pgrep -fl node'"),
+    ("pgrep -fl beside a heredoc", "pgrep -fl node; cat > n.md <<'E'\nx; pgrep -fl y\nE"),
+    ("pgrep -af with a substitution", "pgrep -af $(whoami)"),
+    ("a list behind a step", "uptime; ps -Ao pid,etime,command | grep \"[r]eader_a\" | cut -c1-90"),
+    ("ready list, one of two names", "ps -axo pid,command | grep -E 'a.test|b c' | grep -v grep | cut -c1-9"),
+    ("ready list, one of two names of a plain grep", "ps axww -o pid,command | grep -i 'a\\|b' | cut -c1-9"),
+    ("a list says what is not in it", "pgrep -l -f a.test | grep -v b.test"),
+    ("a list for pgrep", "pgrep -l -f a.test | cut -c1-80"),
+    ("text read later, a group", "(ps aux | grep a.test; date) | grep -v b.test"),
+    ("text read later, braces", "{ date; ps aux | grep a.test; } 2>&1 | grep -v b.test"),
+    ("text read later, a loop", "for i in 1 2; do date; ps aux | grep a.test; done | grep -v b.test"),
+    ("text read later, a function", "l() {\n ps aux | grep a.test\n}\nl | grep -v b.test"),
+    ("text read later, a variable", "P=$(ps aux | grep a.test); echo \"$P\" | grep -v b.test; pgrep -fl a.test"),
+    ("text read later, pgrep", "pgrep -fl a.test | grep -v b.test"),
+    ("a very long pattern", "ps aux | grep " + "a" * 100000),
+    ("a very long pattern behind a step", "uptime; pgrep -l -f " + "a" * 60000 + " | cut -c1-90"),
+    ("ps -C takes no value on a Mac", "ps -o pid= -Co args"),
+    ("ps found in a folder with a space", '"$(echo my dir)/ps" aux'),
+    ("ps arguments with a width", "ps -eo pid,args:200"),
+    ("ps arguments as a format", "ps -eo '%p %a'"),
+    ("ps arguments behind a harmless list", "ps -o pid --format=cmd"),
+    ("ps arguments behind a harmless list, in the next word", "ps -o pid= --format args"),
+    ("ps arguments behind a harmless list, without a dash", "ps -o pid= axo args"),
+    ("ps read by a small perl program", "ps -ef | perl -ne 'print if /node/'"),
+    ("ps read by a small node program", "ps -ef | node -e 'process.stdin.pipe(process.stdout)'"),
+    ("ps read line by line, the rest of the line", "ps aux | while IFS= read u p rest; do sleep 0; printf '%s\\n' \"${rest}\"; done"),
+    ("ps read line by line without a name", "ps aux | while read; do echo $REPLY; done"),
+    ("ps read once in braces", "ps aux | { read l; echo $l; }"),
+    ("pgrep -fl read line by line", "pgrep -fl node | sort | while read l; do cat <<< \"$l\"; done"),
+    ("ps in bash -c, read by a small program", "bash -c 'ps aux' | python3 -c 'print(input())'"),
+    ("ps spelled by echo", "$(echo ps) aux"),
+    ("ps spelled by echo with its options", "`echo ps aux`"),
+    ("ps found by which", "$(which ps) aux"),
+    ("ps found by command -v, behind an assignment", "A=$(date) \"$(command -v ps)\" -ef | grep node"),
+    # a later step chooses by the text, which the short list would no longer hold
+    *((f"text read later: {rest}", "ps aux | grep a.test" + rest) for rest in (
+        " | grep -v b.test | awk '{print $2}'", " | grep -v grep | grep -v b.test | awk '{print $2}' | xargs kill; pgrep -fl a.test", " | grep b.test", " | grep -c b.test; ps aux",
+        " | awk '/b.test/ {print $2}'", " | awk '$11 ~ \"b\" {print $2}'", " | sed -n '/b.test/p'", " | cut -c1-90 | rg b.test", " | python3 -c 'import sys; print(sys.stdin.read())'",
+        ' | while read -r l; do echo "$l"; done', " | tee l.txt; grep -v b.test l.txt", " | cut -c1-90 > l.txt; grep -v b.test l.txt; pgrep -fl b.test")),
+    ("nested past the reader's own depth, a list", "echo $(" * 900 + "ps aux"),
     # robustness: fail open
     ("nested too deep, no program of the list", "echo $(" * 8 + "date" + ")" * 8),
     ("nested past the reader's own depth, no program of the list", "echo $(" * 900 + "date"),
@@ -294,15 +293,7 @@ MUST_NOT_FIRE = [
 ]
 
 
-# Refused, and no ready list: the pattern is not plain, or the list picks its processes another way.
-NOT_READY = ["ps -axo pid,command | grep " + rest for rest in (
-    "'$(rm x)' | cut -c1-9", '"$X" | cut -c1-9', "`x` | cut -c1-9", "'a;b' | cut -c1-9", "-- -x | cut -c1-9", "'a.*b' | cut -c1-9", "a b.txt | cut -c1-9",
-    "-v a | cut -c1-9", '"a|b" | cut -c1-9', "sk_live_abc | cut -c1-9", "my-token-x | cut -c1-9", "Zq81kd02mZ77slqPw01x | cut -c1-9")] + [
-    "ps -u max -f | grep a | cut -c1-9", "ps -p 3 | grep a | cut -c1-9", "pgrep -fl -u 0 a | cut -c1-9", "ps -ef", "ps -ef | sort", "ps aux |",
-]
-
-
-# The two searches agents reach for first are rewritten in place, never denied (127 denials in four weeks).
+# The two searches agents reach for first are rewritten in place.
 MUST_REWRITE = [
     ("pgrep -fl", "pgrep -fl node", "(ids=$(pgrep -f node) && ps -o pid=,ucomm=,ppid=,etime= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
     ("pgrep -af quoted", "pgrep -af 'next dev'", "(ids=$(pgrep -f 'next dev') && ps"),
@@ -311,6 +302,7 @@ MUST_REWRITE = [
     ("ps aux | grep, one of two names", "ps auxww | grep 'a\\|b'", "(ids=$(pgrep -f 'a|b') && ps"),
     ("pgrep -fl in a chain", "pgrep -fl node; echo done", "(ids=$(pgrep -f node) && ps -o pid=,ucomm=,ppid=,etime= -p \"$(echo \"$ids\" | paste -sd, -)\"); echo done"),
     ("ps aux | grep in a chain", "cd /x && ps aux | grep node | grep -v grep | head -3", "cd /x && (ids=$(pgrep -f node) && ps"),
+    ("a second listing in the chain runs as typed", "pgrep -fl node; ps aux", "-)\"); ps aux"),
     ("two searches in a chain", "pgrep -fl a || pgrep -fl 'b c'", "|| (ids=$(pgrep -f 'b c') && ps"),
     ("ps -ef | grep -v grep", "ps -ef | grep vite | grep -v grep", "(ids=$(pgrep -f vite) && ps -o user=,pid=,ppid=,pcpu=,etime=,tt=,time=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
     ("ps -axww", "ps -axww | grep vite", "(ids=$(pgrep -f vite) && ps -o pid=,tt=,time=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
@@ -366,15 +358,9 @@ def main() -> int:
             passes += 1
         else:
             failures.append(f"MUST REWRITE: {label}: {cmd!r} -> {json.dumps(out)[:160]}")
-    for cmd in NOT_READY:
-        reason = run(cmd)
-        if reason.startswith("Blocked") and "ucomm=" not in reason:
-            passes += 1
-        else:
-            failures.append(f"MUST NOT BE READY: {cmd!r} -> {reason[:200]!r}")
     # The finer reading breaks: refused when the text names a program of the list.
     broken = GUARD.read_text().replace("def _named(cmd):\n", "def _named(cmd):\n    raise IndexError\n", 1)
-    for cmd, stopped in (("gh auth token", True), ("ps aux", True), ("ps eww -o pid,comm", True), ("ls", False)):
+    for cmd, stopped in (("gh auth token", True), ("env | sort", True), ("ps aux", False), ("ls", False)):
         p = subprocess.run([sys.executable, "-c", broken.replace("__file__", repr(str(GUARD)))], input=json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd}}),
                            text=True, capture_output=True)
         if ('"deny"' in p.stdout) == stopped and not p.returncode:

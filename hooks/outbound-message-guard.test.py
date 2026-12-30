@@ -169,8 +169,8 @@ def typed_ask_cases(td: str) -> None:
         approved = transcript(td, f'exact-{index}', [('user', 'draft a message'), ('assistant', 'Draft:\n' + exact), ('user', 'ok send it')])
         expect('exact shown approval precedes voice/table as on main',
                decide(slack, {'message': exact}, transcript=approved, state=state), 'allow')
-        expect('voice/table content still refuses without approval',
-               decide(slack, {'message': exact}, transcript=plain, state=state), 'deny')
+        expect('voice/table content gets a note without approval',
+               decide(slack, {'message': exact}, transcript=plain, state=state), 'note')
 
 
 def expect(label: str, got: str, want: str) -> None:
@@ -316,14 +316,12 @@ def relayed_send_cases(td: str) -> None:
     expect('same repair list to Slack still needs its citation', hook(slack, dict(message=repair_list), orch), 'deny')
     expect('same repair list to Gmail keeps main scope and gets only a length note',
            hook('mcp__claude_ai_Gmail__send_message', dict(body=repair_list), orch), 'note')
-    expect('length plus voice emits one JSON denial, no earlier note',
-           decide(slack, dict(message=WORDY + '\nReady!')), 'deny')
+    expect('length plus voice emits one note',
+           decide(slack, dict(message=WORDY + '\nReady!')), 'note')
     refusal = subprocess.run([sys.executable, str(HOOK)], input=json.dumps(dict(tool_name=slack,
         tool_input=dict(message=' '.join(['word'] * 150) + '\nReady!'))), text=True, capture_output=True, timeout=20)
-    reason = json.loads(refusal.stdout)['hookSpecificOutput']['permissionDecisionReason']
-    expect('content refusal names no length or Cut it',
-           not any(term in reason for term in ('over the cap', 'words, over', 'Cut it', 'per line')), True)
-    expect('content refusal still names voice problem', 'words he doesn\'t use' in reason, True)
+    reason = json.loads(refusal.stdout)['hookSpecificOutput']['additionalContext']
+    expect('the note names the voice problem and says it passes', 'words he doesn\'t use' in reason and 'It passes whole' in reason, True)
     draft = Path(td) / "draft.txt"
     draft.write_text(table)
     found = None
@@ -384,13 +382,13 @@ def main() -> int:
            decide(slack, {"message": AGENT_PROMPT_DM.replace("```", "~~~")}), "allow")
     voice = {   # his three drafts of one message, 25 Dec 2026: too cold, "that's cringe now", approved
         "the draft he called cringe": ("Hey! Someone asked for export on Android :) I've got an Android phone, so I'm happy to finish it myself.\n"
-                                       "- Or you take it. Whatever's easier!", "deny"),
+                                       "- Or you take it. Whatever's easier!", "note"),
         "the draft he approved": ("Hey, someone asked for export on Android so I started a draft PR: https://example.test/pull/7\n"
                                   "- The plan is to do it like the iPhone one and reuse your page code\n"
                                   "- I have an Android to test with so I can finish it, or you can take it over if you want", "allow"),
         "a cold draft needs the writer's eye": ("Someone asked for export on Android. I can complete it or hand it over to you.", "allow"),
-        "one exclamation mark": ("The PR is ready for you!", "deny"), "an emoji": ("The PR is ready for you \U0001F389", "deny"),
-        "a Slack emoji name": ("The PR is ready for you :tada:", "deny"), "happy to": ("I'm happy to take it from here.", "deny"),
+        "one exclamation mark": ("The PR is ready for you!", "note"), "an emoji": ("The PR is ready for you \U0001F389", "note"),
+        "a Slack emoji name": ("The PR is ready for you :tada:", "note"), "happy to": ("I'm happy to take it from here.", "note"),
         "marks that are no cheer": ("<!here> `ready!` fails when a!=b at 10:30:45, see https://example.test/a!b (step 2: done)", "allow"),
         "words he uses": ("She's happy with it, so you can merge it if you want.", "allow"),
         "cheer in a quote or a code block is not his": ("Can you fix this text?\n> Welcome!\n```\nWelcome! :)\n```", "allow"),

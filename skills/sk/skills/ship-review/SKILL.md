@@ -56,7 +56,7 @@ Project databases, cloud accounts and other service credentials still follow Ste
 
 1. Run a fresh correctness/security pass over the complete diff using the selected subscription model.
    OpenAI uses `~/.agents/bin/codex-launch.py -C <the PR's checkout> -m <saved-openai-model> --sandbox read-only review --base <base-ref>`
-   (the launcher refuses a review with no `-C`).
+   (without `-C` it reads the shell's folder, and the launcher only says so).
    Full Claude uses fresh Claude reviewers on the existing subscription, with model tiers from the
    saved workflow. Check the active authentication method before starting a headless Claude reviewer.
 2. Run a separate fresh adversarial pass on the first pass's top findings using the same setup.

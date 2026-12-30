@@ -700,6 +700,20 @@ RESTATED_ORDER_RE = re.compile(
     r"(?:[\s,.!]*(?:what(?:'s| is) stopping you|right|why (?:is it not|isn't it) merged)\s*[?.!]*|[\s.!]*)$)", re.I)
 
 
+# The numbers a sentence leaves out of the order it gives, so that they get no order row.
+NO_WAIT_RE = re.compile(r"\b(?:no need to|need(?:n't| not)|don't|dont|do not|without|not)\s+(?:wait(?:ing)?|hold(?:ing)?)\b[^.,;\n]*", re.I)  # "no need to wait for 102"
+LEFT_OUT_RE = re.compile(r"\b(?:(?:don't|dont|do not|never)\s+merge|hold(?:\s+off)?(?:\s+on)?|wait\s+(?:with|for|on)|pause|skip|leave|close|stop|cancel)\s+"
+                         r"(?:(?:prs?\s*)?(?:\S*/pull/|#)?\d+\b\S*?(?:\s*,\s*|\s+(?:and|&)\s+|(?=[\s.;!]|$)))+"
+                         r"|(?:\S*/pull/|#)?\d+\s+(?:nah|nope|stays|can\s+wait)\b", re.I)
+
+
+def left_out(text: str, number: str) -> bool:
+    """Does the last word of this message on #N leave it out of the order ("hold 101 and merge 102")? It ends no order he gave before."""
+    text = NO_WAIT_RE.sub(" ", text)
+    last = max((m.start() for m in re.finditer(rf"(?<!\d)0*{int(number)}(?!\d)", text)), default=-1)
+    return any(m.start() <= last < m.end() for m in LEFT_OUT_RE.finditer(text))
+
+
 def explicit_order(text: str, number: str) -> str:
     """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
     opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
@@ -709,6 +723,8 @@ def explicit_order(text: str, number: str) -> str:
     quote)."""
     flat = text.translate(APOSTROPHES)
     n = number.lstrip("0") or "0"
+    if left_out(flat, n):
+        return ""
     only_this = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(flat)} == {n}
     for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(flat)):
         restated = RESTATED_ORDER_RE.search(s)

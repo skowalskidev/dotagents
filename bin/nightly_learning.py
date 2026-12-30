@@ -1059,7 +1059,7 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
   with `config_repair.py fault decision-<id> "<what differs>"`. Unread is no match.
 - Orders between agents: `python3 ~/.agents/bin/decision_owner.py read 20` prints messages of the day. One fresh subagent (small tier) answers for each:
   does it stop, start, place or reorder work its sender doesn't own (`agent_roles.py owner`), past that owner? Count each yes with
-  `decision_owner.py missed <kind>`; a form it found twice is a fault for `config_repair.py`, and so is a normal message that was held.
+  `decision_owner.py missed <kind>`; a form it found twice is a fault for `config_repair.py`, and so is a remark on a normal message.
 - Finished repairs: land each clean `config-update/repair-*` branch (bin/config_repair.py made it) as its own unit, after reading its diff.
   Trials: `python3 ~/.agents/bin/config_repair.py brake`. While it prints a reason, land repairs only; else at most one new trial,
   with its `trials/<name>.json`, then `config_repair.py trial start trials/<name>.json`.
