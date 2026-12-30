@@ -3,7 +3,7 @@
 
 Any number of owners hold a heavy lease at once, one lease per owner, and at most
 MAX_BOOTED_SIMULATORS simulator is claimed, leased or booted machine-wide. A priority owner named
-by `prioritize`, or an item ordered first, gets more of a busy processor (step_nice) and stops nobody. Proven session workers share
+by `prioritize`, or an item ordered first, gets more of a busy processor (step_share) and stops nobody. Proven session workers share
 its priority under their own --owner. Load, a busy processor, the number of steps, swap and memory pressure refuse no start: the
 machine shares itself (Simon, 30 Dec 2026). What a machine can't do by itself still holds a step (start_reason): his sleep
 order, the provider's own answer, on Linux available memory under the kernel's edge (machine_allocator.memory_edge_reason),
@@ -35,6 +35,7 @@ import json
 import math
 import os
 import re
+import resource as usage_of
 import secrets
 import shutil
 import shlex
@@ -52,7 +53,8 @@ TIMEOUT = 124
 SWAP_VOLUME = "/System/Volumes/VM"  # where macOS keeps its swap files
 DISK_FLOOR_GIB = 10  # less free there is nearly full: swap grows in 1 GiB files (16 of them on 29 Dec 2026)
 PROBE_TRIES = 3  # a teardown asks the process table this often before it gives up
-MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib")
+MEMORY_KEYS = ("memory_pressure_level", "mem_available_gib", "psi_memory_some10", "swap_total_gib", "swap_free_gib",
+               "psi_memory_full10", "swap_io_mib_s")
 LEASE_SLOT = "lease.json"
 SECOND_SLOT = "priority-lease.json"  # file name kept so leases already on disk stay valid
 MAX_BOOTED_SIMULATORS = 1  # the one simulator ceiling: claimed, leased or booted, all sessions
@@ -106,6 +108,7 @@ class GateError(Exception):
 class Busy(GateError):
     """Deferred, exit 75. `kind` names a cap refusal and `first` what runs before it, for the log row."""
     kind = first = None
+    memory = False  # what is missing is memory
     wait_kind = None
 
     def waiting(self, kind):
@@ -1091,15 +1094,15 @@ BACKGROUND_RECHECK_SECONDS = 180
 
 def background_wait(what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, waits_dir=None):
     """Hold background work (a config suite) while his sleep order holds this machine, with a wait beacon (bin/wait_beacon.py);
-    Busy once max_seconds pass. Nothing else holds it: it runs at low QoS. Returns True when it waited."""
+    Busy once max_seconds pass. Returns True when it waited."""
     import machine_allocator
-    quiet = lambda: machine_allocator.quiet_active(machine_allocator.read_hold())  # noqa: E731
-    if not quiet():
+    quiet = lambda: "machine quiet by verified sleep order" if machine_allocator.quiet_active(machine_allocator.read_hold()) else None  # noqa: E731
+    reason, start = quiet(), time.monotonic()
+    if not reason:
         return False
-    reason, start = "machine quiet by verified sleep order", time.monotonic()
     print("%s waits: %s; up to %d min" % (what, reason, round(max_seconds / 60)), file=sys.stderr, flush=True)
     with wait_beacon.Beacon(what, every=recheck, until=time.time() + max_seconds, directory=waits_dir) as beacon:
-        while quiet():
+        while reason := quiet():
             beacon.beat(reason)
             left = max_seconds - (time.monotonic() - start)
             if left <= 0:
@@ -2008,7 +2011,7 @@ def reclaim_under_pressure(root, memory=False):
         lines = ["stack sweep skipped: %s" % exc]
     if memory and PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
         try:
-            out = subprocess.run([sys.executable, str(PARK), "auto"], capture_output=True, text=True,
+            out = subprocess.run([sys.executable, str(PARK), "auto", "--room"], capture_output=True, text=True,
                                  timeout=120, check=False)
             lines += [line for line in out.stdout.splitlines() if line.strip()]
         except (OSError, subprocess.SubprocessError) as exc:
@@ -2091,7 +2094,7 @@ def handoff_stacks(root, owner, workspace, now=None):
     return lines
 
 
-def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
+def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False, room=None):
     if not OWNER.fullmatch(owner):
         raise GateError("owner must be 1-80 safe label characters")
     if not Path(workspace).is_absolute() or ".." in Path(workspace).parts:
@@ -2108,6 +2111,7 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
             swept += stack_sweep(True, exclude=workspace, leases=leases, at_cap=True)
             running = observe_stacks()
         admission_guard("stack start")
+    reading = room_reading(root, room) if room else None
     with locked(root):
         running = observe_stacks()
         leases = read_stack_leases(root)
@@ -2118,6 +2122,8 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False):
             if len(others) >= ceiling and load_counts_io() and (usage or {}).get("stacks"):
                 raise Busy("stack start deferred: %d of %d local dev stacks in use: %s; stop one you own, or retry "
                            "when one stops" % (len(others), ceiling, "; ".join("%s (%s)" % item for item in sorted(others.items()))))
+            if room:
+                take_room(root, room, reading)
         leases = {ws: lease for ws, lease in leases.items() if ws in stacks_in_use(leases, running)}
         before = leases.get(workspace) or {}
         leases[workspace] = {"owner": owner, "created": time.time()}
@@ -2142,14 +2148,27 @@ def stack_start(root, owner, workspace, hours, keep_previous, command):
     workspace = canonical_workspace(workspace)
     secure_root(root)
     held = workspace in read_stack_leases(root)
-    for line in stack_acquire(root, owner, workspace, hours, keep_previous):
-        print(line)
-    print("stack lease held for %s, kept for %g hours" % (workspace, hours), flush=True)
+    room, deadline = ask_room(root, "stack", owner, STACK_GIB_EACH, 1), time.monotonic() + MAX_WAIT_MIN * 60
     try:
+        while True:
+            room["row"]["rank"] = ROOM_RANK[step_share(root, command, owner)[0]]
+            try:
+                lines = stack_acquire(root, owner, workspace, hours, keep_previous, room)
+                break
+            except Busy as exc:
+                if exc.kind != "room" or time.monotonic() >= deadline:
+                    raise
+                print("capacity waiting: %s" % exc, file=sys.stderr)
+                time.sleep(RETRY_SECONDS)
+        for line in lines:
+            print(line)
+        print("stack lease held for %s, kept for %g hours" % (workspace, hours), flush=True)
         code = subprocess.run(command, cwd=workspace, check=False).returncode
     except OSError as exc:
         print("stack start command did not run: %s" % exc.strerror, file=sys.stderr)
         code = 127
+    finally:
+        leave_room(room)
     if code and not held and workspace not in observe_stacks():
         stack_release(root, workspace)
         print("stack did not start; lease released", file=sys.stderr)
@@ -2427,6 +2446,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
     if admission is None:  # run_command asked before it took any lock
         admission_guard("simulator" if simulator else "heavy step")
     reap_dead_leases(root)
+    room = (admission or {}).get("room")
+    reading = room_reading(root, room) if room else None
     with locked(root):
         if not compute_only and (legacy_slot_dir() / "slot.d").exists():
             raise Busy("legacy native slot exists; inspect its holder before migration")
@@ -2471,6 +2492,8 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
             hints = ["%s: %s" % (udid, hint) for udid, hint in ((udid, reclaim_hint(root, held, udid)) for udid in booted) if hint]
             raise Busy("heavy slot unavailable: booted simulators %s; inspect their owner and shut them down before acquiring%s"
                        % (",".join(booted), "".join("; " + hint for hint in hints)))
+        if room:
+            take_room(root, room, reading)
         lease = {"owner": owner, "pid": pid, "pid_start": start,
                  "simulator": simulator.upper() if simulator else None,
                  "token": secrets.token_hex(32), "created": time.time(),
@@ -2479,6 +2502,138 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
         write_hold(root, lease["token"], held=child_pending)  # a supervised run stays; a bare acquire does not
         write_state(root, lease, slot)
         return lease["token"]
+
+
+ROOM_PREFIX = "room-"  # one record per run that asks or runs, locked by its program: it ends with it, however that ends
+ROOM_RANK = {"live": 0, "high": 1, "normal": 2, "low": 3}
+SAMPLE_SECONDS = 15
+FIRST_STARTS_S = 15 * 60  # the first of the line starts after this long whatever the machine says: one at a time harms little
+AGE_S = 3600  # and a run that waited this long counts one level higher, up to normal, so none waits for ever
+
+
+def used_by(pids):
+    """{pid: (GiB, cores)} that each program and all it started use now: no names, no arguments. {} when ps fails."""
+    try:
+        listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,rss=,pcpu="], capture_output=True, text=True, timeout=5, check=False).stdout
+        rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100) for f in map(str.split, listed.splitlines()) if len(f) == 4}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    under, out = {}, {}
+    for pid, row in rows.items():
+        under.setdefault(row[0], []).append(pid)
+    for top in pids:
+        tree = [top]
+        for pid in tree:
+            tree += under.get(pid, ())
+        out[top] = tuple(sum(rows[pid][n] for pid in tree if pid in rows) for n in (1, 2))
+    return out
+
+
+def rooms(root, own=None):
+    """The other runs that ask or run now. A record whose program ended is removed, one that still waited only WAIT_SECONDS later: until
+    then the same run may ask again and take its place back (ask_room). Call under `locked`."""
+    out = []
+    for path in Path(root).glob(ROOM_PREFIX + "*"):
+        if path == own:
+            continue
+        fd = secure_open(path)
+        try:
+            row = None
+            try:
+                row = json.loads(os.read(fd, 1025))
+            except ValueError:
+                pass
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not row or row["runs"] or time.time() - os.fstat(fd).st_mtime > WAIT_SECONDS:
+                path.unlink()
+        except BlockingIOError:
+            if row:
+                out.append(row)
+        finally:
+            os.close(fd)
+    return out
+
+
+def ask_room(root, kind, owner, gib=None, cores=None):
+    """A run's own record. What it needs comes from measured runs of its kind (finish_time.need). When the same step waited until a
+    moment ago and gave up or was killed, it takes that place in the line back."""
+    import finish_time
+    asked, what = time.time(), "%s by %s" % (kind, owner)
+    for path in Path(root).glob(ROOM_PREFIX + "*"):
+        try:
+            with open(path) as old:
+                row = json.load(old)
+                if row["what"] == what and not row["runs"] and time.time() - path.stat().st_mtime < WAIT_SECONDS:
+                    fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)  # its program has ended
+                    asked = row["asked"]
+                    path.unlink()
+                    break
+        except (OSError, ValueError, KeyError):
+            continue
+    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl")
+    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
+                                            "runs": False, "pid": os.getpid(), "what": what}}
+
+
+def leave_room(room):
+    if room and room["fd"] is not None:
+        if room["row"]["runs"]:
+            room["path"].unlink(missing_ok=True)
+        os.close(room["fd"])  # of one that never started it stays: its place in the line (rooms)
+
+
+def room_reading(root, room):
+    """(memory reading, idle cores) for one decision, read before any lock. Number 1 needs none; a run alone here needs no idle time."""
+    if room["row"]["rank"] < 2:
+        return {}, None
+    alone = not load_counts_io() and all(path == room["path"] for path in Path(root).glob(ROOM_PREFIX + "*"))
+    try:
+        idle = None if alone else sample_host()[0] / 100 * (os.cpu_count() or 1)
+    except ProbeFailed:
+        idle = None
+    return memory_now(), idle
+
+
+def take_room(root, room, reading):
+    """Start this run or raise Busy: as Kubernetes, Slurm and Nomad do, it keeps what it needs free from the moment it starts, because
+    the load of a start shows only later (31 Dec 2026: three heavy starts within seconds, load 718). It starts when its need fits
+    beside what runs, what the others that run still have to take, what everyone before it in the line needs, so small runs
+    never slip past a big one, and on a Mac his share. While the kernel says the machine chokes nothing but number 1 starts. Every run
+    starts in the end: number 1 at once, the first of the line when nothing else runs (on a Mac after FIRST_STARTS_S at the
+    latest), and waiting makes a run first (AGE_S). Call under `locked`."""
+    import machine_allocator
+    row, (memory, idle), now = room["row"], reading, time.time()
+
+    def place(r):
+        return (r["rank"] if r["rank"] < 2 else max(2, r["rank"] - int((now - r["asked"]) // AGE_S)), r["asked"])
+    others = rooms(root, room["path"])
+    before = [r for r in others if not r["runs"] and place(r) < place(row)]
+    running = [r for r in others if r["runs"]]
+    why, memory_short, share = None, True, machine_allocator.HIS_SHARE if load_counts_io() else (0, 0)
+    if row["rank"] >= 2 and (running or before or now - row["asked"] < FIRST_STARTS_S):
+        why = machine_allocator.stall_reason(memory)
+        if not why and (running or before or any(share)):
+            use = used_by([r["pid"] for r in running]) if running else {}
+            free = [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
+                max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running)
+                for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
+            memory_short = free[0] is not None and free[0] < row["gib"]
+            if memory_short or free[1] is not None and free[1] < row["cores"]:
+                why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", " and ".join(
+                    "%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores"))))
+    row["runs"] = not why
+    if room["fd"] is None:
+        room["fd"] = secure_open(room["path"])
+        fcntl.flock(room["fd"], fcntl.LOCK_EX)
+    data = json.dumps(row).encode()
+    os.pwrite(room["fd"], data, 0)
+    os.ftruncate(room["fd"], len(data))
+    if why:
+        names = ["; %s: %s" % (word, ", ".join(r["what"] for r in sorted(rows, key=place)))
+                 for word, rows in (("before it", before), ("running", running)) if rows]
+        busy = cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:])
+        busy.memory = memory_short and not before  # only then does a parked chat help this one
+        raise busy.waiting("slot")
 
 
 def drop_hold(root, token):
@@ -2810,22 +2965,25 @@ HEAVY_NICE = 10  # leased heavy commands run below interactive work (the Orchest
 LOW_NICE = 19  # and other work's below those of the item that goes first: a busy processor serves it first, an idle one both
 
 
-def step_nice(root, command, owner, level=None):
-    """The nice value of a step: LOW_NICE for low work, and for any other while an item ordered first or a named priority it is
-    no part of stands. A record that cannot be read lowers nothing."""
+def step_share(root, command, owner, level=None):
+    """(level, nice value) of a step: LOW_NICE for low work, and for any other while an item ordered first or a named priority it
+    is no part of stands. Between the groups of Linux the level counts (memory_scope). A record that cannot be read lowers nothing."""
     try:
         import machine_allocator
         hold = machine_allocator.read_hold() or {}
         level, _ = machine_allocator.step_priority(level, hold, os.getcwd(), os.environ.get("HC_TERMINAL_ID"), os.environ, command, owner)
         if machine_allocator.urgent(level):
-            return HEAVY_NICE
-        if level == "low" or hold.get("first") and (hold.get("first_until") or 0) > time.time():
-            return LOW_NICE
-        with locked(root):
-            priority = read_priority(root)
-        return LOW_NICE if priority and not priority_matches(priority, owner) else HEAVY_NICE
+            return level, HEAVY_NICE
+        yields = hold.get("first") and (hold.get("first_until") or 0) > time.time()
+        try:
+            with locked(root):
+                priority = read_priority(root)
+            yields = yields or priority and not priority_matches(priority, owner)
+        except StateLockBusy:
+            pass  # another run asks at this moment: the level still counts
+        return level, LOW_NICE if yields or level == "low" else HEAVY_NICE
     except Exception:  # noqa: BLE001 - an order of the processor never costs a step its start
-        return HEAVY_NICE
+        return "normal", HEAVY_NICE
 
 
 SCOPE_PROBE = None  # tests: True/False instead of probing systemd-run --user
@@ -2845,12 +3003,12 @@ def user_scope_works():
         return False
 
 
-def memory_scope(command, ram_gib=None):
+def memory_scope(command, ram_gib=None, level="normal"):
     """On Linux, run a leased heavy command inside its own cgroup v2 scope with MemoryHigh/MemoryMax/MemorySwapMax
     from machine_allocator.job_memory_limits, so a runaway job is throttled and then OOM-killed alone instead of
     taking the box (2026-12-11: three suites on asus, 7 GiB, OOM-killed npm ci). systemd-run --scope runs the
     command synchronously in the caller's process (https://www.freedesktop.org/software/systemd/man/latest/systemd-run.html),
-    so its pid and process group stay the lease's. macOS and a Linux without a user manager run it unchanged."""
+    so its pid and process group stay the lease's. The scope also carries the level's share of a busy processor. macOS and a Linux without a user manager run it unchanged."""
     if not user_scope_works():
         return command
     import machine_allocator
@@ -2858,17 +3016,20 @@ def memory_scope(command, ram_gib=None):
         info = host_platform._meminfo() if Path("/proc/meminfo").exists() else {}
         ram_gib = host_platform._gib(info.get("MemTotal")) or 0
     limits = machine_allocator.job_memory_limits(ram_gib)
-    props = []
+    weight = machine_allocator.CPU_WEIGHT[level]
+    props = ["-p", "CPUWeight=%d" % weight] if weight != 100 else []
     for key in ("MemoryHigh", "MemoryMax", "MemorySwapMax"):
         props += ["-p", "%s=%dM" % (key, int(limits[key] * 1024))]
     return ["systemd-run", "--user", "--scope", "-q", "--collect", *props, "--", *command]
 
 
-def launch_granted(command, read_fd, legacy_fds=(), env=None, nice=HEAVY_NICE):
-    """Start the granted command at `nice` (step_nice): full speed on an idle host, behind interactive work on a
-    busy one. Not `taskpolicy -b`/utility QoS: those throttle I/O and keep a build on efficiency cores even
-    when the host is idle. On Linux it runs inside its own memory-limited scope (memory_scope)."""
-    command = memory_scope(command)
+def launch_granted(command, read_fd, legacy_fds=(), env=None, share=("normal", HEAVY_NICE)):
+    """Start the granted command with its `share` (step_share): full speed on an idle host, behind interactive work on a
+    busy one. On a Mac lower work runs in the utility class, as the config tests do: what he does goes before it, on the disk too. On Linux it runs inside its own memory-limited scope (memory_scope)."""
+    level, nice = share
+    command = memory_scope(command, level=level)
+    if level not in ("live", "high") and os.path.exists("/usr/sbin/taskpolicy"):
+        command = ["/usr/sbin/taskpolicy", "-c", "utility", *command]
     if os.path.exists("/usr/bin/nice"):
         command = ["/usr/bin/nice", "-n", str(nice), *command]
     return subprocess.Popen([sys.executable, "-c", GRANT_LAUNCHER, str(read_fd),
@@ -2961,7 +3122,7 @@ def stage_command(root, seconds, command):
         if bridge_paths(root) and not legacy_fds and slot == LEASE_SLOT:
             raise GateError("stage would lose the legacy lock bridge")
         hold = join_hold(root, token)
-        child = launch_granted(command, read_fd, legacy_fds if hold is None else (*legacy_fds, hold))
+        child = launch_granted(command, read_fd, legacy_fds if hold is None else (*legacy_fds, hold), share=step_share(root, command, None))
         os.close(read_fd)
         read_fd = -1
         if interrupted[0] is None:
@@ -3045,7 +3206,12 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
         command = command[1:]
     if not command:
         raise GateError("run requires a foreground command after --")
-    admission = {}
+    share = step_share(root, command, owner, level)  # asked again at every try: "this first" moves a waiting run up
+    if "room" not in metrics:
+        import finish_time
+        metrics["room"] = ask_room(root, finish_time.kind_of(command), owner)
+    metrics["room"]["row"]["rank"] = ROOM_RANK[share[0]]
+    admission = {"room": metrics["room"]}
     token = acquire(root, owner, os.getpid(), simulator, child_pending=True, allow_bridge=True,
                     second_slot_only=second_slot_only, compute_only=resource == "compute", admission=admission)
     owner = admission["owner"]
@@ -3071,8 +3237,8 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             child_env["LOCAL_CAPACITY_RUN_ROOT"] = str(root)
             child_env["LOCAL_CAPACITY_LEGACY_FDS"] = ",".join(str(fd) for fd in legacy_fds)
             child_env["LOCAL_CAPACITY_RESOURCE"] = resource
-            child = launch_granted(command, read_fd, (*legacy_fds, HELD[token]), child_env,
-                                   step_nice(root, command, owner, level))
+            child_env["AGENT_TASK_PRIORITY"] = share[0]  # its stages, each in a scope of its own, keep the level
+            child = launch_granted(command, read_fd, (*legacy_fds, HELD[token]), child_env, share)
         except OSError:
             os.close(write_fd)
             raise
@@ -3094,7 +3260,11 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
         finally:
             os.close(write_fd)
         deadline = metrics["start"] + max_seconds
+        sample = metrics["start"] + SAMPLE_SECONDS
         while True:
+            if time.monotonic() >= sample:
+                sample = time.monotonic() + SAMPLE_SECONDS
+                metrics["gib"] = max(metrics.get("gib", 0), used_by([os.getpid()]).get(os.getpid(), (0,))[0])
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
                 interrupted[0] = signal.SIGTERM
@@ -3169,8 +3339,10 @@ def wait_breakdown(metrics, waited):
                 startup_seconds=round(max(0, waited - sum(sleeps.values())), 3))
 
 
-def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=WAIT_SECONDS,
+def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=None,
                 resource="native", why=None, level=None):
+    room_seconds = MAX_WAIT_MIN * 60 if wait_seconds is None else wait_seconds  # a place in the line is kept, not asked for again
+    wait_seconds = WAIT_SECONDS if wait_seconds is None else wait_seconds
     if not math.isfinite(wait_seconds) or wait_seconds < 0 or wait_seconds > MAX_WAIT_MIN * 60:
         raise GateError("--wait-min must be 0..%d minutes (got %g); for a longer wait, rerun at the next task "
                         "boundary" % (MAX_WAIT_MIN, wait_seconds / 60))
@@ -3204,11 +3376,13 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                             code = BUSY
                 break
             except Busy as exc:
-                if "deferred: " in str(exc) and not metrics.get("reclaimed"):
-                    metrics["reclaimed"] = True
-                    for line in reclaim_under_pressure(root, memory="available memory" in str(exc)):
+                memory = exc.memory or "available memory" in str(exc)
+                if "deferred: " in str(exc) and memory not in metrics.setdefault("reclaimed", []):  # once, and once more when it is memory
+                    metrics["reclaimed"].append(memory)
+                    for line in reclaim_under_pressure(root, memory=memory):
                         print("capacity reclaim: %s" % line, file=sys.stderr)
-                remaining = deadline - time.monotonic()
+                in_line = (metrics.get("room") or {}).get("fd") is not None  # its place holds whatever keeps it now, a lock another reads too
+                remaining = (metrics["requested"] + room_seconds if in_line else deadline) - time.monotonic()
                 if exc.kind and not metrics.get("logged"):
                     metrics["logged"] = True
                     log_refusal(exc, wait_seconds)
@@ -3227,7 +3401,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
             telemetry(root, event="result", owner=owner, result=code, **run_estimate(root, command, owner), **(why or {}),
                       lease_lost=int(metrics.get("lost", False)), wait_seconds=round(metrics.get("wait", 0), 3), refused_seconds=round(metrics.get("refused", 0), 3),
                       wait_breakdown=wait_breakdown(metrics, metrics.get('wait', 0)),
-                      hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0)
+                      hold_seconds=round(time.monotonic() - metrics["start"], 3) if "start" in metrics else 0, **step_use(metrics))
         except GateError:
             print("capacity telemetry could not be written", file=sys.stderr)
         if metrics["starter"] is not None:
@@ -3238,12 +3412,24 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
             waited = metrics.get('wait', time.monotonic() - metrics['requested'])
             telemetry(root, event="deferred", owner=owner, result=BUSY,
                       wait_seconds=round(waited, 3), reason=str(exc)[:120],
+                      **({"asked": metrics["room"]["row"]["asked"]} if (metrics.get("room") or {}).get("fd") is not None else {}),
                       wait_breakdown=wait_breakdown(metrics, waited))
         except GateError:
             pass
         raise
     finally:
+        leave_room(metrics.get("room"))
         let_go(metrics.get("token"))  # only after the cleanup: a lock freed earlier would let another reader take the lease
+
+
+def step_use(metrics):
+    """{gib, cores} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step."""
+    if "start" not in metrics:
+        return {}
+    done = usage_of.getrusage(usage_of.RUSAGE_CHILDREN)
+    biggest = done.ru_maxrss / (1024 ** 3 if sys.platform == "darwin" else 1024 ** 2)
+    return {"gib": round(max(metrics.get("gib", 0), biggest), 2),
+            "cores": round((done.ru_utime + done.ru_stime) / max(.1, time.monotonic() - metrics["start"]), 2)}
 
 
 def step_words(command, owner):
@@ -3371,12 +3557,12 @@ def main(argv=None):
     run_parser.add_argument("--owner", required=True)
     run_parser.add_argument("--simulator")
     run_parser.add_argument("--max-min", type=float, default=60)
-    run_parser.add_argument("--wait-min", type=float, default=WAIT_SECONDS / 60,
-                            help="retry admission every 10 seconds for up to this many minutes (default 5, max %d; 0 is immediate)" % MAX_WAIT_MIN)
+    run_parser.add_argument("--wait-min", type=float,
+                            help="retry admission every 10 seconds for up to this many minutes (default 5, and %d for room; max %d; 0 is immediate)" % (MAX_WAIT_MIN, MAX_WAIT_MIN))
     run_parser.add_argument("--resource", choices=("native", "compute"), default="native",
                             help="compute asserts no native/simulator/shared-service use; reserves a native lane and takes no legacy mutex")
     run_parser.add_argument("--priority", choices=("live", "high", "normal", "low"),
-                            help="this step's share of a busy processor (step_nice); default: AGENT_TASK_PRIORITY, the "
+                            help="this step's share of a busy processor (step_share); default: AGENT_TASK_PRIORITY, the "
                             "worker's row in the hold file, else normal")
     for name in ("--here", "--long"):
         run_parser.add_argument(name, metavar="WHY", help="a reason for the step's row; nothing asks for it")
@@ -3530,7 +3716,7 @@ def main(argv=None):
             if held:
                 return held
             return run_command(root, args.owner, args.simulator, args.command, args.max_min * 60,
-                               args.wait_min * 60, args.resource,
+                               None if args.wait_min is None else args.wait_min * 60, args.resource,
                                {k: (getattr(args, k) or "advised")[:200] for k in ("here", "long") if getattr(args, k) or k in said},
                                args.priority)
         elif args.action == "stage":

@@ -300,15 +300,19 @@ def fresh(reading, ts):
     return bool(reading) and ts - reading['at'] <= READING_S
 
 
+BRIEF_BASE = re.compile(r'\b(?:base[ds]?(?: on)?|on top of|stacked on|after|needs|blocked by|behind)\s+(?:PR\s*)?#\d+', re.I)
+
+
 def job_pr(job, known):
-    """The open pull request a job is about, '' when it is about none. A list that was never read takes the job's word."""
+    """The open pull request a job is about, '' when it is about none. A list that was never read takes the job's word. One that its brief only waits
+    for or builds on is not its own: a new job took the value and the place of the pull request it was based on (31 Dec 2026)."""
     label, brief = job.get('label') or '', job.get('brief') or ''
     named = [n for n in [row_pr(job), *named_prs(label), *named_prs(job.get('name'))] if n]
     got = prs_of(job.get('cwd') or job.get('project_root'), known)
     if not got:
         return named[0] if named else ''
     numbers = got['prs']
-    held = [n for n in named if n in numbers] or worker_prs(label, {}, brief, None, numbers, {})
+    held = [n for n in named if n in numbers] or worker_prs(label, {}, BRIEF_BASE.sub(' ', BRIEF_WAITS.sub(' ', brief)), None, numbers, {})
     if held:
         return held[0]
     branches = checkouts(brief, job.get('cwd'))
@@ -421,9 +425,8 @@ def order_line(order):
 
 def first_items(ts=None, known=None):
     """The up to three open pull requests that go before all other work, best first: [{pr, branch, head, why}], with ordered when his
-    merge word for it is logged. A production break
-    or money fault, then the lead's written order (what he named first stands there), then the largest known effect on buyers.
-    One without a number is never first by itself."""
+    merge word for it is logged. A production break or money fault, then his one list (bin/priorities.py). While no list can be read: the lead's
+    written order, then the largest known effect on buyers. One without a number is never first by itself."""
     ts = now_ts() if ts is None else ts
     known, order, found = known_prs() if known is None else known, lead_order(ts), []
     said, roots, parked = {}, {}, alloc.read_parked()
@@ -436,12 +439,19 @@ def first_items(ts=None, known=None):
     for root in [order.get('root'), *(r.get('project_root') for r in parked)]:
         if root:
             roots.setdefault(repo_at(root, known), root)
+    places = listed_places()
     for row in parked:
         if row.get('past_queue') in BREAKS:
             number = job_pr(row, known)
             pr = (prs_of(row.get('cwd') or row.get('project_root'), known) or {'prs': {}})['prs'].get(number)
             if pr:
                 add(number, pr, str(row['past_queue']), row.get('project_root'))
+    if places:   # his one list has the order; what is written below stands in for it only while no list can be read
+        for n, repo, number in sorted((n, repo, ref[1:]) for repo, got in places.items() for ref, n in got.items() if ref[:1] == '#'):
+            pr = (known.get(repo) or {'prs': {}})['prs'].get(number)
+            if pr:
+                add(number, pr, 'number %d of all open work' % n, roots.get(repo))
+        return found
     got = known.get('') or known.get(order.get('repo')) or {'at': 0, 'prs': {}}
     for number in order.get('prs', ()):
         pr = got['prs'].get(number)
@@ -519,7 +529,29 @@ def nearly_merged(pr):
     return bool(checks) and not pr.get('isDraft') and not pr_status.failed_checks(pr) and len(waiting) <= 1
 
 
-def value_of(job, known, order, ts, aged=True, values=None):
+LIST_FRESH_S = 300  # a write from this machine is seen at once (bin/priorities.py call), one from another machine after this long
+
+
+def listed_places():
+    """{repository: {'#12' or a row's label: n}}: the one order of all open work (bin/priorities.py), {} while there is none."""
+    import config_db
+    import priorities
+    if config_db.of_a_test():
+        return {}
+    try:
+        return priorities.ranks(Path(__file__).resolve().parent.parent, LIST_FRESH_S)
+    except Exception:  # noqa: BLE001 - without the list the queue still has its own order
+        return {}
+
+
+def place_of(job, number, repo, places):
+    """Where the list puts this row, None when it does not know it. A row about a pull request has that one's place, unless it stands there itself."""
+    label = job.get('label') or ''
+    own = [got[label] for name, got in places.items() if label in got and (name == repo or repo not in places)]
+    return min(own) if own else (places.get(repo) or {}).get('#' + number) if number else None
+
+
+def value_of(job, known, order, ts, aged=True, values=None, places=None):
     """(sort key, why in a few words). Key: a production break or money fault; the lead's written order, then his other words (a
     merge word, a test he waits for, a date); a known effect on buyers; a sales step without one; no sales effect. Within each:
     (effect on buyers + time pressure + risk + waiting) / work left, then age. aged False leaves the waiting out."""
@@ -554,8 +586,11 @@ def value_of(job, known, order, ts, aged=True, values=None):
     score = round((points + (min(10, waited / 12) if aged else 0)) / left, 2)
     his = job.get('merge_lane') or job.get('past_queue') in ('his-word', 'deadline') or agent_roles.walk_setup(text)
     lane, spot = (4 if level == 'low' else 1 if his else 2 if kind in ('measured', 'estimate') else 3 if kind == 'step' else 4), 99 if his else 0
+    place = place_of(job, number, repo_at(job.get('cwd') or job.get('project_root'), known), listed_places() if places is None else places)
     if level == 'live':
         lane, why = 0, [str(job.get('past_queue') or 'live')] + why
+    elif place:
+        lane, spot, why = 1, place, ['number %d of all open work' % place] + why
     elif number in order.get('prs', ()) and repo_at(
             job.get('cwd') or job.get('project_root'), {order['repo']: order}) == order['repo']:
         lane, spot = 1, order['prs'].index(number)
@@ -565,8 +600,8 @@ def value_of(job, known, order, ts, aged=True, values=None):
 
 def by_value(rows, ts, known=None):
     """[(row, key, why)], what goes first on top: the one order every start, reminder and status line uses."""
-    known, order, values = known_prs() if known is None else known, lead_order(ts), written_values()
-    return sorted(((r, *value_of(r, known, order, ts, values=values)) for r in rows), key=lambda item: item[1])
+    known, order, values, places = known_prs() if known is None else known, lead_order(ts), written_values(), listed_places()
+    return sorted(((r, *value_of(r, known, order, ts, values=values, places=places)) for r in rows), key=lambda item: item[1])
 
 
 def at_work(term):
@@ -1318,7 +1353,6 @@ def waits_for(machines, loads, ts):
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     """The first row by value that can start now."""
     import worker_launch
-    wants_mac = alloc.mac_waits(rows)
     reasons, held, first = [], [], None
     known = known_prs()
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
@@ -1345,14 +1379,13 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                 continue
             task['machine'] = name
         if require_headroom or task.get('event_headroom'):
-            excluded = dict(task.get('_unavailable_checkouts') or {})
+            excluded = {}
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
                     busy = alloc.start_refusal(machine, loads[name])
                     if busy:
                         excluded[name] = busy
-            task['_unavailable_checkouts'] = excluded
-        task['mac_waits'] = wants_mac
+            task['_not_now'] = excluded
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.

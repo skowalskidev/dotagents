@@ -56,6 +56,7 @@ import uuid
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import atomic_file  # noqa: E402
+import machine_allocator  # noqa: E402
 
 AREA = "config-repair"
 SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
@@ -384,6 +385,8 @@ def may_start():
     import config_home
     if not config_home.is_home()[0]:
         return "the home machine repairs"
+    if short := machine_allocator.share_short():
+        return "the Mac is his first: " + short
     begun = read("begun", 0)
     if not begun:
         begun = now()

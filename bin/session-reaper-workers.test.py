@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("reaper_workers", HERE / "session-reaper.py")
 r = importlib.util.module_from_spec(spec)
@@ -576,9 +577,30 @@ class OnePass(unittest.TestCase):
                                     stdout=subprocess.PIPE, text=True) for repo in ("/repo/a", "/repo/b")]
         self.assertEqual(sum(p.communicate(timeout=60)[0].count("sweep") for p in started), 1)
 
+    def test_a_pass_waits_for_simons_share_before_it_takes_the_turn_and_parking_waits_for_nothing(self):
+        order, free = [], [False]
+
+        def step_aside(what, seconds):
+            with open(self.state / "machine.lock", "a") as other:
+                r.fcntl.flock(other, r.fcntl.LOCK_EX | r.fcntl.LOCK_NB)  # raises when this pass holds the turn while it waits
+            order.append(("waits", seconds))
+            return free[0]
+        with patch.object(r.host_platform, "step_aside", side_effect=step_aside), patch.object(r, "docker_firewall", return_value={}), \
+                patch.object(r, "supervise"), patch.object(r, "pressure_park", side_effect=lambda event: order.append("parks") or {}), \
+                patch.object(r, "tick_passes", side_effect=lambda event: order.append("works") or []):
+            r.tick("MachineHealth")
+            self.assertEqual(order, ["parks", ("waits", 60), "works"], "its caller ends it after 125 s")
+            with r.machine_turn() as mine:
+                self.assertFalse(mine, "a pass that may not wait leaves the work to a later one")
+            with r.machine_turn(parks=True) as mine:
+                self.assertTrue(mine)
+            free[0] = True
+            with r.machine_turn() as mine:
+                self.assertTrue(mine)
+
     def test_a_tick_waits_for_its_turn_and_a_second_tick_does_not_queue_behind_it(self):
         with patch.object(r, "docker_firewall", return_value={}), patch.object(r, "supervise") as supervise, \
-                patch.object(r, "tick_passes", return_value=["done"]) as passes:
+                patch.object(r, "pressure_park", return_value={}), patch.object(r, "tick_passes", return_value=["done"]) as passes:
             busy = self.other_pass()
             self.after(1.5, busy.close)
             self.assertEqual(r.tick("Wake"), ["done"])

@@ -341,7 +341,6 @@ def place_worker_once(args, boundary):
         # The allocator retains its memory/thrash, subscription, readiness and boundary guards.
         task = {'boundary': boundary, 'kind': 'general', 'size': getattr(args, 'job', None) or machine_allocator.job_size(args.brief),
                 'stage': 'native' if needs == 'macos' else 'all', 'priority': priority,
-                'mac_waits': machine_allocator.mac_waits(machine_allocator.read_parked()),
                 'setup': bool(getattr(args, 'setup', False)), 'worker_name': args.name, 'role': getattr(args, 'role', None)}
         replaced = os.environ.get('WORKER_SUCCEEDS')  # the terminal this one takes over from frees its place
         if replaced:
@@ -361,6 +360,10 @@ def place_worker_once(args, boundary):
         for provider in providers:
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
+            named = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
+            if not result['placements'] and named and (override_reason(args, named) or not any(
+                    loads.get(m['name']) for m in machines if m is not named)):   # no other machine answers: the named one takes it
+                result = machine_allocator.place([named], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
@@ -923,13 +926,17 @@ def record(entry):
         return False
 
 
-def record_priority(args, boundary, now_ts=None):
-    """Record the started worker's priority (--priority, else its --label's class) so a capped machine's heavy-step
-    hold (machine_allocator.py hold-sync) lets its steps go first; matched on that machine by its checkout path."""
-    level = getattr(args, 'priority', None)
+def worker_level(args):
+    """The worker's priority: --priority, else its --label's class, else None."""
     label = getattr(args, 'label', None)
-    if not level and label:
-        level = machine_allocator.classify_priority(label, machine_allocator.merge_order_prs(os.getcwd()))[0]
+    return getattr(args, 'priority', None) or (
+        machine_allocator.classify_priority(label, machine_allocator.merge_order_prs(os.getcwd()))[0] if label else None)
+
+
+def record_priority(args, boundary, now_ts=None):
+    """Record the started worker's priority for its machine's hold file (machine_allocator.py hold-sync), matched there by its
+    checkout path. Its heavy steps know it from its start (AGENT_TASK_PRIORITY)."""
+    level, label = worker_level(args), getattr(args, 'label', None)
     if not level:
         return None
     now_ts = now_ts or time.time()
@@ -1582,6 +1589,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', *unset, 'AGENT_DELEGATED_WORKER=1',
                 'AGENT_WORKER_LAUNCH_ID=' + args.launch_id, 'AGENT_WORKER_ROLE=' + args.role,
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
+                *(['AGENT_TASK_PRIORITY=' + level] if (level := worker_level(args)) else []),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:

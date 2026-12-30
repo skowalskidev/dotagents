@@ -675,7 +675,7 @@ def test_a_scope_that_holds_everything_names_each_criterion():
         return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": catalog}), "")
     with tempfile.TemporaryDirectory() as tmp:
         root = str(Repo(tmp).config)
-        with patch.object(mod, "suite_host", return_value="box"), patch.object(mod, "calm_host", side_effect=lambda first: first), \
+        with patch.object(mod, "suite_host", return_value="box"), \
                 patch.object(mod, "github_first", return_value=False), patch.object(mod, "supports_exact_ids", return_value=True), \
                 patch.object(mod, "remote_somewhere", side_effect=lambda r, h, a, t: (h, remote(r, h, a, t))), \
                 patch.object(mod, "local_suite", local):
@@ -872,55 +872,51 @@ def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes
               f"mixed native output lost the timeout identity: {err.getvalue()}")
 
 
-def test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next():
-    lost = {}
-    with patch.dict(os.environ), patch.object(mod, "stolen", side_effect=lambda ssh: lost[ssh]), patch.object(mod, "refuses", return_value=None), \
-            patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "note"):
-        os.environ.pop("AGENT_LAND_SUITE_HOST", None)
-        for a, b, want in ((5, 5, "a"), (70, 5, "b"), (None, 5, "b"), (70, 80, "a"), (70, None, "a")):
-            lost.update(a=a, b=b)
-            check(mod.calm_host("a") == want, f"stolen {a} and {b}: ran on {mod.calm_host('a')}, not {want}")
-        check(mod.calm_host(None) is None, "a run here was sent away")
-        os.environ["AGENT_LAND_SUITE_HOST"] = "a"
-        lost.update(a=90, b=1)
-        check(mod.calm_host("a") == "a", "a machine named by hand was changed")
-    with patch.dict(os.environ), patch.object(mod, "stolen", return_value=5), patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "note"):
-        os.environ.pop("AGENT_LAND_SUITE_HOST", None)
-        with patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "a" else None):
-            check(mod.calm_host("a") == "b", "a machine that said no got the suite")
-        with patch.object(mod, "refuses", return_value="full, try again about 19:10"):
-            check(mod.calm_host("a") == "a", "with every machine like that the suite ran nowhere")
-        with patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "a" else None), patch.object(mod, "stolen", return_value=45):
-            check(mod.calm_host("a") == "b", "a slow machine is still before one that said no")
-    import machine_allocator
-    with patch.object(machine_allocator, "read_registry", return_value={"machines": [{"ssh": "a"}]}), \
-            patch.object(machine_allocator, "probe_load", side_effect=OSError) as asked:
-        check(not mod.refuses("a") and not mod.refuses("c") and asked.call_count == 1, "an unread or unknown machine refused a suite")
-        for room, want in (({"share": .5, "no": None}, "50% of its speed"), ({"share": .3, "no": "full, try again"}, "full"), ({"share": 1.0, "no": None}, ""), ({}, ""), ({"error": "OSError"}, "gave no answer")):
-            asked.side_effect, asked.return_value = None, {"room": room}
-            check((mod.refuses("a") or "").count(want) and bool(mod.refuses("a")) == bool(want), f"{room}: {mod.refuses('a')}")
-    said = lambda *lines: (lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "\n".join(lines), ""))  # noqa: E731
-    check(mod.stolen("x", said("cpu 100 0 0 100 0 0 0 0 0 0", "cpu 130 0 0 130 0 0 0 40 0 0")) == 40, "stolen time is misread")
-    check(mod.stolen("x", said("")) is None, "an empty answer counted as a reading")
+def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait():
+    """31 Dec 2026: a long run was sent to the slowest machine, and a second one elsewhere would have waited for it."""
+    import machine_allocator as alloc
+    def box(name, score):
+        return {"name": name, "ssh": name, "audit": {"os": "linux", "hardware": {"cores": 4, "ram_gib": 16, "physical_cores": 4, "max_mhz": score}}}
+    calm = {"load_per_core": .2, "cpu_idle_percent": 95, "steal_percent": 2, "mem_available_gib": 8, "swap_io_mib_s": 0}
+    full, gone = dict(calm, load_per_core=6.2, cpu_idle_percent=10), dict(calm, steal_percent=80, cpu_instant_steal_percent=80, cpu_average_window_s=300)
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_TASK_PRIORITY="", AGENT_TASK_LABEL="", HC_TERMINAL_ID=""), \
+            patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 1200), box("fast", 2600)]}), \
+            contextlib.redirect_stderr(io.StringIO()) as said:
+        root = str(Repo(tmp).config)
+        for level, fast, want in (("high", full, "fast"), ("normal", full, "slow"), ("normal", calm, "fast"), ("low", full, "slow"),
+                                  ("high", gone, "slow"), ("high", dict(calm, room={"no": "full, try again"}), "slow"), ("high", None, "slow")):
+            os.environ["AGENT_TASK_PRIORITY"] = level
+            with patch.object(alloc, "probe_load", side_effect=lambda m: fast if m["name"] == "fast" else calm):
+                got = mod.suite_order(root)
+            check(got[0] == want and len(got) == 2, f"{level}, the fast one {fast}: {got}")
+        with patch.object(alloc, "probe_load", return_value=calm):
+            seen, order = [], lambda level: os.environ.update(AGENT_TASK_PRIORITY=level) or mod.suite_order(root)
+            os.environ["AGENT_TASK_PRIORITY"] = "normal"
+            with mod.suite_lock(root, [], "fast"):
+                check(order("normal") == ["slow", "fast"], "a run went behind the one that is there while another machine was free")
+                check(order("high") == ["fast", "slow"], "a high run left the fastest machine for a suite")
+                with patch.object(mod, "server_suite", lambda _root, host, *_: seen.append(host)):
+                    mod.remote_suite(root, "fast", [], 1)  # high: beside it, at once
+                    os.environ["AGENT_TASK_PRIORITY"] = "normal"
+                    mod.remote_suite(root, "slow", [], 1)  # another machine: at once
+                    with patch.object(mod, "SUITE_LOCK_WAIT_S", 0):
+                        try:
+                            mod.remote_suite(root, "fast", [], 1)
+                        except mod.LockTimeout as why:
+                            seen.append("suite lock of fast" in str(why))
+            check(seen == ["fast", "slow", True], f"who ran beside whom: {seen}")
+        with patch.object(alloc, "probe_load", side_effect=OSError):
+            check(mod.suite_order(root) == ["slow", "fast"] and "no order (OSError)" in said.getvalue(), "an unread machine stopped the suite")
 
 
 def test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine():
     ran, answers = [], {}
-    with patch.dict(os.environ), patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "refuses", return_value=None), \
+    with patch.dict(os.environ), patch.object(mod, "suite_order", return_value=["a", "b"]), \
             patch.object(mod, "remote_suite", side_effect=lambda _root, ssh, *_: ran.append(ssh) or answers.get(ssh)):
         os.environ.pop("AGENT_LAND_SUITE_HOST", None)
         for answers, want, order in (({"a": "A"}, ("a", "A"), ["a"]), ({"b": "B"}, ("b", "B"), ["a", "b"]), ({}, ("a", None), ["a", "b"])):
             ran.clear()
             check(mod.remote_somewhere("/r", "a", [], 1) == want and ran == order, f"{answers}: asked {ran}")
-        ran.clear()
-        with patch.object(mod, "refuses", return_value="full, try again about 19:10"), patch.object(mod, "note"):
-            answers = {"b": "B"}
-            check(mod.remote_somewhere("/r", "a", [], 1) == ("b", "B") and ran == ["a", "b"], "the suite came to this machine while another one was left")
-        ran.clear()
-        with patch.object(mod, "remote_machines", return_value=["a", "b", "c"]), patch.object(mod, "note"), \
-                patch.object(mod, "refuses", side_effect=lambda ssh: "full, try again about 19:10" if ssh == "b" else None):
-            answers = {"b": "B", "c": "C"}
-            check(mod.remote_somewhere("/r", "a", [], 1) == ("c", "C") and ran == ["a", "c"], "a machine that said no was asked before a willing one")
         answers = {}
         os.environ["AGENT_LAND_SUITE_HOST"] = "a"
         ran.clear()
@@ -1272,13 +1268,13 @@ def test_a_landing_is_not_blamed_for_what_its_parent_had_broken():
 def test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github():
     with github_fixture() as fx:
         root, seen = str(fx.root), []
-        held = lambda *_, **__: seen.append(mod._SUITE_HELD)
+        held = lambda *_, **__: seen.append([p.name for p in Path(mod.common_dir(root)).glob("agent-config-suite.lock*") if mod.contested(p)])
         with patch.object(mod, "github_suite", held), patch.object(mod, "server_suite", held):
             mod.remote_suite(root, mod.GITHUB, [], 1)
-            mod.remote_suite(root, "box", [], 1)
+            mod.remote_suite(root, "me@box", [], 1)
             with mod.suite_lock(root, []):
-                mod.remote_suite(root, "box", [], 1)  # inside run_suite's own lock: no second one
-        check(seen == [False, True, True] and not mod._SUITE_HELD, f"held: {seen}")
+                held()
+        check(seen == [[], ["agent-config-suite.lock.me_box"], ["agent-config-suite.lock"]], f"held: {seen}")
 
 
 def test_a_criterion_red_before_the_range_reverts_nothing():
@@ -1710,43 +1706,23 @@ def test_load_timeout_criteria_are_retried_alone():
               f"a real failure must block after one named confirming rerun: {calls_of(calls3)}")
 
 
-def test_a_landing_takes_the_suite_lock_before_queued_validations():
-    """The convoy of 2026-12-10: a lander holding the landing lock waited 2 h for the suite lock while queued
-    validations kept winning it. While a landing holds SUITE_FIRST, a freed suite lock goes to the landing:
-    a validation that is already queued starts its suite only after the landing is done."""
+def test_a_landing_that_rechecks_waits_for_no_other_suite():
+    """The convoy of 2026-12-10: a lander holding the landing lock waited 2 h for the suite lock while queued validations kept
+    winning it. Every finished branch waits behind that lander, so its suite goes beside the one that is there."""
     with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        wt = repo.worktree("queued", "q.txt")
-        digest = repo.digest(wt)
-        common = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir"))
-        code = ("import fcntl, os, sys, time\n"
-                "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o600)\n"
-                "fcntl.flock(fd, fcntl.LOCK_EX); print('held', flush=True); time.sleep(float(sys.argv[2]))\n")
-        suite = subprocess.Popen([sys.executable, "-c", code, str(common / mod.SUITE_LOCK), "2"],
-                                 stdout=subprocess.PIPE, text=True)  # the suite already running
-        landing = subprocess.Popen([sys.executable, "-c", code, str(common / mod.SUITE_FIRST), "5"],
-                                   stdout=subprocess.PIPE, text=True)  # a landing waiting for the suite lock
-        for p in (suite, landing):
-            if p.stdout.readline().strip() != "held":
-                raise RuntimeError("fixture never took its lock")
-        landing_done = time.time() + 5
-        log = Path(tmp) / "suite.log"
-        result = repo.run(wt, "--reviewed", digest, STUB_SUITE_LOG=str(log))
-        suite.wait()
-        landing.wait()
-        starts = [float(ln.split()[-1]) for ln in log.read_text().splitlines() if ln.startswith("start")]
-        check(result.returncode == 0, f"landing first: the queued lander failed: {result.stderr}")
-        check(starts and starts[0] >= landing_done - 0.5,
-              f"landing first: the queued validation took the suite lock while a landing waited for it "
-              f"(started {starts[0] - landing_done if starts else 'never':} s before the landing finished)")
-
-
-def test_the_landing_lock_holder_rechecks_with_suite_priority():
-    """main() takes SUITE_FIRST together with the landing lock, so the re-check of a moved main is the one
-    suite caller that never defers."""
-    source = SCRIPT.read_text()
-    check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root)" in source,
-          "landing first: main() no longer takes SUITE_FIRST with the landing lock")
+        root = str(Repo(tmp).config)
+        with patch.dict(os.environ, AGENT_TASK_PRIORITY="", HC_TERMINAL_ID=""), patch.object(mod, "SUITE_LOCK_WAIT_S", 0), \
+                contextlib.redirect_stderr(io.StringIO()):
+            with mod.suite_lock(root, []):
+                with mod.landing_first(), mod.suite_lock(root, []):
+                    pass
+                try:
+                    mod.suite_lock(root, []).__enter__()
+                    check(False, "landing first: another validation ran beside the suite that holds this machine")
+                except mod.LockTimeout:
+                    pass
+    check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():" in SCRIPT.read_text(),
+          "landing first: main() no longer re-checks as the first one")
 
 
 LEASE_HOLDER = """import importlib.util, sys, time
@@ -1897,7 +1873,7 @@ def test_a_yielding_process_holds_no_lock():
         mod.subprocess.run = real
     check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
     source = SCRIPT.read_text()
-    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "nullcontext() if free else suite_lock("),
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "_suite_under_lock(root, extra, timeout)\n"),
                          ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
                          ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
         check(before in source and source.index(before) < source.index(lock),
@@ -2644,9 +2620,8 @@ def test_the_priority_turn_is_asked_only_when_work_starts_on_our_machines():
             with patch.dict(os.environ, env), patch.object(mod, "supports_exact_ids", return_value=True), \
                     patch.object(mod, "local_suite", local), patch.object(mod, "remote_suite", remote), \
                     patch.object(mod, "suite_host", return_value=server or "github"), \
-                    patch.object(mod, "calm_host", side_effect=lambda first: first), \
                     patch.object(mod, "remote_machines", return_value=[server] if server else []), \
-                    patch.object(mod, "refuses", return_value=None), contextlib.redirect_stderr(io.StringIO()):
+                    contextlib.redirect_stderr(io.StringIO()):
                 if held:
                     (capacity / "hold.json").write_text(SLEEP_ORDER)
                 try:
@@ -2866,8 +2841,7 @@ def test_github_comes_first_then_the_machines_and_it_can_be_left_out():
         git(fx.root, "commit", "-q", "-m", "chore: no workflow")
         check(not mod.github_first(str(fx.root)), "a commit without the workflow went to GitHub")
         ran, answers = [], {}
-        with patch.object(mod, "suite_host", return_value="a"), patch.object(mod, "calm_host", side_effect=lambda first: first), \
-                patch.object(mod, "remote_machines", return_value=["a", "b"]), patch.object(mod, "refuses", return_value=None), \
+        with patch.object(mod, "suite_host", return_value="a"), patch.object(mod, "suite_order", return_value=["a", "b"]), \
                 patch.object(mod, "remote_suite", side_effect=lambda _root, host, *_: ran.append(host) or answers.get(host)):
             for answers, want, order in (({"github": "G"}, ("github", "G"), ["github"]),
                                          ({"a": "A"}, ("a", "A"), ["github", "a"]), ({"b": "B"}, ("b", "B"), ["github", "a", "b"])):
@@ -2956,7 +2930,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,
@@ -2970,7 +2944,7 @@ def main():
              test_killed_holder_releases_the_lock, test_main_change_to_the_reviewed_lines_needs_a_new_review,
              test_main_change_elsewhere_in_a_touched_file_keeps_the_review,
              test_a_moved_line_needs_a_new_review_and_a_merge_elsewhere_does_not,
-             test_a_server_that_gets_too_little_processor_time_hands_the_suite_to_the_next,
+             test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait,
              test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine,
              test_two_branches_editing_one_file_both_survive_and_a_clash_stops,
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,

@@ -100,7 +100,7 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(park.verdict(before, {'free_gib': 7.5, 'swap_io_mib_s': 4.0}, 4)[0], 'keep')
         self.assertEqual(park.verdict(before, {'free_gib': 7.6, 'swap_io_mib_s': 9.0}, 4)[0], 'revert')
 
-    def run_auto(self, before, after, rows):
+    def run_auto(self, before, after, rows, args=None):
         readings = iter([before, after])
         with mock.patch.object(park, 'memory_reading', side_effect=lambda: next(readings)), \
              mock.patch.object(park, 'gather', return_value=(rows, {})), \
@@ -114,7 +114,7 @@ class LoopTests(unittest.TestCase):
                                    if hasattr(park.orchestrator_log.set_threshold, '__wrapped__') else
                                    self.tune.append((k, v, e))):
                 self.tune = []
-                code = park.cmd_auto(None)
+                code = park.cmd_auto(args)
         return code, run
 
     def test_load_only_pressure_also_parks(self):
@@ -127,6 +127,14 @@ class LoopTests(unittest.TestCase):
         code, run = self.run_auto({'swap_io_mib_s': 0.0, 'free_gib': 9}, None, [{'address': 't2'}])
         self.assertEqual(code, 0)
         run.assert_not_called()
+
+    def test_a_step_without_room_parks_an_idle_chat_before_any_line_is_passed(self):
+        row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}
+        calm = {'swap_io_mib_s': 0.0, 'free_gib': 9}
+        with mock.patch.object(park, 'pressure_reason', return_value=''):
+            _, run = self.run_auto(calm, calm, [row], mock.Mock(room=True))
+        self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
+        self.assertEqual(self.tune, [], 'each step without room doubled the idle bar, until nothing was parked any more')
 
     def test_pressure_parks_records_resume_and_keeps_when_memory_returns(self):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}

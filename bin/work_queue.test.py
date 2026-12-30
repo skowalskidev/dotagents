@@ -589,7 +589,8 @@ class FleetDispatch(unittest.TestCase):
         for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
             rows = [dict(row('fix tests', owner='box/t9'), agent='codex')]
             loads = {'mac': dict(LOAD), 'box': hot}
-            r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=MACHINES, loads=loads, hold=False)
+            fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))  # nobody works at it
+            r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=fleet, loads=loads, hold=False)
             self.assertEqual(r['to'], 'mac')
             self.assertTrue(line.startswith('launch:'))
             self.assertEqual(r['agent'], 'codex')
@@ -1633,7 +1634,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 if not starts:
                     self.assertIn('already watches this PR on production (t17)', wq.alloc.read_parked()[0]['discovery_hold'])
 
-    def test_a_priority_job_fills_its_machine_for_every_other_row_until_it_ends_or_is_taken_back(self):
+    def test_a_priority_job_sends_other_rows_elsewhere_while_it_fills_its_machine_and_holds_none(self):
         root = self.row['cwd']
         def command(*argv):
             with patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()):
@@ -1641,24 +1642,19 @@ class ProactiveReconciliation(unittest.TestCase):
                     return wq.alloc.main(['priority-job', '--machine', 'box', '--label', 'big suite', *argv]), out.getvalue()
                 except SystemExit as exc:
                     return exc.code, out.getvalue()
-        def pick(label='other'):
-            rows = [dict(row(label), agent='codex', cwd=root)]
-            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': None}, wq.now_ts())  # only the box is on
-            return placed and placed['placements'][0]['name'], why
-        self.assertEqual(pick()[0], 'box')
+        def pick(idle, mac=None):
+            rows = [dict(row('other'), agent='codex', cwd=root)]
+            fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))
+            chosen, placed, why = wq.select(rows, fleet, {'box': dict(LOAD, cpu_idle_percent=idle), 'mac': mac}, wq.now_ts())
+            return placed and placed['placements'][0]['name']
+        room = dict(LOAD, cpu_idle_percent=90)
         self.assertEqual(command('--hours', '1')[0], 0)
-        machine, why = pick()
-        self.assertIsNone(machine)
-        self.assertIn('box full: priority job "big suite" of the Orchestrator until', why)
-        self.assertEqual(pick('big suite')[0], 'box')      # its own queue row still goes there
+        self.assertEqual([pick(10, room), pick(90, room), pick(10)], ['mac', 'box', 'box'])  # alone, the full one still takes it
         later = wq.now_ts() + 3601
         with patch.object(wq, 'now_ts', return_value=later):
-            self.assertEqual(pick()[0], 'box')             # it ends by itself
-        wq.write([dict(row('other'), cwd=root, project_root=root, agent='codex', platform='linux', kind='general')])
-        self.assertEqual(self.start_by_itself('while it runs')[1], [])
+            self.assertEqual(wq.alloc._held(later), [])    # it ends by itself
         self.assertEqual(command('--clear')[0], 0)
         self.assertEqual(command('--clear')[0], 1)
-        self.assertEqual(self.start_by_itself('taken back')[1], ['box/t90'])
         self.assertNotIn(command('--hours', '25')[0], (0, None))
 
     def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):
@@ -2432,6 +2428,35 @@ class SourceSettlesRow(unittest.TestCase):
         self.assertEqual(rows[0]['discovery_hold'], wq.TYPED_HOLD)
         with patch.object(wq, 'finish_line_holds', return_value={}), patch.object(wq, 'now_ts', return_value=self.NOW):
             self.assertEqual([label for label, _ in wq.open_work(self.row['cwd'], prs=[], obligation_rows=items)], ['ob planned', 'ob order'])
+
+    def test_his_one_list_orders_the_queue_and_names_the_first_three(self):
+        ts, known = 1000, {'a/b': {'at': 1000, 'folder': 'b', 'prs': {n: dict(title='x', headRefName='h' + n) for n in ('11', '12', '13')}}}
+        rows = [dict(row(label), cwd='/w/b') for label in ('#11 x', 'not listed', 'menu', '#12 y', 'broken')]
+        rows[-1].update(priority='live')
+        rows[1]['brief'] = 'Start only after #12 is merged. Then build it'
+        places = {'a/b': {'menu': 1, '#12': 2, '#13': 3, '#11': 4}, 'c/d': {'#11': 0}}
+        with patch.object(wq, 'listed_places', return_value=places), patch.object(wq, 'lead_order', return_value=dict(repo='a/b', prs=['11'], root=None)):
+            ordered = wq.by_value(rows, ts, known)
+            self.assertEqual([r['label'] for r, _, _ in ordered], ['broken', 'menu', '#12 y', '#11 x', 'not listed'])
+            self.assertIn('number 1 of all open work', ordered[1][2])
+            with patch.object(wq.alloc, 'read_parked', return_value=[]):
+                self.assertEqual([x['pr'] for x in wq.first_items(ts, known)], ['12', '13', '11'])
+        for brief, own in ((rows[1]['brief'], ''), ('Row 1 first (base #12), then row 2', ''), ('Finish #12: its last check', '12')):
+            self.assertEqual(wq.job_pr(dict(rows[1], brief=brief), known), own, brief)
+
+    def test_the_first_of_the_list_that_can_start_does_and_none_waits_for_the_ones_above(self):
+        rows = [dict(row(label), cwd='/w/b') for label in ('last', 'Repair prerequisites for #12', 'waits', 'unknown', 'second')]
+        rows[2]['discovery_hold'] = 'his merge word'
+        places, known = {'a/b': {'waits': 1, 'second': 2, '#12': 3, 'last': 4}}, {'a/b': {'at': 1000, 'folder': 'b', 'prs': {'12': dict(title='x', headRefName='h')}}}
+        began = []
+        with patch.object(wq, 'listed_places', return_value=places), patch.object(wq, 'known_prs', return_value=known), patch.object(wq, 'provider_hold', return_value=None):
+            while True:
+                got, why, rows, _ = wq.take_next(rows, {}, 'box', ts=1000, machines=MACHINES, loads={'mac': dict(LOAD), 'box': dict(LOAD)}, hold=False, reserve=False)
+                if not got:
+                    break
+                began.append(got['label'])
+        self.assertEqual(began, ['second', 'Repair prerequisites for #12', 'last', 'unknown'])
+        self.assertIn('waits: his merge word', why)
 
     def test_an_unclear_text_and_work_on_this_config_start_nobody(self):
         import obligations

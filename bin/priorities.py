@@ -23,6 +23,7 @@ import datetime as dt
 import heapq
 import html
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -60,10 +61,14 @@ def joined(lists):
     return rows
 
 
+def kept_ranks(cwd):
+    return db.private(db.waiting_room("_all"), "priorities") / f"{'-'.join(overview.profiles_for(cwd)) or 'none'}.json"
+
+
 def ranks(cwd=".", fresh_s=60):
     """{project: {ref: n}} of every open row, 1 goes first: the one small call for a program that asks who is number 1 and what stands above what.
     A pull request's ref is `#12`, a queued job's its label. Read again after `fresh_s`; with the database away the last answer stands. {} = none."""
-    kept = db.private(db.waiting_room("_all"), "priorities") / f"{'-'.join(overview.profiles_for(cwd)) or 'none'}.json"
+    kept = kept_ranks(cwd)
     with contextlib.suppress(OSError, ValueError):
         if time.time() - kept.stat().st_mtime < fresh_s:
             return json.loads(kept.read_text(encoding="utf-8"))
@@ -71,10 +76,10 @@ def ranks(cwd=".", fresh_s=60):
     try:
         for row in read(cwd):
             out.setdefault(row["project"], {})[name(row)] = row["n"]
-        atomic_file.write_text(kept, json.dumps(out), mode=0o600)
     except (db.Away, db.Refused):
         with contextlib.suppress(OSError, ValueError):
             out = json.loads(kept.read_text(encoding="utf-8"))
+    atomic_file.write_text(kept, json.dumps(out), mode=0o600)  # after a failed read too: the next one is due in `fresh_s`, not at each call
     return out
 
 
@@ -233,8 +238,12 @@ def order(cwd, words, now=None):
 
 # ------------------------------------------------------------------ what a lead writes
 def call(profile, function, values):
-    """One write that needs its answer: Refused and Away go to the caller, nothing waits on this machine."""
-    return db.query(profile, db.login_for(profile), db.sql_for("do", function, values))
+    """One write that needs its answer: Refused and Away go to the caller, nothing waits on this machine. The next ranks() reads anew."""
+    got = db.query(profile, db.login_for(profile), db.sql_for("do", function, values))
+    for kept in db.private(db.waiting_room("_all"), "priorities").glob("*.json"):
+        with contextlib.suppress(OSError):
+            os.utime(kept, (0, 0))
+    return got
 
 
 def safe(text, profile):

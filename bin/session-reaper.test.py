@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
 REAPER, LEARN = HERE / "session-reaper.py", HERE / "session_learning.py"
 FAILS = []
 OLD = time.time() - 3 * 86400

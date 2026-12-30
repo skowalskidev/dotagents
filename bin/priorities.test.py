@@ -71,6 +71,11 @@ class Reads(unittest.TestCase):
                 self.assertEqual(pr.ranks()["o/r"]["menu"], 2)
                 asked.assert_not_called()
                 self.assertEqual(pr.ranks(fresh_s=0)["o/r"]["menu"], 2)
+                self.assertEqual((pr.ranks()["o/r"]["menu"], asked.call_count), (2, 1), "a database that is away is asked once a minute, not at each start")
+            with mock.patch.object(pr.db, "query", return_value=[]), mock.patch.object(pr.db, "login_for", return_value="ann"):
+                pr.call("own", "task_place", {"rows": "[]", "words": "ok"})
+            with mock.patch.object(pr, "read", return_value=some("menu", "#12")):
+                self.assertEqual(pr.ranks()["o/r"], {"menu": 1, "#12": 2}, "a new order is read at once")
 
     def test_each_line_has_its_place_its_reason_and_an_honest_number(self):
         text = pr.reply(some("#12", "menu"), NOW, page="/p.html")

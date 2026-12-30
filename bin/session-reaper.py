@@ -80,6 +80,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_platform  # noqa: E402
 import session_learning as learning  # noqa: E402
 
 HOME = Path(os.path.expanduser("~"))
@@ -1502,15 +1503,20 @@ _turn = False  # this process holds the machine's turn
 
 
 @contextlib.contextmanager
-def machine_turn(wait_s: float = 0):
-    """True while this process holds the machine's one cleanup turn; False when another still holds it after wait_s."""
+def machine_turn(wait_s: float = 0, parks: bool = False):
+    """True while this process holds the machine's one cleanup turn; False when another still holds it after wait_s. On the Mac Simon
+    works at a pass first waits for his share, before it takes the turn and within the same wait_s, and one that may not wait leaves
+    the work to a later pass. A pass that parks agents (`parks`) gives him memory back, so it waits for nothing."""
     global _turn
     if _turn:
         yield True
         return
     STATE.mkdir(parents=True, exist_ok=True)
+    until = time.monotonic() + wait_s
+    if not parks and not host_platform.step_aside("clean-up", wait_s) and not wait_s:
+        yield False
+        return
     with open(STATE / "machine.lock", "a") as fh:
-        until = time.monotonic() + wait_s
         while True:
             try:
                 fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1827,14 +1833,14 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
                     report["spaces"] = stale_spaces(False)
                     fh.close()
             if turned_away:
-                report["skipped"] = "another cleanup pass holds this machine"
+                report["skipped"] = "another cleanup pass holds this machine, or Simon needs it"
                 if owed:  # its turn never came: the next event of this repo sweeps it, however recent the last pass
                     stamp.unlink(missing_ok=True)
                     floor_stamp.unlink(missing_ok=True)
         elif age_s(parked_stamp) >= PRESSURE_AGAIN_S:
             pressured = pressure_idle_hours()
             if pressured is not None:  # a pressured machine parks idle agents between sweeps too
-                with machine_turn() as mine:
+                with machine_turn(parks=True) as mine:
                     fh = lock(real)[0] if mine else None
                     if fh is not None:  # another pass holds the repo: it is parking already
                         parked_stamp.touch()
@@ -2894,6 +2900,9 @@ def tick(event: str = "Timer") -> list:
         except OSError:
             log({"event": event, "repo": "", "skipped": "a tick is already at work or waiting for its turn"})
             return reports
+        parked = pressure_park(event)  # first: it gives a full machine its memory back, and the passes may wait for that
+        if parked:
+            log({"event": event, "repo": "", "pressure_park": parked})
         with machine_turn(TICK_WAIT_S.get(event, MACHINE_WAIT_S)) as mine:
             if mine:
                 reports = tick_passes(event)
@@ -2930,9 +2939,6 @@ def tick_passes(event: str) -> list:
     if browsers.get("ports") or browsers.get("skipped"):
         reports.append({"event": event, "repo": "", "test_browser": browsers})
     spaces = stale_spaces(False)
-    parked = pressure_park(event)
-    if parked:
-        reports.append({"event": event, "repo": "", "pressure_park": parked})
     abandoned = abandoned_stacks()
     if abandoned:
         reports.append({"event": event, "repo": "", "stack_sweep": abandoned})
