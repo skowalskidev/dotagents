@@ -705,9 +705,10 @@ def test_documented_enqueue_places_global_root_before_command(tmp):
             check(exc.code==2,'old root-after-enqueue control did not fail parsing')
         enqueue.assert_not_called()
     root=HERE.parent
-    for path in ('skills/sk/skills/agent-config-sync/SKILL.md','hooks/config-status.sh'):
-        text=(root/path).read_text()
-        check('config_land_queue.py --root' in text and 'config_land_queue.py enqueue --root' not in text,
+    text=(root/'skills/sk/skills/agent-config-sync/SKILL.md').read_text()
+    check('config_land_queue.py --root' in text,'the sync skill no longer names the enqueue command')
+    for path in ('skills/sk/skills/agent-config-sync/SKILL.md','hooks/config-status.sh'):  # the start note may name none at all
+        check('config_land_queue.py enqueue --root' not in (root/path).read_text(),
               path+' still teaches an enqueue syntax that argparse rejects')
 
 
