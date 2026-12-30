@@ -1035,7 +1035,7 @@ class Sync(base.Real):
         other, notes = "two" if machine == "one" else "one", []
         with self.reading(machine, *([] if folder else [self.tmp / "other"])), mock.patch.object(mr, "machines", return_value={other: ""}), \
                 mock.patch.object(mr, "fetched", return_value=("", "no answer in 5 s") if silent else (self.file(other), "")), \
-                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", first="", doubt="")):
             why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {head}", str(self.tmp), notes)
         return "\n".join(why), "\n".join(notes)
 
@@ -1110,7 +1110,7 @@ class Sync(base.Real):
             return real(*args, **more)
         with self.reading("two"), mock.patch.object(mr, "machines", return_value={"one": ""}), mock.patch.object(rs.db, "query", side_effect=slow), \
                 mock.patch.object(mr, "fetched", side_effect=lambda name, limit: (text, "") if limit >= 4.5 else ("", f"no answer in {limit:g} s")), \
-                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", first="", doubt="")):
             why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {HEAD}", str(self.tmp), [])
         self.assertIn("Money: missing", "".join(why))
 
@@ -1206,7 +1206,7 @@ class Sync(base.Real):
         self.passed_here()
         self.result("one", "Money: missing", at="02:00:00")
         with self.reading("two"), mock.patch.object(mr, "machines", return_value={"one": "he put it to rest"}), mock.patch.object(mr, "fetched") as asked, \
-                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", doubt="")):
+                mock.patch.object(mr, "his_order", return_value=mr.SimpleNamespace(id="", waits="", first="", doubt="")):
             why = guard.held(f"gh pr merge 7 -R {self.repo()} --match-head-commit {HEAD}", str(self.tmp), [])
         self.assertIn("Money: missing", "".join(why))
         asked.assert_not_called()
