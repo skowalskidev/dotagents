@@ -659,7 +659,8 @@ def read_claude_meter(folder: str | None = None, unused: bool = False, timeout: 
     budget = deadline - time.monotonic()
     if budget <= 0:
         raise TimeoutError('Claude meter deadline ended')
-    out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json'], capture_output=True, text=True,
+    out = subprocess.run(['claude', '-p', '/usage', '--output-format', 'json', '--no-session-persistence'],  # a reading is no chat to learn from
+                         capture_output=True, text=True,
                          stdin=subprocess.DEVNULL,  # it reads what waits there: the rest of a caller's script was gone on 28 Dec 2026
                          timeout=budget, env=env, cwd=str(state()))
     if login_key(folder) != identity:

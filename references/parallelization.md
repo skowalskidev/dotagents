@@ -1063,6 +1063,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
 - **DO reconcile open work on every registered orchestrator work/capacity event**, including an idle
   worker, completion, a held head and new review/fix/research work. Register the native session with
   `machine_allocator.py event --enable --root <checkout> --session <native session id>` on startup/resume.
+  A branch, `/clear` or resume of that chat in the same terminal within 10 minutes keeps the registration by itself.
   Native hooks defer `work_queue.py reconcile --drain-capacity`, bounded by audited slot capacity and the shared deadline;
   no network probe or launch is awaited
   on the prompt/tool path. Reconcile discovers work even beside running or held rows, deduplicates by

@@ -4858,6 +4858,35 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(defer.call_count, 2)
             self.assertFalse((self.directory / 'subscription').exists())
 
+    def test_a_chat_that_goes_on_in_the_same_terminal_keeps_its_subscription(self):
+        """29 Dec 2026: the Orchestrator branched its chat; the new session id had no subscription and the watch stayed off."""
+        def step(sid, event, terminal='t1', **more):
+            with mock.patch.dict(os.environ, HC_TERMINAL_ID=terminal):
+                alloc.trigger_event(dict(hook_event_name=event, session_id=sid, cwd=str(self.root), **more))
+        def subscribed(sid):
+            marker = alloc.event_session(self.root, sid)[1] / 'subscription'
+            return marker.is_file() and marker.read_text() == str(self.root)
+        with mock.patch.object(alloc, 'start_event_drainer') as defer:
+            for source, after, kept in (('fork', 'branch', True), ('clear', 'cleared', True), ('resume', self.sid, True),
+                                        ('resume', 'another-chat', False), ('startup', 'new-chat', False)):
+                with self.subTest(source=source, after=after):
+                    self.enable()
+                    step(self.sid, 'SessionEnd')
+                    self.assertFalse(subscribed(self.sid))
+                    defer.reset_mock()
+                    step(after, 'SessionStart', source=source)
+                    self.assertEqual((subscribed(after), defer.called), (kept, kept))
+                    step('later', 'SessionStart', source='fork')
+                    self.assertFalse(subscribed('later'))  # handed on once
+            for name, terminal, later in (('another terminal', 't2', 0), ('hours later', 't1', alloc.SUCCESSOR_S + 1)):
+                with self.subTest(name):
+                    self.enable()
+                    step(self.sid, 'SessionEnd')
+                    now = time.time() + later
+                    with mock.patch.object(alloc.time, 'time', return_value=now):
+                        step('stranger', 'SessionStart', terminal=terminal, source='fork')
+                    self.assertFalse(subscribed('stranger'))
+
     def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil
         install = self.root / '.agents' / 'bin'
