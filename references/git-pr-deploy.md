@@ -235,7 +235,8 @@ The goal: Simon is shown a tested thing, and no run is paid for that proves noth
 - **The build is finished** when every review and fix round is done, a Deep change's discovery rounds included
   (`references/testing-strategy.md` § Deep-tier discovery rounds). Then main goes in once, the gate list passes locally in one pass on that
   head (same file, § Defects first), and its last commit gets one full GitHub run: the repo's own run for a draft, and `gh pr ready <n>` only where a draft has none. For whole test, type and build rows that run is
-  the pass (25 Dec 2026: the same tests ran on both sides). A red run is repaired and run again.
+  the pass (25 Dec 2026: the same tests ran on both sides). A red run is repaired and run again; so is a fix that a review
+  asks for later, with main in it where the run refuses an older one. **Ready and green from this run is not his word: a product PR waits for his `merge #N`.**
 - **While it waits for him, green,** main isn't joined in and nothing runs to keep it fresh. His words, 2026-12-27: "told you not to keep up
   to date because that happens at merge time".
 - **After his merge word** main goes in once more, with its run: that is merge prep. The local pass on that head (scoped when only main came
