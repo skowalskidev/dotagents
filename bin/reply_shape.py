@@ -2,7 +2,7 @@
 """Every reply the owner reads: the answer first, then his part, as short as lets him act.
 
 rules/communication.md § Answer first owns the rule. Two layers carry it: output-styles/tldr.md, sent with every request, and
-CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex. No program judges a reply.
+CONTEXT or AGENT_CONTEXT below, added by bin/prompt_hook.py to every prompt on Claude and Codex, by who woke the turn. No program judges a reply.
 This file also reads who woke a turn and which reply answered him (agent_door.py, kpi.py, noticed.py).
 
 CLI: `reply_shape.py kinds [--days N] [--chat ID]` prints the median words per day, by what woke the turn (Claude chats).
@@ -27,8 +27,21 @@ PICK = ("Before a new pick or step, read its source this turn; before a sign-in 
 CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short as lets him act. Line 1 answers him, naming each "
            "order if several; then his part. Keep each workaround, failure, risk, cost, decision, one line each. "
            "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole. " + PICK)
-# The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
-AGENT_CONTEXT = CONTEXT  # a main chat's audience stays human, regardless of who woke it
+# The turn an agent's or a job's message woke. His own line there asked for a report on every wake: on 30 Dec one chat closed 166
+# such turns, about 18,800 words, while he slept. The reader is still him, so every check on the text stays.
+# It can land in the middle of his own turn, so it speaks of this message and leaves what he is owed standing.
+AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader only): his unanswered one still gets its answer. Else "
+                 "he is not waiting, so send him nothing, or one line naming the new fact. What he needs when he is back goes in the "
+                 "plan, and the answer to his next message carries it once. A new failure, block, risk or cost, a step only he can "
+                 "take and a promised time that moved get one line each now; an alarm read only once says `one reading, being checked`. A "
+                 "result he still waits for, and full text he asked for, stay whole. " + PICK)
+# His order as an agent hands it on (ask_binding.forward_text's head): still his typed words, so it keeps his line. A report that
+# only says "Simon typed ..." is the agent's.
+HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)"
+                       r"|(?:^|[>\]])[ \t]*FORWARD from [^\n(]{1,80}\(Simon typed\b", re.M)
+# Programs whose notes run over several lines: under these heads no line is his.
+PROGRAM_NOTE = re.compile(r"\[from (?:lost-report|obligation safety net|supervisor queue audit|the plan check)\]")
+ROLE_OPENER = re.compile(r"\A\W*(?:orchestrator|reviewer)\s*[,:](?![^\n]*\bfrom\b[^\n]*\bt\d)", re.I)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
@@ -66,7 +79,14 @@ def from_agent(prompt):
     if not (AGENT_OPENER.match(inner) or tm.AGENT_NAME_RE.match(inner)):
         return False
     # A wrapped message with words after its closing tag carries something he wrote.
-    return not text.startswith("<") or not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+    if text.startswith("<"):
+        return not tm.SYSTEM_BLOCK_RE.sub("", tm.RELAYED_RE.sub("", text)).strip()
+    if PROGRAM_NOTE.match(text):
+        return True
+    # Without a wrapper nothing shows where the sender stops: lines under a "[from …]" head may be his, and so may one line
+    # that only opens with a role's name ("Orchestrator: what's waiting on me?").
+    one_line = "\n" not in text
+    return not (text.startswith("[from ") and not one_line or ROLE_OPENER.match(text) and one_line)
 
 
 def context_for(prompt, payload=None):
@@ -74,7 +94,7 @@ def context_for(prompt, payload=None):
     # Words alone never establish that a supervisor's brief was typed by a person.
     if reader(payload=payload) == 'agent':
         return ''
-    return CONTEXT
+    return AGENT_CONTEXT if from_agent(prompt) and not HIS_ORDER.search(prompt) else CONTEXT
 
 
 def _woke(entry):
@@ -109,9 +129,10 @@ def _woke(entry):
     return "his" if tm.typed_origin(origin) else "agent"
 
 
-def closings(stream):
+def closings(stream, idents=None):
     """[(iso, kind, words)] for every closing message in one Claude transcript, kind by what woke its turn:
-    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart)."""
+    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart).
+    idents: a list to fill with each one's message id, which a forked chat copies along."""
     from transcript_index import content_text
     out, woke, ids, launched = [], [], [], False
     for raw in stream:
@@ -148,6 +169,8 @@ def closings(stream):
         if got:
             prompt = (e.get("attachment") or {}).get("prompt") or message.get("content")
             woke.append((got, content_text(prompt)))
+    if idents is not None:
+        idents.extend(ident for ident, *_ in ids)
     return out
 
 
@@ -164,18 +187,26 @@ def per_day(rows):
     return {key: (len(w), sorted(w)[len(w) // 2]) for key, w in sorted(groups.items())}
 
 
-def recent_closings(days, now=None, chat="*"):
-    """(chats read, their closing messages of the last `days`), Claude chats on this machine."""
+def recent_closings(days, now=None, chat="", his_chats=False):
+    """(chats read, their closing messages of the last `days`), Claude chats on this machine, each message once.
+    his_chats: only of chats that ever answered him, so a worker's chat nobody opens adds nothing."""
     cut = (now or time.time()) - days * 86400
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
     files = [p for p in (Path.home() / ".claude/projects").glob("*/" + chat + "*.jsonl") if p.stat().st_mtime >= cut]
-    rows = []
+    rows, seen = [], set()
     for path in files:
+        idents = []
         try:
             with open(path, encoding="utf-8", errors="replace") as stream:
-                rows += [row for row in closings(stream) if row[0] >= since]
+                found = closings(stream, idents)
         except OSError:
             continue
+        if his_chats and not any(kind in ("answer", "asked in full") for _, kind, _ in found):
+            continue
+        for ident, row in zip(idents, found):
+            if row[0] >= since and not (ident and ident in seen):
+                seen.add(ident)
+                rows.append(row)
     return len(files), rows
 
 
@@ -304,7 +335,7 @@ def main(argv):
         print(__doc__.split("CLI:")[1], file=sys.stderr)
         return 2
     opts = dict(zip(argv[1::2], argv[2::2]))  # a delegated worker's chats count too
-    chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", "*"))
+    chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", ""))
     for (day, kind), (n, median) in per_day(rows).items():
         print(f"{day} {kind}: {n} messages, median {median} words")
     print(f"{chats} chats")

@@ -232,10 +232,13 @@ def misjudged_runs(days, now):
 
 
 def long_answers(days, now):
-    """(0, all, their median) of the closing messages that answered him, dictated prompts included. No length is wrong by itself."""
+    """(0, all, their median) of the closing messages that answered him, dictated prompts included. No length is wrong by itself.
+    Beside them, never judged: the replies and words he finds from turns he did not start, in the chats he types in."""
     import reply_shape
-    words = sorted(w for _, kind, w in reply_shape.recent_closings(days, now)[1] if kind == "answer")
-    return 0, len(words), {"median": words[len(words) // 2] if words else 0}
+    rows = reply_shape.recent_closings(days, now, his_chats=True)[1]
+    words = sorted(w for _, kind, w in rows if kind == "answer")
+    unasked = [w for _, kind, w in rows if kind in ("agent or job", "other") and w]
+    return 0, len(words), {"median": words[len(words) // 2] if words else 0, "unasked": len(unasked), "unasked_words": sum(unasked)}
 
 
 def open_records(days, now):
@@ -319,7 +322,8 @@ def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
     if "median" in row:
-        return f"{LIMITS[row['result']][0]}: {row['total']}, median {row['median']} words"
+        unasked = f"; turns he did not start: {row['unasked']} replies, {row['unasked_words']} words" if "unasked" in row else ""
+        return f"{LIMITS[row['result']][0]}: {row['total']}, median {row['median']} words{unasked}"
     parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n and k != 'dropped')
     if row['result'] == 'open-records':
         parts += f", {row.get('parts', {}).get('dropped', 'unread')} dropped, {row.get('dated', 'unread')} dated"

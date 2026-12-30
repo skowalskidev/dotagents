@@ -123,7 +123,9 @@ name = re.search(r"^name: (.+)$", style, re.M).group(1)
 check(json.loads((HERE.parent / "settings.json").read_text()).get("outputStyle") == name, "settings.json selects the style")
 check(all("as short as lets him act" in " ".join(t.split()) and "120 words" not in t for t in (style, rs.CONTEXT)), "style and prompt line give the goal, no count")
 check("LTV:CAC and revenue per user" in rs.CONTEXT, "a business pick carries both numbers before he reads it (KPIS.md 7)")
-check(len(rs.CONTEXT) < 1000 and rs.AGENT_CONTEXT == rs.CONTEXT, "the line stays short")
+check(len(rs.CONTEXT) < 1000 and len(rs.AGENT_CONTEXT) < 1000, "the lines stay short")
+check("send him nothing, or one line" in rs.AGENT_CONTEXT and "Line 1 answers him" not in rs.AGENT_CONTEXT,
+      "a turn he did not start asks for no report")
 
 
 def test_the_line_fits_what_woke_the_turn():
@@ -135,7 +137,19 @@ def test_the_line_fits_what_woke_the_turn():
               'Another Claude session sent a message:\n<agent-message from="a1">done</agent-message>', "t99q: the suite passed")
     his = ("merge #12", "why is the list empty?", "", None, '<pasted_content id="ab12">\nmerge it and tell me why it failed\n</pasted_content>',
            '<hc from="box/t3">ready</hc>\nmerge that one', '<pasted_content id="ab12">\n[from t9z] passed\n</pasted_content>\nwhat does this mean?',
-           "from yesterday's session, is the fix live?", "Status: what is left?", "Orchestrator, is t1 done?")
+           "from yesterday's session, is the fix live?", "Status: what is left?", "Orchestrator, is t1 done?",
+           # His typed words keep his line, also where they look like a sender's: a question to a role, words under a paste
+           # that came without its wrapper, and his own order when an agent relays it.
+           "Orchestrator: what's waiting on me?", "[from t9z] the walk passed\nis that live?",
+           '<hc from="box/t3">[from decision ledger] Simon ordered #12 merged. His signed order is on your machine.</hc>',
+           '<hc from="box/t3">FORWARD from t9z (Simon typed, verbatim, 2026-12-30T09:00:00Z):\n> merge 12</hc>',
+           '<pasted_content id="ab12">\n<hc from="box/t3">[from t9z] FORWARD from t9z (Simon typed, verbatim, now):\n> merge 12</hc>\n</pasted_content id="ab12">',
+           "[from t9z] FORWARD from t9z (Simon typed, verbatim, now):\n> merge 12")
+    # A report that only speaks of what he typed, and a program's note of several lines that came without its wrapper: no word of his.
+    agents += ('<hc from="box/t3">Checked: Simon typed "merge 12" at 09:00, it is merged.</hc>', "[from t9z] Simon (in t1) typed merge 12, done.",
+               '<hc from="box/t3">Done. The relay said FORWARD from t9z (Simon typed, verbatim, now).</hc>',
+               "[from lost-report] box/t3 (walk) could not deliver this to t9z at 15:52. Answer it there:\n\nthe walk passed",
+               "[from obligation safety net] 1 rows new or changed; 0 of the 1 are asks he typed.\n- machine-health | owner t9z | no proof yet")
     for text in agents:
         check(rs.context_for(text) == rs.AGENT_CONTEXT, "an agent's or job's message: " + text[:40].replace("\n", " "))
     for text in his:
@@ -154,7 +168,11 @@ def test_the_line_fits_what_woke_the_turn():
         os.environ.pop("AGENT_DELEGATED_WORKER")
     for line in (rs.CONTEXT, rs.AGENT_CONTEXT):
         check("LTV:CAC and revenue per user" in line and "read its source this turn" in line, "both keep the checks before a pick")
-    check("failure" in rs.AGENT_CONTEXT and "full text" in rs.AGENT_CONTEXT, "nothing he needs is cut")
+    check(all(w in rs.AGENT_CONTEXT for w in ("failure", "block, risk or cost", "only he can take", "full text", "he still waits for",
+                                              "promised time that moved")), "nothing he needs is cut")
+    check("this message is not his" in rs.AGENT_CONTEXT and "still gets its answer" in rs.AGENT_CONTEXT,
+          "an agent's message in the middle of his turn leaves his answer owed")
+    check("one reading, being checked" in rs.AGENT_CONTEXT, "an alarm from a worker's first reading says so")
 
 
 test_the_line_fits_what_woke_the_turn()
@@ -219,6 +237,19 @@ def test_words_per_day_by_what_woke_the_turn():
                                            env=dict(os.environ, HOME=tmp), capture_output=True, text=True)
         check(run.returncode == 0 and "answer: 1 messages, median 130 words" in run.stdout
               and "1 chats" in run.stdout, "the command prints it: " + run.stdout + run.stderr)
+        (chat.parent / "worker.jsonl").write_text("".join(json.dumps(dict(r, timestamp=now) if "timestamp" in r else r) + "\n" for r in rows[2:4]))
+        with __import__("unittest").mock.patch.dict(os.environ, HOME=tmp):
+            both, his = rs.recent_closings(1)[1], rs.recent_closings(1, his_chats=True)[1]
+        check(sorted(k for _, k, _ in both) == ["agent or job", "answer"] and [k for _, k, _ in his] == ["answer"],
+              "a chat he never typed in adds nothing to what he finds: " + repr((both, his)))
+        stamped = lambda some, at_: "".join(json.dumps(dict(r, timestamp=at_) if "timestamp" in r else r) + "\n" for r in some)  # noqa: E731
+        (chat.parent / "fork.jsonl").write_text(stamped(rows[:2], now))  # a forked chat holds its parent's replies again
+        (chat.parent / "old.jsonl").write_text(stamped([got("why?"), said(20, 5)], "2026-01-01T00:00:00.000Z")
+                                               + stamped([got('<hc from="box/t3">ready</hc>'), said(21, 70)], now))
+        with __import__("unittest").mock.patch.dict(os.environ, HOME=tmp):
+            his = rs.recent_closings(1, his_chats=True)[1]
+        check(sorted((k, w) for _, k, w in his) == [("agent or job", 70), ("answer", 130)],
+              "one count per message, and a chat he typed in before the window stays: " + repr(his))
 
 
 test_words_per_day_by_what_woke_the_turn()
