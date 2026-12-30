@@ -49,8 +49,8 @@ The engine decides; never hand-edit the order:
   urgent sub first, which drains the quota that would otherwise reset unused.
 - The slowest window of a sub gives its urgency, and the leading sub stays until another is 1.25 times as urgent.
 - Each machine is also judged by its own login: `place` refuses an agent on a machine whose account is at its stop.
-- A sub at its stop leaves the worker order; its sessions checkpoint and resume after the reset. Only "use this one to 50"
-  changes that number, for that one plan until its week resets (`quota_resume.py stop-at`).
+- A sub at its stop leaves the worker order; its sessions checkpoint and resume after the reset. Only a stop he types
+  for one plan changes that number, for that plan until its week resets (`quota_resume.py stop-at`).
 - `apply` writes `workerProviderOrder` in `identity.local.json` when the decision changes. Hooks re-run it
   on every reading, prompt, session start and resume, so it flips as subs reach their stop or reset. Meters
   refresh at prompts, session starts and tool results when older than 30 minutes, and at each resume.
