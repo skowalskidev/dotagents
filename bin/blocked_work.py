@@ -99,6 +99,12 @@ def roots():
 SAVE_BYTES = 64 * 1024 * 1024  # a look that is ended goes on from its last save
 
 
+def mark(source, position):
+    """A short hash of the bytes just before this place in an open file. Another one later: the file was rewritten, so nothing kept of it counts."""
+    start = max(0, position - 1024)
+    return hashlib.sha1(os.pread(source.fileno(), position - start, start)).hexdigest()[:12]
+
+
 def still_open(since, path, budget_s):
     """({transcript: the answer ids of its refused calls that did not run later}, how many transcripts wait for the next look). `since` is
     {path under a projects folder: where the first refusal asked about stands}; None for a transcript that cannot be read, which settles
@@ -111,11 +117,11 @@ def still_open(since, path, budget_s):
         pass
     known = {name: known[name] for name in since if name in known}
 
-    def save(size=SAVE_BYTES, name="", old=None):
+    def save(size=SAVE_BYTES, name="", old=None, source=None):
         """True while less than SAVE_BYTES came in since the last save."""
         if size < SAVE_BYTES:
             return True
-        known.update({name: old} if name else {})
+        known.update({name: dict(old, mark=mark(source, old["read"]))} if name else {})
         import atomic_file
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_file.write_text(path, json.dumps(known), mode=0o600)
@@ -128,13 +134,14 @@ def still_open(since, path, budget_s):
                 with open(root / name, "rb") as source:
                     stat, start = os.fstat(source.fileno()), max(0, first - TAIL)
                     old = known.get(name)
-                    if not old or old["inode"] != stat.st_ino or old["read"] > stat.st_size or old["start"] > start:
+                    if not old or old["inode"] != stat.st_ino or old["read"] > stat.st_size or old["start"] > start or old.get("mark") != mark(source, old["read"]):
                         source.seek(start)
                         if start:
                             source.readline()
                         old = dict(inode=stat.st_ino, start=start, read=source.tell(), waiting={}, left={}, other=[])
                     source.seek(old["read"])
-                    done = read_on(source, old, stop, lambda size: save(size, name, old))
+                    done = read_on(source, old, stop, lambda size: save(size, name, old, source))
+                    old["mark"] = mark(source, old["read"])
             except OSError:
                 continue
             fresh += 1

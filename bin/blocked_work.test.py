@@ -73,6 +73,17 @@ class Refused(unittest.TestCase):
                 got = look(budget=-1)
             self.assertEqual(got, ({"chat.jsonl": {"u3", "u7"}}, 0), "each look gets further, so it ends")
 
+    def test_a_chat_that_was_rewritten_in_place_is_read_again(self):
+        path = Path(self.chat(("Bash", {"command": "make x"}, True), ("Bash", {"command": "make q"}, False)))
+        text, kept = path.read_text(), path.parent / "kept.json"
+        with mock.patch.object(b, "roots", return_value={path.parent}):
+            look = lambda: b.still_open({"chat.jsonl": 0}, kept, 60)[0]["chat.jsonl"]  # noqa: E731
+            for more in ("", json.dumps({"message": {}}) + "\n"):
+                path.write_text(text)
+                self.assertEqual(len(look()), 1)
+                path.write_text(text.replace("make q", "make x") + more)  # the same file, as long or longer
+                self.assertEqual(look(), set(), "it ran later")
+
     def test_a_call_paused_for_a_lookup_was_not_refused(self):
         path = Path(self.chat(("Bash", {"command": "make x"}, True)))
         path.write_text(path.read_text().replace(NO, NO + ". Reason: Auto mode paused this call because it needs a fact to judge it. This is not a denial"))

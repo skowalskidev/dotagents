@@ -809,7 +809,7 @@ def test_a_chat_is_read_once_and_then_only_its_new_lines():
         look = lambda: m.lag({}, {"claude-local": [chat]}, login)["unlearned"]  # noqa: E731
         check(look() == 1, "a chat of this login counts")
         kept = json.loads((m.RUNS / "chat-folders.json").read_text())
-        check(kept == {str(chat): [chat.stat().st_ino, chat.stat().st_size, [str(t.mine), str(t.plain)]]}, f"kept: {kept}")
+        check({path: row[:3] for path, row in kept.items()} == {str(chat): [chat.stat().st_ino, chat.stat().st_size, [str(t.mine), str(t.plain)]]}, f"kept: {kept}")
         m.FOLDERS.clear()  # the next process
         with patch.object(m, "CWD", types.SimpleNamespace(findall=lambda part: read.append(len(part)) or [])):
             check(look() == 1 and not any(read), f"nothing new, nothing read: {read}")
@@ -822,6 +822,10 @@ def test_a_chat_is_read_once_and_then_only_its_new_lines():
         old()
         m.FOLDERS.clear()
         check(look() == 0 and m.chat_folders("claude-local", chat) == [str(t.mine), str(t.plain), str(t.work)], "the new folder takes it from this login")
+        text, other = chat.read_text(), str(t.plain)[:-1] + "_"
+        chat.write_text(text.replace(str(t.plain), other))
+        check(m.folders_named(chat) == [str(t.mine), other, str(t.work)], "a chat rewritten in place is read again")
+        chat.write_text(text)
         (m.RUNS / "chat-folders.json").unlink()
         m.FOLDERS.clear()
         with patch.object(m, "FOLDERS_SAVE", 10):

@@ -425,9 +425,34 @@ class Outcomes(unittest.TestCase):
             self.assertEqual(row()['state'],'observed')
             outcome.reset(ident,now=9*day);self.assertEqual(row()['due_at'],11*day,'a reset watches every line again')
 
+    def test_a_row_closes_only_when_every_line_has_its_verdict(self):
+        """30 Dec 2026: one verdict closed a parked row of three lines, since its lines had no dates."""
+        import kpi
+        home=self.root/'config';home.mkdir();base=on_main(home);(home/'report.md').write_text('seen\n')
+        git=lambda *a:subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*a],capture_output=True,text=True,check=True).stdout.strip()
+        git('commit','-q','--allow-empty','-m',self.LINES+'Observe: the third within 3 days.\n');sha=git('rev-parse','HEAD')
+        with mock.patch.dict(os.environ,AGENT_HOME=str(home)),mock.patch.object(outcome,'own_misses'):
+            ident=self.armed(self.LINES,sha);row=lambda:outcome.read()[ident]
+            with outcome.transaction() as data:
+                data[ident].pop('looks');data[ident]['range_base']=base
+            outcome.park(ident,'orchestrator',by='1970-02-01',next_observation='the third',now=1500)
+            outcome.scan(2000)
+            self.assertEqual([x.get('due_at') for x in row()['looks']],[1000+n*86400 for n in (7,2,3)],'a parked row has its dates too')
+            self.assertTrue(row()['waiting'],'and still waits')
+            with outcome.transaction() as data:
+                for look in data[ident]['looks']:look.pop('due_at')
+            counted=lambda:kpi.checks_judged({ident:row()},0,10**9)
+            for look in (1,3):
+                outcome.judge(ident,'holds','report.md:1',now=3000,look=look)
+                self.assertEqual((row()['state'],bool(row()['waiting']),counted()),('pending',True,0),'lines without a verdict are left')
+            outcome.judge(ident,'holds','report.md:1',now=3000,look=2)
+            self.assertEqual((row()['state'],counted()),('observed',1))
+
     def test_the_time_of_one_line(self):
         for line,hours in (('within 7 days of the landing, an answer within 10 minutes',168),('an answer within 10 minutes, within 3 days after the landing',72),
-                           ('next 3 uses within 24 hours',24),('within 2 hours or within 3 days',72),('the next start',24)):
+                           ('next 3 uses within 24 hours',24),('within 2 hours or within 3 days',2),('the next start',24),
+                           ('its first case within 24 hours, the numbers again within 90 days',24),('seen by 1970-01-03, all of it within 9 days',None)):
+            hours=hours or datetime.datetime(1970,1,3).timestamp()/3600
             self.assertEqual(outcome.look_within_h(line,0),hours,line)
 
     def test_a_row_from_before_gets_its_lines_and_a_false_late_waits_again(self):
@@ -463,15 +488,14 @@ class Outcomes(unittest.TestCase):
                 data[ident]['criteria']+=[dict(suite,id=name,check=dict(where=dict(t=kind),field='unlinked',op='eq',value=0)) for name,kind in extra]
             return ident
         state=lambda ident:outcome.read()[ident]['state']
-        commit(500,'signal("links-seen", unlinked=0)\n')
+        commit(500,'signal("links-seen", unlinked=0)\nsignal("sums-seen", unlinked=0)\n')
         with mock.patch.dict(os.environ,AGENT_HOME=str(home)),mock.patch.object(outcome,'own_misses'):
-            red,quiet,never,real=row('a',('links','links-seen')),row('b',('links','links-seen')),row('c',('built','put-together')),row('d',('links','links-seen'))
-            self.native(dict(t='post-merge-suite',epoch=1500,result='pass'),dict(t='links-seen',epoch=1600,unlinked=4))
+            red,never,failed,both=row('a',('links','links-seen')),row('c',('built','put-together')),row('d',('sums','sums-seen')),row('e',('sums','sums-seen'),('links','links-seen'))
             with outcome.transaction() as data:
-                data[quiet]['criteria'][1].update(offset=10**6,inode=None)
-                data[real]['criteria'][1]['check']['where']['t']='links-seen'
+                for ident in (red,both):data[ident]['criteria'][-1]['cycle_due_at']=4000  # nobody wrote one by then
+            self.native(dict(t='post-merge-suite',epoch=1500,result='pass'),dict(t='sums-seen',epoch=1600,unlinked=4))
             outcome.scan_acceptance(now=4700)
-            self.assertEqual(state(red),'reopened','a failure of a signal that is still written')
+            self.assertEqual([state(i) for i in (red,failed,both)],['reopened']*3,'their signals are still written')
             sha=commit(5000,'signal("other")\n')
             with mock.patch.object(outcome,'repo_of',lambda row:self.root/'nowhere'):
                 outcome.scan_acceptance(now=8000)
@@ -482,11 +506,21 @@ class Outcomes(unittest.TestCase):
             self.assertIn('its signal is gone since '+sha[:12],outcome.settled_miss(held))
             self.assertEqual(outcome.past_date(held,9000),9000,'it is on the list of the reader')
             self.assertIn('links: its signal is gone since '+sha[:12],outcome.list_text([held],9000))
+            for ident in (failed,both):
+                bad=outcome.read()[ident]
+                self.assertEqual((bad['state'],outcome.settled_miss(bad)),('reopened',''),'it was seen to fail: that is no missed date')
+                self.assertEqual(outcome.past_date(bad,9000),9000,'the reader has it at once')
+                self.assertIn('sums: it failed, and its signal is gone since '+sha[:12],outcome.list_text([bad],9000))
+            with mock.patch.object(outcome,'builder_of',lambda row:'another'):
+                self.assertEqual(outcome.judge(both,'superseded','taken out by '+sha,now=9001)['state'],'observed')
+            outcome.scan_acceptance(now=12700)
+            self.assertEqual([state(i) for i in (failed,both)],['reopened','observed'])
             outcome.scan_acceptance(now=1000+90000)
             self.assertEqual([state(i) for i in (red,never)],['pending','reopened'],'a name no commit took out still has its date')
             self.native(dict(t='post-merge-suite',epoch=95000,result='fail'))
             outcome.scan_acceptance(now=99000)
             self.assertEqual(state(red),'reopened','what can still be read decides')
+            self.assertIsNone(outcome.for_a_reader(outcome.read()[red]),'and its failure is a repair')
             outcome.reset(red,now=100000);self.native(dict(t='post-merge-suite',epoch=100500,result='pass'));outcome.scan_acceptance(now=104000)
             self.assertEqual(state(red),'pending','nothing read it, so nothing calls it good')
             with mock.patch.object(outcome,'builder_of',lambda row:'another'):
@@ -508,10 +542,10 @@ class Outcomes(unittest.TestCase):
         state=lambda ident:outcome.read()[ident]['state']
         commit('one',500,'signal("links-seen", unlinked=0)\n')
         with mock.patch.dict(os.environ,AGENT_HOME=str(home)),mock.patch.object(outcome,'own_misses'):
-            red=row('a',1000,'links')
+            red,told=row('a',1000,'links'),row('f',1000,'links')
             self.native(dict(t='post-merge-suite',epoch=1500,result='pass'),dict(t='links-seen',epoch=1600,unlinked=4))
             outcome.scan_acceptance(now=4700)
-            self.assertEqual(state(red),'reopened','a real failure of a signal that is still written')
+            self.assertEqual([state(red),state(told)],['reopened']*2,'a real failure of a signal that is still written')
             commit('two\n\nEnds: links: the writer went, on his order of 29 Dec\n',5000,'signal("other")\n')
             both,kept,only,later=row('b',4800,'links'),row('c',4800,'links','not-ended'),row('d',4800,'links'),row('e',6000,'links')
             with outcome.transaction() as data:
@@ -522,6 +556,7 @@ class Outcomes(unittest.TestCase):
             self.assertEqual([state(i) for i in (red,both,kept,only,later)],['observed','observed','pending','pending','pending'],
                              'what is read decides; a row with nothing left to read is never called good')
             self.assertEqual(outcome.read()[red]['history'][-1]['ended'],['links'])
+            self.assertEqual(state(told),'observed','the landing named its failed check, so nobody has to reset it')
             outcome.scan_acceptance(now=4800+90000)
             self.assertEqual([state(i) for i in (red,both,kept,only)],['observed','observed','pending','pending'],'the date counts only for what can still be read')
             self.assertTrue(outcome.past_date(outcome.read()[kept],4800+90000),'what no landing ended goes to a reader')

@@ -273,20 +273,22 @@ FOLDERS = {}  # {file of what was read: {chat: [inode, bytes read, folders]}}, a
 def folders_named(path: Path) -> list:
     """The folders of one chat, first one first. A chat only grows, so what was read stays in chat-folders.json and only the new lines are
     read: every hourly look and every chat start read all chats, gigabytes, 46 s on a loaded machine (30 Dec 2026)."""
+    from blocked_work import mark
     store = RUNS / "chat-folders.json"
     if str(store) not in FOLDERS:
         FOLDERS[str(store)] = _read_json(store, {})
     known = FOLDERS[str(store)]
     with path.open("rb") as chat:
         stat, old = os.fstat(chat.fileno()), known.get(str(path))
-        if not old or old[0] != stat.st_ino or old[1] > stat.st_size:
-            old = [stat.st_ino, 0, []]
+        if not old or old[0] != stat.st_ino or old[1] > stat.st_size or old[3:] != [mark(chat, old[1])]:
+            old = [stat.st_ino, 0, []]  # another file, or one that was rewritten in place
         chat.seek(old[1])
         new = chat.read()
-    whole = new.rfind(b"\n") + 1  # a last line still being written counts now and is read again
+        whole = new.rfind(b"\n") + 1  # a last line still being written counts now and is read again
+        stands = mark(chat, old[1] + whole)
     named = lambda part, some: list(dict.fromkeys([*some, *(json.loads(b'"' + raw + b'"') for raw in dict.fromkeys(CWD.findall(part)))]))  # noqa: E731
     if whole:
-        known[str(path)] = old = [old[0], old[1] + whole, named(new[:whole], old[2])]
+        known[str(path)] = old = [old[0], old[1] + whole, named(new[:whole], old[2]), stands]
         known["changed"] = known.get("changed", 0) + whole
         if known["changed"] > FOLDERS_SAVE:
             keep_folders()  # a first look that is ended goes on from here
