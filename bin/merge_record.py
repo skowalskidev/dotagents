@@ -596,7 +596,7 @@ def his_stop(repo, pr, cwd):
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
     if waiting and (decision_ledger.mixed(waiting) or not decision_ledger.stop_word(waiting)):
-        return f'his words "{waiting[:120]}" are being read, run it again in 20 s'
+        return f'his words "{waiting[:120]}" are being read, run it again in 20 s. If it says so for ten minutes, read them in his chat yourself and ask him if they leave it open; a new "merge #{pr or "N"}" of his ends the wait'
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
     if not hold:
@@ -633,7 +633,7 @@ def old_stops(repo, cwd):
 
 def his_order(repo, pr, head, folders, passed=False):
     """His signed merge order that names this pull request of this repository: its id, what it still waits for ("" when it counts now)
-    and the words that may name a condition nobody wrote down. `first`: his "not before" or the pull request he puts first, which no passed check ends. id "" without one. Read in the ledger of the folder and of every
+    and the words that may name a condition nobody wrote down. `first`: his "not before" or, on a passed commit, the pull request he puts first: no passed check ends them. id "" without one. Read in the ledger of the folder and of every
     followed project, since an order with a link may be typed in any of them. The newest of them decides, whatever an older one says.
     An order for a class of changes is not read here."""
     import decision_ledger
@@ -656,12 +656,12 @@ def his_order(repo, pr, head, folders, passed=False):
             continue
     try:
         *_, order, state = max(said.values(), key=lambda s: s[:2])
-        first = decision_ledger.merged_first(order, state, merged)
+        first = decision_ledger.merged_first(order, state, merged) if passed else []
         for n in first:  # one that no record knows as merged yet is asked for, up to the first that is not
             if decision_ledger._gh_pr(Path(folders[0]) if folders else Path.cwd(), n, repo).get("state") != "MERGED":
                 break
             merged.add(n)
-        first = decision_ledger.his_time(order) or " and ".join(f"#{n} to be merged" for n in first if n not in merged)
+        first = decision_ledger.time_first(order, passed) or " and ".join(f"#{n} to be merged" for n in first if n not in merged)
         why = decision_ledger.order_waits(order, state, passed, merged)
         return SimpleNamespace(id=str(order["id"]), waits=why, first=first, doubt="" if why else decision_ledger.order_doubt(order))
     except ValueError:  # none

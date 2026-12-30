@@ -280,6 +280,14 @@ def needed_part(kind: str, data) -> str:
     return NEEDED_PART.get(kind) or (("numbers" if data.get("numbers") else "decisions") if kind == "decision-extract" else "")
 
 
+def answered_at() -> float:
+    """When the model last gave a verdict on this machine, 0 when nobody knows: each one is kept in the cache."""
+    try:
+        return CACHE_DIR.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def lacks_part(kind: str, data, verdict: dict) -> bool:
     """An answer without its needed part is no answer. "No" may leave out an empty list of decisions."""
     part = needed_part(kind, data)
@@ -297,7 +305,8 @@ ORDERED = ("\n\nDATA.ordered are merge orders he gave before, and the message or
 
 
 TIMED = ("\n\nThe message may say when: \"in 5\", \"at 17:00\", \"30 dec\", \"tomorrow\", \"tonight\". A time, a day or a date for the merge is a condition: "
-         "that number's verdict is condition and \"words\" are the words for the time. A number that counts something else is no time.")
+         "that number's verdict is condition and \"words\" are the words for the time. A number that counts something else is no time. "
+         "Add \"when\": \"unclear\" to a number whose merge waits for a moment that neither a clock nor the work itself can show (\"when i'm back\", \"after the call\", \"in a bit\").")
 
 
 def _call_model(kind: str, data, timeout: float) -> dict:

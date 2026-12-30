@@ -1881,17 +1881,18 @@ def typed_chat(dl, at="2026-12-30T14:00:00"):
     import datetime as dt
     import monitoring_only
     prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102", "104")]
-    chat = SimpleNamespace(clock=dt.datetime.fromisoformat(at), model={}, asked=[], states={}, reply="Shall I merge #101?")
+    chat = SimpleNamespace(clock=dt.datetime.fromisoformat(at), model={}, asked=[], states={}, answered=0.0, reply="Shall I merge #101?")
     def reads(data, timeout=0):
         chat.asked.append(data)
         if chat.model is None:
             return {}, True
         said = chat.model.get(data["message"], {})
-        return {"ok": bool(said), "data": {"decisions": [], "numbers": [dict(n=n, verdict=said.get(n, ("none", ""))[0], words=said.get(n, ("", ""))[1] or data["message"])
+        return {"ok": bool(said), "data": {"decisions": [], "numbers": [dict(n=n, verdict=said.get(n, ("none", ""))[0], words=said.get(n, ("", ""))[1] or data["message"], **dict(zip(("when",), said.get(n, ())[2:])))
                                                                           for n in data.get("numbers") or [] if n in said or not said]}}, False
     with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
             patch.object(dl, "now", side_effect=lambda: chat.clock.isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
             patch.object(dl, "prior_reply", side_effect=lambda *a, **k: chat.reply), patch.object(dl, "_extract", side_effect=reads), patch.object(dl, "hand_over"), \
+            patch("haiku_judge.answered_at", side_effect=lambda: chat.answered, create=True), \
             patch.object(dl, "_gh_pr", side_effect=lambda root, n, repo=None: {"state": chat.states.get(n, "OPEN")}), patch("obligations.product_inventories", return_value=[]):
         root, path = Path(tmp), Path(tmp) / "s1.jsonl"
         def say(text, reply=None, drain=True):
@@ -1928,6 +1929,8 @@ def test_a_time_beside_a_merge_is_a_not_before(dl):
                         "at 14:00": "30 14:00", "tonight": "30 18:00", "tonight at 9": "30 21:00", "tomorrow": "31 00:00", "tomorrow at 9": "31 09:00", "tomorrow at 5": "31 17:00",
                         "tomorrow morning": "31 06:00", "31 dec": "31 00:00", "dec 31 at 9am": "31 09:00", "2 jan": "02 00:00", "friday": "01 00:00", "midnight": "31 00:00", "not before 5": "30 17:00",
                         "today": None, "30 dec": None, "by 5": None, "before friday": None, "after 2 approvals": None, "in 5 builds": None, "took 20 min": None,
+                        "after 6": "30 18:00", "in 1.5 hours": "30 15:30", "tonight after 12": "31 00:00", "tonight at 1": "31 01:00", "tonight at 1am": "31 01:00", "tomorrow night at 1": "01 01:00",
+                        "at 1530": "30 15:30", "not until 5pm": "30 17:00", "in an hour and a half": "?", "in an hour or two": "?", "in 1 hour 30 min": "?",
                         "later": "?", "after lunch": "?", "next friday": "?", "29 dec": "?", "at 13:30": "?", "in a bit": "?", "32 dec": "?"}.items():
         got = dl.start_time(words, at)
         check((got.strftime("%d %H:%M") if hasattr(got, "strftime") else got) == want, f"{words!r} typed on 30 Dec at 14:00 begins {got}, not {want}")
@@ -2068,7 +2071,7 @@ def test_the_asking_about_a_wait_ends(dl):
         chat.asked.clear()
         chat.wait(12 * 60)
         notes = [line for line in chat.notes() if "not asked again" in line]
-        check(len(chat.asked) == dl.WORDS_MOST == 6 and len(notes) == 1 and chat.free() == [], f"an unread no: {len(chat.asked)} tries, {notes}, free {chat.free()}")
+        check(dl.WORDS_MOST == 6 < len(chat.asked) <= 8 and len(notes) == 1 and chat.free() == [], f"an unread no: {len(chat.asked)} tries, {notes}, free {chat.free()}")
         chat.say("go ahead", reply="Held #101.")
         check(chat.free() == [], "a go frees what nobody read")
         chat.say("merge 101")
@@ -2101,6 +2104,133 @@ def test_the_asking_about_a_wait_ends(dl):
         check(chat.free() == ["101"], "read five minutes later, and the order still waits")
 
 
+def test_a_time_nobody_can_tell_waits_and_is_one_question(dl):
+    """30 Dec 2026: "merge 101 when i'm back" and "in a couple of hours" merged at once, and he was not asked."""
+    for words in ("in a couple of hours", "in twenty minutes", "at half 3", "in 5-10 min", "when i'm back", "after the call", "when it's 5", "around lunch", "once i looked at it", "tomorrow or friday", "in an hour and a half",
+                  "in an hour or two", "when i'm back tomorrow", "but not before i'm home"):
+        for text in (f"merge 101 {words}", f"{words}, merge 101"):
+            if text.startswith("but"):
+                continue
+            for verdict in (None, "order", "condition"):  # no model, or one that sees no time
+                with typed_chat(dl) as chat:
+                    chat.model = {text: {"101": (verdict, words if verdict == "condition" else "merge 101")}} if verdict else None
+                    chat.say(text)
+                    if not verdict:
+                        chat.wait(30)
+                    chat.wait(3 * 24 * 60, watch=False)
+                    notes = [line for line in chat.notes() if "one question" in line and "101" in line]
+                    check(chat.free() == [] and len(notes) == 1, f"{text!r} ({verdict}): free {chat.free()}, asked {notes}")
+                    chat.say("merge 101")
+                    check(chat.free() == ["101"], f"{text!r} ({verdict}): his new order does not count")
+    for text in ("merge 101", "merge 101 now", "merge 101 today", "merge 101 when ready", "merge 101 when the checks are green", "merge 101 once you fixed the header", "merge 101 if the header is blue",
+                 "merge 101 in main", "merge 101 at once", "merge 101 while i sleep", "when you're done, merge 101", "merge 101 by 5", "merge 101 and tell me when i'm back", "merge 101, i'm back in an hour", "merge 101 in this session"):
+        with typed_chat(dl) as chat:
+            chat.model = {text: {"101": ("order", "merge 101")}}
+            chat.say(text)
+            row = chat.orders().get("101", {})
+            check(row and not row.get("not_before") and chat.free() == ["101"], f"{text!r} waits for a time: {row}")
+    with typed_chat(dl) as chat:  # no pattern knows it, the model does
+        text = "merge 101, but give me the evening first"
+        chat.model = {text: {"101": ("condition", "give me the evening first", "unclear")}}
+        chat.say(text)
+        check(chat.free() == [] and any("one question" in line for line in chat.notes()), f"the model's unclear time merges: {chat.orders()}, {chat.notes()}")
+    with typed_chat(dl) as chat:
+        chat.model = {"merge 101 at 1530": {"101": ("order", "merge 101")}}
+        chat.say("merge 101 at 1530")
+        check(list(chat.orders()) == ["101"] and chat.free() == [], f"a clock is taken for a pull request: {chat.orders()}")
+
+
+def test_words_behind_an_order_put_it_off(dl):
+    """30 Dec 2026: "wait until 5pm" and "102 first, then 101" behind "merge 101" changed nothing. They add a wait and end none."""
+    for text, before, after in (("wait until 5pm", 170, 15), ("actually in 10 min", 8, 3), ("make it 5pm", 170, 15), ("not before 5pm", 170, 15), ("101 at 5pm", 170, 15)):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.say(text)
+            row = chat.orders().get("101", {})
+            check(chat.free() == [] and "not before" in dl.conditional(row), f"{text!r} behind the order changes nothing: {row}")
+            check(dl.relay_mark(row) != row["id"] and dl.forward(chat.root, row["id"], "o/shop").get("not_before") == row.get("not_before"), f"{text!r}: a worker's machine keeps the old order")
+            chat.wait(before, watch=False)
+            check(chat.free() == [], f"{text!r}: merges {before} min later")
+            chat.wait(after, watch=False)
+            check(chat.free() == ["101"], f"{text!r}: still waits {before + after} min later")
+    with typed_chat(dl) as chat:  # only later
+        chat.model = {"merge 101 at 5pm": {"101": ("condition", "at 5pm")}}
+        chat.say("merge 101 at 5pm")
+        chat.say("actually in 10 min")
+        chat.wait(60, watch=False)
+        check(chat.free() == [], "a later word makes the merge earlier")
+        chat.say("wait until 6pm")
+        chat.wait(150, watch=False)
+        check(chat.free() == [], "the later time does not count")
+        chat.wait(40, watch=False)
+        check(chat.free() == ["101"], "the later time never comes")
+    with typed_chat(dl) as chat:  # the model says that it stops the merge: it stays a hold, as before
+        chat.say("merge 101")
+        chat.model = {"wait until 5pm": {"101": ("hold", "wait until 5pm")}}
+        chat.say("wait until 5pm")
+        chat.wait(300, watch=False)
+        check(chat.free() == [], "a time ends what the model read as his hold")
+    for text in ("102 first, then 101", "101 after 102"):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.say(text)
+            row, state = chat.orders().get("101", {}), dl.replay(chat.root)
+            check(chat.free() == [] and "#102" in dl.order_waits(row, state, passed=True), f"{text!r}: 101 does not wait for 102: {row}")
+            check(dl.order_waits(row, state, passed=True, merged=("102",)) == "", f"{text!r}: still waits once 102 is merged")
+
+
+def test_a_bare_number_is_told_to_be_no_order(dl):
+    """30 Dec 2026: "no, 102" held 101, and nobody heard that 102 was not ordered."""
+    from unittest.mock import patch
+    for text in ("no, 102", "not 101, 102", "102 first, then 101"):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.model = {text: {"101": ("hold", text)}} if text[0] == "n" else {}
+            chat.say(text)
+            notes = [line for line in chat.notes() if "NOT ORDERED" in line]
+            check(len(notes) == 1 and "#102" in notes[0] and '"merge #102"' in notes[0] and "102" not in chat.orders(), f"{text!r}: {chat.notes()}")
+            with patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="t5"), patch.object(dl, "_lead", return_value="t2"), \
+                    patch.object(dl, "_set_draft", return_value=False), patch.object(dl, "queue_state", return_value="OPEN"), patch("lost_machine.tell", return_value=True) as tell:
+                dl.sync(chat.root)
+                dl.sync(chat.root)
+            heard = [c.args[0] for c in tell.call_args_list if "NOT ORDERED" in c.args[1]]
+            check(sorted(heard) == ["t2", "t5"], f"{text!r}: told {heard}")
+    for text in ("merge 102", "no", "102 has a typo, see 102", "close 102"):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.say(text)
+            check(not any("NOT ORDERED" in line for line in chat.notes()), f"{text!r}: {chat.notes()}")
+
+
+def test_an_asked_wait_ends_when_the_model_is_back(dl):
+    """30 Dec 2026: after the sixth try "how's the build?" was never read again, and the guard still said that it was."""
+    import merge_record
+    from unittest.mock import patch
+    for verdict in ("none", "hold"):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.model = None
+            chat.say("how's the build?")
+            with patch.object(merge_record, "_ledgers", return_value=([chat.root], [])):
+                check("asked again by itself" in merge_record.his_stop("o/shop", "101", str(chat.root)), "the wait before the question")
+                chat.wait(130)
+                why = merge_record.his_stop("o/shop", "101", str(chat.root))
+            check("asked again" not in why and "ask him" in why and '"merge #101"' in why, f"he is asked, and the guard says {why!r}")
+            chat.model = {"how's the build?": {"101": (verdict, "how's the build?")}}
+            chat.answered = chat.clock.timestamp()  # it answered something else just now
+            chat.wait(5)
+            free = ["101"] if verdict == "none" else []
+            check(chat.free() == free and sum("READ NOW" in line for line in chat.notes()) == 1, f"read as {verdict}: free {chat.free()}, {chat.notes()}")
+    with typed_chat(dl) as chat:  # nothing else is read on this machine: it tries by itself, ever more rarely
+        chat.say("merge 101")
+        chat.model = None
+        chat.say("how's the build?")
+        chat.wait(120)
+        chat.model = {}
+        chat.wait(240)
+        check(chat.free() == ["101"], "read never again")
+
+
 def test_any_message_after_an_order_holds_it_until_it_is_read(dl):
     """30 Dec 2026: "nah" typed after "merge 101" left the merge free for the seconds until the model had read it."""
     import datetime as dt
@@ -2117,8 +2247,21 @@ def test_any_message_after_an_order_holds_it_until_it_is_read(dl):
             check(not waits("102"), f"{text[:20]!r} holds #102, which nobody ordered here")
             with patch.object(obligations, "product_inventories", return_value=[]):
                 check("being read, run it again in 20 s" in merge_record.his_stop("o/shop", "101", str(chat.root)), f"{text[:20]!r}: {merge_record.his_stop('o/shop', '101', str(chat.root))!r}")
-            chat.clock += dt.timedelta(seconds=dl.UNREAD_S + 1)
-            check(bool(waits()) == bool(dl.takes_back(text)), f"{text[:20]!r}: ten minutes on, only a clear doubt may still hold unread")
+            chat.clock += dt.timedelta(hours=5)
+            check(waits(), f"{text[:20]!r}: five hours on nobody has read it, and it merges")
+            chat.say("merge 101", drain=False)
+            check(bool(waits()) == bool(dl.takes_back(text)), f"{text[:20]!r}: his newer order does not end it")
+    for text in ("hang on", "let me look first", "the price is wrong", "i found a bug in it"):
+        with typed_chat(dl) as chat, patch.object(obligations, "product_inventories", return_value=[]):
+            chat.say("merge 101")
+            chat.say(text, drain=False)
+            chat.clock += dt.timedelta(minutes=30)
+            why = merge_record.his_stop("o/shop", "101", str(chat.root))
+            check("ask him" in why and '"merge #101"' in why, f"{text!r} with no reader ends in {why!r}, not in a question")
+    with typed_chat(dl) as chat:
+        chat.say("merge 101")
+        chat.say("thanks, carry on", drain=False)
+        check(not dl.stop_waiting(chat.root, "101", "o/shop"), "thanks hold a merge")
     with typed_chat(dl) as chat, typed_chat(dl) as other:
         chat.say("merge 101")
         other.say("nah", drain=False)
@@ -4473,6 +4616,10 @@ def main() -> int:
     test_a_message_goes_only_after_it_was_read(dl)
     test_a_yes_without_details_is_no_reading(dl)
     test_a_hold_and_an_order_stand_at_their_real_moments(dl)
+    test_a_time_nobody_can_tell_waits_and_is_one_question(dl)
+    test_words_behind_an_order_put_it_off(dl)
+    test_a_bare_number_is_told_to_be_no_order(dl)
+    test_an_asked_wait_ends_when_the_model_is_back(dl)
     test_any_message_after_an_order_holds_it_until_it_is_read(dl)
     test_words_read_late_never_beat_his_newer_ones(dl)
     test_a_time_beside_a_merge_is_a_not_before(dl)
