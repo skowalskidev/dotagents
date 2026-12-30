@@ -49,6 +49,7 @@ SIM2 = "11111111-2222-3333-4444-555555555555"
 CHILD_HOST_SAMPLE = "h=mock.patch.object(g,'sample_host',return_value=(90,0,8,None)); h.start(); m=mock.patch.object(g.host_platform,'memory_capacity',return_value={}); m.start(); c=mock.patch.object(g,'load_counts_io',return_value=False); c.start(); "
 
 
+REAL_OTHER_ACCOUNT_SIMULATOR = gate.other_account_simulator  # stubbed there too: who else uses this Mac decides no test
 REAL_BACKGROUND_CPU_PERCENT = gate.background_cpu_percent  # setUpModule stubs it; its own test uses this
 
 
@@ -72,6 +73,9 @@ def setUpModule():
     smoothing.start()
     unittest.addModuleCleanup(smoothing.stop)
     # In-process samples default to the Linux load rule on any test host; MacLoadTests patch macOS in explicitly.
+    accounts = mock.patch.object(gate, "other_account_simulator", return_value=False)
+    accounts.start()
+    unittest.addModuleCleanup(accounts.stop)
     linux = mock.patch.object(gate, "load_counts_io", return_value=False)
     linux.start()
     unittest.addModuleCleanup(linux.stop)
@@ -353,6 +357,27 @@ class GateTests(unittest.TestCase):
             gate.release(self.root, gate.acquire(self.root, "beta", os.getpid(), None))
         self.assertIn(SIM, said.getvalue())
         self.assertEqual(said.getvalue().count("\n"), 1, said.getvalue())
+
+    def test_a_simulator_waits_while_another_account_of_this_mac_runs_one(self):
+        """31 Dec 2026: a Mac shared with a teammate. Their simulator is in no list of ours, so its process is read."""
+        theirs, ours = os.getuid() + 1, os.getuid()
+        host = self.root / "host.json"
+        self.root.mkdir(mode=0o700, exist_ok=True)
+        sim = "/Library/Developer/CoreSimulator/Volumes/iOS 27/launchd_sim"
+        with mock.patch.object(gate, "HOST_FIXTURE", host), mock.patch.object(gate, "admission_guard"), \
+                mock.patch.object(gate, "other_account_simulator", REAL_OTHER_ACCOUNT_SIMULATOR):
+            host.write_text(json.dumps({"accounts": "%d %s\n%d /sbin/launchd\n" % (theirs, sim, theirs)}))
+            for start in (lambda: gate.acquire(self.root, "alpha", os.getpid(), SIM), lambda: gate.claim_sim(self.root, SIM, "alpha")):
+                with self.assertRaisesRegex(gate.Busy, "another account on this Mac") as refused:
+                    start()
+                self.assertEqual(refused.exception.kind, "simulator")
+            self.assertEqual(gate.read_claims(self.root), {})
+            gate.release(self.root, gate.acquire(self.root, "web", os.getpid(), None))  # other work starts beside it
+            host.write_text(json.dumps({"accounts": "unreadable"}))
+            with self.assertRaisesRegex(gate.ProbeFailed, "process probe failed"):
+                gate.claim_sim(self.root, SIM, "alpha")
+            host.write_text(json.dumps({"accounts": "%d %s\n%d /usr/bin/zsh\n" % (ours, sim, theirs)}))
+            gate.release(self.root, gate.acquire(self.root, "alpha", os.getpid(), SIM))
 
     def test_unleased_booted_simulator_blocks_a_new_simulator(self):
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]):
