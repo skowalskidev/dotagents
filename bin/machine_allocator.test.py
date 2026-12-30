@@ -2667,6 +2667,39 @@ class HardFilters(unittest.TestCase):
         self.assertEqual(alloc.place([LINUX], {'box': None}, task())['refused']['box'], 'unreachable')
 
 
+class PhoneWorkNeedsXcode(unittest.TestCase):
+    """31 Dec 2026: a second Mac without Xcode matched iPhone work and landings of this config by its system alone."""
+    BARE = machine('mini', 'macos', dict(MAC_CAPS, **{'ios-simulator': False}), 10, 16, 'work', [WORK_CLAUDE])
+    FULL = machine('mini', 'macos', MAC_CAPS, 10, 16, 'work', [WORK_CLAUDE])
+    PHONE = ({'platform': 'macos'}, {'where': 'mac'}, {'platform': 'macos', 'where': 'mac', 'boundary': 'work', 'brief': 'Walk it on the simulator.'})
+    WEB = {'platform': 'any', 'where': 'any', 'boundary': 'work', 'brief': 'Run the web tests.'}
+
+    def test_phone_work_goes_only_where_the_audit_shows_the_simulator(self):
+        for row in self.PHONE:
+            self.assertIn('simulator', alloc.queue_fits(row, self.BARE), row)
+            self.assertIsNone(alloc.queue_fits(row, self.FULL), row)
+            self.assertIsNotNone(alloc.queue_fits(row, LINUX), row)
+        unread = dict(self.FULL, audit={'os': 'macos'})
+        self.assertIsNotNone(alloc.queue_fits(self.PHONE[0], unread), 'no reading is no Xcode')
+        for mac in (self.BARE, self.FULL):
+            self.assertIsNone(alloc.queue_fits(self.WEB, mac))
+
+    def test_a_setup_job_reaches_a_mac_without_xcode(self):
+        self.assertIsNone(alloc.platform_refusal(self.BARE, 'macos', 'Verify this machine.', setup=True))
+        self.assertEqual(alloc.platform_refusal(LINUX, 'macos', setup=True), 'requires macos')
+
+    def test_a_landing_of_this_config_goes_to_its_home_machine(self):
+        import config_home
+        landing = {'platform': 'macos', 'brief': 'Land the reviewed branch with /sk:agent-config-sync.'}
+        with mock.patch.object(config_home, 'identity', return_value={'configHomeHost': 'mac'}), \
+                mock.patch.object(config_home, 'short_host', return_value='box'):
+            self.assertEqual(alloc.queue_fits(landing, self.FULL), config_home.REFUSAL)
+            self.assertIsNone(alloc.queue_fits(landing, dict(MAC, local=False)))
+        with mock.patch.object(config_home, 'identity', return_value={}), mock.patch.object(config_home.sys, 'platform', 'darwin'):
+            self.assertIsNone(alloc.queue_fits(landing, MAC))
+            self.assertEqual(alloc.queue_fits(landing, self.FULL), config_home.REFUSAL)
+
+
 class SetupBeforeWork(unittest.TestCase):
     """Simon, 2026-12-11: "i cant believe you didnt setup asus fully first then once fully capable added normal tasks
     to ti". A machine in setup takes only setup jobs; regular work waits for every verify row to pass."""
