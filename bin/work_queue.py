@@ -732,7 +732,7 @@ def holders(ts, known, root):
     lead that sent it the most messages about it. It stays the holder however long both are silent: until the pull request is
     merged or closed, another worker gets it, or its machine answers without it. Only the queue's own picks ask this; a start by
     name is somebody's word."""
-    places, out, told = folders(ts), {}, {}
+    places, out, told, on_branch = folders(ts), {}, {}, {}
     for address, place in places.items():
         if place.get('role') in SEATS:
             machine = address.rpartition('/')[0]
@@ -745,6 +745,8 @@ def holders(ts, known, root):
             kind, what = folder_work(place, known) or (None, None)
             if kind == 'pr':
                 out.setdefault(what, address)
+                if place.get('branch') and place['branch'] == ((prs_of(place['repo'], known) or {'prs': {}})['prs'].get(what) or {}).get('headRefName'):
+                    on_branch.setdefault(what, address)
     now = {**{number: sent.most_common(1)[0][0] for number, sent in told.items()}, **out}
     path, repo, own = folders_path().with_name('pr-holders.json'), repo_at(root, known), prs_of(root, known)
     try:
@@ -758,19 +760,22 @@ def holders(ts, known, root):
     was = kept.get(repo) or {}
     held = {number: address for number, address in {**was, **now}.items()
             if not ended(address) and (number in own['prs'] or not fresh(own, ts))} if own else {**was, **now}
-    gone = kept.get(repo + ENDED) or {}   # who had a pull request and ended: its owner is known to be gone
-    left = {n: a for n, a in {**gone, **{n: a for n, a in was.items() if ended(a)}}.items() if n not in held and (not own or n in own['prs'] or not fresh(own, ts))}
-    if held != was or left != gone:
+    # Who sat in the folder of its branch, and which of them ended. One a lead only told about it did not open it.
+    open_ = lambda number: not own or number in own['prs'] or not fresh(own, ts)
+    had, gone = kept.get(repo + BRANCH_SEEN) or {}, kept.get(repo + ENDED) or {}
+    seen = {n: a for n, a in {**had, **on_branch}.items() if open_(n)}
+    left = {n: a for n, a in {**gone, **{n: a for n, a in seen.items() if ended(a)}}.items() if n not in held and open_(n)}
+    if (held, seen, left) != (was, had, gone):
         with suppress(OSError):
-            atomic_file.write_text(path, json.dumps({**kept, repo: held, repo + ENDED: left}))
+            atomic_file.write_text(path, json.dumps({**kept, repo: held, repo + BRANCH_SEEN: seen, repo + ENDED: left}))
     return held
 
 
-ENDED = ' ended'
+BRANCH_SEEN, ENDED = ' on its branch', ' ended'
 
 
 def owner_gone(number, known, root):
-    """Whether the worker that had this pull request was seen here and has ended. One nobody saw (in the cloud, on a machine that is not
+    """Whether the worker in the folder of this pull request's branch was seen here and has ended. One nobody saw (in the cloud, on a machine that is not
     asked) is not known to be gone."""
     try:
         return str(number) in json.loads(folders_path().with_name('pr-holders.json').read_text()).get(repo_at(root, known) + ENDED, {})

@@ -4211,7 +4211,12 @@ class ValueAndCap(unittest.TestCase):
         places(box_t2=quiet['box_t2'], box_t9=lead(None))
         self.assertFalse(wq.owner_gone('501', known, root), 'its worker is there')
         self.assertEqual(who(), {}, 'its worker ended')
-        self.assertEqual([wq.owner_gone(n, known, root) for n in ('501', '503', '505')], [True, False, False], 'only one that was seen and ended is known to be gone')
+        self.assertEqual([wq.owner_gone(n, known, root) for n in ('501', '502', '503', '504', '505')], [True, False, False, False, False],
+                         'only the one seen on its branch: a worker a lead told about 502 and 504 opened neither')
+        places(box_t3=('worker', 'fix-504', 'another', 0, None))
+        self.assertEqual(who(), {'504': 'box/t3'})
+        places(box_t2=quiet['box_t2'])
+        self.assertEqual((who(), wq.owner_gone('504', known, root), wq.owner_gone('501', known, root)), ({}, False, True), 'a folder named after it is not its branch')
         places(box_t1=('worker', 'x', 'feat/501', 190 * 60, None))
         self.assertEqual(who(), {}, 'a folder left over three hours ago starts no hold')
         with patch.object(wq, 'holders', return_value={'501': 'box/t1', '502': 'box/t2'}), patch.object(wq, 'pr_waits', return_value={}):

@@ -75,7 +75,7 @@ class Sitting(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         repo, folder, branch = Path(tmp.name, "repo"), Path(tmp.name, "one"), "config-update/by-hand-jobs"
-        self.use(once.queue, landing_lines_missing=lambda root: "", unchecked=lambda root: self.bad.get("unchecked", ""))
+        self.use(once.queue, unchecked=lambda root: self.bad.get("unchecked", ""))
         def git(*words):
             subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *words], check=True, capture_output=True)
         git("init", "-q", str(repo))
