@@ -1020,7 +1020,8 @@ def folder_of(transcript) -> str:
 
 
 def cmd_save_leads(_args) -> int:
-    """Save every live lead on this login that has no restart yet, once the login stands at its stop."""
+    """Save every idle lead on this login that has no restart yet, once the login stands at its stop. A working one saves itself: the
+    stop notice at its next tool result has it commit first, with a return point of its own."""
     import agent_roles  # noqa: PLC0415
     seats = agent_roles.seats('') or {}
     chats = {}
@@ -1031,7 +1032,8 @@ def cmd_save_leads(_args) -> int:
         session, model = chats[terminal]
         hit = soft_stop('claude', model=model)
         cwd = folder_of(transcript_for(session, login_folder()))
-        if hit and os.path.isdir(cwd) and not has_checkpoint(session, hit[2]):
+        working = ((seats.get('terms') or {}).get(terminal) or {}).get('working')
+        if hit and not working and os.path.isdir(cwd) and not has_checkpoint(session, 0):   # `resume` moves a saved one to a later reset
             save_checkpoint(make_checkpoint(session=session, runtime='claude', cwd=cwd, resets_at=hit[2], window=hit[0], reason='idle-lead',
                                             next_step=None, terminal=terminal))
             saved.append(terminal)
@@ -1348,7 +1350,47 @@ def cmd_resume(args) -> int:
     for row in checkpoints():
         if row.get('status') != 'pending' or row.get('machine') != machine():
             continue
+def machine_started() -> float:
+    """When this machine started; unknown counts as just now, so a saved lead is started again rather than lost."""
+    try:
+        if sys.platform == 'darwin':
+            text = subprocess.run(['/usr/sbin/sysctl', '-n', 'kern.boottime'], capture_output=True, text=True, timeout=5).stdout
+        else:
+            text = Path('/proc/stat').read_text()
+        return float(re.search(r'(?m)(?:^btime |\bsec = )(\d+)', text)[1])
+    except (OSError, TypeError, subprocess.SubprocessError):
+        return now()
+
+
+def closed_since(row: dict) -> str:
+    """For the restart kept for an idle lead: 'closed' when its terminal went while the machine stayed up, so somebody closed it;
+    'unread' when the terminals cannot be read; '' when it is there, or the machine restarted in between."""
+    if row.get('reason') != 'idle-lead' or machine_started() > row['created_at']:
+        return ''
+    import agent_roles  # noqa: PLC0415
+    terminals = (agent_roles.seats('') or {}).get('terms')
+    return 'unread' if not terminals else '' if (terminals.get(row['terminal']) or {}).get('live') else 'closed'
+
+
+def one_per_terminal() -> None:
+    """A cleared terminal holds a newer chat: the older saved ones hand it their return point, and one prompt goes out."""
+    newest = {}
+    for row in sorted(checkpoints(), key=lambda r: r.get('created_at', 0)):
+        if row.get('status') != 'pending' or row.get('machine') != machine() or not row.get('terminal'):
+            continue
+        seat = (row['terminal'], row.get('runtime'))
+        old, newest[seat] = newest.get(seat), row
+        if old:
+            save_checkpoint(dict(old, status='replaced', outcome='a newer chat is in terminal %s' % row['terminal']))
+            if old.get('next') and not row.get('next'):
+                row['next'] = old['next']
+                save_checkpoint(row)
+
+
         if max(row['resets_at'] + GRACE, row.get('retry_at') or 0) > now():
+    gone = closed_since(row)
+    if gone:
+        return 'not started again: its terminal was closed after it was saved' if gone == 'closed' else 'pending: the terminals are unread'
             waiting.append(row)
             continue
         still = soft_stop(row.get('runtime') or 'claude', folder=row.get('login') or '', model=session_model(row.get('session') or ''))
@@ -1368,7 +1410,7 @@ def cmd_resume(args) -> int:
         where = (row.get('git') or {}).get('branch') or row['cwd']
         done.append('%s %s from %s (%s)' % (row['id'][:8], outcome, where, row.get('next') or 'plan'))
         if not args.dry_run:
-            row.update(status='resumed', resumed_at=int(now()), outcome=outcome)
+            row.update(status='closed' if outcome.startswith('not started') else 'resumed', resumed_at=int(now()), outcome=outcome)
             save_checkpoint(row)
     line = '%s: %s' % (machine(), '; '.join(done) if done else 'nothing due')
     if waiting:
@@ -1410,6 +1452,8 @@ def is_orchestrator(payload: dict) -> bool:
         return False
 
 
+    if not args.dry_run:
+        one_per_terminal()
 SWITCH_REMIND_S = 30 * 60
 
 
@@ -1448,9 +1492,10 @@ def stop_text(hit, runtime: str) -> str:
             % (window_label(hit[0]), round(hit[1]), threshold(runtime), clock(hit[2])))
 
 
-def has_checkpoint(session, resets_at) -> bool:
+def has_checkpoint(session, resets_at, own: bool = False) -> bool:
+    """`own`: one the chat wrote itself, not the restart `save-leads` kept for it while it was idle."""
     return any(c.get('session') == session and c.get('status') == 'pending' and c.get('resets_at', 0) >= resets_at
-               for c in checkpoints())
+               and not (own and c.get('reason') == 'idle-lead') for c in checkpoints())
 
 
 def unseen_report() -> str:
@@ -1589,7 +1634,7 @@ def cmd_hook(_args) -> int:
     if event == 'UserPromptSubmit':
         print(json.dumps(context(event, stop_text(hit, runtime))))
         return 0
-    if event == 'PostToolUse' and not has_checkpoint(session, hit[2]):
+    if event == 'PostToolUse' and not has_checkpoint(session, hit[2], own=True):
         marker = notice_marker(session, hit[2], hit[0])
         if not marker.exists():
             marker.parent.mkdir(parents=True, exist_ok=True)

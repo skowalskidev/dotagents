@@ -768,15 +768,72 @@ def test_an_idle_lead_gets_its_saved_restart():
                     qr.record_reading('', {'five_hour': dict(pct=pct, resets_at=RESET)}, chat)
             qr.main(['save-leads'])
             check(waiting() == want, 'saved at %d%%: %s' % (pct, waiting()))
-        row = next(c for c in qr.checkpoints() if c['session'] == 'lead')
-        qr.save_checkpoint(dict(row, next='its own return point'))
-        qr.main(['save-leads'])
-        check(next(c for c in qr.checkpoints() if c['session'] == 'lead')['next'] == 'its own return point', 'one that is saved stays as it is')
         check((qr.read_json(qr.state() / 'timer.json') or {}).get('due') == RESET + qr.GRACE, 'the timer is set')
+        lead = lambda: next(c for c in qr.checkpoints() if c['session'] == 'lead')
+        check(qr.has_checkpoint('lead', RESET) and not qr.has_checkpoint('lead', RESET, own=True), 'a restart kept for it is no stop it was told of')
+        qr.save_checkpoint(dict(lead(), next='its own return point'))
+        with patch.dict(os.environ, HC_TERMINAL_ID='t3'):
+            qr.record_reading('', {'five_hour': dict(pct=96.0, resets_at=RESET), 'seven_day': dict(pct=96.0, resets_at=RESET + 86400)}, 'worker')
+        qr.main(['save-leads'])
+        check(lead()['next'] == 'its own return point', 'a later full week takes no return point away: %s' % lead())
+        for path in (e.home / 'state/quota/checkpoints').glob('*.json'):
+            path.unlink()
+        seats['terms'] = {'t2': {'live': True, 'working': True}}
+        qr.main(['save-leads'])
+        check(set(waiting()) == {'top'}, 'a lead at work is left to save itself: %s' % waiting())
     with patch.dict(os.environ, env), patch.object(qr, 'no_scheduler', return_value=False), patch.object(qr.subprocess, 'Popen') as started:
         qr.leads_in_background('')
         qr.leads_in_background('')
         check(started.call_count == 1 and started.call_args[0][0][-1] == 'save-leads', 'a status line starts it once and does not wait')
+
+
+def test_the_notice_reaches_a_lead_that_has_a_saved_restart():
+    """30 Dec 2026: a lead at work held a restart saved for it, so nobody told it to commit and stop."""
+    from time import monotonic, sleep
+    e = Env()
+    e.statusline(96.0)
+    e.run('checkpoint', '--next', 'x')
+    path = next((e.home / 'state/quota/checkpoints').glob('*.json'))
+    path.write_text(json.dumps(dict(json.loads(path.read_text()), reason='idle-lead')))
+    post, note, deadline = {'hook_event_name': 'PostToolUse', 'tool_name': 'Bash'}, {}, monotonic() + 5
+    while not note and monotonic() < deadline:
+        note = e.hook(post)
+        sleep(.05)
+    check('QUOTA SOFT STOP' in json.dumps(note), 'the lead is told to commit and stop: %s' % note)
+
+
+def test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt():
+    """30 Dec 2026: the restart kept for an idle lead opened a chat somebody had closed, and a cleared terminal got two prompts."""
+    import agent_roles
+    import quota_resume as qr
+    from unittest.mock import patch
+    e = Env()
+    env = dict(AGENT_HOME=str(e.home), QUOTA_NOW=str(RESET + 200), AGENT_QUOTA_NO_SCHEDULER='1', QUOTA_CODEX_SESSIONS=str(e.tmp / 'codex'),
+               QUOTA_LOGIN_FILE=str(e.tmp / 'none.json'), AGENT_SUBSCRIPTIONS_FILE=str(e.tmp / 'none.json'))
+
+    def resumed(rows, terms, started=0):
+        for path in (e.home / 'state/quota/checkpoints').glob('*.json'):
+            path.unlink()
+        for n, row in enumerate(rows):
+            qr.save_checkpoint(dict(dict(id='c%d' % n, session='c%d' % n, status='pending', machine=qr.machine(), runtime='claude', cwd=str(e.repo),
+                                         resets_at=RESET, created_at=T0 + n, reason='idle-lead'), **row))
+        sent = []
+        with patch.object(agent_roles, 'seats', return_value=terms if terms is None else {'terms': terms}), \
+                patch.object(qr, 'machine_started', return_value=started), patch.object(qr, 'rebalance'), \
+                patch.object(qr, 'live_terminal', side_effect=lambda row: sent.append((row['id'], row.get('next'))) or ''):
+            qr.main(['resume'])
+        return sent, {c['id']: c['status'] for c in qr.checkpoints()}
+
+    with patch.dict(os.environ, env):
+        lead = dict(terminal='t2')
+        check(resumed([lead], {'t1': {'live': True}}) == ([], {'c0': 'closed'}), 'closed on purpose stays closed')
+        check(resumed([lead], {'t2': {'live': True}})[0] == [('c0', None)], 'one that is there gets its prompt')
+        check(resumed([lead], {}, started=T0 + 60)[0] == [('c0', None)], 'after a restart of the machine it comes back')
+        check(resumed([lead], None) == ([], {'c0': 'pending'}), 'unread terminals decide nothing')
+        check(resumed([dict(lead, reason='checkpoint')], {})[0] == [('c0', None)], 'a chat that saved itself comes back as before')
+        check(resumed([dict(lead, reason='checkpoint', next='go on with A'), lead], {'t2': {'live': True}}) == (
+            [('c1', 'go on with A')], {'c0': 'replaced', 'c1': 'resumed'}), 'a cleared terminal gets one prompt, with the return point')
+        check(0 < qr.machine_started() < dt.datetime.now().timestamp(), 'this machine says when it started')
 
 
 def test_the_linux_timer_is_there_after_a_reboot():
@@ -1192,6 +1249,7 @@ def main():
                test_a_meter_log_that_cannot_be_written_never_stops_the_reading,
                test_an_older_chat_never_lowers_the_number, test_his_typed_limit_holds_for_one_plan_until_its_week_resets,
                test_the_stop_names_the_number_of_the_plan_it_speaks_of, test_an_idle_lead_gets_its_saved_restart,
+               test_the_notice_reaches_a_lead_that_has_a_saved_restart, test_a_closed_lead_stays_closed_and_a_cleared_one_gets_one_prompt,
                test_the_linux_timer_is_there_after_a_reboot,
                test_a_switch_of_login_takes_the_meter_the_stop_and_the_timers_along):
         fn()

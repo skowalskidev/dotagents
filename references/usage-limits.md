@@ -201,6 +201,7 @@ A lead that is idle when its login reaches the stop has no tool call or prompt t
 in-session auto-continue already took it (transcript written after the reset;
 [wait for a usage limit to reset](https://code.claude.com/docs/en/interactive-mode.md)), `hc send
 --if idle` to a live terminal, else a new Herdr terminal running the launcher with `--resume`. A
+One whose terminal is closed after that stays closed, unless the machine restarted in between.
 window still full (the session reset, the weekly did not) moves the checkpoint to that reset.
 Child environments drop every API-key variable. The resume prompt makes the session re-read its
 checkpoint, plan and `obligations.py status` and re-check PR heads and CI with `gh` before continuing.
