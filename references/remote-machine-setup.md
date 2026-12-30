@@ -147,8 +147,9 @@ TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `sign
 connection starts Herdr's core (seen 2026-12-31, 98 s after the boot); [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants) only for
 unattended Macs that an experienced administrator looks after. Tailscale's app and Herdr's start entry, a LaunchAgent, both wait for a login, so
 beside the app the Mac needs automatic login ([GitLab Runner advises the same](https://docs.gitlab.com/runner/install/osx/)), which works only with
-FileVault off ([Apple](https://support.apple.com/en-us/102316)). Never switch FileVault off for us: with it on, a person's password brings the Mac back
-after each restart, there or with `ssh` from its own network (`man apple_ssh_and_filevault`). Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
+FileVault off ([Apple](https://support.apple.com/en-us/102316)). FileVault is the owner's choice, never switch it off for us, and from macOS 26.4 on
+its first setup [turns it on by default](https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web): with it on,
+a person's password brings the Mac back after each restart, there or with `ssh` from its own network (`man apple_ssh_and_filevault`). Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
 Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
 
 ### After setup: agents work without a password

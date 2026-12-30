@@ -38,7 +38,7 @@ READ = {"macos": r"""
 p system "macOS $(sw_vers -productVersion)"; p xcode "$(defaults read /Applications/Xcode.app/Contents/Info CFBundleShortVersionString 2>/dev/null)"
 p free "$(df -g "$HOME" | awk 'NR==2{print $4}')"
 p sleep "$(pmset -g | awk '$1=="sleep"{print $2}')"; p power "$(pmset -g | awk '$1=="autorestart"{print $2}')"
-fdesetup status 2>/dev/null | grep -q 'is On' && p locked yes
+fdesetup status 2>/dev/null | grep -q 'is On' && p locked yes || p locked no
 p auto "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)"
 pgrep -x tailscaled >/dev/null && p early yes
 launchctl print "gui/$(id -u)/dev.dotagents.herdr-core" >/dev/null 2>&1 && p entry yes || { [ -f "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist" ] && p entry waits; }
@@ -86,11 +86,12 @@ TAIL = {"macos": ("Tailscale, so that I reach the Mac also when nobody is logged
                   "brew install --formula tailscale && sudo brew services start tailscale && sudo tailscale up\n"
                   "Without Homebrew: install the app (https://tailscale.com/download) and sign in. The app starts only after a login, so also set System Settings > "
                   "Users & Groups > \"Automatically log in as\": {user}. Whoever stands at the Mac is then in the {user} user, not in yours, and it works only "
-                  "with FileVault off. If you don't want that, tell me.\n" + "{locked}"),
+                  "with FileVault off. If you don't want that, tell me."),
         "linux": "Install Tailscale (https://tailscale.com/download) and sign in. It starts with the machine."}
 # Apple's `man apple_ssh_and_filevault`; on 31 Dec 2026 the shared Mac mini had it on minutes after its upgrade, off before.
-LOCKED = ("If FileVault is on (System Settings > Privacy & Security), I can't reach the Mac after a restart until someone types a password: at the Mac, or from the "
-          "same network with ssh (macOS 26 and later). Leave it on if you want the disk encrypted, and tell me who does that.")
+LOCKED = ("FileVault (System Settings > Privacy & Security) is your choice. Off: the Mac comes back by itself after a restart, and the disk is not encrypted. On: the disk is "
+          "encrypted, and after each restart someone types a password before I can reach it, at the Mac or with ssh from its own network (macOS 26 and later). "
+          "Tell me which one, and with it on, who does that.")
 SHARE = "In https://login.tailscale.com/admin/machines: this machine > Share, and send me the link."
 JOIN = "In https://login.tailscale.com/admin/machines: this machine > Disable key expiry."
 TELL = "Tell me what else runs there that we must leave alone, and when the machine may restart."
@@ -122,7 +123,7 @@ def owner(system, user="agents", key="", xcode=False, own=False):
         steps = [xcode_step()] if xcode else []
         steps += [f"System Settings > Users & Groups > Add User: a Standard user named {user}, not an administrator. The password is yours to choose.",
                   f"System Settings > General > Sharing > Remote Login: on. Under \"Allow access for\" add {user}.",
-                  paste, TAIL[system].format(user=user, locked=LOCKED), net, TELL]
+                  paste, TAIL[system].format(user=user), LOCKED, net, TELL]
     else:
         steps = [paste, TAIL[system], net, "When I'm in, I send you one line. It asks for your password once and installs what the agents need.", TELL]
     return "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1))
@@ -150,13 +151,14 @@ def judge(facts, xcode=False, now=None):
         add("OWNER", "stays awake", "paste: sudo pmset -a sleep 0" if mac else "the one line with your password (dotfiles/remote-box-sudo.sh)")
     if mac and facts.get("power") in ("0", "1"):  # a laptop has no such setting
         add("done" if facts["power"] == "1" else "OWNER", "starts after a power cut", "" if facts["power"] == "1" else "paste: sudo pmset -a autorestart 1")
-    if facts.get("locked"):
+    if facts.get("locked") == "yes":
         add("NOTE", "comes back after a restart", "FileVault is on: a person types a password after each restart, at the Mac or with ssh from its own network. "
-            "Leave it on, never switch it off for us" if mac else "the disk is encrypted: a person unlocks it at each start. Leave it on")
+            "The owner's choice: never switch it off for us" if mac else "the disk is encrypted: a person unlocks it at each start. Leave it on")
     elif facts.get("auto") == me or mac and facts.get("early"):
-        add("done", "comes back after a restart", "" if facts.get("auto") == me else "nobody has to log in: Tailscale starts with the Mac, and our connection starts Herdr")
+        add("done", "comes back after a restart", ("FileVault is off, " if mac else "") + (
+            "and it logs in by itself" if mac and facts.get("auto") == me else "nobody has to log in: Tailscale starts with the Mac, and our connection starts Herdr" if mac else "Linux starts our programs"))
     else:
-        add("OWNER", "comes back after a restart", TAIL["macos"].format(user=me, locked="").strip() if mac else f"paste: sudo loginctl enable-linger {me}")
+        add("OWNER", "comes back after a restart", TAIL["macos"].format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
     add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", {"yes": "", "waits": f"at the next login of {me}, who is not logged in now"}.get(
         facts.get("entry"), "bash ~/.agents/dotfiles/herdr-startup.sh there"))
     out = [name for name in ("github", "claude", "codex") if not facts.get(name)]

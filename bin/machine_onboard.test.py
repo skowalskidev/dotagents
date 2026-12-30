@@ -30,7 +30,7 @@ class OwnersList(unittest.TestCase):
         with mock.patch.object(on, "store", return_value=NOW):
             text = on.owner("macos", key="ssh-ed25519 AAAA us", xcode=True)
         for part in ("macOS to 26.6", "Xcode 27.3", "Standard user", "Remote Login", "AllowUsers", "ssh-ed25519 AAAA us", "sleep 0 autorestart 1",
-                     "Tailscale", "Automatically log in", "Whoever stands at the Mac", "with FileVault off", "FileVault is on", "what else runs"):
+                     "Tailscale", "Automatically log in", "Whoever stands at the Mac", "with FileVault off", "comes back by itself after a restart", "On: the disk is", "what else runs"):
             self.assertIn(part, text)
         self.assertLess(text.index("Update macOS"), text.index("Standard user"), "the longest step goes first")
         self.assertNotIn("\u2014", text)
@@ -76,7 +76,10 @@ class Check(unittest.TestCase):
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]
         self.assertEqual(who, "NOTE")
-        self.assertIn("never switch it off", detail)
+        self.assertTrue(detail.startswith("FileVault is on") and "never switch it off" in detail, detail)
+        for auto in ("agents", None):
+            row = [detail for _, what, detail in on.judge({**MAC, "auto": auto, "early": "yes", "locked": "no"}) if what == "comes back after a restart"]
+            self.assertIn("FileVault is off", row[0], "the reading says which of the two choices stands")
 
     def test_the_reading_runs_on_this_machine_and_changes_nothing(self):
         done = subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, timeout=60)
