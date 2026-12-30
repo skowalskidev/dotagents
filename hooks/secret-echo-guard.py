@@ -44,7 +44,8 @@ whether this exact command's output can carry one; ok clears the keyword hit. A 
 
 TWO READINGS: find_violation decides first. Only what it lets through gets the finer reading (`fine`: an environment beside harmless
 columns, a list that a typed program or a `read` prints again, a command word that `$(which ps)` spells). So the finer one can add a
-stop but never take one away, and an error in it leaves the first answer standing.
+stop but never take one away. A text that neither can finish (an error, or nested too deep) is refused when it names a program of the list
+(LISTED), and passes otherwise.
 """
 
 import itertools
@@ -601,7 +602,7 @@ def shell_body(words):
 def find_violation(cmds, parent_echoed=True, depth=0, fine=False, listed=True):
     """FINE is the finer reading; LISTED then says whether a process list printed here would be seen (echoed)."""
     if depth > 6:
-        return None
+        raise RecursionError
     for idx, cmd in enumerate(cmds):
         words, env_bare = _named(cmd) if fine else effective(cmd.texts())
         hit = classify(words, env_bare, fine)
@@ -623,20 +624,18 @@ def find_violation(cmds, parent_echoed=True, depth=0, fine=False, listed=True):
     return None
 
 
-def finer_violation(cmds):
-    """What only the finer reading sees, else None; also None when it fails."""
-    try:
-        return find_violation(cmds, fine=True)
-    except Exception:
-        return None
-
-
 PAT = r"""(?P<pat>'[^'\n]*'|"[^"$`\\\n]*"|[^\s|;&<>$`'"()]+)"""
 FIND = (r"(?P<find>pgrep\s+-(?:fl|lf|fa|af)\s+" + PAT
         + r"|ps\s+(?=-|aux)-?(?P<form>aux|ef|axww)w*\s*\|\s*grep\s+(?P<options>-[iF]+\s+)?" + PAT.replace("<pat>", "<pat2>") + r"(?:\s*\|\s*grep\s+-v\s+grep)?)")
 FULL = re.compile(r"^\s*" + FIND + r"\s*$")
 STEP = re.compile(r"(?:^|&&|\|\||[;(\n])\s*" + FIND + r"(?=\s*(?:$|[;|&)\n]))")
-SAFE_LIST = "pgrep {flags} {pat} | paste -sd, - | xargs -I{{}} ps -o {columns} -p {{}}"
+MOST_PATTERN = 200  # letters; the checks of a pattern grow steeply with its length, and past the hook's time everything passes
+# It ends as `pgrep` ends: 1 without a match, so `&& echo up || echo down` behind it stays true.
+SAFE_LIST = '(ids=$(pgrep {flags} {pat}) && ps -o {columns} -p "$(echo "$ids" | paste -sd, -)")'
+MARK = "\x01"  # stands for a list while the steps behind it are read
+GROUP_ENDS = re.compile(r"(?:\)|[;&\n]\s*(?:\}|done|fi|esac))\s*\d?(?:>|\|(?!\|))")  # a group whose output goes on into a pipe or a file
+KEEP_ALL = {"head", "tail", "cut", "sort", "uniq", "wc", "cat", "column", "nl", "kill", "ps"}  # steps that choose no line by its text
+LISTED = re.compile(r"\b(?:stripe|gh|gcloud|aws|firebase|security|op|pgrep|ps|printenv|env)\b")
 # Every column stays where the typed command has it, so a later `awk '{print $2}'` still reads the process's own number: only the arguments
 # become the short program name and the start time becomes the age. `ucomm`, as `comm` on a Mac can be a title the process gave itself.
 COLUMNS = {"aux": "user=,pid=,pcpu=,pmem=,vsz=,rss=,tt=,stat=,etime=,time=,ucomm=", "ef": "user=,pid=,ppid=,pcpu=,etime=,tt=,time=,ucomm=",
@@ -651,25 +650,52 @@ def _private(m):
     return SAFE_LIST.format(flags="-if" if "i" in (m["options"] or "") else "-f", pat=m["pat"] or m["pat2"].replace("\\|", "|"), columns=COLUMNS[m["form"]])
 
 
+def _by_text(cmds, k):
+    """Does a step behind the list at cmds[k] choose by the text of its lines, or write them where a later one can?"""
+    while True:
+        if any(target not in ("/dev/null", "1", "2") for _, _, target in cmds[k].redirs):
+            return True
+        if cmds[k].op not in ("|", "|&"):
+            return False
+        k += 1
+        words, _ = effective(cmds[k].texts()) if k < len(cmds) else ([], False)
+        base = os.path.basename(words[0]) if words else ""
+        if not (base in KEEP_ALL or words == ["grep", "-v", "grep"]
+                or base == "awk" and len(words) == 2 and re.fullmatch(r"\s*\{\s*(?:print|system)\b[^/~<>={}]*\}\s*", words[1])):
+            return True
+
+
 def safe_process_listing(command):
-    """The private form of the two process searches agents reach for first, or None. `pgrep -fl X` and
-    `ps aux | grep X` print every match's full argument list (where tokens live); the rewrite keeps the same
-    full-command match through `pgrep -f` and prints the same columns with the short program name for the arguments. A search inside
-    quotes, beside a heredoc or in an unusual form returns None and keeps the deny."""
+    """The private form of the two process searches agents reach for first. `pgrep -fl X` and `ps aux | grep X` print every match's full
+    argument list (where tokens live); the rewrite keeps the same full-command match through `pgrep -f` and prints the same columns with
+    the short program name for the arguments. None: no search read here (inside quotes, beside a heredoc, an unusual form), the deny
+    stands. "": one was read, but its list would change what the command does, since a later step looks for a text (`grep -v keep`) that
+    the list no longer holds, or its pattern is too long: refused for certain."""
     m = FULL.match(command)
     if m:
-        return _private(m)
-    # As one step of a longer command: each search that starts a step outside quotes gets the same private form in braces.
+        return _private(m) if len(m["pat"] or m["pat2"]) <= MOST_PATTERN else ""
+    # As one step of a longer command: each search that starts a step outside quotes gets the same private form.
     if "<<" in command:  # the match could sit in text that is only written
         return None
-    out, at = [], 0
+    out, marked, at = [], [], 0
     for m in STEP.finditer(command):
         if any(len(re.findall(r"(?<!\\)" + q, command[:m.start("find")])) % 2 for q in ("'", '"')):
             continue
-        out += [command[at:m.start("find")], "{ " + _private(m) + "; }"]
+        if len(m["pat"] or m["pat2"]) > MOST_PATTERN:
+            return ""
+        before = command[at:m.start("find")]
+        out += [before, " " * before.endswith("(") + _private(m)]  # `((` would be arithmetic
+        marked += [before, MARK]
         at = m.end("find")
+    if not out:
+        return None
+    text = "".join(marked) + command[at:]
+    cmds = parse(text)
+    lists = [k for k, cmd in enumerate(cmds) if cmd.texts() == [MARK]]  # fewer than were read: one sits in a `$(...)`, for a later step
+    if 2 * len(lists) != len(out) or "() {" in text or GROUP_ENDS.search(text.split(MARK, 1)[1]) or any(_by_text(cmds, k) for k in lists):
+        return ""
     new = "".join(out) + command[at:]
-    return new if out and not find_violation(parse(new)) else None
+    return None if find_violation(parse(new)) else new
 
 
 def _own_list(cmds, idx, command):
@@ -691,7 +717,7 @@ def _own_list(cmds, idx, command):
     if base == "grep" and "E" not in flags:  # its "or" is `\|`, that of pgrep `|`
         pat = pat.replace("\\|", "|")
         typed = pat.replace("|", "\\|")
-    if pat[:1] == "-" or not PLAIN.fullmatch(pat) or typed not in command or SECRETISH.search(pat) or KEYLIKE.search(pat):
+    if len(pat) > MOST_PATTERN or pat[:1] == "-" or not PLAIN.fullmatch(pat) or typed not in command or SECRETISH.search(pat) or KEYLIKE.search(pat):
         return None
     return SAFE_LIST.format(flags="-if" if "i" in flags else "-f", pat=shlex.quote(pat), columns="pid=,ppid=,etime=,ucomm=")
 
@@ -715,23 +741,26 @@ def main() -> int:
         command = payload.get("tool_input", {}).get("command", "")
         if not isinstance(command, str) or not command.strip():
             return 0
-        cmds = parse(command)
-        hit = find_violation(cmds)
     except Exception:
-        return 0  # fail open
-    hit = hit or finer_violation(cmds)
+        return 0  # no command to read
+    try:
+        cmds = parse(command)
+        hit = find_violation(cmds) or find_violation(cmds, fine=True)
+    except Exception:
+        named = LISTED.search(command)
+        hit = named and (f"{named[0]}, in a text too deep or too broken to read,", "each step in a call of its own", "", False)
     if not hit:
         return 0
     what, instead, _stream, _narrowing = hit
-    judged, safe = what.startswith(JUDGED), None
+    judged, safe, ready = what.startswith(JUDGED), None, ""
     if what.startswith(("pgrep -f", "ps with")):
         try:
             safe = safe_process_listing(command)
-            if safe and finer_violation(parse(safe)):
-                judged, safe = False, None  # another part of it still prints: refused, and nobody lets the typed one run
+            if safe == "" or safe and find_violation(parse(safe), fine=True):
+                judged, safe = False, None  # the list would not do, or another part still prints: refused, and nobody lets the typed one run
             ready = "" if safe else ready_list(command)
         except Exception:
-            ready = ""  # the deny stands
+            judged, safe = False, None
         if ready:
             instead = ready + ("\n(as it stands, in a call of its own: id, parent, age and short program name of what matches this pattern; "
                                "a later step of yours, `grep -v` too, is not in it)")
