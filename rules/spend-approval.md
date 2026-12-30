@@ -1,5 +1,7 @@
 # Spend approval: paid calls always, free allowances past a cap
 
+Hard stop: money spent is gone.
+
 **DO get an explicit per-call "yes" before ANY billable operation** (paid render, credit-consuming
 API call, metered request; a subscription run is none). Name it and its rough cost, then WAIT. One
 yes is ONE call, never a batch, sweep or retry loop.
@@ -15,7 +17,3 @@ WHY: paid render credits burned bisecting a bug after being told not to spend.
 searches): at most 5 calls or 10% of it, whichever is smaller, without a yes. Keep the rest for
 verification and debugging. Make each call answer a distinct question (cost per call, per-person
 pricing, a coverage edge case). (the fix for a 94-of-100 free-trial bake-off)
-
-TEST: every billable call traces to a per-call yes, and no run spends over 5 calls or 10% of a free
-allowance without one; a fix task is never that yes. Simon's bounded ask is never re-asked or
-exceeded (the fix for re-asking after "run the billable tests, just a bit").

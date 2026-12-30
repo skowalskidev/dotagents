@@ -189,7 +189,7 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.
    - TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.
 
-   Full rules: `references/config-writing-standard.md`; `references/config-writing-standard.md` §§ The shape, The three things, Reference a config part, Keep the existing words.
+   Full rules: `references/config-writing-standard.md`; `references/config-writing-standard.md` §§ The always-loaded rules, The shape, The three things, Reference a config part, Keep the existing words.
 
 10. **All KPIs together.** (new, 24 Dec 2026)
 
@@ -275,7 +275,7 @@ estimate. That unit's measured stop protects completion time; it does not rank w
 | Quality | Asks reopened after close because the intended outcome did not hold | = 0 | same → `outcomes.asksReopenedAfterClose`; missed observations reopen the repair and end-of-session learning repairs this first |
 | Ask coverage | Asks closed by a reconcile without their own verdict line | = 0 | the session itself: it compares every ask with the result before it finishes |
 | Ask coverage | Re-ask rate: requests where Simon says an ask was missed ("you missed", "still missing", "I asked") | ≤ 0.02 | `bin/kpi.py`; the end-of-session learning repairs the cause |
-| Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that were neither run, briefed to a worker nor declined in one line | ≤ 0.05 | `hooks/task-intake.sh` records matches; `bin/routing_check.py` supplies deferred context; `bin/kpi.py` measures it per session and per window |
+| Ask coverage | Skill-routing miss rate: skills `bin/skill_match.py` matched to a request (named, description trigger, or a known-skipped shape) that neither ran nor stood in a worker's brief; a number to look at, it holds nothing | ≤ 0.05 | `hooks/task-intake.sh` names the skills that fit; `bin/kpi.py` measures it per session and per window |
 | Ask coverage | Asks still open, not met or partly met when the archive line is given | = 0 | intent-ledger reconciliation and the close-session workflow verify each verdict; unresolved work remains in deferred next-input context |
 | Ask coverage | Delegated (owned) clauses: open with no owner | = 0 | `bin/obligations.py` records ownership and supplies deferred next-input context |
 | Ask coverage | Delegated clauses whose trigger fired (`when: landed\|ready\|merged`) still open at turn end | = 0 | same; the lander writes `landed` events |

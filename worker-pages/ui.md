@@ -4,53 +4,21 @@ Generated from `CLAUDE.md`, `rules/*.md` and `contracts/rule_map.json` by `pytho
 
 ## From `rules/ui-conventions.md`
 
-### Scope
+Only when you build or change a user interface.
 
-Applies when building or editing a user interface: `.tsx`, `.jsx`, `.vue`, `.svelte`, `.css`,
-`.scss`, and any template that renders one. Nothing here applies to CLI output, logs, agent docs
-or API responses. If the task is not UI, skip this file.
+### Minimal screens
 
-### Scope / Button order — negative LEFT, positive RIGHT
+He wants minimal screens. A region (card, modal, step, settings row) gets a label; add text only where missing it costs money,
+data or a wrong choice (a price, "nothing was billed", an upload limit), one line, once. Delete what repeats a title, a
+label or what a control plainly does. Occasional detail goes behind a disclosure. A row or card matches its siblings,
+and a container's text still fits when a later step fills it.
 
-In a horizontal button pair the dismissive action goes **left** (first in the DOM), the affirmative
-**right**: Cancel / Save, Back / Continue, ✗ / ✓. shadcn `AlertDialog` does this (`AlertDialogCancel`
-then `AlertDialogAction`); match it in custom `DialogFooter`s and inline edits. Vertical stacks are exempt.
+### Look like the app and the platform
 
-### Scope / Label-first is the default for every region — new and edited (system rule)
-
-A "region" = any titled block (section/card header, modal, step, settings row). The default holds when
-a region is BUILT, not only edited — never left for a later sweep. A row in a list or a card in a set
-matches its siblings: when they all carry a description, so does the new one.
-
-**DO** default every region to one LABEL — its title alone, 2-5 words, no verb ("Voice").
-**DO** add a second block (`subtitle`/`description=`, or a `<p>` under the title) ONLY when it states
-behaviour invisible on screen whose loss costs money, data, or a wrong choice — a price, a dry-run
-"nothing was billed", an upload limit, a consent target. One line, once.
-**DO** put occasional detail behind a disclosure (Details toggle), not inline.
-**DON'T** ship a block that restates the title, a label, an adjacent control, or what a clickable thing
-obviously does — new or edited. Delete it, don't shorten it; four cards need no "pick one".
-**DON'T** let a container's subtitle go stale: a first-step description must still hold when a later
-step replaces the body.
-
-TEST: a title+subtitle region has NO subtitle, or one naming a cost/data/wrong-choice consequence.
-Count blocks before/after — no drop means you compressed, not deleted.
-
-### Scope / Illustrations are generated images, not hand-drawn SVG
-
-**DO make every new illustration or scene a generated raster from the Codex subscription image
-tool** (`references/agent-hosts.md` § Image generation, no spend). Hand-written SVG stays for icons,
-logos and simple shapes.
-TEST: no new illustration in the diff is a hand-authored `<svg>` path drawing.
-
-### Scope / Motion where it fits, checked against the platform
-
-DO add brief motion tied to the person's action without being asked (a dismissed card fades and
-collapses, a state change cross-fades), only after checking the platform owner's guidance (Apple HIG
-Motion, Material motion); off under Reduce Motion. DON'T animate on every screen open (rings, charts).
-TEST: each new animation cites its guidance page and has a Reduce Motion path.
-
-### Scope / Build from what the app already has
-
-**DO build each new element from the app's existing component for its role, name it, and match a new
-treatment (empty or error state with a next step, spacing) on every sibling path:**
-`references/code-best-practices.md` § Mount a shared part. TEST: a screenshot shows it by its neighbours.
+- Build from the app's existing component for that role, and treat empty, error and spacing the same on every sister screen
+  (`references/code-best-practices.md` § Mount a shared part). Look at it beside its neighbours.
+- In a horizontal pair the dismissive button is left (first in the DOM), the affirmative right: Cancel / Save.
+- Illustrations and scenes are generated images from the Codex subscription's image tool, never a paid API
+  (`references/agent-hosts.md` § Image generation); hand-drawn SVG scenes look wrong. SVG is for icons, logos and simple shapes.
+- Add brief motion that answers the person's action, unasked (a dismissed card fades and collapses). Check the platform's guidance (Apple HIG,
+  Material) and honour Reduce Motion. Nothing animates on every screen open.

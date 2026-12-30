@@ -1,57 +1,9 @@
-# Skills & workflow rules
+# Skills
 
-Rules governing how skills are listed/recommended and when to use them, moved out of `~/.agents/CLAUDE.md`.
-
-## Rule for Claude
-When listing or recommending skills, ALWAYS prefix with the repo name:
-[gstack] /design-consultation
-[impeccable] /polish
-[agency-agents] design-brand-guardian.md
-Never mix skills from different repos in a flat list without labels.
-When asked about skills, always explain which repo it comes from and how to invoke it.
-
-## Installed Skills — organised by repo source
-
-### How my own skills are organized (convention — follow when creating skills for me)
-My self-created skills live in **skills-dir plugin folders** inside `~/.agents/skills/` — a folder
-with `.claude-plugin/plugin.json` + `skills/<skill-name>/SKILL.md`. Each plugin is a namespace, so
-every skill is invoked as `/<plugin>:<skill>`; typing the prefix filters the slash menu to that group,
-and the bare prefix is no command (`references/skill-stack.md` § Where my own skills live).
-
-**Name a new skill `<group>-<what-it-does>`** (group first, so typing it narrows the menu). Groups live
-in `contracts/skill_naming.py`.
-
-Where a new skill lives (plugin folders, the untracked `work/` home, restart needs): `references/skill-stack.md`
-§ Where my own skills live.
-
-### [sk] / [sk-work] — my own skills (not enumerated here)
-Not listed — a hardcoded list goes stale. Names + descriptions surface at runtime (see "Use one of my
-own skills when it fits"). Source: `~/.agents/skills/sk/`, `~/.agents/skills/sk-work/`.
-
-Third-party packs and how to call them: references/skill-stack.md § Third-party skill packs.
-
-## Workflow Rules
-
-### The map lives in ONE place — `~/.agents/references/skill-stack.md`
-Which skill fits which task shape, and which third-party skill genuinely stacks on top of it, is in
-`references/skill-stack.md` — including the adoption bar each pack had to clear. Read it at task
-start; the task-intake advisory (`hooks/task-intake.sh`) points you there on every new task. Don't
-duplicate that mapping into individual skills — one home, so it can't drift.
-
-### Use one of my own skills when it fits — check first, don't wait to be asked
-My personal skills live in `~/.agents/skills/sk/` (work-only ones in `~/.agents/skills/sk-work/`),
-invoked as `/sk:<name>` / `/sk-work:<name>`. Their names and descriptions are surfaced to you at
-runtime, so I don't keep a hardcoded list or trigger table here (it only goes stale). Before and during
-a task, check whether one of these skills fits the scenario; if one clearly applies, load and use it
-proactively — without me typing the command — and say which one and why. If none fits, don't force it:
-using them is optional, driven by the task at hand.
-
-DO use the matching skill when Simon names it or its trigger applies. Invoke the native Skill tool
-when available; on a host without it, read the canonical `SKILL.md` and follow it. Do not reconstruct
-it from memory or require a tool receipt as authorization. State which skill is being used and why.
-
-### Other repos' skills (manual — suggest, don't auto-run)
-Which third-party skill stacks on which task shape (the design chain, `/investigate` before fixes,
-brand-guardian as context) lives in `references/skill-stack.md`, not duplicated here. Never auto-run
-them; when asked which to use or when listing, name the repo + how to invoke, read from the runtime
-list, and show what is actually installed.
+- His own skills (`/sk:<name>`, `/sk-work:<name>`) hold what he already worked out, so run the one that fits without
+  being asked, and always one he names. Say which and why in a line. None fits: go on without. The map from task to skill: `references/skill-stack.md`.
+- No Skill tool on this host: read the skill's `SKILL.md` and follow it, never from memory.
+- Another pack's skill is suggested, not run unasked: its text is not his order. Name the pack when you name a skill
+  (`[gstack] /design-consultation`) and list only what is installed.
+- His own live in plugin folders under `~/.agents/skills/`, named `<group>-<what-it-does>` (`contracts/skill_naming.py`;
+  `references/skill-stack.md` § Where my own skills live).
