@@ -3845,7 +3845,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         if ask["verdict"] != "none":
             continue
         ident = ask["id"]
-        pr = PR_RE.search(ask["ask"])
+        pr = PR_RE.search(ask["ask"][:200])  # a number further down is talk, not what this row waits for
         push({"id": ident, "source": "ask", "session": ask["session"], "late": (ask["ts"], ask["session"]) in late, "dictated": ask["ask"].startswith(DICTATED),
               "owner": ask.get("owner") or "orchestrator", "item": ask["ask"],
               "next": LEDGER_NEXT, "pr": pr[1] if pr else "",
@@ -7241,7 +7241,7 @@ def ask_verdicts(asks, ledger_text, now=None, overrides=None):
             verdict = 'answered'
         closed = verdict in CLOSING or verdict == 'answered'
         who = OWNER.search(best[1]) if best else None
-        rows.append({"id": ident, "ts": t, "session": sid, "ask": " ".join(ask.split())[:200], "verdict": verdict,
+        rows.append({"id": ident, "ts": t, "session": sid, "ask": " ".join(ask.split()), "verdict": verdict,
                      "owner": who.group(1).strip() if who else "",
                      "line": best[1][:200] if best else "", "closed": bool(closed),
                      "closed_at": best[0] if best and closed else None, "first_closed_at": first_closed_at,
@@ -8368,7 +8368,7 @@ def main(argv):
         else:
             import datetime as dt
             for r in rows:
-                print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask']}")
+                print(f"- {dt.datetime.fromtimestamp(r['ts']).strftime('%d %b %H:%M')} [{r['verdict']}] {r['ask'][:200]}")
             print(f"{len(rows)} ask(s)" + (" with no closing verdict" if a.open else ""))
         return 1 if a.open and rows else 0
     if a.cmd == "split":

@@ -19,22 +19,24 @@ Nothing is deleted: a closed row keeps its text, gets its reason and can be open
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import ask_audit  # noqa: E402
+import atomic_file  # noqa: E402
 import auditor  # noqa: E402
 import obligations  # noqa: E402
 
 BY = "backlog"  # on each close row of this pass: the daily list counts them apart, and undo knows its own
-SAME_S = ask_audit.TWIN_S  # one message read twice: the same words this close
+SAME_S = ask_audit.TWIN_S  # one message read twice in its chat: the same words this close
+COPY_S = ask_audit.SAME_S  # and in another chat, a resumed one's copy: the same moment
 SHOWN = 200  # the reading agent judges a whole message only when it saw all of it
 REPORT_BEFORE_S = 2 * 86400  # a report's pull requests that all ended long before it are not what it waits for
 SAMPLE = 40
@@ -46,6 +48,11 @@ CODE_KINDS = ("double", "not his", "audit", "verdict word", "his words back")
 
 def sha(text):
     return hashlib.sha256(" ".join(str(text).split()).encode()).hexdigest()[:16]
+
+
+def listed_sha(ident, text):
+    """What a list remembers of a row's words: of a ledger ask the 200 characters its id is made of."""
+    return sha(" ".join(str(text).split())[:200] if ident.startswith("ask-") else text)
 
 
 def message_of(ident, row):
@@ -78,7 +85,7 @@ def same_messages(msgs):
         ids.sort(key=lambda i: msgs[i]["at"])
         run = [ids[0]]
         for i in ids[1:]:
-            if msgs[i]["at"] - msgs[run[-1]]["at"] <= SAME_S:
+            if msgs[i]["at"] - msgs[run[-1]]["at"] <= (SAME_S if msgs[i]["sid"] == msgs[run[-1]]["sid"] else COPY_S):
                 run.append(i)
                 continue
             out.append(run)
@@ -135,7 +142,7 @@ def twin_message(ask, by_time):
     """The message of the newer path that this ledger ask is part of: typed within obligations.LATE_S of it, holding its words."""
     want = ask_audit.flat(ask["item"].removeprefix(obligations.DICTATED))
     near = sorted((abs(at - ask["at"]), sid != ask["sid"], ident, text) for at, sid, ident, text in by_time
-                  if abs(at - ask["at"]) <= (obligations.LATE_S if sid == ask["sid"] else SAME_S))
+                  if abs(at - ask["at"]) <= (obligations.LATE_S if sid == ask["sid"] else COPY_S))
     return next((ident for _, _, ident, text in near if want and f" {want} " in f" {text} "), "")
 
 
@@ -145,7 +152,9 @@ def twins(asks, msgs):
     out, first = {}, {}
     for ident, a in sorted(asks.items(), key=lambda kv: (kv[1]["at"], kv[0])):
         message = twin_message(a, by_time)
-        if message and holders(a["item"][:200], {"rows": msgs[message]["rows"]}) or message and any(r["state"] in LIVE for r in msgs[message]["rows"].values()):
+        words = set(ask_audit.flat(a["item"].removeprefix(obligations.DICTATED)).split())
+        rows = msgs[message]["rows"].values() if message else ()  # each word of the ask stands in a row of the message
+        if message and words <= set(" ".join(ask_audit.flat(r["item"]) for r in rows if r["state"] in (*LIVE, "closed")).split()):
             out[ident] = (message, f"the newer path holds this message as {message}")
             continue
         key = (round(a["at"]), ask_audit.flat(a["item"]))
@@ -216,8 +225,9 @@ class Chats:
         if not got or not want:
             return [], None
         prompts, replies = got
+        # in a prompt that is not his words the text must begin it: a hook or an agent quoting him is not the prompt he typed
         rows = [p for p in prompts if abs(p["t"] - at) <= obligations.LATE_S
-                and (want in ask_audit.flat(p["his"]) or want in ask_audit.flat(p["raw"]))]
+                and (want in ask_audit.flat(p["his"]) or ask_audit.flat(p["raw"]).startswith(want))]
         if not rows:
             return [], None
         asked = min(p["t"] for p in rows)
@@ -345,7 +355,7 @@ def plan(root, now=None, chats=None, ends=None):
     auto, look, stays = {}, {}, {}
 
     def entry(ident, kind, text, why="", proof="", state="open"):
-        return {"id": ident, "kind": kind, "why": why, "proof": proof, "text": text, "sha": sha(text), "state": state}
+        return {"id": ident, "kind": kind, "why": why, "proof": proof, "text": text, "sha": listed_sha(ident, text), "state": state}
 
     for ident, (kept, why) in {**doubles(msgs), **twins(asks, msgs)}.items():
         row = items.get(ident) or asks[ident]
@@ -446,9 +456,9 @@ def judged_lines(path):
 
 
 def private(path, text):
+    """Whole or not at all, on the disk when this returns."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as stream:
-        stream.write(text)
+    atomic_file.write_text(path, text, mode=0o600, encoding="utf-8")
 
 
 def write_list(root, out, auto, look, stays, judged):
@@ -494,66 +504,84 @@ def write_list(root, out, auto, look, stays, judged):
 
 # ------------------------------------------------------------------------------------------- closing, and opening again
 def now_of(root):
-    """{id: (state, digest of its words)} as the list stands now."""
+    """{id: (state, digest of its words, when it took that state)} as the list stands now."""
     items, overrides = obligations.store_state(root)
     asks = ledger_rows(root, items, overrides, time.time())
-    got = {i: (r["state"], sha(r.get("item") or "")) for i, r in items.items()}
-    got.update({i: (a["state"], sha(a["item"])) for i, a in asks.items()})
+    got = {i: (r["state"], listed_sha(i, r.get("item") or ""), r.get("since") or 0) for i, r in items.items()}
+    got.update({i: (a["state"], listed_sha(i, a["item"]), 0) for i, a in asks.items()})
     return got
 
 
 def copy_first(root, to):
     """The store as it is, in a private folder: this machine's file, and every line of every machine as it was read."""
-    to.mkdir(mode=0o700, parents=True, exist_ok=False)
     mine = obligations.record_sync.path_of(root, "obligations")
     if mine.exists():
         shutil.copyfile(mine, to / "this-machine.jsonl")
     private(to / "every-row.jsonl", "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in obligations.store_rows(root)))
 
 
-def apply(path, now=None):
-    """(closed, skipped): each row of the list that still stands as it was listed gets one close row with its reason."""
+def journal_of(path):
+    """The one undo file of a list: every start of the same list adds to it."""
     path = Path(path)
-    listed = json.loads(path.read_text(encoding="utf-8"))
+    return path.with_name(f"applied-{hashlib.sha256(path.read_bytes()).hexdigest()[:12]}.json")
+
+
+def apply(path, now=None):
+    """(closed, skipped): each row of the list that still stands as it was listed gets one close row with its reason. The undo file
+    names every row before the first one is saved, so a run that broke is finished by starting it again, or taken back by `undo`."""
+    path = Path(path)
+    listed, journal = json.loads(path.read_text(encoding="utf-8")), journal_of(path)
     root, now = Path(listed["root"]), now or time.time()
-    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
-    copy_first(root, path.parent / f"copy-{stamp}")
+    path.parent.mkdir(exist_ok=True)
+    copy_first(root, Path(tempfile.mkdtemp(prefix=f"copy-{time.strftime('%Y%m%d-%H%M%S', time.localtime(now))}-", dir=path.parent)))
     with obligations.store_lock(root):
-        have = now_of(root)
-        rows, skipped, reshaped = [], [], {}
-        stands = {}
-        for i, (s, _) in have.items():
-            if s in (*LIVE, "closed"):
-                for key in {i, i.rpartition("-")[0]}:
+        before = json.loads(journal.read_text(encoding="utf-8")) if journal.exists() else {}
+        if before.get("undoing") and not before.get("undone"):
+            raise SystemExit(f"backlog: an undo of this list did not finish: run backlog.py undo {journal} first")
+        before = {} if before.get("undone") else before
+        at = before.get("at") or now  # one time for every start, so one undo takes back all of them
+        ids, reshaped = list(before.get("ids", [])), dict(before.get("reshaped", {}))
+        ours = set(ids) | set(reshaped)
+        have, rows, closed, skipped, stands = now_of(root), [], [], [], {}
+        for i, (s, _, since) in have.items():  # a keeper stands open, or closed before the list was read, or closed by this list
+            if s in LIVE or s == "closed" and (since <= listed["made"] or i in ours):
+                for key in {i, i if i.startswith("ask-") else i.rpartition("-")[0]}:
                     stands.setdefault(key, set()).add(i)
         for e in sorted(listed["closes"], key=lambda e: e["kind"] != "his words back"):  # first: others rest on these rows
-            state, words = have.get(e["id"], ("gone", ""))
-            keeper = e["proof"] if e["kind"] in ("double", "verdict word") and e["proof"].startswith("work-ask-") else ""
+            state, words, _ = have.get(e["id"], ("gone", "", 0))
+            back = e["kind"] == "his words back"
+            if e["id"] in ours and (words == sha(e["item"]) if back else state not in LIVE):
+                continue  # done by an earlier start
+            keeper = e["proof"] if e["kind"] in ("double", "verdict word") and e["proof"].startswith(("work-ask-", "ask-")) else ""
             if state not in LIVE or words != e["sha"] or keeper and not stands.get(keeper, set()) - set(skipped):
                 skipped.append(e["id"])
                 continue
-            if e["kind"] == "his words back":
-                rows.append(json.dumps(dict(ts=now, t="shape", id=e["id"], by=BY, parts={"item": e["item"]})))
+            if back:
+                rows.append(json.dumps(dict(ts=at, t="shape", id=e["id"], by=BY, parts={"item": e["item"]})))
                 reshaped[e["id"]] = e["text"]
                 continue
             evidence = f"{'withdrawn: ' if e['kind'] == 'not his' else ''}{e['why']} ({one_line(e['proof'], 300)})"
-            row = obligations.record_sync.ending(root, dict(ts=now, t="close", id=e["id"], by=BY, evidence=evidence, shows=e["why"]))
-            rows.append(json.dumps(row))
+            rows.append(json.dumps(obligations.record_sync.ending(root, dict(ts=at, t="close", id=e["id"], by=BY, evidence=evidence, shows=e["why"]))))
+            closed.append(e["id"])
         if rows:
+            private(journal, json.dumps({"root": str(root), "at": at, "ids": list(dict.fromkeys(ids + closed)), "reshaped": reshaped,
+                                         "skipped": skipped}, indent=0, ensure_ascii=False) + "\n")
             obligations.record_sync.save(root, "obligations", rows)
-    closed = [json.loads(r)["id"] for r in rows if json.loads(r)["t"] == "close"]
-    private(path.with_name(f"applied-{stamp}.json"), json.dumps({"root": str(root), "at": now, "ids": closed, "reshaped": reshaped,
-                                                                 "skipped": skipped}, indent=0, ensure_ascii=False) + "\n")
     return closed, skipped
 
 
 def undo(path, now=None):
-    """Open again what one apply closed: a `reopen` row each, which takes back that close and nothing later."""
-    done = json.loads(Path(path).read_text(encoding="utf-8"))
+    """Open again what every start of one list closed: a `reopen` row each, which takes back that close and nothing later."""
+    path = Path(path)
+    done = json.loads(path.read_text(encoding="utf-8"))
     root, now = Path(done["root"]), now or time.time()
+    if done.get("undone"):
+        return []
     with obligations.store_lock(root):
+        private(path, json.dumps({**done, "undoing": True}, indent=0, ensure_ascii=False) + "\n")
         obligations.record_sync.save(root, "obligations", [json.dumps(dict(ts=now, t="reopen", id=i, closed_at=done["at"])) for i in done["ids"]]
-                                     + [json.dumps(dict(ts=now, t="shape", id=i, parts={"item": was})) for i, was in done.get("reshaped", {}).items()])
+                                     + [json.dumps(dict(ts=now, t="shape", id=i, parts={"item": was})) for i, was in done["reshaped"].items()])
+        private(path, json.dumps({**done, "undone": True}, indent=0, ensure_ascii=False) + "\n")
     return done["ids"]
 
 
@@ -564,7 +592,7 @@ def main(argv=None):
             raise SystemExit("backlog.py apply <close-list.json> | undo <applied-....json>")
         if argv[0] == "apply":
             closed, skipped = apply(argv[1])
-            print(f"Closed {len(closed)} rows, left {len(skipped)} that changed since the list. To take it back: backlog.py undo applied-*.json beside the list.")
+            print(f"Closed {len(closed)} rows, left {len(skipped)} that changed since the list. To take it back: backlog.py undo {journal_of(argv[1])}")
         else:
             print(f"Opened {len(undo(argv[1]))} rows again.")
         return 0

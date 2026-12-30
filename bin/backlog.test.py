@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -70,6 +71,53 @@ class OnePass(unittest.TestCase):
         self.assertNotIn(first, closes)
         self.assertNotIn(later, closes)
 
+    def test_another_chat_is_a_copy_only_at_the_same_moment(self):
+        self.say("add the calendar export button")
+        self.say("add the calendar export button", at=T + 30, sid="other")
+        self.assertEqual(self.listed()[1], {})
+
+    def test_words_a_program_quotes_are_not_the_prompt_he_typed(self):
+        ident = self.say("check the export on production")
+        chat = self.root / "chat.jsonl"
+        hook = {"type": "user", "isMeta": True, "timestamp": dt.datetime.fromtimestamp(T + 5, dt.timezone.utc).isoformat(),
+                "message": {"role": "user", "content": "Stop hook feedback: you asked: check the export on production"}}
+        chat.write_text(json.dumps(hook, separators=(",", ":")) + "\n")
+        self.assertNotIn(ident, self.listed()[1])
+
+    def test_a_ledger_ask_with_words_in_no_standing_row_is_no_double(self):
+        said = {"source_message": {"at": T, "session": "chat"}}
+        msgs = backlog.messages({"work-ask-1": {"part": 0, "item": "add the menu and fix the login", "state": "superseded", **said},
+                                 "work-ask-1-1": {"part": 1, "item": "add the menu", "state": "open", **said}})
+        ask = lambda item: {"item": item, "at": T, "sid": "chat", "state": "open"}  # noqa: E731
+        self.assertEqual(list(backlog.twins({"ask-held": ask("add the menu")}, msgs)), ["ask-held"])
+        self.assertEqual(backlog.twins({"ask-more": ask("add the menu and fix the login")}, msgs), {})
+
+    def test_a_long_ledger_ask_keeps_every_word(self):
+        text = "add the export button " * 20 + "and then fix the login"
+        rows = ob.ask_verdicts([(T, "chat", text)], "", NOW)
+        self.assertEqual((rows[0]["ask"], rows[0]["id"]), (" ".join(text.split()), ob.ask_id(T, text)))
+
+    def test_a_run_that_broke_is_finished_or_taken_back_by_one_file(self):
+        asks = [self.say(f"merge #101 number {n}", at=T + 100 * n, sid=f"chat{n}") for n in range(4)]
+        path, _, _ = self.listed([{"id": i, "why": "he asked only for the merge", "proof": ""} for i in asks])
+        save = ob.record_sync.save
+
+        def breaks(root, store, lines):
+            save(root, store, lines[:2])  # half of the append, then the machine goes
+            raise KeyboardInterrupt
+
+        for finish in (True, False):
+            with self.subTest(finish=finish):
+                start = NOW if finish else NOW + 10  # a later run has its own time
+                with patch.object(ob.record_sync, "save", breaks), self.assertRaises(KeyboardInterrupt):
+                    backlog.apply(path, start)
+                self.assertEqual(len(self.open_items()), 2)
+                if finish:
+                    self.assertEqual(len(backlog.apply(path, start + 1)[0]), 2)
+                    self.assertEqual((self.open_items(), backlog.apply(path, start + 2)), ([], ([], [])))
+                backlog.undo(backlog.journal_of(path), start + 3)
+                self.assertEqual(len(self.open_items()), 4)
+
     def test_a_merged_pull_request_closes_nothing_until_a_reader_says_so_with_a_reason(self):
         ident = self.say("merge #101 and then check it on the live page")
         _, closes, look = self.listed()
@@ -113,7 +161,7 @@ class OnePass(unittest.TestCase):
         self.assertEqual([e["kind"] for e in closes.values()], ["his words back"])
         self.assertEqual(backlog.apply(path, NOW)[0], [])
         self.assertEqual(self.open_items(), ["please add the calendar export button to the menu"])
-        backlog.undo(next(path.parent.glob("applied-*.json")), NOW + 1)
+        backlog.undo(backlog.journal_of(path), NOW + 1)
         self.assertEqual(self.open_items(), ["done"])
 
     def test_apply_copies_first_skips_what_changed_and_undo_opens_exactly_what_it_closed(self):
@@ -129,7 +177,7 @@ class OnePass(unittest.TestCase):
         self.assertIn("he asked only for the merge", row["reason"])
         self.assertEqual([r["item"] for r in ob.closed_parts(self.root, NOW, 1)], ["merge #101 too please"], "the pass has its own list, the daily one is not flooded")
         with contextlib.redirect_stdout(io.StringIO()):
-            backlog.main(["undo", str(next(path.parent.glob("applied-*.json")))])
+            backlog.main(["undo", str(backlog.journal_of(path))])
         self.assertEqual({i: self.items()[i]["state"] for i in (first, second)}, {first: "open", second: "closed"})
 
 
