@@ -68,25 +68,14 @@ skill commits + pushes those changes safely.
 **A branch from a worktree:** inspect the full `origin/main..<branch>` diff, its evidence and owner.
 For a validated repair within standing scope, commit with `-F` if needed, then land it automatically,
 with no repeated confirmation:
-1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
-   the whole diff it prints (the change since the branch left `origin/main`). DO run
-   `/usr/bin/python3 <worktree>/bin/config-land-check.py --root <literal worktree path> --check` in the
-   background before it: private details, secret scan and the affected criteria on the branch itself. Fix everything it names in
-   one batch. The queue refuses a head with no recorded pass, and the landing reuses that pass only when
-   the merged tree is the one checked.
-2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off:
-   the session does not wait. ONE marshal per machine (bin/config_land_queue.py, the merge-queue owner, as
-   GitHub's merge queue, bors and Zuul run one) lands queued branches serially by derived priority (live reported faults, standing orders, other maintenance),
-   FIFO within a priority: per
-   entry it runs that branch's `config-land-check.py --reviewed` (landing lock, merge of `origin/main`,
-   affected suite, range secret scan, push), records the landed sha, removes the merged worktree and branch,
-   and keeps going. A head that moved after review, or a failed check, becomes a `config_branches.py block`
-   record with the log path and the marshal moves on. The land check still takes the machine-wide landing
-   lock, so a direct lander and the marshal never race: a waiter exits 75 naming the holder after
-   `--lock-wait SECONDS`, and the marshal retries an exit 75 twice, 5 min apart. Fix a blocked
-   branch in its worktree, then steps 1-2 again. `config_land_queue.py status` shows the queue and landings;
-   `kick` restarts a marshal after a reboot. Run `config-land-check.py --reviewed` directly only to land
-   while the marshal is broken.
+1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read the whole diff it prints.
+2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off: one marshal lands the
+   queued branches one after another. It checks each one once, on the merged tree: private details, secret scan, the change's own tests and
+   the quick criteria it affects (all it affects for a guard); then it pushes, activates and removes the worktree and branch. The whole suite
+   runs once after the landings, for all of them, and undoes the one that broke something. No run of the checks before the queue; only a
+   branch that loosens a guard needs `config-land-check.py --root <path> --check` first, because it waits for Simon.
+   A check that fails, or a head that moved, becomes a `config_branches.py block` record with the log path: fix it there, steps 1-2 again.
+   `status` shows the queue, `kick` restarts a marshal after a reboot. Run `config-land-check.py --reviewed` yourself only while it is broken.
 A rejected push means something landed outside the lock: run steps 1-2 again; never force-push. Ask
 Simon only for an excluded decision under `rules/self-healing-config.md`. Verify
 `git rev-list --left-right --count origin/main...<branch>` returns `0 0`.

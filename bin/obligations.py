@@ -2041,17 +2041,24 @@ def unread_smokes(delivery):
 
 
 def reread_smokes(common,number):
-    """A pass with no Smoke line on record: read the PR's text once, now, before that is refused. A round of observe_due_products reads it only while it has time, and a line written after the merge
-    was still unread 22 hours later (30 Dec 2026). Returns why it could not be read, else ''."""
+    """A pass with no successful deploy or no Smoke line on record: look them up once, now, before that is refused. A round of observe_due_products reads a row only while it has time and never one without a merge commit: a line written after the merge
+    was still unread 22 hours later (30 Dec 2026), and a row made again after its merge showed no deploy although that was green. Returns why they could not be read, else ''."""
     item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                and r.get('landed_at')),None)
     delivery=(item or {}).get('delivery') or {}
-    if (delivery.get('deploy') or {}).get('state')!='success' or delivery.get('smokes'):
+    live=(delivery.get('deploy') or {}).get('state')=='success'
+    if not item or live and delivery.get('smokes'):
         return ''
     import guarded_rollback
     try:
-        route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+20)
-        smokes=tldr_smokes(route(['api',f"repos/{item['repo']}/pulls/{item['pr']}"]).get('body'))
+        route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+30)
+        path=f"repos/{item['repo']}/pulls/{item['pr']}"
+        if not live:   # the round's own reading of this one row: deploy, Smoke lines, steps and watch
+            if not item.get('merge_sha'):
+                item=dict(item,merge_sha=route(['api',path])['merge_commit_sha'])
+            observe_delivery(common,item,route,time.time(),True)
+            return ''
+        smokes=tldr_smokes(route(['api',path]).get('body'))
     except (OSError,RuntimeError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as error:
         return type(error).__name__
     if smokes:
@@ -2078,7 +2085,7 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
                              "for merges he ordered; another author's PR is checked by its author")
         deploy=(item.get('delivery') or {}).get('deploy') or {}
         if result=='pass' and deploy.get('state')!='success':
-            raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
+            raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet'+(f' (it could not be read now: {unread})' if unread else ''))
         if result=='pass' and not item['delivery'].get('smokes'):
             raise ValueError(f'#{number} has no Smoke line on record and its text could not be read now ({unread}): run this again' if unread
                              else f'#{number} has no Smoke line in its Deploy TLDR (its text was read now): add one, then run this again')

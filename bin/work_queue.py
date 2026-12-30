@@ -2057,21 +2057,6 @@ def hold_waiting(rows, root, prs, waits=None):
     return waits
 
 
-def no_room(reading, machine=None):
-    """Why a machine takes no automatic start now, or None. On a Mac: one start at a time, each seen at work, and none
-    at the kernel's critical level; no load line. Elsewhere its load, the higher of the last minute and the last five,
-    must stay below the cores its host leaves it. 24 Dec 2026: one quiet minute at 43% stolen time read as room."""
-    if machine and alloc.on_mac(machine) and reading:
-        if reading.get('memory_pressure_level') is None:
-            return 'its memory level cannot be read'
-        return alloc.next_start_reason(reading.get('young_unseen'), reading)
-    loads = [v for k in ('load_per_core', 'load5_per_core') if isinstance(v := (reading or {}).get(k), (int, float))]
-    if not loads:
-        return 'its load cannot be read'
-    load, left = max(loads), 1 - (reading.get('steal_percent') or 0) / 100
-    return None if load < left else f'load {load:.2f} per core, room below {left:.2f}'
-
-
 def finish_line_holds(root,prs,items,waits=None):
     """Read the shared verdict owner once for each open PR; never grant a human merge word."""
     import finish_line_ledger
@@ -2686,39 +2671,6 @@ def merge_lane(rows, merge_prs, cwd=None):
             r['priority'] = r.pop('lane_from', 'normal')
             del r['merge_lane']
     return lane
-
-
-def make_room(lines, terms, merge_prs, root, read=None):
-    """One line when an ordered row waits only because every machine is at its agent cap: this project's running workers
-    that may give way, and what each is doing, for the Orchestrator to pick from. Nothing is stopped here. Left out: a worker
-    on an ordered PR, every terminal the closer keeps (session_park.owner_reason), a walk, and one that cannot be read."""
-    if not any(line.startswith('MERGE LANE: ') and 'agent cap' in line for line in lines):
-        return []
-    import session_park
-    ordered = {pr_worker(n, terms, root) for n in merge_prs or ()}
-    running = [t['address'] for t in terms or () if t.get('address') and t.get('status') == 'working'
-               and t['address'] not in ordered and not other_repo(str(root), t.get('cwd'))]
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        details = list(pool.map(read or terminal_detail, sorted(running)))
-    may = []
-    for info in details:
-        labels, name, title = info.get('labels') or {}, str(info.get('name') or ''), ' '.join(str(info.get('title') or '').split())
-        if not info.get('address') or session_park.owner_reason(info) or re.search(
-                r'(?<![a-z])walk', ' '.join((name, title, str(labels.get('queue.role') or labels.get('role') or ''))), re.I):
-            continue
-        may.append('%s (%s, doing: %s)' % (info['address'], name or 'no name', title[:80] or 'unknown, read it first'))
-    return ['MAKE ROOM: ordered work waits for a place; these run without a merge order: %s. Pick one, tell it to push and stop '
-            'at its next commit, then park it' % '; '.join(may)] if may else []
-
-
-def terminal_detail(address):
-    """`hc get` of one terminal, {} when it cannot be read."""
-    try:
-        out = alloc.run_hc(['hc', 'get', address, '--json'], capture_output=True, text=True, timeout=5)
-        info = json.loads(out.stdout) if out.returncode == 0 else {}
-        return info if isinstance(info, dict) else {}
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return {}
 
 
 def findings(rows, workers, ts=None, machines=None, apply=False, work=None, loads=None, active=None, hold=False,
@@ -3410,9 +3362,6 @@ def prepare_launch(args):
         fcntl.flock(lock, fcntl.LOCK_EX)
         clear_claim_reservation(row)  # replace an interrupted pre-start reservation before scoring
         loads = fleet_loads(machines, [r for r in rows if r is not row], ts)
-        if by_itself:   # measured in this call, so a start by itself never trusts an older or a one-minute reading
-            crowded = {name: why for name, m in machines.items() if (why := no_room(loads.get(name), m))}
-            machines = {name: m for name, m in machines.items() if name not in crowded}
         pending = dict(row, state='queued')
         import boundaries
         expected = boundaries.origin(row.get('project_root') or near) or boundaries.origin(near)
@@ -4928,7 +4877,7 @@ def cmd_reconcile(args):
 
 
 ACTIONABLE_FINDINGS = ('ORDER NOT MOVING ', 'QUEUE EMPTY WITH OPEN WORK:', 'CAPACITY:', 'IDLE:', 'IDLE MACHINE:',
-                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'MAKE ROOM:', 'WAITS FOR A LOOK:')
+                       'MERGE LANE:', 'NOT LAUNCHED:', 'UNNAMED WAIT:', 'BRIEF REFUSED:', 'STALLED:', 'WAITS FOR A LOOK:')
 
 
 def actionable_findings(lines):
@@ -5017,7 +4966,6 @@ def cmd_check(args):
     queue_findings, rows, workers = findings(rows, workers, apply=args.apply, work=work,
                                             active=machine_activity(machines_by_name()), hold=hold, boundary=boundary, cwd=str(root),
                                             merge_prs=orders, ours=project_rows(root), named=named)
-    queue_findings += make_room(queue_findings, terms, orders, root)
     found = bound + found + queue_findings + [line for tell in (held_line, waits_line) if (line := tell([r for r in rows if named(r)]))]
     # Every open ask of Simon's is checked for a live owner and movement; its lines lead the output so they are
     # never buried under IDLE and NOT LAUNCHED lines (bin/ask_watch.py).

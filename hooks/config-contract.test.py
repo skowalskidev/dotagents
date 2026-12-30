@@ -167,8 +167,8 @@ CRITERIA: list[tuple[str, str]] = [
      "Worker reports flag bare clocks, use the orchestrator zone or durations, verify pending claims against the artifact, challenge ETAs over 10 min, and send READY immediately."),
     ("allocator-fills-free-capacity-with-hysteresis",
      "Paused and queued heavy tasks are parked with machine_allocator.py park and resumed by fill at every orchestrator "
-     "turn boundary: at most one per machine, highest priority first, only on a machine still under every busy line "
-     "after charging the task plus a reserve slot, on two reads a window apart, never beside held high work for low "
+     "turn boundary: at most one per machine, highest priority first, only on a machine that refuses no start "
+     "with the task on it, on two reads a window apart, never beside held high work for low "
      "work, with no daemon or polling loop."),
     ("allocator-one-priority-model-routes-live-work",
      "All priorities favor capable servers, weight RAM, CPU and normalized load, and queue above 1.5 load per vCPU. Live work routes to available agents, timing runs interleave, and KPIs track waits, idle capacity and overload."),
@@ -1446,7 +1446,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         fake = config / "bin" / "native-slot.sh"
         fake.write_text("#!/bin/sh\n"
                         "if [ \"$FAKE_NATIVE_STATE\" = held ]; then printf 'holder=other pid=42 live\\nbooted simulators: none\\n'; "
-                        "else printf 'heavy slot 1 of 3: free\\nheavy slot 2 of 3: free\\nheavy slot 3 of 3: free\\nbooted simulators: none\\n"
+                        "else printf 'heavy slot 1: free\\nbooted simulators: none\\n"
                         "simulators in use: 0 of 1\\nwatchdog: clear\\ndev stacks: 1 of 2 (Docker VM 7.8 GiB): /w/a (a running)\\n'; "
                         "[ \"$FAKE_NATIVE_STATE\" = hot ] && printf 'watchdog: HOT pid=501 SpringBoard cpu=400%% age=300s\\n'; fi\n")
         fake.chmod(0o700)
@@ -1476,7 +1476,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         check("watchdog: HOT pid=501" in hot.stdout,
               "A runaway process flagged by the capacity watchdog was hidden from a web session at start.")
         # A hung capacity read never holds the start: past the wait the last finished read shows, marked.
-        fake.write_text("#!/bin/sh\nsleep 5\nprintf 'heavy slot 1 of 3: free\\n'\n")
+        fake.write_text("#!/bin/sh\nsleep 5\nprintf 'heavy slot 1: free\\n'\n")
         e.update(CLAUDE_PROJECT_DIR=str(project), AGENT_CAPACITY_WAIT_TENTHS="10")
         started = time.monotonic()
         slow = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
@@ -2889,13 +2889,13 @@ def check_allocator_fills_free_capacity_with_hysteresis() -> None:
     check(result.returncode == 0, "bin/machine_allocator.test.py FillFreeCapacity failed:\n" + result.stdout[-3000:]
           + result.stderr[-2000:])
     engine = (ROOT / "bin" / "machine_allocator.py").read_text()
-    for key in ("'fill_reserve_slots': 1", "'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
+    for key in ("'fill_window_min_s': 120", "'fill_window_max_s': 1800"):
         check(key in engine, "bin/machine_allocator.py THRESHOLDS lost " + key)
     check("time.sleep" not in engine.split("def cmd_fill")[1].split("\ndef ")[0],
           "cmd_fill waits or polls; it must read live load once and return (no daemon, no loop)")
     par = flat("references/parallelization.md")
     for required in ("machine_allocator.py park", "machine_allocator.py fill", "at every orchestrator turn boundary",
-                     "`fill_reserve_slots` (1)", "no daemon, the turn boundary is the clock"):
+                     "no daemon, the turn boundary is the clock"):
         check(required in par, "parallelization.md § Place tasks across machines no longer states: " + required)
     skill = flat("skills/sk/skills/work-sub-orchestrator/SKILL.md")
     for required in ("Fill free capacity.", "machine_allocator.py fill` at every turn boundary", "park --state paused"):
@@ -3489,32 +3489,6 @@ def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 print(json.dumps([verdicts(1), verdicts(2)]))
 """
-    way = r"""
-import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
-m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
-sys.path.insert(0, str(m.ROOT / "bin"))
-import machine_allocator as a
-a.read_hold = lambda: {}
-said = ["the first item is here"] * 3
-a.first_here = lambda hold, now: said.pop() if said else None
-a.held_here = lambda now: None
-out = [m.give_way(sleep=lambda s: None), m.give_way(sleep=lambda s: None)]
-a.first_here = lambda hold, now: "it never leaves"
-m._GAVE_WAY = m.shared_seconds()
-out += [m.give_way(2, sleep=lambda s: None), m.give_way(2, sleep=lambda s: None)]
-held = ["a step waits"] * 2
-a.first_here, a.held_here, m._GAVE_WAY = lambda hold, now: None, lambda now: held.pop() if held else None, None
-out += [m.give_way(sleep=lambda s: None)]
-def broken(): raise OSError
-a.read_hold, m._GAVE_WAY = broken, None
-print(json.dumps(out + [m.give_way(sleep=lambda s: None)]))
-"""
-    gave = run([sys.executable, "-c", way, str(ROOT / "hooks/config-contract.test.py")])
-    check(gave.stdout.strip().endswith("[45.0, 0.0, 3600.0, 0.0, 30.0, 0.0]"),
-          "a config check must wait between two criteria for the first item and for a held step, at most GIVE_WAY_S per run: " + gave.stdout[-300:] + gave.stderr[-600:])
-    check("give_way()" in inspect.getsource(run_criteria) and "give_way(_POOL_JOBS)" in inspect.getsource(_pool_worker), "a runner lost its safe point")
-    check(f"return {GIVE_WAY_S} if" in read("bin/config-land-check.py"), "the lander's extra time and GIVE_WAY_S differ")
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
         one, two = json.loads(result.stdout.strip().splitlines()[-1])
@@ -4047,7 +4021,10 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
               f'a root README change selected unrelated criteria through an empty token: {chosen}')
         check(is_full_selection(fixture, []), 'all selected criteria must qualify for exact-tree reuse')
         check(not is_full_selection(fixture[:1], []), 'a partial selection cannot record a full pass')
+        with patch.dict(globals(), WITH_THEIR_PART={'unrelated'}):
+            check(is_full_selection(fixture[1:], []), 'a criterion that runs with its part only is no gap in a full run')
         check(not is_full_selection(fixture, ['readme']), 'an explicit --only run remains filtered')
+    real = set(CRITERION_IDS)
     def runs_setup_test():
         return 'run(["python3", str(ROOT / "bin" / "agent_setup.test.py")])'
     with patch.dict(globals(), CRITERIA=[('runs-setup', 'setup regression'), ('naming-no-pre-dotagents-names', 'naming')]):
@@ -4060,6 +4037,11 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
     with patch.dict(globals(), CRITERIA=[('runs-obligations', 'asks resurface'), ('runs-setup', 'setup regression')]):
         started = [cid for cid, _ in affected_criteria(['bin/session-reaper.py'],
                                                        {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test})]
+        own = {'runs_obligations': runs_obligations_test, 'runs_setup': runs_setup_test}
+        with patch.dict(globals(), CRITERION_IDS=['runs-obligations', 'runs-setup']):
+            check([own_criteria([f], own) for f in ('bin/obligations.py', 'bin/obligations.test.py', 'bin/session-reaper.py')]
+                  == [['runs-obligations']] * 2 + [[]], "a small fix waits for its own test, and for no other program's")
+        check(set(GUARDS) | WITH_THEIR_PART <= real, f"no criterion: {(set(GUARDS) | WITH_THEIR_PART) - real}")
         check(started == ['runs-obligations'], f'a program the tested module starts must select its criterion, and only that: {started}')
     # 28 Dec 2026: four changed lines in this file ran all 187 before a landing, on a server that then stood still.
     before = ('import os\nCRITERIA = [("a-one", "one"), ("b-two", "two")]\nLIMIT = 3\ndef helper(): return LIMIT\ndef check_a_one(): helper()\n'
@@ -4192,40 +4174,6 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
-GIVE_WAY_S = 1800  # one run waits at most this long in all for the first item; bin/config-land-check.py adds it to its time limit
-_GAVE_WAY = None
-
-
-def shared_seconds():
-    """One number the forked workers share. No lock: two workers adding at once only makes the wait a little longer."""
-    import mmap
-    return memoryview(mmap.mmap(-1, 8)).cast("d")
-
-
-def give_way(jobs: int = 1, sleep=time.sleep, step: float = 15.0) -> float:
-    """Between two criteria is the safe point of a config check: wait there while the first item uses this machine
-    (bin/machine_allocator.py first_here) or a step of other work is held on it (held_here). Returns the seconds waited; an unreadable hold never holds the run."""
-    global _GAVE_WAY
-    waited = 0.0
-    if _GAVE_WAY is None:
-        _GAVE_WAY = shared_seconds()
-    try:
-        sys.path.insert(0, str(ROOT / "bin"))
-        import machine_allocator
-        while _GAVE_WAY[0] < GIVE_WAY_S:
-            why = machine_allocator.first_here(machine_allocator.read_hold(), time.time()) or machine_allocator.held_here(time.time())
-            if not why:
-                break
-            if not waited:
-                print(f"config check waits between two criteria: {why}", file=sys.stderr, flush=True)
-            sleep(step)
-            waited += step
-            _GAVE_WAY[0] += step / jobs  # the workers wait side by side
-    except Exception:  # noqa: BLE001
-        pass
-    return waited
-
-
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
@@ -4242,11 +4190,9 @@ def run_criterion(cid: str, fn) -> tuple:
 
 
 _POOL_CHECKS: dict = {}
-_POOL_JOBS = 1
 
 
 def _pool_worker(cid: str) -> tuple:
-    give_way(_POOL_JOBS)
     return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
 
 
@@ -4259,11 +4205,8 @@ SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
     (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
-    global _GAVE_WAY, _POOL_JOBS
-    _GAVE_WAY, _POOL_JOBS = shared_seconds(), max(1, jobs)
     if jobs <= 1:
         for cid in runnable:
-            give_way()
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
     import multiprocessing
@@ -4648,6 +4591,14 @@ def check_host_platform_gates_native_only_work() -> None:
 
 AFFECTED_ALWAYS = ("landing-runs-every-test-file", "structure", "skills-frontmatter", "repro-readme",  # read many files at once
                    "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
+GUARDS = (  # whatever a change touches: merge words, messages, access, secrets, spend, others' work and the nightly run's own check
+    "consolidation-closes-originals-and-transfers-orders", "a-merge-reads-the-record-of-its-check", "pr-landing-gate-refuses-missing-rows",
+    "session-state-parts-pass-their-own-tests", "outbound-message-guard-caps-messages-to-others", "codex-subscription-only-inference",
+    "secret-echo-guard-denies-printed-credentials-both-ways", "process-kill-guard-denies-pattern-kills-both-ways",
+    "bash-guards-run-from-one-start", "command-guards-pass-their-own-tests", "repository-safety-parts-pass-their-own-tests",
+    "config-parts-prove-their-outcome", "broker-task-runner-keeps-boundary", "monitoring-only-class-holds",
+    "kpi-default-builds-and-asks-only-the-human-step", "secrets-no-credential-material-tracked",
+    "config-db-keeps-profiles-apart-and-loses-no-write")
 TEST_FILE_RE = re.compile(r"[\w./-]+\.test\.(?:py|sh)")
 SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
@@ -4748,6 +4699,14 @@ def affected_criteria(files: list[str], checks: dict) -> list:
     return chosen
 
 
+def own_criteria(files: list[str], checks: dict) -> list:
+    """The criteria that run a changed file's own test, whose own code changed or that read many files at once, and the guards'."""
+    tests = {t for f in map(Path, files) for t in ((f.name,) if TEST_FILE_RE.fullmatch(f.name) else (f.stem + ".test.py", f.stem + ".test.sh"))}
+    own = changed_checks(checks, suite_before()) or set() if any(f.endswith("hooks/config-contract.test.py") for f in files) else set()
+    return [cid for cid in CRITERION_IDS if cid in own or cid in GUARDS or any(a in cid for a in AFFECTED_ALWAYS)
+            or tests & {Path(t).name for t in TEST_FILE_RE.findall(inspect.getsource(checks[cid.replace("-", "_")]))}]
+
+
 def _run_test_text(src: str) -> str:
     """The text of each *.test.py/.test.sh a criterion's check names, so a module those tests copy into a temp
     fixture (shutil.copy2(SOURCE / '<module>')) selects the criterion (the fix for f8664eff, reverted 68be623c)."""
@@ -4791,9 +4750,13 @@ def select_criteria(only: list[str], last_failed: bool, cache: Path) -> tuple[li
     return chosen, why
 
 
+# Dear in the full run and red there only by load: they run before the landing of a change that can break what they cover, not after others.
+WITH_THEIR_PART = {"session-performance-and-capacity", "visual-check-passes-its-own-test"}
+
+
 def is_full_selection(selected, only):
     """Coverage, not an invocation flag, decides whether the clean-tree pass can be reused."""
-    return len(selected) == len(CRITERIA) and not only
+    return {cid for cid, _ in CRITERIA} - WITH_THEIR_PART <= {cid for cid, _ in selected} and not only
 
 
 def main() -> int:
@@ -4838,9 +4801,12 @@ def main() -> int:
         exact = set(args.only_id)
         selected = [c for c in selected if c[0] in exact]
         why = (why + "; " if why else "") + f"--only-id {' '.join(args.only_id)}"
+    if not (args.only or args.only_id or args.affected or args.last_failed):
+        selected = [c for c in selected if c[0] not in WITH_THEIR_PART]
     if args.selection_json:
         ours = any(f.endswith("hooks/config-contract.test.py") for f in args.affected or [])
         print(json.dumps({"catalog": CRITERION_IDS, "selected": [cid for cid, _ in selected],
+                          "own": own_criteria(args.affected or [], checks) + [cid for cid, _ in selected if cid in WITH_THEIR_PART],
                           "running_code_changed": ours and changed_checks(checks, suite_before()) is None}))
         return 0
     if not selected:
@@ -4891,8 +4857,8 @@ def main() -> int:
     skip_note = f", {len(skipped)} skipped on this host" if skipped else ""
     print(f"\n{len(selected) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
           f"({len(selected)} of {len(CRITERIA)} criteria)" if not full else
-          f"\n{len(CRITERIA) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
-          f"({len(CRITERIA)} criteria)")
+          f"\n{len(selected) - len(failed_ids) - len(skipped)} pass / {len(failed_ids)} fail{skip_note} "
+          f"({len(selected)} criteria)")
     if not failed_ids:
         if full and not skipped:
             record_clean_pass(tree_before)
@@ -4966,6 +4932,7 @@ def check_stop_needs_only_human_answer():
 
 
 if __name__ == "__main__":
-    run_in_background_priority()
+    if "--selection-json" not in sys.argv:  # it only reads, and a landing waits for it: 34 s at that priority under load, 3 s without
+        run_in_background_priority()
     with isolated_tmpdir():
         sys.exit(main())

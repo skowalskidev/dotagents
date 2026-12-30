@@ -564,26 +564,6 @@ class FinishPullsNext(unittest.TestCase):
         self.assertEqual(lane(), [('low', None), ('high', True), ('high', None), ('high', True)],
                          'another project and his own ask keep theirs')
 
-    def test_ordered_work_that_waits_for_a_place_names_who_can_make_room(self):
-        info = {'t1': dict(name='merge-2561', title='merge prep'), 't2': dict(name='polish', title='Tidy  the settings copy'),
-                't4': dict(labels={'role': 'Orchestrator'}), 't5': dict(labels={'where': 'acme / Reviewer'}),
-                't6': dict(name='pinned', labels={'herdr.pinned': '1'}), 't7': dict(name='walk-2706-web', title='paywall'),
-                't8': dict(name='shots', title='#2706 paywall walk and video'), 't9': dict(name='mine'), 't10': dict(name='kept'),
-                't11': None, 't12': dict(name='sidewalk-map', title='')}
-        terms = [{'address': a, 'status': 'working'} for a in info] + [{'address': 't3', 'name': 'old', 'status': 'idle'}]
-        read = lambda a: dict(info[a], address=a) if info[a] is not None else {}
-        crowd = wq.alloc.crowd_reason(MACHINES['box'], {'active_workers': 99})  # the allocator's own words
-        full = ['MERGE LANE: "merge-2072" held: merge-2072: box ' + crowd]
-        with patch.object(wq, 'pr_worker', side_effect=lambda n, *a: 't1' if n == '2561' else None), \
-                patch.object(wq, 'other_repo', return_value=False), \
-                patch.dict(os.environ, HC_TERMINAL_ID='t9', AGENT_SESSION_REAPER_PROTECT='t10'):
-            got = wq.make_room(full, terms, {'2561', '2072'}, '/r', read)
-            self.assertEqual(len(got), 1)
-            self.assertIn('without a merge order: t12 (sidewalk-map, doing: unknown, read it first); '
-                          't2 (polish, doing: Tidy the settings copy). Pick one', got[0])
-            self.assertEqual(wq.make_room(full, terms[3:9], {'2072'}, '/r', read), [], 'nobody can safely give way')
-            self.assertEqual(wq.make_room(['MERGE LANE: "merge-2072" held: quota'], terms, {'2072'}, '/r', read), [])
-
     def test_priority_precedes_owner_affinity(self):
         rows = [row('#2040 other', 'high', at=1), row('#2036 fix round', 'normal', at=2, owner='box/t3')]
         _, line, rows, _ = wq.take_next(rows, {}, 'box', 'box/t3', ts=10, machines=MACHINES)
@@ -840,7 +820,7 @@ class AutomaticBacklog(unittest.TestCase):
         rows = wq.alloc.read_parked()  # a new dispatcher process reads exactly these durable fields
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0]['size'], rows[0]['platform'], rows[0]['boundary']), ('small', 'any', 'work'))
-        hot = {k: dict(LOAD, load_per_core=4, cpu_idle_percent=1) for k in MACHINES}
+        hot = {k: dict(LOAD, mem_available_gib=.5) for k in MACHINES}
         hot['mac']['memory_pressure_level'] = 4  # load alone keeps nothing off the Mac: only what the kernel says
         with patch.object(wq, 'provider_hold', return_value=False):
             picked, why, rows, workers = wq.take_next(rows, {}, 'box', machines=MACHINES,
@@ -1556,39 +1536,6 @@ class ProactiveReconciliation(unittest.TestCase):
     def test_a_paused_session_still_owns_its_branch(self):
         self.assertEqual(self.draft_start(paused={'cleanup.ended': 'parked'}, event='p1')[0], [])
         self.assertEqual(self.draft_start(paused={}, event='p2')[0], ['box/t90'], 'one that was closed owns nothing')
-
-    def test_room_is_the_load_of_the_last_minutes_below_the_cores_the_host_leaves(self):
-        self.assertIsNone(wq.no_room(dict(load_per_core=.4, load5_per_core=.6, steal_percent=0)))
-        for reading in (dict(load_per_core=1.0, load5_per_core=.2), dict(load_per_core=.2, load5_per_core=1.1),
-                        dict(load_per_core=.16, load5_per_core=.78, steal_percent=43), None, {}):
-            self.assertTrue(wq.no_room(reading), reading)
-        root = self.row['cwd']
-        busy = dict(LOAD, load_per_core=.1, load5_per_core=.78, steal_percent=43)
-        with patch.object(wq.alloc, 'live_loads', side_effect=lambda data, *a, **k: (
-                {m['name']: dict(busy) if m['name'] == 'box' else None for m in data['machines']}, {})):
-            wq.write([dict(row('any job'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')])
-            result, started = self.start_by_itself('r1', clock=True)
-        self.assertEqual(started, [], result)
-        self.assertEqual(wq.alloc.read_parked()[0]['state'], 'queued')
-
-    def test_on_a_mac_a_start_by_itself_reads_no_load(self):
-        """30 Dec 2026: the queue still refused its own starts on the Mac by load, at 2.7 per core and even at 1.1
-        with 60 percent idle. The Mac paces them one seen start at a time and stops at the kernel's critical level."""
-        busy = dict(load_per_core=2.7, load5_per_core=2.7, memory_pressure_level=1)
-        self.assertIsNone(wq.no_room(busy, MAC))
-        self.assertIsNone(wq.no_room(dict(busy, load_per_core=1.1, cpu_idle_percent=60), MAC))
-        self.assertTrue(wq.no_room(busy, BOX), 'a Linux server keeps its load line')
-        self.assertIn('critical', wq.no_room(dict(busy, memory_pressure_level=4), MAC))
-        self.assertIn('not seen at work', wq.no_room(dict(busy, young_unseen=1), MAC))
-        self.assertIn('cannot be read', wq.no_room(dict(load_per_core=.1), MAC), 'a reading without the level is no room')
-        self.assertTrue(wq.no_room(None, MAC), 'an unread machine, or one that shut itself, counts as no room')
-        root = self.row['cwd']
-        loaded = dict(LOAD, load_per_core=2.7, load5_per_core=2.7, cpu_idle_percent=60, memory_pressure_level=1)
-        with patch.object(wq.alloc, 'live_loads',
-                          side_effect=lambda data, *a, **k: ({m['name']: dict(loaded) for m in data['machines']}, {})):
-            wq.write([dict(row('any job'), cwd=root, project_root=root, agent='codex', platform='any', kind='general')])
-            result, started = self.start_by_itself('m1', clock=True)
-        self.assertEqual(len(started), 1, result)   # the Linux box is refused above by the same reading
 
     def listed(self):
         """What `work_queue.py starts` prints, one list of fields per line."""
