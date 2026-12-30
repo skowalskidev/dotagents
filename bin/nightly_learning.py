@@ -1360,6 +1360,7 @@ def missed_kpi() -> str:
     with no chat open, and the number that stands is said."""
     try:
         import unanswered
+        unanswered.prune()   # kept words leave after 7 days also when no read works
         unanswered.start_due()
         return unanswered.kpi_text() or "no profile is watched"
     except (OSError, ValueError, KeyError, TypeError) as exc:

@@ -2571,11 +2571,13 @@ def glance_others(others):
     return rows + ([f'- Others: {left} more open, not listed'] if left > 0 else [])
 
 
-def unanswered_lines():
-    """The one line of messages to him without an answer (bin/unanswered.py), under the tables. It never costs the status."""
+def unanswered_lines(root):
+    """The one line of messages to him without an answer in ROOT's profile (bin/unanswered.py), under the tables. It
+    never costs the status."""
     try:
+        import connector_fresh
         import unanswered
-        said = unanswered.line()
+        said = unanswered.line(connector_fresh.profile_of(str(root)))
     except (OSError, ValueError, KeyError, TypeError):
         return []
     return ['', said] if said else []
@@ -2967,7 +2969,7 @@ def render_orchestrator(snapshot, facts, details=True):
         if rows:
             lines += [GLANCE_HEADERS[name], '|'+'---|'*(GLANCE_HEADERS[name].count('|')-1), *(row for _, row in sorted(rows)), '']
     lines += glance_others(snapshot.get('others'))
-    lines += unanswered_lines()
+    lines += facts.get('unanswered') or []
     stamp = facts.get('questions_at')
     read_at = datetime.fromtimestamp(stamp).astimezone() if stamp is not None else None
     clock_format = '%H:%M' if read_at and read_at.date() == datetime.now().astimezone().date() else '%d %b %H:%M'
@@ -3151,6 +3153,7 @@ def fast_orchestrator(args):
         facts['folded'] = folded_into(root, snapshot['prs'])
         facts['replies'] = open_replies(snapshot, facts)
         facts['waiting'] = waiting_asks(root, facts)
+        facts['unanswered'] = unanswered_lines(root)
         snapshot['glance_required'] = facts['tell_gaps'] = True
         if args.snapshot:
             args.snapshot.write_text(json.dumps(snapshot, indent=2)+'\n')
@@ -3269,6 +3272,7 @@ def main():
             facts = full_orchestrator_facts(args.root.resolve(), snapshot, args.history_seconds, deadline=deadline)
             facts['replies'] = open_replies(snapshot, facts)
             facts['waiting'] = waiting_asks(args.root.resolve(), facts)
+            facts['unanswered'] = unanswered_lines(args.root.resolve())
             answer = render_orchestrator(snapshot, facts, details=args.details)
             print(answer)
             record_qa(snapshot, facts, answer, args.root.resolve())
