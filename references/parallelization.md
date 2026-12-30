@@ -1624,6 +1624,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   - **The backstop:** `bin/session-reaper.py` ends a finished worker terminal on its own machine once its turn
     ended over 2 h ago, its worktrees are gone and every PR it names is merged or closed (each sweep, the
     nightly job, the Linux timer), so a missed done report never leaves it running for days.
+    Its PR is found by name, branch, link and the commits its worktrees made; one it only checked out is named as read. What could not be read (the PR list, a worktree, its background
+    jobs) is no "none": the worker stays and the pass says why.
   - **The cadence:** every `machine_allocator.py rebalance --event wake` and `work_queue.py check --apply` starts one
     detached `session-reaper.py fleet`: a `tick` on each registry machine at most every 30 min (local, or on a remote
     `hc exec --on` starts the oneshot service of its installed cleanup timer, since `hc exec` ends a `nohup` child
@@ -2682,3 +2684,5 @@ waited for three windows a day, and one correction reached the Orchestrator 15 h
 A label from `messages.kinds` helps the count and proves nothing. Several small results in one message cost the reader one turn.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
+On a server, which has no Herdr app, `agent_roles.py send orchestrator` reaches the Orchestrator above the caller. Else it prints `KEPT`
+(the home machine hands it to that role only) or `NOT SENT` (then put it in the final message). TEST: `bin/agent_roles.test.py`.

@@ -751,9 +751,9 @@ def lost_rows(data):
     return data if isinstance(data, list) else [data] if isinstance(data, dict) else []
 
 
-def keep_texts(sender, texts):
+def keep_texts(sender, texts, drop=()):
     """Keep messages that did not get through, [{to, text, at}], whole, in the sender's own file. bin/session-reaper.py relay_lost hands
-    each one over once. Returns the file."""
+    each one over once. `drop` takes those of the same send out again. Returns the file."""
     import atomic_file
     path = lost_dir() / (re.sub(r'[^\w-]', '_', sender) + '.json')
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -765,6 +765,7 @@ def keep_texts(sender, texts):
             rows = []
         rows = [r for r in rows if time.time() - r.get('at', 0) < LOST_KEEP_S]
         rows += [r for r in (dict(t, **{'from': sender}) for t in texts) if r not in rows]
+        rows = [r for r in rows if r not in [dict(t, **{'from': sender}) for t in drop]]
         atomic_file.write_text(path, json.dumps(rows, ensure_ascii=False), mode=0o600, encoding='utf-8')
     return path
 
@@ -817,9 +818,9 @@ def hand_over_now(start=subprocess.Popen):
         pass
 
 
-def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
-    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. Returns what the sender is told: without
-    the mark only this machine's own look finds them, and a server has none."""
+def keep_marked(me, texts, run=subprocess.run, start=subprocess.Popen, or_none=False):
+    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. False without the mark: then only this
+    machine's own look finds them, and a server has none. With `or_none` they are taken out again then, and nothing is started."""
     path = keep_texts(me or PROGRAM, texts)
     try:
         import machine_allocator
@@ -827,7 +828,16 @@ def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
                                                        text=True, timeout=5).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         marked = False
+    if or_none and not marked:
+        keep_texts(me or PROGRAM, (), drop=texts)
+        return False
     hand_over_now(start)
+    return marked
+
+
+def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
+    """keep_marked, and what the sender is told."""
+    marked = keep_marked(me, texts, run, start)
     return ("It is saved and goes out by itself: to that terminal once it takes input, else to whoever leads now. Don't send it again."
             if marked else 'It is saved, but its terminal could not be marked for the home machine.')
 

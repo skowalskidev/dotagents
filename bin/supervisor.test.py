@@ -397,6 +397,14 @@ class OverdueRowsAcrossRoots(Base):
             self.passing(10100+agent_roles.SILENT_S,send=send)
         self.assertEqual(sent,['area:fixture:pr-checks'])
 
+    def test_only_what_the_orchestrator_has_counts_as_delivered(self):
+        import agent_roles
+        for code,want in ((0,True),(2,'pending'),(agent_roles.KEPT,'pending'),(4,False)):
+            with self.subTest(code),mock.patch.object(agent_roles,'profile_here',return_value=('work',True)), \
+                 mock.patch.object(agent_roles,'find',return_value={'address':'home/t1'}), \
+                 mock.patch.object(agent_roles,'send',return_value=(code,'a line')),mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.assertEqual(sv.overdue_send(self.root,'text'),want)
+
     def test_an_area_summary_is_sent_to_that_lead_and_wakes_nobody(self):
         import agent_roles
         with mock.patch.object(agent_roles.boundaries,'profiles',return_value={'work':{}}), \
