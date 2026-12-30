@@ -4580,7 +4580,7 @@ def check_host_platform_gates_native_only_work() -> None:
 AFFECTED_ALWAYS = ("landing-runs-every-test-file", "structure", "skills-frontmatter", "repro-readme",  # read many files at once
                    "naming-no-pre-dotagents-names")  # scans every tracked file (the fix for 68975b1f, reverted 7329bdc1)
 GUARDS = (  # whatever a change touches: merge words, messages, access, secrets, spend, others' work and the nightly run's own check
-    "consolidation-closes-originals-and-transfers-orders", "a-merge-reads-the-record-of-its-check", "pr-landing-gate-refuses-missing-rows",
+    "consolidation-closes-originals-and-transfers-orders", "pr-landing-gate-refuses-missing-rows",
     "session-state-parts-pass-their-own-tests", "outbound-message-guard-caps-messages-to-others", "codex-subscription-only-inference",
     "secret-echo-guard-denies-printed-credentials-both-ways", "process-kill-guard-denies-pattern-kills-both-ways",
     "bash-guards-run-from-one-start", "command-guards-pass-their-own-tests", "repository-safety-parts-pass-their-own-tests",

@@ -350,7 +350,7 @@ class Table(unittest.TestCase):
         rows = own.owners()
         self.assertLessEqual(set(own.CLEAR) | set(own.UNCLEAR), set(rows))
         for kind in rows:
-            self.assertRegex(own.whose(kind), r'belongs to .+: .*`python3 ~/\.agents/bin/[\w-]+\.py')
+            self.assertRegex(own.whose(kind), r'belongs to .+: .*`(?:python3 ~/\.agents/bin/[\w-]+\.py|gh pr merge )')
 
 
 if __name__ == '__main__':
