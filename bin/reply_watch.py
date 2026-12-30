@@ -704,9 +704,10 @@ def _load(profile, ident):
 
 
 def _save(profile, ident, rows, marks):
+    """The marks row carries a stamp of 0: a reader started before 30 Dec 2026 drops it as too old, and lives on."""
     path = _words(profile, ident)
     part = path.with_suffix(".part")
-    part.write_text("".join(json.dumps(row) + "\n" for row in [{"chats": {}, **marks}, *rows]), encoding="utf-8")
+    part.write_text("".join(json.dumps(row) + "\n" for row in [{"ts": "0", "chats": {}, **marks}, *rows]), encoding="utf-8")
     part.chmod(0o600)
     part.replace(path)
 

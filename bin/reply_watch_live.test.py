@@ -436,6 +436,13 @@ class Live(unittest.TestCase):
         self.assertEqual(sum("could not be kept" in line for line in lines), 1, lines)
         self.assertEqual(sum("reply_watch.py show" in line for line in lines), 1, lines)
 
+    def test_a_reader_started_before_the_marks_row_reads_the_file_and_lives_on(self):
+        key = rw.live_key(DM, "1.0")
+        rw.keep_words(self.profile(), key, [{"ts": "%.6f" % rw._now(), "name": "A", "text": "hi"}])
+        rows = [json.loads(line) for line in rw._words(self.profile(), rw.live_id(key)).read_text().splitlines()]
+        kept = [row for row in rows if rw._now() - float(row["ts"]) <= rw.KEEP_WORDS_S]  # the old words(), word for word
+        self.assertEqual([row.get("text") for row in kept], ["hi"], rows)
+
     def test_one_conversations_trouble_leaves_the_others_their_lines(self):
         self.two_talks()
         got = []
