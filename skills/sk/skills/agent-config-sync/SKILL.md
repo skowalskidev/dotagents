@@ -72,7 +72,7 @@ with no repeated confirmation:
 1. `/usr/bin/python3 ~/.agents/bin/config-land-check.py --root <literal worktree path> --diff`; read
    the whole diff it prints (the change since the branch left `origin/main`). DO run
    `/usr/bin/python3 <worktree>/bin/config-land-check.py --root <literal worktree path> --check` in the
-   background before it: receipts, secret scan and the affected criteria on the branch itself. Fix everything it names in
+   background before it: private details, secret scan and the affected criteria on the branch itself. Fix everything it names in
    one batch. The queue refuses a head with no recorded pass, and the landing reuses that pass only when
    the merged tree is the one checked.
 2. `python3 ~/.agents/bin/config_land_queue.py --root <path> enqueue --reviewed <diff-sha256>`, then hand off:

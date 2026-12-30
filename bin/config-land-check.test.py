@@ -39,23 +39,9 @@ mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)
 
 FAILS = []
-# Every landing commit carries a KPI line, an Evidence block and a Practice line (config-land-check.py validate).
-FIXTURE_BODY = ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: none found: fixture\n"
-                "- prior fixes: none found: fixture\n\nPractice: n/a: fixture commit\n\nOutcome: fixture is usable.\nObserve: next real use within 24 hours.")
-FIXTURE_ACCEPTANCE = [dict(id='fixture',catalog='stub-criterion',test='hooks/fixture-acceptance.test.py#test_fixture',
-                          isolation_test='hooks/fixture-acceptance.test.py#test_isolation',signal='fixture real use',
-                          source='orchestrator-log.jsonl',check=dict(where={'t':'acceptance'},field='ok',op='eq',value=True),
-                          cadence_seconds=300,deadline_seconds=86400)]
-FIXTURE_BODY += '\nAcceptance: '+json.dumps(FIXTURE_ACCEPTANCE)
+FIXTURE_BODY = "The fixture needs it. Checked by the stub suite."
 
 STUB_SUITE = """import os, sys, time, subprocess
-CRITERIA = [('stub-criterion','fixture acceptance')]
-def run(argv):
-    return subprocess.run(argv,check=True)
-def check_stub_criterion():
-    return run([sys.executable,'hooks/fixture-acceptance.test.py'])
-check_stub_criterion()
-
 log = os.environ.get("STUB_SUITE_LOG")
 calls = os.environ.get("STUB_SUITE_CALLS")
 if os.environ.get("STUB_SUITE_TMP"):
@@ -116,7 +102,6 @@ class Repo:
             git(self.config, "config", key, value)
         (self.config / "hooks").mkdir()
         (self.config / "hooks" / "config-contract.test.py").write_text(STUB_SUITE)
-        (self.config / 'hooks' / 'fixture-acceptance.test.py').write_text('def test_fixture(): pass\ndef test_isolation(): pass\ntest_fixture()\ntest_isolation()\n')
         (self.config / "dotfiles").mkdir()
         (self.config / "dotfiles" / "secret-scan.sh").write_text("exit 0\n")
         git(self.config, "add", "-A")
@@ -221,7 +206,7 @@ def test_a_landing_keeps_the_clauses_a_reader_must_see():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
         wt = repo.worktree("alpha", "a.txt")
-        git(wt, "commit", "-q", "--allow-empty", "-m", "fix(alpha): the clause", "-m", "Clause: 43\n" + FIXTURE_BODY)
+        git(wt, "commit", "-q", "--allow-empty", "-m", "fix(alpha): the clause", "-m", "Clause: 43\nObserve: the next real use\n\n" + FIXTURE_BODY)
         landed = repo.run(wt, "--reviewed", repo.digest(wt))
         check(landed.returncode == 0, f"clauses: the landing failed: {landed.stderr}")
         rows = json.loads((Path(tmp) / "observations" / "outcomes.json").read_text()).values()
@@ -1437,321 +1422,6 @@ def test_a_land_check_defers_its_suite_while_a_priority_is_held():
               f"priority: the landing did not run once the grant cleared: {landed.stderr!r}")
 
 
-def test_a_landing_without_a_kpi_line_is_refused():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        wt = repo.worktree("omega", "o.txt")
-        git(wt, "commit", "-q", "--amend", "-m", "fix(omega): add o.txt")  # no KPI: line
-        before = repo.origin_main()
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode != 0 and "KPI:" in result.stderr,
-              f"kpi: a landing with no KPI line was not refused: {result.stderr!r}")
-        check(repo.origin_main() == before, "kpi: a refused landing still pushed")
-
-
-def test_a_landing_without_evidence_or_practice_is_refused():
-    """Local records and the online check are not skippable: the land check refuses a body missing either."""
-    cases = [("KPI: speed =, quality = (fixture)", "Evidence:"),
-             ("KPI: speed =, quality = (fixture)\n\nEvidence:\n- occurrences: 3 typed 2026-12-01\n"
-              "- prior fix 06cc1b2e7faa 2026-12-04: RECURRED\n- root cause: a -> b -> c", "Practice:"),
-             ("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local preference", "Evidence:")]
-    for body, want in cases:
-        with tempfile.TemporaryDirectory() as tmp:
-            repo = Repo(tmp)
-            wt = repo.worktree("omega", "o.txt")
-            git(wt, "commit", "-q", "--amend", "-m", "fix(omega): add o.txt", "-m", body)
-            before = repo.origin_main()
-            result = repo.run(wt, "--reviewed", repo.digest(wt))
-            check(result.returncode != 0 and want in result.stderr,
-                  f"evidence: a body missing {want} was not refused: {result.stderr!r}")
-            check(repo.origin_main() == before, "evidence: a refused landing still pushed")
-    good = ("KPI: q\n\nEvidence:\n- occurrences: 3 typed, 2026-11-20 to 2026-12-09\n"
-            "- prior fix 06cc1b2e7faa 2026-12-04: RECURRED 6x\n- root cause: a -> b -> c\n\n"
-            "Practice: https://sre.google/sre-book/postmortem-culture/")
-    check(mod.evidence_missing(good) == "", f"evidence: a complete body was refused: {mod.evidence_missing(good)}")
-    dated_no_sha = "Evidence:\n- occurrences: 2 typed 2026-12-01\n\nPractice: n/a: local"
-    check("Evidence:" in mod.evidence_missing(dated_no_sha), "evidence: a block with no prior-fix SHA or none found passed")
-
-
-
-def glossary(*rows):
-    return json.dumps({"terms": [dict(dict(means="m", source="https://example.invalid/term", names=[]), **row) for row in rows]})
-
-
-def test_a_landing_that_adds_a_part_needs_a_glossary_row():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        before = repo.origin_main()
-        wt = repo.worktree("unnamed", "references/dust-cart.md")
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode != 0 and "no glossary row for the new name(s) dust-cart" in result.stderr,
-              f"glossary: a new part with no row was not refused: {result.stderr[-600:]!r}")
-        check(repo.origin_main() == before, "glossary: a refused landing still pushed")
-        (wt / "contracts").mkdir(exist_ok=True)
-        (wt / "contracts" / "glossary.json").write_text(glossary(dict(term="garbage collector", names=["dust-cart"])))
-        git(wt, "add", "-A")
-        git(wt, "commit", "-q", "-m", "chore: name it", "-m", FIXTURE_BODY)
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode == 0, f"glossary: a new part with its row did not land: {result.stderr[-600:]!r}")
-        check(repo.origin_main() == git(wt, "rev-parse", "HEAD"), "glossary: the named part did not land")
-        # A change to a part that is already there adds no name: no row is asked for, even with no glossary at all.
-        later = repo.worktree("edit-only", "notes.txt")
-        with (later / "references" / "dust-cart.md").open("a") as page:
-            page.write("\nOne more line.\n")
-        (later / "contracts" / "glossary.json").unlink()
-        git(later, "commit", "-q", "-a", "-m", "chore: drop the list", "-m", FIXTURE_BODY)
-        result = repo.run(later, "--reviewed", repo.digest(later))
-        check(result.returncode == 0, f"glossary: a landing that adds no part was refused: {result.stderr[-600:]!r}")
-
-
-def test_every_kind_of_new_name_is_judged_and_only_new_ones():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        root = str(repo.config)
-
-        def commit(files):
-            for name, text in files.items():
-                path = repo.config / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
-            git(root, "add", "-A")
-            git(root, "commit", "-q", "-m", "chore: fixture")
-            return git(root, "rev-parse", "HEAD")
-
-        roles = lambda *names: json.dumps({"roles": [{"role": n} for n in names]})
-        base = commit({"bin/old_part.py": "1\n", "contracts/agent_roles.json": roles("worker")})
-        no_part = commit({"bin/old_part.py": "2\n", "bin/old_part.test.py": "", "bin/other_part.test.py": "",
-                          "bin/page.html": "", "bin/data.json": "{}", "hooks/old_part.sh": "",
-                          "references/nested/notes.md": "", "skills/sk/skills/old/references/more.md": ""})
-        check(mod.glossary_missing(root, base, no_part) == "",
-              f"glossary: a change with no new part was judged: {mod.glossary_missing(root, base, no_part)}")
-        added = {"bin/dust-cart.py": "", "bin/port_map": "", "hooks/door-guard.sh": "", "references/street-map.md": "",
-                 "skills/sk/skills/bin-day/SKILL.md": "", "contracts/agent_roles.json": roles("worker", "binman")}
-        bare = commit(added)
-        said = mod.glossary_missing(root, no_part, bare)
-        check("new name(s) bin-day, binman, door-guard, dust-cart, port_map, street-map:" in said,
-              f"glossary: the new names were not all named: {said}")
-        rows = [dict(term="bin day", names=["binman", "port_map", "street-map"]), dict(term="guard", names=["door-guard"]),
-                dict(term="garbage collector", names=["dust-cart"])]
-        full = commit({"contracts/glossary.json": glossary(*rows)})
-        check(mod.glossary_missing(root, no_part, full) == "",
-              f"glossary: listed names and a term's own name were refused: {mod.glossary_missing(root, no_part, full)}")
-        unsourced = commit({"contracts/glossary.json": glossary(*rows[:2], dict(rows[2], source=""))})
-        check("new name(s) dust-cart:" in mod.glossary_missing(root, no_part, unsourced),
-              "glossary: a row with no source covered a name")
-        searched = commit({"contracts/glossary.json": glossary(*rows[:2], dict(rows[2], source="none found: fixture"))})
-        check(mod.glossary_missing(root, no_part, searched) == "", "glossary: a recorded empty search did not count")
-        broken = commit({"contracts/glossary.json": "not json"})
-        check("dust-cart" in mod.glossary_missing(root, no_part, broken), "glossary: an unreadable glossary passed")
-        check(any("no glossary row" in p for p in mod.receipt_problems(FIXTURE_BODY, root, (), no_part, broken)),
-              "glossary: the --diff and --check preview does not name it")
-
-
-def test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row():
-    rows = json.loads((HERE.parent / "contracts" / "glossary.json").read_text())["terms"]
-    terms = [row.get("term") for row in rows]
-    check(rows and len(set(terms)) == len(terms), f"glossary: empty, or a term twice: {terms}")
-    for row in rows:
-        check(bool(row.get("term") and row.get("means")) and bool(mod.TERM_SOURCE.match(row.get("source", "")))
-              and isinstance(row.get("names"), list), f"glossary: incomplete row {row}")
-    names = [name for row in rows for name in row["names"]]
-    check(len(set(names)) == len(names), f"glossary: one name under two terms: {names}")
-
-
-def rule_repo(tmp):
-    """A fixture repo whose tree holds this check, with one old rule without words and one with them."""
-    repo = Repo(tmp)
-    root = repo.config
-
-    def commit(body, files=()):
-        for name, text in dict(files).items():
-            path = root / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        git(root, "add", "-A")
-        git(root, "commit", "-q", "--allow-empty", "-m", "docs: fixture", "-m", body)
-        return git(root, "rev-parse", "HEAD")
-
-    base = commit("seed", {"bin/config-land-check.py": "def rule_words_missing(): pass\n", "rules/a.md": OLD_RULES,
-                           "references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"})
-    return repo, str(root), base, commit
-
-
-OLD_RULES = """# A
-
-## Bins
-DO empty the bins on Monday before nine.
-
-## Carts
-Simon, 2026-01-02: "please wash the carts every single week"
-DO wash the carts every single week.
-"""
-NEW_RULE = "\n## Lamps\nDO light every lamp at dusk. The lamps are old.\n"
-SAID = 'Simon\'s words, 2026-01-03: "light them all when it gets dark"'
-
-
-def test_a_new_rule_line_needs_his_words_or_a_source():
-    """Each case is one landing on the same base: what it writes, what its commit says, and whether it stands."""
-    def cases():
-        added = {"rules/a.md": OLD_RULES + NEW_RULE}
-        yield "a new rule with no origin", added, "Evidence:\n- 2026-01-03: a defect", False
-        yield "his dated words", added, SAID, True
-        yield "his words under a heading, wrapped", added, "Simon's words, 3 Jan 2026:\n- \"light them all\n  when it gets dark\"", True
-        yield "his words after the occasion", added, ("- the owner said on 2026-01-03, after two people had fallen on the stairs of the depot in the early "
-                                                      'evening: "light them all when it gets dark"'), True
-        yield "a quote in the sentence after his", added, '- 2026-01-03: he asked for light. The log read "lamp seven is out again"', False
-        yield "his words with no date", added, 'Simon\'s words: "light them all when it gets dark"', False
-        yield "a quote of somebody else", added, '- 2026-01-03: the page says "light them all when it gets dark"', False
-        yield "a date and no words", added, "- 2026-01-03: his order: light the lamps", False
-        yield "a source", added, "Source: measured defect: two falls in the dark on 2 January", True
-        yield "his order as the source", added, "Source: his order of 3 January", False
-        yield "his order as the source, with the file", added, "Source: rules/a.md: his order of 3 January", False
-        yield "the unfilled source", added, "Source: <research page>", False
-        yield "a one-word source", added, "Source: research", False
-        yield "a quote inside a Reworded record", added, 'Reworded: rules/a.md | wrong: his order of 2026-01-03 | "light them all at night" -> "light them"', False
-        yield "his dated words, with the file", added, SAID.replace("2026-01-03", "2026-01-03, for rules/a.md"), True
-        yield "his words beside the rule", {"rules/a.md": OLD_RULES + NEW_RULE + 'Simon, 2026-01-03: "light them all when it gets dark"\n'}, "", True
-        yield "his old words beside a new rule", {"rules/a.md": OLD_RULES + "DO light every lamp at dusk.\n"}, "", False
-        yield "a changed rule with no words", {"rules/a.md": OLD_RULES.replace("Monday before nine", "Tuesday before nine")}, "", False
-        yield "a changed rule with a source", {"rules/a.md": OLD_RULES.replace("Monday before nine", "Tuesday before nine")}, "Source: the depot opens on Tuesday", True
-        yield "a changed rule that has his words", {"rules/a.md": OLD_RULES.replace("DO wash the carts every single week.", "DO wash the carts every single week, wheels too.")}, "", True
-        yield "a moved rule", {"rules/a.md": OLD_RULES.replace("DO empty the bins on Monday before nine.\n", ""),
-                               "references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n**DO empty the bins on\nMonday before nine.**\n"}, "", True
-        yield "a text that is no rule", {"rules/a.md": OLD_RULES + "\nA DO line and a DON'T line stand here. Never write DO / DON'T twice.\n"}, "", True
-        yield "a rule after its condition", {"rules/a.md": OLD_RULES + "\nOn a dark day, **DO** light every lamp.\n"}, "", False
-        yield "a DON'T line", {"rules/a.md": OLD_RULES + "\n- **DON'T leave a lamp lit at noon.**\n"}, "", False
-        yield "a rule in a skill", {"skills/sk/skills/lamp/SKILL.md": NEW_RULE}, "", False
-        yield "a rule in the goals", {"KPIS.md": NEW_RULE}, "", False
-        yield "a rule in a file that is no rule page", {"README.md": NEW_RULE, "docs/x.md": NEW_RULE}, "", True
-
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, root, base, commit = rule_repo(tmp)
-        for name, files, body, stands in cases():
-            git(root, "reset", "-q", "--hard", base)
-            head = commit(body, files)
-            said = mod.rule_words_missing(root, base, head, reader=lambda quotes: "")
-            check((said == []) is stands, f"rule words: {name}: {said}")
-        git(root, "reset", "-q", "--hard", base)
-        head = commit("", {"rules/a.md": OLD_RULES + NEW_RULE})
-        said = " ".join(mod.rule_words_missing(root, base, head))
-        check('rules/a.md: the new or changed rule "DO light every lamp at dusk."' in said and "bins" not in said
-              and "Simon's words, <date>, for rules/a.md:" in said and "Source: rules/a.md:" in said,
-              f"rule words: the refusal does not name the rule and the line to add: {said}")
-        with patch("config_text.snapshot", side_effect=ValueError("no archive")):
-            check(mod.rule_words_missing(root, base, head) == ["the rule lines are unreadable: no archive"],
-                  "rule words: an unreadable range passed or crashed")
-        check(any("names no origin" in p for p in mod.receipt_problems(FIXTURE_BODY, root, (), base, head)),
-              "rule words: the --diff and --check preview does not name it")
-
-
-def test_rule_words_are_judged_over_the_whole_landing():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, root, base, commit = rule_repo(tmp)
-        judge = lambda start=base: mod.rule_words_missing(root, start, "HEAD", reader=lambda quotes: "")
-        lamps = {"rules/a.md": OLD_RULES + NEW_RULE}
-        commit("", lamps)
-        commit("Source: the depot manual, page 4", {"notes.txt": "x"})
-        check(judge() != [], "rule words: a later commit's own source covered another commit's rule")
-        commit("Source: rules/a.md: the depot manual, page 4")
-        check(judge() == [], f"rule words: a later body that names the file did not cover it: {judge()}")
-        git(root, "reset", "-q", "--hard", base)
-        commit(SAID, lamps)
-        commit("", {"rules/a.md": (OLD_RULES + NEW_RULE).replace("at dusk", "at early dusk")})
-        check(judge() == [], f"rule words: a touch-up inside the landing lost his words: {judge()}")
-        landed = commit("", {"rules/a.md": OLD_RULES + NEW_RULE, "references/b.md": "# B\n"})
-        git(root, "commit", "-q", "--allow-empty", "-m", "chore: next")
-        commit("", {"references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"})
-        check(judge(landed) != [], "rule words: a rule that stood long ago came back with no origin")
-        git(root, "reset", "-q", "--hard", landed)
-        git(root, "revert", "--no-edit", landed)
-        check(judge(landed) == [], f"rule words: a revert was judged as a new rule: {judge(landed)}")
-        git(root, "reset", "-q", "--hard", landed)
-        yard = {"references/b.md": "# B\n\nDO sweep the yard on Friday morning.\n"}
-        commit(f"prior fix {landed}", yard)
-        check(judge(landed) != [], "rule words: naming an old commit is no revert, yet the rule passed")
-        git(root, "reset", "-q", "--hard", base)
-        unlanded = commit("", lamps)
-        (repo.config / "rules" / "a.md").write_text(OLD_RULES + NEW_RULE + "The lamps are tall.\n")
-        git(root, "commit", "-q", "-am", "revert: nothing", "-m", f"This reverts commit {unlanded}.")
-        check(judge() != [], "rule words: a revert of a commit that never landed covered its new rule")
-        # Written before the check existed: the old rule holds, like the KPI line.
-        git(root, "reset", "-q", "--hard", base)
-        git(root, "rm", "-q", "bin/config-land-check.py")
-        commit("", lamps)
-        commit("", {"bin/config-land-check.py": "def rule_words_missing(): pass\n"})
-        check(judge() == [], f"rule words: a commit from before the check was judged: {judge()}")
-        # A side branch merged into the landing keeps its own body as the origin.
-        git(root, "checkout", "-q", "-b", "side", base)
-        commit("Source: the depot manual, page 4", lamps)
-        git(root, "checkout", "-q", "-B", "trunk", base)
-        commit("", {"notes.txt": "y"})
-        git(root, "merge", "-q", "--no-edit", "side")
-        check(judge() == [], f"rule words: a merged unit lost its source: {judge()}")
-
-
-def test_his_words_in_a_commit_body_hold_no_private_name():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, root, base, commit = rule_repo(tmp)
-        overlay = Path(tmp) / "identity.json"
-        overlay.write_text(json.dumps({"privateNames": ["Moon-Bakery"]}))
-        asked = []
-
-        def said(words, answer=""):
-            git(root, "reset", "-q", "--hard", base)
-            commit(f'Simon\'s words, 2026-01-03: "{words}"', {"rules/a.md": OLD_RULES + NEW_RULE})
-            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)):
-                return mod.rule_words_missing(root, base, "HEAD", reader=lambda quotes: asked.append(quotes) or answer)
-
-        found = said("light the lamps of moon bakery at dusk")
-        check(len(found) == 1 and "[private name]" in found[0] and "moon" not in found[0].lower() and not asked,
-              f"rule words: a private name passed, was printed, or went to the reader: {found} {asked}")
-        check(said("light the lamps of [private name] at dusk") == [] and asked == [["light the lamps of [private name] at dusk"]],
-              f"rule words: the generic word was refused or not read: {asked}")
-        check(len(said("light the lamps of the baker", "a customer")) == 1, "rule words: a refusal of the second reader passed")
-
-
-def test_a_quote_of_a_rule_is_no_private_detail():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, root, base, commit = rule_repo(tmp)
-        overlay = Path(tmp) / "identity.json"
-        overlay.write_text(json.dumps({"privateNames": ["Moon-Bakery"]}))
-        new = OLD_RULES.replace("before nine", "before ten") + NEW_RULE
-        lines = {'the new rule': 'Source: rules/a.md: read 2026-01-03, he wrote no word for "DO light every lamp at dusk"',
-                 'the rule before': 'Source: rules/a.md: read 2026-01-03, he wrote "DO empty the bins on Monday before nine."',
-                 'another file': 'Source: rules/a.md: read 2026-01-03, he wrote "DO sweep the yard on Friday morning."',
-                 'his own words': 'Simon\'s words, 2026-01-03, for rules/a.md: "DO light every lamp at dusk"',
-                 'a word more': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp at dusk for the baker"',
-                 'a name': 'Source: rules/a.md: read 2026-01-03, he wrote "DO light every lamp of moon bakery at dusk"'}
-        for name, line in lines.items():
-            git(root, "reset", "-q", "--hard", base)
-            commit(line, {"rules/a.md": new.replace("every lamp at dusk", "every lamp of moon bakery at dusk") if name == 'a name' else new})
-            asked = []
-            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)):
-                found = mod.rule_words_missing(root, base, "HEAD", reader=lambda quotes: asked.extend(quotes) or "a private detail")
-            if name.startswith('the '):
-                check(not found and not asked, f"rule quote, {name}: {found} {asked}")
-            elif name == 'a name':
-                check(len(found) == 1 and "known private name" in found[0] and not asked, f"rule quote, {name}: {found} {asked}")
-            else:
-                check(len(asked) == 1 and len(found) == 1, f"rule quote, {name}: it was not read: {found} {asked}")
-
-
-def test_a_landing_with_a_wordless_rule_is_refused():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo, root, base, commit = rule_repo(tmp)
-        git(root, "push", "-q", "origin", "main")
-        wt = repo.worktree("lamps", "notes.txt")
-        (wt / "rules" / "a.md").write_text(OLD_RULES + NEW_RULE)
-        git(wt, "commit", "-q", "-am", "docs: lamps", "-m", FIXTURE_BODY)
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode != 0 and "names no origin" in result.stderr and repo.origin_main() == base,
-              f"rule words: the landing was not refused: {result.stderr[-600:]!r}")
-        git(wt, "commit", "-q", "--allow-empty", "-m", "docs: origin", "-m", "Source: rules/a.md: the depot manual, page 4")
-        result = repo.run(wt, "--reviewed", repo.digest(wt))
-        check(result.returncode == 0 and repo.origin_main() == git(wt, "rev-parse", "HEAD"),
-              f"rule words: the landing with its source did not land: {result.stderr[-600:]!r}")
-
-
 def test_a_non_home_machine_refuses_to_land():
     """Config has one writer: on any machine whose host is not configHomeHost the landing stops before the lock,
     and origin/main does not move; --diff still works there (it only reads)."""
@@ -2175,28 +1845,15 @@ def test_a_yielding_process_holds_no_lock():
               f"yield: a caller does not yield before taking {lock.split(')')[0]}")
 
 
-def test_landing_requires_bounded_outcome_and_observe_fields():
-    from unittest import mock
-    sys.path.insert(0,str(SCRIPT.parent))
+def test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it():
     import outcome_verification
-    for fields in ('', '\nOutcome: usable', '\nOutcome: usable\nObserve: someday'):
-        body=FIXTURE_BODY.split('\n\nOutcome:')[0]+fields
-        with mock.patch.object(mod,'merged_and_reviewed',return_value=('head','digest')), \
-             mock.patch.object(mod,'git',side_effect=lambda *args,**kw: body if 'log' in args else 'base'), \
-             mock.patch.object(mod,'contract_suite') as suite, mock.patch('config_text.range_problems',return_value=[]), \
-             mock.patch.object(mod,'rule_words_missing',return_value=[]):
-            try:
-                mod.validate('/tmp','origin','digest','base')
-                check(False,'missing or unbounded intended-outcome metadata passed')
-            except SystemExit:
-                check(not suite.called,'outcome metadata check ran after the suite')
-    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ,AGENT_OUTCOME_STATE=str(Path(tmp)/'outcomes.json')):
+    with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ,AGENT_OUTCOME_STATE=str(Path(tmp)/'outcomes.json')):
         (Path(tmp)/'orchestrator-log.jsonl').touch()
-        row=outcome_verification.config_landed(tmp,'head',FIXTURE_BODY,now=100)
-        check(row['state']=='pending' and row['outcome'] and row['observe'],
-              'landing did not create an unverified outcome/observe record')
+        plain=outcome_verification.config_landed(tmp,'plain','fix(x): faster start\n\n'+FIXTURE_BODY,now=100)
+        check(plain['outcome']=='fix(x): faster start' and [c['id'] for c in plain['criteria']]==['main-passes-its-suite'], f'{plain}')
+        watched=outcome_verification.config_landed(tmp,'watched','fix(x): y\n\nObserve: within 3 days, the next start on a loaded machine.',now=100)
+        check(watched['state']=='pending' and not watched['criteria'] and watched['within_h']==72 and 'loaded machine' in watched['observe'], f'{watched}')
         check(Path(tmp,'outcomes.json').stat().st_mode & 0o777 == 0o600,'private outcome record permissions')
-
 
 
 def test_confirmed_landing_survives_unavailable_telemetry():
@@ -2216,50 +1873,11 @@ def test_confirmed_landing_survives_unavailable_telemetry():
                   'confirmed successful push was lost because background telemetry failed')
 
 
-def test_acceptance_requires_named_pass_not_only_suite_exit_zero():
-    from unittest import mock
-    with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
-         mock.patch.object(mod,'supports_exact_ids',return_value=True), \
-         mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'suite_host',return_value=None), \
-         mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'no rows','')) as run:
-        try:
-            mod.contract_suite('/tmp','tree',affected=['x'],required={'specific-criterion'})
-            check(False,'exit zero without named acceptance PASS was credited')
-        except SystemExit:
-            check(run.call_count==2,'missing named proof did not get exactly one targeted check')
-            check(run.call_args.args[1:]==('--only-id','specific-criterion'),
-                  'mandatory acceptance fallback expanded its exact criterion selection')
-    with mock.patch.object(mod,'recorded_suite_pass',return_value=None), \
-         mock.patch.object(mod,'record_suite_pass'),mock.patch.object(mod,'run_suite',return_value=subprocess.CompletedProcess([],0,'PASS  specific-criterion','')) as run:
-        mod.contract_suite('/tmp','tree',affected=['x'],required={'specific-criterion'})
-        check(run.call_count==1,'matching current-tree PASS was rerun')
-
-
-def test_diff_preflight_names_missing_receipts():
-    with tempfile.TemporaryDirectory() as td:
-        fixture = Repo(td)
-        good = FIXTURE_BODY
-        check(not mod.receipt_problems(good, fixture.config), "a landing without table receipts failed")
-        for field in ("KPI", "Evidence", "Practice", "Outcome", "Observe", "Acceptance"):
-            missing = re.sub(r"(?m)^" + field + r":.*(?:\n-.*)*", "", good)
-            check(bool(mod.receipt_problems(missing, fixture.config)), field + " stopped being required")
-    root = HERE.parent
-    bare = "fix(x): y\n\nKPI: speed =\n"
-    problems = mod.receipt_problems(bare, root)
-    joined = "; ".join(problems)
-    check(any("Outcome" in p for p in problems), "preflight misses Outcome/Observe: " + joined)
-    check(any("missing Acceptance: JSON" in p for p in problems), "preflight misses Acceptance: " + joined)
-    check(not any("KPI" in p for p in problems), "a present KPI line was reported missing: " + joined)
-
-
-def test_a_change_to_the_open_asks_check_needs_its_saved_cases():
+def test_a_change_to_the_open_asks_check_shows_its_saved_cases():
     import ask_score
     with patch.object(ask_score, "problem", return_value="no passing run") as asked:
-        check(mod.saved_cases_problem("/r", {"bin/ask_audit.test.py", "README.md"}) == "" and not asked.called, "another change was held up")
-        check(mod.saved_cases_problem("/r", {"bin/ask_audit.py"}) == "no passing run", "an unproven version was let through")
-        check(any("saved cases" in p for p in mod.receipt_problems("KPI: q", HERE.parent, {"bin/ask_audit.py"})), "--diff does not name it")
-    import inspect
-    check("saved_cases_problem(" in inspect.getsource(mod.validate), "the landing itself does not ask")
+        check(mod.saved_cases_note("/r", {"bin/ask_audit.test.py", "README.md"}) == "" and not asked.called, "another change was read")
+        check("no passing run" in mod.saved_cases_note("/r", {"bin/ask_audit.py"}), "the reader does not learn of it")
 
 
 def test_a_stacked_unit_is_judged_on_its_own_commits():
@@ -2282,10 +1900,9 @@ def test_a_stacked_unit_is_judged_on_its_own_commits():
             with patch.object(mod, "local_suite", return_value=answer), patch.object(mod, "receipt_problems", return_value=[]), contextlib.redirect_stdout(shown):
                 check(mod.preview(str(wt), "config-update/stack-low") == code, f"{case}: wrong exit code")
             check(line in shown.getvalue(), f"{case}: {shown.getvalue()}")
-        with patch.object(mod, "receipt_problems", return_value=[]) as judged:
-            mod.own_receipts(str(wt), git(wt, "rev-parse", "config-update/stack-low").strip())
-        given = judged.call_args[0]
-        check(given[0].strip() == "fix: the unit above" and set(given[2]) == {"high.md"}, f"judged with the unit below: {given[:3]}")
+        with patch.object(mod, "receipt_problems", return_value=[]) as judged, contextlib.redirect_stdout(io.StringIO()):
+            mod.show_receipts(str(wt), git(wt, "rev-parse", "config-update/stack-low").strip())
+        check(set(judged.call_args[0][2]) == {"high.md"}, f"judged with the unit below: {judged.call_args}")
 
 
 
@@ -2348,15 +1965,24 @@ def test_quotes_land_as_text_without_private_details():
         errors, asked = land('\nClose it with "no ask". DO show the page of moon bakery in the reply, "ok" never does.\n')
         check(len(errors) == 1 and 'known private name' in errors[0] and not asked, f'a known name between two quotes is still refused: {errors}')
         check('make it 5 inches wide on every page' in str(land('\nA 5" part. Simon: "make it 5 inches wide on every page"\n')[1]), 'a mark without a partner hides nothing')
+        def commit_says(body):
+            run('reset', '-q', '--hard', base)
+            run('commit', '-q', '--allow-empty', '-m', 'fix: x\n\n' + body)
+            asked = []
+            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)), \
+                 patch('haiku_judge.judge', side_effect=lambda kind, data: asked.append(data['quotes']) or verdict):
+                return ct.range_problems(root, base), asked
+        errors, asked = commit_says('Simon\'s words, 2026-01-03: "light the lamps of moon bakery at dusk"')
+        check(len(errors) == 1 and '[private name]' in errors[0] and 'moon' not in errors[0].lower() and not asked,
+              f'a private name in a commit text passed, was printed or went to the reader: {errors} {asked}')
+        for body in ('Simon\'s words, 3 Jan 2026:\n- "light the lamps\n  of the baker"', 'He typed on 3 January, late: "light the lamps of the baker"'):
+            check(commit_says(body) == ([], [['light the lamps of the baker']]), f'his words in a commit text are read once: {commit_says(body)}')
+        check(commit_says('He wrote "an old line about Moon Bakery that is already public".') == ([], []), 'what is public already is not read again')
+        check(commit_says('The log said "lamp seven is out again".') == ([], []), 'a quoted log line is no speech of his')
+        verdict = {'ok': False, 'source': 'model', 'reason': 'a customer'}
+        check(len(commit_says('Simon said: "light the lamps of the baker"')[0]) == 1, 'a refusal of the second reader passed')
+        verdict = {'ok': True, 'source': 'model'}
         run('reset', '-q', '--hard', base)
-        rule.write_text(old_words.replace('Moon Bakery', 'a customer').replace('MOON-1662', 'ABC-12'))
-        masked = ('Reworded: rules/a.md | wrong: it named a customer | "about %s that" -> "about a customer that"\n'
-                  'Reworded: rules/a.md | wrong: a real ticket | "`%s · Settings`" -> "`ABC-12 · Settings`"')
-        for word, passes in ((('[private name]',) * 2, True), (('[some name]', '[private name]'), False), (('[private name]', '[some name]'), False)):
-            run('add', '.'); run('commit', '-q', '--allow-empty', '-m', 'take the name out\n\n' + masked % word)
-            with patch.dict(os.environ, AGENT_IDENTITY_FILE=str(overlay)), patch('haiku_judge.judge', return_value=verdict):
-                check((not [e for e in ct.range_problems(root, base) if 'Reworded' in e]) is passes, 'a record without the name: ' + str(word))
-            run('reset', '-q', '--soft', base)
         for name, data in (('shot.png', b'\x89PNG\r\n\x1a\n\0\0'), ('note.m4a', b'text'), ('rules/blob', b'\0\1\2')):
             errors, _ = land('', {name: data})
             check(len(errors) == 1 and errors[0].startswith(name), f'media or binary file refused: {name} {errors}')
@@ -2367,83 +1993,6 @@ def test_quotes_land_as_text_without_private_details():
         for verdict in ({'ok': False, 'source': 'model', 'reason': 'a customer name'}, {'ok': None, 'source': 'error'},
                         {'ok': True, 'source': 'stub'}):
             check(len(land(good)[0]) == 1, f'no affirmative second reader, no landing: {verdict}')
-
-
-def test_config_text_preserves_words_over_the_whole_landing_range():
-    import config_text as ct
-    before = {'rules/a.md': 'DO retain the full example.\nDO retain the other line.\n'}
-    changed = {'rules/a.md': 'DO keep the example.\nDO retain the other line.\n'}
-    missing = ct.line_problems(before, changed, '')
-    check(any('rules/a.md:1:' in e and 'DO retain the full example.' in e for e in missing),
-          'reworded source line must be named')
-    reason = 'Reworded: rules/a.md | wrong: the example instruction was incorrect | "DO retain the full example." -> "DO keep the example."'
-    check(ct.line_problems(before, changed, reason) == [], 'exact named correction passes')
-    wrong = 'Reworded: rules/a.md | repeated: duplicated elsewhere | "DO retain the other line." -> "DO retain the other line."'
-    check(bool(ct.line_problems(before, changed, wrong)), 'a reason naming another line does not cover the change')
-    moved = {'rules/a.md': 'DO retain the other line.\n', 'references/owner.md': 'DO retain the full example.\n'}
-    check(ct.line_problems(before, moved, '') == [], 'verbatim cross-file move needs no reason')
-    check(ct.line_problems(before, {'rules/a.md': 'DO retain the\nfull example. DO retain the other line.\n'}, '') == [],
-          'wrapping and joining preserve words')
-    check(ct.line_problems(before, {**before, 'skills/sample/SKILL.md': 'DO add one example.\n'}, '') == [], 'pure addition passes')
-    repeated = {'rules/a.md': 'DO keep both.\nDO keep both.\n'}
-    check(ct.line_problems(repeated, {'rules/a.md': 'DO keep both.\n'}, '') == [], 'a verbatim surviving sentence retains the instruction')
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td)
-        git(root, 'init', '-q')
-        git(root, 'config', 'user.name', 'fixture')
-        git(root, 'config', 'user.email', 'fixture@example.invalid')
-        (root/'rules').mkdir()
-        (root/'rules/a.md').write_text(before['rules/a.md'])
-        git(root, 'add', '.')
-        git(root, 'commit', '-qm', 'seed')
-        base = git(root, 'rev-parse', 'HEAD')
-        (root/'rules/a.md').write_text(changed['rules/a.md'])
-        git(root, 'add', '.')
-        git(root, 'commit', '-qm', 'unexplained first commit')
-        (root/'unrelated').write_text('later commit')
-        git(root, 'add', '.')
-        git(root, 'commit', '-qm', 'later commit is harmless')
-        check(bool(ct.range_problems(root, base)), 'last harmless commit cannot hide an earlier rewording')
-        git(root, 'commit', '--allow-empty', '-qm', reason)
-        check(ct.range_problems(root, base) == [], 'whole-range exact reason covers the source change')
-        with patch.object(ct, 'range_problems', return_value=['rules/a.md:1: missing reason']) as gate:
-            errors = mod.receipt_problems(FIXTURE_BODY, root, (), base, 'HEAD')
-            check('rules/a.md:1: missing reason' in errors and gate.call_count == 1, 'real preflight includes the text check')
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td);git(root,'init','-q');git(root,'config','user.name','fixture');git(root,'config','user.email','fixture@example.invalid')
-        goals = '# Goals\n\n1. **Response.** Keep the result exact.\n'
-        (root/'KPIS.md').write_text(goals);git(root,'add','.');git(root,'commit','-qm','seed goals')
-        base = git(root,'rev-parse','HEAD')
-        (root/'KPIS.md').write_text(goals+'   - TEST: wrong results = 0.\n\n2. **Speed.** Answer sooner.\n');git(root,'commit','-qam','add a goal and a line')
-        check(ct.range_problems(root,base) == [], 'added goal lines land like any added line, with no approval step')
-        (root/'KPIS.md').write_text(goals.replace('exact','good'));git(root,'commit','-qam','reword a goal')
-        check(any('KPIS.md' in e for e in ct.range_problems(root,base)), 'a reworded goal needs its reason like any line')
-    # Final landing and moved-main recheck must use the same check, before their suite runs.
-    source = SCRIPT.read_text()
-    for entry, end in (('def validate(', 'def recheck('), ('def recheck(', 'def land(')):
-        section = source.split(entry, 1)[1].split(end, 1)[0]
-        check('config_text.range_problems(root, base, head)' in section, 'landing path omits the whole-range text check: ' + entry)
-
-
-def test_instruction_sentences_preserve_whole_obligations():
-    import config_text as ct
-    original = {'CLAUDE.md': 'DO retain this sentence. Keep the cap at most 4.5 GiB.\n'}
-    inserted = {'CLAUDE.md': 'DO retain this sentence. Add a separate new sentence. Keep the cap at most 4.5 GiB.\n'}
-    check(ct.line_problems(original, inserted, '') == [], 'a new sentence between original sentences is an addition')
-    for after in ('Keep the cap at most 4.5 GiB.', 'DO retain this sentence. Keep the cap 4.5 GiB.',
-                  'DO retain this sentence. Keep the cap at most 8.5 GiB.',
-                  'DO retain this extra sentence. Keep the cap at most 4.5 GiB.'):
-        check(bool(ct.line_problems(original, {'CLAUDE.md':after}, '')), 'deleted, softened, changed-number or inside-sentence addition needs a reason: '+after)
-    check(bool(ct.line_problems({'AGENTS.md':'Do NOT remove the boundary.'}, {'AGENTS.md':'Do remove the boundary.'}, '')), 'dropped NOT is refused')
-    check(bool(ct.line_problems({'rules/a.md':'Keep both halves together.'}, {'references/one.md':'Keep both', 'references/two.md':'halves together.'}, '')), 'half sentences in different files do not establish a move')
-    check(ct.line_problems(original, {'references/owner.md':original['CLAUDE.md']}, '') == [], 'whole sentences move across any protected instruction file')
-    units = ct.sentences('Read `a.b. c.d` at 4.5 GiB from folder/file.test.py. Then keep it.\n\n# Heading with a.dot\n| cap | 4.5 |\n- First item.\n- Second item.\n')
-    check(units[:2] == ['Read `a.b. c.d` at 4.5 GiB from folder/file.test.py.', 'Then keep it.'], 'code, decimals, filenames and paths do not create sentence ends')
-    check('Heading with a.dot' in units and 'cap 4.5' in units and 'First item.' in units and 'Second item.' in units, 'headings, table rows and list boundaries are preserved')
-    for prefix in ('Never ', 'Do not ', 'Unless he asks, '):
-        check(bool(ct.line_problems({'rules/a.md':'Merge a green PR yourself.'}, {'rules/a.md':prefix+'Merge a green PR yourself.'}, '')), 'a prefix turning meaning around is a changed whole sentence: '+prefix)
-    check(ct.line_problems({'rules/a.md':'- Keep this sentence.'}, {'references/a.md':'Keep this sentence.'}, '') == [], 'list marks do not prevent a whole-sentence move')
-    check(ct.sentences('Run ``one.` two.`` now. Stop.') == ['Run ``one.` two.`` now.', 'Stop.'], 'matching code-mark width protects inner punctuation')
 
 
 def rule_map_repo(tmp):
@@ -2672,105 +2221,6 @@ def test_the_worker_pages_follow_the_rules():
         (root / 'worker-pages/lunch.md').write_text('by hand')
         check('worker-pages/lunch.md: no longer generated' in run('--check').stderr and run('--refresh').returncode == 0
               and not (root / 'worker-pages/lunch.md').exists(), 'a page nobody generates goes')
-
-
-def test_reworded_records_ignore_unprotected_files():
-    import config_text as ct
-    old = {'rules/a.md': 'Keep the cap at most 4.5 GiB.'}
-    new = {'rules/a.md': 'Keep the cap at most 8.5 GiB.'}
-    for path in ('README.md', 'bin/helper.py', 'contracts/example.py'):
-        body = 'Reworded: '+path+' | REASON: | not a protected record'
-        check(ct.line_problems(old, old, body) == [], 'unprotected record is ignored before syntax validation: '+path)
-        check(any('missing Reworded' in error for error in ct.line_problems(old, new, body)), 'unprotected path cannot cover a missing protected sentence')
-    wrong = 'Reworded: rules/other.md | wrong: another source | "4.5" -> "8.5"'
-    check(any('missing Reworded' in error for error in ct.line_problems(old, new, wrong)), 'a protected sentence still needs its own source path')
-    check(bool(ct.line_problems(old, new, 'Reworded: rules/a.md | REASON: | "4.5" -> "8.5"')), 'a placeholder never supplies a reason')
-    unreadable = 'Reworded: rules/a.md | wrong: sample | old: "4.5" | new: "8.5"'
-    valid = 'Reworded: rules/a.md | wrong: sample cap corrected | "4.5" -> "8.5"'
-    missing = ct.line_problems(old, new, unreadable)
-    check(any('missing Reworded' in error for error in missing) and any(unreadable in error for error in missing), 'unreadable record plus missing sentence refuses with its hint')
-    check(ct.line_problems(old, new, unreadable+'\n'+valid) == [], 'a later valid record covers the missing sentence despite an unreadable record')
-    check(ct.line_problems(old, old, unreadable) == [], 'an unreadable record alone never refuses retained content')
-    chain = valid+'\nReworded: rules/a.md | wrong: revised sample cap | "8.5" -> "9.5"'
-    final = {'rules/a.md':'Keep the cap at most 9.5 GiB.'}
-    check(ct.line_problems(old, final, chain) == [], 'a record can change intermediate wording from the same range')
-    check(bool(ct.line_problems(old, final, valid)), 'unresolved intermediate wording never passes')
-
-
-def test_record_suggestions_are_exact_complete_and_unapproved():
-    import config_text as ct
-    cases = [
-        ('Keep the cap at most 4.5 GiB.', 'Keep the cap at most 8.5 GiB.'),
-        ('Merge a green PR yourself.', 'Never Merge a green PR yourself.'),
-        ('Keep this. Remove the retired sentence. Keep that.', 'Keep this. Keep that.'),
-        ('Keep 4 examples. Keep the cap at most 4 GiB.', 'Keep 4 examples. Keep the cap at most 8 GiB.'),
-        ('Read `a.b` and "quoted" words.\nKeep the other\nwrapped instruction.', 'Read `c.d` and "quoted" words.\nKeep another\nwrapped instruction.'),
-        ('| Rule | Keep the cap at most 4 |\n', '| Rule | Keep the cap at most 8 |\n'),
-        ('Keep the retired sentence.\nKeep the retired sentence.\n', ''),
-        ('# Retired heading\n\n- Retired instruction.\n', ''),
-        ('# Previous heading\n\n- Keep the old item.\n', '# Current heading\n\n- Keep the new item.\n'),
-    ]
-    for before, after in cases:
-        old, new = {'rules/a.md':before}, {'rules/a.md':after}
-        records = ct.record_suggestions(old, new)
-        check(bool(records), 'a changed sentence needs a ready record: '+before)
-        check(bool(ct.line_problems(old, new, '\n'.join(records))), 'generated placeholder is refused')
-        reasoned = '\n'.join(records).replace('| REASON: |', '| wrong: the sample content was incorrect |')
-        check(ct.line_problems(old, new, reasoned) == [], 'exact suggested fragments cover every missing sentence: '+before)
-        check(ct.record_suggestions(old, new, reasoned) == [], 'existing records are applied before suggesting more')
-    records = ct.record_suggestions({'rules/a.md':'Keep the cap at most 4.5 GiB.'}, {'rules/a.md':'Keep the cap at most 8.5 GiB.'})
-    check(records == ['Reworded: rules/a.md | REASON: | "4" -> "8"'], 'only the smallest changed piece is suggested')
-    check(ct.record_suggestions({'rules/a.md':'Keep this.'}, {'references/moved.md':'Keep this.'}) == [], 'unchanged moved words need no record')
-    with tempfile.TemporaryDirectory() as td:
-        root = Path(td);git(root,'init','-q');git(root,'config','user.name','fixture');git(root,'config','user.email','fixture@example.invalid')
-        (root/'rules').mkdir();(root/'rules/a.md').write_text('Keep the cap at most 4.5 GiB.')
-        git(root,'add','.');git(root,'commit','-qm','seed');base = git(root,'rev-parse','HEAD')
-        (root/'rules/a.md').write_text('Keep the cap at most 8.5 GiB.');git(root,'add','.');git(root,'commit','-qm','changed cap')
-        command = [sys.executable, str(HERE/'config_text.py'), 'records', '--root', str(root), '--base', base]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-        check(result.returncode == 0 and result.stdout.strip() == records[0], 'records CLI prints the exact ready line')
-        check(any('config_text.py records --root' in error for error in ct.range_problems(root,base)), 'landing refusal names the records command')
-        body = result.stdout.replace('| REASON: |', '| wrong: the sample cap was incorrect |')
-        git(root,'commit','--allow-empty','-qm',body)
-        check(ct.range_problems(root,base) == [], 'a later reason commit covers the whole range')
-        (root/'rules/a.md').write_text('Keep the cap at most 9.5 GiB.');git(root,'add','.')
-        git(root,'commit','-qm','Reworded: rules/a.md | wrong: the sample changes again | "8.5" -> "9.5"')
-        check(ct.range_problems(root,base) == [], 'real commits apply reasons oldest first, including intermediate words')
-        result = subprocess.run(command, capture_output=True, text=True, timeout=10)
-        check(result.returncode == 0 and not result.stdout, 'records CLI uses the same chronological application')
-
-
-def test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule():
-    """A commit written before the rule, and waiting in the range, keeps the old rule; one written after names all ten."""
-    with tempfile.TemporaryDirectory() as tmp:
-        git(tmp, "init", "-q", "-b", "main")
-        git(tmp, "config", "user.email", "fixture@example.com")
-        git(tmp, "config", "user.name", "Fixture")
-        def commit(name, body, text="x"):
-            path = Path(tmp) / name
-            path.parent.mkdir(exist_ok=True)
-            path.write_text(text)
-            git(tmp, "add", "-A")
-            git(tmp, "commit", "-q", "-m", f"c\n\n{body}")
-            return git(tmp, "rev-parse", "HEAD")
-        base = commit("a.txt", "start")
-        three = "KPI: speed +, quality =, coverage = (x)"
-        before = commit("b.txt", three)
-        check(mod.kpi_line_problems(tmp, base, "HEAD") == [], "a commit written before the rule was judged by it")
-        rule = commit("bin/config-land-check.py", three, "def kpi_line_problems():\n    pass\n")
-        got = mod.kpi_line_problems(tmp, base, "HEAD")
-        check(len(got) == 2 and rule[:8] in got[0] and before[:8] not in " ".join(got) and "business" in got[0], f"all ten: {got}")
-        printed = got[-1].split("`")[1] if got else ""
-        check(printed.startswith("KPI:") and mod_names(printed) == [], f"the printed line is not itself accepted: {printed}")
-        commit("c.txt", printed)
-        check(len(mod.kpi_line_problems(tmp, "HEAD~1", "HEAD")) == 0, "a full line was refused")
-        check(any("business" in p for p in mod.receipt_problems(f"{three}\n", tmp, base=base, head="HEAD")), "the check before queueing misses it")
-
-
-def mod_names(line):
-    sys.path.insert(0, str(HERE))
-    import kpi
-    return kpi.kpi_names_missing(line)
 
 
 PARTS = 6  # one after another the cases need over ten minutes on a busy Mac; in 3 parts they outgrew the check's limit (29 Dec 2026)
@@ -3475,8 +2925,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_kpi_line_names_all_ten_only_on_work_written_under_the_rule, test_a_change_to_the_open_asks_check_needs_its_saved_cases, test_quotes_land_as_text_without_private_details, test_config_text_preserves_words_over_the_whole_landing_range, test_instruction_sentences_preserve_whole_obligations, test_reworded_records_ignore_unprotected_files, test_record_suggestions_are_exact_complete_and_unapproved,
-             test_diff_preflight_names_missing_receipts, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_acceptance_requires_named_pass_not_only_suite_exit_zero, test_landing_requires_bounded_outcome_and_observe_fields, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones, test_the_shipped_glossary_has_a_term_a_meaning_and_a_source_per_row, test_a_landing_without_a_kpi_line_is_refused, test_a_landing_without_evidence_or_practice_is_refused, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_new_rule_line_needs_his_words_or_a_source, test_rule_words_are_judged_over_the_whole_landing, test_his_words_in_a_commit_body_hold_no_private_name, test_a_quote_of_a_rule_is_no_private_detail, test_a_landing_with_a_wordless_rule_is_refused, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,

@@ -6,7 +6,6 @@ records from the bound live log, never test results. Existing event hooks and ni
 check deadlines; no daemon or arbitrary execution. Atomic JSON under flock follows atomic_file.py.
 """
 import argparse
-import ast
 import contextlib
 import copy
 import datetime
@@ -18,7 +17,6 @@ import os
 from pathlib import Path
 import pwd
 import re
-import stat as stat_module
 import subprocess
 import sys
 import time
@@ -739,14 +737,12 @@ def verdict(session, ask, before=None, records=None):
 
 
 def metadata(bodies):
-    """Retain every contributing commit's declared outcome and bounded observation."""
+    """What the commits of a landing say only real use can show: their optional `Outcome:` and `Observe:` lines."""
     fields = {}
     for key in ('outcome','observe'):
         values=[]
         for hit in re.finditer(r'^'+key+r':[ \t]*(\S.*(?:\n(?![A-Za-z][\w-]*:|\n).+)*)', bodies, re.I|re.M):
             value=' '.join(hit.group(1).split())
-            if key=='observe' and not re.search(r'\b(?:within|after|next)\s+\d+\b|\b\d+[- ](?:hours?|minutes?|days?|events?|uses?|placements?)\b',value,re.I):
-                continue
             values.append(value)
         if values:
             fields[key]='; '.join(dict.fromkeys(values))
@@ -764,168 +760,6 @@ def source_path(source):
     if path.resolve() != path:
         raise ValueError('native source must not cross a symlink')
     return path
-
-
-def acceptance_rows(bodies):
-    declarations = re.findall(r'^Acceptance:[ \t]*(.+)$', bodies, re.M | re.I)
-    if not declarations:
-        raise ValueError('missing Acceptance: JSON')
-    replacements = re.findall(r'^Acceptance replaces:[ \t]*(.+)$',bodies,re.M|re.I)
-    replace=json.loads(replacements[0]) if replacements else []
-    if not isinstance(replace,list) or any(not isinstance(x,str) for x in replace):
-        raise ValueError('Acceptance replaces must name criterion IDs')
-    by_id = {}
-    for line in declarations:
-        rows = json.loads(line)
-        if not isinstance(rows, list) or not rows:
-            raise ValueError('Acceptance must contain one or more criteria')
-        for row in rows:
-            if not isinstance(row, dict) or not isinstance(row.get('id'), str) or not row['id'].strip():
-                raise ValueError('each criterion requires an id')
-            if row['id'] in by_id and by_id[row['id']] != row:
-                if row['id'] not in replace:
-                    raise ValueError('conflicting acceptance criterion '+row['id'])
-                continue  # Explicit correction; native git log gives the newest committed declaration first.
-            by_id[row['id']] = row
-    return list(by_id.values())
-
-
-def catalog_commands(function):
-    """Resolve only literal command construction in the native catalog, never execute its code."""
-    commands=[]
-    def value(node, env):
-        if isinstance(node,ast.Constant): return node.value
-        if isinstance(node,ast.Name): return env[node.id]
-        if isinstance(node,(ast.List,ast.Tuple)): return [value(n,env) for n in node.elts]
-        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Div): return str(value(node.left,env))+'/'+str(value(node.right,env))
-        if isinstance(node,ast.BinOp) and isinstance(node.op,ast.Add): return value(node.left,env)+value(node.right,env)
-        if isinstance(node,ast.Call) and isinstance(node.func,ast.Name) and node.func.id=='str': return str(value(node.args[0],env))
-        if isinstance(node,ast.Attribute) and isinstance(node.value,ast.Name) and node.value.id=='sys' and node.attr=='executable': return 'python'
-        raise ValueError('nonliteral catalog command')
-    def bind(node, item, env):
-        if isinstance(node,ast.Name): env[node.id]=item
-        else:
-            for child,v in zip(node.elts,item): bind(child,v,env)
-    def walk(nodes,env):
-        for node in nodes:
-            if isinstance(node,ast.For):
-                try:
-                    for item in value(node.iter,env):
-                        local=dict(env);bind(node.target,item,local);walk(node.body,local)
-                except (ValueError,KeyError,TypeError): pass
-                continue
-            for call in ast.walk(node):
-                if isinstance(call,ast.Call) and isinstance(call.func,ast.Name) and call.func.id=='run' and call.args:
-                    try: commands.append(value(call.args[0],env))
-                    except (ValueError,KeyError,TypeError): pass
-    walk(function.body,{'ROOT':'.'})
-    return commands
-
-
-def test_is_executed(tree,symbol,commands,testfile):
-    """Require a defined test reachable by its actual catalog command, not a comment or filename."""
-    definitions=[n for n in ast.walk(tree) if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef)) and n.name==symbol]
-    if len(definitions)!=1: return False
-    test=definitions[0]
-    parent=next((n for n in ast.walk(tree) if isinstance(n,ast.ClassDef) and test in n.body),None)
-    matching=[c for c in commands if isinstance(c,list) and any(str(v).endswith('/'+testfile) or str(v)==testfile for v in c)]
-    if not matching:return False
-    if parent:
-        if not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr=='main' and isinstance(n.func.value,ast.Name) and n.func.value.id=='unittest' for n in ast.walk(tree)):
-            return False
-        for command in matching:
-            index=next(i for i,v in enumerate(command) if str(v).endswith('/'+testfile) or str(v)==testfile)
-            args=command[index+1:]
-            if not args or parent.name in args or parent.name+'.'+symbol in args:return True
-        return False
-    # Standalone files invoke tests directly, or list them in a called main().
-    direct={n.func.id for n in tree.body if isinstance(n,ast.Expr) and isinstance(n.value,ast.Call)
-            for n in [n.value] if isinstance(n.func,ast.Name)}
-    if symbol in direct:return True
-    main=next((n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=='main'),None)
-    return bool(main and (symbol=='main' or any(isinstance(n,ast.Name) and n.id==symbol for n in ast.walk(main))) and
-                any(isinstance(n,ast.Call) and isinstance(n.func,ast.Name) and n.func.id=='main' for n in ast.walk(tree)))
-
-
-def acceptance_errors(bodies, root):
-    try:
-        rows = acceptance_rows(bodies)
-    except (TypeError, ValueError) as exc:
-        return [str(exc)]
-    root = Path(root).resolve()
-    errors = []
-    test_files = {row[k].partition('#')[0] for row in rows for k in ('test','isolation_test')
-                  if isinstance(row.get(k),str)}
-    tracked = test_files
-    if (root/'.git').exists() and test_files:
-        try:
-            named = subprocess.run(['git','-C',str(root),'ls-tree','-rz','--name-only','HEAD','--',*sorted(test_files)],
-                                   capture_output=True,timeout=5,check=True)
-            tracked = set(os.fsdecode(named.stdout).split('\0'))
-        except (OSError,subprocess.SubprocessError):
-            return ['cannot verify criterion tests on the candidate git tree']
-    try:
-        suite = ast.parse((root/'hooks/config-contract.test.py').read_text())
-        catalogue = next(node.value for node in suite.body if isinstance(node, (ast.AnnAssign, ast.Assign))
-                         and any(isinstance(target,ast.Name) and target.id=='CRITERIA'
-                                 for target in ([node.target] if isinstance(node,ast.AnnAssign) else node.targets)))
-        known = {entry.elts[0].value for entry in catalogue.elts
-                 if isinstance(entry,(ast.Tuple,ast.List)) and isinstance(entry.elts[0],ast.Constant)}
-        functions = {node.name:node for node in suite.body if isinstance(node, ast.FunctionDef)}
-    except (OSError, ValueError, SyntaxError, StopIteration, AttributeError, IndexError):
-        return ['cannot read native acceptance test catalog']
-    for row in rows:
-        try:
-            if any(not isinstance(row.get(k), str) or not row[k].strip()
-                   for k in ('signal', 'source', 'test', 'isolation_test', 'catalog')):
-                raise ValueError('requires signal, source, test, isolation_test and catalog')
-            if row['test']==row['isolation_test']:
-                raise ValueError('criterion and telemetry isolation require distinct executed tests')
-            for test in ('test', 'isolation_test'):
-                catalog = row.get('isolation_catalog',row['catalog']) if test=='isolation_test' else row['catalog']
-                if not isinstance(catalog,str) or not catalog:
-                    raise ValueError('test catalog must name an existing criterion')
-                name = 'check_'+catalog.replace('-','_')
-                if catalog not in known or name not in functions:
-                    raise ValueError('unknown acceptance test catalog criterion '+catalog)
-                testfile, sep, symbol = row[test].partition('#')
-                path = (root/testfile).resolve()
-                if (testfile not in tracked or not sep or not symbol or root not in path.parents or Path(testfile).is_absolute()
-                        or not path.is_file() or path.stat().st_size > 4*1024*1024):
-                    raise ValueError(test+' file#symbol is missing')
-                if testfile == 'hooks/config-contract.test.py':
-                    mapped = name == symbol
-                else:
-                    mapped = test_is_executed(ast.parse(path.read_text()),symbol,catalog_commands(functions[name]),testfile)
-                if not mapped:
-                    raise ValueError('catalog '+catalog+' does not map to '+row[test])
-            period, deadline = row.get('cadence_seconds'), row.get('deadline_seconds')
-            if type(period) is not int or type(deadline) is not int or not 300 <= period <= deadline:
-                raise ValueError('require 300 <= cadence_seconds <= deadline_seconds')
-            source = source_path(row['source'])
-            if source.exists() and not stat_module.S_ISREG(source.stat().st_mode):
-                raise ValueError('source must be a regular native log')
-            if type(row.get('required_observations',3)) is not int or row.get('required_observations',3)<1:
-                raise ValueError('required_observations must be positive')
-            rule = row.get('check')
-            if not isinstance(rule, dict) or rule.get('op') not in ('eq', 'ge', 'le') or 'value' not in rule:
-                raise ValueError('check requires field, op and value')
-            where = rule.get('where')
-            if (not isinstance(where, dict) or not where or not isinstance(rule.get('field'), str)
-                    or any(not isinstance(k, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+', k)
-                           for k in [*where, rule['field']])
-                    or any(not isinstance(v, (str, float, int, bool)) or (type(v) is float and not math.isfinite(v))
-                           for v in [*where.values(), rule['value']])):
-                raise ValueError('check needs named native fields and scalar filters')
-            if rule['op'] != 'eq' and type(rule['value']) not in (float, int):
-                raise ValueError('ordered check requires a number')
-            discriminator = ('t' if row['source']=='orchestrator-log.jsonl' else
-                             'kind' if row['source'].startswith('config-events/') else 'event')
-            if discriminator not in where or rule['field'] in where:
-                raise ValueError('select a native event type and compare an independent measured field')
-        except (ValueError, OSError, TypeError) as exc:
-            errors.append(row['id']+': '+str(exc))
-    return errors
 
 
 def event_time(event):
@@ -1183,10 +1017,10 @@ def scan_acceptance(now=None, budget_s=1):
                 failed_at=min(failed,default=None),incidents=incidents)
 
 
-# What a landing without its own criterion is read by (an automatic revert): the next full suite on main. 28 such rows had no
-# reader at all, so each one missed its deadline by itself (24 Dec 2026).
-MAIN_PASSES = dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', cadence_seconds=3600, deadline_seconds=86400,
-                   required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))
+# What a landing that names nothing to watch is read by: the next full suite on main. 28 such rows had no reader at all, so each
+# one missed its deadline by itself (24 Dec 2026).
+SUITE_READS = [dict(id='main-passes-its-suite', source='orchestrator-log.jsonl', cadence_seconds=3600, deadline_seconds=86400,
+                   required_observations=1, check=dict(where=dict(t='post-merge-suite'), field='result', op='eq', value='pass'))]
 
 
 FILE_LINE = re.compile(r'(?<![\w./~-])([~/\w.-][\w./~-]*\.\w+):(\d+)\b')
@@ -1321,67 +1155,13 @@ def silent_reader(row, now):
     return now-log.st_mtime > 86400 and log.st_size <= row.get('offset', 0)
 
 
-ENDS = re.compile(r'^Ends:[ \t]*([a-z0-9][\w-]*)[ \t]*:[ \t]*(\S.{15,})$', re.M)  # Ends: <criterion>: <what it watched is gone, on whose word>
-
-
-def ended_by(row):
-    """The criteria whose watched part went away, as this landing's `Ends:` lines say."""
-    if not re.fullmatch('[0-9a-f]{40}', row.get('sha') or '') or not re.fullmatch('[0-9a-f]{40}', row.get('range_base') or ''):
-        return set()
-    try:
-        said = subprocess.run(['git', '-C', str(repo_of(row)), 'log', '--no-merges', '--format=%B', row['range_base']+'..'+row['sha']],
-                              capture_output=True, text=True, timeout=5).stdout
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return set()
-    return {name for name, _ in ENDS.findall(said)}
-
-
-def signals_gone(root, base, head, bodies, rows=None):
-    """What a landing leaves unread: an open criterion of this repo whose signal is named in the code of base and nowhere in that of head
-    can only run out (27 Dec 2026: four, after the nightly backup went). The landing carries it on a signal that is written, or ends it."""
-    root, open_ones = Path(root).resolve(), {}
-    for row in (read() if rows is None else rows).values():
-        if row.get('session') == 'config' and row.get('state') != 'observed':
-            for c in row.get('criteria') or []:
-                kind = ((c.get('check') or {}).get('where') or {}).get('t')
-                if isinstance(kind, str) and re.fullmatch(r'[\w.-]+', kind) and Path(c.get('source') or '').name == 'orchestrator-log.jsonl':
-                    open_ones.setdefault(c['id'], set()).add(kind)
-    ends = dict(ENDS.findall(bodies))
-    if not open_ones:
-        return []
-
-    def named(rev, kinds):
-        if not kinds:
-            return set()
-        found = subprocess.run(['git', '-C', str(root), 'grep', '-ohE', '["\'](' + '|'.join(k.replace('.', '[.]') for k in sorted(kinds)) + ')["\']', rev,
-                                '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
-        if found.returncode > 1:
-            raise ValueError(found.stderr.strip()[:200])
-        return {line.strip('"\'') for line in found.stdout.splitlines()}
-    try:
-        carried = {r['id']: r['check']['where'].get('t') for r in acceptance_rows(bodies)}
-    except (KeyError, TypeError, ValueError, AttributeError):
-        carried = {}  # acceptance_errors names what is wrong with them
-    try:
-        kinds = set().union(*open_ones.values(), {k for k in carried.values() if isinstance(k, str)})
-        there = named(head, kinds)
-        gone = named(base, kinds - there)
-    except (OSError, ValueError, subprocess.SubprocessError) as why:
-        return [f'cannot read which signals the code writes: {why}']
-    out = [f'{name} reads the signal {kind}, and this landing takes out its last writer: carry it in Acceptance on a signal that is written, '
-           f'or add the line `Ends: {name}: <what it watched is gone, on whose word>`'
-           for name, read_from in sorted(open_ones.items()) for kind in sorted(read_from & gone) if name not in ends and carried.get(name) not in there]
-    return out + [f'`Ends: {name}`: ' + ('its signal is still written, so its reader decides' if name in open_ones else 'no open criterion has this name')
-                  for name in ends if not open_ones.get(name) or open_ones[name] <= there]
-
-
 def reads_again(row, data, evidence):
-    """Whether a later landing named in the evidence carries every criterion of this row that has not passed, or says that it ended."""
+    """Whether a later landing named in the evidence carries every criterion of this row that has not passed."""
     passed = {c['id'] for c in row.get('criteria') or []
               if sum(h['result']=='pass' for h in c.get('checks',[])) >= c.get('required_observations',row['required'])
               and not any(h['result']=='fail' for h in c.get('checks',[]))}
     later = [r for r in data.values() if r is not row and len(r.get('sha') or '') >= 8 and r['sha'][:8] in evidence and not r.get('staged')]
-    newer = {c['id'] for r in later for c in r.get('criteria', [])}.union(*map(ended_by, later))
+    newer = {c['id'] for r in later for c in r.get('criteria', [])}
     return {c['id'] for c in row.get('criteria') or [{'id': ''}]} - passed <= newer
 
 
@@ -1582,23 +1362,29 @@ def behaviour_gaps(records, rows, now):
 
 
 def arm_config_observation(root, sha, bodies, now=None, base=None):
+    """A landing that says what to watch waits for somebody to look; any other is read by the next full suite on main."""
     fields = metadata(bodies)
-    if set(fields) != {'outcome','observe'}:
-        raise ValueError('config changes require Outcome: and Observe: fields')
-    units = {'minute': 1/60, 'hour': 1, 'day': 24}
-    deadlines = [float(value) * units[unit.lower()] for value, unit in
-                 re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b',
-                            fields['observe'], re.I)]
-    now = time.time() if now is None else now
+    watch, now = fields.get('observe'), time.time() if now is None else now
     prepared = dict(staged=True,armed_at=now,range_base=base,criteria=[])
-    for declaration in acceptance_rows(bodies) if re.search(r'^Acceptance:', bodies, re.I|re.M) else [MAIN_PASSES]:
-        path = source_path(declaration['source'])
+    for check in [] if watch else SUITE_READS:
+        path = source_path(check['source'])
         stat = path.stat() if path.exists() else None
-        prepared['criteria'].append(dict(declaration,live_log=str(path),offset=stat.st_size if stat else 0,
+        prepared['criteria'].append(dict(check,live_log=str(path),offset=stat.st_size if stat else 0,
                                          inode=stat.st_ino if stat else None,device=stat.st_dev if stat else None,
                                          registered_at=now,checks=[]))
-    return register('config',sha,fields['outcome'],fields['observe'],sha=sha,root=str(root),now=now,
-                    within_h=min(deadlines, default=24),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
+    subject = next((line.strip() for line in bodies.splitlines() if line.strip()), 'landing '+sha[:12])
+    return register('config',sha,fields.get('outcome') or subject,watch or 'the next full suite on main passes',sha=sha,root=str(root),
+                    now=now,within_h=look_within_h(watch or '', now),prepared=prepared,skip_busy=True,wait_s=LANDING_WAIT_S)
+
+
+def look_within_h(watch, now):
+    """When a landing's `Observe:` line is due: its own `within N hours` or `by <date>`, else a day."""
+    units = {'minute': 1/60, 'hour': 1, 'day': 24}
+    hours = [float(n)*units[unit.lower()] for n, unit in re.findall(r'\bwithin\s+(\d+(?:\.\d+)?)\s*(minute|hour|day)s?\b', watch, re.I)]
+    for date in re.findall(r'\bby\s+(20\d\d-\d\d-\d\d)\b', watch):
+        with contextlib.suppress(ValueError):
+            hours.append((datetime.datetime.fromisoformat(date).timestamp()-now)/3600)
+    return min((h for h in hours if h > 0), default=24)
 
 
 def config_landed(root, sha, bodies, now=None):

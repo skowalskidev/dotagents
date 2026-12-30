@@ -1096,8 +1096,8 @@ is not kept. **DON'T give an agent a KPI of its own to push:** every agent answe
 per-unit tables find faults, they are nobody's target. Adopted from DORA, which names "only one metric
 matters" as a pitfall (https://dora.dev/guides/dora-metrics/).
 
-Config commit bodies carry `Outcome:` and `Observe:` beside `Evidence:`, `Practice:` and `KPI:`.
-The land check rejects missing fields and creates a private record on activation. Bind its real-use
+A config commit says what to watch in real use only when no test can prove it: an `Observe:` line. The landing
+creates a private record on activation. Bind its real-use
 log through `reset <id> --live-log <path>`, then use the same proof loop. Event hooks and the existing
 nightly run check event windows/deadlines, writing reopened lessons to `state/outcome-lessons.md` for
 learning to repair first. No new daemon is installed. A deadline miss names the next repair; it never
@@ -1113,7 +1113,7 @@ DO run `resume <id> --evidence '<event receipt>' [--live-log <path>]` after the 
 It establishes a fresh baseline and rearms the existing time bound; it grants neither approval nor
 success. A recorded real failure reopens even during a wait. DON'T park agent-doable work to avoid it,
 or treat an unmerged PR as observed. NUMBER: zero Stop corrections for proof debt or a delivered reply.
-DO keep a parked landing's own `Acceptance:` checks running: the cases it waits for close it, and a failure after the
+DO keep a parked landing's own checks running: the cases it waits for close it, and a failure after the
 wait began reopens it; only its deadline waits.
 TEST: `bin/outcome_verification.test.py` replays 36 missing asks and 120 status turns, a held dependency,
 its resume and fresh proof, plus new failures and the unchanged restate-the-ask check.

@@ -286,28 +286,14 @@ def test_enqueue_refuses_bad_input(tmp):
             pass
 
 
-def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
-    """2026-12-12: two branches waited in the queue and were then refused for a missing `Practice:` URL. With the
-    land check present in the checkout, enqueue runs its commit-body rule at once."""
+def test_enqueue_takes_plain_words_and_asks_for_the_branchs_own_checks(tmp):
+    """No line of a commit text is needed (30 Dec 2026: 30 of 116 stopped landings were a missing form line); a recorded pass is."""
     import shutil
     config = make_repo(tmp)
     bare = draft(config, "bare")
     (bare / "bin").mkdir(exist_ok=True)
     shutil.copy(HERE / "config-land-check.py", bare / "bin" / "config-land-check.py")
     (bare / "hooks").mkdir(exist_ok=True)
-    try:
-        q.enqueue(bare, HASH, "s1")
-        FAILS.append("enqueue accepted a branch with no Evidence/Practice/KPI lines")
-    except ValueError as e:
-        check("land check would refuse" in str(e), f"refusal does not say why: {e}")
-    log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
-    seen = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    check([r["t"] for r in seen] == ["land-receipts"] and seen[0]["missing"] > 0, f"a refused landing left no count: {seen}")
-    body = ("fix(bare): add the lines\n\nEvidence: 2026-12-12 a refused landing.\nPrior fix: abc1234.\n"
-            "Practice: https://example.com/doc\nKPI: speed +\n")
-    (bare / "bare2.txt").write_text("x")
-    git(bare, "add", "bare2.txt")
-    subprocess.run(["git", "-C", str(bare), "commit", "-q", "-m", body], check=True)
     import fcntl
     lock = os.open(q.common(config) / q.MARSHAL_LOCK, os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -315,12 +301,15 @@ def test_enqueue_refuses_a_branch_the_land_check_would_refuse(tmp):
         q.enqueue(bare, HASH, "s1")
         FAILS.append("enqueue took a branch whose own checks never ran")
     except ValueError as e:
-        check("--check" in str(e), f"the refusal does not name the command to run: {e}")
+        check("no recorded pass" in str(e) and "--check" in str(e), f"the refusal does not name the command to run: {e}")
+    log = Path(os.environ["AGENT_ORCHESTRATOR_LOG"])
+    seen = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    check([(r["t"], r["missing"]) for r in seen] == [("land-receipts", 0)], f"a try to queue left no count: {seen}")
     try:
         with patch.object(q, "unchecked", return_value=""):
             q.enqueue(bare, HASH, "s1")
     except ValueError as e:
-        FAILS.append(f"enqueue refused a checked branch whose commit carries the lines: {e}")
+        FAILS.append(f"enqueue refused a checked branch: {e}")
     finally:
         os.close(lock)
 
@@ -333,16 +322,16 @@ def test_a_guard_that_waits_for_the_human_keeps_its_pass(tmp):
         wt = draft(config, name)
         (wt / "bin").mkdir(exist_ok=True)
         script = wt / "bin/config-land-check.py"
-        script.write_text((HERE / "config-land-check.py").read_text() + "\n\ndef receipt_problems(*a, **k):\n    return []\n\n\ndef scope_of(*a):\n    return [], []\n")
+        script.write_text((HERE / "config-land-check.py").read_text() + "\n\ndef receipt_problems(*a, **k):\n    return []\n\n\ndef scope_of(*a):\n    return [],\n")
         spec = importlib.util.spec_from_file_location("lc_age", script)
         lc = importlib.util.module_from_spec(spec)
         with patch.object(sys, "argv", ["x"]):
             spec.loader.exec_module(lc)
         path = Path(lc.common_dir(str(wt)), lc.AFFECTED_PASS)
         for tree, holds in (("0" * 40, False), (lc.tree_of(str(wt)), counts)):
-            path.write_text(json.dumps({"passes": [{"tree": tree, "key": lc._pass_key([], []), "epoch": time.time() - days * 86400}]}))
+            path.write_text(json.dumps({"passes": [{"tree": tree, "key": lc._pass_key([]), "epoch": time.time() - days * 86400}]}))
             for other in range(60 if holds else 0):  # the passes of other branches never push it out
-                lc.record_affected_pass(str(wt), f"{other:040d}", [], [])
+                lc.record_affected_pass(str(wt), f"{other:040d}", [])
             check((q.unchecked(wt) == "") == holds, f"{name}, {days} days old, its own tree {tree != '0' * 40}: {q.unchecked(wt)!r}")
         check(any(r[0].endswith(name) for r in q.waiting(config, minutes=0)) == (name == "plain"), f"{name}: agents are told to land it: {q.waiting(config, minutes=0)}")
         path.unlink()
@@ -785,7 +774,7 @@ def main():
                  test_a_queue_of_three_runs_one_post_merge_after_the_last, test_the_pending_cap_runs_a_post_merge_mid_queue,
                  test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
-                 test_enqueue_refuses_a_branch_the_land_check_would_refuse, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
+                 test_enqueue_takes_plain_words_and_asks_for_the_branchs_own_checks, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,
                  test_a_full_run_waits_for_a_fix_that_is_still_coming, test_waiting_for_a_coming_fix_ends_after_thirty_minutes,
                  test_a_guard_change_shares_no_full_run, test_the_four_landing_numbers,

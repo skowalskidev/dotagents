@@ -104,12 +104,8 @@ base and head against the native provider and the first confirmed config push. I
 and post-deploy measurements. The KPI marks that generation late and preserves the missing upfront credit.
 Recovery of an external merge also retains its missing upfront history.
 
-For config landings, put `Acceptance:` JSON in the commit body, one row per criterion, naming
-`id`, `catalog`, `test`, `isolation_test`, `signal`, an allowlisted native `source`, a
-read-only scalar `check`, cadence and deadline. The check names `where`, `field`, `op: eq|ge|le` and
-`value`; it never executes a command. `catalog` is the exact contract criterion owning the assertion test; optional `isolation_catalog`
-names a different criterion owning the isolation test. A named PASS on the validated tree is required; a zero exit with no criterion verdict fails.
-The lander arms observations from the native log’s EOF. Source rotation and missing events remain
+A config landing whose commit text has an `Observe: <what to watch, by when>` line waits for somebody to see it in real use; any
+other landing is read by the next full suite on main (`bin/outcome_verification.py`). Source rotation and missing events remain
 unknown until verified; the KPI keeps missing or overdue evidence in its denominator.
 
 **Keep each original PR’s observation open across every merge path:** single, batch,

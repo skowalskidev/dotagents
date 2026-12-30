@@ -347,13 +347,6 @@ PROD_READ = re.compile(
     r"|connector_registry\.py\s+run\b")
 KPI_LINE_NAMES = {"observation": "observ(?:ation|ability)", "giants": "(?:giants|reuse)", "words": "words",
                   "together": "(?:together|all together)", "lean": "(?:lean|no waste)"}
-LEAN_SINCE = "2026-12-28"  # the first whole day with KPI 11: lines and days before it name and hold ten
-
-
-def kpi_names_missing(line, names=None):
-    """The KPIs a `KPI:` line does not name with its effect (+, - or =). All are judged together (KPIS.md 10)."""
-    return [name for name in names or TEN
-            if not re.search(r"(?<![\w-])%s\s*(?:[+=]|-(?!\w)|−)" % KPI_LINE_NAMES.get(name, name), line, re.I)]
 
 
 def day_start(date):
@@ -529,18 +522,7 @@ def shared_readings(start, end, root=CONFIG, state=None):
     got = newest(verdicts, lambda r: r.get("kind") == "replies")
     out[7] = _reading(7, unread="no `kpi_verdict.py replies` row in 2 days") if not got else _reading(
         7, round(100 * got["shown"] / got["decisions"]) if got["decisions"] else None, none="no business pick")
-    history = ask_audit.land_history(root)
-    if not history:
-        out[8], out[10] = _reading(8, unread="no land history here"), _reading(10, unread="no land history here")
-    else:
-        landed = sum(start <= r["landed_at"] < end for r in history)
-        out[8] = _reading(8, 0 if landed else None, none="nothing landed")  # the land check refuses any other
-        lines = landed_lines(root, history, start, end)
-        if lines is None:
-            out[10] = _reading(10, unread="a landed commit cannot be read in this checkout")
-        else:
-            out[10] = _reading(10, round(100 * sum(not kpi_names_missing(x, TEN if time.strftime("%Y-%m-%d", time.localtime(start)) >= LEAN_SINCE else TEN[:10]) for x in lines) / len(lines)) if lines else None,
-                               none="nothing landed")
+    out[8], out[10] = (_reading(n, none="the reader of each landing judges it") for n in (8, 10))
     try:
         import config_text
         twice = config_text.RULE_LISTS["two-owners"][1]

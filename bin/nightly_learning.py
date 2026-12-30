@@ -1038,7 +1038,7 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
    `python3 ~/.agents/bin/auditor.py ask --caller nightly --moment before --words <file> --plan <file> --evidence <file>`
    once; take each finding or write why not.
 5. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per
-   commit, a `KPI:` line naming all eleven, an `Evidence:` block and a `Practice:` line in each), then record each landed lesson:
+   commit; its text says in plain words why, what changes and how it was checked), then record each landed lesson:
    `python3 ~/.agents/bin/nightly_learning.py lesson-add "<learning>" --sha <sha>`. Nothing durable = no
    change; that is a good night.
 6. Close the repair list: `python3 ~/.agents/bin/config_health.py scan`, then `open`. An item closes only when
@@ -1067,8 +1067,8 @@ You run unattended at night. Nobody answers questions. Read this whole file firs
 - Manifest: `{manifest}`. Digests: `{run_dir}/chunks/chunk-*.md` ({chunks} chunks, ~{tokens} tokens).
 
 ## Steps
-""" + GATE_STEPS + """4. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per commit,
-   with its receipts), then record each landed lesson:
+""" + GATE_STEPS + """4. Land what passed through `/sk:agent-config-update` and `/sk:agent-config-sync` (one logical unit per commit),
+   then record each landed lesson:
    `python3 ~/.agents/bin/nightly_learning.py lesson-add "<learning>" --sha <sha>`. Nothing durable = no change.
 5. """ + RESULT_STEP
 

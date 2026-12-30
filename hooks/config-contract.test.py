@@ -576,12 +576,11 @@ CRITERIA: list[tuple[str, str]] = [
     ("observable-builds-and-maintained-mainstream-evidence",
      "Config and product capabilities require upfront criteria, current-head test evidence, isolated telemetry and armed real-use checks."),
     ("config-changes-corroborate-local-records-and-practice",
-     "Every config change is corroborated against the local record and outside practice, unskippably: "
+     "Every config change is corroborated against the local record and outside practice: "
      "agent-config-update runs bin/config_evidence.py (typed words, hook refusals, git log with KPI lines, "
      "ledgers, logs, KPI misses; HELD or RECURRED per prior fix) and the online check on every learning, "
      "whoever called it; references/session-performance.md § Local evidence for a config change owns the "
-     "method; the nightly run asks for both; and bin/config-land-check.py refuses a landing whose commits "
-     "carry no Evidence: block (a date and a SHA, or none found:) or no Practice: line (a URL or n/a:)."),
+     "method."),
     ("agent-roles-have-one-source-and-mark-only-role-spaces",
      "contracts/agent_roles.json lists each agent role with its exact Herdr space; the references/parallelization.md "
      "Agent roles table names the same roles and spaces, and dotfiles/herdr-app/settings.json points the Herdr role mods "
@@ -4302,8 +4301,7 @@ def check_config_schema_files_and_page_agree() -> None:
 
 
 def on_a_database() -> dict:
-    """For a test on a real Postgres: it may first wait its turn for one of the machine's places (bin/config_schema.py place()). Its
-    command stands in the check itself, because a landing's receipt reads it there (bin/outcome_verification.py catalog_commands)."""
+    """For a test on a real Postgres: it may first wait its turn for one of the machine's places (bin/config_schema.py place())."""
     return dict(env={**os.environ, "CONFIG_DB_REQUIRED": "1"}, timeout=max(2700, RUN_TIMEOUT_S))
 
 
@@ -5209,20 +5207,8 @@ def check_config_changes_corroborate_local_records_and_practice() -> None:
         check(need in skill, f"agent-config-update lost its evidence stage: {need}")
     ref = read("references/session-performance.md")
     for need in ("## Local evidence for a config change", "config_evidence.py gather", "state/remote-evidence/",
-                 "Practice:", "none found:", "RECURRED"):
+                 "RECURRED"):
         check(need in ref, f"references/session-performance.md § Local evidence lost: {need}")
-    check("`Evidence:` block and a `Practice:` line" in read("bin/nightly_learning.py"),
-          "the nightly run no longer asks for an Evidence: block and a Practice: line")
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("land_check_ev", ROOT / "bin/config-land-check.py")
-    lc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lc)
-    check(lc.evidence_missing("KPI: quality +") != "", "the land check accepts a body with no Evidence or Practice")
-    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- root cause: guessed\n\nPractice: n/a: local") != "",
-          "the land check accepts an Evidence block with no date, SHA or none found")
-    check(lc.evidence_missing("KPI: q\n\nEvidence:\n- occurrences: 2 typed, 2026-12-01\n- prior fix 06cc1b2e7faa: HELD"
-                              "\n\nPractice: https://sre.google/sre-book/postmortem-culture/") == "",
-          "the land check refuses a complete Evidence block and Practice line")
     result = run(["/usr/bin/python3", str(ROOT / "bin/config_evidence.test.py")])
     check(result.returncode == 0, f"bin/config_evidence.test.py failed:\n{result.stdout[-1500:]}")
 
@@ -5231,10 +5217,9 @@ def check_asks_close_only_after_observed_outcomes():
     result=run(["/usr/bin/python3",str(ROOT/"bin/outcome_verification.test.py")])
     check(result.returncode==0,"Outcome proof/Stop/KPI regression failed:\n"+result.stdout+result.stderr)
     for path, words in (("KPIS.md",("observedBeforeCloseRatio","asksReopenedAfterClose")),
-                        ("bin/config-land-check.py",("outcome_verification.metadata","outcome_verification.config_landed")),
+                        ("bin/config-land-check.py",("outcome_verification.config_landed",)),
                         ("bin/nightly_learning.py",("outcome_verification.scan()","outcome-lessons.md")),
                         ("bin/kpi.py",("outcome_verification.metrics",)),
-                        ("skills/sk/skills/agent-config-update/SKILL.md",("Outcome:","Observe:")),
                         ("references/planning-and-tracking.md",("next 10 real Linux","consecutive clean"))):
         for word in words:check(word in read(path),path+" lost outcome wiring: "+word)
 
@@ -5257,92 +5242,6 @@ def kpi_section_matches(text: str, prefix: str) -> list:
     return [hit for hit in re.finditer(r"^(#{1,6}) (.+)$", text, re.M) if hit[2].startswith(prefix)]
 
 
-def kpi_home_problems(kpis: str, homes: dict | None = None, texts: dict | None = None) -> list[str]:
-    """Every instruction/example names an exact section and its rule text, or a reasoned KPI home."""
-    if homes is None:
-        sys.path.insert(0, str(ROOT / "contracts"))
-        from config_contracts import KPI_HOMES
-        homes = KPI_HOMES
-    if texts is None:
-        texts = {}
-
-    def canonical(path):
-        return "skills/sk/skills/" + path[4:] + "/SKILL.md" if path.startswith("/sk:") else path
-
-    def document(path):
-        path = canonical(path)
-        if path not in texts:
-            texts[path] = read(path) if (ROOT / path).is_file() else None
-        return texts[path] or ""
-
-    def section(text, name):
-        heads = list(re.finditer(r"^(#{1,6}) (.+)$", text, re.M))
-        hits = [(i, h) for i, h in enumerate(heads) if h[2].startswith(name)]
-        if len(hits) != 1:
-            return None
-        i, head = hits[0]
-        stop = next((h.start() for h in heads[i+1:] if len(h[1]) <= len(head[1])), len(text))
-        return text[head.end():stop]
-
-    norm = lambda value: " ".join(value.split())
-    lost, seen = [], set()
-    end = re.search(r"^## ", kpis, re.M)
-    goals = kpis[:end.start()] if end else kpis
-    blocks = list(re.finditer(r"^\d+\. \*\*(.+?)\.\*\*", goals, re.M))
-    for index, hit in enumerate(blocks):
-        goal = hit[1]
-        seen.add(goal)
-        block = goals[hit.end():blocks[index+1].start() if index+1 < len(blocks) else len(goals)]
-        full = re.findall(r"^\s+Full rules: (.+)$", block, re.M)
-        pointers = kpi_rule_pointers(full[0]) if len(full) == 1 else []
-        actual = set(re.findall(r"^   - ((?:DO |DON'T |TEST:|EXAMPLE:).+)$", block, re.M))
-        resolved = set()
-        for pointer_path, starts in pointers:
-            for start in starts:
-                matches = kpi_section_matches(document(pointer_path), start)
-                if len(matches) != 1:
-                    kind = "ambiguous" if matches else "missing"
-                    lost.append(f"{goal}: {kind} section pointer: {pointer_path} § {start}")
-                else:
-                    resolved.add((canonical(pointer_path), matches[0][2]))
-        declared = homes.get(goal, {})
-        if len(full) != 1:
-            lost.append(f"{goal}: needs its own one Full rules line")
-        for words in sorted(actual):
-            entries = declared.get(words)
-            if not entries:
-                lost.append(f"{goal}: instruction has no home: {words}")
-                continue
-            for entry in entries:
-                if not isinstance(entry, dict):
-                    lost.append(f"{goal}: home needs its phrase or KPI reason: {words}")
-                    continue
-                target = entry.get("home", "")
-                if target == "KPIS.md":
-                    if entry.get("reason") not in {"number", "definition", "quote"}:
-                        lost.append(f"{goal}: KPI home needs number, definition or quote reason: {words}")
-                    elif entry["reason"] == "definition" and not words.startswith("EXAMPLE:"):
-                        lost.append(f"{goal}: a DO, DON'T or TEST line needs a home, not the reason 'definition': {words}")
-                    continue
-                parsed = kpi_rule_pointers(target)
-                path, names = parsed[0] if len(parsed) == 1 else ("", [])
-                if not path or len(names) != 1:
-                    lost.append(f"{goal}: home must name one section: {target}")
-                    continue
-                body = section(document(path), names[0])
-                if body is None:
-                    lost.append(f"{goal}: home section does not exist: {target}")
-                else:
-                    phrase = entry.get("phrase")
-                    if not isinstance(phrase, str) or not phrase.strip() or norm(phrase) not in norm(body):
-                        lost.append(f"{goal}: home phrase absent from its section: {target}")
-                if (canonical(path), names[0]) not in resolved:
-                    lost.append(f"{goal}: exact section home absent from its Full rules: {target}")
-        lost += [f"{goal}: stale home mapping: {words}" for words in declared if words not in actual]
-    lost += [f"stale KPI home: {goal}" for goal in homes if goal not in seen]
-    return lost
-
-
 def kpi_pointers_lost(kpis: str) -> list:
     """Each "Full rules" reference that leads nowhere: a file, a section heading in it, or one of my skills."""
     lines, goals = re.findall(r"^\s+Full rules: (.+)$", kpis, re.M), re.findall(r"^\d+\. \*\*", kpis, re.M)
@@ -5363,10 +5262,6 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
                  "sre.google", "never decides", "6. **Accuracy.**", "7. **Business result.**", "8. **Don't water down the config.**",
                  "9. **Written in the config's language.**", "10. **All KPIs together.**", "judged against them too, so against all eleven", "11. **No waste.**"):
         check(need in kpis, f"KPIS.md lost: {need}")
-    homes_result = run(["python3", str(ROOT / "hooks/kpi-homes.test.py")])
-    check(homes_result.returncode == 0, f"KPI home fault controls failed:\n{homes_result.stdout[-1500:]}")
-    home_errors = kpi_home_problems(kpis)
-    check(not home_errors, "KPI rule home coverage: " + "; ".join(home_errors))
     lost = kpi_pointers_lost(kpis)
     check(not lost, "KPIS.md points at full rules that are not there: " + "; ".join(lost))
     check(kpi_pointers_lost(kpis.replace("§§ Mainstream first", "§§ Mainstream furst").replace("`/sk:agent-config-update`", "`/sk:agent-config-updaet`"))
@@ -5377,7 +5272,6 @@ def check_kpis_file_holds_five_kpis_and_steers_every_change() -> None:
     check("bookkeeping never blocks Stop" in read("skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md"),
           "End-of-session learning still relies on a bookkeeping Stop gate.")
     check("KPIS.md" in read("CLAUDE.md"), "CLAUDE.md no longer points at KPIS.md.")
-    check('"KPI:"' in read("bin/config-land-check.py"), "The land check no longer refuses a landing without a KPI: line.")
     for rel in ("references/session-performance.md",
                 "skills/sk/skills/agent-config-self-optimize-analysis-after-run/SKILL.md",
                 "skills/sk/skills/agent-config-update/SKILL.md"):
@@ -5448,7 +5342,6 @@ def check_observable_builds_and_maintained_mainstream_evidence():
         ('rules/engineering-standards.md',('KPIS.md','before merge','After deploy')),
         ('references/contracts-and-outcomes.md',('criterion','cadence','deadline','Batch','merge-queue')),
         ('skills/sk/skills/work-full-detailed-workflow/SKILL.md',('Evidence from plan through real use','Missing evidence')),
-        ('bin/config-land-check.py',('acceptance_errors',)),
         ('bin/pr-landing-gate.py',('product_gate',)),
         ('bin/kpi.py',('observability',))):
         for word in words:

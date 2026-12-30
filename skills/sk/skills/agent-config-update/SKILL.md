@@ -240,16 +240,13 @@ or ONE-OFF (the fix for "new tasks use Codex", saved from a one-night quota swit
 (Simon, the end-of-session learning, the nightly run, the self-optimize skill):** `python3
 ~/.agents/bin/config_evidence.py gather --term "<phrase>" ...`, then the evidence table and root-cause
 chain that `references/session-performance.md` § Local evidence for a config change owns. A prior fix
-marked RECURRED was wrong or unenforced: say which, and enforce the new change (hook, land-check refusal,
-contract test) when prose already failed.
+marked RECURRED was wrong or unenforced: say which, and repair the cause or take the wrong rule out (`KPIS.md` § Guards).
 **DO run `/sk:work-does-this-make-sense-to-build` on each surviving learning's proposed change before
 drafting it** (cause chain, data, a patch only with a named reason); a REFUTED or ALREADY-DONE part
 drafts nothing.
 **DO run `/sk:meta-verify-best-most-popular-approaches-online` on the practice each learning adopts,
-every time,** or record `n/a: <why>` for a local preference.
-Both land as the commit body's `Evidence:` block and `Practice:` line; `bin/config-land-check.py`
-refuses a landing without them. TEST: the hand-back shows one evidence table per learning.
-**DO open the source of a tool or bot before writing a rule about it, and name in `Evidence:` what it reads.** TEST: that file is named.
+every time,** except for a local preference. TEST: the hand-back shows one evidence table per learning.
+**DO open the source of a tool or bot before writing a rule about it, and name in the commit text what it reads.** TEST: that file is named.
 Source: 2026-12-24, a rule told agents to open their own watch while the bot already read the project's list.
 
 **DO record every package, repo or tool a change adopts in its existing manifest** (`dotfiles/Brewfile`, the
@@ -354,7 +351,7 @@ change reaches sync in the same run instead of waiting for a generic approval qu
   tightly-scoped new one. Prefer extending an existing section (DRY) over adding a near-duplicate heading.
 - Keep the file coherent — additions read as if they were always there, same formatting and altitude.
 - **DO keep existing lines word for word and add to them** (`references/config-writing-standard.md` § Keep the existing words
-  and add to them); a changed or removed line needs its `Reworded:` line in the commit body.
+  and add to them). A guard or a rule text that no longer serves goes with one line of reason in the commit text.
 - **DO search every page that names a guard in the change that loosens it, and correct each line there:** `git grep -n <hook name>` and
   its old effect ("rejects", "blocks"). TEST: 0 pages name a refusal the hook no longer makes. Source: 2026-12-25, three pages still
   said a hook refuses a step it had only noted since it was loosened.
@@ -448,21 +445,15 @@ around with an exception.
   at the gate is `deliberately dropped` with who decided and when, not an omission. Append the result
   with `~/.agents/hooks/intent-ledger.sh note reconcile <scratch.md>`.
 - Report what changed: the target file, the section(s), and a one-line summary of each learning folded in.
-- **DO name `Outcome:` and `Observe:` before implementation and include them in the commit body.**
-  Real-use repair loop: `references/planning-and-tracking.md` § Runtime asks.
-- **DO judge every change against `KPIS.md` and write its effect as a `KPI:` line in a commit body**
-  (`KPI: coverage =, quality =, speed +, observation =, giants =, accuracy =, business =, words =,
-  language =, together + (<the SLI it moves>)`, all ten, `=` for no effect; the check prints one to copy),
-  beside the `Evidence:` block and `Practice:` line from § Corroborate each learning; `bin/config-land-check.py` refuses a landing
-  without any of the three. Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
-- **DO write `Acceptance: [...]` JSON in the first commit body,** naming a catalog
-  test, a distinct telemetry isolation test and a native signal (`references/contracts-and-outcomes.md`).
-  Read the `receipts:` line `config-land-check.py --diff` prints before queuing; queue only on
-  `receipts: OK`.
+- **DO write the commit text in plain words for the one who reads the landing: why (what happened), what changes, how it was
+  checked.** Name the goal it serves and what it makes worse, if anything; `KPI: speed +` on a line of its own also takes that goal
+  off the list of missed ones. When only real use can show it wrong, add `Observe: <what to watch, by when>`; when a test proves
+  it, the test is the proof (`references/planning-and-tracking.md` § Runtime asks). No program reads the form.
+- **DO judge every change against `KPIS.md`.** Trade-offs between KPIs: ask Simon, never land it as a repair (`references/planning-and-tracking.md` § KPI default).
+- **DO read the `receipts:` line `config-land-check.py --diff` prints before queuing:** it names a private detail, a picture or a
+  binary file that would become public.
   **DO preview every unit of a stack before the first one is queued:** `config-land-check.py --preview --on <the unit below>`
-  (own receipts and the quick checks, about a minute each).
-  TEST: no land attempt fails on a missing receipt (the fix for two land cycles lost
-  on missing receipts, 2026-12-17).
+  (its own texts and the quick checks, about a minute each).
 - **DO hand back a NEW capability (a connector, skill, hook or engine feature) with a before/after
   journey table, unprompted:** one row per step Simon or the agent takes, Before and After columns,
   then the proof run. **DO put a design adopted from outside practice before `references/research.md`

@@ -586,15 +586,13 @@ CONTRACTS: dict[str, dict] = {
         ],
     },
     "bin/config_text.py": {
-        "mission": "Existing config wording survives each landing, and the owner's own words stand beside his rules without a private detail.",
-        "purpose": "Reads the real Git range of a landing: a removed or reworded line needs its reason, a new quote its privacy check.",
+        "mission": "The owner's own words stand beside his rules without a private detail, and each worker loads the rules its step needs.",
+        "purpose": "Reads the real Git range of a landing for private details in new quotes and commit texts, and keeps the map of the rules.",
         "criteria": [
-            "Records apply oldest first; unreadable records only hint beside uncovered sentences. records --root DIR --base REV suggests exact JSON strings with a refused REASON placeholder (bin/config-land-check.test.py).",
-            "Whole-range removed sentences name exact Reworded reasons; verbatim moves, wrapping and added sentences pass, in KPIS.md too, with no further approval step (bin/config-land-check.test.py).",
             "map shows every rule by topic, owner, enforcer, reader and step, with the bytes a role loads and never needs; map --check fails on a rule without a row; map --refresh repairs changed words, moved lines, renamed sections and merge conflicts in one command and keeps each rule's class (bin/config-land-check.test.py).",
             "map --refresh also writes worker-pages/ from the rules and the map, and map --check names each page that is missing, older or left over (bin/config-land-check.test.py).",
-            "Each new quote lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
-            "A Reworded record writes [private name] for a word of the private list, and dotfiles/secret-scan.sh refuses every listed name in an added line, a file's name or a commit text (dotfiles/secret-scan.test.sh).",
+            "dotfiles/secret-scan.sh refuses every listed private name in an added line, a file's name or a commit text (dotfiles/secret-scan.test.sh).",
+            "Each new quote in a page or a commit text lands as text: a privateNames match, an added binary or media file, embedded media, or no affirmative second reader refuses the landing, and a refusal never prints the name (bin/config-land-check.test.py).",
             "A landing scans its whole range and each commit of it, and stops when the list of private names cannot be read (bin/config-land-check.test.py).",
         ],
     },
@@ -617,14 +615,11 @@ CONTRACTS: dict[str, dict] = {
         "criteria": [
             "A landing whose full check passed starts session_rotate.py after-landing detached, only from the real config repository; no error in it changes the landing's result (bin/config-land-check.test.py test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them).",
             "Remote suites probe the pinned target object and reuse it without bundle/fetch even when the remote checkout is already ahead. Missing objects use a checked Git bundle and a detached worktree at that exact sha, without moving the remote checkout; source packaging failures fail without substituting a local full suite. Log reuse, transfer and genuine remote-failure fallback paths (same-head 17-byte bundle repro, config-land-check.test.py). A remote suite writes to its own folder under /var/tmp, never the quota-bound memory /tmp, and removes it at the end.",
-            "Refuses a landing whose commits carry no `Evidence:` block (a date and a prior-fix SHA, or `none found: <queries>`) or no `Practice:` line (a URL or `n/a: <why>`), beside the KPI: line (bin/config-land-check.test.py test_a_landing_without_evidence_or_practice_is_refused).",
-            "--preview judges the commits HEAD adds to --on <branch> alone, then runs the quick checks here; a red one, a missing receipt or a quick run that did not happen exits 1 (bin/config-land-check.test.py test_a_stacked_unit_is_judged_on_its_own_commits).",
-            "--check runs the receipts, the secret scan and the affected criteria on the branch before it is queued and records the pass; a landing reuses it only when the merged tree is that exact tree (bin/config-land-check.test.py test_a_branch_checked_before_queuing_is_not_checked_again).",
+            "--preview judges the commits HEAD adds to --on <branch> alone, then runs the quick checks here; a red one, a private detail or a quick run that did not happen exits 1 (bin/config-land-check.test.py test_a_stacked_unit_is_judged_on_its_own_commits).",
+            "--check runs the private-detail check, the secret scan and the affected criteria on the branch before it is queued and records the pass; a landing reuses it only when the merged tree is that exact tree (bin/config-land-check.test.py test_a_branch_checked_before_queuing_is_not_checked_again).",
             "Refuses to land on any machine but the home one (bin/config_home.py is-home), before the lock, with 'config lands only on the home machine'; --diff still works there.",
             "After the push it activates the live checkout (bin/settings_split.py activate: fast-forward plus agents-link repair) and fails loudly when it cannot, so a landing is live at once.",
             "Refuses a checkout outside the ~/.agents repository, uncommitted tracked changes, a merge of the fetched remote main that conflicts, and a reviewed hash that differs from the diff after that merge. The hash covers file headers and +/- lines, never context, blob ids or hunk positions, so main work elsewhere in a touched file keeps the review.",
-            "Refuses a landing that adds a bin/, hooks/, skill, reference or agent role name that no contracts/glossary.json row with a source covers, and --diff and --check say so first; only added names are judged, so a landing with no new part is never refused, and the check reads Git alone (bin/config-land-check.test.py test_a_landing_that_adds_a_part_needs_a_glossary_row, test_every_kind_of_new_name_is_judged_and_only_new_ones).",
-            "Refuses a landing whose new or changed DO / DON'T line in rules/, references/, KPIS.md or a skill has neither the owner's dated words nor a Source: line, and prints the line to add; old, moved and restored lines pass (test_a_new_rule_line_needs_his_words_or_a_source).",
             "Records the head sha in the shared Git directory and pushes it to the remote main only after the contract suite and dotfiles/secret-scan.sh --range both pass on that exact head; a new commit needs a new run, and a rejected push exits 1, never forces.",
             "Validates without the landing lock (merge queue) and holds the flock on agent-config-land.lock in the shared Git directory only for the re-check against main as it is now and the push; parallel landers validate at once and push one at a time.",
             "Runs at most one config suite at a time per machine (agent-config-suite.lock), on a registered remote Linux machine through an already-present object or a checked Git bundle and a temporary worktree, with the criteria it skips or fails re-run locally, whose result decides; a protocol-aware run collects the selection once, checks every requested outer verdict, and runs each cached or newly required reference ID once, including on local fallback. Missing, foreign or conflicting evidence cannot pass or assign rollback blame. The landing_reference_criteria receipt counts selected, requested, observed and unresolved work (bin/config-land-check.test.py).",
@@ -4145,9 +4140,7 @@ CONTRACTS: dict[str, dict] = {
             "confirming run on the committed tree whose recorded pass the land check reuses. Tests that "
             "do not grow with the config stop protecting it.",
             "Runs the local-evidence stage (bin/config_evidence.py, references/session-performance.md § Local "
-            "evidence for a config change) and the online check on every learning whoever called it, and "
-            "enforces a change whose earlier prose fix RECURRED; the land check refuses a landing without the "
-            "Evidence: block and Practice: line.",
+            "evidence for a config change) and the online check on every learning whoever called it.",
             "Records a late or deferred lesson in the worktree's .context/config-lessons.md, folds every "
             "open entry on a branch's concern into that branch before it lands, and gives each entry a verdict.",
         ],
@@ -4362,8 +4355,6 @@ CONTRACTS: dict[str, dict] = {
             "Accuracy, Business result, Don't water down the config and Written in the config's language stand after the first five, whose numbers and words stay, then All KPIs together and No waste; every change is judged against all eleven, and each KPI's Full rules line leads to a file, section or skill that exists. Simon's own words stand under each of them, whole.",
             "Each KPI has SLI rows with an SLO target and the mechanism enforcing it; wall-clock time is reported beside load and never decides. Bookkeeping indicators name deferred context and workflow verification, never a blocking Stop gate.",
             "A speed change that worsens coverage or quality is a trade-off needing Simon's yes.",
-            "The home map includes EXAMPLE lines, exact section pointers and a rule phrase inside each section; KPI-local numbers, definitions and quotes name that reason (hooks/kpi-homes.test.py).",
-            "KPI_HOMES maps every DO, DON'T and TEST line to all full-rule homes, reachable from that KPI's own Full rules; missing mappings, missing pointers and missing sections fail (hooks/kpi-homes.test.py).",
             "Units names the load-balancing SLIs (live item queued seconds, idle-capacity minutes while work was parked, overload minutes) with their SLOs and record, measured per session by kpi.py session.",
         ],
     },
@@ -4371,15 +4362,13 @@ CONTRACTS: dict[str, dict] = {
         "mission": "Every declared completion reflects the intended outcome in real use and misses reopen for follow-up repair.",
         "purpose": "Private outcome/observe records, consecutive fresh-log proof, bounded placement windows and observation deadlines, shared with landing, silent Stop dependency capture and learning.",
         "criteria": [
-            "A landing that takes out the last writer of a signal an open criterion reads is refused until it carries that criterion on a signal the code writes, or ends it with an `Ends:` line; a later session judges the old row by that landing (bin/outcome_verification.test.py).",
             "A criterion keeps the first, the on-time and the newest of its checks and its newest failures; `older` counts the rest by result, failures that went stay 35 days in a file of the machine, and no verdict and no number of bin/kpi.py changes by it (bin/outcome_verification.test.py).",
             "A row whose reader gave no reading at all for seven days past its first date is closed by a session that did not build it, on evidence of real use; one reading, good or bad, keeps the reader's word (bin/outcome_verification.test.py).",
-            "Every landing has a reader: one without its own criterion, an automatic revert, is read by the next full suite on main. A reader that is behind its log reads on at the next pass, and an event that happened in time counts when it is read late. judge closes only a row no program can read, on evidence that names a file or a commit, or one whose open criteria a later landing reads again (bin/outcome_verification.test.py test_a_landing_without_its_own_criterion_is_read_by_the_next_full_suite, test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss, test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence).",
+            "Every landing has a reader: one that names nothing to watch is read by the next full suite on main. A reader that is behind its log reads on at the next pass, and an event that happened in time counts when it is read late. judge closes only a row no program can read, on evidence that names a file or a commit, or one whose open criteria a later landing reads again (bin/outcome_verification.test.py test_a_landing_that_names_nothing_to_watch_is_read_by_the_next_full_suite, test_a_reader_that_is_behind_reads_on_and_never_counts_as_a_miss, test_only_a_row_without_a_reader_is_closed_by_hand_and_only_on_named_evidence).",
             "A check counts the event it promises: a refused landing and never a preview, the time the machine itself refused and never the wait behind another run, a changed provider order and never a run of its script, a start the strong machine could have taken (bin/config_land_queue.test.py, bin/local-capacity.test.py test_waiting_behind_another_run_is_no_refusal_by_the_machine, bin/subscription_balance.test.py).",
             "A landed config change that misses its real-use check gets one open row owned by sub-orchestrator, naming what missed; the row closes only when the outcome is observed. A test store never writes into the live rows (bin/outcome_verification.test.py MissesHaveAnOwner).",
-            "Arm acceptance criteria before landing with named tests, isolated signals and bounded native read-only checks. Consume fresh source-offset events; fixtures, rotation, missing signals and late checks never establish successful real use.",
-            "Reject missing outcome/observe, old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
-            "Config landing requires Outcome and Observe fields and creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
+            "Reject old or duplicate log offsets, incomplete records and test/replay receipts; close only after declared consecutive real observations. A failure resets the count and reopens, including after success; preserve observation history for per-ask before-close and recurrence SLIs.",
+            "A config landing creates a private activation record; confirmed live worker starts advance real Linux windows; reservations alone do not count. Event-driven scans and nightly deadline checks write reopened lessons to the existing learning input, without new daemons or supervisor-ledger edits.",
             "Park human or external dependencies with an agent role or area as owner, a date to look again, trigger, next observation and evidence; pause their deadline without granting proof or approval. Resume on event evidence with a fresh baseline; real failures reopen during waits (outcome_verification.test.py).",
             "Exclude complete pending parked records from the list of missing proof on the first post-park turn. Keep unobserved KPIs unchanged; incomplete waits, resumed work and reopened failures remain recorded for subsequent work. Replay all 36 parked asks (outcome_verification.test.py).",
             "Count recorded dependencies at Stop from the session transcript: a delivered hc send that says forward and quotes the ask registers it owned by the target and parks it on that report; a live background task started after the ask, or a silent worker launched for it or named in the reply, leaves its observation pending. Status pings, undelivered sends, ended tasks and reported workers keep it flagged; park and register --park take an ask id in one call (outcome_verification.test.py).",
@@ -5447,11 +5436,11 @@ CONTRACTS: dict[str, dict] = {
     },
     "bin/config_evidence.py": {
         "mission": "No config change lands on a guessed root cause: each one shows what already happened locally and whether earlier fixes held.",
-        "purpose": "Gathers the local record for one learning (typed words and hook refusals in every transcript and the typed archive, prior config commits with their KPI lines, ledgers and logs, missed KPI SLOs) into an evidence table and a ready Evidence: block.",
+        "purpose": "Gathers the local record for one learning (typed words and hook refusals in every transcript and the typed archive, prior config commits with their KPI lines, ledgers and logs, missed KPI SLOs) into an evidence table.",
         "criteria": [
             "Counts only Simon's typed words: tool results, injected tags, sidechains and subagent transcripts are skipped; hook refusals are counted on their own (bin/config_evidence.test.py).",
             "Marks a prior fix RECURRED with the count and last date of matching occurrences after it, else HELD.",
-            "Prints counts, dates, SHAs and at most 3 snippets of 120 characters per source; its Evidence: block passes bin/config-land-check.py evidence_missing.",
+            "Prints counts, dates, SHAs and at most 3 snippets of 120 characters per source.",
         ],
     },
     "bin/transcript_index.py": {
@@ -5599,295 +5588,4 @@ CONTRACTS: dict[str, dict] = {
     },
     # --- The connector registry is local data outside this repo (connectorRoots); the tracked
     #     templates are connectors/*.json.example. No per-record contract entries. ---
-}
-
-
-# Exact KPI instruction text -> every full-rule home. Numbers and definitions may live in KPIS.md.
-KPI_HOMES = {
-    'Ask coverage': {
-        'DO compare the result with every part of the ask, by itself. Something missing: build it, compare again, and keep looping until nothing is missing.': (
-            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': 'TEST: every ask clause in the ledger has a verdict against it.'},
-            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
-            {'home': '`references/planning-and-tracking.md` § The intent ledger — the record of what was asked, and whether it got built', 'phrase': 'One verdict per clause of each recorded ask'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'Repeat until it comes back with nothing actionable.'},
-            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
-        ),
-        "DON'T stop with a part missing, and don't wait for him to run the skill.": (
-            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'the turn ends when the WORK is done'},
-        ),
-        'TEST: asks closed without their own verdict = 0; requests where he says something was missed at most 2 in 100.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-        'EXAMPLE: he asks for five things and four are there. The fifth is built before he hears "done".': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-    },
-    'Quality of results': {
-        'DO check features, quality, quantity and speed of the results against how they were before the change.': (
-            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'Prove on the refreshed head that people see only the same or better'},
-            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': 'a matching tolerance before each baseline/head comparison'},
-        ),
-        "DON'T let a change remove a feature, or make results worse, fewer or slower.": (
-            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': "DON'T let a change remove a feature, or make results worse, fewer or slower."},
-        ),
-        'TEST: asks reopened because the result did not hold = 0; requests followed by a correction from him at most 5 in 100.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-        'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.': (
-            {'home': '`references/testing-strategy.md` § Regression check: prove the diff left existing paths alone', 'phrase': 'EXAMPLE: a flight search that answers faster but finds fewer flights is a regression.'},
-        ),
-    },
-    'Speed of delivery': {
-        'DO fit the effort to the task: a small change or follow-up is made, checked once and committed. The full process is for hard work and whole projects.': (
-            {'home': '`references/testing-strategy.md` § Size the checks to the change', 'phrase': 'DO classify every change into ONE tier before dispatching any check'},
-            {'home': '`references/testing-strategy.md` § Quick path', 'phrase': 'one-surface copy or colour change'},
-        ),
-        'DO run tests once at the end, fix everything, then run them again to confirm.': (
-            {'home': '`references/testing-strategy.md` § Verify once, at convergence', 'phrase': 'DEFAULT: build all the fixes first'},
-            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': 'DO fix ALL of them in one batch'},
-        ),
-        "DO work in parallel, on other machines too, whenever the parts don't depend on each other.": (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'decides which machine takes each task'},
-            {'home': '`references/parallelization.md` § Parallelize across tasks AND stages', 'phrase': 'Parallelize across BOTH tasks and stages'},
-        ),
-        "DON'T judge speed by the clock alone, because a busy computer distorts it.": (
-            {'home': '`references/session-performance.md` § End-of-session learning', 'phrase': "DON'T judge speed by the clock alone"},
-        ),
-        'TEST: a request takes 5 model turns or fewer in the middle case; the same check run twice on the same input = 0.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-        'EXAMPLE: a new text colour is one edit, one check, one commit.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'DO let the first item go before everything else on every machine: lower heavy steps and config checks wait while it uses one.': (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'and a config check waits between two criteria'},
-        ),
-        'DO work out a promised time from measured steps, side by side where they can be. A time past twice the sum names the step that holds it.': (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO work out a time before you promise it'},
-        ),
-        'DO make a proof a condition only when a named risk of this change needs it. Money, access, the pay path and small screens keep theirs.': (
-            {'home': '`references/testing-strategy.md` § A merge order waives evidence-only rows', 'phrase': "DON'T start a film or a picture set for an ordered merge"},
-        ),
-        'DO run tests on GitHub when it can run them. Ours are for a diagnosis, a walk, a simulator or a database.': (
-            {'home': '`references/testing-strategy.md` § Defects first', 'phrase': "DO let the pull request's own run on GitHub be the pass"},
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': "DON'T run on our machines what GitHub can run."},
-        ),
-        "DON'T run a check again on content that passed it, in any chat or folder.": (
-            {'home': '`references/testing-strategy.md` § Double tap', 'phrase': "DON'T rerun a suite that already passed on the same tree"},
-        ),
-        "DO cut a step over 60 minutes into parts. One that cannot be cut says why and starts an hour after the first item's last step.": (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO cut a step over 60 minutes into parts.'},
-        ),
-        'EXAMPLE: tests take 8 minutes and a deploy 3 to 7, so "ready around 13:00" at 04:00 was wrong.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: minutes the first item waited for a machine = 0; promised times over twice their sum without a named step = 0.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-        'TEST: checks repeated on content that passed = 0.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-    },
-    'Observability and monitoring': {
-        'DO watch production after every deploy, and every machine: processor, memory, idle or overloaded.': (
-            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
-            {'home': '`references/machine-monitoring.md` § Cadence and findings', 'phrase': 'two hours after the prior attempt'},
-            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'Capture CPU, load per vCPU, available RAM'},
-        ),
-        'DO give everything we build logs and tests.': (
-            {'home': '`rules/engineering-standards.md` § Acceptance criteria and live verification', 'phrase': 'DO give everything we build logs and tests.'},
-        ),
-        "DON'T call it working because tests passed or it was merged. It works once the real result shows it. No reading is not a good reading.": (
-            {'home': '`rules/process.md` § "Run to completion" means DON\'T END THE TURN — a progress report is not a deliverable', 'phrase': 'No reading is not a good reading.'},
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'Tests alone leave a reported fix landed, unverified'},
-            {'home': '`references/git-pr-deploy.md` § Shipping is not done until the deploy is verified', 'phrase': 'A merge is a request to deploy, not a deployment.'},
-        ),
-        'TEST: 100% of finished changes have their real-use checks read by the deadline.': (
-            {'home': '`references/contracts-and-outcomes.md` § Evidence from plan through real use', 'phrase': 'missed deadlines are visible and reopen the repair'},
-        ),
-        "EXAMPLE: the load balancer couldn't see processor load, so machines sat idle or overloaded and nobody knew.": (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'DO inspect the final result after it is published, in production or in the config. Then fix it, turn it off or revert it.': (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO inspect the published result yourself by its deadline'},
-            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'DO run these four steps after any merge whose push deploys'},
-        ),
-        'DO turn a harmful change off first. Then check whether the failure was real or a fault in our logging, before naming a cause.': (
-            {'home': '`references/git-pr-deploy.md` § Prod check after every production deploy', 'phrase': 'Real failure or a fault in our logging?'},
-        ),
-        "DON'T keep a config change that makes the KPIs worse. Revert it and remove it.": (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'DO revert a config change that makes a KPI worse, and remove it:'},
-        ),
-        'TEST: published changes without an inspected result by their deadline = 0.': (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'TEST: published changes without an inspected result by their deadline'},
-        ),
-        "EXAMPLE: the first two iPhones reported a paywall video error and it was turned off. The check afterwards showed the phones' own error, not a logging fault.": (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        "DO count an ask as finished only when a real event after it went live shows the behaviour he asked for, read by someone who didn't build it.": (
-            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A row is works only on a passing event read by someone other than its builder.'},
-        ),
-        'DON\'T count a landing, a green test, a registration or "the program ran" as that event.': (
-            {'home': '`references/contracts-and-outcomes.md` § Works in real use', 'phrase': 'A landing, a test run, a registration and a `config_script_run` reading are refused as events.'},
-        ),
-        'EXAMPLE: the queue change 860af196 ("no launch line names finished work") was marked observed on 23 Dec at 01:23 because its script had been called. On 24 Dec at 09:47 the queue put a second worker on a change that was already reviewed.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: asks live for more than 24 hours with no real event and no named event they wait for = 0; asks whose newest event fails = 0; share that works = 100%.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-    },
-    'Build on giants': {},
-    'Accuracy': {
-        'DO match every acceptance criterion and everything he supplied, compared with the originals and not with a summary.': (
-            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': 'DO compare the finished result too, not only the plan.'},
-            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
-            {'home': '`references/testing-strategy.md` § Production source fidelity', 'phrase': 'Export the raw records the changed code reads'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 2 · Find the baseline the work was validated against', 'phrase': 'TEST: every clause of every ask has a row'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 5 · Close the gaps', 'phrase': 'every unfulfilled raw-ask clause included'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
-        ),
-        "DON'T change a point he gave without his OK. Going further is fine while every criterion still holds.": (
-            {'home': '`rules/process.md` § Prove every point of the ask was built, before handing back', 'phrase': "DON'T change a point he gave without his OK."},
-        ),
-        "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match.": (
-            {'home': '`references/planning-and-tracking.md` § Re-check the plan against the original source material, twice', 'phrase': "TEST: each point is marked match, different or missing by someone who didn't build it; 100% match."},
-            {'home': '`references/workflow-loops.md` § Build from a supplied design source: 1:1 on the first build', 'phrase': 'zero unexplained FAIL rows'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 3 · Judge each criterion independently', 'phrase': 'one verdict pass per criterion'},
-            {'home': '`/sk:ship-report-and-ensure-correct-user-system-journey` § Phase 6 · Re-derive, re-run, judge again', 'phrase': 'rebuild both journeys FROM THE CODE'},
-        ),
-        'EXAMPLE: the mockup shows the button at the bottom. A working button in the middle is built, but not accurate.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-    },
-    'Business result': {
-        'DO give LTV:CAC and revenue per user with every business decision, and recommend what they say.': (
-            {'home': '`rules/process.md` § Claims about third parties must come from primary sources', 'phrase': 'DO decide every business, revert'},
-            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § Corroborated data verdict: one deciding number in the KPI frame', 'phrase': 'LTV:CAC decides; revenue per user leads beside it.'},
-        ),
-        "DON'T invent a number for something that isn't built. Name the number it's meant to move and the date we read it.": (
-            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': "DON'T invent a number for something that isn't built."},
-        ),
-        "TEST: 100% of business decisions carry both numbers, or say why they can't be measured yet.": (
-            {'home': '`/sk:plan-corroborated-data-verdict-ltv-cac-revenue-per-user` § 1 · Frame the question and check its premise', 'phrase': 'TEST: 100% of business decisions carry both numbers'},
-        ),
-        'EXAMPLE: turning off an A/B test arm.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'DO work in this order: production broken or money wrong; what he named first; the largest expected gain in LTV:CAC and revenue per user for the work left; the rest.': (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'Order: a break, his words, a number, a sales step without one, no sales effect.'},
-        ),
-        "DON'T let an item without a number go first by itself. It ranks last and is called that.": (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'one without a number never is.'},
-        ),
-        'DO give every open item buyers a week: measured, or an estimate with its source, or "no sales effect". Never an invented lift.': (
-            {'home': '`references/parallelization.md` § Place tasks across machines', 'phrase': 'DO give every open item its number'},
-        ),
-        "TEST: the first three items' share of machine time goes up; it stands in the line he sees each day.": (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-    },
-    "Don't water down the config": {
-        'DO keep the existing text word for word and add the new text to it. That is the default for every rule, skill, KPI and example.': (
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO keep every existing line of a rule, reference, skill or goal word for word'},
-        ),
-        "DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.": (
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO change or remove a line only when it is'},
-        ),
-        "DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.": (
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': "DON'T shorten Simon’s own words."},
-        ),
-        'TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.': (
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'The landing check reads the removed lines and refuses the change.'},
-        ),
-        'EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.': (
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'the loop was gone and nobody noticed.'},
-        ),
-        "DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.": (
-            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'DO write every new or changed rule in this order:'},
-        ),
-        "DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.": (
-            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'DO replace each sensitive part with a generic word in square brackets, even when he said it himself,'},
-        ),
-        "EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.": (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: rules that came from him without his words beside them = 0; sensitive details in a quote = 0.': (
-            {'home': '`references/config-writing-standard.md` § Simon\'s raw words stand beside the rule', 'phrase': 'TEST: rules that came from him without his words = 0; sensitive details in a quote = 0;'},
-        ),
-    },
-    "Written in the config's language": {
-        'DO write every part of the config, these KPIs included, the way `references/config-writing-standard.md` says. That file owns the language.': (
-            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO write the instruction as a DO line.'},
-            {'home': '`references/config-writing-standard.md` § The three things a rule must state', 'phrase': 'the DEFAULT to apply, the NUMBER or threshold, the TEST'},
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO apply this standard to `KPIS.md` and `CLAUDE.md` too.'},
-        ),
-        'DO write specific examples and the general advice together.': (
-            {'home': '`references/config-writing-standard.md` § The shape of every instruction', 'phrase': 'DO give a specific example beside the general rule'},
-            {'home': '`references/config-writing-standard.md` § Keep the existing words and add to them', 'phrase': 'DO write the specific example together with the general advice.'},
-        ),
-        'DO keep the full rule in one place, and point to it from every other place that needs it.': (
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'DO keep the full rule in one place'},
-        ),
-        "DON'T copy a rule into a second place, or leave a shorter copy that passes for the whole rule.": (
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': "DON'T copy a rule into a second place, or leave a shorter copy"},
-        ),
-        "TEST: rules written out in full in two places = 0; pointers to a section that doesn't exist = 0; information lost in a move = 0.": (
-            {'home': '`references/config-writing-standard.md` § Reference a config part; never re-explain it', 'phrase': 'TEST: rules written out in full in two places = 0;'},
-        ),
-        'EXAMPLE: "work in parallel" is one line in KPI 3. How to do it sits in `references/parallelization.md`, and the KPI and the rules both point there.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-    },
-    'All KPIs together': {
-        'DO judge every change, agent and trial on the whole list, end to end: from his ask to the checked result.': (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'on the whole KPI list, from his ask to the checked result'},
-            {'home': '`KPIS.md` § Units', 'phrase': "never trades one unit's SLI for another's"},
-        ),
-        "DON'T give an agent a KPI of its own to push. Every agent answers for the whole list.": (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': "DON'T give an agent a KPI of its own to push:"},
-        ),
-        'EXAMPLE: a cleaner that frees more disk but deletes files the next build needs made the whole slower. It failed.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: changes kept that improved one KPI and made another worse = 0. Every trial report shows all KPIs side by side.': (
-            {'home': '`references/planning-and-tracking.md` § Runtime asks', 'phrase': 'A change that improves one and makes another worse is not kept.'},
-        ),
-        'DO measure how the agents themselves behave against all ten every day, the Orchestrator first, and repair the worst number the same day.': (
-            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'The nightly run records one line of ten numbers per long chat for the day before, the Orchestrator first'},
-        ),
-        "DON'T report one KPI alone, and don't call a KPI met without a reading.": (
-            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'A number no log or chat holds reads `unread` with its reason, never 0 and never a guess.'},
-        ),
-        'EXAMPLE: on 24 December 120 of 325 Orchestrator replies were over 120 words while the 120 word rule stood in every session.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: ten numbers per long chat per day, unread = 0; a number that misses its target two days in a row without a landed repair = 0.': (
-            {'home': 'KPIS.md', 'reason': 'number'},
-        ),
-    },
-    'No waste': {
-        'DO put the parts in order before the first edit, for config and code alike: what each part needs, what holds everything up, what runs side by side.': (
-            {'home': '`references/parallelization.md` § Order the work', 'phrase': 'DO write down before the first edit, in the plan: the parts, what each one needs, and what holds everything up (the bottleneck).'},
-        ),
-        'DO run a test only when it can fail because of this change and nothing else already proves the same. Remove one that proves nothing.': (
-            {'home': '`references/parallelization.md` § Order the work', 'phrase': '**A test runs when it can fail because of this change and nothing else proves the same.**'},
-        ),
-        "DON'T run a check twice on the same content, start one that a later step makes void, or wait for something the next part does not need.": (
-            {'home': '`references/parallelization.md` § Order the work', 'phrase': '**One test run per group, at its end.**'},
-        ),
-        'EXAMPLE: four small fixes in the same files get four commits, one test run and one reader.': (
-            {'home': 'KPIS.md', 'reason': 'definition'},
-        ),
-        'TEST: tool calls that repeat a check on unchanged files or ask a running job again, at most 1 in 100.': (
-            {'home': '`references/session-performance.md` § Adherence to the ten', 'phrase': 'tool calls that repeat a check on unchanged files, or ask a running job again'},
-        ),
-        'TEST: tests removed as redundant without naming the test that still covers the case = 0.': (
-            {'home': '`references/parallelization.md` § Order the work', 'phrase': 'name the one that still covers the case'},
-        ),
-    },
 }

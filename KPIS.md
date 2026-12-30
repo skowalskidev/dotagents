@@ -166,7 +166,7 @@ dropped, renamed or traded away silently: `hooks/config-contract.test.py` fails 
    - DO change or remove text when it's needed: it is wrong, it contradicts something newer from Simon, or it repeats another line. Say which of these it is, and show the old and new line.
    - DON'T shorten, soften or summarise Simon's words. A summary may stand beside them, never in their place.
    - EXAMPLE: "keep looping till it is" had become "is checked against the result". The loop was gone, and nobody noticed.
-   - TEST: config changes that remove or reword a line without a named reason = 0. The landing check reads the removed lines and refuses the change.
+   - TEST: config changes that remove or reword a line without a named reason = 0, read by the reader of the landing. A guard or a rule text leaves with one line of reason and no more (30 Dec 2026, § Guards).
    - DO keep Simon's raw words beside every rule that came from him, in the whole config and in every self-improvement.
    - DON'T publish a sensitive part, even when he said it himself. Make that part generic and keep the rest word for word.
    - EXAMPLE: these KPIs. Each one holds his own words first, then the DO, DON'T, EXAMPLE and TEST lines.
@@ -354,9 +354,8 @@ above keep headroom instead of maximising busy time.
 
 ## How the config steers toward them
 
-- **Every landing names its KPI effect.** `bin/config-land-check.py` refuses a landing whose commits
-  carry no `KPI:` line, e.g. `KPI: speed +, quality =, coverage = (one fewer Stop block per request)`.
-  Since 24 Dec 2026 the line names all ten, `=` for no effect, and the check prints one to copy.
+- **Every landing says which goal it serves and what it makes worse,** in plain words in its commit text. Its reader judges it
+  against the whole list.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
   `/sk:agent-config-self-optimize-analysis-after-run` first repairs missed intended-outcome or recurrence SLOs from `kpi.py units`, then ranks findings by KPI (coverage, then quality,
