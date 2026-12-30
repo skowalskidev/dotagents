@@ -1257,7 +1257,7 @@ class Landers(Base):
         super().setUp()
         self.g = self.tmp / "git"
         (self.g / "agent-config-land-queue").mkdir(parents=True)
-        for name in sv.LAND_LOCKS:
+        for name in ("agent-config-suite.lock", "agent-config-land.lock"):
             (self.g / name).write_text("")
         os.environ["AGENT_SUPERVISOR_CONFIG_GIT"] = str(self.g)
         # session claude 100: task shells 200 (lander 201 holds the suite lock) and 300 (lander 301 waits);
@@ -1289,6 +1289,15 @@ class Landers(Base):
         self.assertEqual(self.run_landers(t - 16 * 60, cpu=5.0), [])
         out = self.run_landers(t, cpu=5.5)
         self.assertEqual([(o["target"], o["action"], o["pgid"]) for o in out], [("config-update/a", "proposed", 200)])
+
+    def test_a_holder_on_one_machine_is_not_stuck_because_a_suite_waits_on_another(self):
+        t, own = time.time(), str(self.g / "agent-config-suite.lock.box")
+        Path(own).write_text(json.dumps({"pid": 201, "branch": "suite"}))
+        def out(at, theirs):
+            return sv.landers(at, SID, {SID: 100}, self.tree, False, cwd=str, cpu=lambda tree: 5.0, branch=lambda c: self.branches.get(int(c), ""),
+                              holders_fn=lambda paths: {own: theirs, str(self.g / "agent-config-suite.lock"): [301]})
+        out(t - 16 * 60, [201])
+        self.assertEqual((out(t, [201]), [o["target"] for o in out(t, [201, 301])]), ([], ["config-update/a"]))
 
     def test_a_suite_at_work_on_another_machine_is_not_stuck(self):
         stamp = lambda s: time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(s))  # noqa: E731

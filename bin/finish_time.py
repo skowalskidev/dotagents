@@ -11,6 +11,7 @@ It learns with no job of its own: local-capacity.py writes every heavy step's wa
 on, each live load reading carries this summary, and the next placement uses it.
 """
 import json
+import math
 import os
 import re
 import statistics
@@ -150,6 +151,20 @@ def expected_run(command, path=None, now=None):
     """What this machine's own past says about a command's run time, or None with too few runs of its kind."""
     runs, median = summary(path, now).get('kinds', {}).get(kind_of(command), (0, None))
     return median if runs >= MIN_RUNS else None
+
+
+# What a step takes before three runs of its kind are measured, in GiB of memory and busy cores: a web build 2.0, unit tests 1.1, a
+# whole test matrix with its database 4.4 (11 Dec 2026). A simulator's programs are no children of its step, so its line is the least.
+FIRST_NEED = {'simulator': (6.0, 3.0), 'database': (4.5, 1.0), 'other': (2.5, 2.0)}
+
+
+def need(kind, path, now=None):
+    """(GiB, cores) to keep free for a step of this kind: what nine in ten of its measured runs here stayed under."""
+    first, now = FIRST_NEED.get(kind, FIRST_NEED['other']), now or time.time()
+    runs = [(r['gib'], r['cores']) for r in rows(path) if r.get('kind') == kind and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']]
+    if len(runs) < MIN_STEPS or kind == 'simulator':
+        runs.append(first)
+    return tuple(sorted(column)[math.ceil(.9 * len(column)) - 1] for column in zip(*runs))
 
 
 def late(expected, actual):

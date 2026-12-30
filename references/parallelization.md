@@ -228,8 +228,11 @@ automatically anytime it can for any task".
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
-DON'T hold a start for the load or the number of agents on a machine: it shares its processor itself (Simon 30 Dec 2026).
-Both only rank it. A big job (a local stack, browser run, emulator or whole suite, read from its brief by `job_size`) goes to
+DO keep the Mac he works at quick for him (Simon 31 Dec 2026: "keep the MacBook usable and not pinned"): what any server can do never
+starts there (`KEPT_FOR_HIM`), it waits for one, and says so when no server answers. The Mac takes what needs a Mac or a login only it
+has, what he names it for, and number 1 when no server can start it.
+DON'T hold a start for the load or the number of agents on a server: it shares its processor itself (Simon 30 Dec 2026).
+Both only rank it. A machine whose kernel says it chokes on memory (`stall_reason`) takes number 1 only. A big job (a local stack, browser run, emulator or whole suite, read from its brief by `job_size`) goes to
 the weak machine only when no strong one can take it. DO declare execution size with `worker_launch.py --job small|big`
 and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
 `job_size` keeps its conservative text rule; a suite counts only when the brief assigns it here. A small label never bypasses a heavy-step or stack lease.
@@ -278,7 +281,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
   machine has headroom; place the rest in priority order after it. Load, a busy processor and the number of agents refuse no start anywhere:
   they only rank a machine after the others (`busy_reason`), and one short of memory comes last of all. What refuses (`start_refusal`) is the provider's own
-  no, and on Linux available memory under 1 GiB, where the kernel starts to kill work; on a Mac nothing. Exit 75 means every eligible
+  no, on Linux available memory under 1 GiB, where the kernel starts to kill work, and for all but number 1 a machine that chokes (`stall_reason`). Exit 75 means every eligible
   machine said that. TEST: a queued head starts without a human message once its machine has room again.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
   `machine_allocator.py fill` at every orchestrator turn boundary and status check; act on each line it
@@ -301,8 +304,8 @@ regressions replay a worker at five times its core count beside a cool capable w
   line while another eligible machine is under its own, `place` spills there (`spilled_from`); relay its
   `spilled:` line to Simon as one line. Run `place` for EVERY task of a
   batch; "resume the queued work on remote" is N `place --prefer <remote>` calls, never N launches there.
-  TEST (`PreferPriorityMeasure`): a box at load 38 on 4 cores beside a Mac at load 4 on 8 sends the next
-  task to the Mac; no dispatch row names a machine `place` did not return (the fix for about 10 workers on
+  TEST (`PreferPriorityMeasure`): a box at load 38 on 4 cores beside a free worker sends the next
+  task there; no dispatch row names a machine `place` did not return (the fix for about 10 workers on
   a 4-core box at load 38 while the 8-core Mac idled with 3 free heavy slots, 2026-12-09).
 - **DO classify every task's priority at dispatch and pass it as `place --priority high|normal|low`
   with a `--label`** (with no `--priority`, `place` classifies the label from `HIGH_WORDS`/`LOW_WORDS` and
@@ -318,8 +321,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** and **live** go where they finish first, a near-tie to a server.
-  - **low** fills workers by expected throughput first, a full one before the orchestrator (tier 6, last).
+  - **high** and **live** take the fastest machine at once, a full one too: on Linux their steps get the processor before all others
+    (`CPU_WEIGHT`: 10000 beside 100, and 1 for low), and the share goes back by itself when they end. `nice` orders nothing between two
+    terminals there (31 Dec 2026: a job took 13.9 s beside 57 busy programs, 2.8 s with the weight, 2.2 s alone).
+  - Lower work ranks a machine last whose processor high work has filled, so its next batch starts elsewhere.
   - **normal** goes where it finishes first (the bullet "Soonest finish" below).
   - **A need overrides priority:** a task needing a login or capability only one machine holds runs there
     (`--needs login:<cli>`), whatever its priority; a read it needs is brokered (`connector:<cap>.read`) so
@@ -327,8 +332,8 @@ regressions replay a worker at five times its core count beside a cool capable w
 
   A high or low placement holds its machine for `PRIORITY_HOLD_MINUTES` (120) in `reservations.json`; run
   `machine_allocator.py release --label <label>` when the task ends. While the Orchestrator's own priority job runs,
-  `machine_allocator.py priority-job --machine <m> --label <what> --hours <h>` makes that machine full for every other queue
-  row; it ends by itself, or earlier with `--clear`. `place` and `balance-audit` print a
+  `machine_allocator.py priority-job --machine <m> --label <what> --hours <h>` says so: lower work then ranks that machine last while its
+  processor is full; it ends by itself, or earlier with `--clear`. `place` and `balance-audit` print a
   `move:` / `PRIORITY MOVE:` line for each held task that sits wrong: high work on a machine past its busy
   line while another machine is under its own, and low work on the orchestrator while a worker can take it.
   Act on each one: `should-move --priority high|low` for queued work; running work uses the costed
@@ -340,8 +345,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `place --dry-run` returns a placement for them. Run a timing, latency or performance comparison through
   `place --measure` and run its arms interleaved (the one-priority-model bullet below, interleaved A/B); only `--measure
   --quiet`, an absolute number with no second arm, waits for a machine under its busy line.
-  TEST (`PreferPriorityMeasure`, `PriorityPlacement`): a priority task goes to the idle Mac while ordinary
-  work fills the server; a `--quiet` timing run never places on a machine past its line; a low SRE task with the Mac
+  TEST (`PreferPriorityMeasure`, `PriorityPlacement`, `MeasuredCpuPlacement`): number 1 goes to the full fast server, lower work starts elsewhere; a `--quiet` timing run never places on a machine past its line; a low SRE task with the Mac
   free and two high tasks on the loaded server goes to the server and the high tasks get a `move:` to the
   Mac (the fixes for a P0 timing taken on the overloaded box while the Mac idled and 9 tasks held behind a
   load gate, and for an SRE re-check of green PRs placed on the free Mac while a merge-tonight PR and a P0
@@ -400,7 +404,7 @@ regressions replay a worker at five times its core count beside a cool capable w
     three times on 29 and 30 Dec 2026 while the machine had room). TEST (`PriorityHeavyHolds`): a machine at any load gets no hold.
   - **DO write what he names first down at once: `work_queue.py order <PR> ... --reason "<his words>"`.** `hold-sync` puts it on
     every awake machine. It stops nobody: other heavy steps there run at a lower process priority
-    (`local-capacity.py step_nice`), so a busy processor serves its steps first and an idle one all of them. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
+    (`local-capacity.py step_share`), so a busy processor serves its steps first and an idle one all of them. A step is the item's when it starts in the item's checkout, its command names a path in a checkout of the
     item's branch or head, or its terminal or `--owner` is a worker the hold names for it; a number in free text never
     counts. On any machine
     `work_queue.py order` names what goes first there. Without an order the open PR with the largest known effect on buyers is first; one without a number never is.
@@ -515,11 +519,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   orchestrator`, or the local machine when no role is set. Why a near-tie goes to a worker: Kubernetes keeps workloads off the
   control-plane node ([`node-role.kubernetes.io/control-plane` taint](https://kubernetes.io/docs/reference/labels-annotations-taints/),
   [control plane node isolation](https://kubernetes.io/docs/setup/production-environment/tools/kubeadm/create-cluster-kubeadm/));
-  ours is the soft form, [`PreferNoSchedule`](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)
-  ("try to avoid ... not guaranteed").
-  TEST (`bin/machine_allocator.test.py` SoonestFinish): steps that wait 5 minutes on the server send the job to the Mac, and
-  the other way round; an iOS native task stays on the Mac; a server short of memory spills to the Mac at once; a loaded
-  Mac takes server-capable work only when no server can.
+  ours is the hard form, [`NoSchedule`](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/), with number 1 and
+  what needs a Mac as its tolerations.
+  TEST (`bin/machine_allocator.test.py` SoonestFinish): steps that wait 5 minutes on one worker send the job to the other; an iOS native
+  task stays on the Mac; a full server keeps server work and the Mac stays free.
 - **DO run `machine_allocator.py balance-audit` at each dispatch round and on any local CPU or memory
   deferral:** per machine its role, what it can run, logins, connector count and live state; then
   `MISPLACED:` for each Linux-capable process (headless Chrome, Playwright, vitest, jest, tsc, webpack, ...,
@@ -1978,7 +1981,8 @@ TEST: a new agent file names the count of cases a rule could not decide; without
   open PR updated and no owner transcript for 6 h, ends it too). A grant with no PR expires on its
   `--minutes`, so name the PRs. Every other build, suite, walk or simulator run starts beside it at nice 19, or goes to another machine
   (`bin/machine_allocator.py place`). A config landing suite is background work: `bin/config-land-check.py`
-  runs it on the registered remote host when one answers, and on the Mac at low QoS; only his sleep order holds it there
+  runs it on GitHub, else on our machines in the balancer's order (`suite_order`, one suite per machine, the landing's own at once), and
+  on the Mac at low QoS; only his sleep order holds it there
   (`local-capacity.py background-wait`, with one status line and a `bin/wait_beacon.py` beacon, exit 75 after 240 min).
   TEST: `bin/config-land-check.test.py` `test_a_yielding_process_holds_no_lock` (the fix for nine config branches queued 2+ h at load
   20-260 with no lease or priority held, 2026-12-10).

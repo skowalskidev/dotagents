@@ -129,6 +129,7 @@ UNCLEAR_MAX = 500              # per source, the newest; a row leaves when it is
 
 sys.path.insert(0, str(CODE / "bin"))
 import atomic_file  # noqa: E402
+import host_platform  # noqa: E402
 
 
 def now() -> float:
@@ -1932,6 +1933,7 @@ def main(argv=None) -> int:
         m = collect(d, "catch-up" if a.catch_up else "normal")
         print(d, m["tokens"], m["chunks"], m["backlogAfter"])
     elif a.cmd == "run":
+        host_platform.step_aside("learning")
         return run(a.trigger, a.catch_up, a.dry_run, a.max_batches)
     elif a.cmd == "status":
         print(json.dumps(status(), indent=2))

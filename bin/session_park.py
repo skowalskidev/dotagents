@@ -596,10 +596,10 @@ def parked_rows(path=None):
     return rows
 
 
-def cmd_auto(_args):
+def cmd_auto(args):
     t = machine_allocator.thresholds()
     before = memory_reading()
-    if not under_pressure(before, t) and not pressure_reason():
+    if not getattr(args, 'room', False) and not under_pressure(before, t) and not pressure_reason():
         print('no memory pressure (swap paging %s MiB/s); nothing parked' % before.get('swap_io_mib_s'))
         return 0
     try:
@@ -669,7 +669,9 @@ def main(argv=None):
     p = sub.add_parser('candidates')
     p.add_argument('--json', action='store_true')
     p.set_defaults(fn=cmd_candidates)
-    sub.add_parser('auto').set_defaults(fn=cmd_auto)
+    p = sub.add_parser('auto')
+    p.add_argument('--room', action='store_true', help='a heavy step waits for room: park also when no pressure line is passed')
+    p.set_defaults(fn=cmd_auto)
     sub.add_parser('list').set_defaults(fn=cmd_list)
     p = sub.add_parser('resume')
     p.add_argument('terminal')

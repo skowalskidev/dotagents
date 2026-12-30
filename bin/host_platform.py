@@ -465,11 +465,20 @@ def _mac_cpu():
     return idle, swap_rate_mib_s(pages, swap_pages(), time.monotonic() - start)
 
 
-def _psi_some10(resource):
-    """Linux pressure stall information: % of the last 10 s at least one task waited on `resource`
-    (cpu or memory). https://docs.kernel.org/accounting/psi.html. None where PSI is absent (macOS)."""
+def step_aside(what, minutes=60):
+    """Our own upkeep on the Mac he works at: it waits while his share is short (machine_allocator.share_short), an hour at the longest,
+    and then runs in the background class, for the processor and the disk. Nothing on another system."""
+    if platform.system() == 'Darwin' and os.environ.get('AGENT_STEP_ASIDE') != 'off':
+        subprocess.run([sys.executable, str(Path(__file__).with_name('local-capacity.py')), 'background-wait', '--share', '--what', what,
+                        '--max-min', str(minutes)], stdout=subprocess.DEVNULL, check=False)
+        os.setpriority(4, 0, 0x1000)  # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: setpriority(2)
+
+
+def _psi_10(resource, line=0):
+    """Linux pressure stall information: % of the last 10 s at least one task waited on `resource` (cpu or memory),
+    or with line 1 every task at once ("full"). https://docs.kernel.org/accounting/psi.html. None where PSI is absent (macOS)."""
     try:
-        line = Path('/proc/pressure/%s' % resource).read_text().splitlines()[0]
+        line = Path('/proc/pressure/%s' % resource).read_text().splitlines()[line]
         return float(dict(kv.split('=') for kv in line.split()[1:])['avg10'])
     except (OSError, IndexError, KeyError, ValueError):
         return None
@@ -543,12 +552,13 @@ def memory_capacity(info=None):
             'ram_gib': _gib(info.get('MemTotal')),
             'swap_total_gib': info.get('SwapTotal', 0) / 1024 ** 3 if info else None,
             'swap_free_gib': info.get('SwapFree', 0) / 1024 ** 3 if info else None,
-            'psi_memory_some10': _psi_some10('memory')}
+            'psi_memory_some10': _psi_10('memory'), 'psi_memory_full10': _psi_10('memory', 1)}
 
 
 def mac_memory_capacity():
     """Bounded query-only reads. Reclaimable pages exclude purgeable to avoid double counting."""
     import re
+    import time
     def read(command):
         try:
             p = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
@@ -563,9 +573,14 @@ def mac_memory_capacity():
     values = {k: float(v) / 1024 for k, v in re.findall(r'(total|used|free) = ([0-9.]+)M', swap)}
     pressure = read(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_vm_pressure_level'])
     ram = read(['/usr/sbin/sysctl', '-n', 'hw.memsize'])
+    moved = None
+    if pressure.isdigit() and int(pressure) >= 2:  # the level can stay up long after a squeeze; swap that moves now says it lasts
+        pages, start = swap_pages(), time.monotonic()
+        time.sleep(1)
+        moved = swap_rate_mib_s(pages, swap_pages(), time.monotonic() - start)
     return {'mem_available_gib': available, 'ram_gib': int(ram) / 1024 ** 3 if ram.isdigit() else None,
             'swap_total_gib': values.get('total'), 'swap_free_gib': values.get('free'),
-            'memory_pressure_level': int(pressure) if pressure.isdigit() else None,
+            'memory_pressure_level': int(pressure) if pressure.isdigit() else None, 'swap_io_mib_s': moved,
             'psi_memory_some10': None}
 
 
@@ -667,7 +682,7 @@ def load():
             **memory, 'ram_sampled_at': ram_sampled_at,
             'steal_percent': steal, 'cpu_instant_steal_percent': raw_steal,
             'cpu_idle_percent': idle,
-            'psi_cpu_some10': _psi_some10('cpu'),
+            'psi_cpu_some10': _psi_10('cpu'),
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores, 'heavy': _heavy_steps(), **_account_probe()}

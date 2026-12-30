@@ -109,7 +109,7 @@ class HostPlatformTests(unittest.TestCase):
         with ExitStack() as stack:
             for obj,name,value in ((hp.Path,'exists',True),(hp,'_meminfo',{}),(hp,'memory_capacity',{}),
                     (hp,'linux_cpu_average',{'cpu_average_steal_percent':0}),(hp,'smoothed_idle',75),
-                    (hp,'_psi_some10',0),(hp,'_agent_count',0)):
+                    (hp,'_psi_10',0),(hp,'_agent_count',0)):
                 stack.enter_context(patch.object(obj,name,return_value=value))
             stack.enter_context(patch.object(hp,'_linux_cpu',side_effect=cpu))
             stack.enter_context(patch.object(time,'time',side_effect=lambda:clock[0]))
@@ -126,7 +126,7 @@ class HostPlatformTests(unittest.TestCase):
                 for obj, name, value in ((hp.Path, 'exists', linux), (hp.os, 'cpu_count', 4),
                         (hp.os, 'getloadavg', (6.01, 1, 1)), (hp, '_meminfo', {}), (hp, '_linux_cpu', (0, 75, 0)),
                         (hp, '_mac_cpu', (75, 0)), (hp, 'smoothed_idle', 75), (hp, 'memory_capacity', {}), (hp, 'room', {}),
-                        (hp, '_agent_count', 0), (hp, '_psi_some10', 0), (hp, 'linux_cpu_average',
+                        (hp, '_agent_count', 0), (hp, '_psi_10', 0), (hp, 'linux_cpu_average',
                          dict(cpu_average_idle_percent=75, cpu_average_steal_percent=0))):
                     stack.enter_context(patch.object(obj, name, return_value=value))
                 sample = hp.load()
@@ -181,7 +181,7 @@ class HostPlatformTests(unittest.TestCase):
                 patch.object(hp, 'smoothed_idle', side_effect=lambda x:x), \
                 patch.object(hp, 'memory_capacity', return_value={}), \
                 patch.object(hp, '_agent_count', return_value=4), \
-                patch.object(hp, '_psi_some10', return_value=0):
+                patch.object(hp, '_psi_10', return_value=0):
             row = hp.load()
         self.assertIsNone(row['cpu_idle_percent'])
         self.assertIsNone(row['cpu_busy_percent'])

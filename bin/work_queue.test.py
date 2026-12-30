@@ -589,7 +589,8 @@ class FleetDispatch(unittest.TestCase):
         for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
             rows = [dict(row('fix tests', owner='box/t9'), agent='codex')]
             loads = {'mac': dict(LOAD), 'box': hot}
-            r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=MACHINES, loads=loads, hold=False)
+            fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))  # nobody works at it
+            r, line, _, workers = wq.take_next(rows, {}, 'box', 'box/t9', machines=fleet, loads=loads, hold=False)
             self.assertEqual(r['to'], 'mac')
             self.assertTrue(line.startswith('launch:'))
             self.assertEqual(r['agent'], 'codex')
@@ -1633,7 +1634,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 if not starts:
                     self.assertIn('already watches this PR on production (t17)', wq.alloc.read_parked()[0]['discovery_hold'])
 
-    def test_a_priority_job_fills_its_machine_for_every_other_row_until_it_ends_or_is_taken_back(self):
+    def test_a_priority_job_sends_other_rows_elsewhere_while_it_fills_its_machine_and_holds_none(self):
         root = self.row['cwd']
         def command(*argv):
             with patch('sys.stdout', io.StringIO()) as out, patch('sys.stderr', io.StringIO()):
@@ -1641,24 +1642,19 @@ class ProactiveReconciliation(unittest.TestCase):
                     return wq.alloc.main(['priority-job', '--machine', 'box', '--label', 'big suite', *argv]), out.getvalue()
                 except SystemExit as exc:
                     return exc.code, out.getvalue()
-        def pick(label='other'):
-            rows = [dict(row(label), agent='codex', cwd=root)]
-            chosen, placed, why = wq.select(rows, MACHINES, {'box': dict(LOAD), 'mac': None}, wq.now_ts())  # only the box is on
-            return placed and placed['placements'][0]['name'], why
-        self.assertEqual(pick()[0], 'box')
+        def pick(idle, mac=None):
+            rows = [dict(row('other'), agent='codex', cwd=root)]
+            fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))
+            chosen, placed, why = wq.select(rows, fleet, {'box': dict(LOAD, cpu_idle_percent=idle), 'mac': mac}, wq.now_ts())
+            return placed and placed['placements'][0]['name']
+        room = dict(LOAD, cpu_idle_percent=90)
         self.assertEqual(command('--hours', '1')[0], 0)
-        machine, why = pick()
-        self.assertIsNone(machine)
-        self.assertIn('box full: priority job "big suite" of the Orchestrator until', why)
-        self.assertEqual(pick('big suite')[0], 'box')      # its own queue row still goes there
+        self.assertEqual([pick(10, room), pick(90, room), pick(10)], ['mac', 'box', 'box'])  # alone, the full one still takes it
         later = wq.now_ts() + 3601
         with patch.object(wq, 'now_ts', return_value=later):
-            self.assertEqual(pick()[0], 'box')             # it ends by itself
-        wq.write([dict(row('other'), cwd=root, project_root=root, agent='codex', platform='linux', kind='general')])
-        self.assertEqual(self.start_by_itself('while it runs')[1], [])
+            self.assertEqual(wq.alloc._held(later), [])    # it ends by itself
         self.assertEqual(command('--clear')[0], 0)
         self.assertEqual(command('--clear')[0], 1)
-        self.assertEqual(self.start_by_itself('taken back')[1], ['box/t90'])
         self.assertNotIn(command('--hours', '25')[0], (0, None))
 
     def test_genuine_ci_failure_fills_cool_host_past_held_and_running_work_once(self):

@@ -62,6 +62,7 @@ import time
 # Never act for the live session: a hook or CLI run inheriting its id resolves and writes its records.
 os.environ.pop("CLAUDE_CODE_SESSION_ID", None)
 os.environ.pop("CLAUDE_PROJECT_DIR", None)
+os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
 from pathlib import Path
 
 # These cases pin the keyword rules, which are also the fallback when the Haiku step gives no verdict; bin/haiku_judge.test.py

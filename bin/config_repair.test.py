@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
 import config_repair as cr  # noqa: E402
 
 REVERTS = cr.reverts

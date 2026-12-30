@@ -402,8 +402,8 @@ def raw_load():
     average = host_platform.linux_cpu_average() if linux else {}
     average.pop('cpu_history', None)
     return {**average, 'cpu_idle_percent': average.get('cpu_average_idle_percent', idle), 'cpu_idle_raw_percent': idle, 'steal_percent': average.get('cpu_average_steal_percent', steal),
-            'swap_io_mib_s': swap, 'psi_cpu_some10': host_platform._psi_some10('cpu'),
-            'psi_memory_some10': host_platform._psi_some10('memory')}
+            'swap_io_mib_s': swap, 'psi_cpu_some10': host_platform._psi_10('cpu'),
+            'psi_memory_some10': host_platform._psi_10('memory')}
 
 
 def network_rate(before, after, seconds):

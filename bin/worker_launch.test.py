@@ -831,7 +831,7 @@ for remote in ('server', 'second-server'):
                   f'alias/path {alias}/{path}: {result}')
 registry.write_text(json.dumps({'machines':fleet}))
 
-# With the remote in setup or offline, a Mac at its critical level still takes the work.
+# With the remote in setup, a Mac at its critical level still takes the work; what an offline one could do waits, and says so.
 for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
     registry.write_text(json.dumps({'machines': [fleet[0], remote]}))
     state, run = fake_hc(True)
@@ -839,7 +839,10 @@ for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (f
             mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
             mock.patch.object(alloc, 'reserve') as reserved:
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
-    check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'no other machine, and the Mac refused: {result}')
+    if remote_load is None:
+        check(rc and not state['runs'] and 'NO SERVER ANSWERS (server)' in result['error'], f'an offline server: {result}')
+    else:
+        check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'no other machine, and the Mac refused: {result}')
 registry.write_text(json.dumps({'machines': fleet}))
 
 # Ordinary direct launches wait briefly and re-read readiness before spilling to a cool Mac.
@@ -1257,7 +1260,7 @@ for provider in ('anthropic','openai'):
 for folder in ('/home/me/.claude-personal', None):
     state, base = fake_hc(True)
     request = args(None)
-    request.required_provider = 'anthropic'
+    request.required_provider, request.priority = 'anthropic', 'high'
     with mock.patch.object(worker_launch, 'place_worker', return_value=(0, dict(name='here', local=True), 'fixture')), \
             mock.patch.dict(os.environ, {'CLAUDE_CONFIG_DIR': folder} if folder else {}):
         if not folder:
@@ -1269,6 +1272,7 @@ for folder in ('/home/me/.claude-personal', None):
     unset = ['-u', 'CLAUDE_CONFIG_DIR'] if folder else []
     check(rc == 0 and after[:len(unset) + 2] == ['env', *unset, 'AGENT_DELEGATED_WORKER=1'],
           f'the worker starts on the default login, caller on {folder}: rc={rc} {after[:4]}')
+    check('AGENT_TASK_PRIORITY=high' in after, "the worker's heavy steps do not know its priority")
     check(asked and asked[0].startswith('env -u CLAUDE_CONFIG_DIR ') == bool(folder),
           f'the login read is the one the worker starts on, caller on {folder}: {asked}')
 

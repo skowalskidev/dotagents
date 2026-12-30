@@ -1318,7 +1318,6 @@ def waits_for(machines, loads, ts):
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     """The first row by value that can start now."""
     import worker_launch
-    wants_mac = alloc.mac_waits(rows)
     reasons, held, first = [], [], None
     known = known_prs()
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
@@ -1345,14 +1344,13 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                 continue
             task['machine'] = name
         if require_headroom or task.get('event_headroom'):
-            excluded = dict(task.get('_unavailable_checkouts') or {})
+            excluded = {}
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
                     busy = alloc.start_refusal(machine, loads[name])
                     if busy:
                         excluded[name] = busy
-            task['_unavailable_checkouts'] = excluded
-        task['mac_waits'] = wants_mac
+            task['_not_now'] = excluded
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.

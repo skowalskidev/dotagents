@@ -508,7 +508,7 @@ def requeue_worker(prop: dict, t: float, kill_term=None) -> str:
 # ------------------------------------------------------------------------------------------ (f) config landers
 # Simon, 2026-12-10: "you can do all of this yourself, so fix the config so that you do everything yourself...
 # follow best practices, maybe some of these don't need to get killed". Ten old-code config land checks held or
-# queued on agent-config-suite.lock for 1-2 h, each yielding to load while holding it, and the kill waited on a
+# queued on the suite lock for 1-2 h, each yielding to load while holding it, and the kill waited on a
 # per-kill human approval. Policy, the merge-queue shape (one serial owner; a duplicate or a stuck holder leaves):
 #   - a lander that also has its branch in the marshal queue is a duplicate: the marshal lands it; propose its stop;
 #   - the suite-lock holder with under LANDER_MIN_CPU_S of CPU in LANDER_STALL_MIN while another lander or the
@@ -518,7 +518,7 @@ def requeue_worker(prop: dict, t: float, kill_term=None) -> str:
 # The owning session's agent runs `supervisor.py apply <id>` visibly; the permission system reviews that kill.
 LANDER_STALL_MIN = 15.0
 LANDER_MIN_CPU_S = 2.0
-LAND_LOCKS = ("agent-config-suite.lock", "agent-config-land.lock")
+LAND_LOCKS = ("agent-config-suite.lock*", "agent-config-land.lock")  # one suite lock per machine
 INTERPRETERS = re.compile(r"^(?:Python|python3?(?:\.\d+)?)$")
 
 
@@ -590,7 +590,7 @@ def landers(t: float, session: str, live: dict, procs: dict, dry: bool, holders_
             branch=None) -> list:
     holders_fn, cwd, cpu, branch = holders_fn or holders_of, cwd or cwd_of, cpu or cpu_seconds, branch or branch_of
     g = config_git()
-    paths = [str(g / name) for name in LAND_LOCKS if (g / name).exists()]
+    paths = [str(path) for name in LAND_LOCKS for path in sorted(g.glob(name))]
     open_by = holders_fn(paths) if paths else {}
     pids = sorted({p for path in paths for p in open_by.get(os.path.realpath(path), open_by.get(path, []))
                    if p in procs})
@@ -599,9 +599,9 @@ def landers(t: float, session: str, live: dict, procs: dict, dry: bool, holders_
         if not dry:
             samples_path.unlink(missing_ok=True)
         return []
-    suite = str(g / "agent-config-suite.lock")
-    info = read_json(Path(suite)) or {}
-    holder = info.get("pid") if isinstance(info, dict) and info.get("pid") in pids else None
+    # {holder's pid: (its lock's record, everyone who has that lock open)}
+    suites = {info.get("pid"): (info, open_by.get(os.path.realpath(path), open_by.get(path, [])))
+              for path in paths if "suite" in Path(path).name and isinstance(info := read_json(Path(path)), dict)}
     marshal = read_json(g / "agent-config-marshal.lock")
     marshal_tree = set()
     if isinstance(marshal, int) and marshal in procs:
@@ -628,10 +628,11 @@ def landers(t: float, session: str, live: dict, procs: dict, dry: bool, holders_
         reason = ""
         if b and b in queued:
             reason = f"duplicate: {b} is in the marshal queue, which lands it"
-        elif pid == holder:
+        elif pid in suites:
+            info, at_it = suites[pid]
             rows = samples[f"{pid}:{procs[pid]['name']}"]
             then = [r for r in rows if t - r[0] >= LANDER_STALL_MIN * 60]
-            waiting = [p for p in pids if p != pid] or (queued and marshal_tree)
+            waiting = [p for p in pids if p != pid and p in at_it] or (queued and marshal_tree)
             if then and waiting and rows[-1][1] - then[-1][1] < LANDER_MIN_CPU_S and not works_elsewhere(info, t):
                 reason = (f"holds the suite lock with {rows[-1][1] - then[-1][1]:.1f} CPU s in "
                           f"{round((t - then[-1][0]) / 60)} min while another lander waits")

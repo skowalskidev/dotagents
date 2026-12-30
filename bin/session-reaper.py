@@ -110,6 +110,7 @@ import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_platform  # noqa: E402
 import session_learning as learning  # noqa: E402
 
 HOME = Path(os.path.expanduser("~"))
@@ -1392,6 +1393,7 @@ def machine_turn(wait_s: float = 0):
                 time.sleep(1)
         _turn = True
         try:
+            host_platform.step_aside("clean-up")
             yield True
         finally:
             _turn = False

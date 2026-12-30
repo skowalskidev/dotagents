@@ -234,7 +234,7 @@ Map the confusing symptom back to its environmental cause; it saves enormous tim
 
 DO admit each heavy build, full test suite, browser batch and simulator lifecycle through
 `bin/local-capacity.py`. It gives each owner one lease, across local projects and
-worktrees, and holds nobody back for how many run: the machine shares itself (Simon, 30 Dec 2026). DON'T create a per-repository gate or nest another lease inside one already held: `run` and
+worktrees. DON'T create a per-repository gate or nest another lease inside one already held: `run` and
 `acquire` inside a leased run on the same root exit 1 (not 75) and name `stage`, the way in. A
 same-owner 75 names its own holder; act on it (move a server to `stack-acquire`, run the step as a
 `stage`, or wait) instead of retrying blind. DO lease only the build of a command that builds then serves
@@ -249,16 +249,28 @@ python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <foreground-
 ```
 
 A step the machine holds is one `start-refused` row in the orchestrator log. Simon's order and `prioritize` stop nobody
-either: other steps run at nice 19 beside it, instead of 10 (`step_nice`), so a busy processor serves it first. TEST: `local-capacity.test.py
+either: other steps run at nice 19 beside it, instead of 10, on Linux with a hundredth of its share of the processor, and on a Mac
+in the utility class (`step_share`), so a busy processor serves it first. TEST: `local-capacity.test.py
 RefusedStepTests` (the fix for two workers that stood behind "one at a time" while the server had room, 2026-12-30).
 
 DO hold a heavy step only on what the machine can't settle itself (`start_reason`): his sleep order, the provider's own no
 (`room`), on Linux available memory under 1 GiB (`MEMORY_EDGE_GIB`), where the kernel starts to kill work, and on a Mac a disk
-with under 10 GiB free, since swap grows into it. No memory rule of ours holds a Mac, and an unread probe holds nothing. DON'T add
-one for load, a busy processor, the number of steps or agents, swap or a pressure level: the machine shares itself, and Apple's
-yellow means "your Mac might eventually need more RAM"
-([Activity Monitor](https://support.apple.com/guide/activity-monitor/check-if-your-mac-needs-more-ram-actmntr34865/mac)).
-A running step is never stopped or paused for memory. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
+with under 10 GiB free, since swap grows into it. DON'T add one for load, the number of steps or agents, or swap in use.
+
+DO let every step ask for room first (`take_room`): he throws in any number of tasks and no machine chokes (Simon, 31 Dec 2026: "you
+know not to do all of them at once and get choked up"). A step keeps the memory and cores its kind needs free from the moment it
+starts, because its load shows only later: three heavy starts within seconds took the Mac to load 718. What it needs is measured: nine in
+ten past runs of its kind on that machine (`finish_time.need`), a careful first figure before three runs. It starts when that fits beside
+what runs and what those before it in the line need, and on the Mac beside 4 GiB and 2 cores kept for him (`HIS_SHARE`). While the
+kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
+The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself for up to
+an hour. A run always starts in the end: number 1 at once; the first of the line when nothing else runs, on the Mac after 15 minutes at
+the latest; and each hour of waiting counts one level. Lack of room parks idle chats (`session_park.py auto --room`), never a working
+one. Reserving before the start is what Kubernetes, Slurm and Bazel do
+([requests](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/),
+[system-reserved](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/)). TEST: `local-capacity.test.py RoomTests`.
+Our own upkeep (clean-up, repairs, learning) waits while his share is short, an hour at most, and then runs in the background class
+(`host_platform.step_aside`). A running step is never stopped or paused for memory. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
 kept off all night at swap 91% and level warn, 2026-12-29, and for work that waited behind our own lines while the machine had
 room, 2026-12-30). `jobs` gives a build on a dedicated machine (`machine_allocator.py profile --name <n> --dedicated on`) all its cores.
 DO keep every leased heavy job on Linux in its own cgroup v2 scope: `local-capacity.py run --owner <session-id>` starts it as
@@ -301,7 +313,7 @@ sessions and the session's own sub-agents wait for hours (the fix for a prioriti
 `xcodebuild test-without-building` bare). TEST: while a heavy command or booted simulator is running,
 `status` shows its owner on a heavy slot; a `watchdog:` line "booted simulator without a lease" never
 names this session's owner.
-DO let foreground `run` retry admission automatically every 10 seconds for up to 5 minutes
+DO let foreground `run` retry admission automatically every 10 seconds for up to 5 minutes, and an hour for room
 (`--wait-min`, 0 for immediate refusal, maximum 60 (`MAX_WAIT_MIN`); a larger value exits 1 naming the cap
 before admission). For a longer wait, rerun the same command at the next task boundary. It launches the command once after admission;
 it never retries a started command. On exit 75, record the holder and next task-boundary retry in the
@@ -408,7 +420,7 @@ supervisors; never infer another session's checkout. TEST: expired records clear
 and migration does not renew an active priority.
 
 DO use spare capacity while the record is live (default 60 minutes, maximum 180): it means "next when it asks" and more of a busy
-processor (`step_nice`), never an empty machine. Every other step starts beside it at nice 19, and no running step is ended for
+processor (`step_share`), never an empty machine. Every other step starts beside it at nice 19, and no running step is ended for
 it. TEST: two other owners run beside a prioritized one. `status` prints `priority: <owner> until <time>`.
 DO read the exit-75 line: it names the real blocker and the next step.
 DO verify the unreaped child's PID, parent, start and private process group before teardown signals.

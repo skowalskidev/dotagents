@@ -14,6 +14,7 @@ import unittest
 from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
+os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("reaper_workers", HERE / "session-reaper.py")
 r = importlib.util.module_from_spec(spec)

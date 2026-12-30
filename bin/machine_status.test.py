@@ -16,7 +16,7 @@ class Status(unittest.TestCase):
                        cpu_average_window_s=600, cpu_average_at=1000, cpu_history=[])
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(4.3,1.3,0)), \
                 patch.object(m.host_platform, 'linux_cpu_average', return_value=average), \
-                patch.object(m.host_platform, '_psi_some10', return_value=0):
+                patch.object(m.host_platform, '_psi_10', return_value=0):
             row = m.raw_load()
         self.assertEqual(row['cpu_average_percent'],38)
         self.assertEqual(row['cpu_idle_raw_percent'],1.3)
@@ -132,7 +132,7 @@ class Status(unittest.TestCase):
     def test_status_uses_raw_readers_without_allocator_cache_writes(self):
         with patch.object(m.sys, 'platform', 'linux'), patch.object(m.host_platform, '_linux_cpu', return_value=(1, 60, 2)), \
                 patch.object(m.host_platform, 'linux_cpu_average', return_value={'cpu_average_percent':40, 'cpu_average_idle_percent':60}), \
-                patch.object(m.host_platform, '_psi_some10', return_value=0), patch.object(m.host_platform, 'load') as load:
+                patch.object(m.host_platform, '_psi_10', return_value=0), patch.object(m.host_platform, 'load') as load:
             row = m.raw_load()
         load.assert_not_called()
         self.assertEqual(row['cpu_idle_raw_percent'], 60)

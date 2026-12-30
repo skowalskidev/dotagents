@@ -19,8 +19,7 @@ Several landers run their suites at once; the landing lock (fcntl.flock on
 push. Under the lock: main unchanged since validation -> push at once. Main moved -> merge it; when
 main's new commits touch a file this diff touches, the full suite runs again on the merged tree;
 otherwise only the cross-file criteria (CROSS_FILE_CRITERIA: rules budget and index, skill
-frontmatter, README inventory) run, then the push. That re-check goes ahead of every queued validation
-for the suite lock (SUITE_FIRST), so a landing waits for at most one running suite. While it waits it prints who holds the lock and since
+frontmatter, README inventory) run, then the push. That re-check waits for no other suite (suite_level). While it waits it prints who holds the lock and since
 when; after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the
 lock when its holder exits, killed included. (Simon, 2026-12-03: "well those can take place in
 parallel", after four landers queued 30+ min each behind one lock on a loaded Mac.)
@@ -31,7 +30,8 @@ branch, its logs scanned too, the branch deleted after), else or when GitHub giv
 here. A criterion GitHub skips or fails runs on a machine of ours; one that no machine can run makes the landing wait, and
 his sleep order makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
 whole result is reused for a day for the same commit and criteria.
-AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out.
+AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out. Without a
+name the balancer orders our machines by the run's priority (suite_order): AGENT_TASK_PRIORITY=high takes the fastest one at once.
 
 Checks, all on the exact HEAD that will be pushed:
   - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
@@ -66,7 +66,9 @@ import concurrent.futures
 import contextlib
 import datetime as dt
 import fcntl
+import glob
 import hashlib
+import io
 import json
 import re
 import shlex
@@ -356,11 +358,9 @@ def _heartbeat(fd, path, owner_row, stop):
 
 
 @contextlib.contextmanager
-def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
+def landing_lock(path, wait_s, owner, what="landing lock"):
     """Hold an exclusive flock on path for the block, as a lease (above); wait at most wait_s, then raise
-    LockTimeout. A stale holder (dead pid, or no progress past stale_after_s) is taken over, never killed.
-    With defer_to, give the lock back at once while another process holds defer_to: a landing that already
-    holds the landing lock goes ahead of every queued validation (SUITE_FIRST)."""
+    LockTimeout. A stale holder (dead pid, or no progress past stale_after_s) is taken over, never killed."""
     import threading
     global _HELD, _WAITING
     fd = None
@@ -379,9 +379,6 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
                     os.close(fd)
                     fd = None
                     continue
-                if defer_to and contested(defer_to):
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                    raise BlockingIOError
                 break
             except BlockingIOError:
                 info = read_holder(path)
@@ -401,8 +398,7 @@ def landing_lock(path, wait_s, owner, what="landing lock", defer_to=None):
                     beacon.beat(f"waiting for the {what}")
                     last_beat = time.monotonic()
                 if time.monotonic() >= next_note:
-                    ahead = " (a landing goes first)" if defer_to and contested(defer_to) else ""
-                    note(f"waiting for the {what} held by {describe_holder(path)}{ahead} "
+                    note(f"waiting for the {what} held by {describe_holder(path)} "
                          f"({int(waited)} s of {int(wait_s)} s)")
                     next_note = time.monotonic() + LOCK_NOTE_EVERY_S
                 time.sleep(max(0.0, min(LOCK_POLL_S, wait_s - waited)))
@@ -512,75 +508,55 @@ def qos_prefix():
 
 SUITE_LOCK = "agent-config-suite.lock"
 SUITE_LOCK_WAIT_S = 4 * 3600
-# Held by the process that holds the landing lock while it re-checks a moved main. Every other suite caller
-# defers to it, so a landing waits for at most the one suite already running, never for the whole queue of
-# validations behind it (2026-12-10: a lander held the landing lock 2 h waiting for the suite lock, which
-# flock hands to any waiter, while six finished branches validated one by one; nothing landed after 23:09).
-SUITE_FIRST = "agent-config-suite-first.lock"
-_LANDING_FIRST = False
+FIRST = ("live", "high")
+_LANDING_FIRST = False  # this process holds the landing lock and re-checks a moved main
 
 
 @contextlib.contextmanager
-def landing_first(root):
-    """Mark this process as the landing: its suites take the suite lock ahead of queued validations."""
+def landing_first():
+    """Mark this process as the landing: every finished branch waits behind it, so its suites go first (suite_level)."""
     global _LANDING_FIRST
-    fd = os.open(os.path.join(common_dir(root), SUITE_FIRST), os.O_RDWR | os.O_CREAT, 0o600)
+    _LANDING_FIRST = True
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX)  # only the landing-lock holder takes it, so this never waits
-        _LANDING_FIRST = True
         yield
     finally:
         _LANDING_FIRST = False
-        os.close(fd)
+
+
+def suite_level(root):
+    """How urgent this run is, in the one priority model (machine_allocator.step_priority). A high one takes the fastest machine, a full
+    one too, waits for no other suite there and gets the processor first; the others go one at a time on each machine."""
+    if _LANDING_FIRST:
+        return "high"
+    try:
+        import machine_allocator
+        return machine_allocator.step_priority(None, machine_allocator.read_hold(), root, os.environ.get("HC_TERMINAL_ID"), os.environ)[0]
+    except Exception:  # noqa: BLE001 - an unread order makes no run urgent and stops none
+        return "normal"
+
+
 SKIP_LINE = re.compile(r"^SKIP\s+([a-z0-9-]+):", re.M)
 FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
-STEAL_MAX = 30   # percent of processor time a host gives to others
-
-
-def stolen(ssh, run=subprocess.run):
-    """Percent of its processor time that machine lost to its host in the last second, None when it does not say."""
-    import machine_allocator
-    try:
-        got = run(machine_allocator.ssh_argv(ssh, timeout=8) + ["head -1 /proc/stat; sleep 1; head -1 /proc/stat"],
-                  capture_output=True, text=True, timeout=20)
-        first, last = ([int(n) for n in line.split()[1:9]] for line in got.stdout.splitlines()[:2])
-        spent = [b - a for a, b in zip(first, last)]
-        return 100 * spent[7] / sum(spent)
-    except (OSError, ValueError, IndexError, ZeroDivisionError, subprocess.SubprocessError):
-        return None
-
-
-def refuses(ssh):
-    """That machine's own reason for taking no heavy job now, or for being slow (timed checks go red there), or None."""
-    import machine_allocator
-    try:
-        machine = next(m for m in machine_allocator.read_registry().get("machines", []) if m.get("ssh") == ssh)
-        reading = machine_allocator.probe_load(machine)
-        room = machine_allocator.room(reading)
-        return machine_allocator.turns_away(reading) or (f"runs at {room['share']:.0%} of its speed" if room.get("share", 1) < 1 else None)
-    except (Exception, SystemExit):  # noqa: BLE001 - no reading: the measured steal below decides
-        return None
-
-
-def calm_host(first):
-    """FIRST, or the next registered machine when FIRST gets too little of its processor: there each check with a time limit
-    goes red and runs again on the Mac (24 Dec 2026, a host that got 30%). When every one is like that, one that did not say no; when all said
-    no, FIRST and never the Mac: there the suite runs inside the share that machine allows itself."""
-    if not first or first == GITHUB or os.environ.get("AGENT_LAND_SUITE_HOST"):
-        return first
-    willing = []
-    for ssh in [first, *(m for m in remote_machines() if m != first)]:
-        if tired := refuses(ssh):
-            note(f"remote suite: {ssh}: {tired}")
-            continue
-        willing.append(ssh)
-        lost = stolen(ssh)
-        if lost is not None and lost <= STEAL_MAX:
-            return ssh
-        note(f"remote suite: {ssh} " + ("does not say how much processor time it gets" if lost is None else f"loses {lost:.0f}% of its processor time"))
-    return willing[0] if willing else first
+def suite_order(root):
+    """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: who finishes it
+    first; one that says no or is short comes last and is still named). One that runs a suite already comes after the free ones,
+    except for a high run."""
+    names, level = remote_machines(), suite_level(root)
+    if len(names) > 1:
+        try:
+            import machine_allocator as alloc
+            machines = [m for m in alloc.read_registry()["machines"] if m.get("ssh") in names]
+            with concurrent.futures.ThreadPoolExecutor(len(machines)) as pool:
+                loads = dict(zip((m["name"] for m in machines), pool.map(alloc.probe_load, machines)))
+            names = [m["ssh"] for m in alloc.suite_order(machines, loads, level, alloc._held(time.time()))]
+        except (Exception, SystemExit) as why:  # noqa: BLE001 - no answer: registry order
+            note(f"remote suite: the balancer gave no order ({type(why).__name__})")
+        if level not in FIRST:
+            names.sort(key=lambda ssh: contested(suite_lock_path(root, ssh)))
+        note(f"remote suite: {level} run, machines in this order: {', '.join(names)}")
+    return names
 
 
 def remote_machines():
@@ -594,20 +570,16 @@ def remote_machines():
 def remote_somewhere(root, host, extra, timeout):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
     suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234).
-    After GitHub's runners come the machines, the calmest first (calm_host)."""
+    After GitHub's runners come the machines, in the balancer's order (suite_order)."""
     if host == GITHUB:
         result = remote_suite(root, host, extra, timeout)
         if result is not None:
             return host, result
-        host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else calm_host(suite_host())
+        host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else suite_host()
         if not host:
             admit_our_machines()
             return GITHUB, None
-    others = [] if os.environ.get("AGENT_LAND_SUITE_HOST") else [m for m in remote_machines() if m != host]
-    full = {ssh: tired for ssh in others if (tired := refuses(ssh))}
-    for ssh in [host, *(m for m in others if m not in full), *full]:  # one that said no is still before this machine
-        if ssh in full:
-            note(f"remote suite: {ssh}, the last one left: {full[ssh]}")
+    for ssh in [host] if os.environ.get("AGENT_LAND_SUITE_HOST") else suite_order(root) or [host]:
         result = remote_suite(root, ssh, extra, timeout)
         if result is not None:
             return ssh, result
@@ -1050,8 +1022,8 @@ def suite_part(root, share, carrier):
 
 
 def suite_host():
-    """The machine config suites run on: AGENT_LAND_SUITE_HOST names one ("local" runs here); otherwise the first
-    registered remote Linux machine with ssh (bin/machine_allocator.py registry), so suites leave the Mac's CPU and
+    """A machine config suites can run on, or None for here: AGENT_LAND_SUITE_HOST names one ("local" is here); otherwise the first
+    registered remote Linux machine with ssh, and suite_order picks among them when the run starts. So suites leave the Mac's CPU and
     memory to Simon's work (2026-12-03: 6-7 parallel suites on the Mac at load 235 made timing tests fail and a
     post-merge run revert a correct landing). None runs locally."""
     chosen = os.environ.get("AGENT_LAND_SUITE_HOST", "")
@@ -1082,7 +1054,7 @@ def suite_host():
 def remote_suite(root, host, extra, timeout):
     if host == GITHUB:
         return github_suite(root, extra, timeout)
-    with suite_lock(root, extra):
+    with suite_lock(root, extra, host):
         return server_suite(root, host, extra, timeout)
 
 
@@ -1122,7 +1094,7 @@ def server_suite(root, host, extra, timeout):
                 return result
             bundle = made.stdout
         note(f'remote suite on {host}: {"reuse existing head, no transfer" if present else "transfer bundle"} {target[:12]}')
-        args = " ".join(shlex.quote(a) for a in extra)
+        args, weight = " ".join(shlex.quote(a) for a in extra), machine_allocator.CPU_WEIGHT[suite_level(root)]
         transfer = '' if present else 'b=$(mktemp) && cat > "$b" && git fetch -q --no-write-fetch-head "$b" HEAD && '
         # A non-login SSH shell has no ~/.local/bin, where node, uv and hc live: their checks would fail or skip.
         # Everything the suite writes goes to one folder on disk and leaves with it. /tmp is memory on these servers, with
@@ -1133,8 +1105,10 @@ def server_suite(root, host, extra, timeout):
                   '[ -z "$b" ] || rm -f "$b"; rm -rf "${t:?}"; exit "$rc"; }; trap cleanup EXIT; '
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
                   '|| exit "$?"; '
+                  # Its own group carries its share of a busy processor; a machine without a user manager runs it as it is.
+                  f'g="systemd-run --user --scope -q --collect -p CPUWeight={weight} --"; $g true 2>/dev/null || g=; '
                   # Its processor time goes back once a minute, so the lock here is kept only while the suite really works.
-                  f"/usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args} & s=$!; "
+                  f"$g /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args} & s=$!; "
                   '( while [ -r "/proc/$s/stat" ]; do awk \'{printf "\\036cpu %d\\n", $14+$15+$16+$17}\' "/proc/$s/stat" >&2; '
                   'sleep 60 >/dev/null 2>&1; done ) & k=$!; '
                   'wait "$s"; rc=$?; kill "$k" 2>/dev/null; wait "$k" 2>/dev/null; '
@@ -1155,39 +1129,43 @@ def server_suite(root, host, extra, timeout):
         return None
 
 
-_SUITE_HELD = False
+def suite_lock_path(root, host=None):
+    """The turn of one machine: HOST, or this one."""
+    return os.path.join(common_dir(root), SUITE_LOCK + (f".{re.sub('[^A-Za-z0-9.-]', '_', host)}" if host else ""))
 
 
 @contextlib.contextmanager
-def suite_lock(root, extra):
-    """One config suite at a time on our machines (SUITE_LOCK in the shared Git directory). GitHub's runners take any number, so a run
-    there asks for no lock, and what it leaves to a machine of ours takes the lock then."""
-    global _SUITE_HELD
-    if _SUITE_HELD:
-        yield
+def suite_lock(root, extra, host=None):
+    """One config suite at a time on each machine of ours; a run on another one waits for none, and a high run (suite_level) goes beside
+    the one that is there. GitHub's runners take any number, so a run there asks for no lock."""
+    level = suite_level(root)
+    if level not in FIRST:
+        with landing_lock(suite_lock_path(root, host), SUITE_LOCK_WAIT_S, {"root": root, "branch": "suite " + " ".join(extra)[:60]},
+                          what=f"suite lock of {host or 'this machine'}"):
+            started = time.monotonic()
+            try:
+                yield
+            finally:
+                record_suite_time(root, time.monotonic() - started)
         return
-    with landing_lock(os.path.join(common_dir(root), SUITE_LOCK), SUITE_LOCK_WAIT_S,
-                      {"root": root, "branch": "suite " + " ".join(extra)[:60]}, what="suite lock",
-                      defer_to=None if _LANDING_FIRST else os.path.join(common_dir(root), SUITE_FIRST)):
-        _SUITE_HELD = True
-        try:
-            yield
-        finally:
-            _SUITE_HELD = False
+    import machine_allocator
+    def job(*more):
+        if host:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Exception, SystemExit):
+                machine_allocator.main(["priority-job", "--machine", host, "--label", f"config suite {os.getpid()}", *more])
+    job()  # lower work is placed elsewhere while this fills the machine
+    try:
+        yield
+    finally:
+        job("--clear")
 
 
 def run_suite(root, *extra, timeout):
     """Run on GitHub, else on suite_host() when there is one; the criteria that host skips or fails run once more and decide; local when no
     host can be used."""
-    free = github_first(root)
-    if not free and suite_host() is None:
+    if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the lock: a yielding process holds no lock
-    with contextlib.nullcontext() if free else suite_lock(root, extra):
-        started = time.monotonic()
-        try:
-            return _suite_under_lock(root, extra, timeout)
-        finally:
-            record_suite_time(root, time.monotonic() - started)
+    return _suite_under_lock(root, extra, timeout)
 
 
 HOST_GAPS = "agent-config-host-gaps.json"
@@ -1316,7 +1294,7 @@ def run_again(root, ids, verdicts, diagnostics, timeout):
     """What GitHub failed or skipped runs once more: on a server of ours, else what failed on GitHub again. Returns what neither could
     run, which only then runs on this machine: it is where people work, and its load made such a run red."""
     try:
-        machine = calm_host(next(iter(remote_machines()), None))
+        machine = next(iter(suite_order(root)), None)
     except (Exception, SystemExit):  # noqa: BLE001 - no registry here: no machine to ask
         machine = None
     failed = [cid for cid in ids if verdicts[cid] != "SKIP"]
@@ -1332,10 +1310,10 @@ def run_again(root, ids, verdicts, diagnostics, timeout):
 
 
 def _suite_under_lock(root, extra, timeout):
-    """The suite run itself, under suite_lock wherever it is not on GitHub. The criteria the host handed back last time
+    """The suite run itself; each part takes the turn of the machine it runs on (suite_lock). The criteria the host handed back last time
     start here at the same moment as the host run, so this machine's share overlaps the host's instead of
     following it (2026-12-12: 5 hand-backs ran here after a 532 s host run, under a Mac load near 180)."""
-    host = GITHUB if github_first(root) else calm_host(suite_host())
+    host = GITHUB if github_first(root) else suite_host()
     if not supports_exact_ids(root):
         return legacy_suite(root, host, extra, timeout)
 
@@ -2414,8 +2392,8 @@ def main():
     if args.lock_status:
         stale_s = stale_after_s(common_dir(root))
         print(f"stale after {int(stale_s)} s without progress (suite p95, {SUITE_TIMES})")
-        for name in (LOCK, SUITE_LOCK, POST_LOCK):
-            path = os.path.join(common_dir(root), name)
+        for path in (os.path.join(common_dir(root), LOCK), *sorted(glob.glob(suite_lock_path(root) + "*")), os.path.join(common_dir(root), POST_LOCK)):
+            name = os.path.basename(path)
             info = read_holder(path)
             held = contested(path)
             why = stale_reason(info, stale_s) if held else None
@@ -2462,7 +2440,7 @@ def main():
     if not github_first(root) and suite_host() is None:
         yield_to_priority()  # admission before the landing lock: its re-check never yields under it
     try:
-        with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first(root):
+        with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():
             git(root, "fetch", "--quiet", args.remote, "main")
             head, digest = recheck(root, args.remote, args.reviewed, base, validated_main)
             before = land(root, args.remote, head, digest, base)
