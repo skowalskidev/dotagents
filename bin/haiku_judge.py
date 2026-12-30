@@ -289,9 +289,13 @@ ORDERED = ("\n\nDATA.ordered are merge orders he gave before, and here the messa
            "else that DATA.previous_assistant asked or said, or speaks of other work. \"words\" are words of the message in both cases.")
 
 
+TIMED = ("\n\nThe message may say when: \"in 5\", \"at 17:00\", \"30 dec\", \"tomorrow\", \"tonight\". A time, a day or a date for the merge is a condition: "
+         "that number's verdict is condition and \"words\" are the words for the time. A number that counts something else is no time.")
+
+
 def _call_model(kind: str, data, timeout: float) -> dict:
     extract = kind == "decision-extract"
-    user = KINDS[kind] + (ORDERED if extract and data.get("ordered") else "") + (LATER if extract and data.get("later") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
+    user = KINDS[kind] + (ORDERED if extract and data.get("ordered") else "") + (LATER if extract and data.get("later") else "") + (TIMED if extract and data.get("timed") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
     if part := needed_part(kind, data):  # said last: about one answer in four left it out (30 Dec 2026)
         user += f'\n\nReply with {{"ok": ..., "reason": ..., "data": {{... "{part}": ...}}}}. "data" is required and must hold "{part}".'
     argv = ["claude", "-p", "--safe-mode", "--model", MODEL, "--effort", "low", "--tools", "",

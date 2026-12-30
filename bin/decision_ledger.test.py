@@ -1552,6 +1552,18 @@ def test_each_number_takes_the_word_beside_it(dl):
         got, notes, asked, waiting = read(text, [])
         check((got["101"], got["102"], notes) == (*want, 0), f"no model answered, {text}: {got}, {notes}")
         check(asked == (1 if want == (order, order) else 2), f"asked {asked} times: {text}")
+    for text in ("merge 101 at 5", "merge 101 in 5", "merge #101 in 5", "merge 101, 30 dec", "merge 101 30/12", "merge 101 17:00", "merge 101 and 102 in 5"):
+        got, _, _, waiting = read(text, [])
+        check(got["102" if "102" in text else "101"] == held and waiting["101"], f"the time beside the merge was lost, {text}: {got}")
+        check(read(text, [says(("101", "none", "merge"), ("102", "none", "merge"))])[0]["101"][0] != "now", f"ordered at once against the reading: {text}")
+    for text, when in (("merge 101 in 5", "in 5"), ("merge 101, 30 dec", "30 dec"), ("merge 101 tomorrow", "tomorrow")):
+        got = read(text, [says(("101", "condition", when))])[0]
+        check(got["101"] == (when, False, True), f"the time is not kept as his condition, {text}: {got}")
+    check(all(dl.says_when(t) for t in ("merge 101 in 5", "merge #101 at 17:00", "merge 101 tonight")) and not any(
+        dl.says_when(t) for t in ("merge 101 and 102 please", "merge 101 when ready", "1. merge 101\n2. merge 102", "merge #12 thanks")), "the model is told of a time where there is none, or not told")
+    for text in ("1. merge 101\n2. merge 102", "merge #101 and #102", "merge https://github.com/o/shop/pull/101 and https://github.com/o/shop/pull/102"):
+        got = read(text, [])[0]
+        check((got["101"], got["102"]) == (order, order), f"plain orders wait: {text}: {got}")
     got, notes, _, _ = read("sorry https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close", [says(("101", "none", "sorry"))])
     check(got["101"][0] == dl.FINISH_LINE and notes == 0, f"a finish line was recorded and the chat was told that no order was: {got}")
     for answers in ([says(), says()], []):

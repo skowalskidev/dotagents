@@ -2658,10 +2658,22 @@ def may_stop(prompt: str) -> bool:
     return bool(_ASIDE.search(own_words(prompt)))
 
 
+def timed(prompt: str, text: str) -> str:
+    """The text with "at" for each small number that names no pull request: "in 5" and "30 dec" are words beside the merge, a list's "1." is none."""
+    known = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(prompt)} | {n for n, _ in order_numbers(prompt)}
+    return re.sub(r"(?<!\d)\d{1,2}(?!\d)", lambda m: m[0] if m[0].lstrip("0") in known else "at", re.sub(r"(?m)^\s*\d{1,2}[.)]\s", " ", text))
+
+
+def says_when(prompt: str) -> bool:
+    text = own_words(prompt)
+    return timed(prompt, text) != re.sub(r"(?m)^\s*\d{1,2}[.)]\s", " ", text) or bool(re.search(
+        r"\b(?:tomorrow|tonight|today|later|noon|midnight|morning|afternoon|evening|weekend|next week|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b", text, re.I))
+
+
 def mixed(prompt: str) -> list:
     """The numbers of a message that orders a merge and says anything beside it, else []. No pattern splits such a sentence surely
     (30 Dec 2026: "hold 101 and merge 102" ordered both and held none; "merge 101, 102 nah" too), so the model step reads it."""
-    if len(prompt) > MIXED_CHARS or not re.search(r"[^\W\d_]", _JOINS_ONLY.sub(" ", own_words(prompt))) or not (order_numbers(prompt) or leanings(prompt)):
+    if len(prompt) > MIXED_CHARS or not re.search(r"[^\W\d_]", _JOINS_ONLY.sub(" ", timed(prompt, own_words(prompt)))) or not (order_numbers(prompt) or leanings(prompt)):
         return []
     return [n for n in dict.fromkeys((a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(prompt)) if n]
 
@@ -2716,7 +2728,7 @@ def taken_back(root: Path, prompt: str, session: str) -> dict:
 
 def bare_orders(prompt: str) -> set:
     """The numbers with nothing but the merge and joining words beside them: ordered when no model answers. Words with no number of their own belong to the number before them, at the start to the one after."""
-    text = own_words(re.sub(r"https?://[^\s,;]*/pull/(\d+)[^\s,;]*", r" \1 ", prompt))
+    text = timed(prompt, own_words(re.sub(r"https?://[^\s,;]*/pull/(\d+)[^\s,;]*", r" \1 ", prompt)))
     bare, words, last = {}, False, []
     for part in re.split(r"[,;\n]|(?<=[.!?])\s|\b(?:and|but|then|also)\b", text, flags=re.I):
         numbers, other = re.findall(r"\d+", part), bool(re.search(r"[^\W\d_]", _JOINS_ONLY.sub(" ", part)))
@@ -4083,7 +4095,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
         got, found, failed = answer[0] if answer else {}, verdicts(said_whole, each, answer[0]) if answer else {}, False
         clear = bool(answer)  # it answered: a number it left out is one it could not tell
         for _ in range(tries):  # now and then it is late, or judges and leaves the numbers out
-            data, got, failed = extract(said_whole, numbers=each, **({"ordered": [{"number": n, "words": str(back[n].get("quote") or "")[:300]} for n in each]} if back else {}))
+            data, got, failed = extract(said_whole, numbers=each, **({"timed": True} if not back and says_when(said_whole) else {}), **({"ordered": [{"number": n, "words": str(back[n].get("quote") or "")[:300]} for n in each]} if back else {}))
             found = verdicts(said_whole, each, got)
             clear = clear or bool(found) or answered(got)
             if found:
@@ -4112,7 +4124,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
         words = found.get(n, ("", ""))
         if words[0] != "condition" or own.get("condition_text"):
             return own
-        return {**own, "condition": "when_ready", **({} if _typed()._bar_only(words[1]) or checks_only(words[1]) else {"condition_text": words[1][:300]})}
+        return {**own, "condition": "when_ready", **({} if not says_when(words[1]) and (_typed()._bar_only(words[1]) or checks_only(words[1])) else {"condition_text": words[1][:300]})}
     if explicit:  # no model step: the guard's own rule reads these, so they are logged exactly as he typed them
         heads = {p["number"]: p.get("head", "") for p in prs}
         for n, sentence, waits in explicit:
