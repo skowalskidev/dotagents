@@ -15,6 +15,7 @@ import signal
 import shlex
 import statistics
 from contextlib import contextmanager, redirect_stdout, suppress
+from functools import lru_cache
 import argparse
 import copy
 from collections import Counter
@@ -1328,7 +1329,6 @@ def other_agents(pinned, agent):
 def waits_for(machines, loads, ts):
     """judge(row) -> (the machines it could start on if they stood empty, what holds the row itself or ''). The same holds as
     select(); an agent's pause and the quota are causes, not reasons to leave the row out."""
-    from functools import lru_cache
     spent, fleet = lru_cache(maxsize=None)(provider_hold), list(machines.values())
     stopped = bool(paused())
 
@@ -3635,6 +3635,7 @@ def _collapse(text):
     return re.sub(r'\s+', ' ', text or '').strip()
 
 
+@lru_cache(maxsize=1024)
 def brief_key(brief):
     """The row brief's leading text, as a worker's launch brief carries it, or '' when too short to identify."""
     import agent_setup
@@ -3645,6 +3646,7 @@ def brief_key(brief):
     return key if len(key) >= BRIEF_KEY_MIN else ''
 
 
+@lru_cache(maxsize=256)   # reads the files a brief names; bind_live_owners asks for every row and chat, and starts it afresh
 def launch_brief_text(brief):
     """(collapsed text, brief-file stems) of a launch brief: its own text, inlined files and named local files."""
     import worker_launch
@@ -3902,6 +3904,7 @@ def bind_live_owners(rows, terms, ts=None, apply=True, machines=None):
     Returns one line per row found; with apply False the rows are left as they are."""
     if not terms:
         return []
+    launch_brief_text.cache_clear()   # a file may have changed since the last pass
     taken = {r.get('worker') for r in rows if r.get('worker')}
     receipts, out = {}, []
     for r in rows:
