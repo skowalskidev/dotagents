@@ -459,7 +459,9 @@ def test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks():
             catalog = json.loads(broad.stdout)["catalog"]
             cache.write_text(json.dumps({"criteria": catalog}))
             result = mod._suite_under_lock(str(repo.config), [], 30)
-            check(result.returncode == 0 and remote.call_args.args[2] == [],
+            whole = json.loads(real_local(str(repo.config), "--selection-json", timeout=30).stdout)["selected"]
+            check(0 < len(catalog) - len(whole) < 5, f"the whole run leaves out {len(catalog) - len(whole)} criteria")
+            check(result.returncode == 0 and remote.call_args.args[2] == mod.criterion_args(whole, True),
                   "a cache covering the entire catalog duplicated the full suite or changed its scope")
             check(cid not in json.loads(cache.read_text())["criteria"],
                   "a current criterion the remote now passes remained in the gap cache")
@@ -708,35 +710,11 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
                       f"{mode}: expired reference did not retry its exact scope once at double budget: {calls}")
 
 
-def test_a_quick_red_ends_the_check_before_the_long_run():
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        root = str(repo.config)
-        (repo.config / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
-        times = Path(mod.common_dir(root)) / "agent-config-contract-durations.json"
-        for case, reds, stops in (("green", [[]], False), ("red", [["quick-one"]] * 2, True), ("flake", [["quick-one"], []], False),
-                                  ("another", [["slow-one"]], False), ("slow", None, False), ("unread", [], False), ("full", [], False)):
-            times.write_text("{" if case == "unread" else json.dumps({"quick-one": .4, "slow-one": 300}))
-            calls, answers = [], iter(reds or [])
-            def local(r, *args, timeout):
-                calls.append(args)
-                if reds is None:
-                    raise subprocess.TimeoutExpired(["x"], timeout)
-                red = next(answers)
-                return subprocess.CompletedProcess([], int(bool(red)), "".join(f"FAIL  {c}\n" for c in red), "")
-            passed = subprocess.CompletedProcess([], 0, "PASS  quick-one\n", "")
-            with patch.object(mod, "local_suite", local), patch.object(mod, "run_suite", return_value=passed) as long, \
-                 patch.object(mod, "suite_timeout", return_value=10), patch.object(mod, "recorded_suite_pass", return_value=None), \
-                 patch.object(mod, "record_suite_pass"):
-                try:
-                    mod.contract_suite(root, "tree", affected=None if case == "full" else ["bin/a.py"])
-                    stopped = False
-                except SystemExit:
-                    stopped = True
-            check(stopped is stops and long.called is not stops, f"{case}: stopped {stopped}, long run {long.called}")
-            if case in ("green", "red"):
-                check(calls[0] == ("--affected", "bin/a.py", "--only-id", "quick-one"), f"{case}: ran {calls[:1]}")
-            check(len(calls) == {"unread": 0, "full": 0, "red": 2, "flake": 2}.get(case, 1), f"{case}: {len(calls)} quick runs")
+def test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds():
+    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard"]}
+    with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "a-guard": 70, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
+        check(mod.before_landing("/r", selection) == ["own-slow", "a-guard", "other-quick", "not-timed"], "a small fix waits for the wrong ones")
+        check(mod.before_landing("/r", dict(selection, running_code_changed=True)) == selection["selected"], "the code that runs the checks")
 
 
 def test_mixed_reference_timeout_cannot_revert_a_landing():
@@ -1262,6 +1240,26 @@ def test_a_failing_range_reverts_only_the_landing_that_first_fails():
         check(mod.read_pending(str(repo.config)) == [], "attribute: the range is still pending")
 
 
+def test_a_landing_is_not_blamed_for_what_its_parent_had_broken():
+    """A's undo conflicted and A waits; B was undone after C landed on it. The next batch is [A, C]: C fails for B's fault."""
+    batch = [{"sha": "a", "before": "base"}, {"sha": "c", "before": "b"}]
+    for red, want in ((("b", "c"), None), (("c",), batch[1]), (("a", "b", "c"), batch[0])):
+        with patch.object(mod, "failing_at", side_effect=lambda root, sha, criteria: list(criteria) if sha in red else []):
+            check(mod.attribute("/r", batch, ["x"]) == {"x": want}, f"red at {red}: the wrong landing is undone")
+
+
+def test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github():
+    with github_fixture() as fx:
+        root, seen = str(fx.root), []
+        held = lambda *_, **__: seen.append(mod._SUITE_HELD)
+        with patch.object(mod, "github_suite", held), patch.object(mod, "server_suite", held):
+            mod.remote_suite(root, mod.GITHUB, [], 1)
+            mod.remote_suite(root, "box", [], 1)
+            with mod.suite_lock(root, []):
+                mod.remote_suite(root, "box", [], 1)  # inside run_suite's own lock: no second one
+        check(seen == [False, True, True] and not mod._SUITE_HELD, f"held: {seen}")
+
+
 def test_a_criterion_red_before_the_range_reverts_nothing():
     """A failing criterion that already fails on the range's base was not broken by any landing in it: report it,
     revert nothing (2026-12-12: nine landings were reverted one after another for one criterion that was red
@@ -1281,7 +1279,7 @@ def test_a_criterion_red_before_the_range_reverts_nothing():
         rows = _rows(repo)
         check(len(rows) == 1 and rows[0]["result"] == "red-before" and rows[0]["failing"] == ["stub-criterion"],
               f"red-before: expected one red-before row: {rows}")
-        check("already fails on main before these landings" in out, f"red-before: no report: {out!r}")
+        check("failed before these landings too" in out, f"red-before: no report: {out!r}")
 
 
 def test_timeout_ends_non_zero_and_names_holder():
@@ -1601,6 +1599,13 @@ def test_a_timeout_under_load_retries_once():
         check(repo.origin_main() == before, "timeout: a suite that never finished pushed")
 
 
+def test_a_red_on_a_runner_and_then_alone_here_is_not_run_a_third_time():
+    suite = mod.suite_result([subprocess.CompletedProcess([], 1, "", "")], {"alpha": "FAIL"}, 1)
+    with patch.object(mod, "run_suite") as again, patch.object(mod, "supports_exact_ids", return_value=True):
+        suite.failed_twice = True
+        check(mod.rerun_failed_once("/r", suite, "x", 9) is suite and not again.called, "a third run")
+
+
 def test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not():
     """Pre-land reruns only the failed criteria once; landing proceeds only if each passes (2026-12-03)."""
     both = subprocess.CompletedProcess([], 1, "FAIL  a\nFAIL  b\nFAIL sub-check text\n",
@@ -1710,7 +1715,6 @@ def test_a_landing_takes_the_suite_lock_before_queued_validations():
         check(starts and starts[0] >= landing_done - 0.5,
               f"landing first: the queued validation took the suite lock while a landing waited for it "
               f"(started {starts[0] - landing_done if starts else 'never':} s before the landing finished)")
-        check("(a landing goes first)" in result.stderr, f"landing first: no line names the landing ahead: {result.stderr!r}")
 
 
 def test_the_landing_lock_holder_rechecks_with_suite_priority():
@@ -1869,7 +1873,7 @@ def test_a_yielding_process_holds_no_lock():
         mod.subprocess.run = real
     check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
     source = SCRIPT.read_text()
-    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "SUITE_LOCK), SUITE_LOCK_WAIT_S"),
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "nullcontext() if free else suite_lock("),
                          ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
                          ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
         check(before in source and source.index(before) < source.index(lock),
@@ -1920,17 +1924,6 @@ def test_a_stacked_unit_is_judged_on_its_own_commits():
         (wt / "high.md").write_text("one\n")
         git(wt, "add", "high.md")
         git(wt, "commit", "-q", "-m", "fix: the unit above")
-        times = Path(mod.common_dir(str(wt))) / "agent-config-contract-durations.json"
-        (wt / "hooks/config-contract.test.py").write_text("\nCONTRACT_SELECTION_PROTOCOL = 1\n")
-        said = subprocess.CompletedProcess
-        for case, kept, answer, code, line in (
-                ("green", '{"quick-one": 0.4}', said([], 0, "PASS  quick-one\n", ""), 0, "none red of 1"),
-                ("no times", "{}", None, 1, "NOT RUN"), ("a bad call", '{"quick-one": 0.4}', said([], 2, "", "usage"), 1, "NOT RUN")):
-            times.write_text(kept)
-            shown = io.StringIO()
-            with patch.object(mod, "local_suite", return_value=answer), patch.object(mod, "receipt_problems", return_value=[]), contextlib.redirect_stdout(shown):
-                check(mod.preview(str(wt), "config-update/stack-low") == code, f"{case}: wrong exit code")
-            check(line in shown.getvalue(), f"{case}: {shown.getvalue()}")
         with patch.object(mod, "receipt_problems", return_value=[]) as judged, contextlib.redirect_stdout(io.StringIO()):
             mod.show_receipts(str(wt), git(wt, "rev-parse", "config-update/stack-low").strip())
         check(set(judged.call_args[0][2]) == {"high.md"}, f"judged with the unit below: {judged.call_args}")
@@ -2263,7 +2256,9 @@ if '--selection-json' in sys.argv:
 ids = [sys.argv[i + 1] for i, a in enumerate(sys.argv) if a == '--only-id']
 red = 'RED' in open('seed').read()
 for cid in ids:
-    if cid != 'beta' or not red:
+    if cid == 'beta' and 'LACKS' in open('seed').read():
+        print('SKIP  beta: a tool is missing')
+    elif cid != 'beta' or not red:
         print('PASS  ' + cid)
     else:  # as the real suite says why: under its FAIL line, on stderr
         why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), *(['AKIA' + 'QWERTYUIOP' + '234567'] if 'KEY' in open('seed').read() else []), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
@@ -2687,8 +2682,7 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
     catalog = ["alpha", "beta", "gamma"]
     real = mod.yield_to_priority
     with github_fixture() as fx:
-        fx.commit("seed", "RED\n", "test: red")
-        fx.conclusion = "failure"
+        fx.commit("seed", "LACKS\n", "test: a check only this machine can run")
         capacity = fx.tmp.resolve() / "capacity"
         capacity.mkdir(mode=0o700)
         (capacity / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8, "idle": 100}))
@@ -2715,7 +2709,7 @@ def test_a_held_priority_is_waited_for_with_no_lock_and_github_is_not_run_twice(
                "AGENT_LAND_SUITE_GITHUB": "", "AGENT_LAND_SUITE_HOST": "github"}
         with patch.dict(os.environ, env), patch.object(mod, "gh", fx.gh), patch.object(mod, "main", landing), \
                 patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
-                patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
+                patch.object(mod, "remote_machines", return_value=[]), patch.object(mod, "yield_to_priority", turn), contextlib.redirect_stderr(io.StringIO()) as said:
             subprocess.run([*grant, "--minutes", "30"], check=True, capture_output=True, text=True)
             code = mod.run()
         views = sum(call[:2] == ("repo", "view") for call in fx.calls)
@@ -2863,7 +2857,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
     def named(options):
         return [options[i + 1] for i, a in enumerate(options) if a == "--only-id"] or catalog
 
-    def run(github, here=((), ()), there=((), ()), machines=("box",)):
+    def run(github, here=((), ()), there=((), ()), machines=("box",), repeat=None):
         asked = []
 
         def local(root, *options, timeout):
@@ -2873,7 +2867,7 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
 
         def remote(root, host, extra, timeout):
             if host == "github":
-                got = lines(catalog, *github)
+                got = lines(named(extra), *(repeat if repeat and extra else github))
                 got.said = {"beta": [f"why {n}" for n in range(7)]}
                 return got
             asked.append((host, named(extra)))
@@ -2888,19 +2882,19 @@ def test_what_github_skips_runs_on_a_machine_of_ours_or_the_landing_waits():
             except mod.Deferred as why:
                 waits = str(why)
         return code, waits, asked, said.getvalue()
-    skipped = (["beta"], [])
-    code, waits, asked, said = run(skipped)
-    check(code == 0 and not waits and not asked and "did not pass beta" in said, f"run here and named: {code} {waits} {asked} {said}")
-    code, waits, asked, said = run(skipped, here=(["beta"], []))
-    check(code == 0 and asked == [("box", ["beta"])] and "run on box" in said, f"run on a machine of ours: {code} {waits} {asked} {said}")
-    for label, how in (("skipped there too", dict(there=(["beta"], []))), ("no machine", dict(machines=())),
-                       ("the machine gives no result", dict(there=None))):
-        code, waits, asked, said = run(skipped, here=(["beta"], []), **how)
+    skipped, red = (["beta"], []), ([], ["beta"])
+    code, waits, asked, said = run(skipped, here=red)
+    check(code == 0 and asked == [("box", ["beta"])] and "run again on box" in said, f"a server of ours runs it, not this machine: {code} {asked} {said}")
+    for label, how in (("skipped there too", dict(there=skipped)), ("no machine", dict(machines=())), ("the machine gives no result", dict(there=None))):
+        code, waits, asked, said = run(skipped, here=skipped, **how)
         check(code is None and "waits: beta" in waits, f"{label}: a skip counted as passed, or the wait names nothing: {code} {waits}")
-    code, waits, asked, said = run(([], ["beta"]), here=([], ["beta"]))
-    check(code == 1 and not waits and "passed here" not in said, f"a real failure is a failure: {code} {waits} {said}")
-    code, waits, asked, said = run(([], ["beta"]))
-    check(code == 0 and "beta passed here, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
+        check(run(skipped, **how)[0] == 0, f"{label}: this machine is the last one that can run it")
+    code, waits, asked, said = run(red, there=red)
+    check(code == 1 and not waits and "passed the second time" not in said, f"a real failure is a failure: {code} {waits} {said}")
+    check(run(red, machines=())[0] == 1, "red on GitHub twice is a failure, without a run here")
+    check(run(red, here=red, machines=(), repeat=((), ()))[0] == 0, "red on GitHub once and green the second time there is a pass")
+    code, waits, asked, said = run(red, here=red)
+    check(code == 0 and "beta passed the second time, failed on GitHub:" in said and "why 6" in said and "why 2" in said and "why 1" not in said,
           f"why it failed there is not shown: {code} {said}")
     code, waits, asked, said = run((["alpha"], ["beta"]), here=(["alpha"], ["beta"]), machines=())
     check(code == 1 and not waits, f"a failure beside a skip is reported as the failure: {code} {waits}")
@@ -2933,7 +2927,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_takes_the_suite_lock_before_queued_validations, test_the_landing_lock_holder_rechecks_with_suite_priority, test_a_land_check_defers_its_suite_while_a_priority_is_held, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_mixed_reference_timeout_cannot_revert_a_landing,
@@ -2952,8 +2946,8 @@ def main():
              test_a_recorded_pass_on_the_same_tree_is_reused, test_a_pass_on_another_tree_or_a_stale_one_runs_the_suite,
              test_a_landing_records_its_own_pass, test_an_agent_cannot_land_a_looser_guard_past_the_queue, test_a_pass_covers_a_shorter_file_list_on_its_own_tree_only,
              test_a_branch_checked_before_queuing_is_not_checked_again, test_a_timeout_under_load_retries_once,
-             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
-             test_a_quick_red_ends_the_check_before_the_long_run, test_a_stacked_unit_is_judged_on_its_own_commits,
+             test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_red_on_a_runner_and_then_alone_here_is_not_run_a_third_time, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
+             test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
              test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
