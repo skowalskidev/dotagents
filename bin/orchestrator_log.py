@@ -147,7 +147,10 @@ def terminals(ls: dict) -> list:
 
 def snapshot(path: str = LOG, ls: dict = None) -> list:
     if ls is None:
-        p = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=20)
+        try:
+            p = subprocess.run(["herdr-app", "ls"], capture_output=True, text=True, timeout=20)
+        except FileNotFoundError:
+            raise SystemExit("no Herdr app on this machine; the home machine takes the snapshot. Nothing recorded") from None
         if p.returncode:
             raise SystemExit("herdr-app ls failed; nothing recorded")
         ls = json.loads(p.stdout)

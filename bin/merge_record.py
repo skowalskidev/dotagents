@@ -422,15 +422,16 @@ def my_role(repo):
     return role, role == "orchestrator" and me["address"] in live["tops"] and me.get("scope") == "project" and same, profile
 
 
-def terminal_session(address):
-    """The Claude session that runs in this terminal now, or "" when it cannot be read (another host, no such program)."""
+def terminal_session(address, homes=()):
+    """The Claude session that runs in this terminal now, or "" when it cannot be read (another host, no such program).
+    HOMES: session folders of other logins, for a caller that must find a chat on any of them."""
     import machine_allocator
     import session_park
     import subprocess
     try:
         got = machine_allocator.run_hc(["hc", "get", address, "--json"], capture_output=True, text=True, timeout=5)
         pid = json.loads(got.stdout)["pid"] if got.returncode == 0 else 0
-        return session_park.claude_session([pid, *session_park.descendants(pid)])[0] or "" if pid else ""
+        return session_park.claude_session([pid, *session_park.descendants(pid)], homes)[0] or "" if pid else ""
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return ""
 
@@ -594,7 +595,7 @@ def his_stop(repo, pr, cwd):
         waiting = "" if hold else next(filter(None, (decision_ledger.stop_waiting(f, pr, repo) for f in folders)), "")
     except (Exception, SystemExit) as failed:  # "no hold" and "nobody could read his holds" are not the same answer
         return f"his holds could not be read, run it again ({type(failed).__name__})"
-    if waiting and decision_ledger.mixed(waiting):
+    if waiting and (decision_ledger.mixed(waiting) or decision_ledger.takes_back(waiting)):
         return f'his words "{waiting[:120]}" are being read, run it again in 20 s'
     if waiting:
         return f'he said "{waiting}" just now. His "go" or "merge it" in that chat lifts it'
@@ -612,7 +613,7 @@ def his_stop(repo, pr, cwd):
         ends = f'; a new "merge #{pr or "N"}" of his ends the wait'
         if hold.get("asked"):
             return f'nobody could tell whether his words "{words}" stop it. Read them in the chat he typed them in, and ask him if they leave it open{ends}'
-        return f'his words "{words}" are being read: no model answered yet whether they stop it, and it is asked again every five minutes. Run it again then{ends}'
+        return f'his words "{words}" are being read: no model answered yet whether they stop it, and it is asked again by itself. Run it again in five minutes{ends}'
     over = ", which holds every merge here" if hold.get("every") else ""
     again = f'a new "merge #{pr or "N"}" of his'
     lift = (f'His "go" or "merge it" in the chat where he said it lifts it, and so does {again}' if hold.get("stop")

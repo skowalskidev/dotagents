@@ -37,7 +37,7 @@ behind="$(git -C "$cwd" rev-list --count "HEAD..$main_ref" 2>/dev/null || echo 0
 [ "$behind" -ge 10 ] 2>/dev/null || exit 0
 
 branch="$(git -C "$cwd" rev-parse --abbrev-ref HEAD 2>/dev/null || echo '?')"
-msg="WORKTREE FRESHNESS: this worktree's branch ($branch) is $behind commits behind $main_ref. It was created from an older HEAD and main has moved on. Before building, bring it current — 'git merge $main_ref' (or rebase) — so you are not working on a stale base (parts that only exist on $main_ref will look missing, and tests against them will fail)."
+msg="WORKTREE FRESHNESS: $branch is $behind commits behind $main_ref; what is only on $main_ref looks missing here."
 
 # Emit as SessionStart additionalContext (same shape as session-identity.sh).
 printf '{"hookSpecificOutput":{"hookEventName":"SessionStart","additionalContext":%s}}\n' \

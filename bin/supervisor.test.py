@@ -169,6 +169,7 @@ class OverdueRowsAcrossRoots(Base):
         rows+=[report('has-an-owner','READY #2001'),dict(t='block',id='has-an-owner',ts=10001,evidence='look at the page',reason='look at the page',owner='t1')]
         (self.root/self.ob.STORE).write_text(''.join(json.dumps(r)+'\n' for r in rows))
         with mock.patch.dict(os.environ,{'OBLIGATIONS_PR_STATES':json.dumps(states),'OBLIGATIONS_LIVE':json.dumps(live)}), \
+             mock.patch.object(self.ob,'origin_repo',return_value=('o','r')), \
              mock.patch.object(self.ob,'_decisions',return_value=[{'pr':'2002'}]):
             self.assertEqual(self.ob.settle_reports(self.root,11000),2)
             self.ob._decisions.return_value=[]
@@ -176,7 +177,7 @@ class OverdueRowsAcrossRoots(Base):
             self.assertEqual(self.ob.settle_reports(self.root,11000),0)
         state=self.ob.store_state(self.root)[0]
         self.assertEqual({i for i,r in state.items() if r['state']=='closed'},{'both-ended','link-only','sender-gone','ordered'})
-        self.assertIn('#2001 merged, #2002 closed',state['both-ended']['evidence'])
+        self.assertRegex(state['both-ended']['evidence'],r'#2001 merged [^,]+, #2002 closed ')
         self.assertIn('box/t9 ended',state['sender-gone']['evidence'])
 
     def test_a_removal_by_hand_is_proven_only_by_a_look_on_every_machine(self):
@@ -396,6 +397,14 @@ class OverdueRowsAcrossRoots(Base):
             self.passing(10100+agent_roles.SILENT_S,send=send)
         self.assertEqual(sent,['area:fixture:pr-checks'])
 
+    def test_only_what_the_orchestrator_has_counts_as_delivered(self):
+        import agent_roles
+        for code,want in ((0,True),(2,'pending'),(agent_roles.KEPT,'pending'),(4,False)):
+            with self.subTest(code),mock.patch.object(agent_roles,'profile_here',return_value=('work',True)), \
+                 mock.patch.object(agent_roles,'find',return_value={'address':'home/t1'}), \
+                 mock.patch.object(agent_roles,'send',return_value=(code,'a line')),mock.patch.object(sv,'run',return_value=(0,str(self.root))):
+                self.assertEqual(sv.overdue_send(self.root,'text'),want)
+
     def test_an_area_summary_is_sent_to_that_lead_and_wakes_nobody(self):
         import agent_roles
         with mock.patch.object(agent_roles.boundaries,'profiles',return_value={'work':{}}), \
@@ -405,6 +414,16 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(typed.call_args.args[1],'sub-orchestrator')
         self.assertEqual((typed.call_args.kwargs['area'],typed.call_args.kwargs['target_profile'],typed.call_args.kwargs['wake']),
                          ('pr-checks','work',False))
+
+    def test_a_list_for_the_config_lead_alone_waits_when_there_is_none(self):
+        import agent_roles
+        for live in (True, False):
+            found=lambda roles,name,**kw: {'address':'t9'} if name=='orchestrator' or live and kw.get('scope')=='config' else None
+            with mock.patch.object(agent_roles,'load',return_value={}),mock.patch.object(agent_roles,'profile_here',return_value=('fixture',True)), \
+                 mock.patch.object(agent_roles,'find',side_effect=found),mock.patch.object(agent_roles,'send',return_value=(0,'t9')) as typed, \
+                 mock.patch.object(sv,'run',return_value=(0,str(self.root))), mock.patch.dict(os.environ,{'AGENT_HOME':str(self.root)}):
+                self.assertEqual(sv.overdue_send(self.root,'rows',self.ob.CONFIG_LEAD),live)
+            self.assertEqual([(c.args[1],c.kwargs.get('scope')) for c in typed.call_args_list],[('sub-orchestrator','config')] if live else [])
 
     def test_what_falls_due_after_a_merge_goes_to_that_role_and_with_none_live_the_orchestrator_is_told_to_start_it(self):
         import agent_roles

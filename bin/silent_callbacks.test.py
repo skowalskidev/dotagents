@@ -22,26 +22,25 @@ import worker_liveness
 
 
 class Callbacks(unittest.TestCase):
-    def test_heartbeat_failure_is_logged_and_cannot_skip_the_unanswered_human_hold(self):
+    def test_heartbeat_failure_is_logged_and_cannot_skip_the_records(self):
         payload=dict(hook_event_name='Stop',session_id='fixture',cwd='/fixture')
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':''}))
             heartbeat=stack.enter_context(patch.object(config_branches,'heartbeat',side_effect=RuntimeError('fixture')))
             import config_events
             journal=stack.enter_context(patch.object(config_events,'record_hook_error'))
-            for name,value in (('capture_pr_question',None),('needs_driver',False),('promise_note',None),('unanswered_input','fixture-human'),('quiet_context','fresh')):
+            for name,value in (('capture_pr_question',None),('needs_driver',False),('promise_note',None)):
                 stack.enter_context(patch.object(obligations,name,return_value=value))
             import outcome_verification
             import pr_status
             stack.enter_context(patch.object(outcome_verification,'completion_problem'))
-            stack.enter_context(patch.object(pr_status,'record_sent'))
-            feedback=stack.enter_context(patch.object(prompt_hook,'stop_feedback',return_value='unanswered human hold'))
-            self.assertEqual(obligations.hook(payload),'unanswered human hold')
+            records=stack.enter_context(patch.object(pr_status,'record_sent'))
+            self.assertEqual(obligations.hook(payload),'')
             heartbeat.assert_called_once()
             journal.assert_called_once()
             self.assertEqual(journal.call_args.args[0],'bin/obligations.py')
             self.assertIsInstance(journal.call_args.args[1],RuntimeError)
-            feedback.assert_called_once()
+            records.assert_called_once()
 
     def test_delegated_workers_do_not_refresh_branch_ownership(self):
         with patch.dict(os.environ,{'AGENT_DELEGATED_WORKER':'1'}), patch.object(config_branches,'heartbeat') as heartbeat:

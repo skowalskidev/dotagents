@@ -1,17 +1,7 @@
-# Every session is a gauntlet session
+# One record per session
 
-`.context/<slug>-plan.md` is the ONE gauntlet file and task record. A delegated
-worker (`AGENT_DELEGATED_WORKER=1`) writes none of it and returns results.
-
-**DO run `python3 ~/.agents/bin/workflow-dashboard.py init --root .` on the first task-bearing
-prompt, then fill its skeleton from the actual request and existing authorization.**
-On every user message, capture asks and standing policies first. Keep unfinished work. Standing orders:
-`references/planning-and-tracking.md`; reconciliation: `references/workflow-loops.md`.
-Default to current execution, judge off (on for a design-match ask, `references/workflow-loops.md`),
-without re-locking authorized work.
-Keep it current after every transition across ALL workstreams; build its page only when Simon asks. Absorb per-task plans into it.
-
-Details: `references/planning-and-tracking.md`, `rules/process.md`.
-
-TEST: every actionable ask maps to a persistent item and outcome; zero asks disappear after a tangent,
-restart or compaction. At any check-in, one active plan, `updatedAt` ≥ the latest transition.
+Goal: nothing he asked is lost over a tangent, a restart or a compaction. Keep one current record,
+`.context/<slug>-plan.md` (`python3 ~/.agents/bin/workflow-dashboard.py init --root .`), sized to the job: every ask and
+standing order goes in when it comes and stays until it is done, across all work in flight. A second plan or a stale one is how asks get lost.
+Build its page only when he asks. A delegated worker (`AGENT_DELEGATED_WORKER=1`) writes none of it and returns results.
+How: `references/planning-and-tracking.md`, `references/workflow-loops.md`.

@@ -22,6 +22,8 @@ import time
 import uuid
 from unittest.mock import patch
 from pathlib import Path
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE = ROOT / "bin" / "decision_ledger.py"
@@ -87,8 +89,11 @@ def prs(*rows) -> None:
     PRS.write_text(json.dumps([{"number": int(n), "title": t, "headRefName": b} for n, t, b in rows]))
 
 
+NOTHING = {"ok": False, "reason": "none", "data": {"decisions": [], "numbers": []}}  # the model answers, and finds no order and no hold
+
+
 def stub(table: dict) -> None:
-    STUB.write_text(json.dumps(table))
+    STUB.write_text(json.dumps({**table, "decision-extract": table.get("decision-extract", NOTHING)}))
 
 
 # Execute the actual foreground receipt capture, then drain its worker synchronously in fixtures.
@@ -103,7 +108,11 @@ sys.stdin=io.StringIO(raw)
 result=decision_ledger.main(["hook"])
 if result==0 and event in ("UserPromptSubmit","SessionStart"):
     sys.stdin=io.StringIO(raw)
+    decision_ledger.hand_over=lambda root: None
     result=decision_ledger.main(["refresh"])
+    root=decision_ledger.root_of(json.loads(raw).get("cwd"))
+    if decision_ledger.words_waiting(root):  # a slow machine: the reader it would start reads here
+        decision_ledger.drain_waiting(root,decision_ledger.open_prs(root))
 sys.exit(result)
 """,str(ENGINE)]
 
@@ -192,7 +201,7 @@ def order_binding(env: dict, dl) -> None:
     dl.append(PROJECT, {"t": "decision", "id": "exp01809", "session": "s1", "action": "merge", "kind": "explicit",
                         "target": "1809", "target_text": "", "exclude": [], "condition": "now", "quote": "merge #1809",
                         "supersedes": [], "open_before": ["1809"], "head": ""})
-    stub({"decision-extract": "error"})
+    stub({})
     prompt(env, "wait i didn't tell you to merge them all")
     state = dl.replay(PROJECT)
     check(state["bare0001"]["status"] == "cancelled", "the retraction did not cancel the bound 'merge v' order")
@@ -432,7 +441,8 @@ def merge_orders_not_lost(env: dict, dl) -> None:
         {"type": "text", "text": "All good.\n\n" + closing}]}}) + "\n")
     before = len(dl.replay(project))
     say("you're still not providing links alywas " + quoted, transcript=str(tpath))
-    check(len(dl.replay(project)) == before, f"(1b) the quoted closing line was logged: {list(dl.replay(project).values())[before:]}")
+    logged = [d for d in list(dl.replay(project).values())[before:] if d.get("kind") != "unread"]  # no model answers here: an open order waits
+    check(not logged, f"(1b) the quoted closing line was logged: {logged}")
 
     # (a) every form he types logs one order per PR, with its condition.
     sk = ("<command-message>sk:ship-full-detailed-workflow</command-message>\n<command-name>/sk:ship-full-detailed-workflow"
@@ -1548,12 +1558,24 @@ def test_each_number_takes_the_word_beside_it(dl):
         got, notes, asked, waiting = read(text, [])
         check((got["101"], got["102"], notes) == (*want, 0), f"no model answered, {text}: {got}, {notes}")
         check(asked == (1 if want == (order, order) else 2), f"asked {asked} times: {text}")
+    for text in ("merge 101 at 5", "merge 101 in 5", "merge #101 in 5", "merge 101, 30 dec", "merge 101 30/12", "merge 101 17:00", "merge 101 and 102 in 5"):
+        got, _, _, waiting = read(text, [])
+        check(got["102" if "102" in text else "101"] == held and waiting["101"], f"the time beside the merge was lost, {text}: {got}")
+        check(read(text, [says(("101", "none", "merge"), ("102", "none", "merge"))])[0]["101"][0] != "now", f"ordered at once against the reading: {text}")
+    for text, when in (("merge 101 in 5", "in 5"), ("merge 101, 30 dec", "30 dec"), ("merge 101 tomorrow", "tomorrow")):
+        got = read(text, [says(("101", "condition", when))])[0]
+        check(got["101"] == (when, False, True), f"the time is not kept as his condition, {text}: {got}")
+    check(all(dl.says_when(t) for t in ("merge 101 in 5", "merge #101 at 17:00", "merge 101 tonight")) and not any(
+        dl.says_when(t) for t in ("merge 101 and 102 please", "merge 101 when ready", "1. merge 101\n2. merge 102", "merge #12 thanks")), "the model is told of a time where there is none, or not told")
+    for text in ("1. merge 101\n2. merge 102", "merge #101 and #102", "merge https://github.com/o/shop/pull/101 and https://github.com/o/shop/pull/102"):
+        got = read(text, [])[0]
+        check((got["101"], got["102"]) == (order, order), f"plain orders wait: {text}: {got}")
     got, notes, _, _ = read("sorry https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close", [says(("101", "none", "sorry"))])
     check(got["101"][0] == dl.FINISH_LINE and notes == 0, f"a finish line was recorded and the chat was told that no order was: {got}")
     for answers in ([says(), says()], []):
         got, notes, _, _ = read("sorry https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close", answers)
         check(got["101"][0] == dl.FINISH_LINE and notes == 0, f"a finish line the answer left out was held: {got}")
-    for text in ("ok merge 101 and 102 please", "merge 101 102 when ready", "don't merge 101, 200 tests fail", "hold 101 until morning", "merge https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close"):
+    for text in ("ok merge 101 and 102 please", "merge 101 102 when ready", "don't merge 101, 200 tests fail", "merge https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close"):
         with patch.object(dl, "verdicts", side_effect=AssertionError("read by the model: " + text)):
             read(text, [says()])
 
@@ -1682,10 +1704,11 @@ def test_no_receipt_is_left_without_a_reader(dl):
             types(101)
             if case.startswith("typed"):
                 with patch.object(dl, "record", side_effect=lambda *a, **k: (types(102) if "#101" in a[1]["prompt"] else None, read(*a, **k))):
-                    with patch.object(dl, "_HOOK_DEADLINE", dl.time.monotonic() + 11):
+                    with patch.object(dl, "_HOOK_DEADLINE", dl.time.monotonic() + 11), patch.object(dl, "hand_over") as hands:
                         dl.drain_intakes(root, [])
-                    check([d["pr"] for d in dl.replay(root).values()] == ["101"] and len(list(folder.glob("*.json"))) == 1,
-                          "a hook's reader has no time left for what he types meanwhile: it stays queued")
+                    waits = len(list(folder.glob("*.json")))
+                    check([d["pr"] for d in dl.replay(root).values()] == ["101", "102"][:2 - waits] and hands.call_count == waits,
+                          "what he types while a hook's reader works is read or stays queued for the next reader, never dropped")
                     dl.drain_intakes(root, [])
             elif case.startswith("the reader"):
                 types(102)
@@ -1703,6 +1726,220 @@ def test_no_receipt_is_left_without_a_reader(dl):
             check(got == want and len(list(folder.glob("*.json"))) == 2 - len(want), f"{case}: {got} were read")
 
 
+def test_a_message_goes_only_after_it_was_read(dl):
+    """30 Dec 2026: with 5 s per answer and three merges ahead, the hook's reader took his fourth message too, had no time left for the
+    model, found nothing and deleted it: "yes do it" under "Shall I merge #104?" was no order, "actually dont, …" no hold."""
+    from unittest.mock import patch
+    import fcntl
+    import haiku_judge
+    import monitoring_only
+    prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102", "103", "104")]
+    said = {"yes do it": ("merge", "104"), "ok go": ("merge", "104"), "actually dont, the button is broken": ("hold", "")}
+    @contextlib.contextmanager
+    def chat():
+        clock, asked, took = [1000.0], [], []
+        def judge(kind, data, timeout=None):
+            asked.append(data["message"])
+            clock[0] += min(took[0], timeout)
+            if took[0] > timeout:
+                return dict(ok=None, reason="late", source="model")
+            action, target = said.get(data["message"], ("", ""))
+            return dict(ok=bool(action), source="model", data=dict(decisions=[dict(action=action, target=target, target_text="", quote=data["message"], condition="now", exclude=[], supersedes=[])] if action else []))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
+                patch.object(haiku_judge, "judge", side_effect=judge), patch.object(dl.time, "monotonic", side_effect=lambda: clock[0]), patch.object(dl.time, "sleep"), \
+                patch.object(dl, "prior_reply", return_value="Shall I merge #104?"), patch.object(dl, "hand_over", create=True) as hands:
+            root = Path(tmp)
+            def types(text):
+                path = root / "s1.jsonl"
+                with path.open("a") as out:
+                    out.write(json.dumps(dict(type="user", sessionId="s1", timestamp=dl.now(), promptSource="typed", origin=dict(kind="human"), message=dict(role="user", content=text)), separators=(",", ":")) + "\n")
+                dl.capture_intake(root, dict(session_id="s1", transcript_path=str(path), prompt=text))
+            def reads(seconds, hook=False):
+                took[:] = [seconds]
+                with patch.object(dl, "_HOOK_DEADLINE", clock[0] + 11 if hook else None):
+                    return dl.drain_intakes(root, prs) if hook else dl.drain_waiting(root, prs)
+            yield root, types, reads, clock, asked, hands, lambda: [(d["action"], d["pr"]) for d in dl.replay(root).values()]
+    merges = ["merge #101", "merge #102", "merge #103"]
+    for text, want in said.items():
+        for when in ("before the reader starts", "while it reads"):
+            with chat() as (root, types, reads, clock, asked, hands, rows):
+                late = [] if when.startswith("before") else [text]
+                for line in merges + [text] * (not late):
+                    types(line)
+                def record(*args, real=dl.record, **more):
+                    if late:
+                        types(late.pop())
+                    return real(*args, **more)
+                with patch.object(dl, "record", side_effect=record):
+                    reads(5, hook=True)
+                check(dl.words_waiting(root) and hands.call_count == 1 and text not in asked, f'"{text}", typed {when}, was taken with no time for the model: {rows()}')
+                reads(5)
+                check(want in rows() and not dl.words_waiting(root), f'"{text}", typed {when}, was never read: {rows()}')
+        with chat() as (root, types, reads, clock, asked, hands, rows):
+            for line in (*merges, text):
+                types(line)
+            reads(99)  # the model answers nobody
+            for _ in range(9):
+                dl.retry_unextracted(root, 2)
+            check(len(dl.signed_rows(root, ("unextracted",))) == 1 and not dl.signed_rows(root, ("lost", "extract_try")) and want not in rows(), f'"{text}": a failed call counted as nothing in it: {rows()}')
+            with patch.object(dl, "sync_in_background") as watch:
+                dl.retry_sync(root)
+            reads(1)
+            with patch.object(dl, "now", return_value=(dl.dt.datetime.now(dl.dt.timezone.utc) + dl.dt.timedelta(minutes=5)).isoformat()), patch.object(dl, "sync", return_value=[]), \
+                    patch.object(dl, "root_of", return_value=root), contextlib.redirect_stdout(io.StringIO()):
+                dl.main(["sync", "--root", str(root)])
+            check(watch.called and want in rows(), f'"{text}": the watch did not read it again: {rows()}')
+    with chat() as (root, types, reads, clock, asked, hands, rows):
+        short = ["ok go", "yes to the second", "ok later", "yes do it"]
+        for text in short:
+            types(text)
+        reads(5, hook=True)
+        check(asked == short[:1] and dl.words_waiting(root), f"four short answers waited, and with time for one the hook's reader took {asked}")
+        reads(5)
+        check(list(dict.fromkeys(asked)) == short and not dl.words_waiting(root) and not dl.unextracted(root)[0], f"of four short answers these were read: {asked}")
+    with chat() as (root, types, reads, clock, asked, hands, rows):
+        text = "yes do it too https://github.com/o/shop/pull/101 /sk:ship-finish-line-merge-or-close"
+        said[text] = ("merge", "101")
+        types(text)
+        reads(99)
+        reads(1)
+        dl.retry_unextracted(root, 60)
+        check(len(asked) == 2 and rows() == [("merge", "101")], f"the words beside a number were not read again, or it was ordered twice: {asked}, {rows()}")
+    with chat() as (root, types, reads, clock, asked, hands, rows):
+        types("merge #101")
+        with patch.object(dl, "record", side_effect=lambda *a, **k: (record.call_count < 20 and types("merge #102"), clock.__setitem__(0, clock[0] + 30))) as record:
+            reads(1)
+        check(2 <= record.call_count <= 6 and hands.call_count == 1 and dl.words_waiting(root), f"a steady stream kept the lock: {record.call_count}, handed over {hands.call_count}")
+    with chat() as (root, types, reads, clock, asked, hands, rows):
+        types("merge #101")
+        with (root / ".context" / "decision-intake" / ".next").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX)
+            reads(1)
+            check(not asked and dl.words_waiting(root), "a second one waits beside the one that waits")
+        reads(1)
+        check(asked and not dl.words_waiting(root), "the place of the waiting reader stays taken")
+
+
+def test_a_yes_without_details_is_no_reading(dl):
+    """30 Dec 2026: "he holds all merging" came back with no decision in it, and his words counted as read."""
+    from unittest.mock import patch
+    import haiku_judge
+    row, each = dict(action="hold", target="101", quote="x"), dict(n="101", verdict="none", words="x")
+    for answer, asked, failed in (({"ok": True}, {}, True), ({"ok": True, "data": {"decisions": []}}, {}, True), ({"ok": True, "data": {"decisions": [row]}}, {}, False),
+                                  ({"ok": False}, {}, False), ({"ok": False, "data": {"decisions": []}}, {}, False), ({"ok": None}, {}, True),
+                                  ({"ok": False, "data": {"numbers": [each]}}, {"numbers": ["101"]}, False)):
+        with patch.object(haiku_judge, "judge", return_value={"reason": "r", "source": "model", **answer}):
+            check(dl._extract({"message": "better leave all merging until i am back", **asked})[1] is failed, f"{answer} counts as {'a reading' if failed else 'no answer'}")
+
+
+def test_a_hold_and_an_order_stand_at_their_real_moments(dl):
+    """30 Dec 2026: rows sorted by their time alone let a hold dated earlier than an order that stood before it in the record pass."""
+    from unittest.mock import patch
+    import datetime as dt
+    import monitoring_only
+    noon = dt.datetime(2026, 12, 20, 12, 0, 0).astimezone()
+    forms = {"naive": lambda t: t.replace(tzinfo=None).isoformat(), "offset": lambda t: t.astimezone(dt.timezone(dt.timedelta(hours=7))).isoformat(),
+             "far offset": lambda t: t.astimezone(dt.timezone(dt.timedelta(hours=-8))).isoformat(), "utc": lambda t: t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    def held(*rows):
+        """Is #101 held by these rows (ledger, action, time, late)? In the order of the record."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"):
+            roots = [Path(tmp) / n for n in "ab"]
+            for i, (where, action, ts, late) in enumerate(rows):
+                dl.append(roots[where], {"t": "decision", "id": f"r{i}", "session": "s1", "action": action, "target": "101", "target_text": "", "exclude": [], "condition": "now",
+                                         "quote": f"{action} #101", "supersedes": [], "open_before": [], "head": "", "ts": ts, **({"late": True} if late else {})})
+            return bool(dl.his_stop(roots, "o/shop", "101"))
+    minute = dt.timedelta(minutes=1)
+    for a, b in (("naive", "utc"), ("utc", "naive"), ("offset", "far offset"), ("far offset", "utc"), ("naive", "offset")):
+        one, other = forms[a], forms[b]
+        for late in (False, True):
+            for hold, order in ((0, 1), (1, 0)):
+                check(held((hold, "hold", one(noon), late), (order, "merge", other(noon + minute), False)) is False, f"a hold ({a}) a minute before the order ({b}), late={late}, holds")
+                check(held((order, "merge", other(noon), False), (hold, "hold", one(noon + minute), late)) is True, f"a hold ({a}) a minute after the order ({b}), late={late}, holds nothing")
+                check(held((order, "merge", other(noon), False), (hold, "hold", one(noon), late)) is True, f"a hold ({a}) of the same second as the order ({b}), late={late}, holds nothing")
+        check(held((0, "merge", other(noon), False), (0, "hold", one(noon), True)) is True, f"a late hold ({a}) of the same second, same record ({b}), holds nothing")
+        check(held((0, "merge", other(noon + minute), False), (0, "hold", one(noon), True)) is False, f"a hold ({a}) read late beats his newer order ({b})")
+    now = dt.datetime.now().replace(microsecond=0)
+    for ts in ("", "2026-13-40T99:00:00"):
+        for late in (False, True):
+            check(held((0, "merge", now.isoformat(), False), (0, "hold", ts, late)) and held((0, "merge", now.isoformat(), False), (1, "hold", ts, late))
+                  and held((1, "merge", now.isoformat(), False), (0, "hold", ts, late)), f"a hold with the time {ts!r}, late={late}, sinks to the oldest place")
+    old = (now - dt.timedelta(days=20)).isoformat(timespec="seconds")
+    check(held((0, "merge", now.isoformat(), False), (0, "hold", old, False)), "a hold behind an order in the record holds nothing, for its older date")
+    check(not held((0, "hold", old, False), (0, "merge", now.isoformat(), False)), "an order after an old hold is held")
+
+
+def test_words_read_late_never_beat_his_newer_ones(dl):
+    """30 Dec 2026: "hold all" typed while the model was dead held at once; after his "merge 101" the watch read it again and held everything."""
+    from unittest.mock import patch
+    import datetime as dt
+    import monitoring_only
+    prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102", "104")]
+    def run(*typed, answers=None, minutes=5, passes=1, reply="Shall I merge #104?"):
+        """After his messages with the model dead, and passes of the watch with these answers {text: (action, target)}: (free numbers, orders, questions, kept words, texts read)."""
+        clock, shown = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)], []
+        def reads(data, timeout=0):
+            shown.append(data["message"])
+            if not answers:
+                return {}, True
+            action, target = answers.get(data["message"], ("", ""))
+            return {"ok": True, "data": {"decisions": [dict(action=action, target=target, target_text="", quote=data["message"], condition="now")] if action else [],
+                                         "numbers": [dict(n=n, verdict="hold" if action in ("hold", "cancel") else "none", words=data["message"]) for n in data.get("numbers") or []]}}, False
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
+                patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
+                patch.object(dl, "prior_reply", return_value=reply), patch.object(dl, "_extract", return_value=({}, True)) as model, patch("obligations.product_inventories", return_value=[]):
+            root, path = Path(tmp), Path(tmp) / "s1.jsonl"
+            for text in typed:
+                clock[0] += dt.timedelta(seconds=30)
+                with path.open("a") as out:
+                    out.write(json.dumps(dict(type="user", sessionId="s1", timestamp=clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"), promptSource="typed", origin=dict(kind="human"),
+                                              message=dict(role="user", content=text)), separators=(",", ":")) + "\n")
+                dl.capture_intake(root, dict(session_id="s1", transcript_path=str(path), prompt=text))
+                dl.drain_intakes(root, prs)
+            model.side_effect = reads
+            for _ in range(passes):
+                clock[0] += dt.timedelta(minutes=minutes)
+                dl.retry_unextracted(root, 60, dl.WORDS_AGAIN_S)
+                dl.read_again(root)
+            state, lost = dl.replay(root), []
+            dl._replay(root, lost_notices=lost)
+            orders = sorted(d["pr"] for d in state.values() if d["action"] == "merge" and d["status"] == "pending")
+            return ([n for n in orders if not dl.his_stop([root], "o/shop", n)], orders, [r["reason"] for r in dl.signed_rows(root, ("unproven",))],
+                    [e["data"]["message"] for e in dl.unextracted(root)[0].values()], shown, lost)
+    for stop in ("hold all", "stop all merges", "dont merge anything", "pause all merges", "hold off on merging for now, i want to look first"):
+        answers = {stop: ("hold", "")}
+        for newer in ("merge 101", "resume merging"):  # what the rules made of them, before any late reading, stands
+            first, got = run("merge 101", stop, newer, passes=0), run("merge 101", stop, newer, answers=answers)
+            check(got[0] == first[0] and (newer != "merge 101" or got[0] == ["101"]), f'"{stop}", read after his "{newer}", holds #101 again: {first[:2]}, {got[:4]}')
+        got = run("merge 101", "merge 102", stop, "merge 101", answers=answers)
+        check(got[0] == ["101"], f'"{stop}": his newer order of #101 freed another one, or not itself: {got[:4]}')
+        check(run("merge 101", stop, answers=answers)[0] == [], f'"{stop}" with nothing newer holds nothing')
+    for stop in ("better leave all merging until i am back at my desk", "actually dont, the button is broken", "ok so no merge for any of them before monday"):
+        for target in ("", "101"):
+            got = run("merge 101", stop, "merge 101", answers={stop: ("hold", target)})
+            check(got[0] == ["101"], f'"{stop}" (#{target}), read after his newer order, holds #101 again: {got[:4]}')
+        got = run(stop, "merge 101", "merge 102", answers={stop: ("hold", "")})
+        check(got[0] == ["101", "102"], f'"{stop}", read after two newer orders, holds them: {got[:4]}')
+    for text in ("can you look at #102 again?", "not #102"):
+        got = run("merge 101", text)
+        check(got[0] == ["101"], f'"{text}" names another number and holds #101: {got[:4]}')
+    check("hold all" not in run("merge 101", "hold all")[3], "a stop the rules carried out is kept for a reading")
+    for text in ("actually dont, the button is broken", "actually dont do #101", "dont do that one, the button is broken on my phone since monday", "please not 101"):
+        for answers in (None, {text: ("hold", "101")}):
+            got = run("merge 101", text, answers=answers)
+            check(got[0] == [], f'"{text}" does not hold #101 ({"answered" if answers else "no answer"}): {got[:4]}')
+    yes = {"yes do it": ("merge", "104")}
+    check(run("yes do it", answers=yes)[1] == ["104"], "a yes read after five minutes orders nothing")
+    for minutes in (40, 6 * 60):
+        got = run("yes do it", answers=yes, minutes=minutes)
+        check(got[1] == [] and len(got[2]) == 1 and "30 min" in got[2][0], f"a yes read {minutes} min later is no question: {got[:4]}")
+    many = ["ok go", "yes to the second", "ok later", "yes do it"]
+    check(run(*many, answers={"-": ("", "")})[4][:4] == many, "the newest is read first")
+    got = run(*many, "ok thanks", "go on with the list", passes=8)
+    check([e["message"] for e in got[5]] == many, f"told as unread: {[e['message'] for e in got[5]]}")
+    got = run("merge 101", "ok thanks", "go on with the list")
+    check(got[0] == ["101"], f"thanks hold an order while the model is dead: {got[:4]}")
+
+
 def test_his_later_word_wins_over_a_late_answer(dl):
     """30 Dec 2026: "merge #101 dont wait for me" got no answer, he typed "don't merge anything", and the late answer still ordered #101.
     The words kept as `unextracted` did the same, with the time of the reading instead of the typing."""
@@ -1712,7 +1949,7 @@ def test_his_later_word_wins_over_a_late_answer(dl):
     prs = [dict(number="101", title="t", branch="b", head="h")]
     asks = "#101 is green and ready. Shall I merge #101?"
     mixed, answering = "merge #101 dont wait for me", "ok so do that ie automerge it"
-    down = {}, True
+    down, other = ({}, True), ("how's the build?", "add the export button")
     def answer(verdict="order"):
         return {"ok": True, "data": {"decisions": [dict(action="merge", target="101", target_text="", quote=answering, condition="now", exclude=[], supersedes=[])],
                                      "numbers": [dict(n="101", verdict=verdict, words="merge #101")]}}, False
@@ -1721,8 +1958,9 @@ def test_his_later_word_wins_over_a_late_answer(dl):
         clock, shown = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=1)], []
         with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
                 patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
-                patch.object(dl, "prior_reply", return_value=asks), patch.object(dl, "_extract", return_value=down) as model:
-            root = Path(tmp)
+                patch.object(dl, "prior_reply", return_value=asks), patch.object(dl, "_extract") as model:
+            root, usual = Path(tmp), lambda data, timeout=0: answer("none") if data["message"] in other else down
+            model.side_effect = usual
             def types(text, sid="s1", drain=True):
                 clock[0] += dt.timedelta(seconds=5)
                 chat = root / (sid + ".jsonl")
@@ -1748,7 +1986,7 @@ def test_his_later_word_wins_over_a_late_answer(dl):
             again()
             if when == "meanwhile":
                 again()
-            model.side_effect, model.return_value = None, down
+            model.side_effect = usual
             if stop and when == "after":
                 types(stop, session)
             dl.drain_intakes(root, prs)
@@ -1772,6 +2010,155 @@ def test_his_later_word_wins_over_a_late_answer(dl):
         check("how's the build?" in (run(first, "how's the build?", "drained")[3][0] or ()), "the model does not see what he typed after it")
     check(not run(mixed, "stop", "drained", verdict="hold")[0], "a late hold was dropped")
     check(run(mixed, None, "two passes")[1], "two passes at once lost the order")
+
+
+def test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl):
+    """30 Dec 2026: "no", "never mind" or "close #101" typed after a recorded order held nothing, and no model was asked about them."""
+    from unittest.mock import patch
+    import datetime as dt
+    import merge_record
+    import monitoring_only
+    prs = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102")]
+    down = {}, True
+    def says(**verdicts):
+        return {"ok": False, "data": {"decisions": [], "numbers": [dict(n=n[1:], verdict=v, words=w) for n, (v, w) in verdicts.items()]}}, False
+    @contextlib.contextmanager
+    def chat(*orders, answer=down):
+        """A project with these orders of his chat s1: (types, look, held numbers, lines to the chat, the model)."""
+        clock = [dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=9)]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""), \
+                patch.object(dl, "now", side_effect=lambda: clock[0].isoformat(timespec="seconds")), patch.object(dl, "open_prs", return_value=prs), \
+                patch.object(dl, "_extract", return_value=answer) as model, patch.object(merge_record, "_ledgers", side_effect=lambda repo, cwd: ([Path(cwd)], [Path(cwd)])), \
+                patch("obligations.product_inventories", return_value=[]):
+            root = Path(tmp)
+            def types(text, sid="s1", drain=True):
+                clock[0] += dt.timedelta(seconds=5)
+                path = root / (sid + ".jsonl")
+                if not text:
+                    return dl.drain_intakes(root, prs)
+                with path.open("a") as out:
+                    out.write(json.dumps(dict(type="user", sessionId=sid, timestamp=clock[0].strftime("%Y-%m-%dT%H:%M:%SZ"), promptSource="typed", origin=dict(kind="human"),
+                                              message=dict(role="user", content=text)), separators=(",", ":")) + "\n")
+                dl.capture_intake(root, dict(session_id=sid, transcript_path=str(path), prompt=text))
+                if drain:
+                    dl.drain_intakes(root, prs)
+            def look(minutes=5):
+                clock[0] += dt.timedelta(minutes=minutes)
+                dl.retry_unextracted(root)
+                return dl.read_again(root)
+            look.ordered = lambda: [n for n in ("101", "102") if any(d["pr"] == n and d["action"] == "merge" and d["status"] == "pending" for d in dl.replay(root).values())]
+            why = lambda: {n: w for n in ("101", "102") if (w := merge_record.his_stop("o/shop", n, tmp))}  # noqa: E731
+            for order in orders:
+                types(*order) if isinstance(order, tuple) else types(order)
+            model.reset_mock()
+            yield types, look, why, lambda: [e["line"] for e in dl.signed_rows(root, ("stop-note",))], model
+    phrases = {"no": "no", "never mind": "never mind", "close #101": "close #101", "no not 101": "not 101", "not that one": "not that one", "never that one": "never that one"}
+    for text, words in phrases.items():
+        with chat("merge #101") as (types, look, why, lines, model):
+            check(not why(), "fixture: the order is held already")
+            types(text, drain=False)
+            check("being read" in why().get("101", ""), f'"{text}" is not held before it is read: {why()}')
+            types("")
+            check("being read" in why().get("101", "") and model.called, f'"{text}" holds nothing while no model answers: {why()}')
+            model.return_value = says(n101=("hold", words))
+            look()
+            check("he said" in why().get("101", ""), f'read as a stop, "{text}" is no hold of his: {why()}')
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            model.return_value = says(n101=("none", words))
+            check(why() and look() and not why() and not lines(), f'"{text}", read as an answer to something else, still holds the order: {why()}, {lines()}')
+    with chat("merge #101", answer=says(n101=("none", "no"))) as (types, look, why, lines, model):
+        types("no")
+        check(model.call_count == 1 and model.call_args.args[0]["ordered"][0]["number"] == "101" and not why() and not lines(), "a no that was read as another answer holds the order")
+    with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+        types("no")
+        check(set(why()) == {"101", "102"} and len(lines()) == 1 and "#101, #102" in lines()[0], f"several open orders: {why()}, {lines()}")
+        model.return_value = says(n101=("none", "no"), n102=("hold", "no"))
+        look()
+        check(list(why()) == ["102"], f"the reading did not decide each order: {why()}")
+    with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+        types("close #101")
+        check(list(why()) == ["101"] and not lines(), f"a number holds more than its own order: {why()}")
+    with chat("merge #101", ("merge #102", "s2")) as (types, look, why, lines, model):
+        types("never mind")
+        check(list(why()) == ["101"], f"an order of another chat is held: {why()}")
+        for later in range(3):
+            look()
+        check(len(lines()) == 1 and "#101" in lines()[0] and "being read" in why()["101"], f"no line after the third try: {lines()}")
+        model.return_value = says(n101=("none", "never mind"))
+        look(5)
+        check(bool(why()), "asked every five minutes for ever")
+        look(30)
+        check(not why(), f"the hold did not end when a model came back: {why()}")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("yes do it")
+        check("being read" in why().get("101", ""), "a yes nobody read lets the open order through")
+        model.side_effect = lambda data, timeout=0: says(n101=("none", "yes")) if data.get("ordered") else ({"ok": True, "data": {"decisions": [dict(action="merge", target="102", quote="yes do it", condition="now")]}}, False)
+        with patch.object(dl, "keep", return_value=True), patch.object(dl, "binding_target", return_value="102"):
+            look()
+        check(not why() and look.ordered() == ["101", "102"], f"a yes nobody read at first is no order, or the one before it still waits: {why()}, {look.ordered()}")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("no")
+        types("hold it")
+        model.return_value = says(n101=("none", "no"))
+        look()
+        check(bool(why()), "a stop typed while the no waited was lost")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("no")
+        types("no the blue one")
+        model.side_effect = lambda data, timeout=0: says(n101=("none", "no"))
+        look()
+        check(not why() and not lines(), f"two answers to the agent's questions hold the order: {why()}")
+        types("no")
+        types("merge #101")
+        check(not why(), "his new order did not end the wait")
+    for text in ("merge #102", "/sk:ship-finish-line-merge-or-close 102", "merge #102, thanks"):
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            check(not why(), f'"{text}" beside no doubting word holds the order before it: {why()}')
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("hold 101 until morning")
+        check("being read" in why().get("101", "") and model.call_count == 2, "a hold the model reads anyway is lost when it does not answer")
+    with chat("merge #101", answer=({"ok": False, "data": {"decisions": []}}, False)) as (types, look, why, lines, model):
+        types("ok go blue")
+        check(model.call_count == 1 and not why(), "what the model answers as before is asked twice")
+        model.side_effect = lambda data, timeout=0: says(n101=("none", "header")) if data.get("ordered") else model.return_value
+        types("don't touch the header")
+        check(model.call_count == 3 and not why(), "a doubting word the first reading passes over is not asked about, or it holds the order after its reading")
+    for text in ("nah", "hang on", "wrong one", "undo that", "how's the build?", "is that not live yet?", "the header is fine, i just can't find it on my phone " * 60):
+        words = " ".join(text.split()[:2])
+        with chat("merge #101", answer=says(n101=("hold", words))) as (types, look, why, lines, model):
+            types(text, drain=False)
+            check(not why(), f'"{text[:40]}" holds before the model had its time')
+            types("")
+            check(model.call_count == 1 and "he said" in why().get("101", ""), f'"{text[:40]}" was not put to the model: {why()}')
+        with chat("merge #101", answer=({"ok": False, "data": {"decisions": [], "numbers": []}}, False)) as (types, look, why, lines, model):
+            types(text)
+            check(not why() and not lines(), f'"{text[:40]}", read and nothing found, holds the order: {why()}')
+        with chat("merge #101") as (types, look, why, lines, model):
+            types(text)
+            check("being read" in why().get("101", ""), f'"{text[:40]}" was not kept for a later reading')
+            model.return_value = says(n101=("none", words))
+            check(look() and not why() and not lines(), f'"{text[:40]}" holds the order after its reading: {why()}, {lines()}')
+    for text in ("no not 101", "close #101"):
+        with chat("merge #101", "merge #102") as (types, look, why, lines, model):
+            types(text, "s2")
+            check(list(why()) == ["101"], f'"{text}" from another chat: {why()}')
+    with chat("merge #101", answer=({"ok": True, "data": {"decisions": [dict(action="hold", target="101", quote="don't do that one", condition="")]}}, False)) as (types, look, why, lines, model):
+        types("don't do that one")
+        check(model.call_count == 1 and "101" in why(), f"a hold in the reading for orders is lost: {why()}")
+    with chat("merge #101", answer=({"ok": True, "data": {"decisions": [dict(action="merge", target="101", quote="ok merge it now", condition="now")]}}, False)) as (types, look, why, lines, model):
+        types("ok merge it now")
+        check(not why(), f"a new order holds the one before it: {why()}")
+    with chat("merge #101") as (types, look, why, lines, model), patch.object(dl, "not_his", return_value="an agent sent it"):
+        types("how's the build?")
+        check(not why(), "an agent's words hold his order")
+    with chat("merge #101") as (types, look, why, lines, model):
+        types("how's the build?", "s2")
+        check(not model.called and not why(), "words of another chat that name no number are read for this one's order")
+    with chat() as (types, look, why, lines, model):
+        types("no")
+        check(not model.called and not why(), "a no with no order open is put to the model")
 
 
 def rules_answer(dl):
@@ -3406,7 +3793,7 @@ def test_a_stop_word_that_names_nothing_holds_without_a_question(dl):
             before = len(asked)
             say(text)
             check(live() == ["731"], f"ordinary talk froze the order: {text!r}")
-            check(len(asked) == before + 1, f"{text!r} did not reach the model step")
+            check(len(asked) > before, f"{text!r} did not reach the model step")
             check(not dl.his_stop([root], "example/tooling", "731"), f"{text!r} stops the guard")
     for lift in ("go", "ok go on", "merge it", "continue", "Ok, go ahead."):
         with stop_chat(dl) as (root, say, live, asked, told):
@@ -3815,7 +4202,12 @@ def main() -> int:
     test_words_nobody_could_read_are_no_hold_of_his(dl)
     test_a_wait_reaches_every_machine_and_is_read_again(dl)
     test_no_receipt_is_left_without_a_reader(dl)
+    test_a_message_goes_only_after_it_was_read(dl)
+    test_a_yes_without_details_is_no_reading(dl)
+    test_a_hold_and_an_order_stand_at_their_real_moments(dl)
+    test_words_read_late_never_beat_his_newer_ones(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
+    test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)
     rules_answer(dl)
     test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)
@@ -3914,7 +4306,7 @@ def main() -> int:
 
     # 6. executed after the merge runs
     prs((B, "Banner label controls", "feature/banner-label"))
-    stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now")})
+    stub({"decision-extract:merge it": decision("merge", "merge it", target=B, condition="now"), "decision-extract": {"ok": False, "reason": "none", "data": {"decisions": []}}})
     check(f"#{B}" in replied(env, "yes merge it", f"PR #{B} is ready. Merge #{B} now?"), "a new bound merge was not delivered quietly")
     check(not prompt(env,"ok go"), "an unchanged merge reminder repeated on the next prompt")
     other = hook(env, {"hook_event_name": "UserPromptSubmit", "prompt": "ok im stepping away so ensure all gets done "
@@ -4074,8 +4466,7 @@ def main() -> int:
     before = (PROJECT / ".context" / "decisions.jsonl").read_text()
     hook(env, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(tpath),
                "prompt": said + "\n\nwhy does #1728 need a waiver at all?"})
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
-          "a pasted assistant reply logged merge orders")
+    check(decision_lines() == decision_lines(text=before), "a pasted assistant reply logged merge orders")
     hook(env, {"hook_event_name": "UserPromptSubmit", "session_id": "s1", "transcript_path": str(tpath),
                "prompt": "merge #1830"})
     check(any(d["pr"] == "1830" and d.get("kind") == "explicit" for d in dl.replay(PROJECT).values()),

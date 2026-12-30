@@ -29,6 +29,8 @@ message goes).
   agent_roles.py send  <role> [--cwd DIR] <message...>
                                  send to the live one, or start one with the message as its brief. Exit 3,
                                  typing nothing, when it is blocked on a dialog. Simon's view never moves.
+                                 A server has no Herdr app and starts nobody: there it goes to the role's agent above
+                                 the caller. Exit 5, KEPT: the home machine hands it over. Exit 4: not sent, not kept.
 
 The Orchestrator and Reviewer have no parent and a pane in their role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
@@ -226,8 +228,20 @@ def _terminals(*label):
     return json.loads(p.stdout)["terminals"]
 
 
+def has_app():
+    """Whether the Herdr app is on this machine. Only it can open a role's space; a server has none."""
+    try:
+        _run(["herdr-app", "ls"])
+        return True
+    except FileNotFoundError:
+        return False
+
+
 def _spaces():
-    p = _run(["herdr-app", "ls"])
+    try:
+        p = _run(["herdr-app", "ls"])
+    except FileNotFoundError:
+        raise SystemExit("agent_roles: no Herdr app on this machine, so no role agent starts here; `send` reaches the live one") from None
     return json.loads(p.stdout or "{}").get("spaces", []) if p.returncode == 0 else []
 
 
@@ -743,9 +757,38 @@ def to_repair_queue(message, profile):
         2, "NOT SENT: the config database gives no answer; send it again later")
 
 
+def above(role, profile):
+    """The live agent of this role of this profile over the calling terminal, or None. `hc ls` on a server shows no terminal of another
+    machine, but each parent's address leads there."""
+    import agent_door
+    at = os.environ.get("HC_TERMINAL_ID", "")
+    for _ in range(agent_door.CLIMB):
+        t = agent_door._get(at) if at else {}
+        labels, status = t.get("labels") or {}, t.get("status")
+        if (labels.get("role"), labels.get("profile"), labels.get("scope") or "project", t.get("state")) == (role, profile, "project", "live"):
+            return dict(t, agent=t.get("agent") or (status.get("app") if isinstance(status, dict) else None))
+        at = t.get("parent") or ""
+    return None
+
+
+KEPT = 5  # send()'s exit code for a text that waits for the home machine: on its way, not delivered
+
+
+def keep_for(role, profile, message, to=""):
+    """(exit code, line): the text is kept for whoever holds the role, and the home machine hands it over (bin/session-reaper.py
+    relay_lost). Nothing is promised for a text it could not find."""
+    import worker_liveness
+    me = os.environ.get("HC_TERMINAL_ID", "")
+    if me and worker_liveness.keep_marked(me, [dict(to=to or role, role=role, profile=profile, text=message, at=time.time())], or_none=True):
+        return KEPT, (f"KEPT: the {role} of {profile} could not be reached from this machine now. The home machine hands the text over, "
+                   "with a look every few minutes. Don't send it again")
+    return 4, (f"NOT SENT: the {role} of {profile} could not be reached from this machine, and the home machine would not find a kept text. "
+               "Write the whole report as your final message")
+
+
 def send(roles, role, cwd, message, argv=None, scope="project", area="", target_profile=None, wake=True, typed=False):
     """(exit code, line): the address it reached, or the blocked notice. It never moves Simon's view (2026-12-22).
-    wake=False starts nobody. typed=True: an agent wrote the message; exit code 4 when it was refused."""
+    wake=False starts nobody. typed=True: an agent wrote the message; exit code 4 when it was refused. KEPT is on its way, not delivered."""
     cwd = str(CONFIG) if scope == "config" else cwd
     profile, owner = profile_here(cwd)
     if target_profile is not None:
@@ -769,6 +812,11 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return to_repair_queue(message, profile)
     if not t and not wake:
         return 2, f"WAITING: no live {role}; nobody is started for this message"
+    if not t and role != SUB and not argv and not has_app():
+        t = above(role, profile)
+        if not t:
+            return keep_for(role, profile, message)
+    far = bool(t) and "/" in t["address"]
     if not t:
         with _one_at_a_time():
             t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
@@ -780,14 +828,20 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         kept = ""
         if typed:  # a program sends its own again; an agent's text goes out by itself (bin/session-reaper.py relay_lost)
             import worker_liveness
-            kept = " " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), [dict(to=t["address"], text=message, at=time.time())])
+            kept = " " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), [dict(
+                to=t["address"], text=message, at=time.time(), **(dict(role=role, profile=profile) if far else {}))])
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
                    f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.{kept}")
     else:
         from worker_liveness import dispatch
         result = dispatch(t['address'], message, **({"typed": True} if typed else {}))
         if result.get('refused'):
+            if typed and result.get('held'):
+                import worker_liveness
+                return 4, result['next'] + ' ' + worker_liveness.keep_sent([(t['address'], message)])
             return 4, result['next']
+        if far and not result['delivered'] and not result.get('pending'):
+            return keep_for(role, profile, message, t['address'])
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]

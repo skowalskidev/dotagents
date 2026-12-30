@@ -1,6 +1,6 @@
 ---
 name: ship-update-pr
-description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, defer main integration to final merge prep, re-capture a before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
+description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, join main only for a finished build or at final merge prep, re-capture a before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
 argument-hint: "[PR number or URL]"
 ---
 
@@ -16,7 +16,7 @@ DO run the stages in order on one head. DON'T start the AFTER capture before sta
 DO `git fetch origin`, then fast-forward the local branch to the PR head before any edit; a reviewer
 may have pushed to it. Read the newest PR comment for reviewer notes.
 DO keep the existing base during a follow-up review or screenshot update. Report DIRTY or BEHIND as
-“needs main merge at merge time.” At final merge prep under the merge order or finish-line flow, merge
+“needs main merge at merge time.” For a finished build that had no full run yet, and at final merge prep under the merge order or finish-line flow, merge
 the base once and resolve conflicts for behaviour. For a required stack dependency integrate its named
 parent head. Run affected tests and the local gate list on the resulting head before stage 2.
 TEST: a screenshot update alone leaves the base unchanged. Final preparation reruns required gates on the merged head.

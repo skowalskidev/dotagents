@@ -176,11 +176,12 @@ def parse_lsof(text: str) -> dict:
     return out
 
 
-def holders_of(paths: list) -> dict:
+def holders_of(paths: list):
+    """{path: pids that hold it open}, None when nobody could look."""
     if not paths:
         return {}
     rc, text = run(["lsof", "-F", "pn", "--", *[str(p) for p in paths]], timeout=30)
-    return parse_lsof(text) if rc in (0, 1) else {}
+    return parse_lsof(text) if rc in (0, 1) else None
 
 
 def cwd_of(pid: int) -> str:
@@ -955,6 +956,10 @@ def overdue_send(root, text, target=None):
         if not agent_roles.find(roles,agent_roles.SUB,profile=profile,owner=bool(facts.get('owner')),cwd=str(root),area=area): return False
         code = agent_roles.send(roles,agent_roles.SUB,str(root),text,area=area,target_profile=profile,wake=False)[0]
         return 'pending' if code == 2 else code == 0
+    if target == obligations.CONFIG_LEAD:  # what a program made never reaches an Orchestrator: with no config lead it waits
+        if not agent_roles.find(roles,obligations.CONFIG_CONTACT,cwd=str(root),scope='config'): return False
+        code = agent_roles.send(roles,obligations.CONFIG_CONTACT,str(root),text,scope='config',wake=False)[0]
+        return 'pending' if code == 2 else code == 0
     if target == obligations.AFTER_MERGE_OWNER:  # by role; with none live the Orchestrator is told to start one, not to do it
         profile, owner = agent_roles.profile_here(str(root))
         area = obligations.AFTER_MERGE_AREA
@@ -980,7 +985,7 @@ def overdue_send(root, text, target=None):
         profile, owner = agent_roles.profile_here(str(root))
     if not agent_roles.find(roles,'orchestrator',profile=profile,owner=owner,cwd=str(root)): return False
     code = agent_roles.send(roles,'orchestrator',str(root),text,**({'target_profile':target} if target else {}))[0]
-    return 'pending' if code == 2 else code == 0
+    return 'pending' if code in (2,agent_roles.KEPT) else code == 0
 
 
 def overdue_pass(t, cwd='', dry=False, send=overdue_send):
@@ -1036,7 +1041,7 @@ def run_pass(session: str = "", cwd: str = "", event: str = "tick", dry: bool = 
         files = task_files(t)
         procs = ps_table()
         candidates = [f for f in files if t - f["changed"] > 60]  # a file written this minute is working
-        holders = holders_of([f["path"] for f in candidates])
+        holders = holders_of([f["path"] for f in candidates]) or {}
         beacons = live_beacons(procs, t)
         live = live_sessions()
         lease_pids, stack_ws = lease_guard()
@@ -1132,7 +1137,7 @@ def apply(pid_: str, t: float = None, observe=None, stop=None, kill_term=None) -
             except OSError:
                 ok = False
             members = {p["pid"] for p in group_members(procs, g["pgid"])}
-            held = set(holders_of([path]).get(path, []))
+            held = set((holders_of([path]) or {}).get(path, []))
             ok = ok and bool(held & (members | {d["pid"] for m in members for d in descendants(procs, m)}))
         if ok and prop["kind"] == "lander":
             ok = prop["proof"]["pid"] in procs and procs[prop["proof"]["pid"]]["pgid"] == g["pgid"]

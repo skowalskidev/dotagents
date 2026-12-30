@@ -48,7 +48,7 @@ profile_line="$(AGENT_IDENTITY_FILE="$ID_FILE" /usr/bin/python3 "$BOUNDARIES_PY"
 profile_class="$(printf '%s' "$profile_line" | cut -f3)"
 login_ok="$(jq -r --arg e "$claude_email" '(([.workEmail // empty] + (.workClaudeLogins // [])) | index($e)) != null' "$ID_FILE" 2>/dev/null)"
 if [ -n "$we" ] && [ -n "$claude_email" ] && [ "$login_ok" != "true" ] && [ "$profile_class" = "work" ]; then
-  account_warning=" WRONG CLAUDE LOGIN: this is a work repo and Claude is signed in as ${claude_email}, not one of the accepted work logins (${accepted_logins}). Tell Simon in your first reply and start no workers until he switches. A running chat keeps the login it started with, so switching needs a new chat."
+  account_warning=" WRONG CLAUDE LOGIN: this is a work repo and Claude is signed in as ${claude_email}, not one of the accepted work logins (${accepted_logins}). This login is not a work login: that spends the wrong plan. A running chat keeps the login it started with, so only a new chat after his switch changes it."
 fi
 
 # With profiles declared, name the one this repo resolves to, so the model knows whose routes and logins apply.

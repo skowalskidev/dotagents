@@ -4,7 +4,7 @@ Reference catalog for engineering-quality standards: code quality (DRY/SRP, reus
 
 ## Pin versions in the repo
 
-`rules/engineering-standards.md` § Versions owns the latest-stable default; this section holds the
+`rules/engineering-standards.md` § Choose mainstream owns the latest-stable default; this section holds the
 pinning detail.
 
 **Research before pinning:** training-data version numbers drift. Confirm the version exists, is stable
@@ -637,7 +637,7 @@ again.
 
 Simon's words, 2026-12-24 on guards that refuse: "literally stall and cause more problems than than gain".
 
-Owned by `rules/engineering-standards.md` § Build for realistic use, not theoretical cases; this is the how.
+Owned by `rules/engineering-standards.md` § Build for realistic use; this is the how.
 
 **DO default product behaviour to the freshest, simplest path a real user expects** (data syncs on
 open, no minimum interval), then add a throttle, debounce,

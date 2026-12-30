@@ -254,14 +254,12 @@ def big_case():
         while size < 150 * 1024 * 1024:
             f.write(unit + blob * 40)
             size += len(unit) + len(blob) * 40
-    rc = load("_rc_t", BIN / "routing_check.py")
     sm = load("_sm_t", BIN / "skill_match.py")
     ob = load("_ob_t", BIN / "obligations.py")
     br = load("_br_t", CODE / "bin" / "reference_links.py")
     dl = load("_dl_t", BIN / "decision_ledger.py")
     guard._TYPED_CACHE.clear()
     guard.typed_messages(str(path))  # the first read builds the index (once per session, then incremental)
-    rc.missed(str(path))
     sm.check(str(path))  # builds the connector receipt index, the other fold a Stop reads
     readers = {
         "typed_messages typed_messages": lambda: (guard._TYPED_CACHE.clear(), guard.typed_messages(str(path))),
@@ -270,7 +268,6 @@ def big_case():
         "decision_ledger last_assistant_text": lambda: dl.last_assistant_text(str(path)),
         "obligations turn_window": lambda: ob.turn_window(str(path)),
         "reference_links last_message": lambda: br.last_message({"transcript_path": str(path)}),
-        "routing_check missed": lambda: rc.missed(str(path)),
         "skill_match check": lambda: sm.check(str(path)),
     }
     limit = 2.0 if os.environ.get("GITHUB_ACTIONS") else 1.0  # GitHub's shared runners took 1.7 s for a 1 s reader; a re-read of the whole file takes longer still

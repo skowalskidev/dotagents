@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check("STALLED agent-dead1" in out and "Waiting for the test run to finish." in out,
           f"a worker that ended on a wait with no hand-back was not STALLED with its last words: {out}")
     check(f"checkout {repo}, 2 uncommitted" in out, f"the stalled worker's checkout and dirty count are missing: {out}")
-    check("Take each STALLED worker over in this turn" in out, f"no takeover instruction: {out}")
+    check("check before you call it running" in out, f"no word on what a silent worker means: {out}")
 
     for agent, want in (("fin1", "STALLED"), ("finbg1", "WAITING"), ("finbgdone1", "STALLED"),
                         ("finok1", "DONE"), ("run1", "RUNNING")):
@@ -280,9 +280,9 @@ with tempfile.TemporaryDirectory() as tmp:
     check(cli.returncode == 1 and json.loads(cli.stdout)['verdict'] == 'READY', 'CLI did not catch stale wait')
     with patch.object(wl, 'state_dir', return_value=Path(tmp)), patch.object(wl, 'hc_json', return_value={'turn':1}), \
             patch.dict(os.environ, HC_TERMINAL_ID='t1'):  # a plain shell on a server has none
-        alert = wl.send_hook({'hook_event_name':'PreToolUse', 'session_id':'s1',
+        quiet = wl.send_hook({'hook_event_name':'PreToolUse', 'session_id':'s1',
                               'tool_input':{'command':"hc send t1 'Waiting on rebuild, due 20:50'"}})
-        check('BARE_HOST_TIME' in alert, 'wired native-send hook missed a bare host clock')
+        check(quiet == '', 'a send got a remark on its wording')
     # A worker's refused report is kept and marked on its own terminal (asus/t9c, #1757, 22 Dec 2026).
     refused = 'Exit code 3\n{"error":{"hint":"see `hc ls --all`","kind":"not_found","message":"no terminal \\"t1\\""}}'
     parents, ran, handed = {'box/t9': 't1', 't5': 'box/t9'}, [], []

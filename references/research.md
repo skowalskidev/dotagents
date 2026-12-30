@@ -187,7 +187,7 @@ the base or a defect in code the change adds with a realistic trigger; behaviour
 or a case with no realistic trigger, is NON-BLOCKING and goes to a follow-up ticket or the PR's
 residual-risk line. For money the trigger is realistic when one normal buyer can reach it
 (`references/code-best-practices.md` § Build for realistic use); the judge writes those steps down, or the case is NON-BLOCKING. Have the judge label each finding and put only BLOCKING ones on its VERDICT line.
-DO stop the fix-and-rejudge loop when the same finding survives two consecutive rounds (§ Judge cadence caps every loop at one full round and two delta passes), and name the
+DO stop the fix-and-rejudge loop when the same finding survives two consecutive rounds (§ Judge cadence), and name the
 residual in the PR (the same stop rule `/sk:ship-report-and-ensure-correct-user-system-journey` applies to its fix rounds).
 TEST: every code-judge brief in the run defines BLOCKING before round 1, and no PR runs a third round
 on a repeated finding. (the fix for a monitor hotfix that took 7 judge rounds: rounds 4-7 escalated to
@@ -228,17 +228,17 @@ DO fix ALL findings from that round in ONE batch, then run ONE confirmation pass
 limited to the delta (`git diff <judged sha>..HEAD`, brief naming the fixed findings and the BLOCKING
 bar). It answers only "are these fixed, and did the fix add a BLOCKING defect".
 DO record every surviving non-blocking finding as residual risk in the PR. Only a NEW BLOCKING finding
-with a realistic trigger earns another delta pass, and the cap is 2 delta passes: then hand back with
-the residuals named.
+with a realistic trigger earns another delta pass, usually no more than two: stop when a pass would not change what ships, and
+hand back with the residuals named.
 DO give a small follow-up delta (docs-only, one line, a test-only commit) a delta check by one judge or
 by a read of the diff, not a full round; `references/testing-strategy.md` § Follow-up pushes and
 waivers carries the stage receipts for it.
 DO run the suites, stage receipts and CI once on the final head (that section).
 DON'T put "re-judge after every fix until SHIP" in a worker brief: write "fix all findings, then one
-delta pass, cap 2". DON'T re-run a stage skill, a suite or both judges for a small fix.
+delta pass". DON'T re-run a stage skill, a suite or both judges for a small fix.
 KEEP: every money, access or data PR and every verdict Simon acts on still gets both providers' verdicts
 on the head handed back (§ Independent judges); only the cadence changes.
-TEST: a hand-back names at most 1 full judge round plus 2 delta passes per PR, both providers' verdicts
+TEST: a hand-back names its judge rounds and why each was needed, both providers' verdicts
 name the handed-back sha, and the full suites ran once on the final head. (the fix for PRs that took 16
 and 19 judge rounds, each small fix re-running both judges, every stage and the full suites.)
 Sources (mainstream tally, 4 of 4 agree, checked 2026-11): Google Engineering Practices, "Speed of Code

@@ -398,7 +398,7 @@ the release command for a lease whose owner and command groups are gone (it read
 slot file, never echoing it); `release-sim` and `reclaim-sim` refuse a leased simulator and name that
 same command. Run it the first time a wait line names it, never wait out `--wait-min` behind it. Give each concurrent queue its
 own `--owner`, each PR's merge prep included (`<session-id>-pr<n>`, `references/git-pr-deploy.md`
-§ CI runs once, at merge prep), and judge a payload by its own output or receipt, not only the lease
+§ CI runs on the finished build), and judge a payload by its own output or receipt, not only the lease
 exit code. TEST: no retry loop treats 124 like 75, and two PRs' merge preps never share one owner (the
 fix for four queues that stalled behind their own retained leases, and for two PRs serialised under
 one owner with a heavy slot free).

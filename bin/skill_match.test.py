@@ -175,7 +175,7 @@ class SkillMatchTests(unittest.TestCase):
             return subprocess.run([sys.executable, str(HERE / "skill_match.py"), "prompt", *flags], input=text,
                                   capture_output=True, text=True).stdout
         self.assertIn("/sk:ship-screenshot-changes", run("PR #1708 has no mobile screenshots"))
-        self.assertIn("for this brief", run("PR #1708 has no mobile screenshots", "--worker"))
+        self.assertIn("These skills fit:", run("PR #1708 has no mobile screenshots", "--worker"))
         self.assertIn("/sk:ship-resolve-pr-comments", run("resolve the PR comments on #1700"))
         self.assertEqual(run("post-merge suite passed on 74469b6c76f2"), "")
 
@@ -183,8 +183,8 @@ class SkillMatchTests(unittest.TestCase):
     def test_d_a_port_ask_routes_to_the_parity_rule(self):
         for ask in ("port the iOS app to Android", "make it the iPhone app's counterpart on Google Play",
                     "it should work just as the iOS app does", "build the checkout like the iPhone app"):
-            self.assertIn("Port parity", sm.required_line(ask), ask)
-        self.assertNotIn("Port parity", sm.required_line("move the dev server to port 3001"))
+            self.assertIn("Port parity", sm.fit_line(ask), ask)
+        self.assertNotIn("Port parity", sm.fit_line("move the dev server to port 3001"))
         ask = user("port the iOS app to Android")
         flagged = sm.check(self.transcript([ask, use("Edit", "e1", file_path="/repo/android/Pay.kt", old_string="a",
                                                      new_string="b"), say("Built the pay sheet.")]))
@@ -216,9 +216,9 @@ class SkillMatchTests(unittest.TestCase):
 
     def test_e_an_explicit_best_practice_ask_routes_to_the_verify_skill(self):
         for ask in self.ASKS:
-            self.assertIn(self.BEST, sm.required_line(ask), ask)
+            self.assertIn(self.BEST, sm.fit_line(ask), ask)
         for ask in self.NEGATIVES:
-            self.assertNotIn(self.BEST, sm.required_line(ask), ask)
+            self.assertNotIn(self.BEST, sm.fit_line(ask), ask)
 
     def test_e_a_question_or_text_only_turn_is_still_flagged_until_the_skill_or_a_web_call_runs(self):
         ask = user("is rounding fine here? verify online best most popular practices?")

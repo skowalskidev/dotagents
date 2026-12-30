@@ -16,7 +16,7 @@ applied through to a verified finish — resuming the main thread after any tang
   on it. Read it; never guess a skill from its name, and never restate the map here.
 - **The intake survey already runs** (`hooks/task-intake.sh` fires on every task); this skill is the
   user-invocable FRONT DOOR that makes routing deliberate and drives it to the end.
-- **`rules/process.md` owns** run-to-completion, "a mid-run message is a QUEUED task not an interrupt,"
+- **`rules/process.md` owns** run-to-completion, "a message that arrives mid-run joins the list,"
   track-every-task-to-completion, and commit-when-done. Point to it; do not restate it.
 - **`rules/living-plan.md` owns** the living plan as the rail — read `.context/<slug>-plan.md` first,
   keep it current while working, reconcile against it at the end. Point to it; do not restate it.
@@ -96,7 +96,7 @@ it. Here the steps ARE the plan's stages, and a sub-skill (`/sk:work-full-detail
 
 A tangent WILL arise — a bug surfaces, a todo-fix is discovered, Simon asks for something mid-run.
 
-- **A tangent is a QUEUED task** (`rules/process.md`), never a reason to drop the main thread. Add it to
+- **A tangent joins the list** (`rules/process.md` § Track every task to completion), never a reason to drop the main thread. Add it to
   the tracker, do it (route IT through this same skill if it is non-trivial), then RETURN to the exact
   step the main plan was on — the progress bar makes the return point obvious.
 - **Never let a tangent silently end the main job.** The response after a tangent continues the main
@@ -113,7 +113,7 @@ A tangent WILL arise — a bug surfaces, a todo-fix is discovered, Simon asks fo
   work opened or pushed to, and commit-when-done applies (`rules/process.md`).
 - **Leave the work refactored, centralised and DRY/SRP before the bar reads 100%.** A value, behaviour or
   component used in more than one place has ONE owner and every site draws from it
-  (`rules/engineering-standards.md` § single-source-of-truth). After a change, grep for the siblings doing
+  (`rules/engineering-standards.md` § Single source of truth). After a change, grep for the siblings doing
   the same job and converge them onto the owner, or state why one is exempt. TEST: a grep for the shared
   value/logic/component returns one owner plus references, never independent copies.
 - The bar reads 100% only when every plan step AND every tangent is done and verified.

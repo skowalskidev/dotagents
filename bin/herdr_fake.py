@@ -12,6 +12,7 @@ It answers as `hc` 0.1.23 does: JSON on stdout, `{"error": {kind, message, hint}
   replies={"exec": (0, "text", "")}      a canned (code, stdout, stderr) for a verb, or a list used in turn
 HC_TERMINAL_ID is the caller's address, as in Herdr. Only for tests: nothing outside *.test.py imports it.
 """
+import atexit
 import json
 import os
 import shutil
@@ -57,6 +58,29 @@ class Herdr:
     @property
     def sent(self):
         return [tuple(x) for x in self.state["sent"]]
+
+
+def quiet():
+    """For a test that sends prompt events: no background reader of bin/reply_watch.py starts, from this process or a
+    child. Call it at the top of the file; cut_off() does it too."""
+    os.environ['REPLY_WATCH_SPAWN'] = 'off'
+
+
+def cut_off(terminals=()):
+    """For a test of code that can send: a stand-in `hc` with these terminals (none by default), a home, state folders
+    and an empty role list of its own, for this process and every child, so a forgotten line reaches nothing live.
+    Call it before importing the code under test. Returns the fake (`.sent`, `.calls`); it cleans up at exit."""
+    fake = Herdr(terminals=terminals).__enter__()
+    home = Path(tempfile.mkdtemp(prefix="cut-off-home-"))
+    os.environ.update(HOME=str(home), AGENT_SEATS="[]", AGENT_DOOR_STATE=str(home / "door"),
+                      WORKER_LIVENESS_STATE=str(home / "liveness"), AGENT_ORCHESTRATOR_LOG=str(home / "obs.jsonl"),
+                      AGENT_IDENTITY_FILE=str(home / "identity.json"), GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
+                      GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
+    os.environ.pop("HC_TERMINAL_ID", None)
+    quiet()
+    atexit.register(shutil.rmtree, home, ignore_errors=True)
+    atexit.register(fake.__exit__, None, None, None)
+    return fake
 
 
 def answer(s, args):

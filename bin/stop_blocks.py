@@ -19,7 +19,8 @@ never sent for repair on a guess:
 A rule is due at FALSE_PER_DAY false blocks in a day, or one pasted. Blocks from before the rule's own file last changed
 on main do not count: that repair is already live. The repair is ONE queue row per rule (label fix-stop-rule-<rule>), so
 nothing is launched twice, and its brief carries the held replies as test cases.
-Only an unanswered native human input can hold Stop. Retired writing/advice rules are no longer active rows.
+Since 30 Dec 2026 no check of this config holds Stop; the last one, for a message of his with no answer, is below for
+the blocks older chats still hold.
 The background pass also counts every native Stop hold by reason for the daily acceptance signal.
 Reply text stays in state/stop-blocks/ (untracked, credentials masked). A failure here never holds a prompt or a reply.
 """
@@ -231,7 +232,7 @@ is found and repaired without him pasting it.
 - If every block was right, change nothing: report that, and why it looked false.
 - Otherwise narrow the match so these replies pass. Add each false one as a test case that must pass, and keep a control
   case beside it that must still be held (a verified native human input with no final reply).
-- Keep the sole unanswered-input rule. Writing shape, links, completion claims and operational advice never hold Stop.
+- Nothing holds the end of a turn. Writing shape, links, completion claims and operational advice never hold Stop.
   The two retained evidence findings are silent next-turn records, not controls that must hold. Send an unresolved
   change of that policy to the config lead with the case and the behaviour before and after.
 - The replies are private: put a made-up reply of the same shape in the test, never his text, names or numbers.

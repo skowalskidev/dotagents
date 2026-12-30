@@ -17,7 +17,6 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 os.environ.pop("AGENT_DELEGATED_WORKER", None)
 os.environ.pop("CLAUDE_CODE_ENTRYPOINT", None)
-import obligations as ob
 import outbound_message as om
 import answer_verification as av
 import reply_shape as rs
@@ -116,8 +115,6 @@ short = "Merged the other two. #12 still needs your decision."
 check(av.findings("Your part: approve the migration.", [typed("go")]) != [], "an unverified `Your part` step is caught")
 check(av.findings("Your part: nothing.", [typed("go")]) == [], "`Your part: nothing` needs no proof")
 check(av.findings(ACCEPTED, [ASK]) == [], "the accepted reply passes the verify check with no read that turn")
-check(ob.ACTION_RE.search("**Your part now:** tap Install") and not ob.ACTION_RE.search("**Your part now:** nothing."),
-      "obligations reads `Your part` as an action line")
 
 # The style and the prompt line say the same: the answer first, no count.
 style = (HERE.parent / "output-styles/tldr.md").read_text()

@@ -37,8 +37,8 @@ word and the whole queue is built.
    § A pre-existing ticket is a claim about the past, and cut what the base now delivers.
    PUSH the PR's own commits to origin so the branch is current — CI, the review,
    and merge-readiness all read the pushed state. Syncing here never means merging the base: a BEHIND
-   branch stays behind until merge prep. NEVER push, merge into, or otherwise write master.
-   Leave a draft PR in draft: `references/git-pr-deploy.md` § CI runs once, at merge prep.
+   branch stays behind until its build is finished. NEVER push, merge into, or otherwise write master.
+   Leave a draft PR in draft until then: `references/git-pr-deploy.md` § CI runs on the finished build.
    **DO classify each PR's tier here, per `references/testing-strategy.md` § Size the checks to the
    change, and run every stage below at that tier.** Deep runs every stage as written; a stage or
    landing-gate row the tier skips records its skip line instead of running. A Hotfix PR runs that
@@ -49,8 +49,8 @@ word and the whole queue is built.
    which stages re-run (none on `CARRY`), then auto-merge.
 1. **`/sk:plan-stable-persistent-dynamic-complete-full-plan`** — fold every ticket and criterion into
    the living plan; reconcile against it at stage 9.
-2. **`/sk:ship-check-merge-readiness`** — trial-merge onto CURRENT master (nothing written) until merge
-   prep, then the one real base merge (`references/git-pr-deploy.md` § CI runs once, at merge prep); own
+2. **`/sk:ship-check-merge-readiness`** — trial-merge onto CURRENT master (nothing written) until the
+   build is finished, then the real base merge (`references/git-pr-deploy.md` § CI runs on the finished build); own
    this PR's scope, track the rest. Defer automated verification to stage 6 after the whole authorized batch and review fixes converge.
 3. **`/sk:ship-review`** — over the whole diff, with stage 6's criterion judges in the same fan-out, both providers in parallel; fix ALL confirmed findings in one batch, then one delta pass (`references/research.md` § Judge cadence). Standard runs one round; Light skips it.
 4. **`/security-review`** (Claude Code built-in) — when the diff touches auth, tenant isolation, money, a
@@ -140,7 +140,7 @@ word and the whole queue is built.
    owner per shared value or behaviour), tear down with `/sk:meta-cleanup-worktrees`, commit-when-done,
    hand back a per-ticket verdict report. A gap any stage found inside this PR's own scope is BUILT
    here, not ticketed: `/sk:ship-check-merge-readiness` Step 6 owns the three cases a ticket is for.
-   Before any ready-flip, enqueue or merge this run performs, run the merge-prep local gate list:
+   Before any ready-flip, enqueue or merge this run performs, run the local gate list:
    `references/testing-strategy.md` § Defects first.
    Record the landing-gate result on the pushed head with
    `~/.agents/hooks/intent-ledger.sh gate <branch> <sha|HEAD> PASS|BLOCKED|N/A [hotfix|light|standard|deep] [reason]`;

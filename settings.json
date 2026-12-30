@@ -61,6 +61,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*[Ss]lack.*send_message",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.agents/bin/reply_watch.py hook",
+            "timeout": 40
+          }
+        ]
+      },
+      {
         "matcher": "Agent|Task",
         "hooks": [
           {
@@ -71,7 +81,7 @@
         ]
       },
       {
-        "matcher": "Agent|Task|spawn_agent|exec_command",
+        "matcher": "exec_command",
         "hooks": [
           {
             "type": "command",

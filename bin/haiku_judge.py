@@ -277,15 +277,31 @@ def _stub(kind: str, data):
 
 
 def needed_part(kind: str, data) -> str:
-    return NEEDED_PART.get(kind) or ("numbers" if kind == "decision-extract" and data.get("numbers") else "")
+    return NEEDED_PART.get(kind) or (("numbers" if data.get("numbers") else "decisions") if kind == "decision-extract" else "")
+
+
+def lacks_part(kind: str, data, verdict: dict) -> bool:
+    """An answer without its needed part is no answer. "No" may leave out an empty list of decisions."""
+    part = needed_part(kind, data)
+    return bool(part) and not (part == "decisions" and verdict.get("ok") is False) and not (verdict.get("data") or {}).get(part)
 
 
 LATER = ("\n\nDATA.later is what he typed after the message. When it takes back, stops or doubts a merge of the message, that merge is no "
          "decision and its number's verdict is hold. Words about other work change nothing.")
 
 
+ORDERED = ("\n\nDATA.ordered are merge orders he gave before, and here the message orders no merge: it may take them back or not. The verdict of "
+           "a number is hold when the message takes that order back, stops it or closes that pull request, and none when it answers something "
+           "else that DATA.previous_assistant asked or said, or speaks of other work. \"words\" are words of the message in both cases.")
+
+
+TIMED = ("\n\nThe message may say when: \"in 5\", \"at 17:00\", \"30 dec\", \"tomorrow\", \"tonight\". A time, a day or a date for the merge is a condition: "
+         "that number's verdict is condition and \"words\" are the words for the time. A number that counts something else is no time.")
+
+
 def _call_model(kind: str, data, timeout: float) -> dict:
-    user = KINDS[kind] + (LATER if kind == "decision-extract" and data.get("later") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
+    extract = kind == "decision-extract"
+    user = KINDS[kind] + (ORDERED if extract and data.get("ordered") else "") + (LATER if extract and data.get("later") else "") + (TIMED if extract and data.get("timed") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
     if part := needed_part(kind, data):  # said last: about one answer in four left it out (30 Dec 2026)
         user += f'\n\nReply with {{"ok": ..., "reason": ..., "data": {{... "{part}": ...}}}}. "data" is required and must hold "{part}".'
     argv = ["claude", "-p", "--safe-mode", "--model", MODEL, "--effort", "low", "--tools", "",
@@ -329,12 +345,11 @@ def judge(kind: str, data, timeout: float = None) -> dict:
             # The answer belongs to the question too: a reworded question asks the model again.
             key = hashlib.sha256((digest + SYSTEM + KINDS[kind]).encode()).hexdigest()
             cached = _cache_get(key)
-            if cached:
+            if cached and not lacks_part(kind, data, cached):
                 verdict = {**cached, "source": "cache"}
             else:
                 verdict = _call_model(kind, data, TIMEOUT_S if timeout is None else timeout)
-                part = needed_part(kind, data)  # an answer without it is no answer: the next try asks again
-                if isinstance(verdict.get("ok"), bool) and (not part or (verdict.get("data") or {}).get(part)):
+                if isinstance(verdict.get("ok"), bool) and not lacks_part(kind, data, verdict):  # else the next try asks again
                     _cache_put(key, verdict)
         _log(kind, digest, data, verdict, int((time.monotonic() - started) * 1000))
         return verdict

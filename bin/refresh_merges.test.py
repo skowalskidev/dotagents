@@ -14,7 +14,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -129,29 +128,6 @@ class ReplayTenDecember(unittest.TestCase):
         r.commit("shared.txt", "main side\n", "main edits shared", f"{today}T00:22:00")
         r.run("checkout", "-q", "pr")
         self.assertEqual(refresh_merges.main(args), 0)
-
-
-class UnreadPolicyInventory(unittest.TestCase):
-    def test_an_unpinned_refresh_is_advised_when_policy_inventory_is_unreadable(self):
-        import decision_ledger
-        import monitoring_only
-        import obligations
-        import orchestrator_log
-        pr = dict(number='7', repo='o/r', head='a'*40)
-        one = dict(what='main joined in', cwd=None, pr='7', branch='', repo='o/r')
-        with mock.patch.object(refresh_merges, 'pull_request', return_value=pr), \
-             mock.patch.object(decision_ledger, 'root_of', return_value=Path('/fixture')), \
-             mock.patch.object(decision_ledger, 'merge_orders', return_value=[]) as orders, \
-             mock.patch.object(monitoring_only, 'origin_slug', return_value='o/r'), \
-             mock.patch.object(monitoring_only, 'spec_for', return_value=({}, None)), \
-             mock.patch.object(decision_ledger, 'policy_states', side_effect=decision_ledger.PolicyStateUnavailable('unreadable')), \
-             mock.patch.object(obligations, 'store_state', return_value=({}, {})), \
-             mock.patch.object(orchestrator_log, 'signal') as signal:
-            self.assertIn('Too early: main joined in', refresh_merges.early(one))
-            signal.assert_called_once()
-            orders.return_value = [{'id': 'finite-order'}]
-            self.assertEqual(refresh_merges.early(one), '', 'an existing finite merge order still carries the command')
-            signal.assert_called_once()
 
 
 if __name__ == "__main__":

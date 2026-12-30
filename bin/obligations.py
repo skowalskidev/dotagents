@@ -68,7 +68,7 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py product-hold <PR>   what holds a revert of this PR, read now; exit 0 only on "no hold"
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
-                                Stop asks for a final reply only on an unanswered human input.
+                                Stop writes its records and holds nothing.
                                 Open work and changes are projected at prompt intake.
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
@@ -77,6 +77,7 @@ records each workflow step in an event history so a workflow runs to completion
 (https://docs.temporal.io/temporal). Here the ledger is that history and this sweep re-reads it on every prompt.
 """
 import argparse
+import collections
 import contextlib
 import functools
 import hashlib
@@ -377,17 +378,10 @@ SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)
 RELAY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)|\bBLOCKED\b|"
                       r"needs? (?:a |your |simon'?s )?(?:decision|merge word|login)|walk link|verdict", re.I)
 URL_RE = re.compile(r"https?://\S+")
-PROMISE_VERB = re.compile(r"\b(re-?check|re-?read|re-?run|check (?:back|again|on it)|look again|smoke|verify|follow up|"
-                          r"revisit|resume|ping|watch|read)\b", re.I)
-PROMISE_FUTURE = re.compile(r"\b(I'?ll|I will|we'?ll|will|going to|next (?:check|read)|then)\b", re.I)
 PROMISE_TIME = re.compile(r"\bat \d{1,2}(?::\d{2})?\s*(?:am|pm|utc|z)?\b|\b\d{1,2}:\d{2}\s*(?:utc|z)\b|\btomorrow\b|"
                           r"\btonight\b|\bin \d+\s*(?:min(?:ute)?s?|h|hrs?|hours?)\b|\bafter (?:the )?(?:deploy|release|"
                           r"merge|window)\b|\blater today\b|\bthis (?:evening|afternoon)\b|\bin the morning\b|"
                           r"\bonce (?:it|#\d+|the pr) (?:lands|merges|deploys)\b", re.I)
-
-
-PAST = re.compile(r"\b(in progress|done|ran|merged|passed|finished)\b", re.I)
-SAID_SCHEDULED = re.compile(r"\b(?:is|was|already|been|now) (?:scheduled|armed|registered)\b", re.I)
 
 
 def _now(now=None):
@@ -2044,6 +2038,26 @@ def unread_smokes(delivery):
     return [f'{n} ({s[:60]})' for n,s in enumerate(delivery.get('smokes') or [],1) if s not in lines]
 
 
+def reread_smokes(common,number):
+    """A pass with no Smoke line on record: read the PR's text once, now, before that is refused. A round of observe_due_products reads it only while it has time, and a line written after the merge
+    was still unread 22 hours later (30 Dec 2026). Returns why it could not be read, else ''."""
+    item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
+               and r.get('landed_at')),None)
+    delivery=(item or {}).get('delivery') or {}
+    if (delivery.get('deploy') or {}).get('state')!='success' or delivery.get('smokes'):
+        return ''
+    import guarded_rollback
+    try:
+        route=guarded_rollback.github(common,'github.read',deadline=time.monotonic()+20)
+        smokes=tldr_smokes(route(['api',f"repos/{item['repo']}/pulls/{item['pr']}"]).get('body'))
+    except (OSError,RuntimeError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as error:
+        return type(error).__name__
+    if smokes:
+        with store_lock(common):
+            append_locked(common,dict(t='product-delivery',id=item['id'],deploy=delivery['deploy'],smokes=smokes,no_smoke=''))
+    return ''
+
+
 def product_smoke(root,number,result,evidence,now=None,lines=()):
     """Record what a merged PR's Smoke lines showed on production. A pass needs its deploy to have succeeded."""
     common=product_root(root)
@@ -2053,6 +2067,7 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
     if result=='fail' and not FAULT_WORD.search(evidence):
         raise ValueError('a fail says which it is: "real", "logging fault" or "not known yet", from a second signal our own logging does '
                          'not write (references/git-pr-deploy.md, step 5 of the smoke after a deploy)')
+    unread=reread_smokes(common,number) if result=='pass' else ''
     with store_lock(common):
         item=next((r for r in store_state(common)[0].values() if r.get('source')=='product' and r.get('pr')==str(number)
                    and r.get('landed_at')),None)
@@ -2063,7 +2078,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet')
         if result=='pass' and not item['delivery'].get('smokes'):
-            raise ValueError(f'#{number} has no Smoke line in its Deploy TLDR: add one, wait for the next five-minute reading, then record what it showed')
+            raise ValueError(f'#{number} has no Smoke line on record and its text could not be read now ({unread}): run this again' if unread
+                             else f'#{number} has no Smoke line in its Deploy TLDR (its text was read now): add one, then run this again')
         smokes=(item.get('delivery') or {}).get('smokes') or []
         if lines and not set(lines)<=set(range(1,len(smokes)+1)):
             raise ValueError(f'#{number} has {len(smokes)} Smoke lines: --line takes their numbers from 1')
@@ -2509,6 +2525,10 @@ def observe_due_products(root, deadline):
                 unknown=True
         if not hit:
             values['missing']+=1
+    # A round whose time was up before its first read is no good reading: it says so, and deploy_rows counts it.
+    if tried and not done and not errors:
+        unknown=True
+        errors.append(f'nothing read: the time was up before any of {tried} merges waiting for a reading')
     heartbeat='unknown' if unknown else 'pass'
     values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
@@ -2585,8 +2605,10 @@ def deploy_rows(root, reading, now):
         want['deploy-failed-'+sha[:9]]=(f'The production deploy of {change} failed ({flow}, {sha[:9]})',
                                         f'read its failed run, then repair it forward or revert {change}. It closes by itself on the next good deploy')
     if note.get('fails',0)>=READ_FAILS and now-note['since']>=READ_SILENT_S:
+        step=('the round had no time left: hand this row to the config (the 15 s in bin/scheduled_tasks.py deployed_reading)'
+              if note['why'].startswith('nothing read') else 'run `gh auth status` in this project; when that is good, hand this row to the config')
         want[DEPLOY_SOURCE]=(f"Nobody reads this project's deploys: {note['fails']} rounds in a row failed. Last error: {note['why']}",
-                             'run `gh auth status` in this project; when that is good, hand this row to the config. It closes by itself on the next good reading')
+                             step+'. It closes by itself on the next good reading')
     items=store_state(root)[0]
     held={i for i,r in items.items() if r.get('source')==DEPLOY_SOURCE and r['state'] in ('open','blocked')}
     done={i for i in held-set(want) if (not note if i==DEPLOY_SOURCE else red is not None)}
@@ -2782,6 +2804,8 @@ def state_of(rows, kept=()):
                     o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if {'item', 'next'} & set(r.get('changes', {})) and 'kind_of' not in r['changes']:
+                        o['rewritten'] = True
                     if r.get('changes', {}).get('owner'):
                         take_owner(o, r['changes'])
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
@@ -2800,6 +2824,7 @@ def state_of(rows, kept=()):
                 if t=='block':
                     o['by_step'] = bool(r.get('by_step'))  # belongs to every affected item, including a #PR block
                     o['next']=o['reason']
+                    o['rewritten']=True  # a new step: standing_hold
                     o['question']=r.get('question') or ''
                     o['due']=r.get('due') or o.get('due')
                     if o.get('quiet_until'):  # its own deadline waits as long
@@ -2863,12 +2888,27 @@ def pr_authors(root, numbers):
     return {n: f[2] for n, f in _pr_facts(root, numbers, authors=True).items() if len(f) > 2}
 
 
+# A pull request named with its repository: a link, owner/repo#12 or repo#12.
+OTHER_REPO_RE = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d+|(?<![\w./-])([A-Za-z][\w.-]*/[\w.-]+)#\d+|(?<![\w#/.-])([A-Za-z][\w.-]{2,})#\d+")
+
+
+def origin_repo(root):
+    """(owner, name) of the folder's GitHub origin, None when it cannot be read."""
+    import subprocess
+    try:
+        url = subprocess.run(["git", "-C", str(root), "remote", "get-url", "origin"], capture_output=True, text=True, timeout=3).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
+    return (m.group(1), m.group(2)) if m else None
+
+
 def _pr_facts(root, numbers, authors=False):
-    """{number: [state, closedAt, author]} of every number that was answered; the state of a number that is no PR is ''.
+    """{number: [state, closedAt, author, merge commit]} of every number that was answered; the state of a number that is no PR is ''.
     An answer cached before the author was kept is read again only for authors."""
     stub = os.environ.get("OBLIGATIONS_PR_STATES")
     if stub is not None:
-        return {n: [*(f if isinstance(f, list) else [f]), "", ""][:3] for n, f in json.loads(stub or "{}").items()}
+        return {n: [*(f if isinstance(f, list) else [f]), "", "", ""][:4] for n, f in json.loads(stub or "{}").items()}
     cache_path = LOG.parent / "obligation-pr-states.json"
     try:
         cache = json.loads(cache_path.read_text())
@@ -2889,7 +2929,7 @@ def _pr_facts(root, numbers, authors=False):
                                  text=True, timeout=3).stdout
             m = re.search(r"github\.com[:/]([^/]+)/([^/\s]+?)(?:\.git)?\s*$", url)
             q = "{viewer{login} repository(owner:%s,name:%s){%s}}" % (json.dumps(m.group(1)), json.dumps(m.group(2)), " ".join(
-                f"p{n}:pullRequest(number:{n}){{state closedAt author{{__typename login}}}}" for n in missing[:100]))
+                f"p{n}:pullRequest(number:{n}){{state closedAt mergeCommit{{oid}} author{{__typename login}}}}" for n in missing[:100]))
             p = subprocess.run(["gh", "api", "graphql", "-f", f"query={q}"], capture_output=True, text=True, timeout=6)
             body = json.loads(p.stdout or "{}")
             partial = any(e.get("type") != "NOT_FOUND" for e in body.get("errors") or [])
@@ -2900,7 +2940,8 @@ def _pr_facts(root, numbers, authors=False):
                     pr = repo[f"p{n}"] or {}
                     by = pr.get("author") or {}
                     out[n] = [pr.get("state") or "", pr.get("closedAt") or "",
-                              "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or ""]
+                              "" if by.get("__typename") == "Bot" or by.get("login") == me else by.get("login") or "",
+                              (pr.get("mergeCommit") or {}).get("oid") or ""]
                     cache[f"{root}#{n}"] = [out[n][0], now, *out[n][1:]]
         except Exception:
             pass
@@ -3021,20 +3062,67 @@ OUTLIVES_MERGE = re.compile(
     r"\b(?:after|once|when)\b[^.\n]{0,40}\b(?:merges?|merged|lands?|landed|deploy(?:s|ed)?|live)\b", re.I)
 
 
+# A report that says its pull request is ready, or that it is out: what it waited for is the merge.
+READY_REPORT = re.compile(r"^\s*(?:(?:report\s*:|\[from [^\]\n]*\])\s*)*ready\b", re.I)
+LANDED_REPORT = re.compile(r"^\s*(?:(?:report\s*:|\[from [^\]\n]*\])\s*)*(?:deployed\b|done\b[^.\n]{0,20}\bmerged\b)", re.I)
+MERGE_WORD = r"(?:[^.\n]{0,80}\bwait(?:s|ing)? for\b[^.\n]{0,30}|Simon's words? )?['\"]?merge #?\d+\b(?:,? after merge #?\d+)?['\"]?(?:\s*\([^)]*\)|, deadline [^.;\n]{0,30})?\.?\s*$"
+MERGE_WORD_NEXT = re.compile('^' + MERGE_WORD, re.I)  # somebody wrote: the merge word is what is missing
+# The next step is the merge and nothing else, as written by a person or by handoff_next.
+MERGE_NEXT = re.compile(r"^(?:hand #\d+(?: at [0-9a-f]+)? to the Reviewer for Simon's look, or queue it on his logged word\s*$"
+                        r"|queue #\d+(?: at [0-9a-f]+)?: gh pr merge\b[^;\n]*$|" + MERGE_WORD + ')', re.I)
+# What a merge settles by itself, as pieces of one sentence: the report's heading, the pull request and its commit, the wait for
+# his word, and checks that passed. A sentence made of these alone may close with the merge. One other word keeps it: there is no
+# list of danger words, which lost "Rollback needed" and "12 members lost their plan" (outside read, 30 Dec 2026).
+ROUTINE = re.compile('(?i)' + '|'.join((
+    r"\[from [^\]\n]*\]", r"\breport\s*:", r"\b(?:ready|deployed|merged|done|live)\b",
+    r"\b(?:functions|site|hosting|rules)(?:(?:,| and) (?:functions|site|hosting|rules))* deployed\b", r"\brun \d+\b",
+    r"(?:\bpr\s*)?#\d+(?: is green\b)?", r"\([A-Z]{2,6}-\d+\)", r"\b(?=[a-f]*\d)[0-9a-f]{7,40}\b", r"\b(?:at|final head|head|as|is|are|and)\b",
+    r"['\"]?\bmerge #?\d+\b['\"]?",
+    r"\b(?:for|needs|awaits?|wait(?:s|ing)?(?: only)? for) (?:(?:the|simon(?:'s)?|his) )?merge (?:word|yes|look)\b",
+    r"\b(?:for|awaits?|wait(?:s|ing)?(?: only)? for) (?:simon(?:'s)?|his) (?:word|yes|look)\b",
+    r"\b(?:ci|checks?|tests?|all (?:checks|tests))(?: is| are)? (?:green|pass(?:ed)?)\b", r"\bsmoke pass(?:ed)?\b",
+    r"\b(?:no|0) (?:failures|findings)\b", r"\breview(?: is)? clean\b", r"\bboth readers ship(?: on this head)?\b")))
+
+
+def beyond_merge(text, merged):
+    """(the sentences of a report that are known routine, every other one). A question is never routine, nor is "merge 102"
+    while 102 is not among the `merged` ones."""
+    routine, more = [], []
+    for said in filter(None, (x.strip() for x in re.split(r"(?<=[.!?])\s+|[;\n]+", text))):
+        other = set(re.findall(r"(?i)\bmerge #?(\d+)", said)) - set(merged)
+        (more if other or '?' in said or re.search(r"[^\W_]", ROUTINE.sub(' ', said)) else routine).append(said)
+    return ' '.join(routine), ' '.join(more)
+
+
 def settle_reports(root, now=None, terms=None):
     """Close each worker report that its own pull requests settled, with that proof; returns how many. Settled: every PR
     it names ended after it was written, or its sender ended and the PR it is about did. A report written after the end can hold a
     fault found on production, so it stays. Never one of his asks, a promise, a point that outlives the merge, a report that was
     cut, a row somebody gave a next step, or a PR with an open merge order. A closing report ends with its worker when
-    nothing_left() proves it."""
+    nothing_left() proves it.
+
+    A READY or landed report whose next step is only the merge (or a row that waits for the merge word) closes once GitHub
+    says merged, also when it is blocked on that word; a landed one also when it was written after the merge. Every sentence of it
+    that is not known routine stays, in a row of its own, quiet for a day (four hours when written after the merge). One with no
+    routine sentence stays whole, and so does one that names another repository's pull request."""
     now, rows, named, closed = _now(now), [], {}, 0
+    merge_only = {}  # id -> (the report, it says the change is out, the older rules alone would leave it)
     for row in ours(store_state(root)[0].values()):
-        if (row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after')
-                or owner_kind(row.get('owner')) == 'simon'):
+        if row['state'] not in ('open', 'blocked') or row.get('source') != 'handoff' or row.get('after') or row.get('beyond'):
+            continue
+        said, step = str(row.get('report') or row.get('item') or ''), str(row.get('next') or '')
+        landed = bool(LANDED_REPORT.match(said))
+        waits_merge = (bool(landed or READY_REPORT.match(said) or MERGE_WORD_NEXT.match(step)) and (not step or bool(MERGE_NEXT.match(step)))
+                       and 'DATA REQUEST' not in said.upper())  # a data request is its own work (pr_delivery_report)
+        if owner_kind(row.get('owner')) == 'simon' and not waits_merge:
             continue
         text = str(row.get('report') or '') + ' ' + str(row.get('item') or '')
         if HIS_WORDS_RE.search(text):
             continue  # an ask of his that an agent passed on
+        if named_repos := {(a or b or c).casefold() for a, b, c in OTHER_REPO_RE.findall(text)}:
+            here = origin_repo(root)  # a number means this repository's pull request only when every name beside one is this one
+            if not here or named_repos - {'/'.join(here).casefold(), here[1].casefold()}:
+                continue
         if row.get('from') and (left := nothing_left(root, text)):
             terms = live_terminals(fresh=True) if terms is None else terms
             if owner_alive(row['from'], terms) is False:
@@ -3042,8 +3130,11 @@ def settle_reports(root, now=None, terms=None):
                 closed += 1
                 continue
         cut = len(str(row.get('report') or '')) in (1000, REPORT_MAX)  # 1000 was the length kept until 24 Dec 2026
-        if row['state'] == 'blocked' or cut or OUTLIVES_MERGE.search(text):
+        held = row['state'] == 'blocked' or bool(OUTLIVES_MERGE.search(text)) or owner_kind(row.get('owner')) == 'simon'
+        if cut or held and not waits_merge:
             continue
+        if waits_merge:
+            merge_only[row['id']] = said, landed, held
         prs = set(PR_REF_RE.findall(text)) | ({str(row['pr'])} if row.get('pr') else set())
         if prs and len(set().union(*named.values(), prs)) <= 100:  # one read answers 100; the next pass takes the rest
             rows.append(row)
@@ -3053,9 +3144,13 @@ def settle_reports(root, now=None, terms=None):
     ends, ordered = pr_ends(root, set().union(*named.values())), {str(d['pr']) for d in _decisions(root)}
     for row in rows:
         prs, written = named[row['id']], row.get('since') or row.get('ts') or now
-        ended = {n for n in prs if n in ends and ends[n][1] > written}
-        if prs & ordered or not ended:
+        said, landed, held = merge_only.get(row['id'], ('', False, False))
+        ended = {n for n in prs if n in ends and (ends[n][1] > written or landed and ends[n][0] == 'MERGED')}
+        if prs & ordered or not ended or held and any(ends[n][0] != 'MERGED' for n in ended):
             continue
+        before, asked = beyond_merge(said, ended) if row['id'] in merge_only and all(ends[n][0] == 'MERGED' for n in ended) else (said, '')
+        if asked and not before:
+            continue  # no routine sentence: the report stays as it is
         if ended != prs:
             if str(row.get('pr')) not in ended:
                 continue
@@ -3072,9 +3167,21 @@ def settle_reports(root, now=None, terms=None):
                                      session=row.get('session') or '', owner=row.get('owner') or '', item=text, report=text,
                                      next=row.get('next') or 'Finish this pull request', summary=row['id'],
                                      **{'from': row['from']}), blocking=False)
-        proof = ', '.join(f'#{n} {ends[n][0].lower()}' for n in sorted(ended, key=int))
-        store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request since it was written: ' + proof
-                             + ('' if ended == prs else f"; its sender {row['from']} ended")), blocking=False)
+        commits = {n: f[3][:9] for n, f in _pr_facts(root, ended).items() if len(f) > 3 and f[3]}
+        proof = ', '.join(f"#{n} {ends[n][0].lower()} {time.strftime('%d %b %H:%M', time.localtime(ends[n][1]))}"
+                          + (f' as {commits[n]}' if n in commits else '') for n in sorted(ended, key=int))
+        rest = ''
+        if asked:  # written before the report closes, so a break between the two loses nothing
+            rest = 'report-after-' + hashlib.sha256(row['id'].encode()).hexdigest()[:12]
+            item = f"Merged ({proof}); still open from its report: {asked}"
+            # written after the merge it can be a fault on production: it keeps the report's own short deadline
+            later = DEFAULT_WITHIN_H * 3600 if any(ends[n][1] <= written for n in ended) else 86400
+            store_add(root, dict(t='open', id=rest, ts=now, source='handoff', session=row.get('session') or '', owner=row.get('owner') or '',
+                                 item=item, report=item, next='Do what the report still asks beyond the merge', summary=row['id'], beyond=True,
+                                 evidence='', next_check_at=now + later, **({'from': row['from']} if row.get('from') else {})), blocking=False)
+        store_add(root, dict(t='close', ts=now, id=row['id'], evidence='settled by its pull request: ' + proof
+                             + ('' if ended == prs else f"; its sender {row['from']} ended")
+                             + (f'; what it asks beyond the merge is {rest}' if rest else '')), blocking=False)
         closed += 1
     return closed
 
@@ -3116,6 +3223,43 @@ def gone_everywhere(paths, run=None):
 
 
 CONFIG_CONTACT = 'sub-orchestrator'
+CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
+PROGRAM_SOURCES = ('config-check', 'config-repair', 'real-use', 'machine-health')  # rows a program made
+HELD_ORDER = 'order-held-'  # a merge he ordered waits (bin/merge_record.py leave_held): named at once, never a count, never kept for a lead
+ACCESS_CHECKS = ('check-keys-', 'check-logins-', 'check-database-')  # bin/config_checks.py: named, and told an Orchestrator when no lead takes it
+LEAD_MISSING, LEAD_WAIT_S = '.context/config-lead-missing.json', 5 * 3600
+
+
+def lead_missing(root, now, missing):
+    """For how long no config lead could be told. `missing` False is a list it took: the clock starts again."""
+    path = Path(root) / LEAD_MISSING
+    if not missing:
+        path.unlink(missing_ok=True)
+        return 0
+    try:
+        since = float(json.loads(path.read_text())['since'])
+    except (OSError, ValueError, KeyError, TypeError):
+        import atomic_file
+        since = now
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps({'since': now}))
+    return now - since
+
+
+def only_counted(row):
+    """Is this one of the rows a program made that a list only counts? A row about a login, a key or a database is named."""
+    return row.get('source') in PROGRAM_SOURCES and not str(row.get('id')).startswith((HELD_ORDER, *ACCESS_CHECKS))
+
+
+def lead_alone(row, target):
+    """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
+    would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
+    if str(row.get('id')).startswith(HELD_ORDER):
+        return False
+    if row.get('source') in PROGRAM_SOURCES:
+        return True
+    return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
+            and not (row.get('source') == 'promise' and row.get('silent')))
 
 
 AREA_TARGET = 'area:'  # a summary for a Sub-orchestrator: area:<profile>:<area>
@@ -3151,7 +3295,7 @@ def rehome(root, rows, live, now):
         lead = live['subs'].get(agent_roles.home(row, live, mine, config_root=config_repo(root))[0])
         owner = 'orchestrator' if not lead else CONFIG_CONTACT if lead['scope'] == 'config' else f"{CONFIG_CONTACT}:{lead['area']}"
         store_add(root, dict(t='update', ts=now, id=row['id'], evidence=f"its owner {row['owner']} is gone", handed=True,
-                             changes=dict(owner=owner, next_check_at=now)), blocking=False)
+                             changes=dict(owner=owner, next_check_at=now, handed_at=now)), blocking=False)
         with contextlib.suppress(Exception, SystemExit):  # nobody is there to name his messages: what can be found goes along
             import raw_words
             everything = everything or store_state(root)[0]
@@ -3188,7 +3332,7 @@ def receiver_profile(root, target=''):
     """The profile of whoever hears a list for `target`, as alert_overdue names it."""
     if str(target or '').startswith(AREA_TARGET):
         return target[len(AREA_TARGET):].split(':', 1)[0]
-    if target and target not in (CONFIG_CONTACT, AFTER_MERGE_OWNER):
+    if target and target not in (CONFIG_CONTACT, CONFIG_LEAD, AFTER_MERGE_OWNER):
         return target
     import agent_roles
     return agent_roles.profile_here(str(root))[0]
@@ -3264,9 +3408,19 @@ def alert_overdue(root, send, now=None, mine=None):
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
                 or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
+        if standing_hold(row): continue
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
         fired = row.get('after') and row['state'] == 'open' and after_fired(row['after'], merged, evts)[0]
+        # A date somebody gave (--until, or the day an untouched promise is due) is its owner's until half an hour after it:
+        # the lead's list says nothing before. Earlier only when what it waited for happened, its owner is gone, or a told
+        # promise changed. Every other deadline is filled in by shaped() and silences nothing.
+        date = row.get('quiet_until') or row['state'] == 'open' and row.get('source') == 'promise' and row.get('due')
+        last = row.get('last_overdue_alert') or {}
+        if (date and (known or row.get('quiet_until')) and row.get('source') not in OWN_CLOCK and now < date + agent_roles.SILENT_S and not fired
+                and (row.get('handed_at') or 0) <= last.get('at', 0)
+                and not (last and not row.get('quiet_until') and last.get('version') != alert_version(row))):
+            continue
         # Its owner hears of the deadline first, from its own hook; whoever leads it hears once, half an hour later.
         past = bool(row.get('due')) and now >= row['due'] + agent_roles.SILENT_S
         quiet = row.get('quiet_until')
@@ -3278,9 +3432,9 @@ def alert_overdue(root, send, now=None, mine=None):
             if row['id'] not in late: continue
         row['note'] = 'past its deadline' if past else 'what it waited for has happened' if fired else ''
         version = alert_version(row) + row['note']
-        last = row.get('last_overdue_alert') or {}
         if last.get('version') == version:
-            if not (str(last.get('to','')).startswith(AREA_TARGET) and now - last.get('at',now) >= agent_roles.SILENT_S
+            told_lead = str(last.get('to','')).startswith(AREA_TARGET) or row.get('source') == 'promise' and last.get('to') == CONFIG_LEAD
+            if not (told_lead and now - last.get('at',now) >= agent_roles.SILENT_S
                     and not (live and agent_roles.on_it(live, row))): continue
             row['silent'] = True
         selected.append((row,version,known))
@@ -3318,6 +3472,10 @@ def alert_overdue(root, send, now=None, mine=None):
                 target = CONFIG_CONTACT if seat['scope'] == 'config' else f"{AREA_TARGET}{profile}:{seat['area']}"
             elif item[0].get('source') == 'product':
                 continue
+        if config_repo(root) and lead_alone(item[0], target):
+            target = CONFIG_LEAD
+        elif config_repo(root) and item[0].get('source') == 'promise' and item[0].get('silent'):
+            target = ''  # its lead was told and left it
         groups.setdefault(target,[]).append(item)
     attempted = {}
     for r in store_rows(root):  # every attempt starts that Orchestrator's gap, confirmed or not
@@ -3328,11 +3486,14 @@ def alert_overdue(root, send, now=None, mine=None):
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     asleep, dropped = his_sleep(root, now)
-    for target, items in sorted(groups.items()):
-        if not heard(target): continue
+    order = sorted(groups, key=lambda t: (t != CONFIG_LEAD, t))  # first: what it cannot take goes on to '' in the same pass
+    if CONFIG_LEAD in groups and '' not in groups: order.append('')
+    for target in order:
+        items = groups.get(target)
+        if not items or not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
-        if asleep and target != CONFIG_CONTACT and not target.startswith(AREA_TARGET):
+        if asleep and target not in (CONFIG_CONTACT, CONFIG_LEAD) and not target.startswith(AREA_TARGET):
             kept = [i for i in items if i[0]['id'] in dropped or not waits_for_his_answer(i[0])]
             if len(kept) < len(items): out['held'] = 1
             if not kept: continue
@@ -3340,8 +3501,17 @@ def alert_overdue(root, send, now=None, mine=None):
         if target in busy or gap:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
-            _alert(root,send,now,target,items,out)
+            got = _alert(root,send,now,target,items,out)
+            if target == CONFIG_LEAD and got is not None and lead_missing(root, now, got is False) >= LEAD_WAIT_S:
+                groups[''] = [i for i in items if not only_counted(i[0])] + groups.get('', [])
     return out
+
+
+def standing_hold(row):
+    """A hold of his, as his words were typed when they were read: it stands until he lifts it, so it is never overdue and stays
+    on every open list. One with a date or a wait runs out like any row. One whose text or step was written again is no longer
+    known to be a hold."""
+    return row.get('kind_of') == 'hold' and not (row.get('quiet_until') or row.get('after') or row.get('rewritten'))
 
 
 def only_typed(row):
@@ -3466,7 +3636,8 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    shown = his[:ALERT_NAMED] + rest[:ALERT_NAMED]
+    programs = [i for i in rest if target == CONFIG_LEAD and only_counted(i[0])]
+    shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
     lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
@@ -3477,7 +3648,10 @@ def _alert(root, send, now, target, items, out):
         if row['id'] in lost: missing += '; no record of who asked: find out before you answer'
         if row.get('up'): missing += ' | up: ' + row['up']
         lines.append('- '+scrub(str(row['id']),limit=60)+' | owner '+scrub(str(row.get('owner') or 'unknown'),limit=60)+' | '+ask+' | '+missing)
-    more = due - len(shown)
+    if programs:  # one line, however many: its owner reads them in the list below
+        kinds = collections.Counter(str(i[0]['id']).split('-')[0] for i in programs)
+        lines.append(f'- {len(programs)} rows a program made: ' + ', '.join(f'{kind} {n}' for kind, n in kinds.most_common()))
+    more = due - len(shown) - len(programs)
     lines.append((f'{more} more are not named here. ' if more else '')+'List every open row: python3 ~/.agents/bin/obligations.py open --all --root '+quote(str(root)))
     text = '\n'.join(lines)
     named = {row['id']:version for row,version,_ in his[:ALERT_NAMED] + rest}  # the rest of his asks wait for the next one
@@ -3496,8 +3670,10 @@ def _alert(root, send, now, target, items, out):
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
+    sent = got
     if got is False and not _missed_alert(root,now,target): reached = None
     _log_alert(now,reached,due,unknown)
+    return sent
 
 
 def owner_alive(owner, terminals):
@@ -3576,6 +3752,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             status, d['late'] = 'overdue', 'past its deadline of ' + time.strftime('%d %b %H:%M', time.localtime(d['due']))
         if status == 'overdue' and d.get('on_machine'):
             status = 'worker'  # its own machine follows it up
+        if status == 'overdue' and standing_hold(d):
+            status, d['late'] = 'waiting', ''
         d["status"], d["kind"] = status, owner_kind(d.get("owner"))
         out.append(d)
         return d
@@ -4293,7 +4471,6 @@ def settle_report_deliveries(snapshot, said):
 SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
 TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
 SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
-ACTION_RE = re.compile(r"^\s*(?:\*\*)?(?:Action needed|Your part[^:\n]{0,30}):(?!\W*(?:none|nothing)\b)", re.I | re.M)
 
 
 def _descendants(terms, me):
@@ -4558,23 +4735,6 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     return out
 
 
-GO_HOLD = re.compile(
-    r"\bnow,?\s+or\s+(?:hold|wait|later|not yet)\b|\bor\s+(?:hold|wait)(?:\s+for\s+now)?\s*\?"
-    r"|\((?:yes|go)[^/()?]{0,30}/\s*(?:not yet|no|hold|wait)\)"
-    r"|\bor\s+(?:would you rather|will you|do you want to)\b[^?]{0,80}\byourself\b"
-    r"|\bsay\s+(?:whether|if)\s+I\s+should\b|\bor would you rather wait\b", re.I)
-AUTHORIZED_START = re.compile(r"\b(?:say|type|reply(?:\s+with)?)\s+[\"'“‘]?(?:run|start|do|go|continue|proceed)\b", re.I)
-FORK = re.compile(r"\b(?:should (?:i|we)|do you want|would you rather|can you|will you|which)\b[^?]{0,220}\bor\b[^?]{0,160}\?", re.I)
-RECOMMENDS = re.compile(r"\b(?:i recommend|recommended?|my (?:pick|recommendation|call)|i'?d (?:go with|pick|recommend|choose|keep|do|suggest)"
-                        r"|i suggest|i'?m going with)\b|\(recommended\)", re.I)
-# An ask that must stay: production write, paid call, send, destructive step, another owner's PR or hold,
-# a Deploy TLDR write, a shared or TEST deploy, credentials or login.
-ASK_KIND = re.compile(
-    r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
-    r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
-    r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
-
-
 @functools.lru_cache(maxsize=1)
 def _quote_guard():
     """bin/reference_links.py, loaded once: a reply is read sentence by sentence."""
@@ -4590,31 +4750,6 @@ def _strip_quoted(text):
         return _quote_guard().strip_quoted_code(text or "")
     except Exception:
         return re.sub(r"```.*?(?:```|\Z)|^\s*>.*$", " ", text or "", flags=re.S | re.M)
-
-
-def closing_asks(text):
-    """Sentences of a final reply that ask a go-or-hold or do-it-yourself question (stays on authorized work), or
-    a fork with no recommendation anywhere in the reply. Asks of an ASK_KIND stay and are never returned."""
-    text = _strip_quoted(text)
-    recommends = bool(RECOMMENDS.search(text))
-    out = []
-    for line in text.split("\n"):
-        for s in re.split(r"(?<=[.!?])\s+", line.strip()):
-            action = bool(ACTION_RE.match(s))
-            start_ask = bool(AUTHORIZED_START.search(s))
-            if not s or not (s.endswith("?") or action or start_ask) or ASK_KIND.search(s):
-                continue
-            if start_ask or GO_HOLD.search(s) or (not recommends and FORK.search(s)):
-                out.append(s[:200])
-    return out
-
-
-def action_surfaced(said):
-    """True when a line-1 style `Action needed:` line stands that is not itself a needless go-or-hold ask."""
-    for line in _strip_quoted(said or "").split("\n"):
-        if ACTION_RE.match(line) and not closing_asks(line):
-            return True
-    return False
 
 
 PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.I | re.S)
@@ -5054,21 +5189,6 @@ def turn_window(transcript):
     return start, "\n".join(texts)
 
 
-def promises(text):
-    """Sentences that promise a later check at a time or after an event. A bare imperative ("Re-check kill count
-    tomorrow.") counts; a bold label or heading (a Deploy TLDR step) and a report of a past run do not."""
-    out = []
-    for s in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
-        verb, bare = PROMISE_VERB.search(s), s.strip(" -*`>")
-        if not verb or not PROMISE_TIME.search(s) or bare.endswith(":"):
-            continue
-        future = PROMISE_FUTURE.search(s)
-        imperative = bare.lower().startswith(verb.group(1).lower()) and "**" not in s and not PAST.search(s)
-        if future or imperative:
-            out.append(s.strip()[:200])
-    return out
-
-
 # "I'll check it once it's live": the speaker, the act, and a time or an event. Read on 25 Dec 2026 over the closing replies of
 # three days; every other shape is still asked about.
 I_WILL = re.compile(r"\b(?:I|we)(?:['’]ll| will|['’](?:m|re) going to| am going to| are going to)\s+(?:(?:also|then|just|still|now|first|only|both)\s+)*"
@@ -5284,27 +5404,6 @@ def promise_note(root, sid, said, at=None):
     return ('Promises of this chat: ' + '; '.join(notes) + '. An open one closes with: obligations.py close <id> --evidence "<proof>".') if notes else ''
 
 
-def unregistered_promises(root, text, turn_start):
-    """The promises of this turn's reply that promise_note() could not read, when nothing was registered by hand this turn: no
-    scheduled task created and no `obligations.py add` item since the turn began."""
-    now = turn_start or _now()
-    read = read_promises(text, now, root)
-    known = [key(s) for s, row in read if row is not None]
-    found = [s for s, row in read if row is None] + [p for p in promises(text) if not any(k and k in key(p.replace('**', '')) for k in known)]
-    if not found:
-        return []
-    since = (turn_start or _now() - 3600) - 5
-    tasks = _scheduled(root)
-    for t, _kind, _when in tasks:
-        if (_local(t.get("created")) or 0) >= since:
-            return []
-    if any(k == "pending" for _t, k, _w in tasks):  # "the 18:07 recheck is scheduled" names a task already armed
-        found = [p for p in found if not SAID_SCHEDULED.search(p)]
-    if any(r.get("t") == "open" and r.get("source") == "promise" and not r.get("said") and r.get("ts", 0) >= since for r in store_rows(root)):
-        return []
-    return found
-
-
 def _root(cwd, *, explicit=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
@@ -5412,7 +5511,6 @@ def ask_block(text):
     return ' '.join(_strip_quoted(text)[match.start():].split()) if match else ''
 
 
-
 def pr_question(text, root):
     """An explicit PR go-or-stop choice with work paused, never an ordinary review or an inferred approval.
     Require a single repository-scoped PR and two literal reply words in a reply instruction."""
@@ -5458,7 +5556,6 @@ def capture_pr_question(root, sid, said, at=None):
                                         owner='simon', pr=number, item=question[:600], reply_words=choices,
                                         next='Hold work on #' + number + ' until Simon answers ' + ' / '.join(choices),
                                         source_final=hashlib.sha256((said or '').encode()).hexdigest()))
-
 
 
 def capture_prior_pr_question(root, payload):
@@ -5510,7 +5607,6 @@ def settle_pr_question(root, payload, items=None):
                                     evidence='Native human reply retains work hold'), blocking=False)]
     return [store_add(root, dict(t='close', ts=_now(), id=row['id'], session=sid,
                                 evidence='Native human reply to PR choice: ' + prompt), blocking=False)]
-
 
 
 def latest_final(path, sid):
@@ -5666,22 +5762,6 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def needs_driver(payload):
     guard = _sibling('needs_role', 'agent_roles.py')
     return guard.is_orchestrator(payload)
@@ -5712,7 +5792,6 @@ def needs_post_tool(payload):
     return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
 
 
-
 def config_branch_heartbeat(payload):
     ev, sid = payload.get("hook_event_name"), payload.get("session_id") or ""
     if ev in {"UserPromptSubmit", "Stop"} and sid and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
@@ -5724,7 +5803,7 @@ def config_branch_heartbeat(payload):
                 from config_events import record_hook_error
                 record_hook_error('bin/obligations.py',error)
             except Exception:
-                pass  # Ownership liveness cannot bypass the unanswered-human backstop.
+                pass  # Ownership liveness never costs a session its records.
 
 
 def config_branch_results(payload):
@@ -5756,7 +5835,7 @@ def hook(payload):
     if ev == "Stop":
         import orchestrator_log
         orchestrator_log.LOCK_WAIT = 0.3  # one shared journal-lock budget for every writer in this invocation
-        # A final is already visible. Capture its records silently; only an unanswered native human input holds Stop.
+        # A final is already visible. Capture its records silently; nothing holds the end of a turn.
         said = payload.get('last_assistant_message') or ''
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
@@ -5804,11 +5883,6 @@ def hook(payload):
             pr_status.record_sent(root, said)
         except Exception:
             pass
-        final = payload.get('last_assistant_message')
-        ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
-        if ident and quiet_context('/', sid, 'unanswered-input', [(ident, ident)]):
-            from prompt_hook import stop_feedback
-            return stop_feedback('Reply to Simon’s message before ending this turn.', payload)
         return ''
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
@@ -6017,9 +6091,6 @@ def prompt_context(payload):
             if row.get("source") == "symptom" and symptom_claim(row, said, snapshot, at):
                 findings.append(("proof:" + row["id"], f"{row['id']} landed, unverified. "
                                  f"{row['owner']} checks {row['surface']} ({row.get('successes', 0)}/{row['required']})."))
-        for topic, items in (("Unregistered follow-up", unregistered_promises(root, said, at)),
-                             ("Closing question", closing_asks(said))):
-            findings.extend((topic + text, topic + ": " + text) for text in items)
     footer = ''
     if needs_driver(payload):
         receipt_after_input(root, sid, payload, prior)
@@ -6027,7 +6098,7 @@ def prompt_context(payload):
         prompt = str(payload.get('prompt') or '').strip()
         footer = needs_footer(root, sid, needs_text(rows, unknown), human=bool(prompt) and own_words(prompt) == prompt)
         if footer:
-            footer = 'End this orchestrator reply with the following current list:\n' + footer
+            footer = 'What waits on him:\n' + footer
     landing_result = config_branch_results(payload)
     if quiet_wake:
         shown = '\n'.join(filter(None,(landing_result,footer)))
@@ -6262,7 +6333,6 @@ def status(root, plan=None, session="", limit=STATUS_MAX):
     owners = [s.get("owner", "") for s in state.get("sections", [])]
     terms = live_terminals() if any(owner_kind(o) == "worker" for o in owners) else None
     return status_rows(state, obl, terms, _repo_url(root))
-
 
 
 # ------------------------------------------------------------------ ledger of ledgers: one row per typed ask (2026-12-08)
@@ -7166,7 +7236,6 @@ def index(remote=(), now=None):
                         "next": f"hc read the {machine} sessions by hand", "status": "overdue", "age_min": 0,
                         "root": machine})
     return out
-
 
 
 NEEDS_OBSERVATION_S = 300

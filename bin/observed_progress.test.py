@@ -384,16 +384,6 @@ class Progress(unittest.TestCase):
             self.assertEqual(rows[0]['status'], 'simon')
             self.assertTrue(ob.waits_on_simon(rows[0]))
 
-    def test_authorized_starts_are_not_human_action_requests(self):
-        for text in ('Action needed: say run the follow-up queue.',
-                     'Say start cleanup when you want me to begin.',
-                     'Action needed: say run config learning now.'):
-            self.assertTrue(ob.closing_asks(text), text)
-        for text in ('Action needed: approve the production write.',
-                     'Action needed: type merge #42.',
-                     'Action needed: sign in to upload the extension.'):
-            self.assertFalse(ob.closing_asks(text), text)
-
     def test_launch_receipt_binds_native_birth_and_captures_on_target(self):
         path = self.root / 'receipt.json'
         native = dict(address='t7', created_ms=42, foreground={'pid': 765432})
