@@ -3225,6 +3225,8 @@ def gone_everywhere(paths, run=None):
 CONFIG_CONTACT = 'sub-orchestrator'
 CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
 PROGRAM_SOURCES = ('config-check', 'config-repair', 'real-use', 'machine-health')  # rows a program made
+HELD_ORDER = 'order-held-'  # a merge he ordered waits (bin/merge_record.py leave_held): named at once, never a count, never kept for a lead
+ACCESS_CHECKS = ('check-keys-', 'check-logins-', 'check-database-')  # bin/config_checks.py: named, and told an Orchestrator when no lead takes it
 LEAD_MISSING, LEAD_WAIT_S = '.context/config-lead-missing.json', 5 * 3600
 
 
@@ -3244,9 +3246,16 @@ def lead_missing(root, now, missing):
     return now - since
 
 
+def only_counted(row):
+    """Is this one of the rows a program made that a list only counts? A row about a login, a key or a database is named."""
+    return row.get('source') in PROGRAM_SOURCES and not str(row.get('id')).startswith((HELD_ORDER, *ACCESS_CHECKS))
+
+
 def lead_alone(row, target):
     """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
     would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
+    if str(row.get('id')).startswith(HELD_ORDER):
+        return False
     if row.get('source') in PROGRAM_SOURCES:
         return True
     return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
@@ -3494,7 +3503,7 @@ def alert_overdue(root, send, now=None, mine=None):
         else:
             got = _alert(root,send,now,target,items,out)
             if target == CONFIG_LEAD and got is not None and lead_missing(root, now, got is False) >= LEAD_WAIT_S:
-                groups[''] = [i for i in items if i[0].get('source') not in PROGRAM_SOURCES] + groups.get('', [])
+                groups[''] = [i for i in items if not only_counted(i[0])] + groups.get('', [])
     return out
 
 
@@ -3627,7 +3636,7 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    programs = [i for i in rest if target == CONFIG_LEAD and i[0].get('source') in PROGRAM_SOURCES]
+    programs = [i for i in rest if target == CONFIG_LEAD and only_counted(i[0])]
     shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
