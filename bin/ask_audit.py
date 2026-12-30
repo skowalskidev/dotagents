@@ -312,24 +312,21 @@ def codex_chats(root, since, until):
 
 
 def sends_of(row):
-    """(when, a digest of its text, to whom) of each message this row of a chat sent into another terminal (bin/agent_sends.py)."""
+    """(when, the digests of its text) of each message this row of a chat sent into another terminal (bin/agent_sends.py)."""
     t, content = epoch(row.get("timestamp")), (row.get("message") or {}).get("content")
     for part in content if isinstance(content, list) else ():
         command = (part.get("input") or {}).get("command", "") if isinstance(part, dict) and part.get("type") == "tool_use" else ""
         if "hc send" in str(command):
-            for to, text, *_ in agent_sends.sends_in(command, row.get("cwd") or "")[0]:
+            for _, text in agent_sends.sends_in(command, row.get("cwd") or "")[0]:
                 for digest_ in agent_sends.digests(text):
-                    yield t, digest_, to
+                    yield t, digest_
 
 
 def typed_by_a_chat(message, sends):
     """Whether another chat typed this message into the terminal. Claude Code keeps such a prompt as typed by a human, and a send
-    that left no note says it only in the chat that sent it (23 Dec 2026: an order to a worker was counted as his ask). A send into
-    another terminal than the message's explains nothing; where either is unknown, the words decide."""
-    here = agent_sends._id(message.get("terminal"))
+    that left no note says it only in the chat that sent it (23 Dec 2026: an order to a worker was counted as his ask)."""
     return any(sid not in (message.get("sids") or [message["sid"]]) and -agent_sends.CLOCK_S <= message["t"] - t <= agent_sends.WINDOW_S
-               and (not here or agent_sends._id(to) in ("", here))
-               for digest_ in agent_sends.digests(message["text"]) for t, sid, to in sends.get(digest_, ()))
+               for digest_ in agent_sends.digests(message["text"]) for t, sid in sends.get(digest_, ()))
 
 
 def other_logins():
@@ -377,8 +374,8 @@ def read_chat(path, since, until, origin_root, workers, sends, offset=0):
                 continue
             t = epoch(row.get("timestamp"))
             if sent and row.get("type") == "assistant":
-                for at, digest_, to in sends_of(row):
-                    sends.setdefault(digest_, []).append((at, path.stem, to))
+                for at, digest_ in sends_of(row):
+                    sends.setdefault(digest_, []).append((at, path.stem))
                 if not reply:
                     continue
             if row.get("type") == "assistant":
@@ -1432,9 +1429,9 @@ def sends_since(since):
                         if b"hc send" not in line or b'"tool_use"' not in line:
                             continue
                         row = record_sync.row_of(line.decode("utf-8", "replace"))
-                        for at, digest_, to in sends_of(row) if row and row.get("type") == "assistant" else ():
+                        for at, digest_ in sends_of(row) if row and row.get("type") == "assistant" else ():
                             if at and at >= since:
-                                out.setdefault(digest_, []).append((at, sid, to))
+                                out.setdefault(digest_, []).append((at, sid))
             except OSError:
                 continue
     return out

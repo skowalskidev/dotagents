@@ -749,11 +749,6 @@ class AnotherChatsSendIsNotHisWords(unittest.TestCase):
         self.assertEqual(self.read(98, self.ORDER), [])
         self.assertEqual(self.read(98, f'<pasted_content id="1">\n{self.ORDER}\n</pasted_content id="1">'), [], "a long send arrives as a paste")
 
-    def test_a_send_into_another_terminal_explains_nothing(self):
-        sends = {aa.agent_sends.digests(self.ORDER)[0]: [(T, "other", "t8")]}
-        theirs = [aa.typed_by_a_chat(dict(sid="worker", t=T + 2, text=self.ORDER, terminal=here), sends) for here in ("t8", "box/t8", "", "t9")]
-        self.assertEqual(theirs, [True, True, True, False])
-
     def test_his_own_words_stay_his(self):
         self.assertEqual(len(self.read(98, "please add the calendar export button")), 1, "other words")
         self.assertEqual(len(self.read(98 - 2 * aa.agent_sends.WINDOW_S, self.ORDER)), 1, "long after the send he may say the same")
