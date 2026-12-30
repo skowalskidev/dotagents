@@ -168,6 +168,69 @@ def test_one_number_for_every_plan_to_start_and_to_stop():
         check(all('%s account here is 95%% used' % r in (sb.machine_stop(p, week(95)) or '') for p, r in sb.RUNTIME.items()), 'a start at 95 passes')
 
 
+def signed(tmp, address, organization, kind='max'):
+    (tmp / 'login.json').write_text(json.dumps({'oauthAccount': {
+        'emailAddress': address, 'organizationUuid': organization, 'organizationType': kind}}))
+
+
+def test_a_new_login_joins_the_balance_by_itself_or_starts_nothing():
+    import obligations
+    tmp = setup()
+    ident = tmp / 'agents' / 'identity.local.json'
+    ident.write_text(json.dumps({'profiles': {'shop': {'class': 'work', 'emails': ['one@shop.test', 'new@shop.test']},
+                                              'mine': {'class': 'personal', 'emails': ['me@home.test'], 'logins': {'claude': str(tmp / 'mine')}}}}))
+    (tmp / 'mine').mkdir()
+    data = json.loads((tmp / 'subs.json').read_text())
+    data['subscriptions'][0].update(account='new@shop.test')   # no organization: it answers for no login with another one
+    data['subscriptions'].insert(0, {'provider': 'anthropic', 'plan': 'Old', 'account': 'new@shop.test', 'organization': 'org-a'})
+    (tmp / 'subs.json').write_text(json.dumps(data))
+    os.chmod(tmp / 'subs.json', 0o600)
+    sb, env = balancer(tmp)
+    names = lambda: [(s.get('account'), s.get('organization')) for s in sb.load_subs() if s.get('added')]
+    items = {}
+
+    def add(_, row, **kw):
+        items[row['id']] = dict(items.get(row['id']) or {}, **row, state='closed' if row['t'] == 'close' else 'open')
+
+    from unittest import mock
+    with env, mock.patch.object(obligations, 'store_state', side_effect=lambda _: (dict(items), {})), \
+            mock.patch.object(obligations, 'store_add', side_effect=add), mock.patch.object(sb.quota_resume, 'machine', return_value='box'):
+        signed(tmp, 'new@shop.test', 'org-a')
+        sb.quota_resume.rebalance()
+        check(names() == [], 'a listed plan is not taken in twice')
+        signed(tmp, 'New@shop.test', 'org-b')
+        sb.quota_resume.rebalance()
+        sb.quota_resume.rebalance()
+        check(names() == [('new@shop.test', 'org-b')] and (tmp / 'subs.json').stat().st_mode & 0o777 == 0o600, 'joined once: %s' % names())
+        new = next(s for s in sb.load_subs() if s.get('added'))
+        check(sb.stop_of(new) == 95 and sb.quota_resume.threshold('claude') == 95 and sb.signed_in_here(new), 'it stops at 95: %s' % new)
+        snapshot = sb.reading_snapshot()
+        for _ in range(2):
+            sb.report_logins([snapshot], tmp, NOW)
+        lines = [r['item'] for r in items.values() if r['state'] == 'open']
+        check(len(lines) == 1 and all(w in lines[0] for w in ('new@shop.test', 'box', '95%')), 'one line names plan, machine and stop: %s' % lines)
+        sb.report_logins([snapshot], tmp, NOW + 2 * 86400)
+        check(all(r['state'] == 'closed' for r in items.values()), 'the line ends by itself')
+
+        for address in ('me@home.test', 'who@else.test'):   # the other side's login in the default folder, and a stranger's
+            signed(tmp, address, 'org-c')
+            sb.quota_resume.rebalance()
+        check(len(names()) == 1, 'a login that fits no side is not taken in: %s' % names())
+        week = {'seven_day': {'pct': 1.0, 'resets_at': NOW + 86400}}
+        key = sb.quota_resume.login_key('')
+        check('neither the work nor the personal' in (sb.machine_stop('anthropic', week, key) or '')
+              and sb.machine_stop('anthropic', week, dict(account='one@shop.test', organization='org-z')) is None, 'no work starts on it, on a known one it does')
+        items.clear()
+        sb.report_logins([sb.reading_snapshot()], tmp, NOW + 2 * 86400)
+        check(['who@else.test' in r['item'] and 'no work starts' in r['item'] for r in items.values()] == [True], 'one line says so: %s' % items)
+        items.clear()
+        elsewhere = {'account': 'one@shop.test', 'organization': 'org-d'}
+        far = {sb.plan_id(dict(elsewhere, provider='anthropic')): dict(current_login=elsewhere, plan='team', origin='far-box')}
+        sb.report_logins([far], tmp, NOW)
+        check(names()[-1:] == [('one@shop.test', 'org-d')] and any('far-box' in r['item'] for r in items.values()),
+              'a plan another machine took in is known at home: %s %s' % (names(), items))
+
+
 def test_codex_at_its_stop_leaves_the_order():
     tmp = setup(codex_used=96.0)
     out = run(tmp, 'status')
@@ -884,6 +947,7 @@ def main():
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
                test_the_provider_he_asked_for_leads_until_its_end_or_its_stop, test_a_start_after_his_word_ended_asks_the_numbers, test_one_number_for_every_plan_to_start_and_to_stop,
+               test_a_new_login_joins_the_balance_by_itself_or_starts_nothing,
                test_simons_numbers, test_codex_at_its_stop_leaves_the_order, test_all_at_their_stop_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,

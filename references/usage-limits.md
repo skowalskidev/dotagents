@@ -8,6 +8,8 @@ machine running, spend the plan on purpose up to the limit, and have everything 
 after the reset with no lost work. Engine: `bin/quota_resume.py` (its docstring holds the detail).
 Which subscription the workers spend: `/sk:meta-subscription-load-balance` (`bin/subscription_balance.py`); a switch
 moves every running agent on every machine (`bin/subscription_switch.py`).
+A login on the work or personal list joins the balance by itself at its first use, on every machine, and the leads get
+one line. One on neither list starts nothing.
 DO record his standing word for one provider with its end, on each machine: `bin/subscription_balance.py prefer openai --until
 <ISO time with zone> --words "<his words>"`; `prefer none` lifts it.
 TEST: `subscription_balance.py status` prints "asked for first until" while his word holds.

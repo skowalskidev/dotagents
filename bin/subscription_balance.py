@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
@@ -116,6 +117,68 @@ def week_end(runtime: str, plan: dict) -> float | None:
     subs = [s for s in load_subs() if RUNTIME[s['provider']] == runtime and (
         quota_resume.login_matches(plan, sub_key(s)) if runtime == 'claude' else quota_resume.login_fields(s) == plan)]
     return next(filter(None, (reading(s)['resets_at'] for s in subs)), None)
+
+
+def login_folders() -> list:
+    """The default login and each profile's own Claude folder, as this machine has them."""
+    import boundaries  # noqa: PLC0415
+    return ['', *(str(Path(home).expanduser()) for home in boundaries.claude_homes())]
+
+
+def fits(key: dict, folder: str | None = None) -> bool:
+    """Whether the identity overlay names this login for the work or the personal side. Asked for one folder, a profile's own takes
+    only that profile's logins and the default one no login whose own folder is on this machine. An overlay that names no login at
+    all keeps no sides apart."""
+    import boundaries  # noqa: PLC0415
+    ident = quota_resume.read_json(identity_path(), {}) or {}
+    lower = lambda *found: {str(e).casefold() for e in found if e}  # noqa: E731
+    sides = [(name, lower(*p['emails'], *([ident.get('workEmail'), *(ident.get('workClaudeLogins') or [])] if p['class'] == 'work'
+                                        else [ident.get('personalEmail')]))) for name, p in boundaries.profiles(ident).items()]
+    if not any(emails for _, emails in sides):
+        return True
+    own = lambda name: os.path.realpath(boundaries.login_home(name, 'claude', ident)) if boundaries.own_login_here(name, ident) else ''  # noqa: E731
+    return any(key['account'] in emails and (folder is None or own(name) == (os.path.realpath(folder) if folder else '')) for name, emails in sides)
+
+
+def change_list(edit) -> bool:
+    """Change the private list under a lock, its rights kept. `edit` gets the data and answers whether it changed it."""
+    with open(quota_resume.state() / 'subscriptions.lock', 'w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = quota_resume.read_json(subs_path(), None)
+        if not isinstance(data, dict) or not data.get('subscriptions') or not edit(data):
+            return False
+        quota_resume.atomic_file.write_text(subs_path(), json.dumps(data, indent=1, ensure_ascii=False) + '\n',
+                                            mode=subs_path().stat().st_mode & 0o777)
+        return True
+
+
+def listed(key: dict, folder: str = '') -> bool:
+    """Whether the list holds this very plan. An entry with another address or organization never answers for it."""
+    return any(quota_resume.login_matches(key, sub_key(s)) for s in subs_of('anthropic', folder))
+
+
+def join(key: dict, folder: str = '', profile: str = '', where: str = '') -> bool:
+    """Take a Claude login that fits a side and is not on the list into the balance. Its own meter brings its use and its reset.
+    30 Dec 2026: a new plan stood outside until an agent wrote it down by hand, with another plan's stop."""
+    if not (key.get('account') and key.get('organization')) or listed(key, folder) or not fits(key, folder):
+        return False
+
+    def add(data):
+        if listed(key, folder):  # another chat was first
+            return False
+        data['subscriptions'].append({'provider': 'anthropic', 'plan': quota_resume.login_label(key), 'account': key['account'],
+                                      'organization': key['organization'], 'added': int(quota_resume.now()),
+                                      'added_on': where or quota_resume.machine(), **({'profile': profile} if profile else {})})
+        return True
+    return change_list(add)
+
+
+def join_here() -> None:
+    """Every login this machine is signed in to."""
+    import boundaries  # noqa: PLC0415
+    owners = {boundaries.login_home(name, 'claude'): name for name in boundaries.profiles()}
+    for folder in login_folders():
+        join(quota_resume.login_key(folder), folder, owners.get(folder, '') if folder else '')
 
 
 def next_weekly(spec: dict, after: float | None = None) -> float | None:
@@ -249,6 +312,7 @@ def read_on_clock() -> list:
     """Existing hourly check, one bounded native read per signed-in folder, then existing cached ways for every plan."""
     import concurrent.futures
     import time
+    join_here()
     saved, reads, at = plan_readings(), {}, quota_resume.now()
     deadline = time.monotonic() + NATIVE_PASS_S
     due, groups = [], {}
@@ -322,8 +386,12 @@ def reading_snapshot() -> dict:
         candidates = [saved.get('reading') or {}, cached_reading(sub)]
         row = max((r for r in candidates if fresh_reading(r) and usable_week(sub, r)), key=lambda r:r['read_at'], default={})
         current = quota_resume.login_key(sub_folder(sub)) if sub['provider'] == 'anthropic' else {}
-        out[plan_id(sub)] = dict(row, current_login={k: current.get(k) or '' for k in ('account','organization')},
+        out[plan_id(sub)] = dict(row, plan=sub.get('plan'), profile=sub.get('profile') or '', current_login={k: current.get(k) or '' for k in ('account','organization')},
                                 access_at=quota_resume.now(), attempted_at=saved.get('attempted_at') or 0)
+    for folder in login_folders():
+        key = quota_resume.login_key(folder)
+        if key['account'] and not listed(key, folder) and not fits(key):
+            out['no side ' + plan_id(dict(key, provider='anthropic'))] = {'account': key['account']}
     return out
 
 
@@ -455,9 +523,40 @@ def record_daily(readings: dict, at: float) -> list:
     return lines
 
 
+def report_logins(snapshots: list, root: Path, at: float) -> None:
+    """One line to the leads per login that joined the balance, and per login that fits no side, wherever it is signed in. A plan
+    another machine took in is taken in here too: this machine places the work."""
+    import obligations
+    said = {}
+    for snapshot in snapshots:
+        for ident, row in snapshot.items():
+            key, where = row.get('current_login') or {}, row.get('origin') or quota_resume.machine()
+            if ident.startswith('no side '):
+                said['subscription-' + ident.replace(' ', '-') + '-' + where] = (
+                    '%s on %s is signed in and is on neither the work nor the personal list: no work starts on it.' % (row['account'], where),
+                    'put its address on its side in identity.local.json, or sign out there')
+            elif key.get('organization') and plan_id(dict(key, provider='anthropic')) == ident:
+                folder = sub_folder({'provider': 'anthropic', 'profile': row.get('profile')})
+                join(dict(key, seat_tier=row.get('plan')), folder, row.get('profile') or '', where)
+    for sub in load_subs():
+        if at - (sub.get('added') or 0) < 86400:
+            said['subscription-joined-' + plan_id(sub)] = (
+                'New plan in the balance: %s, %s, first seen on %s. Work starts and stops at %d%%, like on every plan.' % (
+                    sub.get('plan'), sub_address(sub), sub.get('added_on'), stop_of(sub)), 'know it; the line ends by itself after a day')
+    items = obligations.store_state(root)[0]
+    for ident, (item, then) in said.items():
+        if (items.get(ident) or {}).get('state') not in ('open', 'blocked'):
+            obligations.store_add(root, {'t': 'open', 'id': ident, 'source': 'subscription-login', 'owner': 'orchestrator', 'item': item, 'next': then},
+                                  blocking=False)
+    for ident, old in items.items():
+        if old.get('source') == 'subscription-login' and old.get('state') in ('open', 'blocked') and ident not in said:
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'no longer so at the hourly check'}, blocking=False)
+
+
 def report_readings(snapshots: list, root: Path, at: float) -> dict:
     """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
     import obligations
+    report_logins(snapshots, root, at)
     readings = collect_readings(snapshots, at)
     path = quota_resume.state() / 'subscription-aggregate.json'
     streaks = (quota_resume.read_json(path, {}) or {}).get('_attempts') or {}
@@ -541,6 +640,8 @@ def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = 
 def machine_stop(provider: str, windows: dict, identity: dict | None = None) -> str | None:
     """Why the account a machine is signed in to takes no more agents, or None. `windows` is that machine's own live reading,
     `identity` its login. The worker order is one answer for the whole fleet, so it cannot say this. No reading answers None."""
+    if provider == 'anthropic' and (identity or {}).get('account') and not listed(identity) and not fits(identity):
+        return 'the claude login here is on neither the work nor the personal list'
     used = max((w['pct'] for w in quota_resume.counting(windows or {}).values() if isinstance(w, dict) and isinstance(w.get('pct'), (int, float))
                 and (w.get('resets_at') or 0) > quota_resume.now()), default=None)
     runtime = RUNTIME[provider]
@@ -730,13 +831,8 @@ def cmd_status(args) -> int:
 
 
 def cmd_prefer(args) -> int:
-    data = quota_resume.read_json(subs_path(), None)
-    if not isinstance(data, dict) or not data.get('subscriptions'):
-        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
-        return 1
-    if args.provider == 'none':
-        data.pop('prefer', None)
-    else:
+    asked = None
+    if args.provider != 'none':
         try:
             until = dt.datetime.fromisoformat((args.until or '').replace('Z', '+00:00'))
         except ValueError:
@@ -745,9 +841,14 @@ def cmd_prefer(args) -> int:
         if not 0 < ahead <= quota_resume.OCCASION_S or not (args.words or '').strip():
             print('prefer needs --until (an ISO time with its zone, at most 7 days ahead) and --words (what he said)', file=sys.stderr)
             return 2
-        data['prefer'] = {'provider': args.provider, 'until': int(until.timestamp()), 'words': args.words.strip()}
-    quota_resume.atomic_file.write_text(subs_path(), json.dumps(data, indent=1, ensure_ascii=False) + '\n',
-                                        mode=subs_path().stat().st_mode & 0o777)  # who may read the list stays as it is
+        asked = {'provider': args.provider, 'until': int(until.timestamp()), 'words': args.words.strip()}
+
+    def write(data):
+        data.pop('prefer', None)
+        return data.update({'prefer': asked} if asked else {}) or True
+    if not change_list(write):
+        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
+        return 1
     return cmd_apply(argparse.Namespace(dry_run=False, local=True))
 
 

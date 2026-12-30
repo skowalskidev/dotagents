@@ -327,10 +327,12 @@ CREDIT_GUARD = 98.0   # Codex draws purchased credits past its included limit (l
 
 
 def rebalance() -> None:
-    """Flip workerProviderOrder when the decided order changed (bin/subscription_balance.py); quiet, fails open."""
+    """Take a new login into the balance and flip workerProviderOrder when the decided order changed (bin/subscription_balance.py);
+    quiet, fails open."""
     try:
         import subscription_balance  # noqa: PLC0415
         if subscription_balance.load_subs():
+            subscription_balance.join_here()
             import contextlib, io  # noqa: E401, PLC0415
             with contextlib.redirect_stdout(io.StringIO()):
                 subscription_balance.cmd_apply(argparse.Namespace(dry_run=False, local=False))
