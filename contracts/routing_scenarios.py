@@ -24,7 +24,8 @@ all appear in the target's description, so the description is guaranteed to spea
 bug (a review and a cleanup both care about "code"), but UNDECLARED overlap is: it means two skills
 compete for the same request and the model picks whichever looks closest, which may be the wrong one.
 
-Coverage is ratcheted: every skill must appear as `expect` in at least one scenario, so a new skill
+Registered old names in contracts/skill_naming.py forward to their canonical skills; they do not add scenarios.
+Coverage is ratcheted: every canonical skill must appear as `expect` in at least one scenario, so a new skill
 cannot land without someone stating how it gets reached.
 """
 

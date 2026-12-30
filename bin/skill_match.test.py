@@ -41,6 +41,54 @@ def say(text):
 
 
 class SkillMatchTests(unittest.TestCase):
+    def test_old_names_route_to_the_canonical_skill_without_counting_a_stub_run(self):
+        event = sm._skill_event()
+        catalog = sm._read_skills()
+        current = {s['name'] for s in catalog}
+        self.assertFalse(current & sm.OLD_NAMES.keys())
+        for old, target in sm.OLD_NAMES.items():
+            with self.subTest(old=old):
+                self.assertIn(target,current)
+                from skill_naming import old_name_skill
+                plugin,name=old.split(':',1)
+                page=sm.CODE/'skills'/plugin/'skills'/name/'SKILL.md'
+                target_plugin,target_name=target.split(':',1)
+                target_page=sm.CODE/'skills'/target_plugin/'skills'/target_name/'SKILL.md'
+                self.assertEqual(page.read_text(),old_name_skill(name,target,sm._frontmatter(target_page)))
+                self.assertLess(len(page.read_text().splitlines()[2].removeprefix('description: ')),60)
+                matched = sm.match('/'+old+' probe',catalog)
+                self.assertEqual([m['skill'] for m in matched if m['why']=='named in the prompt'],[target])
+                md=f'/fixture/.agents/skills/{plugin}/skills/{name}/SKILL.md'
+                self.assertEqual(event.invoked('Skill',{'skill':old}),[])
+                self.assertEqual(event.invoked('Read',{'file_path':md}),[])
+                self.assertEqual(event.invoked('Bash',{'command':'cat '+md}),[])
+                self.assertFalse(sm._honored({'skill':target},[{'text':'','uses':[('Skill',{'skill':old},None)]}]))
+                self.assertTrue(sm._honored({'skill':target},[{'text':'','uses':[('Skill',{'skill':target},None)]}]))
+                with tempfile.TemporaryDirectory() as home, mock.patch.object(event.Path,'home',return_value=Path(home)):
+                    page=Path(home)/'.agents/skills'/plugin/'skills'/name/'SKILL.md'
+                    page.parent.mkdir(parents=True)
+                    content=f'---\nname: {name}\ndescription: old name\n---\nForward unchanged.\n'
+                    page.write_text(content)
+                    self.assertEqual(event.native_reads('cat '+str(page),home,content),[])
+
+    def test_a_manual_only_target_keeps_its_start_rule_at_the_old_name(self):
+        from skill_naming import old_name_skill
+        old='claude-config-self-development-research'
+        target='sk:agent-config-self-development-research'
+        page=sm.CODE/'skills/sk/skills'/target.split(':',1)[1]/'SKILL.md'
+        metadata=sm._frontmatter(page)
+        self.assertEqual(metadata['disable-model-invocation'],'true')
+        expected=old_name_skill(old,target,metadata)
+        self.assertIn('\ndisable-model-invocation: true\n',expected)
+        self.assertIn('Only when the user invoked this old command',expected)
+        self.assertIn('read ../agent-config-self-development-research/SKILL.md',expected)
+        self.assertNotIn('Run /sk:',expected)
+        self.assertIn('Do not call the Skill tool',expected)
+        self.assertEqual((page.parent.parent/old/'SKILL.md').read_text(),expected)
+        unrestricted=old_name_skill('old','sk:new',{'disable-model-invocation':'false'})
+        self.assertNotIn('disable-model-invocation:',unrestricted)
+        self.assertIn('Run /sk:new with the same arguments.',unrestricted)
+
     def transcript(self, entries):
         handle = tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
         handle.write("\n".join(json.dumps(e) for e in entries) + "\n")

@@ -50,20 +50,21 @@ a maintenance and security risk, not a recommendation, and a skill runs with ful
 ## The groups
 
 Simon's skills are named `<group>-<what-it-does>`, so typing the group in the slash menu narrows it
-instead of scrolling 25. The prefix list is data in `contracts/skill_naming.py`, enforced by the
+instead of scrolling the whole list. The prefix list is data in `contracts/skill_naming.py`, enforced by the
 config suite; this is the reading of it.
 
-| Prefix | Holds | Count |
-|---|---|---:|
-| `agent-config-` | Changes `~/.agents` itself | 4 |
-| `work-` | Starting or running a piece of work | 18 |
-| `plan-` | Researching and deciding before building | 2 |
-| `ship-` | Getting a change out, and reporting on it | 10 |
-| `test-` | Verifying something behaves | 2 |
-| `monitor-` | Watching live production read-only | 1 |
-| `maintenance-code-` | Improving code already there | 2 |
-| `meta-` | Reporting on his work, housekeeping his environment, and routing tasks to skills | 4 |
-| (none) | `setup-connectors`, already verb-first | 1 |
+| Prefix | Holds |
+|---|---|
+| `agent-config-` | Changes `~/.agents` itself |
+| `work-` | Starting or running a piece of work |
+| `plan-` | Researching and deciding before building |
+| `ship-` | Getting a change out, and reporting on it |
+| `test-` | Verifying something behaves |
+| `monitor-` | Watching live production read-only |
+| `maintenance-code-` | Improving code already there |
+| `meta-` | Reporting on his work, housekeeping his environment, and routing tasks to skills |
+| `setup-` | Setting up a host, project or connector |
+| (none) | `orchestrator-status` |
 
 ## Where my own skills live
 
@@ -79,9 +80,9 @@ Verified against the official Claude Code docs:
   to it). `work/` is untracked, so a work skill is never committed, synced, or backed up.
 - Grouping subfolders in `~/.claude/skills/` are NOT supported (nested discovery only works for
   project `.claude/skills/`) — always use the plugin-folder pattern above.
-- Creating a NEW top-level folder in `~/.claude/skills/` requires restarting Claude Code — sessions
-  started before the folder existed will never see it (start a fresh session/chat); edits to
-  existing SKILL.md files are picked up live. After a rename, verify the new slash command in a fresh session or reloaded plugin.
+- `contracts/skill_naming.py` OLD_NAMES identifies old command folders; they forward unchanged arguments and do not add canonical skills. Their template derives the start rule from the target: callable targets use a short description, while manual-only targets retain `disable-model-invocation: true` and only a user invocation reads the canonical page directly.
+- After a skill lands, existing activation runs `agents-link.sh repair` locally and on each registered remote. Claude Code watches skill directories, including SKILL.md changes in a skills-directory plugin; Codex detects skill changes and supports symlinked folders. Try the open chat first. If missing, Claude Code documents `/reload-skills`, and plugin changes may need `/reload-plugins`; Codex documents a restart fallback. Do not promise that the fallback was unnecessary before the open-chat check passes on that host.
+Sources read 2026-12-29: [Claude skills](https://code.claude.com/docs/en/skills#edit-a-skill-during-a-session), [plugin loading](https://code.claude.com/docs/en/plugins/loading#in-place-and-copied-plugins), [Codex skills](https://learn.chatgpt.com/docs/build-skills).
 
 ## The map
 

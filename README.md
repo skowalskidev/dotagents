@@ -108,7 +108,8 @@ want the work/personal boundary in the cloud (never commit real accounts).
 | `hooks/config-contract.test.py` | The config's own acceptance criteria: plain-English outcomes, each backed by a check, with a coverage ratchet |
 | `contracts/glossary.json` | The one glossary of the config: each term, what it means here, the page that uses it and the part names it covers. Read before naming anything. Method: `references/code-best-practices.md` § Use the industry's name |
 | `contracts/routing_scenarios.py` | Which part should fire for a given request, in Simon's own words, plus deterministic hook-matcher cases. Catches the silent failure where a skill never triggers because its description speaks the wrong language. Zero model calls |
-| `contracts/skill_naming.py` | The `<group>-<what-it-does>` prefixes skills are named by, so typing a group narrows the slash menu instead of scrolling all 16. The suite fails on a skill matching no group; the principle behind it is in `references/code-best-practices.md` |
+| `skills/sk/skills/<old-name>/SKILL.md` | Old command names forward unchanged arguments to canonical skills. They use OLD_NAMES and its target-derived template in `contracts/skill_naming.py`; inventories and routing do not count them as additional skills. |
+| `contracts/skill_naming.py` | The `<group>-<what-it-does>` prefixes canonical skills are named by, plus OLD_NAMES, the one map of old command names to their successors. Forwarding folders remain callable but are not additional skills. The suite fails on a skill matching no group; the principle behind it is in `references/code-best-practices.md` |
 | `hooks/retro-trigger-log.sh` | SessionEnd hook — appends one JSON line of guard-denial counts to `~/.agents/logs/`. Detects and reports only; `/sk:agent-config-self-development-research` reads it for class-level findings |
 | `bin/install-third-party-skills.sh` | Clones the third-party skill packs `references/skill-stack.md` stacks on; `--setup-gstack` also runs gstack's setup and restores the tracked `settings.json` it writes into |
 | `bin/remote-box-preflight.sh` | Read-only reach, installed setup and exact reboot-policy checks; no credential refresh or privileged action. Missing prerequisites retain the checksum-pinned one-time bootstrap line (`references/remote-machine-setup.md` § Run order) |
@@ -408,7 +409,7 @@ Run `python3 ~/.agents/bin/agent_setup.test.py` for offline wrapper/dispatch/tel
 | Edit once | Consumers and pickup time |
 | --- | --- |
 | `rules/*.md`, `CLAUDE.md` | Claude's native loader; Codex's linked entrypoint and SessionStart context. Next session, or explicitly re-read during an existing conversation. |
-| `skills/sk/` | Both hosts discover the same files through links. Restart if the skill catalog is stale. |
+| `skills/sk/` | Both hosts discover the same files through links, including old-name forwarders. Try the open chat first; documented reload/restart fallbacks are in `references/skill-stack.md`. |
 | `settings.json` hook commands | Claude's native hook loader; Codex's dispatcher reads the current wiring on each event. New event definitions require a process restart and native trust review. |
 | Connector registry roots (`connectorRoots`) | Both launchers resolve `ignoreProjectInstructions` before a new process starts. Codex also projects connectors at launch; Claude's provisioner consumes the same loader output. Restart an existing chat after changing the instruction flag. |
 | `identity.local.json` | Both hosts use the same project identity source. Restart Codex when changing service boundaries. |
@@ -494,7 +495,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    ```
    The SessionStart hook `hooks/config-status.sh` runs `agents-link.sh repair` on every session, so a
    new or renamed skill, or a `settings.json` Claude Code rewrote as a real file, is relinked and named.
-   Restart open Codex sessions after first wiring so their skill catalogs refresh.
+   Both hosts document live skill discovery after the files and links reach the machine. Try the open chat first; if one is missing, use Claude Code `/reload-skills` (or `/reload-plugins` for plugin changes); Codex documents a restart fallback. See `references/skill-stack.md` § Where my own skills live for the owner pages and verification limits.
    `bash dotfiles/bootstrap.sh --shell` appends the shell lines below, each once; without `--shell` it only prints them.
    Ensure this exact line is present in **both** `~/.zprofile` and `~/.zshrc` (append if missing — ask the user before editing their shell files):
    ```bash
@@ -571,7 +572,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
 9. **Verify (idempotent checks — all should pass):**
    ```bash
    /usr/bin/python3 ~/.agents/hooks/config-contract.test.py  # every criterion passes
-   find -L ~/.agents/skills/sk -name SKILL.md                 # lists the canonical skills through the link
+   find -L ~/.agents/skills/sk -name SKILL.md                 # lists command folders, including old names; canonical inventories exclude OLD_NAMES
    readlink ~/.zsh-work-codex.zsh                            # -> $HOME/.agents/dotfiles/zsh-work-codex.zsh
    git -C ~/.agents status --short                           # clean working tree
    ```

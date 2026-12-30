@@ -14,6 +14,10 @@ from pathlib import Path
 import os
 import re
 import shlex
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "contracts"))
+from skill_naming import OLD_NAMES
 
 PATH = re.compile(r"(?:skills|work)/(sk|sk-work)/skills/([a-z0-9-]+)/SKILL\.md")  # sk-work lives in work/
 READERS = {"cat", "sed", "head", "tail", "nl", "less", "more", "bat", "awk"}
@@ -116,7 +120,8 @@ def native_reads(command, cwd, output):
             except (OSError, RuntimeError, ValueError):
                 continue
             if header.startswith(f"---\nname: {name}\n") and header in output:
-                names.append(_name(plugin, name))
+                if _name(plugin, name) not in OLD_NAMES:
+                    names.append(_name(plugin, name))
     return list(dict.fromkeys(names))
 
 
@@ -125,12 +130,13 @@ def invoked(tool_name, tool_input):
     tin = tool_input if isinstance(tool_input, dict) else {}
     if tool_name == "Skill":
         s = str(tin.get("skill", "")).strip().lstrip("/")
-        return [s if ":" in s else "sk:" + s] if s else []
+        name = s if ":" in s else "sk:" + s
+        return [name] if s and name not in OLD_NAMES else []
     if tool_name == "Read":
         m = PATH.search(str(tin.get("file_path", "")))
-        return [_name(*m.groups())] if m else []
+        return [_name(*m.groups())] if m and _name(*m.groups()) not in OLD_NAMES else []
     if tool_name in SHELLS:
-        return list(dict.fromkeys(_shell_reads(str(tin.get("command", tin.get("cmd", ""))))))
+        return [name for name in dict.fromkeys(_shell_reads(str(tin.get("command", tin.get("cmd", ""))))) if name not in OLD_NAMES]
     return []
 
 
@@ -153,6 +159,7 @@ def declined(tool_name, tool_input):
     if script not in ("~/.agents/bin/skill_event.py", str(Path.home() / ".agents/bin/skill_event.py")):
         return []
     skill = name.lstrip("/")
+    skill = OLD_NAMES.get(skill, skill)
     return [skill] if re.fullmatch(r"sk(?:-work)?:[a-z0-9-]+", skill) and reason.strip() else []
 
 

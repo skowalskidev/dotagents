@@ -7,7 +7,7 @@ Every rule here binds you as it stands. The rules below are the ones for the who
 DO read the page of a step before you start that step, several when the work is of several kinds, once per session and again after a compaction:
 - `~/.agents/worker-pages/plan.md`: before you plan or pick an approach (2.3 KB: proof, mainstream, research, judges, skills)
 - `~/.agents/worker-pages/build.md`: before the first edit (4.2 KB: config, proof, commits, worktree, machines, project, learning)
-- `~/.agents/worker-pages/code.md`: before the first edit of code (3.8 KB: hardening, design)
+- `~/.agents/worker-pages/code.md`: before the first edit of code (3.5 KB: hardening, design)
 - `~/.agents/worker-pages/ui.md`: before the first edit of a screen, a style or a template (1.4 KB: ui)
 - `~/.agents/worker-pages/copy.md`: before the first text for a person: a page, words on a screen, an error text, a commit, a pull request, a message (2.1 KB: outside, copy)
 - `~/.agents/worker-pages/service.md`: before the first call to a service: a login, a database, a cloud, an API (1.9 KB: connectors)
@@ -108,6 +108,11 @@ confirmed per write, torn down after. No prod data is touched until both happen.
 write still needs its per-message or per-write yes on every route.
 
 ## From `rules/engineering-standards.md`
+
+### Build for realistic use
+
+A product throttle, guard, limit or edge path is only for a case real use hits, or to prevent data loss, a security hole or a real
+cost. A money case counts when one normal buyer can reach it, else note its count (`references/code-best-practices.md`, same section). [`rules/engineering-standards.md`]
 
 ### Payment paths let people pay and recover
 

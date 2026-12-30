@@ -872,6 +872,8 @@ print(json.dumps(sys.argv[1:]))
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
         subprocess.run(['git', '-C', str(self.repo), 'remote', 'add', 'origin',
@@ -904,6 +906,8 @@ print(json.dumps(sys.argv[1:]))
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         (self.home / '.codex/auth.json').write_text(json.dumps({
             'auth_mode': 'apikey', 'OPENAI_API_KEY': 'fixture-only'}))
@@ -919,6 +923,8 @@ print(json.dumps(sys.argv[1:]))
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         (self.bin / 'codex-native').write_text('''#!/usr/bin/env python3
 import json, os, sys, time
@@ -1081,6 +1087,8 @@ from pathlib import Path
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         subprocess.run(['git', 'init', '-q', str(self.repo)], check=True, env=self.env)
         subprocess.run(['git', '-C', str(self.repo), 'remote', 'add', 'origin',
@@ -1133,6 +1141,8 @@ from pathlib import Path
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env['CLAUDECODE'] = '1'
         for args in (('-p', 'review'), ('review', '--base', 'master')):
@@ -1151,6 +1161,8 @@ from pathlib import Path
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env.update(CLAUDECODE='1', AGENT_ROLE='judge')
         result = self.astra_command('-p', 'judge this', '--sandbox', 'read-only')
@@ -1165,6 +1177,8 @@ from pathlib import Path
         shutil.copy2(SOURCE / 'connector_registry.py', self.bin / 'connector_registry.py')
         shutil.copy2(SOURCE / 'boundaries.py', self.bin / 'boundaries.py')
         shutil.copy2(SOURCE / 'skill_event.py', self.bin / 'skill_event.py')
+        (self.bin.parent / 'contracts').mkdir(exist_ok=True)
+        shutil.copy2(SOURCE.parent / 'contracts/skill_naming.py', self.bin.parent / 'contracts/skill_naming.py')
         shutil.copy2(SOURCE / 'atomic_file.py', self.bin / 'atomic_file.py')
         self.env['CLAUDECODE'] = '1'
         result = self.astra_command('--version')

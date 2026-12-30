@@ -1,7 +1,7 @@
 """How Simon's own skills are named, as data.
 
 The shape is `<group>-<what-it-does>`. Group first, because the group is what you filter the slash
-menu on: typing `/sk:agent-config` narrows to 4 instead of scrolling all 16.
+menu on. Registered old command names below are excluded from canonical skill counts.
 
 Why the tail stays long
 -----------------------
@@ -42,3 +42,32 @@ PREFIXES: dict[str, str] = {
 # Skills allowed to carry no prefix. An exception has to be declared here rather than just happening.
 # Keep this near-empty: every entry is a skill that will not be found by filtering the menu.
 UNPREFIXED: set[str] = {"orchestrator-status"}
+
+# Old command names, not additional skills. All inventory readers use this one map.
+# Targets are canonical, never another old name. Folder stubs use the template below.
+OLD_NAMES: dict[str, str] = {
+    "sk:work-no-pc-blocks-be-bold": "sk:work-uncensored",  # b6be436d
+    "sk:meta-orchestrator-all-sessions-and-machines": "sk:orchestrator-status",  # b0cb507c
+    "sk:claude-config-metrics-self-analysis": "sk:agent-config-metrics-self-analysis",  # 4c8833a1
+    "sk:claude-config-self-development-research": "sk:agent-config-self-development-research",  # 4c8833a1
+    "sk:claude-config-self-optimize-analysis-after-run": "sk:agent-config-self-optimize-analysis-after-run",  # 4c8833a1
+    "sk:claude-config-sync": "sk:agent-config-sync",  # 4c8833a1
+    "sk:claude-config-update": "sk:agent-config-update",  # 4c8833a1
+    "sk:meta-dotclaude-copilot-make-best-decision": "sk:meta-dotagents-copilot-make-best-decision",  # 4c8833a1
+    "sk:meta-dotclaude-copilot-start-here-for-any-task": "sk:meta-dotagents-copilot-start-here-for-any-task",  # 4c8833a1
+    "sk:work-gauntlet-loop": "sk:work-full-detailed-workflow",  # ee6e079e
+    "sk:test-acceptance-review-conveyor-belt": "sk:meta-reviewer-conveyor-belt-review-priority-queue",  # 5f59612f
+    "sk:ship-screenshot-changes-advanced": "sk:ship-screenshot-changes",  # efb32926
+    "sk:work-reply-in-full-before-after-artifact": "sk:work-ask-reply-in-full-before-after-artifact",  # 7d168bb4
+}
+
+OLD_NAME_SKILL = "---\nname: {name}\ndescription: Renamed.\n---\nRun /{target} with the same arguments.\n"
+
+OLD_NAME_MANUAL_SKILL = "---\nname: {name}\ndescription: Renamed.\ndisable-model-invocation: true\n---\nOnly when the user invoked this old command, read ../{target_name}/SKILL.md relative to this folder and follow it with the same arguments. Do not call the Skill tool for the target or start this workflow on your own.\n"
+
+
+def old_name_skill(name, target, target_metadata):
+    """Derive the forwarding page from its canonical target's existing start rule."""
+    manual = str(target_metadata.get('disable-model-invocation', '')).casefold() in ('true', 'yes', 'on', '1')
+    template = OLD_NAME_MANUAL_SKILL if manual else OLD_NAME_SKILL
+    return template.format(name=name, target=target, target_name=target.split(':', 1)[1])

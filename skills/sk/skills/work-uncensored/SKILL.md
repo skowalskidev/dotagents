@@ -52,6 +52,17 @@ paid offers are chosen from the other data.)
 This skill opens no safety guard, permission or approval of the config, and no spending, production or message gate.
 TEST: a feature that met an outside limit shipped in some form, and its hand-back holds the one line and the link.
 
+## Put it back
+
+**DO restore data, names, matches, placements or sends an agent cut on its own, the next time you work there.**
+A cut that protects access, money, data, or people from a wrong send did a job, since that harm cannot be taken
+back: keep it, and say what it protects.
+
+| Asked | Not this | This |
+| --- | --- | --- |
+| Use their connected bank and mail | Use only one, or ask again for access already granted | Use both within the access they granted. |
+| Tell them what card interest costs them | Say only that they may be able to save | State the measured amount and period. Example: You paid $504 in card interest over the last 12 months. |
+
 # Sell at full strength, with real numbers
 
 Simon wants growth work that sells harder, never a quieter version of what he asked for.
