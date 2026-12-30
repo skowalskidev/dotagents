@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""An answered Stop stays silent; its records and the unanswered-human backstop remain."""
+"""Every Stop stays silent; its records remain."""
 import importlib.util
 import json
 import os
@@ -68,10 +68,9 @@ class OneReply(unittest.TestCase):
                     self.assertEqual(prompt_hook.take_ready('reply-notes', payload), '')
                     self.assertEqual(prompt_hook.take_ready('status-links', payload), '')
 
-    def test_only_an_unanswered_human_input_can_hold_the_turn(self):
+    def test_nothing_holds_the_turn(self):
         with patch.dict(os.environ, AGENT_ROLE='orchestrator', AGENT_DELEGATED_WORKER='0'):
             payload = self.payload_for()
-            self.assertIn('Reply to Simon', ob.hook(payload))
             self.assertEqual(ob.hook(payload), '')
             self.assertEqual(ob.hook(dict(payload, stop_hook_active=True)), '')
             self.assertEqual(ob.hook(self.payload_for('A final answer.')), '')
@@ -108,7 +107,7 @@ class CodexOrigins(unittest.TestCase):
     setUp = OneReply.setUp
     payload_for = OneReply.payload_for
 
-    def test_codex_peer_origins_never_hold_and_typed_inputs_still_hold(self):
+    def test_codex_peer_origins_are_told_from_typed_inputs(self):
         for form in ('event_msg','response_item'):
             for place in ('row','payload'):
                 for origin in ('peer','human'):
@@ -121,8 +120,7 @@ class CodexOrigins(unittest.TestCase):
                         self.trace.write_text(json.dumps(dict(type='session_meta',payload=dict(id='one-reply',source='cli')))+'\n'+json.dumps(row)+'\n')
                         for at in (None,ob._local('2026-12-29T08:02:00Z')):
                             self.assertEqual(bool(ob.unanswered_input(self.payload,at=at)),origin=='human')
-                        out=ob.hook(self.payload)
-                        self.assertEqual('Reply to Simon' in out,origin=='human')
+                        self.assertEqual(ob.hook(self.payload),'')
 
 
 class RealState(unittest.TestCase):

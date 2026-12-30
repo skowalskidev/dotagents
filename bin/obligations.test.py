@@ -732,13 +732,7 @@ ob.store_add(root, {"t": "close", "id": "#1938", "evidence": "https://github.com
 rows, _ = ob.collect(root, LOST, "s1", now=T + 120)
 check(status(rows, "#1938") == [], f"a close with evidence drops it: {rows}")
 
-# A promised 13:00 check with nothing scheduled is flagged; a CronCreate this turn clears it.
 REPLY = "Drop is weekday-shaped, not the new arm. I'll re-read at 13:00 UTC with the #1661 watch."
-check(ob.promises(REPLY) == ["I'll re-read at 13:00 UTC with the #1661 watch."], f"promise found: {ob.promises(REPLY)}")
-check(ob.promises("Re-check kill count tomorrow.") and ob.promises("Smoke after deploy."), "imperative promises count")
-check(not ob.promises("I read the 13:00 UTC numbers: no drop."), "a past read is not a promise")
-UNREAD = "The next read is at 13:00 UTC."  # who does what is not in it, so the agent is asked
-check(ob.unregistered_promises(root, UNREAD, T - 60) == [UNREAD], "no task scheduled this turn: flagged")
 tr = root / "t.jsonl"
 tr.write_text("\n".join(json.dumps(e) for e in [
     {"type": "user", "timestamp": utc(1), "message": {"role": "user", "content": "how did the flip do?"}},
@@ -747,7 +741,6 @@ tr.write_text("\n".join(json.dumps(e) for e in [
     {"id": "abc123", "job_id": "abc123", "cron": "0 20 8 12 *", "prompt": "re-read the flip at 13:00 UTC", "recurring": False,
      "created": local(0), "session": "s1", "armed_session": "s1", "status": "pending", "last_fired": None,
      "due": None, "tz": ""}]}))
-check(ob.unregistered_promises(root, UNREAD, T - 60) == [], "a task created this turn registers the promise")
 
 # Every prompt, a worker message included, runs the check and injects OVERDUE lines.
 (root / ".context" / "intent-ledger.md").write_text(LOST + f"## {utc(60)} · reconcile\n- [Simon] build pip 1-3 -> open: dispatch the build | owner: t1\n")
@@ -1017,31 +1010,6 @@ for k in ("OBLIGATIONS_SUBAGENTS", "OBLIGATIONS_TASKS", "OBLIGATIONS_LAND"):
     os.environ.pop(k, None)
 os.environ["OBLIGATIONS_LIVE"] = ""
 
-# Closing questions (2026-12-09 and 2026-12-10 replays): a go-or-hold or do-it-yourself ask on authorized work, and a fork with
-# no pick, are flagged; asks that must stay, a recommendation, quoted drafts and background turns pass.
-for q in ("Should I install the fa4fc4b build on both phones now, or would you rather install it yourself?",
-          "Run the fold now (yes / not yet)?", "Action needed: say whether I should install the build on both phones",
-          "Action needed: fix the confirmed bugs now, or hold?",
-          "Should I use the bottom sheet or the dialog?"):
-    check(ob.closing_asks("Done.\n" + q) != [], f"flagged: {q}")
-for q in ("Should I uninstall the Play Store app from your Samsung, yes or no?", "Say yes and I run the production migration now, or hold?",
-          "Should I run the 4 paid SELECTs now, or hold?", "Should I send the DM to the reviewer now, or hold?",
-          "Should I merge their PR now, or hold?", "Should I run the Deploy TLDR step now, or hold?",
-          "Should I deploy to the shared TEST env now, or hold?", "Should I log in as the QA user now, or hold?",
-          "Should I delete the branch now, or hold?", "Did the 229 release upload and save, or did you hit an error?",
-          "Action needed: approve the production migration",
-          # a merge or store release can carry a session hold the hook cannot see ("nothing merges without my word")
-          "Should I merge #3295, then #945, and upload build 229 now, or hold?", "Action needed: merge now, or hold?"):
-    check(ob.closing_asks(q) == [], f"exempt or not a question: {q}")
-check(ob.closing_asks("I recommend the weight-only build.\nBuild it, or should we keep weight-only?") == [], "a fork with a recommendation passes")
-check(ob.closing_asks("Should I use A or B? Recommended: A, it is the iPhone behaviour.") == [], "Recommended: passes a fork")
-check(ob.closing_asks("Here is the draft:\n> Should I merge now, or hold?\n```\nShould I merge now, or hold?\n```\nSent.") == [],
-      "quoted drafts and fences are stripped")
-check(ob.closing_asks("Should I fix the bugs now, or hold? I recommend fixing them.") != [], "go-or-hold is flagged even beside a recommendation")
-check(ob.action_surfaced("Action needed: say whether I should install the build") is False, "a flagged Action needed line surfaces nothing")
-check(ob.action_surfaced("Action needed: tap Install on your phone") is True, "a real Action needed line surfaces")
-check(ob.action_surfaced("Action needed: approve the production migration") is True, "an exempt ask stays a surfaced action")
-
 # 15 Dec: a repeated ask named its options by letter only and Simon had to ask "what answer?".
 BARE_ASK = "#2387 (Pip replay harness) is ready, waiting on your 'a/b/c' and spend answer."
 RESTATED_ASK = "Your part: two answers on #2387.\n" + BARE_ASK + """
@@ -1241,9 +1209,7 @@ with tempfile.TemporaryDirectory() as case:
         if complete:
             check(outputs == ["", ""], "complete final permits stopping with open bookkeeping")
         else:
-            check(outputs[0] == "" and "Reply to Simon" in json.loads(outputs[1])["hookSpecificOutput"]["additionalContext"],
-                  "only one hook blocks a genuine typed input with an empty final")
-            check(native_stops() == ["", ""], "a repeated callback cannot loop on this input")
+            check(outputs == ["", ""], "nothing holds the end of a turn, an empty final included")
 
 # Input coverage remains separate from work completion and uses the exact native turn.
 with tempfile.TemporaryDirectory() as tmp:
@@ -1577,9 +1543,7 @@ with tempfile.TemporaryDirectory() as case:
     with patch.object(ob, "unanswered_input", side_effect=AssertionError("read delayed transcript")):
         check(ob.hook(dict(payload, last_assistant_message="Checked.")) == "",
               "the host final allows Stop before the native transcript flushes")
-    initial = ob.hook(payload)
-    moved = ob.hook(dict(payload, cwd=str(root/"another-worktree")))
-    check(initial and not moved, "the same native input cannot block twice after a cwd change")
+    check(ob.hook(payload) == "", "Stop holds nothing, whatever the transcript shows")
     check(ob.quiet_context(root,"native","test",["one"])=="one" and
           ob.quiet_context(root,"native","test",["one"])=="", "unchanged findings are silent")
     ob.queue_context(root,"native","adapter",["resolved"])
@@ -3763,7 +3727,7 @@ def promise_records_contract():
                  "I'll send you the pictures of #4100 once its checks pass.", "I'll send t7 the totals when the run ends.", "Once it lands I'll sync the servers.",
                  "I'll tell the Orchestrator when the walk passes.", "I'll send you the result as soon as the run ends."):
         got = read(text, 6 * H)
-        check(got[0][1] == {} and ob.unregistered_promises(fresh(), text, at - 60) == [], f'news of the next hour is no record, and nobody is asked for one: {text} {got}')
+        check(got[0][1] == {}, f'news of the next hour is no record: {text} {got}')
 
     root = fresh()
     said = "The export is live. I'll re-read the export numbers at 17:00 UTC."
@@ -3773,7 +3737,6 @@ def promise_records_contract():
     rows = list(stored(root).values())
     check(len(rows) == 1 and note.startswith('Promises of this chat: written down as open: ' + rows[0]['id']) and '\n' not in note, f'one record, said in one line: {note} {rows}')
     check((rows[0]['source'], rows[0]['session'], rows[0]['next_check_at'], rows[0]['due']) == ('promise', 's1', at + 7 * H, at + 31 * H), f'its time and deadline: {rows}')
-    check(ob.unregistered_promises(root, said, at - 60) == [], 'a promise with a record is not asked about again')
     check(ob.promise_note(root, 's1', said, at + 60) == '' and ob.promise_note(root, 's1', "I'll read the export numbers again at 17:00 UTC.", at + 60) == ''
           and len(stored(root)) == 1, 'the same promise, or other words for it, writes nothing')
     ob.promise_note(root, 's2', said, at)

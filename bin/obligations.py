@@ -68,7 +68,7 @@ counted from the first reconcile that listed it. A delegated clause closes only 
   obligations.py product-hold <PR>   what holds a revert of this PR, read now; exit 0 only on "no hold"
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
-                                Stop asks for a final reply only on an unanswered human input.
+                                Stop writes its records and holds nothing.
                                 Open work and changes are projected at prompt intake.
 
 Practice: Anthropic's long-running agent harness keeps a durable feature list and progress file that every
@@ -377,17 +377,10 @@ SCREEN_REQUEST = re.compile(r"^\s*(?:[-*•●]\s*)?(?:Action needed\s*\([^)]*\)
 RELAY_RE = re.compile(r"\bREADY\b|ready (?:to|for) (?:queue|merge|land|review|ship|simon|you)|\bBLOCKED\b|"
                       r"needs? (?:a |your |simon'?s )?(?:decision|merge word|login)|walk link|verdict", re.I)
 URL_RE = re.compile(r"https?://\S+")
-PROMISE_VERB = re.compile(r"\b(re-?check|re-?read|re-?run|check (?:back|again|on it)|look again|smoke|verify|follow up|"
-                          r"revisit|resume|ping|watch|read)\b", re.I)
-PROMISE_FUTURE = re.compile(r"\b(I'?ll|I will|we'?ll|will|going to|next (?:check|read)|then)\b", re.I)
 PROMISE_TIME = re.compile(r"\bat \d{1,2}(?::\d{2})?\s*(?:am|pm|utc|z)?\b|\b\d{1,2}:\d{2}\s*(?:utc|z)\b|\btomorrow\b|"
                           r"\btonight\b|\bin \d+\s*(?:min(?:ute)?s?|h|hrs?|hours?)\b|\bafter (?:the )?(?:deploy|release|"
                           r"merge|window)\b|\blater today\b|\bthis (?:evening|afternoon)\b|\bin the morning\b|"
                           r"\bonce (?:it|#\d+|the pr) (?:lands|merges|deploys)\b", re.I)
-
-
-PAST = re.compile(r"\b(in progress|done|ran|merged|passed|finished)\b", re.I)
-SAID_SCHEDULED = re.compile(r"\b(?:is|was|already|been|now) (?:scheduled|armed|registered)\b", re.I)
 
 
 def _now(now=None):
@@ -4285,7 +4278,6 @@ def settle_report_deliveries(snapshot, said):
 SUITE_P95_S = float(os.environ.get("AGENT_SUITE_P95_S", 3600))  # full config suite on the loaded Mac: ~1 h (11 Dec)
 TASK_FRESH_MIN = 10            # a background task that wrote output this recently is moving
 SUBAGENT_WINDOW_H = 2          # subagent transcripts older than this are history, not live work
-ACTION_RE = re.compile(r"^\s*(?:\*\*)?(?:Action needed|Your part[^:\n]{0,30}):(?!\W*(?:none|nothing)\b)", re.I | re.M)
 
 
 def _descendants(terms, me):
@@ -4550,23 +4542,6 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
     return out
 
 
-GO_HOLD = re.compile(
-    r"\bnow,?\s+or\s+(?:hold|wait|later|not yet)\b|\bor\s+(?:hold|wait)(?:\s+for\s+now)?\s*\?"
-    r"|\((?:yes|go)[^/()?]{0,30}/\s*(?:not yet|no|hold|wait)\)"
-    r"|\bor\s+(?:would you rather|will you|do you want to)\b[^?]{0,80}\byourself\b"
-    r"|\bsay\s+(?:whether|if)\s+I\s+should\b|\bor would you rather wait\b", re.I)
-AUTHORIZED_START = re.compile(r"\b(?:say|type|reply(?:\s+with)?)\s+[\"'“‘]?(?:run|start|do|go|continue|proceed)\b", re.I)
-FORK = re.compile(r"\b(?:should (?:i|we)|do you want|would you rather|can you|will you|which)\b[^?]{0,220}\bor\b[^?]{0,160}\?", re.I)
-RECOMMENDS = re.compile(r"\b(?:i recommend|recommended?|my (?:pick|recommendation|call)|i'?d (?:go with|pick|recommend|choose|keep|do|suggest)"
-                        r"|i suggest|i'?m going with)\b|\(recommended\)", re.I)
-# An ask that must stay: production write, paid call, send, destructive step, another owner's PR or hold,
-# a Deploy TLDR write, a shared or TEST deploy, credentials or login.
-ASK_KIND = re.compile(
-    r"\b(?:prod(?:uction)?|live users?|paid|billable|credits?|spend|uninstall\w*|delet\w+|eras\w+|wip\w+|drop|force[- ]push"
-    r"|passwords?|2fa|credentials?|sign[- ]?in|log[- ]?in|send|post|dm|e-?mail|publish|submit for review|teammate'?s?"
-    r"|another owner|their pr|deploy tldr|deploy|staging|shared|testflight|merg\w*|releas\w*|upload\w*|play (?:console|internal)|app store)\b|\$\d", re.I)
-
-
 @functools.lru_cache(maxsize=1)
 def _quote_guard():
     """bin/reference_links.py, loaded once: a reply is read sentence by sentence."""
@@ -4582,31 +4557,6 @@ def _strip_quoted(text):
         return _quote_guard().strip_quoted_code(text or "")
     except Exception:
         return re.sub(r"```.*?(?:```|\Z)|^\s*>.*$", " ", text or "", flags=re.S | re.M)
-
-
-def closing_asks(text):
-    """Sentences of a final reply that ask a go-or-hold or do-it-yourself question (stays on authorized work), or
-    a fork with no recommendation anywhere in the reply. Asks of an ASK_KIND stay and are never returned."""
-    text = _strip_quoted(text)
-    recommends = bool(RECOMMENDS.search(text))
-    out = []
-    for line in text.split("\n"):
-        for s in re.split(r"(?<=[.!?])\s+", line.strip()):
-            action = bool(ACTION_RE.match(s))
-            start_ask = bool(AUTHORIZED_START.search(s))
-            if not s or not (s.endswith("?") or action or start_ask) or ASK_KIND.search(s):
-                continue
-            if start_ask or GO_HOLD.search(s) or (not recommends and FORK.search(s)):
-                out.append(s[:200])
-    return out
-
-
-def action_surfaced(said):
-    """True when a line-1 style `Action needed:` line stands that is not itself a needless go-or-hold ask."""
-    for line in _strip_quoted(said or "").split("\n"):
-        if ACTION_RE.match(line) and not closing_asks(line):
-            return True
-    return False
 
 
 PASTED = re.compile(r"<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>", re.I | re.S)
@@ -5046,21 +4996,6 @@ def turn_window(transcript):
     return start, "\n".join(texts)
 
 
-def promises(text):
-    """Sentences that promise a later check at a time or after an event. A bare imperative ("Re-check kill count
-    tomorrow.") counts; a bold label or heading (a Deploy TLDR step) and a report of a past run do not."""
-    out = []
-    for s in re.split(r"(?<=[.!?])\s+|\n+", text or ""):
-        verb, bare = PROMISE_VERB.search(s), s.strip(" -*`>")
-        if not verb or not PROMISE_TIME.search(s) or bare.endswith(":"):
-            continue
-        future = PROMISE_FUTURE.search(s)
-        imperative = bare.lower().startswith(verb.group(1).lower()) and "**" not in s and not PAST.search(s)
-        if future or imperative:
-            out.append(s.strip()[:200])
-    return out
-
-
 # "I'll check it once it's live": the speaker, the act, and a time or an event. Read on 25 Dec 2026 over the closing replies of
 # three days; every other shape is still asked about.
 I_WILL = re.compile(r"\b(?:I|we)(?:['’]ll| will|['’](?:m|re) going to| am going to| are going to)\s+(?:(?:also|then|just|still|now|first|only|both)\s+)*"
@@ -5276,27 +5211,6 @@ def promise_note(root, sid, said, at=None):
     return ('Promises of this chat: ' + '; '.join(notes) + '. An open one closes with: obligations.py close <id> --evidence "<proof>".') if notes else ''
 
 
-def unregistered_promises(root, text, turn_start):
-    """The promises of this turn's reply that promise_note() could not read, when nothing was registered by hand this turn: no
-    scheduled task created and no `obligations.py add` item since the turn began."""
-    now = turn_start or _now()
-    read = read_promises(text, now, root)
-    known = [key(s) for s, row in read if row is not None]
-    found = [s for s, row in read if row is None] + [p for p in promises(text) if not any(k and k in key(p.replace('**', '')) for k in known)]
-    if not found:
-        return []
-    since = (turn_start or _now() - 3600) - 5
-    tasks = _scheduled(root)
-    for t, _kind, _when in tasks:
-        if (_local(t.get("created")) or 0) >= since:
-            return []
-    if any(k == "pending" for _t, k, _w in tasks):  # "the 18:07 recheck is scheduled" names a task already armed
-        found = [p for p in found if not SAID_SCHEDULED.search(p)]
-    if any(r.get("t") == "open" and r.get("source") == "promise" and not r.get("said") and r.get("ts", 0) >= since for r in store_rows(root)):
-        return []
-    return found
-
-
 def _root(cwd, *, explicit=False):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import scheduled_tasks
@@ -5404,7 +5318,6 @@ def ask_block(text):
     return ' '.join(_strip_quoted(text)[match.start():].split()) if match else ''
 
 
-
 def pr_question(text, root):
     """An explicit PR go-or-stop choice with work paused, never an ordinary review or an inferred approval.
     Require a single repository-scoped PR and two literal reply words in a reply instruction."""
@@ -5450,7 +5363,6 @@ def capture_pr_question(root, sid, said, at=None):
                                         owner='simon', pr=number, item=question[:600], reply_words=choices,
                                         next='Hold work on #' + number + ' until Simon answers ' + ' / '.join(choices),
                                         source_final=hashlib.sha256((said or '').encode()).hexdigest()))
-
 
 
 def capture_prior_pr_question(root, payload):
@@ -5502,7 +5414,6 @@ def settle_pr_question(root, payload, items=None):
                                     evidence='Native human reply retains work hold'), blocking=False)]
     return [store_add(root, dict(t='close', ts=_now(), id=row['id'], session=sid,
                                 evidence='Native human reply to PR choice: ' + prompt), blocking=False)]
-
 
 
 def latest_final(path, sid):
@@ -5658,22 +5569,6 @@ def capture_prompt(payload):
         capture_cancellation(root, sid, payload.get("transcript_path"), prompt)
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 def needs_driver(payload):
     guard = _sibling('needs_role', 'agent_roles.py')
     return guard.is_orchestrator(payload)
@@ -5704,7 +5599,6 @@ def needs_post_tool(payload):
     return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
 
 
-
 def config_branch_heartbeat(payload):
     ev, sid = payload.get("hook_event_name"), payload.get("session_id") or ""
     if ev in {"UserPromptSubmit", "Stop"} and sid and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
@@ -5716,7 +5610,7 @@ def config_branch_heartbeat(payload):
                 from config_events import record_hook_error
                 record_hook_error('bin/obligations.py',error)
             except Exception:
-                pass  # Ownership liveness cannot bypass the unanswered-human backstop.
+                pass  # Ownership liveness never costs a session its records.
 
 
 def config_branch_results(payload):
@@ -5748,7 +5642,7 @@ def hook(payload):
     if ev == "Stop":
         import orchestrator_log
         orchestrator_log.LOCK_WAIT = 0.3  # one shared journal-lock budget for every writer in this invocation
-        # A final is already visible. Capture its records silently; only an unanswered native human input holds Stop.
+        # A final is already visible. Capture its records silently; nothing holds the end of a turn.
         said = payload.get('last_assistant_message') or ''
         if not said and payload.get('transcript_path'):
             final_entry = latest_final(payload['transcript_path'], sid)
@@ -5796,11 +5690,6 @@ def hook(payload):
             pr_status.record_sent(root, said)
         except Exception:
             pass
-        final = payload.get('last_assistant_message')
-        ident = None if isinstance(final, str) and final.strip() else unanswered_input(payload)
-        if ident and quiet_context('/', sid, 'unanswered-input', [(ident, ident)]):
-            from prompt_hook import stop_feedback
-            return stop_feedback('Reply to Simon’s message before ending this turn.', payload)
         return ''
     if ev not in ("UserPromptSubmit", "SessionStart"):
         return ""
@@ -6009,9 +5898,6 @@ def prompt_context(payload):
             if row.get("source") == "symptom" and symptom_claim(row, said, snapshot, at):
                 findings.append(("proof:" + row["id"], f"{row['id']} landed, unverified. "
                                  f"{row['owner']} checks {row['surface']} ({row.get('successes', 0)}/{row['required']})."))
-        for topic, items in (("Unregistered follow-up", unregistered_promises(root, said, at)),
-                             ("Closing question", closing_asks(said))):
-            findings.extend((topic + text, topic + ": " + text) for text in items)
     footer = ''
     if needs_driver(payload):
         receipt_after_input(root, sid, payload, prior)
@@ -6019,7 +5905,7 @@ def prompt_context(payload):
         prompt = str(payload.get('prompt') or '').strip()
         footer = needs_footer(root, sid, needs_text(rows, unknown), human=bool(prompt) and own_words(prompt) == prompt)
         if footer:
-            footer = 'End this orchestrator reply with the following current list:\n' + footer
+            footer = 'What waits on him:\n' + footer
     landing_result = config_branch_results(payload)
     if quiet_wake:
         shown = '\n'.join(filter(None,(landing_result,footer)))
@@ -6254,7 +6140,6 @@ def status(root, plan=None, session="", limit=STATUS_MAX):
     owners = [s.get("owner", "") for s in state.get("sections", [])]
     terms = live_terminals() if any(owner_kind(o) == "worker" for o in owners) else None
     return status_rows(state, obl, terms, _repo_url(root))
-
 
 
 # ------------------------------------------------------------------ ledger of ledgers: one row per typed ask (2026-12-08)
@@ -7121,7 +7006,6 @@ def index(remote=(), now=None):
                         "next": f"hc read the {machine} sessions by hand", "status": "overdue", "age_min": 0,
                         "root": machine})
     return out
-
 
 
 NEEDS_OBSERVATION_S = 300

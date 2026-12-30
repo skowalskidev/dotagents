@@ -117,17 +117,6 @@ def stage_ready(producer, payload, text):
     _save(_directory(producer, payload), text)
 
 
-def stop_feedback(text, payload):
-    """Hold a turn open with TEXT. Claude Code labels `decision: block` as a problem on Simon's screen and shows
-    `additionalContext` as plain feedback; both continue the turn once (code.claude.com/docs/en/hooks, Stop decision
-    control). Codex reads only the block form, so an unknown host gets that one."""
-    if os.environ.get('CLAUDE_PROJECT_DIR') or '/.claude/' in str(payload.get('transcript_path') or ''):
-        return json.dumps({'hookSpecificOutput': {'hookEventName': 'Stop', 'additionalContext': text}})
-    return json.dumps({'decision': 'block', 'reason': text})
-
-
-
-
 def take_ready(producer, payload):
     """Consume a producer's completed context without starting work or creating empty state."""
     try:

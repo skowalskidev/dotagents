@@ -23,7 +23,7 @@ Both reflect the plan's CURRENT TRAJECTORY — what it would do if built now, ap
 decision AND the recommended default for each still-open question — labelled as such, so the reader
 sees where it is heading, not only what is locked. Keep both in sync on EVERY change: a decision that
 resolves, or a default that shifts, updates the journeys at the top in the SAME edit. They are DERIVED
-from the resolved plan, so they never drift from it (`rules/engineering-standards.md` § single-source-of-truth).
+from the resolved plan, so they never drift from it (`rules/engineering-standards.md` § Single source of truth).
 
 The format is owned by `~/.agents/references/tldr-report-formats.md` § Block 1 (user) + Block 2
 (system), including the cross-check between them — read it there, don't restate it. It is what makes a
@@ -534,7 +534,7 @@ wait, cancelled task or unarmed timer supplies no proof.
 
 Source: Simon, 2026-12-29: "i think the guards should be bare minimum and remove all overhead ones which impede ops"; delegated builder brief no-second-message-29dec.md, Done when 1-3.
 
-DO let Stop hold only a verified native human input with no final reply. Once a reply is delivered, Stop stays silent for every role. It captures question, promise, outcome, walk and PR records without another turn. Only a new call or step without a read and a vendor step without its docs become silent notes, once on the next independently started turn; they expire after 24 hours or a read of the same thing.
+End every turn he started with an answer to him; no program holds the end of a turn for it (since 30 Dec 2026), and a message still open stays in the ledger for the next prompt. Stop is silent for every role. It captures question, promise, outcome, walk and PR records without another turn. Only a new call or step without a read and a vendor step without its docs become silent notes, once on the next independently started turn; they expire after 24 hours or a read of the same thing.
 Use the host’s nonempty `last_assistant_message` immediately. When the field is absent or empty,
 consult the bounded transcript tail. The native final field is authoritative and requires no file read.
 [Claude Code Stop input](https://code.claude.com/docs/en/hooks#stop-input).
@@ -600,8 +600,8 @@ pausing a worker. Take the first route that works:
   then reuse the route that worked (a key already on the machine, a script that passed the guard, the
   upload path that succeeded).
 Every existing gate holds on every route: production writes, paid calls, Simon-only approvals,
-credential boundaries. DEFAULT: defer only when none applies, written as
-`deferred: <reason>; tried: a/b/c/d/e` with one clause per route saying why it failed.
+credential boundaries. DEFAULT: defer only when none applies, and say in plain
+words what you tried and why it did not work.
 DON'T defer to the orchestrator's own later resume, "tonight" or "tomorrow" a step a live machine can run
 now.
 TEST: every BLOCKED or deferred line in a hand-back names the routes it tried, and none of them could
@@ -797,8 +797,7 @@ those rules.
 
 DO, when Simon says "complete the interrupted task" after a reset, reconstruct where you left off
 from `git log` + the `.context/` stage-checklist + the working tree BEFORE doing anything, and
-continue from the first unfinished stage — never redo a committed one (process.md § phased-execution's
-resume rule).
+continue from the first unfinished stage — never redo a committed one (§ Phased execution).
 
 TEST: at any point mid-run, the last finished stage is a commit AND the `.context/` checklist names
 it, so a fresh session resumes from git alone with no lost stage.
