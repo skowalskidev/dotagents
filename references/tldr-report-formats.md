@@ -158,7 +158,50 @@ DO put his part first in a plan: his steps, never your own ("Your part later, ab
 your steps in the plan file.
 Covered: every main chat, and a worker's reply to a prompt Simon typed into it. A worker's brief, an
 `<hc>` relay and a headless `claude -p` run report to an agent and pass. TEST: `reply_shape.py kinds` shows answers to him at a median of 60 words or fewer,
-long text he asked for counted apart; `bin/noticed.py` records that daily as `long-answers`.
+long text he asked for counted apart; `bin/noticed.py` records that daily as `long-answers`, and beside it the replies and words of the
+turns he did not start in the chats he types in.
+
+## Long and short
+
+Two replies of the real shape, their content replaced. The short one keeps his part, what failed or may fail, and what he asked for. It
+drops how it was found, what was checked and passed, and what goes on by itself. A table, a failure, a risk and a text he asked for are
+never what gets cut.
+
+He asked "why did the upload fail, and is it fixed?" The long one:
+
+```
+**The upload failed because of our size check, and I've fixed it.** Nothing needed from you.
+
+- **How I found it:** I read the server log for today and yesterday, then sent the same file from a test account and got the same refusal.
+- **The cause:** the check counts the file before the app shrinks it, so a photo from a newer phone is over 5 MB although the stored copy isn't.
+- **The fix:** the check now runs after shrinking. I added a test for a large photo, and it passes, as do the other 40 upload tests.
+- **Also looked at:** video uploads use another check and are fine.
+- **Who it hit:** 12 uploads failed since Monday. Those people have to send their photo again.
+- **What happens next:** the change is merged and live. I'll read the log again tomorrow morning.
+```
+
+The short one:
+
+```
+**Our size check refused large photos. Fixed and live.** Nothing needed from you.
+12 uploads failed since Monday, and those people have to send them again.
+```
+
+Another agent reported while he was away. The long one:
+
+```
+**Nothing new needed from you.** I went through the list after the report came in.
+
+- **Closed:** three leftover items for changes you already had merged (#101, #102, #103).
+- **Still listed but done:** your phone test from last week. The program won't let me close it, so the config lead has that fault.
+- **Old questions:** most of the ones it wants asked again are settled, so I won't ask them.
+- **The clean-up** still waits until you're back.
+
+Your list from earlier hasn't changed. The one with a deadline is `merge 104`, by noon tomorrow.
+```
+
+The short one is no reply at all: the closed items and the program's fault go in the plan, and `merge 104` was already asked. His next
+message gets `Your part: type merge 104 by noon tomorrow`, above the answer to what he wrote.
 
 ## Priority line
 
@@ -741,13 +784,14 @@ entry the diff changed (the fix for a hand-back that left the paywall question f
 
 ## Background-event turns
 
-A task notification, an expiring monitor and a Stop-hook feedback turn start a turn Simon did not write.
-When it brings no new outcome, decision or ask, the reply is empty or one line naming the new fact. The
-full block returns on his next message, a changed ask, or a real outcome (verdict, merge, failure). The
-pending ask stays in the plan and ledger, and the last message after his own turn carries it. A Stop-hook
-reconcile turn records the ledger note and sends no restatement. TEST: two assistant messages with no
-Simon message between never carry the same `Your call` block (the fix for 7 copies of one merge ask sent
-on idle agent pings and monitor expiries).
+An agent's or another session's message, a timer or monitor, a task notification and a Stop-hook feedback turn start a turn Simon did
+not write. He isn't waiting on it, and every text he didn't ask for is one more to scroll past when he looks. Send nothing, or one line
+naming the new fact, an outcome such as a verdict or a merge included. What he needs when he is back goes in the plan and ledger, and the
+answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, and a
+step only he can take. Whole, as on his own turn: the result of work his message started (§ Answer the prompt). A Stop-hook reconcile turn
+records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry the same
+`Your call` block (the fix for 7 copies of one merge ask sent on idle agent pings and monitor expiries); `bin/noticed.py` counts the
+replies and words of these turns each night.
 
 ## Moved from `rules/communication.md` § Answer first
 

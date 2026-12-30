@@ -2,7 +2,7 @@
 """Every reply the owner reads: the answer first, then his part, as short as lets him act.
 
 rules/communication.md § Answer first owns the rule. Two layers carry it: output-styles/tldr.md, sent with every request, and
-CONTEXT below, added to every prompt by bin/prompt_hook.py on Claude and Codex. No program judges a reply.
+CONTEXT or AGENT_CONTEXT below, added by bin/prompt_hook.py to every prompt on Claude and Codex, by who woke the turn. No program judges a reply.
 This file also reads who woke a turn and which reply answered him (agent_door.py, kpi.py, noticed.py).
 
 CLI: `reply_shape.py kinds [--days N] [--chat ID]` prints the median words per day, by what woke the turn (Claude chats).
@@ -27,8 +27,12 @@ PICK = ("Before a new pick or step, read its source this turn; before a sign-in 
 CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short as lets him act. Line 1 answers him, naming each "
            "order if several; then his part. Keep each workaround, failure, risk, cost, decision, one line each. "
            "Tables, typed-skill lists, requested full text, plans, paste-ready prompts and decision options stay whole. " + PICK)
-# The turn an agent's or a job's message woke. On 24 Dec these were 86 of 183 closing messages, median 80 words.
-AGENT_CONTEXT = CONTEXT  # a main chat's audience stays human, regardless of who woke it
+# The turn an agent's or a job's message woke. His own line there asked for a report on every wake: on 30 Dec one chat closed 166
+# such turns, about 18,800 words, while he slept. The reader is still him, so every check on the text stays.
+AGENT_CONTEXT = ("REPLY SHAPE (a turn he did not start; person or unknown reader only): he is not waiting, so send him nothing, or one "
+                 "line naming the new fact. What he needs when he is back goes in the plan, and the answer to his next message carries "
+                 "it once. A new failure, block, risk or cost, and a step only he can take, get one line each now. The result of work "
+                 "his message started, and full text he asked for, stay whole. " + PICK)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
 PASTE_OPEN = re.compile(r"\A\s*<pasted_content\b[^>]*>\s*", re.I)
@@ -74,7 +78,7 @@ def context_for(prompt, payload=None):
     # Words alone never establish that a supervisor's brief was typed by a person.
     if reader(payload=payload) == 'agent':
         return ''
-    return CONTEXT
+    return AGENT_CONTEXT if from_agent(prompt) else CONTEXT
 
 
 def _woke(entry):
@@ -164,8 +168,9 @@ def per_day(rows):
     return {key: (len(w), sorted(w)[len(w) // 2]) for key, w in sorted(groups.items())}
 
 
-def recent_closings(days, now=None, chat="*"):
-    """(chats read, their closing messages of the last `days`), Claude chats on this machine."""
+def recent_closings(days, now=None, chat="", his_chats=False):
+    """(chats read, their closing messages of the last `days`), Claude chats on this machine.
+    his_chats: only of chats where one of them answered him, so a worker's chat nobody opens adds nothing."""
     cut = (now or time.time()) - days * 86400
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(cut))
     files = [p for p in (Path.home() / ".claude/projects").glob("*/" + chat + "*.jsonl") if p.stat().st_mtime >= cut]
@@ -173,7 +178,9 @@ def recent_closings(days, now=None, chat="*"):
     for path in files:
         try:
             with open(path, encoding="utf-8", errors="replace") as stream:
-                rows += [row for row in closings(stream) if row[0] >= since]
+                found = [row for row in closings(stream) if row[0] >= since]
+            if not his_chats or any(kind in ("answer", "asked in full") for _, kind, _ in found):
+                rows += found
         except OSError:
             continue
     return len(files), rows
@@ -304,7 +311,7 @@ def main(argv):
         print(__doc__.split("CLI:")[1], file=sys.stderr)
         return 2
     opts = dict(zip(argv[1::2], argv[2::2]))  # a delegated worker's chats count too
-    chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", "*"))
+    chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", ""))
     for (day, kind), (n, median) in per_day(rows).items():
         print(f"{day} {kind}: {n} messages, median {median} words")
     print(f"{chats} chats")
