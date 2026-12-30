@@ -4,11 +4,13 @@ which choice is his, which to close. No chat is opened and nobody writes a state
 
   overview.py                                    print the answer for the chat and write the page behind it
   overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>"] [--until 21:15]
+              [--rank money|member|inside]
               [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--head <sha>]
                                                  the recommendation of the lead who owns the pull request, for its newest commit
   overview.py about <id of his message> <n> ...  his message was about these, though he named no number (ids: the page, behind each message)
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
 
+Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
 One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when the
 pictures do. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
 
@@ -38,6 +40,7 @@ LINE = 200  # one line of a pick: longer is no longer read on a phone
 OLD_READ_S = 20 * 60
 ZONE = dt.timezone(dt.timedelta(hours=7))  # his, as in bin/reply_watch.py: a server runs on UTC
 FACTS = uuid.uuid5(uuid.NAMESPACE_URL, "config.fact")
+RANKS = ("money", "member", "inside")  # the order inside a group
 GROUPS = (("merge", "Merge"), ("wait", "Wait for one thing"), ("his", "Your choice"), ("close", "Close"))
 READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p;"
 PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"', re.I)
@@ -307,6 +310,7 @@ def item(answer, pr, now):
     words = his_words(answer, number)
     out = {"number": number, "url": data["url"], "title": re.sub(r"^\s*\[[^\]]+\]\s*", "", data["title"]), "data": data, "words": words, "holds": "", "until": None,
            "old": False, "by": "", "options": [], "ours": "", "ask": "", "at": "", "alone": False, "ordered": False, "effect": data.get("effect") or 0}
+    out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
     out["shown"], fresh = shown(data, now)
     stale = "" if fresh else "pictures of the newest version"
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
@@ -357,7 +361,7 @@ def groups(answer, now):
         out[one["group"]].append(one)
     far = now + dt.timedelta(days=9999)
     for key, some in out.items():
-        some.sort(key=(lambda i: (not i["ordered"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (-i["effect"], i["at"], i["number"])))
+        some.sort(key=(lambda i: (not i["ordered"], i["rank"], i["until"] or far, -i["number"])) if key == "wait" else (lambda i: (i["rank"], -i["effect"], i["at"], i["number"])))
     return out
 
 
@@ -370,7 +374,7 @@ def choice(one):
 def line(one, now):
     text = f"- [#{one['number']}]({one['url']}) {one['member']} Why: {one['why']}"
     if one["group"] == "wait":
-        due = f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}" if one["until"] else ", no time yet"
+        due = f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}, a guess" if one["until"] else ", no time yet"
         text += f" **Waits for** {one['holds'].rstrip('.')}{'' if one['alone'] else due}."
     elif one["group"] == "his":
         text += f" **You choose:** {choice(one)}" if one["ask"] or one["options"] else ""
@@ -496,9 +500,9 @@ def until(text, now=None):
     return at.astimezone(dt.timezone.utc).isoformat()
 
 
-def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours=""):
+def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank=""):
     """The body of a pick, or ValueError with what is missing or too long."""
-    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours}
+    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank}
     long = [k for k in ("member", "why", "holds", "ask") if len(said[k]) > LINE]
     if long:
         raise ValueError(f"{', '.join(long)}: at most {LINE} characters, it is one line on a phone")
@@ -553,6 +557,7 @@ def main(argv=None):
     for name in ("--holds", "--until", "--ask", "--ours", "--head"):
         pick.add_argument(name, default="")
     pick.add_argument("--option", action="append", default=[])
+    pick.add_argument("--rank", choices=RANKS, default="", help="its place in the group; without it: money with an Effect line in its text, else member")
     about = sub.add_parser("about")
     about.add_argument("said", type=uuid.UUID)
     about.add_argument("numbers", type=int, nargs="+")
@@ -577,7 +582,7 @@ def main(argv=None):
             return 0
         if args.verb == "pick":
             code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or newest_head(root, args.number), args.holds,
-                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours))
+                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank))
         else:
             code, said = add(root, "about", args.numbers, reply_to=str(args.said))
         said.pop("rows", None)

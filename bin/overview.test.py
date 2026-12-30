@@ -124,9 +124,16 @@ class Groups(unittest.TestCase):
     def test_a_wait_says_its_time_and_when_it_is_late(self):
         line = lambda **data: ov.line(self.one(pr(1), picks=[pick(1, "wait", holds="the pictures", **data)])[1], NOW)  # noqa: E731
         self.assertIn("**Waits for** the pictures, no time yet.", line())
-        self.assertIn(f"the pictures, ~{ov.clock(NOW + dt.timedelta(minutes=30), NOW)}.", line(until=at(30)))
+        self.assertIn(f"the pictures, ~{ov.clock(NOW + dt.timedelta(minutes=30), NOW)}, a guess.", line(until=at(30)))
         self.assertIn("and is late.", line(until=at(-30)))
         self.assertIn("(Said before its newest commit.)", line(head="h0"))
+
+    def test_buyers_money_comes_first_and_our_own_tools_last(self):
+        prs = [pr(1), pr(2), pr(3), pr(4, effect=5), pr(5)]
+        for kind in ("merge", "wait"):
+            got = ov.groups(answer(prs, picks=[pick(1, kind, holds="x", rank="inside", until=at(5)), pick(2, kind, holds="x"), pick(3, kind, holds="x", rank="money", until=at(9)),
+                                               pick(4, kind, holds="x", until=at(7)), pick(5, kind, holds="x", rank="member", until=at(6))]), NOW)[kind]
+            self.assertEqual([i["number"] for i in got], [4, 3, 5, 2, 1] if kind == "wait" else [4, 3, 2, 5, 1])
 
     def test_words_reach_a_pull_request_by_number_by_a_tie_and_by_the_question(self):
         facts = answer([pr(1), pr(2)], said=[said("a", -9, prs=[1]), said("b", -8, "menu back"), said("c", -7, "B", reply_to="r")],
