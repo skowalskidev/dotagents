@@ -556,12 +556,12 @@ HOOK_ROUTING: list[dict] = [
     {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
     # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
-                "worker_liveness.py", "routing_check.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py",
+                "worker_liveness.py"]},
     # Infrastructure wake wording retains the same prompt hook route as worker reports.
     {"event": "UserPromptSubmit", "tool": None, "prompt": "SESSION WAKE [fleet]: check machine load before dispatch",
-     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py", "merge-record-guard.py",
-                "worker_liveness.py", "routing_check.py"]},
+     "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py",
+                "worker_liveness.py"]},
     # Only current-turn human-answer checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
     # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
@@ -589,8 +589,8 @@ HOOK_ROUTING += [
         ('echo "gh pr merge 2076"', "allow"),
     )
 ]
-# The view guard: nothing an agent runs moves what Simon is looking at; with no transcript here there is no ask of
-# his, so every view change is denied (hooks/view-focus-guard.test.py drives his "show me X").
+# The typing guard: no agent types into an open question (hooks/view-focus-guard.test.py drives it). What he looks at is
+# a rule with its reason, so a view change passes.
 for case in HOOK_ROUTING:
     if (case['event'], case['tool']) == ('PreToolUse', 'Bash'):
         case['expect'].append('view-focus-guard.py')
@@ -599,9 +599,9 @@ HOOK_ROUTING.extend({"event": "PreToolUse", "tool": "Bash", "expect": ["work-res
                                 "merge-record-guard.py", "view-focus-guard.py"],
                      "tool_input": {"command": command}, "decides": {"view-focus-guard.py": decision}}
                     for command, decision in (
-                        ("herdr-app do agent.focus --terminal t7", "deny"),
+                        ("herdr-app do agent.focus --terminal t7", "allow"), ("herdr-app do terminal.paste", "deny"),
                         ("""herdr-app do tab.new '{"name":"logs","focus":false}'""", "allow"),
-                        ("open report.pdf", "deny"), ("open -g report.pdf", "allow")))
+                        ("open report.pdf", "allow")))
 for case in HOOK_ROUTING:
     if ((case['event'], case['tool']) == ('PostToolUse', 'Skill')
             or case['event'] == 'UserPromptSubmit'):
@@ -631,22 +631,13 @@ for case in HOOK_ROUTING:
 for case in HOOK_ROUTING:
     if case['event'] == 'PreToolUse' and case['tool'] == 'Bash' and 'outbound-message-guard.py' not in case['expect']:
         case['expect'].append('outbound-message-guard.py')
-# Dependency wait advice runs on native and Claude worker-dispatch channels without denying the tool.
+# A Codex shell call is held at a merge like a Bash call; a worker brief is not read.
 HOOK_ROUTING += [
-    {"event": "PreToolUse", "tool": tool,
-     "expect": (["quota_resume.py"]
-                if tool in ("Agent", "Task") else []) + ["merge-record-guard.py"],
-     "tool_input": ({"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'} if tool == "exec_command"
-                    else {"message" if tool == "spawn_agent" else "prompt":
-                          "Dependency #42 is queued. Wait for #42 to merge, then adapt."}),
-     "decides": {"merge-record-guard.py": "allow"}}
-    for tool in ("Agent", "Task", "spawn_agent", "exec_command")
+    {"event": "PreToolUse", "tool": "exec_command", "expect": ["merge-record-guard.py"],
+     "tool_input": {"cmd": 'hc send t1 "#42 is queued. Wait for #42 to merge."'}, "decides": {"merge-record-guard.py": "allow"}},
+    {"event": "PreToolUse", "tool": "Task", "expect": ["quota_resume.py"]},
+    {"event": "PreToolUse", "tool": "spawn_agent", "expect": []},
 ]
-
-for case in HOOK_ROUTING:
-    if case['event'] == 'PreToolUse' and case['tool'] in ('Agent', 'Task'):
-        if 'merge-record-guard.py' not in case['expect']:
-            case['expect'].append('merge-record-guard.py')
 
 # Connector results share the ladder; Stop retains only silent refusal-receipt replay.
 for case in HOOK_ROUTING:

@@ -3,7 +3,7 @@
 canonical SKILL.md (Codex has no Skill tool, so rules/skills-workflow.md has it read the file and follow it).
 
 Every check that asks whether a skill ran reads this: bin/agent_runtime.py maps a Codex shell read to the
-Skill event hooks/intent-ledger.sh receipts, bin/routing_check.py and bin/skill_match.py read transcripts.
+Skill event hooks/intent-ledger.sh receipts, bin/skill_match.py reads transcripts.
 Only a recorded tool event counts, never text an agent typed: a shell command counts only when a reader
 (cat, sed without -i, head, ...) opens the SKILL.md, so `echo .../SKILL.md` or a hand-written receipt line
 records nothing.

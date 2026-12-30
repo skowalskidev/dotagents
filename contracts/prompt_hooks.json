@@ -74,23 +74,9 @@
     },
     {
       "type": "command",
-      "command": "$HOME/.agents/hooks/merge-record-guard.py context",
-      "timeout": 8,
-      "foreground": false
-    },
-    {
-      "type": "command",
       "command": "$HOME/.agents/bin/worker_liveness.py hook",
       "timeout": 8,
       "foreground": false
-    },
-    {
-      "type": "command",
-      "command": "$HOME/.agents/bin/routing_check.py hook",
-      "timeout": 8,
-      "foreground": false,
-      "refresh_command": "$HOME/.agents/bin/routing_check.py refresh",
-      "maintenance_timeout": 25
     },
     {
       "type": "command",
