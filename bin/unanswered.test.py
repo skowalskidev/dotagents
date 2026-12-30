@@ -291,6 +291,13 @@ class Unanswered(unittest.TestCase):
             with mock.patch.object(connector_fresh, 'profile_of', return_value='zeta'), mock.patch.object(unanswered.time, 'time', return_value=NOW):
                 self.assertIn('zeta.slack', pr_status.unanswered_lines('/x')[1])
 
+    def test_another_reader_logs_its_search_runs_where_it_says(self):
+        spent, row = [], json.dumps(dict(type='result', usage=dict(output_tokens=4)))
+        with mock.patch.object(unanswered, '_run', lambda *a: row):
+            unanswered.search('acme', unanswered.queries(ME, 'Sam', NOW), True, log=lambda *a: spent.append(a))
+        self.assertIn(('acme', dict(output_tokens=4)), spent)
+        self.assertFalse((self.state / 'unanswered-reads-acme.jsonl').exists())
+
     def test_old_words_leave_even_when_no_read_works(self):
         unanswered._save('unanswered-words-gone.json', dict(a=dict(at=time.time() - 8 * 86400, text='old'),
                                                             b=dict(at=time.time(), text='new')))

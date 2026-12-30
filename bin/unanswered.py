@@ -114,8 +114,9 @@ def log_tokens(profile, usage):
                                                           if k.endswith('_tokens') and isinstance(v, int)})) + '\n')
 
 
-def calls(profile, lines, seconds=READ_S):
-    """[(tool, arguments, result text or None)] of the run that was asked to make exactly these calls."""
+def calls(profile, lines, seconds=READ_S, log=log_tokens):
+    """[(tool, arguments, result text or None)] of the run that was asked to make exactly these calls. LOG(profile, usage)
+    records what it cost."""
     env = dict(connector_fresh.login_env(profile), **connector_fresh.LEAN_ENV)
     command = connector_fresh.read_command('slack', TOOLS, seconds=seconds, stream=True, lean=True)
     prompt = ('Read-only task. Make exactly these tool calls and no other. Where a search result names a cursor for a next '
@@ -127,7 +128,7 @@ def calls(profile, lines, seconds=READ_S):
         with contextlib.suppress(ValueError, AttributeError, TypeError, KeyError):
             row = json.loads(line)
             if row.get('type') == 'result':   # what the run cost, for the day's sum
-                log_tokens(profile, row.get('usage'))
+                log(profile, row.get('usage'))
                 continue
             for b in row['message']['content']:
                 if b.get('type') == 'tool_use':
@@ -157,7 +158,7 @@ def parse(results):
     return found
 
 
-def search(profile, queries, together):
+def search(profile, queries, together, log=log_tokens):
     """(messages with `found` naming the searches that brought each, why the read is not whole or '')."""
     got, ends = {}, {}
 
@@ -167,7 +168,7 @@ def search(profile, queries, together):
             '%s=%s' % (k, json.dumps(v)) for k, v in dict(dict(keywords=[], sort='timestamp', include_context=False,
                                                                natural_language_query=''), **queries[n]).items())
                  for n in names]
-        for tool, given, text in calls(profile, lines):
+        for tool, given, text in calls(profile, lines, log=log):
             name = next((n for n in names if all((given.get(k) or '') == (queries[n].get(k) or '')
                                                  for k in ('filters', 'channel_types', 'keywords'))), '')
             if tool != 'slack_search_public_and_private' or not name:
