@@ -807,6 +807,87 @@ class QueueAudit(Base):
                 mock.patch.object(sv,'stalled_workers',return_value=[]),mock.patch.object(sv,'landers',return_value=[]):
             sv.run_pass(cwd=str(repo))
 
+    def test_six_hours_without_a_good_run_of_the_check_are_told_once(self):
+        import config_home, auditor
+        repo = self.tmp / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        state = self.tmp / "auditor"; state.mkdir()
+        told = []
+        def ran(at, ok):
+            with open(state / "ask-runs.jsonl", "a") as f:
+                f.write(json.dumps(dict(at=at, root=str(repo.resolve()), ok=ok, **({} if ok else dict(error="near its limit")))) + "\n")
+        def offer(hours):
+            with mock.patch.object(config_home, "is_home", return_value=(True, "test")):
+                ASKS_PASS(hours * 3600.0, str(repo), False, start=lambda *a, **k: None, send=lambda root, text: told.append(text) or True)
+            return len(told)
+        with mock.patch.object(auditor, "STATE", state):
+            ran(0, True); ran(3600, False)
+            self.assertEqual(offer(5), 0, "under six hours is no alarm")
+            self.assertEqual([offer(7), offer(9), offer(30)], [1, 1, 1], "one alarm for one outage")
+            self.assertIn("near its limit", told[0])
+            self.assertIn("His asks were last checked", auditor.down_line(repo))
+            ran(31 * 3600, True)
+            self.assertEqual((offer(32), auditor.down_line(repo, 32 * 3600), auditor.down_line(self.tmp)), (1, "", ""))
+            ran(41 * 3600, False)
+            self.assertEqual(offer(42), 1, "one failure long after a good run is not yet six hours of failing")
+            self.assertEqual(offer(48), 2, "the next outage is told again")
+
+    def test_no_key_in_the_environment_pays_for_the_check(self):
+        import config_home, boundaries
+        repo = self.tmp / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        envs = []
+        with mock.patch.object(config_home, "is_home", return_value=(True, "test")), \
+                mock.patch.dict(os.environ, {key: "made-up" for key in boundaries.KEY_ENV["claude"]}):
+            ASKS_PASS(1e6, str(repo), False, start=lambda argv, **kw: envs.append(kw["env"]))
+        self.assertTrue(envs)
+        self.assertFalse([k for e in envs for k in boundaries.KEY_ENV["claude"] if k in e], "an API key would pay instead of the login")
+
+    def test_a_check_that_stopped_running_shows_and_is_told(self):
+        import config_home, auditor
+        repo = self.tmp / "shop"
+        subprocess.run(["git", "init", "-q", str(repo)], check=True)
+        state = self.tmp / "auditor"; state.mkdir()
+        (state / "ask-runs.jsonl").write_text(json.dumps(dict(at=0, root=str(repo.resolve()), ok=True)) + "\n")
+        told = []
+        def offer(hours):
+            with mock.patch.object(config_home, "is_home", return_value=(True, "test")):
+                ASKS_PASS(hours * 3600.0, str(repo), False, start=lambda *a, **k: None, send=lambda root, text: told.append(text) or True)
+            return len(told)
+        with mock.patch.object(auditor, "STATE", state):
+            self.assertEqual(auditor.down_line(repo, 20 * 3600), "", "a good run within its cadence is no news")
+            self.assertIn("His asks were last checked", auditor.down_line(repo, 40 * 3600))
+            self.assertEqual(offer(40), 0, "the first pass after a quiet night starts the check before anybody is told")
+            self.assertEqual([offer(42), offer(47), offer(48)], [0, 1, 1], "six hours after it was offered and still no run: told once")
+            self.assertIn("no good run", told[0])
+
+    def test_at_its_stop_the_check_starts_on_another_plan_of_the_same_side(self):
+        import boundaries, quota_resume, subscription_balance
+        subs = [dict(provider="anthropic", account="a@work.test"), dict(provider="anthropic", account="b@home.test", profile="home"),
+                dict(provider="anthropic", account="c@home.test", profile="spare")]
+        folders = {None: "", "home": "/login/home", "spare": "/login/spare"}
+        signed = {"": "a@work.test", "/login/home": "b@home.test", "/login/spare": "c@home.test"}
+        full, read = {"/login/home"}, {"", "/login/home", "/login/spare"}
+        for one in (mock.patch.object(subscription_balance, "load_subs", return_value=subs), mock.patch.object(subscription_balance, "sub_folder", lambda s: folders[s.get("profile")]),
+                    mock.patch.object(subscription_balance, "signed_in_here", return_value=True), mock.patch.object(quota_resume, "login_address", lambda folder=None: signed[folder]),
+                    mock.patch.object(quota_resume, "soft_stop", lambda runtime, folder=None: ("week", 99, 0) if folder in full else None),
+                    mock.patch.object(quota_resume, "claude_windows", lambda folder=None: {"week": 1} if folder in read else {}),
+                    mock.patch.object(boundaries, "folder_profile", return_value="home"),
+                    mock.patch.object(boundaries, "profiles", return_value={"home": {"class": "personal", "emails": ["b@home.test", "c@home.test"]},
+                                                                            "side": {"class": "personal", "emails": ["d@side.test"]},
+                                                                            "shop": {"class": "work", "emails": []}})):
+            one.start(); self.addCleanup(one.stop)
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/spare", "the work login stays untouched, the other personal plan is taken")
+        read.discard("/login/spare")
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/home", "a plan whose use nobody has read is not spent")
+        read.add("/login/spare")
+        for address, why in (("z@work.test", "a login listed nowhere is unknown, never moved to"), ("d@side.test", "another personal profile's login is not this one's")):
+            signed["/login/spare"] = address
+            self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/home", why)
+        signed["/login/spare"] = "c@home.test"
+        full.clear()
+        self.assertEqual(sv.paying_login("/repo", "/login/home"), "/login/home", "below its stop it pays itself")
+
     def test_no_check_starts_off_home(self):
         import config_home
         with mock.patch.object(config_home,'is_home',return_value=(False,'server')),mock.patch.object(sv,'run') as run:
