@@ -2939,7 +2939,8 @@ def not_a_fault(root, ident, session, verdict='', why=''):
                     f"another session judges: obligations.py not-fault {ident} --verdict yes|no --why \"...\"")
         if not asked:
             raise SystemExit('not-fault: nobody proposed it: run it without --verdict first')
-        if session in (asked['by'], item.get('session')) or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
+        own = os.environ.get('CLAUDE_CODE_SESSION_ID') or os.environ.get('CODEX_THREAD_ID')  # a typed --session does not change who runs this
+        if {session, own} & {asked['by'], item.get('session')} or item.get('owner') and os.environ.get('HC_TERMINAL_ID') == item['owner']:
             raise SystemExit('not-fault: a reader judges it, not the chat that reported it, proposed it or holds it')
         if not why.strip():
             raise SystemExit('not-fault: --why says what was read')

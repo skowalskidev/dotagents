@@ -520,6 +520,12 @@ def test_a_report_that_was_no_fault_closes_only_on_a_readers_word():
         shown = run('closer')
         check(said in shown and 'lock of the phone' in shown and row()['state'] == 'open' and 'not-fault' in row()['next'],
               f'the proposal shows his words and the reply and closes nothing: {shown[:200]}')
+        with patch.dict(os.environ, {'CLAUDE_CODE_SESSION_ID': 'closer'}):
+            try:
+                ob.main(['not-fault', ident, '--verdict', 'yes', '--why', 'x', '--session', 'another', '--root', str(root)])
+            except SystemExit:
+                pass
+        check(row()['state'] == 'open', 'a typed session name does not make the proposer a reader')
         for who in ('closer', 'talk'):
             check(run(who, '--verdict', 'yes', '--why', 'x').startswith('refused') and row()['state'] == 'open', f'{who} cannot judge it')
         run('reader', '--verdict', 'no', '--why', 'the screen may lock because of us')
