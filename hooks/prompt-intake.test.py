@@ -246,7 +246,7 @@ sys.exit(prompt_hook.main(["dispatch"]))
         self.until(lambda: len(self.orders()) == 2)
         listing.write_text(real)
         self.assertEqual((sorted(self.orders()), len(self.asks())), (["101", "102"], 1))
-        self.assertEqual([p.rsplit(".", 1)[1] for p in self.left()], ["json", "ledger"], "the ask list has not had it yet")
+        self.assertEqual([p.rsplit(".", 1)[1] for p in self.left()], ["fact", "json", "ledger"], "the ask list has not had it yet")
         self.next_pass()
         self.assertEqual((sorted(self.orders()), len(self.asks()), self.left()), (["101", "102"], 2, []))
 
