@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Focused regression checks for done-worker retention; all service/process reads are mocked."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -727,7 +729,23 @@ class Fleet(unittest.TestCase):
                     self.assertEqual(r.arrived("t1", text, at - r.ARRIVED_EARLY_S), want, why)
                 path.write_text(entry("user", "2025-12-23T23:58:00.000Z"))
                 self.assertFalse(r.arrived("t1", "PASS", at - 600), "a short text proves nothing")
-                self.assertFalse(r.arrived("box/t1", text, at - 600), "another machine's transcript is not here")
+                import machine_allocator
+                said, asked = {"out": "arrived\n"}, []
+                def there(argv, **kw):
+                    asked.append((argv, kw.get("input")))
+                    return subprocess.CompletedProcess(argv, 0, said["out"], "")
+                with patch.object(machine_allocator, "run_hc", side_effect=there), patch.object(machine_allocator, "ruled_out", return_value=set()):
+                    self.assertTrue(r.arrived("box/t1", text, at - 600), "its own machine shows that it was read")
+                    said["out"] = "not shown\n"
+                    self.assertFalse(r.arrived("box/t1", text, at - 600))
+                    with patch.object(machine_allocator, "ruled_out", return_value={"box"}):
+                        self.assertFalse(r.arrived("box/t1", text, at - 600))
+                self.assertEqual([(a[:4], a[-2:], given) for a, given in asked], [(["hc", "exec", "--on", "box"], ["t1", repr(at - 600)], text)] * 2,
+                                 "asked there, and not on a machine he ruled out")
+                out = io.StringIO()
+                with patch.object(sys, "stdin", io.StringIO(text)), contextlib.redirect_stdout(out):
+                    r.main(["arrived", "t1", repr(at - r.ARRIVED_EARLY_S)])
+                self.assertEqual(out.getvalue(), "arrived\n", "what the other machine is asked")
         labels, kept = {"report.lost": "1", "report.file": "/h/.agents/state/worker-liveness/lost-reports/t9.json"}, []
         info = {"address": "t9", "name": "pr-1757", "parent": "t1", "state": "live", "cwd": "/r"}
         def hc(*a, **kw):
@@ -736,7 +754,7 @@ class Fleet(unittest.TestCase):
         with patch.object(r, "labelled", return_value=[("t9", info, labels)]), patch.object(r, "hc", side_effect=hc), \
                 patch.object(r, "arrived", return_value=True):
             self.assertEqual(r.relay_lost(at)["sent"], ["t9 -> sent before"])
-        self.assertEqual(kept, ["file", "label"], "it was sent a second time")
+        self.assertEqual(kept, ["file", "label", "label"], "it was sent a second time")
 
     def test_a_lost_report_reaches_whoever_leads_now(self):
         kept = "/h/.agents/state/worker-liveness/lost-reports/t9.json"
@@ -764,18 +782,18 @@ class Fleet(unittest.TestCase):
         import machine_allocator
         out_of_bounds = {"box"}
         with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"), \
-                patch.object(machine_allocator, "ruled_out", side_effect=lambda *_: out_of_bounds):
+                patch.object(machine_allocator, "ruled_out", side_effect=lambda *_: out_of_bounds), patch.object(r, "CLAIM_S", 0), \
+                patch.object(r, "arrived", return_value=False):
             self.assertEqual(passed(8900), {"sent": [], "failed": []})
             self.assertEqual([c[0] for c in calls], ["ls"], "a machine Simon ruled out got a call")
             self.assertEqual(labels["report.lost"], "1", "its worker lost the mark")
             out_of_bounds.clear()
             self.assertEqual(passed(9000), {"sent": [], "failed": ["box/t9"]})
             code.update(send=0, label=1)
-            self.assertEqual(r.relay_lost(9100)["failed"], ["box/t9"], "a failed hand-over is tried again")
-            self.assertEqual(r.relay_lost(9150)["failed"], ["box/t9"])
-            self.assertEqual(len(sent), 2, "the label could not change, and the report went out again")
+            self.assertEqual(r.relay_lost(9100)["failed"], ["box/t9"])
+            self.assertEqual(len(sent), 1, "nothing is sent that could not be marked first: the other machine would send it too")
             code.update(label=0)
-            self.assertEqual(r.relay_lost(9200)["sent"], ["box/t9 -> sent before"], "the label is still put right")
+            self.assertEqual(r.relay_lost(9200)["sent"], ["box/t9 -> t17y"], "a failed hand-over is tried again")
             self.assertEqual(passed(9250), {"sent": [], "failed": []}, "it is handed over once")
             self.assertEqual(len(sent), 2)
             for path, why in ((kept[:-7] + "gone.json", "an unreadable one stays marked"), ("/h/.ssh/id_x", "a file elsewhere is read"),
@@ -855,6 +873,57 @@ class Fleet(unittest.TestCase):
             r.relay_lost(6000)
             self.assertEqual([text.rsplit("\n\n", 1)[1] for _, text in sent], ["RISK: the plan is wrong", "and a second one"])
             self.assertEqual([(row["late"], row["sent"]) for row in map(json.loads, log.read_text().splitlines())], [(1, 0), (0, 1)])
+
+    def test_home_and_the_senders_machine_never_both_send_one_text(self):
+        """30 Dec 2026: each kept its own memory of what it had sent, and one mark for all texts of a terminal ended with the next one."""
+        import worker_liveness as wl
+        path = "/h/.agents/state/worker-liveness/lost-reports/t9.json"
+        labels, sent, wrote = {wl.LOST: "1", wl.LOST_FILE: path}, [], []
+        texts = [dict(to="t1", text="the plan is wrong", at=1000.0)]
+        info = lambda addr: dict(address=addr, state="live", parent="t1", labels=dict(labels))  # noqa: E731
+        def hc(*a, **kw):
+            if a[0] == "get":
+                return 0, info(a[1]) if a[1].endswith("t9") else dict(address=a[1], state="live", status=dict(state=there["state"]))
+            if a[0] == "file":
+                return 0, texts
+            if a[0] == "send":
+                sent.append(a[2].rsplit("\n\n", 1)[1])
+                return there["send"], {}
+            wrote.append(a[2:])
+            labels.update(x.split("=", 1) for x in a[2:])
+            for name in [k for k, v in labels.items() if not v]:
+                del labels[name]
+            return 0, {}
+        there = {"state": "blocked", "send": 0}
+        def look(machine, now, between=lambda _: None):
+            with patch.object(r, "STATE", Path(folder) / machine), patch.object(r, "labelled", return_value=[(addr := "box/t9" if machine == "home" else "t9", info(addr), dict(labels))]
+                              if labels[wl.LOST] == "1" else []), patch.object(r.time, "sleep", side_effect=between), patch.dict(os.environ, WORKER_LIVENESS_STATE=folder):
+                return r.relay_lost(now)
+        with tempfile.TemporaryDirectory() as folder, patch.object(r, "hc", side_effect=hc), patch.object(r, "arrived", return_value=False), \
+                patch.object(r, "lead", return_value=""):
+            look("home", 1010)
+            self.assertEqual((sent, wrote), ([], []), "nothing goes into an open dialog of the starter, and nothing is claimed for it")
+            there["state"] = "idle"
+            look("home", 1020, between=lambda _: look("box", 1020, between=lambda _: None) if len(wrote) == 1 else None)
+            self.assertEqual(sent, ["the plan is wrong"], "both looked at once, and both sent it")
+            labels[wl.LOST] = "1"  # the sender keeps a second text
+            texts.append(dict(to="t1", text="and the price too", at=1100.0))
+            look("box", 1110)
+            labels[wl.LOST] = "1"
+            look("home", 1120)
+            self.assertEqual(sent, ["the plan is wrong", "and the price too"], "the machine that did not send the first one sends it again")
+            texts.append(dict(to="t1", text="a third", at=1200.0))
+            labels[wl.LOST], there["send"] = "1", 1
+            look("home", 1210)
+            there["send"] = 0
+            look("box", 1220)
+            self.assertEqual(sent[2:], ["a third", "a third"], "a send that failed is free for the other machine")
+            texts.append(dict(to="t1", text="a fourth", at=1300.0))
+            labels.update({wl.LOST: "1", r.text_mark(texts[-1]): "deadbeef 1310"})
+            look("home", 1320)
+            self.assertEqual(len(sent), 4, "a text another machine holds is left to it")
+            look("home", 1310 + r.CLAIM_KEEP_S)
+            self.assertEqual(sent[4:], ["a fourth"], "a machine that stopped before it sent keeps the text for ever")
 
     def test_a_count_that_cannot_be_written_costs_no_hand_over(self):
         import orchestrator_log

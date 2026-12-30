@@ -511,12 +511,6 @@ def pr_areas(rows, live):
     return out
 
 
-OF_THE_PLAN = r"(?:plans?|briefs?|decisions?|orders?|goals?|checks?|criteri(?:on|a))"
-AGAINST = re.compile(r"(?<!not )(?<!n't )(?<!nothing )(?<!never )\b(?:contradict(?:s|ed|ing)?|conflicts? with|(?:speaks?|goes|runs) against|"
-                     r"(?:does|do|did)(?:n't| not) (?:match|fit|agree with))\b[^.!?\n]{0,80}\b" + OF_THE_PLAN + r"\b|"
-                     r"\b" + OF_THE_PLAN + r"\b[^.!?\n]{0,40}\b(?:(?:is|was|are|were|looks?) (?:wrong|outdated)|(?:does|do)(?:n't| not) hold)\b", re.I)
-
-
 def _came_up(row, words):
     """Why a row is the Orchestrator's whoever works it, or ""."""
     kinds = json.loads(ROLES_FILE.read_text())["messages"]["kinds"]
@@ -530,8 +524,6 @@ def _came_up(row, words):
         return "a risk"
     if said("conflict"):
         return "a conflict between areas"
-    if AGAINST.search(words):
-        return "it speaks against the plan or a decision"
     return ""
 
 
@@ -788,8 +780,7 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         kept = ""
         if typed:  # a program sends its own again; an agent's text goes out by itself (bin/session-reaper.py relay_lost)
             import worker_liveness
-            worker_liveness.keep_texts(os.environ.get("HC_TERMINAL_ID") or "program", [dict(to=t["address"], text=message, at=time.time())])
-            kept = " Your message is kept and goes out when the dialog closes; don't send it again."
+            kept = " " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), [dict(to=t["address"], text=message, at=time.time())])
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
                    f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.{kept}")
     else:

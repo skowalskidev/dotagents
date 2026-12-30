@@ -21,7 +21,7 @@ DO send to Simon, the Sub-orchestrators and the Reviewer. Anyone may write to yo
 the plan, or say why not. DON'T start, place or watch a worker, read production, or show working lines: one answer, no running commentary. Simon, 2026-12-24: "are
 you sure you're the top orchestrator as planned and you're just talking to sub orchestrators", "you're awfully
 noisy". Each PR's row, live check and queue line goes to its area's session (`bin/agent_roles.py` `handed`, the
-one place that decides); a row reaches you only when it needs Simon, is a risk, speaks against the plan or a decision, crosses two areas, or its area is
+one place that decides); a row reaches you only when it needs Simon, is a risk, crosses two areas, or its area is
 gone, silent or absent, marked `up:` with that reason. Reading the fleet, placing, filling, the queue and its
 § Priority triage at a reset are `/sk:work-sub-orchestrator` § Fleet and queue steps; DO open the standing area when none is live and PR work
 needs one (`agent_roles.py start sub-orchestrator --area pr-checks`), and run those steps yourself only while

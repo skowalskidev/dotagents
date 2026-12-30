@@ -797,6 +797,21 @@ def hand_over_now(start=subprocess.Popen):
         pass
 
 
+def keep_and_hand_over(me, texts, run=subprocess.run, start=subprocess.Popen):
+    """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. Returns what the sender is told: without
+    the mark only this machine's own look finds them, and a server has none."""
+    path = keep_texts(me or 'program', texts)
+    try:
+        import machine_allocator
+        marked = bool(me) and machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True,
+                                                       text=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        marked = False
+    hand_over_now(start)
+    return ("It is saved and goes out by itself: to that terminal once it takes input, else to whoever leads now. Don't send it again."
+            if marked else 'It is saved, but its terminal could not be marked for the home machine.')
+
+
 def lost_report(payload, run=subprocess.run, get=None, start=subprocess.Popen):
     """Every message of a command that hc refused is kept, marked on its sender's terminal and handed over at once: to the same terminal
     when it takes input again, else to whoever leads now. WHY (22 Dec 2026): a worker on another machine finished a pull request, hc
@@ -812,17 +827,9 @@ def lost_report(payload, run=subprocess.run, get=None, start=subprocess.Popen):
     if not lost:
         return ''
     now = time.time()
-    path = keep_texts(me, [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(lost)])
-    try:
-        import machine_allocator
-        marked = machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True, text=True,
-                                          timeout=5).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        marked = False
-    hand_over_now(start)
-    return ('REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
-        ', '.join(dict.fromkeys(to for to, _ in lost)), "It is saved and goes out by itself: to that terminal once it takes input, else to "
-        "whoever leads now. Don't send it again." if marked else 'It is saved, but its terminal could not be marked for the home machine.'))
+    kept = keep_and_hand_over(me, [dict(to=to, text=text, at=now + n / 1000) for n, (to, text) in enumerate(lost)], run, start)
+    return 'REPORT NOT DELIVERED to %s. %s Also write the whole report as your final message.' % (
+        ', '.join(dict.fromkeys(to for to, _ in lost)), kept)
 
 
 def count_sends(sent, budget_s=2):
@@ -875,7 +882,9 @@ def send_hook(payload):
         sent, others = agent_sends.sends_in(command, payload.get('cwd') or '')
         unnamed = next((flag for to, text in sent for flag in untagged_sender(text, to=to)), '')
         if unnamed:
-            new = with_label(command, sent, sender_label(str(payload.get('session_id') or '')), payload.get('cwd') or '')
+            # Codex runs the command as it was typed: its adapter (bin/agent_runtime.py) passes no rewrite on.
+            new = '' if os.environ.get('AGENT_HOOK_HOST') == 'codex' else \
+                with_label(command, sent, sender_label(str(payload.get('session_id') or '')), payload.get('cwd') or '')
             if not new:
                 return unnamed
             agent_sends.note(sent)  # should another hook's rewrite win, the bare text is still known as an agent's

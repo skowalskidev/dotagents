@@ -235,6 +235,10 @@ with patch.dict(os.environ):
             got = hooked(bare)
             check(got.get('updatedInput', {}).get('command') == want and 'permissionDecision' not in got
                   and want in got.get('additionalContext', ''), f'an unnamed send does not get its name: {got}')
+        with patch.dict(os.environ, AGENT_HOOK_HOST='codex'):
+            got = hooked("hc send box/t2 'REPORT: from codex'")
+            check(got.get('permissionDecision') == 'deny' and got['permissionDecisionReason'].startswith(wl.UNTAGGED) and 'updatedInput' not in got,
+                  f'Codex drops a rewrite, so an unnamed send would go out bare: {got}')
         check(_sends.seen(_sends.digests('REPORT: done'), time.time()) and _sends.seen(_sends.digests('[from t1] REPORT: done'), time.time()),
               'a labelled send is not known as an agent\'s, with and without its label')
         for unsure in ("hc send box/t2 $WORDS", "echo \"hc send box/t2 'x'\"; hc send box/t2 $(cat f)", "hc send box/t2 '/sk:ship-pr merge #12'"):

@@ -173,8 +173,7 @@ def keep_sends(command, cwd, typed):
                  if to in typed and text.strip()]
         if not texts:
             return ""
-        worker_liveness.keep_texts(os.environ.get("HC_TERMINAL_ID") or "program", texts)
-        return " Your message is kept and goes out by itself when that question is closed; don't send it again."
+        return " Your message is kept. " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), texts)
     except Exception:  # noqa: BLE001 - the refusal stands without it
         return ""
 

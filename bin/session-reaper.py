@@ -106,6 +106,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2970,12 +2971,25 @@ ARRIVED_BYTES, SURE_LENGTH, ARRIVED_EARLY_S = 32 << 20, 40, 600
 
 
 def arrived(addr: str, text: str, since: float) -> bool:
-    """True when the terminal ADDR of this machine was given TEXT after SINCE: its own transcript holds it as input.
+    """True when the terminal ADDR was given TEXT after SINCE: its own transcript holds it as input. Its machine looks; one that
+    does not answer has shown nothing.
     WHY (24 Dec 2026): hc called a report refused that had been read and answered 2 minutes earlier. A short text proves nothing."""
     import transcript_index
     words = json.dumps(text.strip(), ensure_ascii=False)[1:-1].encode()
-    if "/" in addr or len(words) < SURE_LENGTH:
+    if len(words) < SURE_LENGTH:
         return False
+    machine, _, there = addr.rpartition("/")
+    if machine:
+        import machine_allocator
+        try:
+            if machine in machine_allocator.ruled_out():
+                return False
+            said = machine_allocator.run_hc(["hc", "exec", "--on", machine, "--timeout", "15", "-i", "bash", "-c",
+                                             'python3 ~/.agents/bin/session-reaper.py arrived "$0" "$1"', there, repr(since)],
+                                            capture_output=True, text=True, timeout=20, input=text)
+        except (OSError, ValueError, subprocess.SubprocessError, SystemExit):
+            return False
+        return said.returncode == 0 and said.stdout.strip() == "arrived"
     rc, info = hc("get", addr)
     if rc or not isinstance(info, dict) or info.get("state") != "live":
         return False
@@ -2993,6 +3007,35 @@ def arrived(addr: str, text: str, since: float) -> bool:
     return False
 
 
+CLAIM_S = 3         # longer than another machine needs from reading a label to writing it, so two that claim at once see it
+CLAIM_KEEP_S = 600  # a claim this old with nothing sent is of a pass that ended: the text is free again
+
+
+def text_mark(entry: dict) -> str:
+    """The label of this one text on its sender's terminal: "sent", or who claims it and since when. Every machine reads it before it
+    hands the text over, and as each text has its own, no machine writes over what another one marked."""
+    return "report.sent." + hashlib.sha256(("%s %s" % (float(entry["at"]), entry["text"])).encode()).hexdigest()[:10]
+
+
+def claim(addr: str, entries: list, now: float) -> list:
+    """The entries this pass alone may hand over, marked before anything is sent. Home and the sender's own machine both look: each
+    writes its mark, waits and reads it back (Fischer's mutual exclusion), and the one whose mark stands sends."""
+    def marks():
+        rc, info = hc("get", addr, "--json")
+        return (info.get("labels") or {}) if rc == 0 and isinstance(info, dict) else None
+
+    def taken(mark):
+        since = re.fullmatch(r"\w+ (\d+)", str(mark or ""))
+        return mark == "sent" or bool(since) and now - int(since[1]) < CLAIM_KEEP_S
+    was, mine = marks(), "%s %d" % (uuid.uuid4().hex[:8], now)
+    free = [] if was is None else [e for e in entries if not taken(was.get(text_mark(e)))]
+    if not free or hc("label", addr, *(text_mark(e) + "=" + mine for e in free))[0]:
+        return []
+    time.sleep(CLAIM_S)
+    stands = marks() or {}
+    return [e for e in free if stands.get(text_mark(e)) == mine]
+
+
 LOST_LOOK_S = 20    # a look starts no further send after this; the next one goes on
 LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears of it
 
@@ -3000,12 +3043,16 @@ LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears 
 def receiver(entry: dict, addr: str, info: dict) -> str:
     """Who gets a kept text now, "" for nobody yet. A sender of this machine reaches the terminal it wrote to when that one lives; while
     a dialog is open there the text waits. Else its live starter gets it, else the Orchestrator of its project."""
+    def closed(there):
+        state = there.get("status")
+        return (state.get("state") if isinstance(state, dict) else state) == "blocked"
     if "/" not in addr:
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
-            state = there.get("status")
-            return "" if (state.get("state") if isinstance(state, dict) else state) == "blocked" else str(entry["to"])
-    return live_parent(info) or lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""))
+            return "" if closed(there) else str(entry["to"])
+    given = live_parent(info) or lead(str(info.get("cwd") or ""), str(entry.get("profile") or ""))
+    rc, there = hc("get", given, "--json") if given else (1, None)
+    return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
 
 
 def relay_lost(now: float) -> dict:
@@ -3065,25 +3112,40 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             rc, info = hc("get", entries[0]["from"], "--json")
             work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
     for addr, info, entries, path in work:
-        to, left = "sent before", []
+        to, left, ready, marks = "sent before", [], [], info.get("labels") or {}
+
+        def over(entry):
+            """The text is with its reader: said here, and on the sender's terminal for every other machine."""
+            remember(key(addr, entry))
+            if addr in marked:
+                hc("label", addr, text_mark(entry) + "=sent")
         for entry in entries or []:
             try:
-                name = key(addr, entry)
-                if name in told:
+                if marks.get(text_mark(entry)) == "sent" or key(addr, entry) in told:
                     continue
                 if arrived(str(entry["to"]), str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
-                    remember(name)  # it got there after all: only the label is left to put right
+                    over(entry)  # it got there after all: only the label is left to put right
                     continue
-                text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
-                    addr, info.get("name") or "unnamed", entry["to"], time.strftime("%H:%M %Z", time.localtime(entry["at"])), addr, entry["text"])
                 given = receiver(entry, addr, info) if time.monotonic() - began < LOST_LOOK_S else ""
-                if given and given != addr and hc("send", given, text)[0] == 0:
-                    remember(name)
-                    to = given
+                if given and given != addr:
+                    ready.append((entry, given))
                 else:
                     left.append(entry["at"])
             except (ValueError, KeyError, TypeError):
                 left.append(now)
+        mine = [e for e, _ in ready]
+        if ready and addr in marked:  # one kept without a mark is seen by this machine alone
+            mine = claim(addr, mine, now)
+        for entry, given in ready:
+            text = "[from lost-report] %s (%s) could not deliver this to %s at %s. Answer it there with `hc send %s`:\n\n%s" % (
+                addr, info.get("name") or "unnamed", entry["to"], time.strftime("%H:%M %Z", time.localtime(entry["at"])), addr, entry["text"])
+            if entry in mine and hc("send", given, text)[0] == 0:
+                over(entry)
+                to = given
+            else:
+                left.append(entry["at"])
+                if entry in mine and addr in marked:
+                    hc("label", addr, text_mark(entry) + "=")  # not sent: free for the next look
         done = entries is not None and not left
         if done and addr in marked:
             done = hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
@@ -3310,6 +3372,9 @@ def main(argv=None) -> int:
     e.add_argument("--event", default="Manual")
     sub.add_parser("unclear")
     sub.add_parser("relay-lost")
+    was = sub.add_parser("arrived", help="whether a terminal here was given the text on stdin since an epoch")
+    was.add_argument("terminal")
+    was.add_argument("since", type=float)
     t = sub.add_parser("tick")
     t.add_argument("--event", default="Timer")
     f = sub.add_parser("fleet")
@@ -3372,6 +3437,9 @@ def main(argv=None) -> int:
     if a.cmd == "ended":
         os.nice(10)
         log({"event": "Pressure", "repo": "", "over": a.event, "ended_sessions": sweep_ended()})
+        return 0
+    if a.cmd == "arrived":
+        print("arrived" if "/" not in a.terminal and arrived(a.terminal, sys.stdin.read(), a.since) else "not shown")
         return 0
     if a.cmd == "relay-lost":
         print(json.dumps(relay_lost(time.time())))
