@@ -636,7 +636,7 @@ def main(argv=None):
             atomic_file.write_text(path,json.dumps(state),mode=0o600)
         reached={m['name'] for m in fleet if m.get('state')=='connected'} | {''}
         verified=set()
-        focused=not a.show  # his view moves only for a login he asked for (rules/communication.md)
+        focused=not a.show  # his view moves only for a login he asked for (hooks/view-focus-guard.py)
         ready=set()
         save()
         if a.action=='verify':
