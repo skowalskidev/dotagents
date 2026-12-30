@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Measure a human outbound draft; agent_door.reader owns audience and HUMAN_EXCEPTIONS.
 
-Agent readers have no length, shape, style or wording checks. Person and unknown readers keep
-content checks. Length and shape defaults get a note only; check exits zero for those notes.
+Agent readers have no length, shape, style or wording checks. For a person or unknown reader `check` prints a note and
+exits zero: how a message reads is a rule with its reason, and no program refuses it.
 Fences, tables, requested full text, plans, prompts and decision options stay whole.
 The same functions serve the outbound hook and the check/check-action/check-markdown CLIs.
 Authority, secrets, credential boundaries and speaking as Simon remain independent controls.
@@ -14,9 +14,9 @@ import re
 import sys
 from pathlib import Path
 
-MAX_LINES = 5  # mirrors rules/communication.md § Answer first
+MAX_LINES = 5  # what reads well on a phone; a note, never a refusal
 MAX_WORDS = 100  # 5 lines of at most 20 words
-MAX_LINE_WORDS = 25  # the rule says 20 per line; 5 words of slack before a deny
+MAX_LINE_WORDS = 25
 BULLETS_FROM_LINES = 3  # line 1 plus two or more facts: the facts go on bullets
 RULE = "references/tldr-report-formats.md § Message for someone else"
 
@@ -27,8 +27,6 @@ FENCE = re.compile(r"^(`{3,}|~{3,})")  # CommonMark fence: 3+ backticks or tilde
 # Pasted material in a typed prompt is not his ask, closing tag with or without attributes.
 PASTED = re.compile(r"<(pasted_content|hc)\b[^>]*>[\s\S]*?(?:</\1\b[^>]*>|\Z)"
                     r"|^[ \t]*(`{3,}|~{3,})[\s\S]*?^[ \t]*\2[ \t]*$|^[ \t]*>.*$", re.I | re.M)
-SEND_APPROVAL = re.compile(r"^\W*(?:(?:ok(?:ay)?|yes|yep|yeah|sure|go|great|perfect|looks good|lgtm)\W+)*"
-                           r"(?:send|post|ship)(?:\s+(?:it|that|this|the draft|as is|now))*\W*$", re.I)
 URL_ONLY = re.compile(r"^(<?https?://\S+>?|<https?://[^>]+>|\[[^\]]*\]\(\S+\))$")
 BACK_REFERENCE = re.compile(r"\b(?:from earlier|above|my earlier message|my last message|as before)\b", re.I)
 
@@ -362,17 +360,6 @@ def problems(text: str, audience='unknown', prompt='') -> list[str]:
     return found
 
 
-def asks_for_length(text: str) -> str:
-    """The words of Simon's typed prompt that ask for a message the cap cannot hold, else ""."""
-    from agent_door import human_send_allowance
-    return human_send_allowance(text)
-
-
-def send_approval(text: str) -> bool:
-    """Simon's short typed go-ahead to send a draft he was shown ("send", "ok send it")."""
-    return bool(SEND_APPROVAL.match((text or "").strip()))
-
-
 def main(argv: list[str]) -> int:
     if argv and argv[0] == 'check-pr-markdown':
         import argparse, json, subprocess
@@ -409,9 +396,8 @@ def main(argv: list[str]) -> int:
     if argv[0] != 'check':
         print('format: ' + '; '.join(found))
         return 1
-    hard = action_needed_problems(text) + markdown_table_problems(text) + voice_problems(text)
-    print(("over: " if hard else "note: ") + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
-    return 1 if hard else 0
+    print("note: " + "; ".join(found) + f".\n{FIX}\nShape: {RULE}.")
+    return 0
 
 
 if __name__ == "__main__":
