@@ -615,7 +615,8 @@ def live_read(targets, threads, cwd, profile):
     if left:
         prompt.write_text(read_prompt(left, threads), encoding="utf-8")
         text = prompt.read_text(encoding="utf-8")
-        got, reason = _read(custom.split() + [str(prompt)] if custom else CODEX_READ + [text])
+        quick = [CODEX_READ[0], str(2 * LIVE_READ_S), *CODEX_READ[2:]]  # the poll's ten minutes would stall a live talk
+        got, reason = _read(custom.split() + [str(prompt)] if custom else quick + [text])
         if not custom:
             _record_route(cwd, got is not None, f"reply_watch live read {len(left)} conversation(s)" if got is not None
                           else f"reply_watch live: {reason}")
