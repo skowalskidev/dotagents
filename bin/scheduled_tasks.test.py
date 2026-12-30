@@ -403,18 +403,19 @@ def test_each_repository_is_read_first_in_turn():
     from unittest import mock
     import obligations
     import outcome_verification
-    read=[]
+    read,shares=[],[]
     with tempfile.TemporaryDirectory() as d, mock.patch.object(outcome_verification,'state_path',return_value=Path(d)/'o.json'), \
          mock.patch.object(obligations,'refresh_product_inventories',return_value={}), mock.patch.object(obligations,'product_inventories',return_value=[]), \
          mock.patch.object(obligations,'registered_product_roots',return_value=[Path('/a'),Path('/b'),Path('/c')]), \
          mock.patch.object(obligations,'product_inventory_gap'), \
-         mock.patch.object(obligations,'observe_due_products',side_effect=lambda root,limit: read.append(str(root)) or dict(result='pass',values={})):
+         mock.patch.object(obligations,'observe_due_products',side_effect=lambda root,limit,share: read.append(str(root)) or shares.append(limit-share) or dict(result='pass',values={})):
         for tick in range(4):
             with mock.patch.object(wake_engine.time,'time',return_value=tick*wake_engine.FLEET_PERIOD+7.0):
                 wake_engine.deployed_reading()
         with mock.patch.object(obligations,'registered_product_roots',return_value=[]):
             check(wake_engine.deployed_reading()['result']=='pass','no repository at all is no error')
     check(''.join(read).replace('/','')=='abcabcbcabca',f'every repository each time, another one first: {read}')
+    check(shares[0]>9 and 4<shares[1]<shares[0] and abs(shares[2])<1,f'each repository may start readings for its share of the time left: {shares[:3]}')
 
 
 def test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads():
@@ -422,7 +423,7 @@ def test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads():
     from unittest.mock import patch
     import guarded_rollback
     import obligations
-    fail = dict(result='fail',values=dict(due=1),errors=['#7 ValueError: Acme secret plan'],incidents=[dict(id='acme/shop#7:deploy failed',why='#7 deploy failed')])
+    fail = dict(result='fail',values=dict(due=1,skipped=1),skipped=['#9'],errors=['#7 ValueError: Acme secret plan'],incidents=[dict(id='acme/shop#7:deploy failed',why='#7 deploy failed')])
     red = [('f'*40,'Deploy Acme','#8')]
     with tempfile.TemporaryDirectory() as d:
         roots = {Path(d)/'own':'personal',Path(d)/'acme':'work'}
@@ -436,17 +437,17 @@ def test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads():
         def sample(which):
             with patch.object(obligations,'refresh_product_inventories',return_value={}),patch.object(obligations,'registered_product_roots',return_value=[r for r in roots if r.name in which]), \
                  patch.object(obligations,'product_inventories',return_value=[]),patch.object(obligations,'product_inventory_gap'),patch.object(subprocess,'run',spy), \
-                 patch.object(obligations,'observe_due_products',side_effect=lambda root,limit: dict(fail,errors=list(fail['errors']),incidents=list(fail['incidents']))), \
+                 patch.object(obligations,'observe_due_products',side_effect=lambda root,limit,*_: dict(fail,errors=list(fail['errors']),incidents=list(fail['incidents']))), \
                  patch.object(obligations,'red_deploys',return_value=red),patch.object(obligations,'deploy_rows',side_effect=lambda root,reading,now: written.update({root.name:list(reading['red'])})), \
                  patch.object(obligations,'receiver_profile',side_effect=lambda root,target='': roots.get(root,'personal')),patch.object(guarded_rollback,'github',side_effect=AssertionError('no login here')):
                 return wake_engine.deployed_reading()
         other = sample(('acme',))
         text = json.dumps(other)
-        check(not any(w in text.lower() for w in ('acme','#7','#8','fffff')),f'a word of the other side stands in the sample: {text}')
-        check((other['values']['red'],other['values']['failed_reads'],other['result'])==(1,1,'pass'),f'its counts stand: {other}')
+        check(not any(w in text.lower() for w in ('acme','#7','#8','#9','fffff')),f'a word of the other side stands in the sample: {text}')
+        check((other['values']['red'],other['values']['failed_reads'],other['values']['skipped'],other['result'])==(1,1,1,'pass'),f'its counts stand: {other}')
         check(written=={'acme':red},'and its finding went to its own ledger')
         both = sample(('own','acme'))
-        check([i['why'] for i in both['incidents']]==['#7 deploy failed'] and both['errors']==fail['errors'] and both['result']=='fail','its own side is named')
+        check([i['why'] for i in both['incidents']]==['#7 deploy failed'] and both['errors']==fail['errors'] and both['result']=='fail' and both['skipped']==['#9'],'its own side is named')
         check(not any(m in s for s in started for m in ('claude','codex','judge')),f'the reading is a plain program: {started}')
 
 

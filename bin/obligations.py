@@ -82,6 +82,7 @@ import contextlib
 import functools
 import hashlib
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -2340,8 +2341,20 @@ def product_inventory_gap(root, covered_through, now):
                                     next='On the next authorized repository read, collect the complete merged PR window and reconcile its missing observations.'))
 
 
-def observe_due_products(root, deadline):
-    """Bound each product's native source read. Keep permanent invalid rows behind the durable cursor."""
+DELIVERY_TURNS = '.context/delivery-turns.json'  # when each waiting merge last had its reading, and which the last round skipped
+
+
+def delivery_turns(root):
+    try:
+        kept = json.loads((Path(root)/DELIVERY_TURNS).read_text())
+        return kept if isinstance(kept.get('read'), dict) else {'read': {}}
+    except (OSError, ValueError, AttributeError):
+        return {'read': {}}
+
+
+def observe_due_products(root, deadline, share=None):
+    """Bound each product's native source read. Keep permanent invalid rows behind the durable cursor. After `share` this
+    project starts no further merge reading (one is always started), so that the projects behind it get theirs."""
     import data_broker
     import datetime as dt
     import guarded_rollback
@@ -2381,20 +2394,24 @@ def observe_due_products(root, deadline):
                 continue
             if now >= min(item['landed_at']+c['deadline_seconds'],max((r['at'] for r in history),default=item['landed_at'])+c['cadence_seconds']):
                 due.append((item.get('scanned_at',{}).get(c['id'],0),item,c))
-    # Unread merges first, then the rest in turn by tick, so merges that never get a result cannot hold every read.
-    unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])
+    # Turns: the merge that has waited longest for its reading comes next, unread and read ones in alternation, so a round with
+    # little time moves both on and none is passed over for long. A reading that is slow or fails has had its turn too. Turns by
+    # the clock skipped the same merges: one with a Smoke line written after the merge was not read for 22 hours (30 Dec 2026).
+    had = delivery_turns(root)['read']
+    waited = lambda i: had.get(i['id'], 0)  # noqa: E731
+    unread=sorted((i for i in deliveries if i.get('merge_sha') and not i.get('delivery')),key=lambda i:i['landed_at'])[::-1]
     again=sorted((i for i in deliveries if i.get('merge_sha') and i.get('delivery') and (not delivery_settled(i) or unsplit(i))),key=lambda i:i['landed_at'])
-    start=int(now//300)*DELIVERY_READS%len(again) if again else 0
-    # Another one first at each tick: a slow one that took the whole time held the same place for four days (27 Dec 2026).
-    # The newest merge is always first, and one place is for a second look: a deploy that was red must be able to end well.
-    newest,rest=unread[-1:],unread[:-1]
-    random.Random(int(now//300)).shuffle(rest)
-    again=again[start:]+again[:start]
-    first=(newest+rest)[:DELIVERY_READS-bool(again)]
-    first+=again[:DELIVERY_READS-len(first)]
+    unread.sort(key=waited)
+    again.sort(key=waited)
+    order=[i for pair in itertools.zip_longest(unread,again) for i in pair if i]
+    first=order[:DELIVERY_READS]
     turn={i['id'] for i in first}
+    attempted=set()
     for item in first+[i for i in deliveries if i['id'] not in turn]:
-        read=item['id'] in turn and time.monotonic()<deadline-1
+        read=(item['id'] in turn and time.monotonic()<deadline-1
+              and (not attempted or share is None or time.monotonic()<share))
+        if read:
+            attempted.add(item['id'])
         tried+=item['id'] in turn
         try:
             if read and route is None:
@@ -2532,6 +2549,15 @@ def observe_due_products(root, deadline):
                 unknown=True
         if not hit:
             values['missing']+=1
+    skipped=[i for i in order if i['id'] not in attempted]
+    if order:
+        import atomic_file
+        kept={i['id']:now if i['id'] in attempted else had[i['id']] for i in order if i['id'] in attempted or i['id'] in had}
+        try:
+            atomic_file.write_text(Path(root)/DELIVERY_TURNS,json.dumps(dict(at=now,read=kept,skipped=[i['pr'] for i in skipped])),mode=0o600)
+        except OSError as error:
+            errors.append(f'turns not kept: {type(error).__name__}')
+    values['skipped']=len(skipped)
     # A round whose time was up before its first read is no good reading: it says so, and deploy_rows counts it.
     if tried and not done and not errors:
         unknown=True
@@ -2539,7 +2565,7 @@ def observe_due_products(root, deadline):
     heartbeat='unknown' if unknown else 'pass'
     values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
-                errors=errors[:3],tried=tried,read=done,
+                errors=errors[:3],tried=tried,read=done,skipped=['#'+str(i['pr']) for i in skipped],
                 failed_at=min((i['failed_at'] for i in incidents),default=None))
 
 
