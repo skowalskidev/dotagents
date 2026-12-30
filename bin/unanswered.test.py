@@ -173,6 +173,7 @@ class Unanswered(unittest.TestCase):
         self.assertEqual(self.look(NOW + 1.5 * 86400), [last], 'the older one is past its 7 days')
 
     def test_a_read_that_is_not_whole_is_never_a_zero(self):
+        self.assertIn('unread', unanswered.kpi_text(now=NOW), 'never read')
         self.assertEqual(self.look(), [])
         self.slack.broken = {'with'}
         unanswered.look('acme', now=NOW + 1800)
@@ -189,7 +190,8 @@ class Unanswered(unittest.TestCase):
         with mock.patch.object(sys, 'argv', ['x']), mock.patch.dict(sys.modules), mock.patch.object(unanswered.subprocess, 'Popen') as run:
             del sys.modules['unittest']
             self.assertEqual(unanswered.start_due(), [])
-            self.assertEqual(unanswered.start_due(time.time() + unanswered.PACE_S + 1), ['acme'])
+            self.assertEqual(unanswered.start_due(time.time() + unanswered.PACE_S + 1), [], 'a failed one waits longer')
+            self.assertEqual(unanswered.start_due(time.time() + unanswered.SHORT_PACE_S + 1), ['acme'])
         self.assertEqual(run.call_args.args[0][2:5], ['look', '--profile', 'acme'])
         self.assertEqual(unanswered.start_due(time.time() + 99999), [], 'a test starts no read')
 

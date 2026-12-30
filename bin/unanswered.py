@@ -38,6 +38,7 @@ import connector_fresh  # noqa: E402  the one owner of a headless read-only run 
 
 DAYS = 7
 PACE_S = 30 * 60       # a miss is seen within half an hour; a quiet read costs one small run
+SHORT_PACE_S = 2 * 3600  # after a read that was not whole: it asks for more, so it is not repeated as often
 OVERLAP_S = 600        # Slack's search index lags: each read asks again for the last ten minutes
 STALE_S = 3 * 3600     # older than this, the count is not known
 READER_S = 600         # no read of the listening within this of a message: it came while no reader ran
@@ -335,7 +336,7 @@ def start_due(now=None):
     if 'unittest' in sys.modules or sys.argv[0].endswith('.test.py'):
         return []
     now = time.time() if now is None else now
-    started = [p for p in watched() if now - _kept(p).get('checked_at', 0) >= PACE_S]
+    started = [p for p in watched() if now - _kept(p).get('checked_at', 0) >= (SHORT_PACE_S if _kept(p).get('short') else PACE_S)]
     for profile in started:
         with (_state() / 'unanswered.log').open('a') as log:
             subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'look', '--profile', profile, '--quiet'],
@@ -355,7 +356,7 @@ def standing(now=None):
     for profile in watched():
         record = _kept(profile)
         items += [m for m in record.get('open') or [] if float(m['ts']) >= now - DAYS * 86400]
-        if record.get('checked_at') and now - record.get('read_to', 0) > STALE_S:
+        if now - record.get('read_to', 0) > STALE_S:   # never read is not known either
             stale.append(record.get('read_to', 0))
     return sorted(items, key=lambda m: float(m['ts'])), min(stale) if stale else None
 
