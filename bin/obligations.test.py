@@ -4608,7 +4608,7 @@ def dated_rows_and_holds_contract():
         return sorted(i for text in sent for i in re.findall(r'(?m)^- (\S+) \|', text))
     add('dated', due=now + 25 * hour)
     add('put-off', quiet_until=now + 25 * hour, due=now + 25 * hour, next_check_at=now + 25 * hour)
-    add('hold', next="Standing hold of his: no merge without a later word", due=now + 2 * hour)
+    add('hold', source='request', part=1, kind_of='hold', source_message={'at': now}, next="no merge without a later word", due=now + 2 * hour)
     add('hold-part', source='request', part=1, kind_of='hold', source_message={'at': now}, due=now + 2 * hour)
     add('plain', source='handoff')
     check(told(now + 3 * hour) == ['plain'], 'a row was named before its date, or a hold was named')
@@ -4619,6 +4619,20 @@ def dated_rows_and_holds_contract():
           f'a hold is shown as overdue, or is not shown: {status}')
     add('moved', owner='orchestrator', due=now + 90 * hour, handed_at=now + 40 * hour, next_check_at=now + 40 * hour)
     check(told(now + 41 * hour) == ['moved'], 'a row handed over because its owner is gone waited for its date')
+    # A hold runs out like any row once it has a date or a wait, and one whose text or step was written again is no hold any more.
+    hold = dict(source='request', part=1, kind_of='hold', source_message={'at': now}, due=now + 41 * hour)
+    add('dated-hold', quiet_until=now + 50 * hour, next_check_at=now + 50 * hour, **hold)
+    add('waited-hold', after={'prs': ['101'], 'kind': 'merged'}, **hold)
+    add('reworded-hold', **hold)
+    add('stepped-hold', **hold)
+    add('phone', next='Standing holder for the phone: order it')
+    ob.store_add(root, dict(t='update', id='reworded-hold', ts=now + 41 * hour, evidence='', changes={'next': 'merge 101 now'}))
+    ob.store_add(root, dict(t='block', id='stepped-hold', ts=now + 41 * hour, reason='merge it'))
+    with patch.object(ob, 'pr_states', return_value={'101': 'MERGED'}):
+        named = told(now + 75 * hour)
+        status = {r['id']: r['status'] for r in ob.collect(root, '', '', now + 75 * hour, facts={})[0]}
+    check({'dated-hold', 'waited-hold', 'reworded-hold', 'stepped-hold', 'phone'} <= set(named), f'a hold that ran out, or a row no hold, was not named: {named}')
+    check(status.get('dated-hold') == 'overdue', f'a hold past its date is not shown as overdue: {status.get("dated-hold")}')
 
 
 def program_rows_contract():
@@ -4645,6 +4659,36 @@ def program_rows_contract():
     check('- asked-6 |' in top and not re.search(r'promise-5|outcome|refused-|check-4', top), f'the Orchestrator heard more than what he typed: {top}')
     later = told(now + ob.ALERT_GAP_S + 60)
     check('- promise-5 |' in later.get('', '') and not re.search(r'outcome|refused-|check-4', str(later)), f'a promise its lead left did not go up, or a program row did: {later}')
+
+
+def no_lead_contract():
+    """With no config lead for five hours, what a program did not make goes to the Orchestrator."""
+    from unittest.mock import patch
+    import agent_roles
+    now, hour = ob._stamp('2026-12-25T05:00:00Z'), 3600
+    root = Path(tempfile.mkdtemp(dir=_T)).resolve()
+    (root / '.context').mkdir()
+    def add(ident, **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, ts=now - hour, source='promise', owner=ob.CONFIG_CONTACT, scope='config', item=f'row {ident}', next='read it',
+                                     evidence='', next_check_at=now - 1, due=now - hour), **more))
+    def told(at, lead=False):
+        sent = []
+        def send(_root, text, target=None):
+            if target == ob.CONFIG_LEAD and not lead:
+                return False
+            sent.append((target or '', sorted(re.findall(r'(?m)^- (\S+) \|', text))))
+            return True
+        with patch.dict(os.environ, AGENT_HOME=str(root)), patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), \
+                patch.object(agent_roles, 'area_seats', return_value={}):
+            ob.alert_overdue(root, send, at)
+        return sent
+    add('promise-1'); add('check-with-the-bank', source='handoff'); add('check-disk', source='config-check')
+    check(told(now) == [] and told(now + 4 * hour) == [], 'it went up before five hours without a lead')
+    check(told(now + 5 * hour + 60) == [('', ['check-with-the-bank', 'promise-1'])], f'it did not go up after five hours')
+    check(told(now + 6 * hour) == [], 'told twice')
+    check(told(now + 7 * hour, lead=True) == [(ob.CONFIG_LEAD, [])], 'the program row stays with the lead')
+    add('promise-2')
+    check(told(now + 8 * hour) == [] and told(now + 9 * hour) == [], 'a lead that was there restarts the five hours')
 
 
 def quiet_lists_contract():
@@ -4755,6 +4799,7 @@ put_off_contract()
 quiet_lists_contract()
 dated_rows_and_holds_contract()
 program_rows_contract()
+no_lead_contract()
 findings_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")

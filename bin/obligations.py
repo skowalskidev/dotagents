@@ -2811,6 +2811,8 @@ def state_of(rows, kept=()):
                     o['held_by'] = o.get('owner')
                 if t == "update":
                     o.update(r.get("changes", {}))
+                    if {'item', 'next'} & set(r.get('changes', {})) and 'kind_of' not in r['changes']:
+                        o['rewritten'] = True
                     if r.get('changes', {}).get('owner'):
                         take_owner(o, r['changes'])
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
@@ -2829,6 +2831,7 @@ def state_of(rows, kept=()):
                 if t=='block':
                     o['by_step'] = bool(r.get('by_step'))  # belongs to every affected item, including a #PR block
                     o['next']=o['reason']
+                    o['rewritten']=True  # a new step: standing_hold
                     o['question']=r.get('question') or ''
                     o['due']=r.get('due') or o.get('due')
                     if o.get('quiet_until'):  # its own deadline waits as long
@@ -3226,13 +3229,30 @@ def gone_everywhere(paths, run=None):
 
 CONFIG_CONTACT = 'sub-orchestrator'
 CONFIG_LEAD = 'config-lead'  # a list for the live config Sub-orchestrator alone: with none it waits, no Orchestrator hears it
-PROGRAM_IDS = ('outcome-', 'refused-', 'check-', 'repair-', 'flaky-', 'machine-', 'balancer-')  # rows a program made
+PROGRAM_SOURCES = ('config-check', 'config-repair', 'real-use', 'machine-health')  # rows a program made
+LEAD_MISSING, LEAD_WAIT_S = '.context/config-lead-missing.json', 5 * 3600
+
+
+def lead_missing(root, now, missing):
+    """For how long no config lead could be told. `missing` False is a list it took: the clock starts again."""
+    path = Path(root) / LEAD_MISSING
+    if not missing:
+        path.unlink(missing_ok=True)
+        return 0
+    try:
+        since = float(json.loads(path.read_text())['since'])
+    except (OSError, ValueError, KeyError, TypeError):
+        import atomic_file
+        since = now
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_file.write_text(path, json.dumps({'since': now}))
+    return now - since
 
 
 def lead_alone(row, target):
     """Does this row of the config record stay with the config's lead? Every row a program made does. So does any other that
     would go to an Orchestrator, unless he typed it or it is a promise its owner was told of and left."""
-    if str(row.get('id')).startswith(PROGRAM_IDS):
+    if row.get('source') in PROGRAM_SOURCES:
         return True
     return (not target.startswith(AREA_TARGET) and row.get('source') not in HIS_ASKS
             and not (row.get('source') == 'promise' and row.get('silent')))
@@ -3462,8 +3482,11 @@ def alert_overdue(root, send, now=None, mine=None):
     busy = {t for t in groups if t in listed or t == '' and out['typed'] or steps and t.endswith(':' + AFTER_MERGE_AREA)}
     groups = {target:kept for target,items in groups.items() if (kept := [i for i in items if told.get(i[0]['id']) != i[1]])}
     asleep, dropped = his_sleep(root, now)
-    for target, items in sorted(groups.items()):
-        if not heard(target): continue
+    order = sorted(groups, key=lambda t: (t != CONFIG_LEAD, t))  # first: what it cannot take goes on to '' in the same pass
+    if CONFIG_LEAD in groups and '' not in groups: order.append('')
+    for target in order:
+        items = groups.get(target)
+        if not items or not heard(target): continue
         last = attempted.get(target,float('-inf'))
         gap = 0 <= now-last < ALERT_GAP_S
         if asleep and target not in (CONFIG_CONTACT, CONFIG_LEAD) and not target.startswith(AREA_TARGET):
@@ -3474,13 +3497,17 @@ def alert_overdue(root, send, now=None, mine=None):
         if target in busy or gap:
             out['held'] = 1  # the rows stay due and go into the next summary
         else:
-            _alert(root,send,now,target,items,out)
+            got = _alert(root,send,now,target,items,out)
+            if target == CONFIG_LEAD and got is not None and lead_missing(root, now, got is False) >= LEAD_WAIT_S:
+                groups[''] = [i for i in items if i[0].get('source') not in PROGRAM_SOURCES] + groups.get('', [])
     return out
 
 
 def standing_hold(row):
-    """A hold of his: it stands until he lifts it, so nothing about it is ever overdue. It stays on every open list."""
-    return row.get('kind_of') == 'hold' or str(row.get('next') or '').startswith('Standing hold')
+    """A hold of his, as his words were typed when they were read: it stands until he lifts it, so it is never overdue and stays
+    on every open list. One with a date or a wait runs out like any row. One whose text or step was written again is no longer
+    known to be a hold."""
+    return row.get('kind_of') == 'hold' and not (row.get('quiet_until') or row.get('after') or row.get('rewritten'))
 
 
 def only_typed(row):
@@ -3604,7 +3631,7 @@ def _alert(root, send, now, target, items, out):
     out['due'] += due; out['unknown'] += unknown
     his = [item for item in items if item[0].get('source') in ALERT_HIS]
     rest = items[len(his):]
-    programs = [i for i in rest if target == CONFIG_LEAD and str(i[0]['id']).startswith(PROGRAM_IDS)]
+    programs = [i for i in rest if target == CONFIG_LEAD and i[0].get('source') in PROGRAM_SOURCES]
     shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
     old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
@@ -3638,8 +3665,10 @@ def _alert(root, send, now, target, items, out):
         if reached: out['sent'] += len(named); out['messages'] += 1
         else: out['waiting'] += due
     except (OSError,RuntimeError,ValueError,subprocess.SubprocessError): out['waiting'] += due
+    sent = got
     if got is False and not _missed_alert(root,now,target): reached = None
     _log_alert(now,reached,due,unknown)
+    return sent
 
 
 def owner_alive(owner, terminals):
