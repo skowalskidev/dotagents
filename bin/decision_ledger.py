@@ -60,7 +60,6 @@ import copy
 import datetime as dt
 import fcntl
 import hashlib
-import heapq
 import hmac
 import json
 import os
@@ -1016,7 +1015,7 @@ def _replay(root: Path, *, source_root=None, lost_notices=None) -> dict:
             if e["action"] in ("hold", "cancel"):
                 d["status"] = "recorded"
                 for prev in out.values():
-                    if (e.get('kind')=='native-veto' and _instant(prev.get('ts')) and _instant(e.get('ts'))
+                    if ((e.get('kind')=='native-veto' or e.get("late")) and _instant(prev.get('ts')) and _instant(e.get('ts'))
                             and _instant(prev['ts'])>_instant(e['ts'])):
                         continue
                     if (prev["status"] in ("pending", "queued") and prev["action"] in ("merge", "approve")
@@ -2593,7 +2592,7 @@ def his_stop(roots: list, repo: str, number: str, beside=()) -> dict | None:
                 for root in beside if root not in roots]
     if number:
         ledgers.append([(None, d) for d in relay_rows(repo, number)])
-    rows = list(heapq.merge(*ledgers, key=lambda pair: _instant(str(pair[1].get("ts") or "")) or first))
+    rows = sorted((pair for rows in ledgers for pair in rows), key=lambda pair: _instant(str(pair[1].get("ts") or "")) or first)  # a hold read late stands at its time
     names = {number, *(old for _, d in rows if d.get("pr") == number for old in d.get("carried_from", []))} if number else set()
     held, origins = None, {}
     for root, d in rows:
@@ -2680,6 +2679,9 @@ def mixed(prompt: str) -> list:
     return [n for n in dict.fromkeys((a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(prompt)) if n]
 
 
+_DOUBT_FIRST = re.compile(r"\W*(?:(?:but|actually|and|wait|oh|hmm)\W+)*(?:no|not|nope|never|don['’]?t|do not|close|cancel|stop|hold)\b", re.I)
+
+
 def held_until_read(root: Path, session: str, numbers: list, words: str, unclear=False) -> None:
     """The line about orders of his that a short "no" holds."""
     stop_note(root, session, f'HELD #{", #".join(numbers)} on his words "{" ".join(words.split())[:300]}": ' + (
@@ -2697,20 +2699,28 @@ def no_order(root: Path, session: str, numbers: list, words: str) -> None:
                                  f'if they leave open what he wants merged, ask him with one question. Only his new "merge #{numbers[0]}" orders it.')
 
 
+BENIGN = re.compile(r"\W*(?=.*\b(?:thanks?|thx|go on|carry on|continue|keep going|nice|great|perfect|cool)\b)(?:(?:ok(?:ay)?|thanks?|thank you|thx|great|nice|cool|perfect|good"
+                    r"|go on|carry on|continue|keep going|with|the|your|this|list|next|rest|work|one|then|now|please|pls|and|so|very|much|a lot)\b\W*)+", re.I | re.S)
+
+
 def takes_back(prompt: str) -> list:
-    """The short sentences that may take an order back and that no other rule reads ("no", "never mind", "close #101", "not that one"): the
-    first of a message, or one that names a number."""
+    """The short parts that may take an order back and that no other rule reads ("no", "never mind", "close #101", "actually dont, …"): the
+    first of a message, one that begins with a doubt, or one that names a number."""
     typed = _typed()
     if len(prompt) > MIXED_CHARS or not may_stop(prompt) or stop_word(prompt) or RETRACT_RE.search(prompt.replace("’", "'")) or typed.unnamed_order(prompt) or mixed(prompt):
         return []
-    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|[;\n]+", own_words(prompt)) if p.strip()]
-    return [p for i, p in enumerate(parts) if may_stop(p) and not p.endswith("?") and len(p.split()) <= 6 and (i == 0 or typed.PR_NUMBERS_RE.search(p))]
+    parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+|[,;\n]+", own_words(prompt)) if p.strip()]
+    return [p for i, p in enumerate(parts) if may_stop(p) and not p.endswith("?") and len(p.split()) <= 6 and (i == 0 or _DOUBT_FIRST.match(p) or typed.PR_NUMBERS_RE.search(p))]
+
+
+def numbers_named(text: str) -> set:
+    return {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(text)}
 
 
 def orders_beside(root: Path, prompt: str, session: str) -> dict:
     """{number: the open order that this message may speak of}: of the numbers it names, else every one given in this chat. An order that
     waits behind words nobody has read is still open."""
-    named = {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(prompt)}
+    named = numbers_named(prompt)
     rows = [d for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing"]
     last = {d["pr"]: d for d in rows}
     found = {d["pr"]: d for d in rows if d["action"] == "merge" and (d["pr"] in named or d.get("session") == session)
@@ -2724,8 +2734,9 @@ def placed(order: dict) -> dict:
 
 
 def taken_back(root: Path, prompt: str, session: str) -> dict:
-    """The open orders that wait from the moment he types a clear "no" (takes_back)."""
-    return orders_beside(root, prompt, session) if takes_back(prompt) and not typed_holds(root, prompt) else {}
+    """The open orders that wait from the moment he types a clear "no" (takes_back): a number he names is the only one he speaks of."""
+    named = numbers_named(prompt)
+    return {n: d for n, d in orders_beside(root, prompt, session).items() if not named or n in named} if takes_back(prompt) and not typed_holds(root, prompt) else {}
 
 
 def bare_orders(prompt: str) -> set:
@@ -4077,9 +4088,10 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
     first, back = None, {} if not said_whole or stop or program or not answer and (orders_only or mixed(said_whole)) else {n: d for n, d in orders_beside(root, said_whole, session).items() if n not in dict(held)}
     if back and not answer and (DECISION_WORDS.search(prompt) or awaits_a_number(state)):  # read for orders as before, and that reading knows the open ones
         first = extract(prompt[:MIXED_CHARS])
-        known, back = back, back if first[2] else {}
-    if back and not answer and not takes_back(said_whole) and sender():
-        back = {}  # an agent's unlabelled words
+        said = {str(d.get("target")) for d in (first[1].get("data") or {}).get("decisions") or [] if isinstance(d, dict)}
+        known, back = back, back if first[2] or takes_back(said_whole) and not said & set(back) else {}
+    if back and not answer and not takes_back(said_whole) and (BENIGN.fullmatch(said_whole) or sender()):
+        back = {}  # nothing in it can take an order back, or it is an agent's unlabelled text
     asks_back = bool(back) and (not answer or not mixed(said_whole))
     each = each or list(back)
     if asks_back and len(said_whole) > MIXED_CHARS:
@@ -4105,11 +4117,12 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
         aside = [(n, found[n][1]) for n in each if n in found and found[n][0] == "hold"]
         if not (stops or clear):
             sure |= bare_orders(prompt)
-        unread = [n for n in each if n not in found and n not in sure and not (asks_back and clear and not takes_back(said_whole))]
+        unread = [n for n in each if n not in found and n not in sure and not (asks_back and (clear and not takes_back(said_whole) or n not in (numbers_named(said_whole) or each)))]
         refused = {n for n in each if n in found and found[n][0] not in ("order", "condition")} | set(unread)
         typed_out = {row[0] for row in explicit_orders(prompt) + leanings(prompt)}  # a finish line he typed stands on its command, whatever is said beside it
         ruled = typed_out | {n for n, _ in order_numbers(prompt)}
-        if asks_back and unread and (clear or len(unread) > 1):
+        waiting = {n for numbers in waiting_words(state).values() for n in numbers}
+        if asks_back and unread and (clear or len(unread) > 1 and not waiting.issuperset(unread)):  # one line while they wait, not one per message
             held_until_read(root, session, unread, said_whole, unclear=clear)
         no_order(root, session, [n for n in each if not asks_back and (n in unread and clear or n in found and (n in typed_out if found[n][0] == "none" else found[n][0] != "hold" and n not in ruled - stopped))], said_whole)
         if got and (found or unread):  # his word on a number is read above
@@ -4184,9 +4197,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
     binding_reply = payload.get("binding_reply") or ""
     if not each:
         data, got, failed = first or extract(prompt[:MIXED_CHARS])
-    elif first:  # beside the wait for its open orders the reading for new ones is kept too
-        data, failed = first[0], first[2]
-    if failed and (first or "words" not in wait if each else not explicit):
+    elif first:  # beside the wait for its open orders the reading for new ones stands, or is kept too
+        data, got, failed = first[0], got if first[2] else first[1], first[2] and not clear
+    if failed and not stop_word(said_whole) and (first or "words" not in wait if each else not explicit):  # a bare stop was carried out above
         # The model step timed out, failed or had no time left: that never means "nothing in it". The words are kept, signed, and
         # read again at the next hook event or by the watch (retry_unextracted), whatever verbs they have (2026-12-09: "ok so do
         # that ie automerge" was never logged; 30 Dec 2026: nor "yes do it" and "actually dont, the button is broken").
@@ -4194,7 +4207,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
                       "typed": whole, "chat": str(payload.get("transcript_path") or ""),
                       "data": data, "explicit": sorted({n for n, _, _ in explicit}),
                       "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge,
-                      "previous_assistant": binding_reply})
+                      "previous_assistant": binding_reply, **({"quiet": True} if BENIGN.fullmatch(said_whole) else {})})
     logged_merge = _log_extracted(root, str(payload.get("session_id") or ""), prompt, got, prs,
                                   {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge, payload,
                                   held={n for n, _ in plain}, previous_assistant=binding_reply, stop=stop)
@@ -4209,6 +4222,7 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
     _set_prev(root, logged_merge or bool(explicit))
 
 
+LATE_ORDER_S = 1800  # words read later than this order nothing by themselves: they become a question to him
 UNEXTRACTED_TRIES = 6  # hook events a timed-out extraction is retried on before it is surfaced as lost
 
 
@@ -4259,7 +4273,7 @@ def unextracted(root: Path) -> tuple:
 def retry_unextracted(root: Path, budget_s: float = HAIKU_S - 1, apart_s: float = 0) -> list:
     """Extract again every signed `unextracted` prompt that no later `extracted` or `lost` record closes; log its decisions exactly
     as record() would. After UNEXTRACTED_TRIES failed tries it is marked lost for quiet delivery on the next prompt.
-    Newest first, and no new try once `budget_s` is nearly spent, so one hook stays inside its settings.json timeout; the watch leaves
+    Oldest first, and no new try once `budget_s` is nearly spent, so one hook stays inside its settings.json timeout; the watch leaves
     `apart_s` between two tries. One pass at a time: three at once wrote three equal orders (30 Dec 2026)."""
     if not (root / ".context").is_dir():
         return []
@@ -4275,7 +4289,7 @@ def _retry_unextracted(root: Path, budget_s: float, apart_s: float) -> list:
     global _intake_batch
     open_, tries = unextracted(root)
     lost, started = [], time.monotonic()
-    for i, e in reversed(list(open_.items())):
+    for i, e in list(open_.items()):
         room = min(budget_s - (time.monotonic() - started), WORDS_S if _HOOK_DEADLINE is None else _HOOK_DEADLINE - time.monotonic())
         if room < HAIKU_S / 2:  # a call with no time to answer is no try: left for the next pass
             break
@@ -4293,7 +4307,7 @@ def _retry_unextracted(root: Path, budget_s: float, apart_s: float) -> list:
         if failed:
             append(root, {"t": "extract_try", "id": i})
             if len(tries.get(i, [])) + 1 >= UNEXTRACTED_TRIES:
-                append(root, {"t": "lost", "id": i, "session": e.get("session",""),
+                append(root, {"t": "lost", "id": i, "session": "" if e.get("quiet") else e.get("session",""),
                               "message":str(data.get("message") or "")[:200]})
                 lost.append(str(data.get("message") or "")[:200])
             continue
@@ -4311,11 +4325,18 @@ def _retry_unextracted(root: Path, budget_s: float, apart_s: float) -> list:
             _intake_batch = None
         with store_lock(root):
             newer = {d["pr"] for d in replay(root).values() if d.get("pr") and d.get("kind") != "standing" and (t := _instant(str(d.get("ts") or ""))) and at and t > at}
-            orders = [r for r in written if r.get("t") == "decision" and r["action"] in ("merge", "approve") and (stopped or r["target"] in newer)]
+            late = bool(at and (_instant(now()) - at).total_seconds() > LATE_ORDER_S)
+            orders = [r for r in written if r.get("t") == "decision" and r["action"] in ("merge", "approve") and (stopped or late or r["target"] in newer)]
             asks = [r for r in orders if r["target"] not in newer]
+            # His newer word beats a hold that is read late too: a newer order of the number, "resume merging" or "go" after a stop with none.
+            lifted = any((t := _instant(str(r.get("ts") or ""))) and at and t > at for r in signed_rows(root, ("lift",)))
+            holds = [r for r in written if r.get("t") == "decision" and r["action"] in ("hold", "cancel")]
+            orders += [r for r in holds if r["target"] in newer or lifted and not r["target"]]
+            for r in holds:
+                r["late"] = True
             _append_many_locked(root, [r for r in written if r not in orders] + [{"t": "extracted", "id": i}] + ([{
                 "t": "unproven", "held": True, "id": uuid.uuid4().hex[:8], "session": session, "ts": e.get("ts"), "quote": " ".join(message.split())[:300],
-                "reason": "the model read it only after he typed more"}] if asks else []))
+                "reason": "the model read it only after he typed more" if stopped else "the model read it more than 30 min after he typed it"}] if asks else []))
     return lost
 
 
@@ -4645,6 +4666,9 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         if item["action"] in ("hold","cancel"):
             source = hold_context(root,session,(receipt or {}).get('transcript_path'),prompt,receipt=receipt)
             target, description = hold_scope(root,prompt,quote,source,proposed=target)
+            asked = re.sub(r"\D", "", str(item.get("target") or ""))
+            if not target and description and asked and (asked in orders_beside(root, prompt, session) or numbers_named(quote) == {asked}):
+                target, description = asked, ""  # "actually dont do #101", or a "dont" while the order of that number is open
             supersedes = []  # replay derives covered orders from the grounded scope
             if held and (target in held or not target and description):
                 continue  # typed_holds already logged it, with its PR
@@ -5462,8 +5486,9 @@ def main(argv: list) -> int:
                 mine = observed_queue(root, prs, sid, state)
                 heads = {str(p["number"]):p.get("head") for p in prs}
                 rows = [(d["id"],surface_text([d],root=root,heads=heads)) for d in mine]
-                rows.extend((e["id"], "Review the original merge request. Extraction timed out: " + e["message"])
-                            for e in lost if e.get("session")==sid)
+                if mine_lost := [e for e in lost if e.get("session")==sid]:  # one line, however many the model did not answer
+                    rows.append(("-".join(e["id"] for e in mine_lost), "Extraction timed out: no model answered on these words of his. Read them in the chat; if one "
+                                 "orders or stops a merge, ask him with one question: " + " | ".join(f'"{e["message"][:120]}"' for e in mine_lost)))
                 orders,cursor = pickup_orders(root,payload)
                 classes = live_orders(root, [item for item in orders if item.get("standard_change")],
                                       {p["number"] for p in prs})
