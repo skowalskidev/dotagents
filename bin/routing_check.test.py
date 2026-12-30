@@ -2,6 +2,8 @@
 """bin/routing_check.py: a config edit without /sk:agent-config-update is flagged; with it, or a question-only turn, not."""
 import importlib.util, json, os, sys, tempfile
 from pathlib import Path
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 spec = importlib.util.spec_from_file_location("rc", Path(__file__).resolve().parent / "routing_check.py")
 rc = importlib.util.module_from_spec(spec); spec.loader.exec_module(rc)

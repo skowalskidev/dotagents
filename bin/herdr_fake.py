@@ -60,6 +60,12 @@ class Herdr:
         return [tuple(x) for x in self.state["sent"]]
 
 
+def quiet():
+    """For a test that sends prompt events: no background reader of bin/reply_watch.py starts, from this process or a
+    child. Call it at the top of the file; cut_off() does it too."""
+    os.environ['REPLY_WATCH_SPAWN'] = 'off'
+
+
 def cut_off(terminals=()):
     """For a test of code that can send: a stand-in `hc` with these terminals (none by default), a home, state folders
     and an empty role list of its own, for this process and every child, so a forgotten line reaches nothing live.
@@ -71,6 +77,7 @@ def cut_off(terminals=()):
                       AGENT_IDENTITY_FILE=str(home / "identity.json"), GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                       GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
     os.environ.pop("HC_TERMINAL_ID", None)
+    quiet()
     atexit.register(shutil.rmtree, home, ignore_errors=True)
     atexit.register(fake.__exit__, None, None, None)
     return fake

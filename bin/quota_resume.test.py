@@ -17,6 +17,8 @@ import tempfile
 from pathlib import Path
 import atexit
 import shutil
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 _own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
 os.environ.update(AGENT_HERDR_UPDATE_STATE=_own + '/agent_herdr_update_state')
 atexit.register(shutil.rmtree, _own, True)

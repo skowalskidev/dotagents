@@ -7,6 +7,8 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blocked_work as b  # noqa: E402

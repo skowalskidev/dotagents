@@ -13,6 +13,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / 'work_queue.py'
