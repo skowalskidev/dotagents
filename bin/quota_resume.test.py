@@ -1097,8 +1097,26 @@ def test_a_late_claude_meter_cannot_reenter_through_its_cache():
         check(rejected and not save.called,'a late Claude result is rejected before writing any native fallback cache')
 
 
+def test_a_meter_reading_leaves_no_chat_behind():
+    """30 Dec 2026: 191 saved /usage readings stood as chats that waited for the night run."""
+    from unittest.mock import patch
+    import quota_resume as qr
+    asked = []
+
+    def command(argv, **kwargs):
+        asked.append(argv)
+        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result='usage fixture', num_turns=0, total_cost_usd=0)))
+    with tempfile.TemporaryDirectory() as temp, patch.object(qr, 'state', return_value=Path(temp)), \
+            patch.object(qr, 'login_key', return_value=dict(account='you@acme.example', organization='org-a')), \
+            patch.object(qr, 'child_env', return_value={}), patch.object(qr.subprocess, 'run', side_effect=command), \
+            patch.object(qr, 'parse_usage_text', return_value={}):
+        qr.read_claude_meter('')
+    check(len(asked) == 1 and '--no-session-persistence' in asked[0], 'a meter reading is not saved as a chat')
+
+
 def main():
     test_a_late_claude_meter_cannot_reenter_through_its_cache()
+    test_a_meter_reading_leaves_no_chat_behind()
     every_limit_of_an_account()
     for fn in (test_codex_meter_timeout_covers_an_idle_stdout_and_reaps_the_reader, test_nearby_reset_rows_follow_the_active_login_for_an_unbound_chat,
                test_a_usage_command_during_an_organization_switch_is_discarded,
