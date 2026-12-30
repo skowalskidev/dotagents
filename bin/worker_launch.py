@@ -199,7 +199,7 @@ MACOS_SOURCE = re.compile(
     r'\bnotari[sz]\w*|\.ipa\b|\bdevicectl\b|'
     r"\b(?:physical|real|connected|plugged-in|his|simon\W?s) (?:iphone|ipad)\b", re.I)
 
-CONFIG_JOB = re.compile(r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
+CONFIG_JOB = machine_allocator.CONFIG_JOB
 CONFIG_DRAFT = re.compile(r'\bagent-config-update\b|\bconfig draft(?:ing)?\b|\bhome[ -]machine config\b', re.I)
 CONFIG_STEP = ('\n\nConfig draft on this server: use an owned config-update/<slug> worktree and run affected checks. '
                'Review and secret-scan before committing locally. Keep the remote push URL no_push; never push, '
@@ -329,7 +329,7 @@ def place_worker_once(args, boundary):
     with open(str(path) + '.lock', 'w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         loads, _ = machine_allocator.live_loads(data)
-        machines = [m for m in data['machines'] if needs == 'any' or (m.get('audit') or {}).get('os') == needs]
+        machines = [m for m in data['machines'] if not machine_allocator.platform_refusal(m, needs, args.brief, getattr(args, 'setup', False))]
         if getattr(args, 'fallback_on', None):
             target = machine_allocator.machine_alias({'machines': machines}, args.fallback_on)
             if target is None:

@@ -1234,14 +1234,17 @@ exit 0
         with mock.patch.object(rp.sys, "platform", platform), mock.patch.dict(os.environ, env):
             for name in {"INVOCATION_ID", "AGENT_TICK_SCOPE"} - set(env):
                 os.environ.pop(name, None)
-            moved = rp.own_scope(event, run=look, start=lambda file, argv: started.append(argv))
+            moved = rp.own_scope(event, ["tick", "--event", event], run=look, start=lambda file, argv: started.append(argv))
             return moved, started, os.environ.get("AGENT_TICK_SCOPE")
     moved, started, mark = scoped("linux", INVOCATION_ID="u1")
     check("the timer's pass on Linux goes on in its own systemd scope", moved and mark == "1" and len(started) == 1
-          and started[0][:5] == ["systemd-run", "--user", "--scope", "-q", "--collect"] and started[0][-3:] == ["tick", "--event", "Timer"], started)
-    check("it moves once, only for the timer's unit, only on Linux, and stays when no scope can be made",
+          and started[0][:7] == ["systemd-run", "--user", "--scope", "-q", "--collect", "-p", "CPUWeight=1000"]
+          and started[0][-3:] == ["tick", "--event", "Timer"], started)
+    check("a pass that a chat's hook starts leaves the chats' unit too, where its low priority starved it while it held the machine's turn",
+          scoped("linux", "SessionEnd")[0] and scoped("linux", '{"swap": 0.9}')[1][0][-1] == '{"swap": 0.9}')
+    check("it moves once, the timer's only from its unit, only on Linux, and stays when no scope can be made",
           not any(scoped(*a, **k)[1] for a, k in ((("linux",), dict(INVOCATION_ID="u1", AGENT_TICK_SCOPE="1")), (("linux",), {}),
-                                                  (("darwin",), dict(INVOCATION_ID="u1")), (("linux", "Wake"), dict(INVOCATION_ID="u1")),
+                                                  (("darwin", "Wake"), {}), (("linux", "Wake"), dict(AGENT_TICK_SCOPE="1")),
                                                   (("linux", "Timer", 1), dict(INVOCATION_ID="u1")))))
 
     # ---- the config lands without pull requests: a branch main holds goes after a day

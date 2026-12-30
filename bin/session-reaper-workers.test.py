@@ -1694,9 +1694,10 @@ class CleanupTimer(unittest.TestCase):
 
     def test_every_tick_and_session_event_asks_and_a_preview_does_not(self):
         with patch.object(r, "heal_timer") as heal, patch.object(r, "tick"), patch.object(r, "run_once"), \
-                patch.object(r.os, "nice"):
+                patch.object(r.os, "nice"), patch.object(r, "own_scope") as moved:
             r.main(["tick", "--event", "Nightly"])
             r.main(["run", "--event", "SessionStart"])
+            moved.assert_not_called()  # it replaces the program: loaded into a test, it would start the real clean-up
             self.assertEqual([c.args for c in heal.call_args_list], [("Nightly",), ("SessionStart",)])
             heal.reset_mock()
             (self.tmp / "ruled-out").write_text("")

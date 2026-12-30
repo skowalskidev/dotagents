@@ -355,26 +355,59 @@ def find(roles, role, terminals=None, profile=None, owner=True, ident=None, cwd=
     return found[0] if found else None
 
 
+def led_by(old, terminals=None):
+    """Every live terminal `old` leads: its label `lead` names it or, without that label, `old` started it. Herdr fixes a parent at
+    the start, so the label is what changes; the sidebar draws its tree from `lead`, else from the parent."""
+    named = {t["address"] for t in _terminals(f"lead={old}")}
+    rows = _terminals() if terminals is None else terminals
+    return [t for t in rows if t.get("state") == "live" and (t["address"] in named or t.get("parent") == old and not _lead(t))]
+
+
+def _lead(t):
+    """The label itself: `hc ls` lists none."""
+    p = _run(["hc", "get", t["address"], "--json"])
+    return (json.loads(p.stdout).get("labels") or {}).get("lead") if p.returncode == 0 else None
+
+
 def repoint_targets(old, terminals):
-    """Live agents (not shells) whose Herdr parent is `old`: the workers whose reports still go to it."""
-    return [t for t in terminals if t.get("parent") == old and t.get("state") == "live"
-            and t.get("agent") not in SHELLS]
+    """The agents (not shells) among them: the workers whose reports still go to `old`."""
+    return [t for t in led_by(old, terminals) if t.get("agent") not in SHELLS]
+
+
+def follow(old, new, terminals=None):
+    """Put every live terminal of `old` under `new`, by label only: nothing is typed or restarted. Returns those terminals."""
+    led = [t for t in led_by(old, terminals) if t["address"] != new]
+    for t in led:
+        _run(["hc", "label", t["address"], f"lead={new}"])
+    return led
 
 
 def repoint(old, new, terminals=None, send=None, label=None):
-    """Tell each live child of `old` to report to `new`. Workers report to their parent with hc send, and Herdr
-    has no command that re-parents a live terminal, so a successor orchestrator never hears from the old one's
+    """Put each live worker of `old` under `new` and tell it to report there. Workers report to their parent with hc send,
+    and Herdr has no command that re-parents a live terminal, so a successor orchestrator never hears from the old one's
     workers until each is told (2026-12-11: remote workers kept reporting to the Claude orchestrator after the
     Codex one took over). Returns [(address, ok)]."""
-    terminals = _terminals() if terminals is None else terminals
     if send is None:
         from worker_liveness import dispatch
         send = lambda addr, text: dispatch(addr, text)['delivered']
     text = (f"[from agent-roles] ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
             f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
-    results = [(t["address"], bool(send(t["address"], text))) for t in repoint_targets(old, terminals)]
+    results = [(t["address"], bool(send(t["address"], text))) for t in follow(old, new, terminals) if t.get("agent") not in SHELLS]
     move_labels(old, new, label=label)
     return results
+
+
+def take_over(new, labels):
+    """A lead that starts for an area leads what a gone lead of that area left running, as a ReplicaSet takes over the pods
+    that match its selector and have no owner left (https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/)."""
+    tags = [x for pair in labels.items() for x in ("--label", "=".join(pair))]
+    try:
+        for t in json.loads(_run(["hc", "ls", "--all", "--json", *tags]).stdout or "{}").get("terminals") or []:
+            if t.get("state") != "live":
+                repoint(t["address"], new)
+    except (OSError, ValueError, KeyError, SystemExit, subprocess.SubprocessError) as error:
+        print(f"agent_roles: {new} runs, but its area's workers were not all taken over ({error}): agent_roles.py repoint --from <old lead> --to {new}",
+              file=sys.stderr)
 
 
 def move_labels(old, new, label=None, labelled=None):
@@ -691,6 +724,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         import orchestrator_log
         orchestrator_log._append([dict(t='sub-orchestrator-start',at=time.time(),scope=scope,parent_verified=True)],orchestrator_log.log_path())
     except OSError: pass
+    take_over(made["address"],dict(role=SUB,scope=scope,area=area,profile=profile))
     return made["address"]
 
 
