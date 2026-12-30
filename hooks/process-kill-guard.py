@@ -33,9 +33,6 @@ was started with, which only the user sets. A `AGENT_ALLOW_PATTERN_KILL=1 ...` p
 let it approve its own gated kill (rules/self-healing-config.md § Safeguard changes). Fails OPEN on
 anything malformed: a guard that breaks the session gets switched off.
 
-IT ALSO DENIES an ssh, scp, rsync or hc call to a machine he ruled out or put to sleep (machine_allocator.closed()),
-whatever the override. It sits here because this guard already reads each command with the shared shell parser.
-
 HAIKU STEP (bin/haiku_judge.py, kind pattern-kill): only the "pattern is not scoped to a path only you
 own" hit is sent to the model, which clears it when the pattern holds something unique to this agent
 (its own temp path, a UUID, a run id). Name-only, user-selector, killall, -1 and shared-tool hits are
@@ -232,122 +229,6 @@ def _pgrep_feeds(P, cmds):
     return None
 
 
-REACH = re.compile(r"\b(?:ssh|scp|rsync|hc)\b")
-SSH_VALUE = set("BbcDEeFIiJLlmOoPpQRSWw")  # ssh(1): the options that take a value
-# Programs that run the command among their own arguments, past the wrappers the shared parser strips.
-RUNNERS = {"caffeinate", "sshpass", "setsid", "gtimeout", "flock", "watch", "taskpolicy", "find", "python", "python3",
-           "native-slot.sh", "local-capacity.py"}
-
-
-def _host(text):
-    """The host of `[ssh://][user@]host[:port]`."""
-    return re.sub(r":\d*$", "", re.sub(r"^ssh://", "", text).rstrip("/").rpartition("@")[2])
-
-
-def ssh_call(args):
-    """(the hosts an `ssh` call connects through or to, the words it runs there)."""
-    hosts, i = [], 0
-    while i < len(args) and args[i].startswith("-") and len(args[i]) > 1:
-        for k, ch in enumerate(args[i][1:], 1):
-            if ch in SSH_VALUE:
-                value = args[i][k + 1:]
-                if not value:
-                    i += 1
-                    value = args[i] if i < len(args) else ""
-                key, _, set_to = value.partition("=")
-                if ch == "J" or ch == "o" and key.lower() in ("proxyjump", "hostname"):
-                    hosts += [_host(h) for h in (value if ch == "J" else set_to).split(",")]
-                break
-        i += 1
-    return hosts + [_host(a) for a in args[i:i + 1]], args[i + 1:]
-
-
-def copy_hosts(args):
-    """The hosts `scp` or `rsync` copies from or to: `[user@]host:path` and `scheme://` arguments."""
-    for arg in args:
-        url = re.match(r"(?:scp|rsync)://([^/]+)", arg)
-        spec = url or re.match(r"((?:[^/:@]+@)?[^/:@=-][^/:@=]*):", arg)
-        if spec:
-            yield _host(spec.group(1))
-
-
-def reached(P, cmds, depth=0):
-    """Each machine an ssh, scp, rsync or hc call of these commands goes to, as the command names it: with a `$` or an empty
-    mark in it when a variable or an inner command holds the name."""
-    for cmd in cmds if depth <= 6 else []:
-        yield from _reached(P, cmd.texts(), depth)
-        for inner in cmd.substs:
-            yield from reached(P, inner, depth + 1)
-
-
-def _reached(P, words, depth):
-    while True:
-        rest = P.effective(strip_sudo(words))[0]
-        while rest and re.fullmatch(r"\d+(?:\.\d+)?[smhd]", rest[0]):  # `timeout 8s <command>`
-            rest = rest[1:]
-        if rest == words:
-            break
-        words = rest
-    if not words or depth > 6:
-        return
-    base, args = os.path.basename(words[0]), words[1:]
-    body = P.shell_body(words)
-    if body:
-        yield from reached(P, P.parse(body), depth + 1)
-    elif base == "ssh":
-        hosts, remote = ssh_call(args)
-        yield from hosts
-        yield from reached(P, P.parse(" ".join(remote)), depth + 1)
-    elif base in ("scp", "rsync"):
-        yield from copy_hosts(args)
-    elif base in RUNNERS:
-        for i, word in enumerate(args):
-            if os.path.basename(word) in ("ssh", "scp", "rsync", "hc"):
-                yield from _reached(P, args[i:], depth + 1)
-                break
-    elif base == "hc":
-        if any(a.startswith("--on") or "/t" in a for a in args):  # only these name a machine, and the import costs
-            import machine_allocator
-            for name in machine_allocator.hc_named(args):
-                yield name
-        if args[:1] in (["exec"], ["run"]) and "--" in args:
-            yield from _reached(P, args[args.index("--") + 1:], depth + 1)
-
-
-def held_names(name, command):
-    """The words a host held in a variable can stand for: what the command loops over or sets it to, else every word in it."""
-    given = []
-    for var in re.findall(r"\$\{?(\w+)", name):
-        given += re.findall(r"\bfor\s+%s\s+in\s+([^;\n]+)" % var, command) + re.findall(r"(?<![\w$])%s=(\([^)]*\)|\S+)" % var, command)
-    known = given and not any(re.search(r"[$`*]", g) for g in given)
-    return re.findall(r"[\w.-]+", " ".join(given) if known else command)
-
-
-def closed_machine(command):
-    """(machine, why) when the command would go to a machine he ruled out or put to sleep, else ('', ''). The rule is
-    machine_allocator.closed(), the one the config's own callers already meet."""
-    if not REACH.search(command):
-        return "", ""
-    sys.path.insert(0, str(HERE.parent / "bin"))
-    P = _load_parser()
-    named = set(reached(P, P.parse(command)))
-    if not named:
-        return "", ""
-    held = {name for name in named if not name or "$" in name or "\x00" in name}
-    named = (named - held).union(*(held_names(name, command) for name in held))
-    import machine_allocator
-    return machine_allocator.closed_among(named)
-
-
-def refusal(machine, asleep):
-    if asleep:
-        return (f"Blocked: {machine} is quiet on his sleep order, so nothing runs there and nothing asks it anything, a "
-                "read included. Use another machine, or report the step as waiting. His word that he is awake lifts this.")
-    return (f"Blocked: he ruled out {machine} (\"runs\": [\"none\"] in ~/.config/agents/machines.json), so nothing runs "
-            "there, a dry run included. Use another machine, or report the step as not done there. Only his word changes "
-            "the registry row.")
-
-
 def main() -> int:
     try:
         payload = json.load(sys.stdin)
@@ -358,16 +239,6 @@ def main() -> int:
             return 0
     except Exception:
         return 0  # fail open
-    try:
-        machine, why = closed_machine(command)
-    except (Exception, SystemExit):  # noqa: BLE001 - fail open, and the kill check below still runs
-        machine, why = "", ""
-    if machine:
-        import machine_allocator
-        print(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PreToolUse", "permissionDecision": "deny",
-            "permissionDecisionReason": refusal(machine, why == machine_allocator.ASLEEP)}}))
-        return 0
     try:
         if os.environ.get(OVERRIDE) == "1":
             return 0
