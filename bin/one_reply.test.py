@@ -9,6 +9,8 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 ROOT = Path(os.environ.get('ONE_REPLY_SOURCE_ROOT') or Path(__file__).resolve().parents[1]).resolve()
 sys.path.insert(0, str(ROOT / 'bin'))

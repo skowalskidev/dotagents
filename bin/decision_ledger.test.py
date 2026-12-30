@@ -22,6 +22,8 @@ import time
 import uuid
 from unittest.mock import patch
 from pathlib import Path
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 ROOT = Path(__file__).resolve().parent.parent
 ENGINE = ROOT / "bin" / "decision_ledger.py"

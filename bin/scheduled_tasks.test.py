@@ -14,6 +14,8 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 ENGINE = Path(__file__).resolve().parent / "scheduled_tasks.py"
 FAILURES: list[str] = []

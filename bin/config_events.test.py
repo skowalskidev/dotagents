@@ -16,6 +16,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+import herdr_fake  # noqa: E402
+herdr_fake.quiet()  # its prompt events start no background reader
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE / "config_events.py"
