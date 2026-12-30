@@ -68,6 +68,8 @@ class Check(unittest.TestCase):
             "Xcode": "OWNER", "free disk": "OWNER", "starts after a power cut": "OWNER", "comes back after a restart": "OWNER",
             "reachable before a login": "NOTE", "Herdr starts by itself": "AGENTS", "signed in": "AGENTS"})
         self.assertIn("macOS to 26.6", self.left(system="macOS 26.3.1")["Xcode"][1], "an Xcode that this macOS can't run is not done")
+        self.assertNotIn("Update", self.left(xcode="")["Xcode"][1], "a macOS that fits is not asked for again")
+        self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
 
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]

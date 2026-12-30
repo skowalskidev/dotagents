@@ -41,7 +41,7 @@ p sleep "$(pmset -g | awk '$1=="sleep"{print $2}')"; p power "$(pmset -g | awk '
 fdesetup status 2>/dev/null | grep -q 'is On' && p locked yes
 p auto "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)"
 pgrep -x tailscaled >/dev/null && p early yes
-launchctl print "gui/$(id -u)/dev.dotagents.herdr-core" >/dev/null 2>&1 && p entry yes
+launchctl print "gui/$(id -u)/dev.dotagents.herdr-core" >/dev/null 2>&1 && p entry yes || { [ -f "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist" ] && p entry waits; }
 p beside "$(ls /Library/LaunchDaemons 2>/dev/null | grep -v '^com\.apple\.' | sed 's/\.plist$//' | tr '\n' ' ')"
 """, "linux": r"""
 p system "$(. /etc/os-release; echo "$PRETTY_NAME")"; p free "$(df -BG --output=avail "$HOME" | tail -1 | tr -dc 0-9)"
@@ -132,7 +132,8 @@ def judge(facts, xcode=False, now=None):
     if mac and xcode:
         have, need = number(facts.get("system")), number(now[1]) if now else ()
         fits = facts.get("xcode") and have >= need
-        add("done" if fits else "OWNER", "Xcode", f"Xcode {facts['xcode']}" if fits else xcode_step())
+        ask = xcode_step() if have < need or not now else f"Install Xcode {now[0]} from the App Store ({now[2]:.0f} GB) and open it once. The macOS there fits."
+        add("done" if fits else "OWNER", "Xcode", f"Xcode {facts['xcode']}" if fits else ask)
     free = int(facts.get("free") or 0)
     add("done" if free >= ROOM or not xcode else "OWNER", "free disk", f"{free} GB" + ("" if free >= ROOM or not xcode else f", Xcode and its simulator need {ROOM}"))
     if facts.get("sleep") == "0":
@@ -149,7 +150,8 @@ def judge(facts, xcode=False, now=None):
         add("OWNER", "comes back after a restart", AUTO.format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
     if mac and not facts.get("early") and facts.get("auto") != me:
         add("NOTE", "reachable before a login", "Tailscale's app starts only after a login; the open-source tailscaled starts with the Mac, for one that nobody sits at")
-    add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", "" if facts.get("entry") else "bash ~/.agents/dotfiles/herdr-startup.sh there")
+    add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", {"yes": "", "waits": f"at the next login of {me}, who is not logged in now"}.get(
+        facts.get("entry"), "bash ~/.agents/dotfiles/herdr-startup.sh there"))
     out = [name for name in ("github", "claude", "codex") if not facts.get(name)]
     add("AGENTS" if out else "done", "signed in", f"{', '.join(out)}: prepare the tab with `machine_onboard.py signin`, then the human signs in" if out else "GitHub, Claude, Codex")
     if facts.get("beside", "").strip():
