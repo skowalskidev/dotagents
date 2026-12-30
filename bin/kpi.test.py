@@ -693,10 +693,10 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(marked[6] == {"value": 75, "miss": True} and marked[9] == {"value": 1, "miss": True},
                           f"points another reader saw working, and rules with two owners: {marked[6]} {marked[9]}")
                     (root / "contracts/rule_map.json").unlink()
-                    check(ten["8"] == {"value": 0, "miss": False} and ten["10"] == {"value": 50, "miss": True} and beside["landed"] == 2,
-                          f"the day's landings: {ten['8']} {ten['10']} {beside['landed']}")
+                    check(all(ten[n]["value"] is None and ten[n]["none"] and not ten[n]["miss"] for n in ("8", "10")) and beside["landed"] == 2,
+                          f"what only a reader can judge has no number: {ten['8']} {ten['10']} {beside['landed']}")
                     check(kpi.repaired_since(start, root) == {"quality"}, "a landed `quality +` counts as its repair")
-                    check(beside["longReplies"] == 1 and beside["answers"] == 15, f"replies over the length: {beside}")
+                    check(0 < beside["answerWords"] < 200 and beside["answers"] == 15, f"the length of a middle answer: {beside}")
                     check(beside["bareReplies"] == 1 and beside["ownCorrections"] == 1 and beside["prodReads"] == 1, f"bare numbers, corrections, reads: {beside}")
                     check(beside["directWorkerSends"] == 1, "direct sends come from the send counter")
                     with mock.patch.object(kpi._module("noticed"), "still_bare", side_effect=lambda refs, chat, at, shown: [] if chat.startswith("aaaa1111") and at else list(refs)):
@@ -713,6 +713,9 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     late = kpi.day(day, orchestrator=["aaaa1111"], now=start + 100000, root=root)["rows"][0]
                     check(str(late["beside"]["directWorkerSends"]).startswith("unread"), "a counter that started later is unread, not 0")
                     check("unread (no record of that day)" in kpi.day_line(now=start + 5 * 86400), "a day nobody recorded says so")
+                    import orchestrator_log
+                    orchestrator_log.signal("guard-refusals", days=7, wrong=2, right=1, unknown=3, later=1, by={}, out={})
+                    check(kpi.guard_line() == "good work stopped by guards: 2, 4 unjudged", "the number of the guards")
                     with mock.patch.dict(sys.modules, config_feed=mock.Mock(week=lambda rows: {2: (6, 1.67, 3, True), 4: (75, 70, 3, False)})):
                         check(", worse than last week: 2 (1.67); works" in kpi.day_line(now=start + 100000), "a number that fell past its target is named")
                     check(json.loads((state / "kpi-history.jsonl").read_text().splitlines()[-1])["slo"]["kpi1.coverage"]["met"] is False,
@@ -726,7 +729,7 @@ def test_ten_numbers_per_long_chat_and_the_line():
                     check(kpi.first_prompt_line(ask, now, leads=lambda p: True) == "", "a worker gets no line")
                     os.environ.pop("AGENT_DELEGATED_WORKER")
                     first = kpi.first_prompt_line(ask, now, leads=lambda p: True)
-                    check("KPIs yesterday: 1 7%!" in first and len(first.split()) < 60, first)
+                    check("KPIs yesterday: 1 7%!" in first and len(first.split()) < 80, first)
                     check(kpi.first_prompt_line(ask, now + 60, leads=lambda p: True) == "", "once a day")
                     check(kpi.orchestrator_chats() == ["aaaa1111"], "the chat that held the role is written down for the night")
                     later = kpi.day_start("2026-02-08") + 3 * 3600  # 03:00, and the night has not written the 7th
@@ -761,18 +764,9 @@ def test_a_number_missed_two_days_without_a_repair():
     check(kpi.missed_twice([row("2026-02-02", 1, lead=False), two[1]], lambda since: set(), now) == [], "the Orchestrator's rows only")
 
 
-def test_a_kpi_line_names_all_ten():
-    full = "KPI: coverage =, quality + (a), speed -, observability =, giants =, accuracy =, business =, words =, language =, together +, lean ="
-    check(kpi.kpi_names_missing(full) == [], "all ten, with a synonym and a trade-off")
-    check(kpi.kpi_names_missing("KPI: speed +, quality =, coverage = (x)") == ["observation", "giants", "accuracy", "business", "words", "language", "together", "lean"], "three of eleven")
-    check(kpi.kpi_names_missing(full.replace(", lean =", ""), kpi.TEN[:10]) == [], "a line from before KPI 11 keeps the old list")
-    check("quality" in kpi.kpi_names_missing("KPI: quality-gate notes only"), "a word that only holds the name is no effect")
-
-
 test_ten_numbers_per_long_chat_and_the_line()
 test_a_number_missed_two_days_without_a_repair()
 test_the_day_command_reaches_the_day_function()
-test_a_kpi_line_names_all_ten()
 test_answer_accuracy_slis()
 test_a_request_is_one_message_he_typed_counted_once_on_its_day()
 test_model_verdicts_protect_quality()

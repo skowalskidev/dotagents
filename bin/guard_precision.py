@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Good work our own guards stopped, and how often each guard was right (KPIS.md § Guards). A number, never a refusal.
+
+  guard_precision.py report [--days 7]                  wrong, right and unknown stops, and each guard's share of right ones
+  guard_precision.py read [N]                           stops nobody judged yet or one session called wrong, those that ran later first: id, guard, what it said, transcript
+  guard_precision.py mark <id> right|wrong "<why>"      what the reader found
+
+RIGHT: going ahead would have caused the harm the guard names. Only a reader can say so.
+WRONG: the work was fine. A reader says so, or the same command ran later, unchanged: that counts in the number and takes no guard out.
+Everything else is unknown, and unknown is never right. The number is a floor: it reads this machine's event log
+(bin/config_events.py), which holds what a hook refused, not what a program or a sentence in a rule held back.
+
+night() is the nightly step. It takes a guard out of hooks/bash-guards.py on this machine when it was wrong too often since its last
+change, or never right in 90 days, and writes that to state/guards-out.json. Delete the guard's entry there and it runs again: only stops
+from then on count against it. What speaks against a guard is read, with a reason, by the nightly run or by two sessions, never by one agent. A
+handler of contracts/bash_guards.json with `hard_stop` (the harm it prevents) is never taken out, by this file or by the runner.
+"""
+import argparse
+import collections
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import config_events  # noqa: E402
+
+ROOT = HERE.parent
+DAY = 86400
+QUARTER = 90 * DAY   # https://sre.google/sre-book/monitoring-distributed-systems/: rarely exercised, less than once a quarter
+FEW = 10             # below this many judged stops a share says nothing: more wrong than right decides
+WRONG_SHARE = 0.1    # https://abseil.io/resources/swe-book/html/ch20.html: under 10% effective false positives
+NIGHT = "nightly"
+READ = 5             # the newest stops somebody must have read before "never right" counts
+
+
+def _json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    part = path.with_suffix(".part")
+    part.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    os.replace(part, path)
+
+
+def guards(root=ROOT):
+    """{guard: the harm it prevents, or "" when it can leave}."""
+    return {h["command"].split()[0].split("/.agents/")[-1]: h.get("hard_stop", "") for h in _json(root / "contracts/bash_guards.json")["handlers"]}
+
+
+def stops(since, state):
+    return [r for r in config_events.query(("hook_block",), since, state / "config-events")
+            if r.get("outcome") == "denied" and r.get("hook_event") == "PreToolUse"]
+
+
+def ran_later(some):
+    """The ids of the stops whose command ran later in the same chat, unchanged."""
+    import blocked_work
+    chats, out = collections.defaultdict(list), set()
+    for r in some:
+        chats[r["source_ref"]["file"]].append(r)
+    for name, rows in chats.items():
+        for root in blocked_work.roots():
+            try:
+                calls = blocked_work.calls(root / name, min(r["source_ref"]["offset"] for r in rows))
+            except OSError:
+                continue
+            same = lambda c: (c["tool"], c["command"] or c["target"])  # noqa: E731
+            last = {same(c): i for i, c in enumerate(calls) if not c["refused"]}
+            at = {c["answer"]: i for i, c in enumerate(calls)}
+            out |= {r["id"] for r in rows if (i := at.get(r["source_ref"]["uuid"])) is not None
+                    and (calls[i]["command"] or calls[i]["target"].startswith("call:")) and last.get(same(calls[i]), -1) > i}
+            break
+    return out
+
+
+def judged(some, state, root=ROOT):
+    """{stop id: "right", "wrong", "unknown" or "later"}. `later` is unknown too: the command of a hard stop, or of a guard that is
+    gone, ran later unchanged, maybe because the yes or the repair came first, so a reader decides."""
+    marks, can_leave = _json(state / "guard-verdicts.json"), {g for g, harm in guards(root).items() if not harm}
+    later = ran_later([r for r in some if r["id"] not in marks])
+    return {r["id"]: marks[r["id"]]["verdict"] if r["id"] in marks else "unknown" if r["id"] not in later
+            else "wrong" if r["component"] in can_leave else "later" for r in some}
+
+
+def report(days=7, state=ROOT / "state", root=ROOT, now=None):
+    some = stops((now or time.time()) - days * DAY, state)
+    said = judged(some, state, root)
+    by = collections.defaultdict(collections.Counter)
+    for r in some:
+        by[r["component"]][said[r["id"]]] += 1
+    return {"days": days, **{k: sum(c[k] for c in by.values()) for k in ("wrong", "right", "unknown", "later")}, "by": {g: dict(c) for g, c in by.items()}}
+
+
+def line(got):
+    """The one number, with what nobody knows beside it."""
+    return (f"good work stopped by guards, {got['days']:g} days: {got['wrong']} known (goal 0), {got['right']} right stops, "
+            f"{got['unknown'] + got['later']} unjudged ({got['later']} ran later unchanged)")
+
+
+def _changed(root, part, *first):
+    """When the guard's file last changed, or with `first` when it came."""
+    got = subprocess.run(["git", "-C", str(root), "log", *first, "--format=%ct", "--", part], capture_output=True, text=True).stdout.split()
+    return float(got[-1] if first else got[0]) if got else None
+
+
+def _enough(wrong, marks):
+    """Whether more than one agent read these wrong stops and wrote why: the nightly run one of them, or two sessions."""
+    who = {by for r in wrong for by in marks.get(r["id"], {}).get("by") or {}}
+    return NIGHT in who or len(who) > 1
+
+
+def leaving(state=ROOT / "state", root=ROOT, now=None):
+    """{guard: why it leaves}."""
+    now = now or time.time()
+    out, gone, before, marks = {}, _json(state / "guards-out.json"), _json(state / "guards-taken-out.json"), _json(state / "guard-verdicts.json")
+    some = stops(now - QUARTER, state)
+    logs = [config_events.parse_ts(r["ts"]) for r in config_events.query(("hook_block",), 0, state / "config-events")]
+    for guard, harm in guards(root).items():
+        came = _changed(root, guard, "--diff-filter=A")
+        if harm or guard in gone or came is None or not logs:
+            continue
+        back = before.get(guard, 0)  # it was out and somebody took it back: what was held against it then is settled
+        own = sorted((r for r in some if r["component"] == guard and config_events.parse_ts(r["ts"]) > back), key=lambda r: r["ts"])
+        said, changed = judged(own, state, root), _changed(root, guard)
+        if back and not own:
+            continue
+        said = {i: verdict if verdict != "wrong" or i in marks else "unknown" for i, verdict in said.items()}  # it ran again, but nobody read it
+        bad = lambda rows: [r for r in rows if said[r["id"]] == "wrong"]  # noqa: E731
+        now_on = [r for r in own if config_events.parse_ts(r["ts"]) >= changed]
+        wrong, right = len(bad(now_on)), sum(said[r["id"]] == "right" for r in now_on)
+        if wrong > (WRONG_SHARE * (wrong + right) if wrong + right >= FEW else right) and _enough(bad(now_on), marks):
+            out[guard] = f"wrong in {wrong} of {wrong + right} judged stops"
+        elif (now - max(came, min(logs), back) >= QUARTER and "right" not in said.values() and all(said[r["id"]] == "wrong" for r in own[-READ:])
+              and (not own or _enough(bad(own), marks))):
+            out[guard] = f"no right stop in 90 days, {len(own)} stops"
+    return out
+
+
+def night(state=ROOT / "state", root=ROOT, now=None):
+    """Take out what leaves, keep the number in the row of the day, and say both."""
+    import orchestrator_log
+    now, gone = now or time.time(), leaving(state, root, now)
+    if gone:
+        at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
+        _save(state / "guards-out.json", {**_json(state / "guards-out.json"), **{g: {"at": at, "why": why} for g, why in gone.items()}})
+        _save(state / "guards-taken-out.json", {**_json(state / "guards-taken-out.json"), **{g: now for g in gone}})
+    got = report(7, state, root, now)
+    orchestrator_log.signal("guard-refusals", **{k: got[k] for k in ("days", "wrong", "right", "unknown", "later", "by")}, out=gone)
+    return line(got) + "".join(f"; taken out: {g} ({why})" for g, why in gone.items())
+
+
+def morning(state=ROOT / "state", now=None):
+    """What a night of the last day took out, for the first line he sees; "" when nothing left."""
+    new = {g: v["why"] for g, v in _json(state / "guards-out.json").items() if config_events.parse_ts(v["at"]) > (now or time.time()) - DAY}
+    return "".join(f" Guard taken out: {g} ({why})." for g, why in new.items())
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    does = parser.add_subparsers(dest="do", required=True)
+    does.add_parser("report").add_argument("--days", type=float, default=7)
+    does.add_parser("read").add_argument("n", nargs="?", type=int, default=20)
+    mark = does.add_parser("mark")
+    mark.add_argument("stop")
+    mark.add_argument("verdict", choices=("right", "wrong"))
+    mark.add_argument("why")
+    args, state = parser.parse_args(argv), Path(os.environ.get("AGENT_GUARD_STATE") or ROOT / "state")
+    if args.do == "report":
+        got = report(args.days, state)
+        print(line(got))
+        for guard, c in sorted(got["by"].items(), key=lambda x: -sum(x[1].values())):
+            known = c.get("right", 0) + c.get("wrong", 0)
+            print(f"  {guard}: right {c.get('right', 0)} of {known} judged, {c.get('unknown', 0) + c.get('later', 0)} unknown, {c.get('later', 0)} of them ran later unchanged")
+        for guard, row in _json(state / "guards-out.json").items():
+            print(f"  out since {row['at']}: {guard} ({row['why']})")
+    elif args.do == "read":
+        some = stops(time.time() - QUARTER, state)
+        said, harm, marks = judged(some, state), guards(), _json(state / "guard-verdicts.json")
+        left = [r for r in some if r["component"] in harm and (r["id"] not in marks or not harm[r["component"]] and said[r["id"]] == "wrong" and not _enough([r], marks))]
+        for r in sorted(left, key=lambda r: (not harm[r["component"]], said[r["id"]] in ("later", "wrong"), r["ts"]), reverse=True)[:args.n]:
+            print(f"{r['id'][:12]} {r['ts']} {r['component']}: {' '.join(str(r['reason']).split())[:200]} [{r['source_ref']['file']} @{r['source_ref']['offset']}]")
+    else:
+        full = [r["id"] for r in stops(time.time() - QUARTER, state) if r["id"].startswith(args.stop)]
+        if len(full) != 1:
+            parser.error(f"{len(full)} stops start with {args.stop}")
+        import nightly_landing  # the processes above this one say whether the night started it; a variable anybody can set does not
+        me = NIGHT if nightly_landing.origin() == "nightly" else os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID")
+        marks = _json(state / "guard-verdicts.json")
+        was = marks.get(full[0]) or {}
+        by = {**(was.get("by") or {} if was.get("verdict") == args.verdict else {}), **({me: args.why[:300]} if me and args.why.strip() else {})}
+        _save(state / "guard-verdicts.json", {**marks, full[0]: {"verdict": args.verdict, "why": args.why[:300], "at": time.time(), "by": by}})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

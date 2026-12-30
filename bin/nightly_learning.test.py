@@ -110,13 +110,9 @@ import orchestrator_log  # noqa: E402
 
 
 def test_refused_commands_are_counted_each_night():
-    one_day = [dict(component=c, hook_event=h) for c, h in (("hooks/a-guard.py", "PreToolUse"), ("hooks/a-guard.py", "PreToolUse"),
-                                                           ("hooks/b-guard.sh", "PreToolUse"), ("unattributed", "Stop"))]
-    with mock.patch.object(config_events, "update"), mock.patch.object(config_events, "query", return_value=one_day) as asked, \
-         mock.patch.object(orchestrator_log, "signal") as counted:
-        said = real_refusals()
-    check(said == "3 in a day, a-guard 2, b-guard 1" and asked.call_args.args == ("hook_block", NOW - DAY), f"refusals of a day: {said}")
-    check(counted.call_args == mock.call("guard-refusals", refused=3, by={"a-guard": 2, "b-guard": 1}), f"one row a night: {counted.call_args}")
+    import guard_precision
+    with mock.patch.object(config_events, "update"), mock.patch.object(guard_precision, "night", return_value="the number"):
+        check(real_refusals() == "the number", "the night says the number of guard_precision.py")
     import ask_audit
     runs = [dict(component="skills/meta-verify-best-most", cwd_project=".agents"), dict(component="skills/meta-verify-best-most", cwd_project="shop"),
             dict(component="skills/other", cwd_project=".agents")]

@@ -183,7 +183,7 @@ def derive_priority(root):
     evidence = '\n'.join(re.findall(r'^Evidence:[^\n]*\n(?:(?!^[A-Z][A-Za-z -]*:).*(?:\n|$))*', bodies, re.M))
     branch = git(root, 'rev-parse', '--abbrev-ref', 'HEAD')
     claimed = cb.load(root, branch).get('claimed_at')
-    # Date granularity matches mandatory Evidence records; old incidents alone cannot claim live priority.
+    # An `Evidence:` paragraph names days, not hours; old incidents alone cannot claim live priority.
     since = dt.datetime.fromtimestamp(float(claimed or time.time())).astimezone().date()
     dates = re.findall(r'\b20\d{2}-\d{2}-\d{2}\b', evidence)
     def current_date(day):
@@ -269,29 +269,9 @@ def start_marshal(root):
     return proc.pid
 
 
-def landing_lines_missing(root):
-    """What the land check's commit-body gate would refuse, checked at enqueue so a refusal costs seconds, not a
-    queue wait (2026-12-12: two branches were refused after their wait for a missing Practice URL). One owner of
-    the rule: config-land-check.py's evidence_missing() and its KPI test, loaded from the same checkout."""
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("config_land_check", Path(root) / "bin" / "config-land-check.py")
-    if not spec or not Path(spec.origin).exists():
-        return ""
-    lc = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(lc)
-    base = git(root, "merge-base", "HEAD", "refs/remotes/origin/main")
-    bodies = git(root, "log", "--no-merges", "--format=%B", f"{base}..HEAD") if base else ""
-    missing = "" if any(line.strip().startswith("KPI:") for line in bodies.splitlines()) else "a `KPI:` line"
-    if not missing and hasattr(lc, "evidence_missing"):
-        missing = lc.evidence_missing(bodies)
-    if missing and hasattr(lc, "record_receipts"):
-        lc.record_receipts([missing])  # refused here, so unchecked() below never counts it
-    return missing
-
-
 def unchecked(root):
     """Why this branch has not passed its own checks yet, or ''. The land check's --check records the pass; a queue
-    wait is no place to learn that a test or a commit line is missing (23 Dec 2026: 15 of 43 blocks were the latter)."""
+    wait is no place to learn that a test is red."""
     import importlib.util
     script = Path(root) / "bin" / "config-land-check.py"
     if not script.exists() or "def check_branch(" not in script.read_text():
@@ -304,7 +284,7 @@ def unchecked(root):
     problems = lc.receipt_problems(bodies, str(root), lc.changed_files(str(root), base, "HEAD"), base, "HEAD")
     lc.record_receipts(problems)
     if problems:
-        return "receipts missing: " + "; ".join(problems)
+        return "; ".join(problems)
     tree, now = lc.tree_of(str(root)), time.time()
     if git(root, "rev-parse", "--abbrev-ref", "HEAD").startswith(cb.BY_HAND):  # it waits for the human, so its pass on this tree counts longer
         now = min(now, max((float(e.get("epoch", 0)) for e in lc._read_passes(os.path.join(lc.common_dir(str(root)), lc.AFFECTED_PASS))
@@ -326,11 +306,6 @@ def enqueue(root, reviewed, by=""):
     started_by, reasons = nightly_landing.gate(root)  # before anything of the branch's own code runs
     if reasons:
         raise ValueError(f"landing refused (started by: {started_by}): " + "; ".join(reasons))
-    missing = landing_lines_missing(root)
-    if missing:
-        raise ValueError(f"the land check would refuse this branch: no commit since origin/main carries {missing}. "
-                         "Add them in a commit body (references/session-performance.md § Local evidence for a config "
-                         "change), run --diff again, then enqueue")
     why = unchecked(root)
     if why:
         raise ValueError(f"not queued: {why}. Run `python3 {root}/bin/config-land-check.py --root {root} --check` in the "

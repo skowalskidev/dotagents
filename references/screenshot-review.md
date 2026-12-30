@@ -56,8 +56,7 @@ DO re-pin (`evidence-base --repin <new base sha> --apply`) and re-shoot BEFORE o
 merged into the branch alters a captured surface itself (`git diff <evidence-base> <new base> --stat`
 against the surfaces in `## Screenshots`, e.g. a new banner from main); state that reason on the
 Screenshots opening line. A main merge that leaves the captured surfaces unchanged keeps the BEFORE.
-TEST: `bin/pr-landing-gate.py` fails (`Evidence base:` row) a body naming a BEFORE sha that is a commit of
-the PR, a BEFORE sha with no evidence-base marker, or one differing from the marker; every `<out>.json`
+TEST: every `<out>.json`
 records `before_sha` equal to `evidence_base` (Simon, 15 Dec 2026: "BEFORE must mean before this PR came
 about, not the previous iteration ... the before video and screenshots are made once before the PR and
 reused; only the afters change").
@@ -79,9 +78,7 @@ in place, every other byte kept) and clean a PR with `pr-evidence.py one-set --r
 --apply`: it keeps the latest body set, folds the newest evidence comment into the body (width-capped)
 when the body has none, then DELETES every evidence comment our agents posted, live or minimized.
 NUMBER: 1 Screenshots section, 1 Verification runs section, 1 video per body; 0 evidence comments.
-TEST: `bin/pr-landing-gate.py` fails a body with more than one Screenshots or Verification runs
-section or more than one video (`Evidence set:` row), and any PR comment by the authenticated gh login
-carrying evidence media, minimized included (`Evidence comments:` row) (the fix for a PR whose
+(The fix for a PR whose
 follow-up pushes left 4 evidence comments beside the body's set, 10 Dec 2026, and a PR whose evidence
 went out as full-width comments, 15 Dec 2026: "there shouldn't be comments, they should be updated PR
 description images").
@@ -170,13 +167,10 @@ config, metric math whose posted output is identical), under `## Screenshots` an
 `No visible surface: <reason>. Checked outputs: <each output compared, and how>` (e.g. `Checked
 outputs: the Slack post blocks and the sweep row, base vs head on the run fixture: identical`).
 DON'T justify it with "no frontend or UI files changed": that names a file type, not an output.
-TEST: `bin/pr-landing-gate.py` fails a no-surface or does-not-apply line under either heading without
-a `Checked outputs:` clause of 3+ words, or whose reason names "no new screen", "no new copy",
-"existing screen", "existing step" or "same screen"; a no-surface line on a diff whose server code changes a
+TEST: a no-surface line on a diff whose server code changes a
 member- or team-visible message fails review (the fix for eight PRs passed with "No eligible frontend
 surface" while two changed the chat's answer and six the bot's Slack posts).
-It also reads the diff: with no picture posted, such a line fails when a template, style, copy, UI text,
-picture or server-sent answer changed. A server string that reaches nobody is named: `Not shown to anyone:
+A server string that reaches nobody is named: `Not shown to anyone:
 <file> (<where it goes>)`. A CI bot's footer image is never a picture.
 
 ## Discover the complete matrix
@@ -689,14 +683,12 @@ capture at the full column width, so no PR body keeps one after the upload step 
 PR whose 23 phone and gallery frames each filled the reviewer's screen, three days after the 300 px
 rule for mobile frames was written for the offline report).
 TEST: the fetched `body_html` has zero `<img>` without a `width`, every mobile or iOS frame reads 300 (600
-for a pair), and `grep -c '!\[' body.md` over image lines is 0. `bin/pr-landing-gate.py` fails a body
-image with no width or over 800 px (`Image widths:` row) and a phone image over 400 px (`Phone images:`).
+for a pair), and `grep -c '!\[' body.md` over image lines is 0.
 Videos keep GitHub's player; only stills carry the cap.
 **DO write those tags with `python3 ~/.agents/bin/pr-evidence.py size-images body.md --width <300|600>`**
 (alts naming Desktop get 800): it HTML-escapes each alt, and a raw `"` in an alt ends the attribute, so
 GitHub shows the whole tag as text (the fix for 2 of 17 PR images whose alts quoted UI copy).
-TEST: `bin/pr-landing-gate.py` passes its Images row: `body_html` renders at least one `<img>` per image
-the body posts.
+TEST: `body_html` renders at least one `<img>` per image the body posts; the gate names the difference.
 DO lay out `## Screenshots` in the PR description, never a comment, exactly so:
 1. One opening line for the whole section: viewport and device, `BEFORE is <base> <evidence-base sha>`,
    `AFTER is head <sha>`. No per-image repeat of any of it.
@@ -854,11 +846,8 @@ DO post phone-width screenshots AND a phone-width recording (390x844 by default,
 Record it raw) for every PR with a visible surface, desktop too when the surface has one. Name the viewport
 where it shows: in each image's alt (`..., phone`) and in each recording's heading (`### Checkout, phone`).
 When no mobile surface exists, state it on one line in the PR instead: `No mobile surface: <why>` (e.g. a
-desktop Chrome extension does not run in mobile Chrome). `bin/pr-landing-gate.py` (check_mobile) fails a body
-with media and neither. Simon, 2026-12-03, on a desktop-only PR: "Add mobile screenshots and fix the config so
+desktop Chrome extension does not run in mobile Chrome). Simon, 2026-12-03, on a desktop-only PR: "Add mobile screenshots and fix the config so
 that it doesn't miss mobile screenshots and recordings".
-TEST: `bin/pr-landing-gate.test.py`: a body with only desktop media fails; phone-named media or the stated
-reason passes; a body with no media needs neither.
 DO prove, unasked, on every PR that changes something a phone shows, that every control still works on small phones:
 `python3 ~/.agents/bin/visual-check.py <page> --phones --against <the same page on main> --state ...`, one state per
 changed screen and state, then post its last line (`Phones checked: ...`) in the PR. NUMBER: six sizes (320x568,
@@ -875,17 +864,13 @@ most 10 percent of its processor time, with `local-capacity.py run --owner <sess
 DO, for a native screen, tap every control in the smallest supported and a normal simulator with safe areas on, and post
 `Phones checked: native 375x667, 402x874; <N> taps; 0 failing; moved: <none | name (why)>`.
 DO compare taps that do nothing and people who get past each changed screen with the days before, after the deploy: the
-PR's Smoke names that watch. TEST: `bin/pr-landing-gate.py` (check_small_phones) fails a body with media and no such
-line, a missing size or engine, a failing row or a shift nobody named (the fix for a headline that lay over a close
+PR's Smoke names that watch. (The fix for a headline that lay over a close
 button at 320 wide while the pictures and Chromium were green).
 DO show each phone image at a phone's display width: 300 px for one frame, 600 px for a before/after pair side
 by side. `python3 ~/.agents/bin/pr-evidence.py size-images BODY.md` writes those widths from the alt (`phone`,
-`before and after`) and adds the `<!-- pr-evidence -->` marker. The landing gate (check_phone_images) fails a
-phone image left as Markdown (full width) or wider than 400 px (800 px for a pair), and a body with images but
-no marker: evidence made by hand instead of through `/sk:ship-screenshot-changes`. Simon, 2026-12-03, on a PR
+`before and after`) and adds the `<!-- pr-evidence -->` marker. Simon, 2026-12-03, on a PR
 whose phone shots filled the page: "the mobile ones are too wide i think you're getting context drift and not
 using the relevant skills".
-TEST: `bin/pr-landing-gate.test.py`: a bare full-width phone image fails; size-images output passes.
 
 ## Baseline for a restore ask
 

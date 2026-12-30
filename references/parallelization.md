@@ -934,26 +934,22 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   without one the row reads "no number" and stays small. `work_queue.py check` prints `IN WORK`, `ORDER` and `NEXT BY VALUE` with the
   reason per row. DO write an order for named PRs with `work_queue.py order <pr> <pr> --reason "<why>"` (lead agent only, ends after 24 h,
   `--clear` lifts it).
-- **DO finish before you start: at most 4 PRs are in work over all machines** (`prs_in_work`, a WIP limit,
-  https://dora.dev/capabilities/wip-limits/; `orchestrator_log.py set-threshold` changes it). In work = an open PR whose live worker is
+- **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): the queue starts what is worth most and what a machine
+  has room for; no count of ours holds it. In work = an open PR whose live worker is
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker
   gets its next task under its old name. Its branch counts before its PR exists, and a stop of under 15 minutes is still work. No second
-  writer starts on a PR or branch a live worker worked on in the last 3 hours. The cap paces the queue's own
-  starts. A start by name logs `start-over-cap` and starts (a count of ours refuses nothing somebody ordered); it waits only while
-  a row of more value can start now, queued with one line that says what goes first: act on that, never launch again. A second worker or reviewer for a PR in work, a
-  restart, config work and a job without PR or project branch always start.
-  DO go past the queue only with `--past-queue production-break|money-fault|his-word|deadline`; `his-word` needs
-  `--his-words "<his typed words>"`, looked up in his own messages. DON'T write it for him.
-  TEST: `work_queue.py starts --counts` shows starts in value order, PRs in work at each start, refusals and starts past the queue by
-  reason (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
+  writer starts on a PR or branch a live worker worked on in the last 3 hours. A start by name starts, and says
+  so when a row of more value could start now: your call, `--past-queue "<why>"` writes the reason down.
+  TEST: `work_queue.py starts --counts` shows starts in value order and the reasons given for others
+  (the fix for 70 of 91 rows at one priority and 31 of 60 starts past the queue, 2026-12-24).
 - **DO read `work_queue.py starts --tasks` (last 24 h, `--hours <n>`) to see which work goes wrong:** the worst tasks first, with false
   starts, stops and their reason, minutes over and waited, and work started again; then each role's open work and answer times.
   `starts --counts` ends with the totals. DON'T read `not logged` or `unread` as 0.
   TEST: `bin/work_queue.test.py` `TaskCounts`. Source: his words of 24 Dec 2026 on false starts, stopped work and overloaded roles.
-- **DO stop the queue with `work_queue.py pause "<why>" --hours <n> --protects "<what>" --for "<which work>" --lets "<what goes on>"`
-  (at most 24) and lift it with `resume`;** an agent's pause without the last three is refused, one Simon ordered takes `--his-words "<as he
-  typed it>"` instead, on the machine he typed it on. DON'T hold rows
+- **DO stop the queue with `work_queue.py pause "<why>" --hours <n>` and lift it with `resume`;** say what it protects, for which work and
+  what goes on in the reason or in `--protects`, `--for` and `--lets`; one Simon ordered takes `--his-words "<as he
+  typed it>"`, on the machine he typed it on. DON'T hold rows
   by hand: a new row starts behind such a hold. While it is paused no automatic start happens, `check --apply` only looks,
   and no hook asks for it; workers that already run go on. A pause never stops a launch an agent asked for by name: one that
   found no room starts at the next fleet event with room, quota, quiet machine, boundary and live owner still checked.
@@ -961,7 +957,7 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   pull request it is, never one that mentions it. The command prints the rows it matches now, or none. A new pause replaces the list; `resume` clears it.
   **DO add `--his-words "<his typed words>"` to a pause Simon ordered, and only to that one.** A server under 30% CPU, as the mean of 10 minutes,
   beside queued work it could take sends one message per episode to the Orchestrator and the standing area's lead: the
-  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota, the cap on pull requests in work). His own pause, a
+  machine, the reading, how many jobs wait and what holds them (a pause, the agent cap, the quota). His own pause, a
   sleeping, ruled-out or unready machine and work that server can never take send none. TEST: `scheduled_tasks.test.py`
   `test_a_calm_server_beside_waiting_work_is_told_once` (28 Dec 2026: two servers at 7% and 1% for half an hour beside named work).
   `next --machine <m> --dry-run` shows the pause and what would start without it; it exits 1 and claims nothing.
@@ -2290,9 +2286,7 @@ expected result (an agent told only what to do cannot tell you it failed), and n
   A subagent's automatic Skill receipt lands on the HEAD of whatever checkout its last Bash `cd`/`git -C`
   named, often the parent's, so the parent ledger reads `Not run` for work that ran. A duplicate
   receipt is harmless; a missing one costs a BLOCKED gate. The parent records PASS only on a sha whose
-  `stages` output the worker returned. TEST: every ship-worker brief carries the block verbatim, and
-  `hooks/config-contract.test.py` fails a block missing the `receipt` command, the `stages` call or the
-  final head (the fix for three PRs recorded BLOCKED "Not run" after their workers ran review, judges,
+  `stages` output the worker returned. TEST: every ship-worker brief carries the block verbatim (the fix for three PRs recorded BLOCKED "Not run" after their workers ran review, judges,
   CI and the landing checker, and for two more whose workers shipped a fix head with no receipt on it).
 - **DO tell a worker to run `intent-ledger.sh receipt <stage> <dir>` only right after invoking that
   stage skill on that head** (the Skill tool, or on Codex the runtime-mapped read of its SKILL.md,

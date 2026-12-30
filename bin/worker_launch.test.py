@@ -663,24 +663,10 @@ def test_local_and_mac_name_this_computer():
     check(seen == ['mac'], f'a registered machine named mac lost its name: {seen}')
 
 
-def test_every_named_file_is_judged_but_plain_evidence():
-    """24 Dec 2026: a referenced log's "Dark launch" and a large plan each refused a launch."""
+def test_a_large_file_travels_only_when_it_is_the_brief():
+    """24 Dec 2026: a large plan refused a launch."""
     notes = Path(home) / 'notes'
     notes.mkdir(exist_ok=True)
-    off = 'Build the arm. It ships switched off.\n'
-    for name in ('spec.md', 'run-log.txt', 'chat.md', 'report.md'):
-        (notes / name).write_text(off)
-    spec, log, chat, report = (notes / n for n in ('spec.md', 'run-log.txt', 'chat.md', 'report.md'))
-    for brief in (f'Fix the export, work from {spec}.', f'Fix the export per {spec}.', f'Fix it. See the plan in {spec}.',
-                  str(spec), f'Provider: codex\nRead {spec}', f'Read {spec} and do it, then send the report to t5.',
-                  f'Read {spec}, then send the report to t5.', f'Work from the report in {report}.'):
-        check(worker_launch.ship_off_problem(brief), f'a named file was not judged: {brief}')
-    for brief in (f'Fix the export. The old run is in {log}.', f'Fix it. The transcript is at {chat}.',
-                  f'Fix it. See the earlier log {chat}.', f'Fix it. Proof: {chat}', f'Fix it, {chat} as evidence.',
-                  f'Fix it. {chat} is the history of the old arm.'):
-        check(worker_launch.ship_off_problem(brief) is None, f'plain evidence was judged: {brief}')
-    check(worker_launch.ship_off_problem(f'Ship the offer switched off. The old run is in {log}.'),
-          "the brief's own words were not judged")
     plan, big_log = notes / 'big-plan.md', notes / 'big-run-log.txt'
     for path in (plan, big_log):
         path.write_text('x' * (worker_launch.BRIEF_FILE_MAX + 1))
@@ -691,7 +677,7 @@ def test_every_named_file_is_judged_but_plain_evidence():
     for brief, on, starts in ((f'Fix the export. See the plan in {plan}.', 'here', True),
                               (f'Fix the export. See the plan in {plan}.', 'server', False),
                               (f'Fix the export. The old run is in {big_log}.', 'server', True),
-                              (f'Fix the export, work from {plan}.', 'here', False),
+                              (f'Fix the export, work from {plan}.', 'here', True),
                               (f'Fix the export per {plan}.', 'server', False)):
         state, run = fake_hc(True)
         request = args(on)
@@ -755,7 +741,7 @@ test_platform_placement_and_receipt()
 test_started_worker_survives_observation_failure()
 with mock.patch.object(worker_launch, 'place_worker', transport_placement):
     test_remote_worker_gets_local_brief_file()
-    test_every_named_file_is_judged_but_plain_evidence()
+    test_a_large_file_travels_only_when_it_is_the_brief()
     test_the_started_workers_identity()
     test_local_and_mac_name_this_computer()
 
@@ -1464,39 +1450,24 @@ with tempfile.TemporaryDirectory() as backlog:
               f'a launch whose plan cannot travel was not queued here: {row}')
 
 
-# A start by name takes its turn (24 Dec 2026: 31 of 60 starts went past the queue): refused, it is queued and not placed.
+# A start by name goes and leaves a note of where it stood; a restart, a takeover and machine setup are no new work.
 state, run = fake_hc(True)
-for by_name, setup, succeeds, waits in ((None, False, '', False), (dict(terms=[], claim=None), True, '', False),
-                                        (dict(terms=[], claim=None), False, 'box/t1', False), (dict(terms=[], claim=None), False, '', True)):
+for by_name, setup, succeeds, noted in ((None, False, '', False), (dict(claim=None), True, '', False),
+                                        (dict(claim=None), False, 'box/t1', False), (dict(claim=None), False, '', True)):
     request = args(None)
-    request.by_name, request.setup, request.past_queue, request.his_words = by_name, setup, None, ''
-    request.label = request.priority = None
-    with mock.patch.object(work_queue, 'by_name_gate', return_value=('4 of 4 pull requests are in work', {'prs_in_work': 4}, None)) as gate, \
+    request.by_name, request.setup, request.past_queue, request.label, request.priority = by_name, setup, 'money-fault', None, None
+    with mock.patch.object(work_queue, 'start_by_name', return_value=({'past_queue': 'money-fault'}, 'money-fault', 'more value waits')) as note, \
             mock.patch.dict(os.environ, WORKER_SUCCEEDS=succeeds), \
-            mock.patch.object(worker_launch, 'place_worker', return_value=(alloc.BUSY, None, 'all full')) as place:
+            mock.patch.object(worker_launch, 'place_worker', side_effect=lambda a, b: (alloc.BUSY, None, 'full at ' + str(a.priority))) as place:
         rc, result = worker_launch.launch(request, run=run, sleep=lambda _: None)
-    check(gate.called == waits and place.called != waits and rc == alloc.BUSY, f'the turn of a start by name went wrong: {by_name} {setup} {succeeds}')
-    check(('4 of 4' in result['error']) == waits and bool(result.get('queue_context')), f'a start that waits its turn is not queued: {result}')
-request = args(None)
-request.by_name, request.past_queue, request.his_words, request.label, request.priority = dict(terms=[], claim=None), 'money-fault', '', None, None
-with mock.patch.object(work_queue, 'by_name_gate', return_value=('', {'past_queue': 'money-fault'}, 'money-fault')), \
-        mock.patch.dict(os.environ, WORKER_SUCCEEDS=''):
-    check(worker_launch.queue_gate(request) == '' and request.priority == 'live', 'a money fault did not get the first level')
+    check(note.called == noted and place.called and rc == alloc.BUSY, f'a start by name went wrong: {by_name} {setup} {succeeds}')
+    check(('live' in result['error']) == noted, f'a money fault did not get the first level: {result}')
 with tempfile.TemporaryDirectory() as backlog, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(backlog) / 'machines.json')), \
         mock.patch.object(work_queue, 'claim_for_hand_launch', return_value=(None, None)), \
-        mock.patch.object(work_queue, 'agent_terminals', return_value=None), \
-        mock.patch.object(work_queue, 'let_through') as noted, contextlib.redirect_stdout(io.StringIO()):
-    def started(request, rc=0):
-        check(request.by_name == dict(terms=None, claim=None) and request.past_queue == 'deadline', 'main lost the reason or the reading')
-        request.value_evidence = {'unread': 'the worker list is unread'}
-        return rc, {'address': 't9'}
-    command = ['--name', 'x', '--cwd', backlog, '--past-queue', 'deadline', 'Fix a script.']
-    with mock.patch.object(worker_launch, 'launch', side_effect=started):
-        worker_launch.main(command)
-    check(noted.call_count == 1, 'a start without a reading was not noted')
-    with mock.patch.object(worker_launch, 'launch', side_effect=lambda request: started(request, 1)):
-        worker_launch.main(command)
-    check(noted.call_count == 1, 'a start that failed used up the one start without a reading')
+        mock.patch.object(work_queue, 'agent_terminals', return_value=None), contextlib.redirect_stdout(io.StringIO()), \
+        mock.patch.object(worker_launch, 'launch', return_value=(0, {'address': 't9'})) as launched:
+    worker_launch.main(['--name', 'x', '--cwd', backlog, '--past-queue', 'he waits for it', 'Fix a script.'])
+    check((launched.call_args[0][0].by_name, launched.call_args[0][0].past_queue) == (dict(claim=None), 'he waits for it'), 'main lost the reason')
 
 
 def test_destination_worker_page_fallback_is_classified_only_from_task():

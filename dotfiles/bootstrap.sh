@@ -104,7 +104,7 @@ echo "3. Wiring"
 # Only what git itself marks as a program: one more file with that bit is a changed file, and a changed clone takes no updates.
 git -C "$ROOT" ls-files -s -- hooks bin .githooks | grep ^100755 | cut -f2 | (cd "$ROOT" && tr '\n' '\0' | xargs -0 chmod +x) 2>/dev/null \
   && did "hooks + launchers + git-hooks made executable"
-git -C "$ROOT" config core.hooksPath .githooks 2>/dev/null && did "secret-scan + commit-msg gate enabled (core.hooksPath)"
+git -C "$ROOT" config core.hooksPath .githooks 2>/dev/null && did "secret-scan gate enabled (core.hooksPath)"
 git config --global fetch.prune true 2>/dev/null && did "every repo's git fetch prunes remote branches deleted upstream (global fetch.prune)"
 # Codex reads ~/.agents/skills. With the repo AT ~/.agents the sk plugin is already there.
 if [ "$ROOT" != "$HOME/.agents" ]; then

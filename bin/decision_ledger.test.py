@@ -2630,8 +2630,7 @@ def standing_relay_cases(dl):
     check(dl.relayed_for("2619", "o/r", head) is not None, "the received standing relay does not order #2619 at its head")
     check(dl.relayed_for("2619", "o/r", "f" * 40) is None, "a standing relay survived a new push")
     check(dl.relayed_for("2619", "o/r") is None, "a standing relay matched with no head to pin")
-    waiver = obligations.product_plan_waiver("body", "2026-12-21T00:00:00Z",
-                                             dict(id=standing["id"], standard_change=True), epoch=0)
+    waiver = obligations.product_plan_waiver("body", dict(id=standing["id"], standard_change=True))
     check(waiver and standing["id"] in waiver, "the plan-ID waiver did not accept the standing order: %s" % waiver)
 
 

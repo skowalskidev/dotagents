@@ -68,8 +68,7 @@ test_an_older_review_names_the_delta_to_the_current_head()
 
 # Renderer controls use the actual gate: blank-line style alone is never a PR failure.
 TABLE_BODY = 'Intro\n| A | B |\n|---|---|\n| 1 | 2 |\nCounts: fine'
-check('Markdown tables' in {r.split(':')[0] for r in gate.check_body(TABLE_BODY, '<p>not rendered</p>', 0)},
-      'missing rendered PR table was accepted')
+check(gate.rendered_table_problems(TABLE_BODY, '<p>not rendered</p>'), 'a table that GitHub did not render was not noted')
 check(not gate.rendered_table_problems(TABLE_BODY, '<p>Intro</p><table><tr><td>1</td><td>2</td></tr></table><p>Counts: fine</p>'),
       'a GitHub-rendered table was rejected for adjacent prose')
 # A section that records its own failure never passes, and no agent leaves it open; what prose tells of a failure is no verdict.
@@ -77,7 +76,7 @@ OWN_HEAD, OWN_OLD = "ab12cd3" + "0" * 33, "9f8e7d6" + "1" * 33
 
 
 def own_rows(body, **more):
-    rows = gate.check_body(body, '<table></table>' * markdown_table_count(body), 0, head=OWN_HEAD, **more)
+    rows = gate.check_body(body, 0, head=OWN_HEAD, **more)
     return [r.split(":")[0] for r in rows if isinstance(r, gate.Seen)]
 
 
@@ -89,6 +88,7 @@ OWN_SECTIONS = {
     "Parity": "## Parity\n\n| State | Source | Port | Test | Verdict |\n|---|---|---|---|---|\n| empty | a:1 | b:1 | {} | MATCH |\n",
     "Price match": "## Test matrix\n\n### Price match\n\n| Cohort | Displayed | Submitted | Provider line item | Verdict |\n|---|---|---|---|---|\n| new | 10 | 10 | 10 | {} |\n",
     "Security": "## Review\n\nSecurity: {}\n",
+    "Design match": "## Design match\n\n| Board | Failed | Verdict |\n|---|---|---|\n| steps | 0 | {} |\n",
 }
 for own_row, own_text in OWN_SECTIONS.items():
     for own_bad in ("FAIL", "**BLOCKED**, no access to the box", "not verified"):
@@ -198,7 +198,7 @@ FAIL_PLACES = {
     "Value safety: a line records a FAIL": (re.compile(r"\bFAIL(?:ED|S)?\b"), lambda said: gate.check_value_safety(f"Happy path: PASS\nWrong recipient: {said}\n", True, OWN_HEAD)),
     "Price match: a row records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_price_match(OWN_PRICE.format(said), OWN_HEAD)),
     "Test matrix: the Real-environment walk records a FAIL": (re.compile(r"\bFAIL"), lambda said: gate.check_body(
-        f"## Test matrix\n\nTier: Standard\n\nReal-environment walk: {said}\n", "", 0, head=OWN_HEAD)),
+        f"## Test matrix\n\nTier: Standard\n\nReal-environment walk: {said}\n", 0, head=OWN_HEAD)),
 }
 for fail_place, (fail_word, fail_read) in FAIL_PLACES.items():
     for fail_kind, fail_texts in FAIL_TEXTS.items():
@@ -209,13 +209,11 @@ for fail_place, (fail_word, fail_read) in FAIL_PLACES.items():
 check([type(r).__name__ for r in gate.check_regression("| File | Base | Verdict |\n|---|---|---|\n| a.py | FAIL | PASS |\n", ["a.py"], False) if "records FAIL" in r] == ["str"],
       "a FAIL in a base column is no open row")
 
-# Existing fixtures below model HTML only for media/image rows. Supply their successfully rendered
-# table tags; the negative renderer controls above intentionally use the original gate unchanged.
-check_body_with_real_html = gate.check_body
-def fixture_body(body, body_html, *args, **kwargs):
-    kwargs.setdefault('sensitive', False)  # Existing fixtures model pre-publication PRs.
-    from outbound_message import markdown_table_count
-    rows=check_body_with_real_html(body, body_html + '<table></table>' * markdown_table_count(body), *args, **kwargs)
+# The fixtures below model pull requests opened before the fixed result forms.
+check_body_unrolled = gate.check_body
+def fixture_body(body, *args, **kwargs):
+    kwargs.setdefault('sensitive', False)
+    rows=check_body_unrolled(body, *args, **kwargs)
     return rows if kwargs['sensitive'] else gate.result_rollout(rows,'2000-01-01T00:00:00Z',1700000000,1700000000,1700000000)[0]
 gate.check_body = fixture_body
 
@@ -408,14 +406,6 @@ HTML = ('<h2>TLDR</h2><video controls src="review.mp4"></video><details open="">
         'src="https://private-user-images.githubusercontent.com/1/settings.png" width="800" alt="Settings"></a>')
 
 
-# A Light PR posts its BEFORE/AFTER pair: a second image after the fixture's one, rendered in HTML_PAIR.
-AFTER_IMG = ('<img src="https://github.com/user-attachments/assets/11111111-1111-1111-1111-111111111111" '
-             'width="800" alt="Settings after">\n')
-HTML_PAIR = HTML + '<img src="https://private-user-images.githubusercontent.com/1/after.png" alt="Settings after">'
-
-
-def paired(body):
-    return body.replace('alt="Settings">\n', 'alt="Settings">\n' + AFTER_IMG, 1)
 
 
 def section(body, heading, replacement):
@@ -430,45 +420,38 @@ def rows(missing):
     return {m.split(":", 1)[0] for m in missing}
 
 
-# The full body passes, and without its phones line it does not.
-check("Small phones" in rows(check_body_with_real_html(re.sub(r"(?i)no mobile.*", "", PASSING).replace(PHONES_OK, ""), HTML, 0)), "the gate never asked for the phones line")
-check(gate.check_body(PASSING, HTML, 0) == [], f"Passing body failed: {gate.check_body(PASSING, HTML, 0)}")
+check(gate.check_body(PASSING, 0) == [], f"Passing body failed: {gate.check_body(PASSING, 0)}")
 
-# The comparison video's section sits directly above ## Screenshots; below it, or another section between, fails.
-below = PASSING.replace(RUNS + "\n", "", 1) + "\n" + RUNS
-check(rows(gate.check_body(below, HTML, 0)) == {"Verification runs"}, "comparison video below Screenshots passed")
-between = PASSING.replace("## Screenshots\n", "## Notes\nnone\n\n## Screenshots\n", 1)
-check(rows(gate.check_body(between, HTML, 0)) == {"Verification runs"}, "a section between video and Screenshots passed")
+# How the text looks is the writer's: no headline table, picture, video, phone line or app build line is owed. The steps of the deploy are.
+plain = PASSING[PASSING.index("## Review (head"):PASSING.index("## Verification runs")]
+check(gate.check_body(plain + "\n## Deploy TLDR\n\n1. Merge.\n", 0) == [], f"a body without the form parts is refused: {gate.check_body(plain, 0)}")
+# A control nobody can tap is a seen failure.
+phones = "\nPhones checked: 320x568 in WebKit; 96 taps; {} of 24 rows failing\n"
+check([gate.check_body(PASSING + phones.format(n), 0) for n in (0, 2)] == [[], ["Small phones: 2 failing; repair it and run the check again"]],
+      "a control that takes no tap passed, or a clean phone check did not")
 
 # Only a one-row matrix summary in the Verification table fails on the matrix row, and only there.
 summary_only = section(PASSING, "Test matrix", "")
-missing = gate.check_body(summary_only, HTML, 0)
+missing = gate.check_body(summary_only, 0)
 check(rows(missing) == {"Test matrix"}, f"One-row matrix summary did not fail on the matrix row alone: {missing}")
 
 # A tier skip line stands in for the matrix, prod-data and deploy-safety legs; the tier must be named.
 skip = "Skipped (tier light): style-only change to one table cell\n\n"
-light = section(paired(PASSING), "Test matrix", "## Test matrix\n\nTier: light (one table cell's CSS).\n\n" + skip
+light = section(PASSING, "Test matrix", "## Test matrix\n\nTier: light (one table cell's CSS).\n\n" + skip
                 + "Real-environment walk: " + skip)
 light = section(light, "Prod data", "## Prod data\n\n" + skip)
 light = section(light, "Deploy safety", "## Deploy safety\n\n" + skip)
-check(gate.check_body(light, HTML_PAIR, 0) == [], f"A light PR with skip lines failed: {gate.check_body(light, HTML_PAIR, 0)}")
-# One composed BEFORE|AFTER image (pr-evidence.py shots) is the pair; one plain image is not (2026-12-03: a
-# composed pair was counted as one image and failed a Light PR).
-single = light.replace(AFTER_IMG, "")
-check("Screenshots" in rows(gate.check_body(single, HTML, 0)), "A Light PR with one plain image passed")
-composed = single.replace('alt="Settings">', 'alt="Settings before | after">')
-check("Screenshots" not in rows(gate.check_body(composed, HTML, 0)),
-      f"A Light PR with one composed before|after image failed: {gate.check_body(composed, HTML, 0)}")
+check(gate.check_body(light, 0) == [], f"A light PR with skip lines failed: {gate.check_body(light, 0)}")
 bare_skip = light.replace("Skipped (tier light): style-only change to one table cell", "Skipped (tier light): style")
-check({"Test matrix", "Prod data"} <= rows(gate.check_body(bare_skip, HTML, 0)),
+check({"Test matrix", "Prod data"} <= rows(gate.check_body(bare_skip, 0)),
       "A skip line with no trigger passed")
 # Light runs no merge train, so its Deploy safety section is held only to installed-build lines; Standard
 # keeps the merge-train and rollback rows.
 bare_standard = bare_skip.replace("Tier: light", "Tier: standard").replace("(tier light)", "(tier standard)")
-check({"Test matrix", "Prod data", "Deploy safety"} <= rows(gate.check_body(bare_standard, HTML, 0)),
+check({"Test matrix", "Prod data", "Deploy safety"} <= rows(gate.check_body(bare_standard, 0)),
       "A Standard skip line with no trigger passed")
 untiered = PASSING.replace("Tier: deep (a member's search limit and its billing plan).\n\n", "")
-check(any("no tier named" in m for m in gate.check_body(untiered, HTML, 0)), "A matrix with no tier named passed")
+check(any("no tier named" in m for m in gate.check_body(untiered, 0)), "A matrix with no tier named passed")
 
 # references/testing-strategy.md § Prove each test fails without the change: Standard and Deep COVERED rows
 # name how the test failed with the change removed; a surviving mutant fails; Light is exempt.
@@ -476,38 +459,38 @@ no_column = PASSING.replace("| # | Feature | Evidence | Fails without the change
                             "| # | Feature | Evidence | Verdict |\n|---|---|---|---|").replace(
     " | base fails; mutant limit 201: FAILED | COVERED |", " | COVERED |").replace(
     " | e2e with a mocked server | | NEEDS-DRIVING |", " | e2e with a mocked server | NEEDS-DRIVING |")
-check(any("no 'Fails without the change' column" in m for m in gate.check_body(no_column, HTML, 0)),
+check(any("no 'Fails without the change' column" in m for m in gate.check_body(no_column, 0)),
       "A deep matrix with no Fails without the change column passed")
 standard_no_column = no_column.replace("Tier: deep (a member's search limit and its billing plan).",
                                        "Tier: standard (logic inside the search limit feature).")
-check(any("no 'Fails without the change' column" in m for m in gate.check_body(standard_no_column, HTML, 0)),
+check(any("no 'Fails without the change' column" in m for m in gate.check_body(standard_no_column, 0)),
       "A standard matrix with no Fails without the change column passed")
 light_no_column = no_column.replace("Tier: deep (a member's search limit and its billing plan).",
                                     "Tier: light (one admin page button, team-only).")
-check(not [m for m in gate.check_body(light_no_column, HTML, 0) if "Fails without" in m],
+check(not [m for m in gate.check_body(light_no_column, 0) if "Fails without" in m],
       "A Light matrix was held to the Fails without the change column")
 blank_cell = PASSING.replace("base fails; mutant limit 201: FAILED", "")
-check(any("empty 'Fails without the change' cell" in m for m in gate.check_body(blank_cell, HTML, 0)),
+check(any("empty 'Fails without the change' cell" in m for m in gate.check_body(blank_cell, 0)),
       "A COVERED row with an empty Fails without the change cell passed")
 survived = PASSING.replace("mutant limit 201: FAILED", "mutant limit 201: PASSED")
-check(any("a mutant survived" in m for m in gate.check_body(survived, HTML, 0)), "A surviving mutant passed")
+check(any("a mutant survived" in m for m in gate.check_body(survived, 0)), "A surviving mutant passed")
 check(any("a mutant survived" in m for m in gate.check_body(PASSING.replace(
-          "mutant limit 201: FAILED", "mutant limit 201 survived"), HTML, 0)), "A 'survived' mutant passed")
+          "mutant limit 201: FAILED", "mutant limit 201 survived"), 0)), "A 'survived' mutant passed")
 check(not [m for m in gate.check_body(PASSING.replace("base fails; mutant limit 201: FAILED",
-                                                      "n/a: migration order check, no behaviour"), HTML, 0)
+                                                      "n/a: migration order check, no behaviour"), 0)
            if "Fails without" in m], "An n/a reason in the Fails without the change cell failed")
 
 # The matrix section holds the real-environment walk line: PASS, a reasoned N/A or a skip line, never FAIL.
 WALK_LINE = "Real-environment walk: PASS, 6 of 6 source rows judged with screenshots and request logs."
-check(any("no Real-environment walk line" in m for m in gate.check_body(PASSING.replace(WALK_LINE, ""), HTML, 0)),
+check(any("no Real-environment walk line" in m for m in gate.check_body(PASSING.replace(WALK_LINE, ""), 0)),
       "A matrix with no walk line passed")
 check(any("walk records a FAIL" in m for m in
-          gate.check_body(PASSING.replace(WALK_LINE, "Real-environment walk: FAIL, partner page example is stale."), HTML, 0)),
+          gate.check_body(PASSING.replace(WALK_LINE, "Real-environment walk: FAIL, partner page example is stale."), 0)),
       "A failing walk passed")
 walk_na = "Real-environment walk: does not apply, the repo has no runnable local stack."
-check(gate.check_body(PASSING.replace(WALK_LINE, walk_na), HTML, 0) == [], "A reasoned walk N/A failed")
+check(gate.check_body(PASSING.replace(WALK_LINE, walk_na), 0) == [], "A reasoned walk N/A failed")
 check(any("walk has no PASS" in m for m in
-          gate.check_body(PASSING.replace(WALK_LINE, "Real-environment walk: N/A"), HTML, 0)),
+          gate.check_body(PASSING.replace(WALK_LINE, "Real-environment walk: N/A"), 0)),
       "A bare walk N/A passed")
 
 # A deep PR touching native app code or a payment or entitlement path names a real-client walk with PASS,
@@ -534,7 +517,7 @@ def walk_body(line, price=True):
 
 
 def walk_missing(line, changed, body=None):
-    return gate.check_body(body or walk_body(line), HTML, 0, changed=changed)
+    return gate.check_body(body or walk_body(line), 0, changed=changed)
 
 
 check(any("touches native app code" in m for m in walk_missing(cannot_run, NATIVE_FILES)),
@@ -589,310 +572,137 @@ check(gate.walk_trigger(("site/web/app/display/Card.tsx",)) is None, "A 'display
 
 # A matrix section missing one count label names that label.
 no_gap = PASSING.replace("· 0 GAP ", "")
-check(any("GAP" in m for m in gate.check_body(no_gap, HTML, 0)), "A matrix with no GAP count passed")
+check(any("GAP" in m for m in gate.check_body(no_gap, 0)), "A matrix with no GAP count passed")
 bare = PASSING.replace("1 NEEDS-DRIVING", "NEEDS-DRIVING")
 bare = bare.replace("| NEEDS-DRIVING |", "| driving |")
-check(any("NEEDS-DRIVING" in m for m in gate.check_body(bare, HTML, 0)),
+check(any("NEEDS-DRIVING" in m for m in gate.check_body(bare, 0)),
       "A NEEDS-DRIVING label with no number passed")
 
-# A collapsed <details> fails; one carrying open passes.
-collapsed = gate.check_body(PASSING, "<details><summary>Screens</summary></details>" + HTML, 0)
-check(rows(collapsed) == {"Visible sections"}, f"A collapsed <details> did not fail alone: {collapsed}")
-
-# Every posted image renders: an alt holding a raw double quote ends the attribute and GitHub shows the
-# tag as text, so body_html renders fewer <img> than the body posts (2 of 17 images in one PR body).
+# What GitHub does not draw as written is a note for the writer, no open row.
 quoted = PASSING.replace('alt="Settings">', 'alt="Step "Add your cards" before and after">')
-as_text = HTML.split("<a ")[0] + "<p>&lt;img src=&quot;https://github.com/user-attachments/assets/0&quot;</p>"
-broken = gate.check_body(quoted, as_text, 0)
-check(rows(broken) == {"Images"} and "show as text" in broken[0] and "size-images" in broken[0],
-      f"An <img> GitHub showed as text did not fail alone, naming the fix: {broken}")
-escaped = PASSING.replace('alt="Settings">', 'alt="Step &quot;Add your cards&quot; before and after">')
-check(gate.check_body(escaped, HTML, 0) == [], "An escaped alt that rendered failed")
-md_shot = PASSING + "\n![Settings before and after](https://github.com/user-attachments/assets/1)\n"
-check(rows(gate.check_body(md_shot, HTML, 0)) == {"Images", "Image widths"}, "A Markdown image missing from body_html passed")
-check(rows(gate.check_body(md_shot, HTML + '<img src="x">', 0)) == {"Image widths"},
-      "A rendered Markdown image (full width) did not fail only its width")
+drawn = lambda body, html: gate.drawn_wrong(body, html + "<table></table>" * markdown_table_count(body))
+check(drawn(PASSING, HTML) == [], f"a well drawn body has notes: {drawn(PASSING, HTML)}")
+check(any("0 are drawn" in m for m in drawn(quoted, "<p>&lt;img&gt;</p>")), "an image left as text has no note")
+check(any("folded" in m for m in drawn(PASSING, "<details><summary>x</summary></details>" + HTML)), "a folded section has no note")
+check(gate.drawn_wrong(PASSING, HTML) != [], "a table left as text has no note")
 coded = PASSING + "\n`![x](https://h/x)` and `<img>`\n```\n<img src=\"y\">\n```\n<!-- <img> -->\n![](https://h/video)\n"
-check(gate.check_body(coded, HTML, 0) == [], "Code, a comment or the empty-alt video form counted as a posted image")
-
-# A missing TLDR fails on the TLDR row; a TLDR with no Do line or no Before/After table fails too.
-no_tldr = PASSING[PASSING.index("## 🚀 Deploy TLDR"):]
-check("TLDR" in rows(gate.check_body(no_tldr, HTML, 0)), "A body with no TLDR passed the TLDR row")
-check(any("Do:" in m for m in gate.check_body(PASSING.replace("**Do:** merge", "Merge"), HTML, 0)),
-      "A TLDR with no **Do:** line passed")
-check(any("Before" in m for m in gate.check_body(PASSING.replace("| Before | After | Why |", "| Old | New | Reason |"), HTML, 0)),
-      "A TLDR with no Before/After table passed")
-check(any("Why" in m for m in gate.check_body(PASSING.replace("| Before | After | Why |", "| Before | After | Notes |"), HTML, 0)),
-      "A TLDR table with no Why column passed")
+check(drawn(coded, HTML) == [], "Code, a comment or the empty-alt video form counted as a posted image")
 
 # The Test matrix heading names the PR's current head; a body written for an earlier head fails
 # (/sk:ship-pr § Rewrite the body when the PR changes).
 HEAD = "abc1234def5678900000000000000000000000000"
 stamped = PASSING.replace("## Test matrix\n", "## Test matrix (head abc1234)\n", 1)
-check(gate.check_body(stamped, HTML, 0, head=HEAD) == [], "A body naming the current head failed")
-check(any("PR head is" in m for m in gate.check_body(stamped, HTML, 0, head="fff" + HEAD[3:])),
+check(gate.check_body(stamped, 0, head=HEAD) == [], "A body naming the current head failed")
+check(any("PR head is" in m for m in gate.check_body(stamped, 0, head="fff" + HEAD[3:])),
       "A body naming an earlier head passed")
-check(any("names no head sha" in m for m in gate.check_body(PASSING, HTML, 0, head=HEAD)),
+check(any("names no head sha" in m for m in gate.check_body(PASSING, 0, head=HEAD)),
       "A Test matrix heading with no head sha passed when the PR head is known")
-check(gate.check_body(PASSING, HTML, 0) == [], "The head check fired with no PR head given")
-
-# Design match (references/workflow-loops.md § Build from a supplied design source): owed when the session
-# recorded a board or the body claims a design build; every board row PASS with zero failed, missing, extra
-# and unmeasured rows, its report named, each exception's cause one of the seven.
-DESIGN = """
-## Design match (head abc1234)
-
-| Board | State | Report | Rows | Failed | Missing | Extra | Unmeasured | Excepted | Verdict |
-|---|---|---|---|---|---|---|---|---|---|
-| 03_daily_steps | week | `.context/design-spec/03_daily_steps-week.report.md` | 41 | 0 | 0 | 0 | 0 | 1 | PASS |
-
-Exceptions:
-- steps.avatar: cause: asset: the board's stock photo is not shipped; our placeholder in the same slot.
-"""
-designed = stamped + DESIGN
-check(gate.check_body(designed, HTML, 0, head=HEAD, design_boards=("03_daily_steps",)) == [],
-      f"A PASS Design match failed: {gate.check_body(designed, HTML, 0, head=HEAD, design_boards=('03_daily_steps',))}")
-check(rows(gate.check_body(stamped, HTML, 0, head=HEAD, design_boards=("03_daily_steps",))) == {"Design match"},
-      "A recorded board with no Design match section passed")
-claim = stamped.replace("1. A paid member opens Settings", "1. Implements the supplied design boards. A paid member "
-                        "opens Settings", 1)
-check(rows(gate.check_body(claim, HTML, 0, head=HEAD)) == {"Design match"},
-      "A body claiming a design build with no Design match section passed")
-check(gate.check_body(stamped, HTML, 0, head=HEAD) == [], "A body with no design claim or board owed a Design match")
-for old, new, want in (("| 0 | 1 | PASS |", "| 2 | 1 | PASS |", "non-zero"),
-                       ("| 41 | 0 |", "| 41 | 3 |", "non-zero"),
-                       ("| 1 | PASS |", "| 1 | FAIL |", "is not PASS"),
-                       ("`.context/design-spec/03_daily_steps-week.report.md`", "see notes", "no .report.md"),
-                       ("cause: asset:", "cause: close enough:", "not one of"),
-                       ("- steps.avatar: cause: asset: the board's stock photo is not shipped; our placeholder in "
-                        "the same slot.", "", "excepted row(s)"),
-                       ("(head abc1234)", "(head fff1234)", "PR head is")):
-    got = gate.check_body(designed.replace(old, new), HTML, 0, head=HEAD, design_boards=("03_daily_steps",))
-    check(any(m.startswith("Design match") and want in m for m in got), f"Design match did not fail on {want}: {got}")
-got = gate.check_body(designed, HTML, 0, head=HEAD, design_boards=("03_daily_steps", "04_goal_ring"))
-check(any("no row for recorded board(s) 04_goal_ring" in m for m in got), f"An unrowed recorded board passed: {got}")
-na = stamped + "\n## Design match\n\nDoes not apply: the PR changes the server limit only and draws nothing new.\n"
-check(gate.check_body(na.replace("## Design match", "## Design match"), HTML, 0, head=HEAD) == [],
-      "A reasoned Design match N/A with no recorded board failed")
-check(any("recorded design boards" in m for m in gate.check_body(na, HTML, 0, head=HEAD, design_boards=("03_daily_steps",))),
-      "A Design match N/A passed over a recorded board")
+check(gate.check_body(PASSING, 0) == [], "The head check fired with no PR head given")
 
 # One run names every requirement: a missing heading lists what its section must hold, and the
 # independent checks inside a present section all report together (the fix for a PR body that took
 # eight rewrites because each run revealed one more hidden requirement).
 tldr_only = PASSING[:PASSING.index("## 🚀 Deploy TLDR")]
-for line in gate.check_body(tldr_only, HTML, 0):
+no_deploy = PASSING.replace("## 🚀 Deploy TLDR", "## What to do")
+check("Deploy TLDR: no Deploy TLDR heading (needs: numbered deploy steps; merge alone is one)" in gate.check_body(no_deploy, 0), "A body with no Deploy TLDR passed")
+for line in gate.check_body(tldr_only, 0):
     if "heading" in line and not line.startswith(("TLDR", "Visible")):
         check("(needs: " in line, f"A missing heading did not list its requirements: {line}")
-matrix_need = next((m for m in gate.check_body(tldr_only, HTML, 0) if m.startswith("Test matrix")), "")
+matrix_need = next((m for m in gate.check_body(tldr_only, 0) if m.startswith("Test matrix")), "")
 check(all(k in matrix_need for k in ("tier", "COVERED", "Real-environment walk")),
       f"The missing Test matrix line did not name the tier, counts and walk: {matrix_need}")
-check(set(gate.SECTIONS) - {"Verification runs"} <= set(gate.NEEDS), "A gated section has no NEEDS entry")
 
 # A full body needs no table; the other required rows remain checked below.
-check(not gate.check_body(PASSING, HTML, 0), "A complete deep PR without table receipts failed")
+check(not gate.check_body(PASSING, 0), "A complete deep PR without table receipts failed")
 
-# references/tldr-report-formats.md § Part verdicts: checked when posted, so an older body still passes.
-PARTS = ("\n## Part verdicts\n\n"
-         "| Part | Verdict | Mainstream practice | Regression evidence | Claude judge | OpenAI judge |\n"
-         "|---|---|---|---|---|---|\n"
-         "| 1. Retry | BUILD: 4% fail once | Backoff with jitter ([AWS](https://aws.amazon.com/x)) "
-         "| suites PASS | agrees | agrees |\n")
-check(not [m for m in gate.check_body(PASSING, HTML, 0) if m.startswith("Part verdicts")],
-      "A body with no Part verdicts section failed the gate")
-check(not [m for m in gate.check_body(PASSING + PARTS, HTML, 0) if m.startswith("Part verdicts")],
-      "A well-formed Part verdicts section failed the gate")
-unlinked = PASSING + PARTS.replace("([AWS](https://aws.amazon.com/x))", "")
-check(any("no primary-source link" in m for m in gate.check_body(unlinked, HTML, 0)),
-      "A Part verdicts row with no primary-source link passed")
-one_judge = PASSING + PARTS.replace(" OpenAI judge |", "").replace(" agrees |\n", "\n")
-check(any("judge columns" in m for m in gate.check_body(one_judge, HTML, 0)),
-      "A Part verdicts table with one judge column passed")
-no_cols = PASSING + PARTS.replace("Mainstream practice", "Approach").replace("Regression evidence", "Tests")
-miss = [m for m in gate.check_body(no_cols, HTML, 0) if m.startswith("Part verdicts")]
-check(any("Mainstream" in m and "Regression" in m for m in miss),
-      f"A Part verdicts header with no Mainstream or Regression column passed: {miss}")
-check(any(m.startswith("Part verdicts: no table") for m in
-          gate.check_body(PASSING + "\n## Part verdicts\n\nAll parts make sense.\n", HTML, 0)),
-      "A Part verdicts section with no table passed")
-both = PASSING.replace("**Do:** merge", "Merge").replace("| Before | After | Why |", "| Old | New | Reason |")
-tldr_rows = [m for m in gate.check_body(both, HTML, 0) if m.startswith("TLDR")]
-check(len(tldr_rows) == 2, f"A TLDR missing both its table and Do line did not report both: {tldr_rows}")
 bare_prod = section(PASSING, "Prod data", "## Prod data\n\nChecked the accounts.\n\n")
-prod_rows = [m for m in gate.check_body(bare_prod, HTML, 0) if m.startswith("Prod data")]
+prod_rows = [m for m in gate.check_body(bare_prod, 0) if m.startswith("Prod data")]
 check(len(prod_rows) == 2, f"Prod data with no verdict and no table did not report both: {prod_rows}")
 
-# Deploy TLDR must follow the TLDR; an emoji or case variant of a heading still matches.
-moved = section(PASSING, "🚀 Deploy TLDR", "") + "\n## Deploy TLDR\n\n1. Merge.\n"
-check(any("next heading" in m for m in gate.check_body(moved, HTML, 0)), "A Deploy TLDR out of order passed")
-check(gate.check_body(PASSING.replace("## Prod data", "## 📊 PROD DATA"), HTML, 0) == [],
+# An emoji or case variant of a heading still matches.
+check(gate.check_body(PASSING.replace("## Prod data", "## 📊 PROD DATA"), 0) == [],
       "An emoji or upper-case heading variant did not match")
 
 # A heading inside a code fence is source text, not a section.
-fenced = section(PASSING, "User journey", "```\n## User journey\n```\n\n")
-check("User journey" in rows(gate.check_body(fenced, HTML, 0)), "A fenced heading counted as a section")
+fenced = section(PASSING, "Prod data", "```\n## Prod data\n```\n\n")
+check("Prod data" in rows(gate.check_body(fenced, 0)), "A fenced heading counted as a section")
 
 # Prod data and deploy safety accept a named doesn't-apply reason, never a bare one.
 na = "## Prod data\n\nDoes not apply: the diff changes only a build script, no stored data or runtime path.\n\n"
-check(gate.check_body(section(PASSING, "Prod data", na), HTML, 0) == [], "A reasoned prod-data N/A failed")
-check("Prod data" in rows(gate.check_body(section(PASSING, "Prod data", "## Prod data\n\nN/A\n\n"), HTML, 0)),
+check(gate.check_body(section(PASSING, "Prod data", na), 0) == [], "A reasoned prod-data N/A failed")
+check("Prod data" in rows(gate.check_body(section(PASSING, "Prod data", "## Prod data\n\nN/A\n\n"), 0)),
       "A bare prod-data N/A passed")
 safety_na = "## Deploy safety\n\nDoes not apply: no migration, no open PR touches these files, nothing to roll.\n\n"
-check(gate.check_body(section(PASSING, "Deploy safety", safety_na), HTML, 0) == [],
+check(gate.check_body(section(PASSING, "Deploy safety", safety_na), 0) == [],
       "A reasoned deploy-safety N/A failed")
-check("Deploy safety" in rows(gate.check_body(section(PASSING, "Deploy safety", "## Deploy safety\n\nFine.\n\n"),
-                                              HTML, 0)), "Deploy safety with no merge train or rollback passed")
+check("Deploy safety" in rows(gate.check_body(section(PASSING, "Deploy safety", "## Deploy safety\n\nFine.\n\n"), 0)), "Deploy safety with no merge train or rollback passed")
 
 # Value safety: required on a deep-tier PR; six labelled lines with evidence, or a reasoned doesn't-apply.
 no_value = section(PASSING, "Value safety", "")
-check(rows(gate.check_body(no_value, HTML, 0)) == {"Value safety"}, "A deep PR with no Value safety section passed")
+check(rows(gate.check_body(no_value, 0)) == {"Value safety"}, "A deep PR with no Value safety section passed")
 standard = no_value.replace("Tier: deep (a member's search limit and its billing plan).",
                             "Tier: standard (logic inside the search limit feature).")
-check(gate.check_body(standard, HTML, 0) == [], f"A standard PR with no Value safety section failed: "
-      f"{gate.check_body(standard, HTML, 0)}")
+check(gate.check_body(standard, 0) == [], f"A standard PR with no Value safety section failed: "
+      f"{gate.check_body(standard, 0)}")
 for label in gate.VALUE_LABELS:
     cut = "\n".join(ln for ln in PASSING.splitlines() if not ln.startswith("**" + label))
-    check(any(label + ":" in m for m in gate.check_body(cut, HTML, 0)), f"Value safety with no {label} line passed")
+    check(any(label + ":" in m for m in gate.check_body(cut, 0)), f"Value safety with no {label} line passed")
 failed_value = PASSING.replace("a second account's token gets a 403", "a second account's token FAILED to be refused")
-check(any("records a FAIL" in m for m in gate.check_body(failed_value, HTML, 0)), "A FAIL value-safety line passed")
+check(any("records a FAIL" in m for m in gate.check_body(failed_value, 0)), "A FAIL value-safety line passed")
 uncounted = PASSING.replace("12/12 refused members admitted, 12/12 refused for another account", "all admitted")
-check(any("no N/N count" in m for m in gate.check_body(uncounted, HTML, 0)), "An incident replay with no N/N passed")
+check(any("no N/N count" in m for m in gate.check_body(uncounted, 0)), "An incident replay with no N/N passed")
 replay_na = PASSING.replace("**Incident replay:** 12/12 refused members admitted, 12/12 refused for another account",
                             "**Incident replay:** does not apply, the PR fixes no production incident")
-check(gate.check_body(replay_na, HTML, 0) == [], "A reasoned incident-replay N/A failed")
+check(gate.check_body(replay_na, 0) == [], "A reasoned incident-replay N/A failed")
 # Value safety question 5: the provider lifecycle matrix, one linked, verdicted row per documented category.
 matrix_rows = [ln for ln in PASSING.splitlines() if ln.startswith("| ") and "docs.example.com" in ln]
 check(len(matrix_rows) == gate.PROVIDER_CASES, "The passing fixture no longer holds a full lifecycle matrix")
 short = PASSING.replace(matrix_rows[-1] + "\n", "")
-check(any("row(s); every documented" in m for m in gate.check_body(short, HTML, 0)), "A short lifecycle matrix passed")
+check(any("row(s); every documented" in m for m in gate.check_body(short, 0)), "A short lifecycle matrix passed")
 unlinked_row = PASSING.replace(matrix_rows[0], matrix_rows[0].replace("[doc](https://docs.example.com/lifecycle#0)", "docs"))
-check(any("no provider doc link" in m for m in gate.check_body(unlinked_row, HTML, 0)), "A lifecycle row with no doc link passed")
+check(any("no provider doc link" in m for m in gate.check_body(unlinked_row, 0)), "A lifecycle row with no doc link passed")
 gap_row = PASSING.replace(matrix_rows[2], matrix_rows[2].replace("| SAFE |", "| GAP |"))
-check(any("open GAP" in m for m in gate.check_body(gap_row, HTML, 0)), "A lifecycle GAP row passed")
+check(any("open GAP" in m for m in gate.check_body(gap_row, 0)), "A lifecycle GAP row passed")
 no_verdict = PASSING.replace(matrix_rows[3], matrix_rows[3].replace("| SAFE |", "| checked |"))
-check(any("no SAFE, GAP or N/A" in m for m in gate.check_body(no_verdict, HTML, 0)), "A lifecycle row with no verdict passed")
+check(any("no SAFE, GAP or N/A" in m for m in gate.check_body(no_verdict, 0)), "A lifecycle row with no verdict passed")
 gap_in_case = PASSING.replace(matrix_rows[4], matrix_rows[4].replace("Trial and intro offer", "Trial GAP window"))
-check(gate.check_body(gap_in_case, HTML, 0) == [], "A GAP word outside the Verdict column failed the matrix")
+check(gate.check_body(gap_in_case, 0) == [], "A GAP word outside the Verdict column failed the matrix")
 no_matrix = PASSING[:PASSING.index("\n### Provider lifecycle")] + PASSING[PASSING.index("\n## Deploy safety"):]
-check(any("no ### Provider lifecycle" in m for m in gate.check_body(no_matrix, HTML, 0)), "A missing lifecycle matrix passed")
+check(any("no ### Provider lifecycle" in m for m in gate.check_body(no_matrix, 0)), "A missing lifecycle matrix passed")
 lifecycle_na = no_matrix.replace("**Provider lifecycle:** 11 rows: 10 SAFE, 1 N/A (matrix below).",
                                  "**Provider lifecycle:** does not apply, no provider-backed paid access in the diff")
-check(gate.check_body(lifecycle_na, HTML, 0) == [], "A reasoned provider-lifecycle N/A failed: "
-      f"{gate.check_body(lifecycle_na, HTML, 0)}")
+check(gate.check_body(lifecycle_na, 0) == [], "A reasoned provider-lifecycle N/A failed: "
+      f"{gate.check_body(lifecycle_na, 0)}")
 value_na = section(PASSING, "Value safety",
                    "## Value safety\n\nDoes not apply: the diff moves no money, credit, entitlement, auth or ownership.\n\n")
-check(gate.check_body(value_na, HTML, 0) == [], "A reasoned value-safety N/A failed")
-check("Value safety" in rows(gate.check_body(section(PASSING, "Value safety", "## Value safety\n\nN/A\n\n"), HTML, 0)),
+check(gate.check_body(value_na, 0) == [], "A reasoned value-safety N/A failed")
+check("Value safety" in rows(gate.check_body(section(PASSING, "Value safety", "## Value safety\n\nN/A\n\n"), 0)),
       "A bare value-safety N/A passed")
-
-# Screenshots need an image, or a no-visible-surface reason with a Checked outputs clause.
-none = ("## Screenshots\n\nNo visible surface: the diff renames an internal helper. Checked outputs: the chat "
-        "reply text and the Slack post blocks, base vs head on the run fixture: identical.\n")
-check(gate.check_body(section(PASSING, "Screenshots", none), HTML, 0) == [], "A no-surface line with checked outputs failed")
-bold = none.replace("Checked outputs:", "**Checked outputs:**")
-check(gate.check_body(section(PASSING, "Screenshots", bold), HTML, 0) == [], "A bold Checked outputs label failed")
-bare = "## Screenshots\n\nNo eligible frontend surface: the diff changes only server code.\n"
-check(any("Checked outputs" in m for m in gate.check_body(section(PASSING, "Screenshots", bare), HTML, 0)),
-      "A bare no-eligible-frontend-surface line passed")
-na_bare = "## Screenshots\n\nDoes not apply: the change only alters the bot's sweep logic.\n"
-check(any("Checked outputs" in m for m in gate.check_body(section(PASSING, "Screenshots", na_bare), HTML, 0)),
-      "A does-not-apply Screenshots line with no Checked outputs clause passed")
-thin = none.replace("the chat reply text and the Slack post blocks, base vs head on the run fixture: identical.", "none")
-check(any("Checked outputs" in m for m in gate.check_body(section(PASSING, "Screenshots", thin), HTML, 0)),
-      "A one-word Checked outputs clause passed")
-# A route change between existing screens is visible: a new-screen or new-copy test is never the reason.
-route = ("## Screenshots\n\nNo visible surface changed: no new screen or copy, the paywall reuses an existing "
-         "screen. Checked outputs: the paywall request logs in the unit tests, base vs head: identical.\n")
-check(any("existing screen or step" in m for m in gate.check_body(section(PASSING, "Screenshots", route), HTML, 0)),
-      "A no-surface reason of 'no new screen or copy' passed")
-for phrase in ("No new copy", "reuses the Existing step", "lands on the same screen"):
-    variant = route.replace("no new screen or copy, the paywall reuses an existing screen", phrase)
-    check(any("existing screen or step" in m for m in gate.check_body(section(PASSING, "Screenshots", variant), HTML, 0)),
-          f"A no-surface reason of '{phrase}' passed")
-route_runs = PASSING.replace(RUNS, "") + ("\n## Verification runs\n\nNo visible surface: same screen as before. Checked outputs: the "
-                        "sign-in screen, base vs head: identical.\n")
-check(any("Verification runs" in m and ("existing screen or step" in m or "ONE comparison" in m) for m in gate.check_body(route_runs, HTML, 0)),
-      "A Verification runs no-surface reason of 'same screen' passed")
-outputs_named = none.replace("the chat reply text", "the same screen's chat reply text")
-check(gate.check_body(section(PASSING, "Screenshots", outputs_named), HTML, 0) == [],
-      "A Checked outputs clause naming the same screen failed a valid no-surface reason")
-check("Screenshots" in rows(gate.check_body(section(PASSING, "Screenshots", "## Screenshots\n\nSee below.\n"),
-                                            HTML, 0)), "Screenshots with no image or reason passed")
-
-# ONE comparison video is required for every visible PR, including Light; no duplicate players.
-without_runs = section(PASSING.replace("## Verification runs (head abc1234)", "## Verification runs"), "Verification runs", "")
-check(rows(gate.check_body(without_runs, HTML, 0)) == {"Verification runs"}, "visible PR without comparison passed")
-check(gate.check_body(PASSING, HTML, 0) == [], "complete comparison failed")
-for label in ("Findings:", "Fixed during review:", "Not covered:", "Sources:", "Playback: PASS"):
-    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(label, ""), HTML, 0)),
-          "comparison missing " + label + " passed")
-for old, new in ((ATTACH, ""), ("| PASS | 00:03", "| BLOCKED | 00:03"),
-                 ("| Observed |", "| Missing |"), ("| CHANGED |", "| UNCHANGED |"),
-                 ("| 00:03 |", "| later |")):
-    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(old, new), HTML, 0)),
-          "invalid comparison passed: " + new)
-check(any("exactly one" in m for m in gate.check_body(PASSING + "\n" + ATTACH, HTML, 0)), "two comparison players passed")
-check(any("Verification runs" in m for m in gate.check_body(without_runs.replace("Tier: deep", "Tier: light"), HTML, 0)),
-      "Light visible PR waived comparison")
-check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(RUNS, "## Verification runs\nSkipped (tier light)"), HTML, 0)),
-      "tier skip waived comparison")
-for old, new in (("00:03", "00:99"), ("Findings: none", "Findings: fill from review"),
-                 ("control PASS", "control failed"), ("AFFECTED: isolated static fixture only", "AFFECTED")):
-    check(any("Verification runs" in m for m in gate.check_body(PASSING.replace(old, new), HTML, 0)),
-          "incomplete comparison evidence passed: " + new)
-check(any("Verification runs" in m for m in gate.check_body(PASSING.replace("\n" + ATTACH + "\n", "\n![](" + ATTACH + ")\n"), HTML, 0)),
-      "a Markdown image was counted as a verified player")
-pointer = section(PASSING, "Screenshots", "## Screenshots\nComparison video: see Verification runs\n")
-check(not any("Screenshots" in m for m in gate.check_body(pointer, HTML, 0)), "standard comparison pointer failed")
-check(any("BEFORE/AFTER pair" in m for m in gate.check_body(pointer.replace("Tier: deep", "Tier: light"), HTML, 0)),
-      "Light comparison pointer waived the required pair")
-# no visible output still requires an honest checked-output reason, never a video.
-nonvisual = section(without_runs, "Screenshots", "## Screenshots\nNo visible surface: internal validation only, no comparison video needed. Checked outputs: reply cards unchanged.\n")
-check(not any("Verification runs" in m for m in gate.check_body(nonvisual, HTML, 0)), "nonvisual PR owed comparison")
-ordered = PASSING.replace("| Settings | CHANGED", "| Settings | CHANGED")
-extra = "| Other | AFFECTED | Open | Same | Same | PASS | 00:05 |\n| Happy path | UNCHANGED | Open | Same | Same | PASS | 00:08 |\n"
-ordered = ordered.replace("| 00:03 |\n", "| 00:03 |\n" + extra)
-check(not any("Verification runs" in m for m in gate.check_body(ordered, HTML, 0)), "ordered scenarios failed")
-check(any("order scenarios" in m for m in gate.check_body(ordered.replace("| AFFECTED |", "| UNCHANGED |").replace("| Happy path | UNCHANGED |", "| Happy path | AFFECTED |"), HTML, 0)),
-      "unordered comparison passed")
-
-# A lock-in PR (a shipped switch removed) has no changed surface: a reasoned "Not covered: CHANGED: <why>"
-# excuses the missing CHANGED row; a missing or bare exclusion still blocks.
-lockin = PASSING.replace("| Phone settings | CHANGED |", "| Phone settings | AFFECTED |")
-lockin_ok = lockin.replace("Not covered: AFFECTED: isolated static fixture only.",
-                           "Not covered: CHANGED: lock-in removes the switch, no screen changes.")
-check(not any("Verification runs" in m for m in gate.check_body(lockin_ok, HTML, 0)),
-      f"lock-in with a reasoned CHANGED exclusion failed: {gate.check_body(lockin_ok, HTML, 0)}")
-check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin, HTML, 0)),
-      "no CHANGED row and no CHANGED exclusion passed")
-lockin_bare = lockin_ok.replace("CHANGED: lock-in removes the switch, no screen changes.", "CHANGED")
-check(any("CHANGED needs a scenario row" in m for m in gate.check_body(lockin_bare, HTML, 0)),
-      "a bare Not covered: CHANGED with no reason passed")
 
 # The No-regression block every PR carries under Regression check (references/testing-strategy.md).
 NOREG = PASSING[PASSING.index("No-regression:"):PASSING.index("\n## Prod data")].strip() + "\n"
 # Regression check: one row per modified pre-existing file, each PASS or INTENDED, none FAIL.
 MODIFIED = ["src/settings/Limit.tsx", "src/auth/Gate.tsx"]
-check(gate.check_body(PASSING, HTML, 0, MODIFIED) == [],
-      f"A complete regression check failed: {gate.check_body(PASSING, HTML, 0, MODIFIED)}")
+check(gate.check_body(PASSING, 0, MODIFIED) == [],
+      f"A complete regression check failed: {gate.check_body(PASSING, 0, MODIFIED)}")
 no_reg = section(PASSING, "Regression check", "")
-check(rows(gate.check_body(no_reg, HTML, 0, MODIFIED)) == {"Regression check"}, "A body with no regression check passed")
-unlisted = gate.check_body(PASSING, HTML, 0, MODIFIED + ["src/app/Frame.tsx"])
+check(rows(gate.check_body(no_reg, 0, MODIFIED)) == {"Regression check"}, "A body with no regression check passed")
+unlisted = gate.check_body(PASSING, 0, MODIFIED + ["src/app/Frame.tsx"])
 check(any("no row for 1" in m and "src/app/Frame.tsx" in m for m in unlisted),
       f"A modified pre-existing file with no row passed: {unlisted}")
 bare_row = PASSING.replace("buttons 0 px from the viewport bottom on base and head | PASS |",
                            "buttons 0 px from the viewport bottom on base and head | looked fine |")
-check(any("no PASS or INTENDED" in m and "src/auth/Gate.tsx" in m for m in gate.check_body(bare_row, HTML, 0, MODIFIED)),
+check(any("no PASS or INTENDED" in m and "src/auth/Gate.tsx" in m for m in gate.check_body(bare_row, 0, MODIFIED)),
       "A row with no PASS or INTENDED result passed")
 failed = PASSING.replace("on base and head | PASS |", "buttons 220 px above the bottom on head | FAIL |")
-check(any("records FAIL" in m for m in gate.check_body(failed, HTML, 0, MODIFIED)), "A FAIL regression row passed")
+check(any("records FAIL" in m for m in gate.check_body(failed, 0, MODIFIED)), "A FAIL regression row passed")
 untabled = section(PASSING, "Regression check", "## Regression check\n\nAll good.\n\n")
-check(any("no table" in m for m in gate.check_body(untabled, HTML, 0, MODIFIED)), "A regression check with no table passed")
+check(any("no table" in m for m in gate.check_body(untabled, 0, MODIFIED)), "A regression check with no table passed")
 new_only = section(PASSING, "Regression check",
                    "## Regression check\n\nNo pre-existing file modified: the diff only adds a new script and its test.\n\n"
                    + NOREG + "\n")
-check(gate.check_body(new_only, HTML, 0, []) == [], "A stated no-pre-existing-file reason failed")
-check("Regression check" in rows(gate.check_body(new_only, HTML, 0, MODIFIED)),
+check(gate.check_body(new_only, 0, []) == [], "A stated no-pre-existing-file reason failed")
+check("Regression check" in rows(gate.check_body(new_only, 0, MODIFIED)),
       "A no-pre-existing-file claim passed while the PR modifies existing files")
 
 # The table carries the base-vs-head evidence the rule names, for every modified file's row.
@@ -900,41 +710,41 @@ two_col = section(PASSING, "Regression check",
                   "## Regression check\n\n| File | Result |\n|---|---|\n"
                   "| `src/settings/Limit.tsx` | INTENDED: monthly limit wording |\n"
                   "| `src/auth/Gate.tsx` | PASS |\n\n" + NOREG + "\n")
-check(any("Base-vs-head evidence column" in m for m in gate.check_body(two_col, HTML, 0, MODIFIED)),
+check(any("Base-vs-head evidence column" in m for m in gate.check_body(two_col, 0, MODIFIED)),
       "A regression table with no evidence column passed")
 blank = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "|  | PASS |")
 check(any("no base-vs-head evidence for" in m and "src/auth/Gate.tsx" in m
-          for m in gate.check_body(blank, HTML, 0, MODIFIED)),
+          for m in gate.check_body(blank, 0, MODIFIED)),
       "A modified file's row with an empty evidence cell passed")
 dash = PASSING.replace("| buttons 0 px from the viewport bottom on base and head | PASS |", "| - | PASS |")
-check(any("no base-vs-head evidence for" in m for m in gate.check_body(dash, HTML, 0, MODIFIED)),
+check(any("no base-vs-head evidence for" in m for m in gate.check_body(dash, 0, MODIFIED)),
       "A modified file's row with a dash for evidence passed")
 
 # No-regression block: every tier, the six lines, each verdict line PASS, INTENDED or N/A with evidence.
 no_block = PASSING.replace(NOREG, "")
-check(any("no 'No-regression:' block" in m for m in gate.check_body(no_block, HTML, 0, MODIFIED)),
+check(any("no 'No-regression:' block" in m for m in gate.check_body(no_block, 0, MODIFIED)),
       "A body with no No-regression block passed")
 for label in ("Speed and results", "Errors", "Loading screens", "Blocked steps"):
     gone = PASSING.replace(next(ln for ln in NOREG.splitlines() if ln.startswith("- " + label + ":")) + "\n", "")
-    check(any(f"no '{label}:' line" in m for m in gate.check_body(gone, HTML, 0, MODIFIED)),
+    check(any(f"no '{label}:' line" in m for m in gate.check_body(gone, 0, MODIFIED)),
           f"A No-regression block with no {label} line passed")
 no_happy = PASSING.replace("- Happy paths: sign-up then search, search.test.ts passes on base and head.\n", "")
-check(any("'Happy paths:'" in m for m in gate.check_body(no_happy, HTML, 0, MODIFIED)),
+check(any("'Happy paths:'" in m for m in gate.check_body(no_happy, 0, MODIFIED)),
       "A No-regression block with no Happy paths line passed")
 bare_verdict = PASSING.replace("- Errors: PASS, no new throw or error screen on a reached path.", "- Errors: PASS")
-check(any("'Errors:' line needs" in m for m in gate.check_body(bare_verdict, HTML, 0, MODIFIED)),
+check(any("'Errors:' line needs" in m for m in gate.check_body(bare_verdict, 0, MODIFIED)),
       "An Errors line with a verdict and no evidence passed")
 no_verdict = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
                              "- Loading screens: not awaited so it cannot be slower")
-check(any("'Loading screens:' line needs" in m for m in gate.check_body(no_verdict, HTML, 0, MODIFIED)),
+check(any("'Loading screens:' line needs" in m for m in gate.check_body(no_verdict, 0, MODIFIED)),
       "A Loading screens line with no PASS, INTENDED or N/A passed")
 failed_line = PASSING.replace("- Errors: PASS, no new throw", "- Errors: FAIL, a new throw")
-check(any("'Errors:' line needs" in m for m in gate.check_body(failed_line, HTML, 0, MODIFIED)),
+check(any("'Errors:' line needs" in m for m in gate.check_body(failed_line, 0, MODIFIED)),
       "A FAIL Errors line passed")
 intended = PASSING.replace("- Loading screens: N/A, the diff runs nothing before first paint.",
                            "- Loading screens: INTENDED, the splash waits 120 ms more for the plan read Simon asked for.")
-check(gate.check_body(intended, HTML, 0, MODIFIED) == [],
-      f"An INTENDED Loading screens line with evidence failed: {gate.check_body(intended, HTML, 0, MODIFIED)}")
+check(gate.check_body(intended, 0, MODIFIED) == [],
+      f"An INTENDED Loading screens line with evidence failed: {gate.check_body(intended, 0, MODIFIED)}")
 
 # Installed native builds (references/git-pr-deploy.md § Deploy safety check 4).
 check(gate.reaches_installed_builds(["site/web/app/page.tsx"], ["ios", "site"]),
@@ -952,36 +762,36 @@ Old build 1.4.9 (115) against the new backend: PASS (runs/old-1.4.9)
 Waits for the new build: none
 """
 with_installed = PASSING.replace("## Verification runs", INSTALLED + "\n## Verification runs", 1)
-check(gate.check_body(with_installed, HTML, 0, (), True) == [],
-      f"Installed-build lines failed: {gate.check_body(with_installed, HTML, 0, (), True)}")
-bare_installed = gate.check_body(PASSING, HTML, 0, (), True)
+check(gate.check_body(with_installed, 0, (), True) == [],
+      f"Installed-build lines failed: {gate.check_body(with_installed, 0, (), True)}")
+bare_installed = gate.check_body(PASSING, 0, (), True)
 check(len([m for m in bare_installed if m.startswith("Deploy safety:")]) == 3,
       f"Missing installed-build lines did not name all three: {bare_installed}")
-check(gate.check_body(PASSING, HTML, 0, (), False) == [], "The installed check ran for a PR that reaches no build")
+check(gate.check_body(PASSING, 0, (), False) == [], "The installed check ran for a PR that reaches no build")
 blocked = with_installed.replace("against the new backend: PASS (runs/old-1.4.9)",
                                  "against the new backend: BLOCKED, release commit unknown")
-check(any("not walked" in m for m in gate.check_body(blocked, HTML, 0, (), True)),
+check(any("not walked" in m for m in gate.check_body(blocked, 0, (), True)),
       "A BLOCKED old-build walk passed the gate")
 unreached = with_installed.replace("Old build 1.4.9 (115) against the new backend: PASS (runs/old-1.4.9)",
                                    "Installed builds: not reached, the diff only changes the admin site")
-check(gate.check_body(unreached, HTML, 0, (), True) == [], "A reasoned not-reached line failed")
+check(gate.check_body(unreached, 0, (), True) == [], "A reasoned not-reached line failed")
 
 # A code read replaces the old-build walk while no contract old builds call changes (Simon, 17 Nov 2026).
 CODE_READ_LINE = ("Installed builds: code read, no new bridge call or server contract change (site/web only); "
                   "batched TestFlight test of all iPhone PRs before release")
 code_read = PASSING.replace("## Verification runs", CODE_READ_LINE + "\n\n## Verification runs", 1)
 web_only = ["site/web/app/home/page.tsx"]
-check(gate.check_body(code_read, HTML, 0, (), True, changed=web_only) == [],
-      f"An additive iPhone PR's code-read line failed: {gate.check_body(code_read, HTML, 0, (), True, changed=web_only)}")
+check(gate.check_body(code_read, 0, (), True, changed=web_only) == [],
+      f"An additive iPhone PR's code-read line failed: {gate.check_body(code_read, 0, (), True, changed=web_only)}")
 for contract in ("site/web/app/app/native/bridge.ts", "db/20261203000000_add_col.sql",
                  "supabase/functions/api-search/index.ts"):
-    got = gate.check_body(code_read, HTML, 0, (), True, changed=web_only + [contract])
+    got = gate.check_body(code_read, 0, (), True, changed=web_only + [contract])
     check(any("code read does not replace" in m for m in got),
           f"A contract change passed on a code read: {contract} {got}")
 check(gate.contract_files(["ios/Acme/Core/HostedBridge.swift", "site/web/bridge.test.ts"]) == [],
       "A native or test file counted as a contract old builds call")
 vague = code_read.replace(CODE_READ_LINE, "Installed builds: code read, looks fine")
-check(any("installed-version table" in m for m in gate.check_body(vague, HTML, 0, (), True, changed=web_only)),
+check(any("installed-version table" in m for m in gate.check_body(vague, 0, (), True, changed=web_only)),
       "A code-read line naming no contract or batched test passed")
 
 # A Deploy TLDR step never waits on a second approval (references/git-pr-deploy.md § A merge word runs the
@@ -990,56 +800,31 @@ STEP2 = '2. Smoke: open Settings as a paid test account and read "200 searches a
 for held in ("3. Turn the feature switch on to 50%, only on Simon's word (not part of this merge).\n",
              "3. Turn the feature switch on after a separate approval.\n",
              "3. Turn the switch on only with his yes.\n"):
-    got = gate.check_body(PASSING.replace(STEP2, STEP2 + held, 1), HTML, 0)
+    got = gate.check_body(PASSING.replace(STEP2, STEP2 + held, 1), 0)
     check(any(m.startswith("Deploy TLDR: a step waits on a second approval") for m in got),
           f"A Deploy TLDR step held for a second approval passed: {held!r} {got}")
 for ok in ("3. Turn the feature switch on to 50%. Check: the switch reads 0. Smoke: it reads 50. Rollback: set 0.\n",
            "3. Turn the new header on once the new app build runs on 50% of active installs.\n",
            "3. Leave the feature switch off (Simon: keep it off).\n"):
-    got = gate.check_body(PASSING.replace(STEP2, STEP2 + ok, 1), HTML, 0)
+    got = gate.check_body(PASSING.replace(STEP2, STEP2 + ok, 1), 0)
     check(got == [], f"A Deploy TLDR activation step was refused: {ok!r} {got}")
 
-# The app build line (references/git-pr-deploy.md § Deploy safety check 4): every PR in a native-app repo.
-APP_LINE = "No app build needed: every changed file is hosted web, loaded on the next page open.\n\n"
-with_app = with_installed.replace("1. Merge. The pipeline", APP_LINE + "1. Merge. The pipeline", 1)
-check(gate.check_body(with_app, HTML, 0, (), True, native=True) == [],
-      f"A native-app PR with its app build line failed: {gate.check_body(with_app, HTML, 0, (), True, native=True)}")
 check(gate.ships_native_app(["ios", "site"]) and not gate.ships_native_app(["src", "docs"]),
       "ships_native_app misread the repo's top-level folders")
-check(any(m.startswith("Deploy TLDR: no app build line") for m in
-          gate.check_body(with_installed, HTML, 0, (), True, native=True)),
-      "A native-app PR with no app build line passed")
-check(any(m.startswith("Deploy TLDR: no app build line") for m in gate.check_body(PASSING, HTML, 0, native=True)),
-      "A native-app PR that reaches no installed build skipped the app build line")
-needs = with_app.replace(APP_LINE, "**Needs an app build:** the new header waits for 1.5.0.\n\n")
-check(gate.check_body(needs, HTML, 0, (), True, native=True) == [], "A bold 'Needs an app build:' line failed")
-bare = with_app.replace(APP_LINE, "No app build needed: yes\n\n")
-check(any(m.startswith("Deploy TLDR: no app build line") for m in gate.check_body(bare, HTML, 0, (), True, native=True)),
-      "An app build line with no reason passed")
-elsewhere = with_installed.replace("## User journey", "## Notes\n\n" + APP_LINE + "## User journey", 1)
-check(any(m.startswith("Deploy TLDR: no app build line") for m in
-          gate.check_body(elsewhere, HTML, 0, (), True, native=True)),
-      "An app build line outside the Deploy TLDR passed")
-check(gate.check_body(with_installed, HTML, 0, (), True) == [],
-      "The app build line was required in a repo with no native app")
 
 # A Light PR (references/testing-strategy.md § Size the checks to the change): a reasoned not-reached line
-# alone passes the installed-build check, and a posted Part verdicts section needs no judge columns.
-light = paired(PASSING).replace("Tier: deep (a member's search limit and its billing plan).",
+# alone passes the installed-build check.
+light = PASSING.replace("Tier: deep (a member's search limit and its billing plan).",
                                 "Tier: light (one admin page button, team-only).")
 light_unreached = light.replace("## Verification runs",
                                 "Installed builds: not reached, only the team admin site changes\n\n## Verification runs", 1)
-check(gate.check_body(light_unreached, HTML_PAIR, 0, (), True) == [],
-      f"A Light PR's not-reached line alone failed: {gate.check_body(light_unreached, HTML_PAIR, 0, (), True)}")
+check(gate.check_body(light_unreached, 0, (), True) == [],
+      f"A Light PR's not-reached line alone failed: {gate.check_body(light_unreached, 0, (), True)}")
 check(any("installed-version table" in m for m in gate.check_body(
-          PASSING.replace("## Verification runs", "Installed builds: not reached, only the team admin site changes\n\n## Verification runs", 1),
-          HTML, 0, (), True)),
+          PASSING.replace("## Verification runs", "Installed builds: not reached, only the team admin site changes\n\n## Verification runs", 1), 0, (), True)),
       "A deep PR's not-reached line passed without its version table")
-check(len([m for m in gate.check_body(light, HTML, 0, (), True) if m.startswith("Deploy safety:")]) == 3,
+check(len([m for m in gate.check_body(light, 0, (), True) if m.startswith("Deploy safety:")]) == 3,
       "A Light PR with no installed-build line at all passed")
-check(not [m for m in gate.check_body(light + PARTS.replace(" OpenAI judge |", "").replace(" agrees |\n", "\n"),
-                                      HTML, 0) if m.startswith("Part verdicts")],
-      "A Light PR's Part verdicts section was held to two judge columns")
 # A Light PR needs only the rows its tier runs (references/testing-strategy.md § Size the checks to the
 # change): no Prod data or Deploy safety heading, no Base-vs-head column, no walk line, and in a native-app
 # repo no app build line or installed-build rows while the diff reaches no installed build. The fix for a
@@ -1094,10 +879,8 @@ No mobile surface: test fixture, a desktop marketing page.
 <img src="https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222" width="800" alt="Before, 1440 px">
 <img src="https://github.com/user-attachments/assets/33333333-3333-3333-3333-333333333333" width="800" alt="After, 1440 px">
 """
-HTML_MIN = '<h2>TLDR</h2><video controls src="review.mp4"></video><img src="a.png" alt="Before, 1440 px"><img src="b.png" alt="After, 1440 px">'
-LIGHT_MIN = LIGHT_MIN.replace("## Screenshots\n", RUNS + "\n## Screenshots\n", 1)
 light_no_block = LIGHT_MIN.replace(NOREG, "")
-check(any("No-regression" in m for m in gate.check_body(light_no_block, HTML_MIN, 0, ["marketing/public/index.html"])),
+check(any("No-regression" in m for m in gate.check_body(light_no_block, 0, ["marketing/public/index.html"])),
       "A Light PR with no No-regression block passed")
 IGNORE = ("marketing/**",)
 ROOTS = ["ios", "site", "marketing"]
@@ -1107,50 +890,42 @@ check(gate.reaches_installed_builds([SITE], ROOTS), "With no pathsIgnore, the ma
 check(gate.reaches_installed_builds([SITE, "site/web/app/page.tsx"], ROOTS, IGNORE),
       "pathsIgnore hid a hosted web file outside its globs")
 reached = gate.reaches_installed_builds([SITE], ROOTS, IGNORE)
-light_min = gate.check_body(LIGHT_MIN, HTML_MIN, 0, (SITE,), reached, native=True, changed=(SITE,))
+light_min = gate.check_body(LIGHT_MIN, 0, (SITE,), reached, changed=(SITE,))
 check(light_min == [], f"A Light marketing-page PR with the minimal sections failed: {light_min}")
 # The same body on a diff a shipped build loads still needs the native rows.
 web = "site/web/app/page.tsx"
-reached_web = gate.check_body(LIGHT_MIN.replace(SITE, web), HTML_MIN, 0, (web,), True, native=True, changed=(web,))
-check(any(m.startswith("Deploy TLDR: no app build line") for m in reached_web)
-      and any("installed-version table" in m for m in reached_web)
+reached_web = gate.check_body(LIGHT_MIN.replace(SITE, web), 0, (web,), True, changed=(web,))
+check(any("installed-version table" in m for m in reached_web)
       and any("not reached" in m for m in reached_web),
       f"A Light PR reaching installed builds passed without the native rows: {reached_web}")
 unreached_min = LIGHT_MIN.replace(SITE, web).replace(
-    "## Verification runs", "## Deploy safety\n\nInstalled builds: not reached, the app never loads this page\n\n## Verification runs")
-unreached_min = unreached_min.replace("1. Merge.", "No app build needed: the app never loads this page.\n\n1. Merge.")
-check(gate.check_body(unreached_min, HTML_MIN, 0, (web,), True, native=True, changed=(web,)) == [],
-      "A Light PR reaching installed builds failed with its app build and not-reached lines: "
-      f"{gate.check_body(unreached_min, HTML_MIN, 0, (web,), True, native=True, changed=(web,))}")
+    "## Screenshots", "## Deploy safety\n\nInstalled builds: not reached, the app never loads this page\n\n## Screenshots")
+check(gate.check_body(unreached_min, 0, (web,), True, changed=(web,)) == [],
+      "A Light PR reaching installed builds failed with its not-reached line: "
+      f"{gate.check_body(unreached_min, 0, (web,), True, changed=(web,))}")
 # Standard keeps every row on the same body.
 standard_min = gate.check_body(LIGHT_MIN.replace("Tier: light", "Tier: standard").replace("(tier light)", "(tier standard)"),
-                               HTML_MIN, 0, (SITE,), reached, native=True, changed=(SITE,))
+                               0, (SITE,), reached, changed=(SITE,))
 check({"Prod data", "Deploy safety"} <= rows(standard_min)
       and any("Base-vs-head evidence column" in m for m in standard_min)
-      and any("no Real-environment walk line" in m for m in standard_min)
-      and any(m.startswith("Deploy TLDR: no app build line") for m in standard_min),
+      and any("no Real-environment walk line" in m for m in standard_min),
       f"A Standard PR with the Light sections passed a row its tier keeps: {standard_min}")
 # A Light label on a payment or native-code diff keeps every row: those paths hold a Deep trigger.
 pay = "site/web/app/checkout/Pay.tsx"
-pay_min = gate.check_body(LIGHT_MIN.replace(SITE, pay), HTML_MIN, 0, (pay,), False, native=True, changed=(pay,))
+pay_min = gate.check_body(LIGHT_MIN.replace(SITE, pay), 0, (pay,), False, changed=(pay,))
 check({"Prod data", "Deploy safety"} <= rows(pay_min), f"A Light label on a payment path dropped rows: {pay_min}")
 # The first named tier decides: a Standard matrix that mentions the light tier is not Light.
 mention = LIGHT_MIN.replace("Tier: light (one CSS rule on a static marketing page).",
                             "Tier: standard (past the light tier's size).")
-check("Prod data" in rows(gate.check_body(mention, HTML_MIN, 0, (SITE,), reached, native=True, changed=(SITE,))),
+check("Prod data" in rows(gate.check_body(mention, 0, (SITE,), reached, changed=(SITE,))),
       "A Standard matrix mentioning the light tier was read as Light")
-# Still checked on Light: the per-file row, its result, a FAIL walk, and the BEFORE/AFTER pair.
-check(any("no row for 1" in m for m in gate.check_body(LIGHT_MIN, HTML_MIN, 0, ("marketing/x.css",), reached,
-                                                        native=True, changed=(SITE,))),
+# Still checked on Light: the per-file row, its result, and a FAIL walk.
+check(any("no row for 1" in m for m in gate.check_body(LIGHT_MIN, 0, ("marketing/x.css",), reached, changed=(SITE,))),
       "A Light PR with no row for a modified file passed")
 check(any("walk records a FAIL" in m for m in gate.check_body(
           LIGHT_MIN.replace("| landing suite", "Real-environment walk: FAIL, box still overlaps.\n\n| landing suite"),
-          HTML_MIN, 0, (SITE,), reached, native=True, changed=(SITE,))),
+          0, (SITE,), reached, changed=(SITE,))),
       "A Light PR whose walk line records a FAIL passed")
-one = LIGHT_MIN.replace('<img src="https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222" width="800" alt="Before, 1440 px">\n', "")
-check(any("BEFORE/AFTER pair" in m for m in gate.check_body(one, HTML_MIN, 0, (SITE,), reached, native=True,
-                                                            changed=(SITE,))),
-      "A Light PR posting one image passed without its pair")
 
 # A Hotfix PR (references/testing-strategy.md § Hotfix tier): one product file, the rows it keeps, and the
 # safety rows its diff touches. The fix for a one-line allowlist miss that answered 403 for ~20 minutes.
@@ -1209,47 +984,46 @@ No-regression:
 
 No visible surface: the change is one allowlist entry. Checked outputs: the action's response status and the router's redirect on base and head.
 """
-HOTFIX_HTML = "<h2>TLDR</h2>"
-hot = gate.check_body(HOTFIX, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)
+hot = gate.check_body(HOTFIX, 0, (ACTION,), False, changed=HOTFIX_FILES)
 check(hot == [], f"A Hotfix PR with its rows failed: {hot}")
-two = gate.check_body(HOTFIX, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES + ("site/web/app/a.ts",))
+two = gate.check_body(HOTFIX, 0, (ACTION,), False, changed=HOTFIX_FILES + ("site/web/app/a.ts",))
 check(any("hotfix tier fits 1 product file" in m for m in two), f"A two-file Hotfix PR passed: {two}")
-mig = gate.check_body(HOTFIX, HOTFIX_HTML, 0, (ACTION,), False, changed=("db/20261126_fix.sql",))
+mig = gate.check_body(HOTFIX, 0, (ACTION,), False, changed=("db/20261126_fix.sql",))
 check(any("no migration, schema or SQL file" in m for m in mig), f"A Hotfix PR holding a migration passed: {mig}")
 for line in ("Root cause:", "Judge:"):
     cut = "\n".join(ln for ln in HOTFIX.splitlines() if not ln.startswith(line)) + "\n"
-    check(any(f"'{line}' line" in m for m in gate.check_body(cut, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)),
+    check(any(f"'{line}' line" in m for m in gate.check_body(cut, 0, (ACTION,), False, changed=HOTFIX_FILES)),
           f"A Hotfix PR with no {line} line passed")
 unlinked = HOTFIX.replace("per [the framework docs](https://example.com/docs/allowlist)", "as most teams do it")
-check(any("no primary-source link" in m for m in gate.check_body(unlinked, HOTFIX_HTML, 0, (ACTION,), False,
+check(any("no primary-source link" in m for m in gate.check_body(unlinked, 0, (ACTION,), False,
                                                                   changed=HOTFIX_FILES)),
       "A Hotfix Mainstream practice line with no link and no departs passed")
 no_paid = HOTFIX.replace("- Paid paths: checkout from the paywall, router.test.ts checkout case passes on base and head.\n", "")
-check(any("'Paid paths:'" in m for m in gate.check_body(no_paid, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)),
+check(any("'Paid paths:'" in m for m in gate.check_body(no_paid, 0, (ACTION,), False, changed=HOTFIX_FILES)),
       "A Hotfix PR with no Paid paths line passed")
 no_rollback = HOTFIX.replace(" Rollback: revert the merge commit.", "")
-check(any("'Rollback:'" in m for m in gate.check_body(no_rollback, HOTFIX_HTML, 0, (ACTION,), False, changed=HOTFIX_FILES)),
+check(any("'Rollback:'" in m for m in gate.check_body(no_rollback, 0, (ACTION,), False, changed=HOTFIX_FILES)),
       "A Hotfix Deploy TLDR with no Rollback line passed")
 no_fail = HOTFIX.replace("| router.test.ts | base fails | COVERED |", "| router.test.ts |  | COVERED |")
-check(any("empty 'Fails without the change' cell" in m for m in gate.check_body(no_fail, HOTFIX_HTML, 0, (ACTION,), False,
+check(any("empty 'Fails without the change' cell" in m for m in gate.check_body(no_fail, 0, (ACTION,), False,
                                                                                  changed=HOTFIX_FILES)),
       "A Hotfix PR whose reproduction never failed on the base passed")
 # The Hotfix label keeps the safety rows a payment or auth file needs; a bare Light label would drop none.
 pay_fix = "site/web/app/checkout/pay.ts"
-pay_hot = gate.check_body(HOTFIX.replace(ACTION, pay_fix), HOTFIX_HTML, 0, (pay_fix,), False, changed=(pay_fix,))
+pay_hot = gate.check_body(HOTFIX.replace(ACTION, pay_fix), 0, (pay_fix,), False, changed=(pay_fix,))
 check("Value safety" in rows(pay_hot) and any("Real-environment walk" in m for m in pay_hot)
       and not {"Prod data", "Deploy safety", "Part verdicts"} & rows(pay_hot),
       f"A Hotfix on a payment path did not keep exactly its safety rows: {pay_hot}")
 auth_fix = "site/web/lib/auth-session.ts"
-auth_hot = gate.check_body(HOTFIX.replace(ACTION, auth_fix), HOTFIX_HTML, 0, (auth_fix,), False, changed=(auth_fix,))
+auth_hot = gate.check_body(HOTFIX.replace(ACTION, auth_fix), 0, (auth_fix,), False, changed=(auth_fix,))
 check("Value safety" in rows(auth_hot), f"A Hotfix on an auth path dropped Value safety: {auth_hot}")
 # The same body labelled Standard keeps every Standard row.
-as_standard = gate.check_body(HOTFIX.replace("Tier: hotfix", "Tier: standard"), HOTFIX_HTML, 0, (ACTION,), False,
+as_standard = gate.check_body(HOTFIX.replace("Tier: hotfix", "Tier: standard"), 0, (ACTION,), False,
                               changed=HOTFIX_FILES)
 check({"Prod data", "Deploy safety"} <= rows(as_standard), f"A Standard body with the Hotfix rows passed: {as_standard}")
 
 # Unresolved review threads fail.
-check(rows(gate.check_body(PASSING, HTML, 2)) == {"Review threads"}, "Unresolved review threads passed")
+check(rows(gate.check_body(PASSING, 2)) == {"Review threads"}, "Unresolved review threads passed")
 
 
 # CLI and hook, against a stub gh serving fixture JSON from $GH_STUB.
@@ -1653,11 +1427,7 @@ with tempfile.TemporaryDirectory() as tmp:
           f"CLI passed a native-app PR with no installed-build lines: {r.returncode} {r.stdout}")
     serve(stub, with_installed, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
     r = cli()
-    check(r.returncode == 1 and "no app build line" in r.stdout,
-          f"CLI passed a native-app PR with no app build line: {r.returncode} {r.stdout}")
-    serve(stub, with_app, files=("src/auth/Gate.tsx",), roots=("ios", "src"))
-    r = cli()
-    check(r.returncode == 0, f"CLI failed a native-app PR with its installed-build and app build lines: {r.stdout}{r.stderr}")
+    check(r.returncode == 0, f"CLI failed a native-app PR with its installed-build lines: {r.stdout}{r.stderr}")
 
     # installedBuilds.pathsIgnore from the local overlay: the marketing Worker reaches no installed build.
     reg = base / "registry"
@@ -1667,16 +1437,16 @@ with tempfile.TemporaryDirectory() as tmp:
         "match": ["example-org/example-repo"], "installedBuilds": {"pathsIgnore": list(IGNORE)}}))
     (base / "identity.json").write_text("{}")
     env.update({"AGENT_CONNECTOR_ROOTS": f"personal={reg}", "AGENT_IDENTITY_FILE": str(base / "identity.json")})
-    serve(stub, LIGHT_MIN, html=HTML_MIN, files=(SITE,), roots=tuple(ROOTS))
+    serve(stub, LIGHT_MIN, files=(SITE,), roots=tuple(ROOTS))
     r = cli()
     check(r.returncode == 0, f"CLI failed a Light marketing-page PR whose path the overlay ignores: {r.stdout}{r.stderr}")
-    serve(stub, LIGHT_MIN.replace(SITE, web), html=HTML_MIN, files=(web,), roots=tuple(ROOTS))
+    serve(stub, LIGHT_MIN.replace(SITE, web), files=(web,), roots=tuple(ROOTS))
     r = cli()
-    check(r.returncode == 1 and "no app build line" in r.stdout and "installed-version table" in r.stdout,
+    check(r.returncode == 1 and "installed-version table" in r.stdout,
           f"CLI passed a Light PR reaching installed builds without the native rows: {r.returncode} {r.stdout}")
     (reg / "projects" / "site.json").write_text(json.dumps({
         "match": ["example-org/example-repo"], "installedBuilds": {"pathsIgnore": ["**"]}}))
-    serve(stub, LIGHT_MIN, html=HTML_MIN, files=(SITE,), roots=tuple(ROOTS))
+    serve(stub, LIGHT_MIN, files=(SITE,), roots=tuple(ROOTS))
     r = cli()
     check(r.returncode == 1 and "starts with a wildcard" in r.stderr,
           f"A malformed pathsIgnore loosened the gate: {r.returncode} {r.stdout}{r.stderr}")
@@ -1704,7 +1474,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
     # The CLI passes the PR's whole changed-file list to the walk rule.
     native_rows = "".join(f"| `{f}` | 1 | Purchase | unit suite on base and head | PASS |\n" for f in NATIVE_FILES)
-    with_native = with_app.replace("| `Gate` newly mounted", native_rows + "| `Gate` newly mounted", 1)
+    with_native = with_installed.replace("| `Gate` newly mounted", native_rows + "| `Gate` newly mounted", 1)
     serve(stub, with_native.replace(WALK_LINE, cannot_run), files=NATIVE_FILES, roots=("ios", "src"))
     r = cli()
     check(r.returncode == 1 and "touches native app code" in r.stdout,
@@ -1713,86 +1483,6 @@ with tempfile.TemporaryDirectory() as tmp:
     r = cli()
     check(r.returncode == 0, f"CLI failed a deep native PR with a simulator walk: {r.stdout}{r.stderr}")
 
-# The hook's design leg, in its own repo and ledger: an ask naming a design build owes a design note, each
-# noted board a report ending "Verdict: PASS", and the PR a Design match row (--design-board).
-with tempfile.TemporaryDirectory() as tmp:
-    base = Path(tmp)
-    bindir, stub, home, repo = base / "bin", base / "stub", base / "home", base / "repo"
-    for d in (bindir, stub, home, repo):
-        d.mkdir()
-    (bindir / "gh").write_text(STUB)
-    (bindir / "gh").chmod(0o755)
-    env = hook_fixture_env(base, "design-gate-test")
-
-    def git(*args):
-        return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=t", *args],
-                              check=True, capture_output=True, text=True).stdout.strip()
-
-    def hook(*args, stdin=None):
-        return subprocess.run(["bash", str(HOOK), *args], input=stdin, text=True, capture_output=True, cwd=repo,
-                              env=env)
-
-    git("init", "-q", "-b", "feature/d")
-    (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-    (repo / "a.txt").write_text("a")
-    git("add", "a.txt")
-    git("commit", "-q", "-m", "a")
-    git("remote", "add", "origin", "https://github.com/example-org/example-repo.git")
-    fixture_product_plan(repo,stub,git)
-    hook("submit", stdin=json.dumps({"cwd": str(repo), "session_id": "design-gate-test",
-                                     "prompt": "Implement these designs to a T from the PNG boards"}))
-    ledger = repo / ".context" / "intent-ledger.md"
-    for stage in subprocess.run(["bash", str(HOOK), "stages", "light"], text=True, capture_output=True, cwd=repo,
-                                env=env).stdout.split():
-        hook("skill", stdin=json.dumps({"cwd": str(repo), "session_id": "design-gate-test", "tool_name": "Skill",
-                                        "tool_input": {"skill": stage}}))
-    LIGHT = ("light", "fixture; skipped: matrix")
-
-    def gates():
-        return [ln for ln in ledger.read_text().splitlines() if ln.startswith("gate: ")]
-
-    serve(stub, None, prs=())
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "no design note" in r.stderr and gates() == [],
-          f"gate PASS recorded for a design ask with no design note: {r.returncode} {r.stderr}")
-    note = base / "bad.md"
-    note.write_text("the boards are in the design folder\n")
-    r = hook("note", "design", str(note))
-    check(r.returncode == 2 and "board: <absolute path>" in r.stderr, f"A design note with no board line recorded: {r.stderr}")
-    note = base / "design.md"
-    note.write_text("board: /abs/boards/03_daily_steps.png\n")
-    r = hook("note", "design", str(note))
-    check(r.returncode == 0, f"A design note with a board line was refused: {r.stderr}")
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "03_daily_steps" in r.stderr and "not measured to PASS" in r.stderr and gates() == [],
-          f"gate PASS recorded for a board with no report: {r.returncode} {r.stderr}")
-    spec_dir = repo / ".context" / "design-spec"
-    spec_dir.mkdir(parents=True)
-    report = spec_dir / "03_daily_steps-week.report.md"
-    report.write_text("| row | spec | built | delta |\n\nfailed 2, missing 0, extra 0, unmeasured 1\n\nVerdict: FAIL\n")
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "no Verdict: PASS" in r.stderr and gates() == [],
-          f"gate PASS recorded over a FAIL report: {r.returncode} {r.stderr}")
-    r = hook("gate", "feature/d", "HEAD", "BLOCKED", "design rows still failing")
-    check(r.returncode == 0 and len(gates()) == 1, f"gate BLOCKED was refused for a failing design: {r.stderr}")
-    report.write_text("failed 0, missing 0, extra 0, unmeasured 0\n\nVerdict: PASS\n")
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 0 and len(gates()) == 2, f"gate PASS refused with a PASS report and no PR: {r.stderr}")
-    # With an open PR the recorded board reaches the landing gate, which owes its Design match row.
-    head = git("rev-parse", "HEAD")
-    serve(stub, PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1), head=head)
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 1 and "Design match" in r.stderr and len(gates()) == 2,
-          f"gate PASS recorded for a PR with no Design match row for its board: {r.returncode} {r.stderr}")
-    body = PASSING.replace("head abc1234", f"head {head[:9]}").replace("## Test matrix\n", f"## Test matrix (head {head[:9]})\n", 1) + DESIGN.replace(
-        "head abc1234", f"head {head[:9]}")
-    serve(stub, body, head=head)
-    r = hook("gate", "feature/d", "HEAD", "PASS", *LIGHT)
-    check(r.returncode == 0 and len(gates()) == 3, f"gate PASS refused for a PR with a PASS Design match: {r.stdout}{r.stderr}")
-
-# Mobile evidence (2026-12-03: a PR posted desktop-only shots and clips).
-DESK = '<img src="https://github.com/user-attachments/assets/1111" width="800" alt="Badge placement before and after">'
-CLIP = "### Results load, two rows open\nhttps://github.com/user-attachments/assets/2222-3333\n"
 # A CI bot's footer badge is not posted evidence: no image count, no pr-evidence marker owed. Another host's
 # <img> in the same footer markup still counts.
 BADGE = ('<!-- codesmith:footer -->\n---\n<a href="https://dashboardbackend.blacksmith.sh/track/run-proof?pr_number=7">'
@@ -1802,29 +1492,8 @@ BADGE = ('<!-- codesmith:footer -->\n---\n<a href="https://dashboardbackend.blac
 check(gate.posted_images("## TLDR\nNo visible surface.\n" + BADGE) == 0, "a bot footer badge counted as a posted image")
 check(gate.layout_only({"a.ts": "@@ -1 +1,2 @@\n-foo('a', b)\n+foo(\n+  \"a\", b,)", "b.ts": "@@ -1 +1 @@\n-x = 1\n+x = 2", "c.ts": "@@ -0,0 +1 @@\n+new", "d.png": None}) == ["a.ts"],
       "a file with a layout change alone is named, a real change and a new file are not")
-check(gate.check_phone_images("## TLDR\n" + BADGE) == [], "a bot footer badge owed a pr-evidence marker")
-check(gate.check_body(PASSING + "\n" + BADGE, HTML + '<img src="https://camo.githubusercontent.com/x" alt="Show it working">', 0) == [],
-      f"a bot footer badge failed a passing body: {gate.check_body(PASSING + chr(10) + BADGE, HTML, 0)}")
 check(gate.posted_images("## TLDR\n" + BADGE.replace("pr-comments-assets.blacksmith.sh", "example.com")) == 1,
       "an <img> from another host was skipped as a bot badge")
-check(len(gate.check_mobile("## Screenshots\n" + DESK + "\n## Verification runs\n" + CLIP)) == 2,
-      "desktop-only media must fail the mobile check for both screenshots and recordings")
-check(gate.check_mobile("## Screenshots\n" + DESK.replace("before and after", "before and after, phone") +
-                        "\n## Verification runs\n" + CLIP.replace("two rows open", "two rows open, phone")) == [],
-      "phone-named media must pass the mobile check")
-check(gate.check_mobile("No mobile surface: a desktop Chrome extension does not run in mobile Chrome.\n" + DESK + "\n" + CLIP) == [],
-      "a stated reason must pass the mobile check")
-for name, line, said in (("the whole line", PHONES_OK, ""), ("a named shift", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (taller headline)"), ""),
-                         ("a new screen", PHONES_OK.replace("moved: none", "moved: new screen"), ""), ("no line", "", "no 'Phones checked:' line"),
-                         ("a size left out", PHONES_OK.replace("320x568, ", ""), "sizes missing: 320x568"), ("one engine", PHONES_OK.replace("WebKit and ", ""), "both owed"),
-                         ("no tap", PHONES_OK.replace("96 taps", "0 taps"), "no control was tapped"), ("a failing row", PHONES_OK.replace("0 of 24", "2 of 24"), "2 failing"),
-                         ("no result", PHONES_OK.replace("0 of 24 rows failing; ", ""), "how many rows fail"), ("a shift nobody named", PHONES_OK.replace("moved: none", "moved: Pay moved 84px down (NOT NAMED)"), "nobody named why"),
-                         ("no comparison", PHONES_OK.replace("moved: none", "moved: not compared"), "not compared with main"),
-                         ("two simulators", "Phones checked: native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""), ("bold words", "**Phones checked:** native 375x667, 402x874; 31 taps; 0 failing; moved: none", ""),
-                         ("a text fault main has too", PHONES_OK.replace("moved: none", 'text faults from before: text on 2 lines inside its tag or button: "Save 50%"; moved: none'), ""), ("one simulator", "Phones checked: native 402x874; 31 taps; 0 failing; moved: none", "two simulator sizes")):
-    _phone_rows = gate.check_small_phones("## Screenshots\n" + DESK + "\n" + line + "\n")
-    check((_phone_rows == []) if not said else len(_phone_rows) == 1 and said in _phone_rows[0], f"small phones, {name}: {_phone_rows}")
-check(gate.check_small_phones("No mobile surface: an extension.\n" + DESK) == [] and gate.check_small_phones("No visible change.") == [], "a body with no phone surface owes no phone line")
 # Keys in the added lines: named by rule and file, the value never shown; a removed line and a clean PR owe nothing.
 if shutil.which("gitleaks"):
     _key = "ghp_" + "Qz7Lm2Xc9Vb4Nk8Rt5Wd1Yf6Hs3Pj0Ga2Ue7"
@@ -1844,23 +1513,7 @@ if shutil.which("gitleaks"):
     check("was not searched" in gate.secret_failures({"big.json": None}, _lost)[0], "a file nobody could read is a row")
     with patch.dict(os.environ, PATH="/nowhere"):
         check("were not searched" in gate.secret_failures({"a.ts": "@@ -0,0 +1 @@\n+x"})[0], "no gitleaks here is a row")
-_owed = ["Small phones: no 'Phones checked:' line; run it", "Small phones: 2 failing; run it"]
-check(gate.evidence_waiver(_owed, "", True) == (_owed, []), "his merge order covers neither a missing phones line nor a failing control")
-check(gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1900000000) == ([], _owed) and gate.result_rollout(_owed, "2026-12-01T00:00:00Z", 1, 1, 1) == (_owed, []),
-      "the small-phones line binds PRs opened after its landing")
-check(gate.check_mobile("## Summary\nNo visible change.") == [], "a body with no media needs no mobile evidence")
-
-# Phone images at phone width, sized by pr-evidence.py (2026-12-03: "the mobile ones are too wide").
-BARE = "## Screenshots\n![Before (main), phone 393 px](https://github.com/user-attachments/assets/a)\n"
-check(any(r.startswith("Phone images") for r in gate.check_phone_images(BARE + gate.EVIDENCE_MARK)),
-      "a bare full-width Markdown phone image must fail")
-check(any(r.startswith("Evidence:") for r in gate.check_phone_images(BARE)), "images without the pr-evidence marker must fail")
-SIZED = ('## Screenshots\n<img src="https://github.com/user-attachments/assets/a" width="300" alt="Before (main), phone">\n'
-         '<img src="https://github.com/user-attachments/assets/b" width="600" alt="Home, phone, before and after">\n' + gate.EVIDENCE_MARK)
-check(gate.check_phone_images(SIZED) == [], f"pr-evidence-sized phone images must pass: {gate.check_phone_images(SIZED)}")
-WIDE = SIZED.replace('width="300"', 'width="800"')
-check(any("over 400 px" in r for r in gate.check_phone_images(WIDE)), "a phone image at 800 px must fail")
-
+check(gate.evidence_waiver(["Small phones: 2 failing; run it"], "", True)[1] == [], "his merge order covers a control nobody can tap")
 
 # Evidence carries across catch-up commits once Simon ordered the PR merged (2026-12-08). Today's shapes: #1830 and
 # #1834 got one main merge after the order; #1833 a main merge, then a commit touching an e2e spec and an ADR.
@@ -1898,10 +1551,10 @@ verdict, why = gate.rerun_plan([_c("a" * 40), _c("v1" * 20)], "aaaaaaaaa", CARRY
 check(verdict == "RERUN" and "site/web/app/menu.tsx" in why, f"a product change after the last PASS carried: {why}")
 STALE = PASSING.replace("## Test matrix\n", "## Test matrix (head 26744a15c)\n", 1)
 CARRY_HEAD = "4a84eeef4e" + "0" * 30
-check(any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(STALE, HTML, 0, head=CARRY_HEAD)),
+check(any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(STALE, 0, head=CARRY_HEAD)),
       "a stale head with no merge order must still fail")
 check(not any(r.startswith("Test matrix: the heading names head") for r in gate.check_body(
-    STALE, HTML, 0, head=CARRY_HEAD, carry=lambda named: named.startswith("26744a15c"))),
+    STALE, 0, head=CARRY_HEAD, carry=lambda named: named.startswith("26744a15c"))),
       "#1833: evidence at the ordered head must carry to the catch-up head")
 check(gate.merge_ordered("o/r", 999999, root=tempfile.mkdtemp()) is False, "a PR with no logged merge order got a carry")
 
@@ -1969,7 +1622,7 @@ BACKFILL = ["supabase/functions/stripe-webhook/backfill.ts", "supabase/functions
 
 
 def limit_rows(body, changed=BACKFILL):
-    return [r for r in gate.check_body(body, HTML, 0, changed=changed) if "Platform limit" in r]
+    return [r for r in gate.check_body(body, 0, changed=changed) if "Platform limit" in r]
 
 
 check(limit_rows(PASSING) and "backfill.ts" in limit_rows(PASSING)[0],
@@ -2013,7 +1666,7 @@ def check_merge_word_waiver():
         body = PASSING.replace("| PASS |", f"| {verdict} |")
         if not media:
             body = "\n".join(l for l in body.splitlines() if not re.search(r"<img|<video|!\[|user-attachments", l))
-        return [m for m in gate.evidence_waiver(gate.check_body(body, HTML, 0), body, True)[0] if m.split(":")[0] in gate.EVIDENCE_ROWS]
+        return [m for m in gate.evidence_waiver(gate.check_body(body, 0), body, True)[0] if m.split(":")[0] in gate.EVIDENCE_ROWS]
     for media in (True, False):
         left = kept_after("FAIL", media)
         check(len(left) == 1 and "FAILED" in left[0], f"a merge order let a failed scenario pass (media {media}): {left}")
@@ -2030,95 +1683,6 @@ def check_merge_word_waiver():
 
 
 check_merge_word_waiver()
-
-# One current evidence set (references/screenshot-review.md): a body whose follow-up pushes stacked 3 evidence sets
-# (each a Verification runs section with its own video, then a Screenshots section) fails, naming the stacking.
-EVIDENCE_AT = PASSING.index(RUNS)
-ONE_SET = PASSING[EVIDENCE_AT:]
-STACKED = PASSING[:EVIDENCE_AT] + "\n".join(ONE_SET.replace("abc1234", sha).replace("1111-1111-1111-111111111111", sha + "-1111-1111")
-                                            for sha in ("aaa1111", "bbb2222", "abc1234"))
-stacked_rows = gate.check_body(STACKED, HTML, 0)
-check(any(m.startswith("Evidence set: 3 Screenshots and 3 Verification runs") for m in stacked_rows),
-      f"3 stacked evidence sets passed the one-set row: {stacked_rows}")
-check(any(m.startswith("Evidence set: 3 videos") for m in stacked_rows), f"3 stacked videos passed: {stacked_rows}")
-check(not [m for m in gate.check_body(PASSING, HTML, 0) if m.startswith("Evidence set")], "one evidence set failed")
-# Evidence posted as PR comments beside the body's set fails; minimized ones, other authors and plain review talk pass.
-MEDIA_URL = "https://github.com/user-attachments/assets/22222222-2222-2222-2222-222222222222"
-COMMENTS = [{"author": "simon", "isMinimized": False, "body": "Screenshots, head ba85802\n\n" + MEDIA_URL},
-            {"author": "simon", "isMinimized": False, "body": "Verification run, head ba85802\n\n" + MEDIA_URL},
-            {"author": "simon", "isMinimized": True, "body": "Evidence, head 1a98201\n\n" + MEDIA_URL},
-            {"author": "reviewer", "isMinimized": False, "body": "Screenshots of the bug I hit\n\n" + MEDIA_URL},
-            {"author": "simon", "isMinimized": False, "body": "Looks good, merging after CI."},
-            {"author": "simon", "isMinimized": False, "body": "Head 8e46e85. Before and after at phone width\n\n" + MEDIA_URL}]
-check(any(m.startswith("Evidence comments: 4 PR comments") for m in gate.check_evidence_comments(COMMENTS, "simon", PASSING)),
-      "evidence comments by our agents (one minimized) passed beside the body's set")
-check(any(m.startswith("Evidence comments: 1 PR comments") for m in gate.check_evidence_comments(COMMENTS[:1], "simon", "")),
-      "an evidence comment passed as a fallback while the body posts no evidence media")
-check(gate.check_evidence_comments(COMMENTS[3:5], "simon", PASSING) == [], "another author's evidence or plain talk failed")
-check(gate.check_evidence_comments(COMMENTS, {"claude-bot"}, PASSING) == [], "comments by another login counted as ours")
-# Every body image carries a width cap (Simon, 15 Dec 2026: "the images shouldn't be full width on mobile").
-DESK = '<img src="https://github.com/user-attachments/assets/4" alt="Admin table, desktop">'
-check(any(r.startswith("Image widths") and "full width" in r for r in gate.check_image_widths(DESK)),
-      "a desktop <img> with no width passed")
-check(any("1200 px" in r for r in gate.check_image_widths(DESK.replace("<img ", '<img width="1200" '))),
-      "a desktop image wider than 800 px passed")
-check(any("Markdown image" in r for r in gate.check_image_widths("![Admin table, desktop](https://h/a.png)")),
-      "a Markdown desktop image passed")
-check(gate.check_image_widths(DESK.replace("<img ", '<img width="800" ')) == [], "a desktop image at 800 px failed")
-check(gate.check_image_widths('<img src="https://h/p" alt="Card, phone">') == [],
-      "a phone image doubled check_phone_images' row")
-# BEFORE is the PR's original base, recorded once (Simon, 15 Dec 2026: "BEFORE must mean before this PR came about").
-BASE_SHA, PR_SHAS = "1a2b3c4d" + "0" * 32, ["9f8e7d6c" + "1" * 32, "5e4d3c2b" + "2" * 32]
-PINNED = f"BEFORE is main 1a2b3c4, AFTER is head 5e4d3c2.\n\n<!-- evidence-base: {BASE_SHA} -->\n"
-check(gate.check_before_base(PINNED, PR_SHAS) == [], f"BEFORE at the recorded base failed: {gate.check_before_base(PINNED, PR_SHAS)}")
-check(any("a commit of this PR" in r for r in gate.check_before_base(PINNED.replace("main 1a2b3c4", "main 9f8e7d6"), PR_SHAS)),
-      "a BEFORE shot from an earlier iteration of the PR passed")
-check(any("no <!-- evidence-base" in r for r in gate.check_before_base("BEFORE is main 1a2b3c4, AFTER is head 5e4d3c2.", PR_SHAS)),
-      "a BEFORE with no recorded evidence-base passed")
-check(any("differs from the recorded" in r for r in gate.check_before_base(PINNED.replace("main 1a2b3c4", "main 7777aaa"), PR_SHAS)),
-      "a BEFORE re-shot on a later base without a re-pin passed")
-check(any("evidence-base 9f8e7d6c" in r for r in gate.check_before_base(PINNED.replace(BASE_SHA, PR_SHAS[0]).replace("main 1a2b3c4", "main 9f8e7d6"), PR_SHAS)),
-      "an evidence-base marker naming a PR commit passed")
-check(gate.check_before_base("No visible surface: config only.", PR_SHAS) == [], "a body without BEFORE owed an evidence base")
-# Port parity (references/planning-and-tracking.md § Port parity): a PR whose title or brief names a port owes a
-# ## Parity table, one row per source state with a test and MATCH or a policy-linked CANT. The port-shaped fixture
-# mirrors a real Android-port PR body: a before/after ladder table, but no Parity section (10 Dec 2026).
-PORT_TITLE = "Android app: WebView host, store billing with a web pay page in the US, the iPhone port (one PR)"
-LADDER = ("## The pay ladder, iPhone and Android, step by step\n\n| Step | iPhone | Android before | Android after |\n"
-          "| --- | --- | --- | --- |\n| Outside the US | App Store plans | Play plans | Unchanged |\n"
-          "| Error copy | Could not load App Store plans | Could not load Google Play plans | Same line |\n\n")
-PORT_BODY = PASSING.replace("## Verification runs", LADDER + "## Verification runs", 1)
-check("Parity" in rows(gate.check_body(PORT_BODY, HTML, 0, title=PORT_TITLE)),
-      "a port PR with no ## Parity section passed the gate")
-check("Parity" not in rows(gate.check_body(PORT_BODY, HTML, 0, title="Fix the port lane registry")),
-      "a non-port title was held to the Parity section")
-check("Parity" in rows(gate.check_body(PASSING, HTML, 0, title="ABC-1 Billing", brief="Build the Android counterpart "
-                                                                                      "of the iPhone app.")),
-      "a port named only in the ticket or brief did not owe the Parity section")
-PARITY = ("## Parity\n\n| State | Source (iPhone) | Port (Android) | Test | Verdict |\n| --- | --- | --- | --- | --- |\n"
-          "| Plans load | `ios/Pay.swift:40` | `android/Pay.kt:31` | `PayTest.plansLoad` | MATCH |\n"
-          "| Store returns no plans | `ios/Pay.swift:88` | `android/Pay.kt:77` | `PayTest.noPlansRetries` | MATCH |\n"
-          "| Alternative billing notice | `ios/Pay.swift:120` | `android/Notice.kt:12` | `NoticeTest.shows` | CANT |\n\n"
-          "### Can't match, why\n\n- Alternative billing notice: the store requires its own dialog before an outside "
-          "payment, https://support.google.com/googleplay/android-developer/answer/15582165\n\n")
-FULL = PORT_BODY.replace("## Verification runs", PARITY + "## Verification runs", 1)
-check(gate.check_body(FULL, HTML, 0, title=PORT_TITLE) == [],
-      f"a port PR with a full parity table failed: {gate.check_body(FULL, HTML, 0, title=PORT_TITLE)}")
-gap = FULL.replace("`PayTest.noPlansRetries` | MATCH", "`PayTest.noPlansRetries` | GAP", 1)
-check(any("unexplained gap" in m for m in gate.check_body(gap, HTML, 0, title=PORT_TITLE)), "a GAP parity row passed")
-untested = FULL.replace("`PayTest.noPlansRetries`", "none", 1)
-check(any("no test" in m for m in gate.check_body(untested, HTML, 0, title=PORT_TITLE)), "a parity row with no test passed")
-unlinked = FULL.replace(", https://support.google.com/googleplay/android-developer/answer/15582165", "", 1)
-check(any("policy link" in m for m in gate.check_body(unlinked, HTML, 0, title=PORT_TITLE)),
-      "a CANT parity row with no policy link passed")
-check(any("no state rows" in m for m in gate.check_body(
-    FULL.replace(PARITY, PARITY.split("| Plans load")[0] + "\n", 1), HTML, 0, title=PORT_TITLE)),
-      "an empty parity table passed")
-check(all(gate.PORT_CLAIM.search(t) for t in ("Port iOS to Android", "porting the iPhone app", "Checkout: same as the "
-      "iOS app", "Make it like the iPhone app", "the Android counterpart"))
-      and not any(gate.PORT_CLAIM.search(t) for t in ("Retry: same as before", "Bump dev port to 3001",
-                                                      "Airport codes", "Ported the fix to main")),
-      "PORT_CLAIM matched a non-port title or missed a port one")
 
 # Missing, stale, empty, FIX and timed-out results are real failures, independent of other gate rows.
 for bad in (None, "", "Claude head abc1234: SHIP", "Claude head abc1234: SHIP\nOpenAI head deadbee: SHIP", "Claude head abc1234: SHIP\nOpenAI: SHIP",
@@ -2550,7 +2114,7 @@ def third_read_contract():
     for path in ('docs/authoring.md','tests/auth.test.ts'):
         seen=[]
         with patch.object(gate,'check_review',side_effect=lambda *args:seen.append(args[3]) or []):
-            gate.check_body('## Test matrix\nTier: standard\n## Review\n'+c,'',0,changed=[path])
+            gate.check_body('## Test matrix\nTier: standard\n## Review\n'+c,0,changed=[path])
         check(seen==[False],'third: docs/tests required both providers: '+path)
     sha='a'*40
     record={'number':7,'state':'open','head':{'sha':'b'*40},'created_at':'2000-01-01T00:00:00Z'}
@@ -2639,7 +2203,7 @@ def fixed_form_contract():
         check(gate.check_review(c+'\n'+o+'\n'+bad,HEAD,dual=True),'fixed: formatted canonical FIX was ignored')
     body='## Test matrix\nTier: standard\n'+matrix+'\n## Review\n'+c+'\n'+o
     with patch.object(gate,'check_fails_without',return_value=[]):
-        errors=gate.check_body(body,'<table></table>',0,head=None,sensitive=True)
+        errors=gate.check_body(body,0,head=None,sensitive=True)
     check(not any(e.startswith(('Review:','Test matrix: fixed form:','Test matrix: no count')) for e in errors),'fixed: canonical documented body failed its result rows: '+repr(errors))
     old_errors=gate.check_matrix_gaps('5 COVERED, 0 GAP')
     kept,notes=gate.result_rollout(old_errors,'2000-01-01T00:00:00Z',1700000000,1700000000)
@@ -2674,7 +2238,7 @@ def fixed_good_body_contract():
     matrix=matrix.replace('| Verdict |','| Verdict | Owner |').replace('|---|---|---|---|---|','|---|---|---|---|---|---|',1)
     matrix=matrix.replace('| COVERED |','| COVERED | |').replace('| NEEDS-DRIVING |','| NEEDS-DRIVING | test-driver |')
     body=section(PASSING,'Test matrix','## Test matrix\n'+matrix+'\n')
-    errors=gate.check_body(body,HTML,0,sensitive=True)
+    errors=gate.check_body(body, 0,sensitive=True)
     check(not errors,'fixed: complete documented new-generation body refused: '+repr(errors))
 
 
@@ -2694,7 +2258,7 @@ def fixed_form_as_written_contract():
     table='\n'.join([header,'|'+'---|'*len(names)]+rows)
     verdicts='\n## Review\nClaude reader: a head abc1234: SHIP; output: c.md\nOpenAI reader: b head abc1234: SHIP; output: o.md'
     def errors(matrix,tier='standard'):
-        found=gate.check_body('## Test matrix\nTier: '+tier+'\n'+matrix+verdicts,'<table></table>',0,sensitive=True)
+        found=gate.check_body('## Test matrix\nTier: '+tier+'\n'+matrix+verdicts,0,sensitive=True)
         return [e for e in found if e.startswith(('Review:','Test matrix: fixed','Test matrix: no count','Test matrix: the results'))]
     for tier in ('standard','deep (payment)'):
         check(not errors(line+'\n'+table,tier),'written: the documented form is refused on '+tier+': '+repr(errors(line+'\n'+table,tier)))
@@ -2731,10 +2295,8 @@ def test_main_cannot_pass_an_unjudged_or_flagged_head():
     from contextlib import redirect_stdout
     for state,want in [('clear',0),('hold',1),('review',1)]:
         with patch.object(sys,'argv',['pr-landing-gate.py','--repo','fixture/project','--pr','42']), \
-             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,False,(),'change','2026-12-01T00:00:00Z',{})), \
-             patch.object(gate,'fetch_comments',return_value=('author',[])),patch.object(gate,'gh_lines',return_value=[]), \
-             patch.object(gate,'viewer',return_value='author'),patch.object(gate,'check_body',return_value=[]), \
-             patch.object(gate,'check_evidence_comments',return_value=[]),patch.object(gate,'check_before_base',return_value=[]), \
+             patch.object(gate,'fetch',return_value=(PASSING,HTML,0,(),False,'a'*40,(),'2026-12-01T00:00:00Z',{})), \
+             patch.object(gate,'gh_lines',return_value=[]),patch.object(gate,'check_body',return_value=[]), \
              patch.object(gate,'merge_ordered',return_value=False),patch.object(gate,'carry_for',return_value=None), \
              patch.object(obligations,'product_gate_not_applicable',return_value='fixture'), \
              patch.object(finish_line_ledger,'merge_status',return_value=dict(state=state,reason='open point')), \
@@ -2771,7 +2333,7 @@ def test_a_member_suggestion_waits_for_his_word():
 
 
 def check_money_and_gate_lines():
-    """The Money line, the armed after-deploy check, the checked no-surface line and the bot footer (24 Dec 2026)."""
+    """The Money line, and the armed after-deploy check (24 Dec 2026)."""
     def patch_of(*added, removed=()):
         return "@@ -1 +1 @@\n" + "".join("-" + x + "\n" for x in removed) + "".join("+" + x + "\n" for x in added)
 
@@ -2826,49 +2388,11 @@ def check_money_and_gate_lines():
     check(not armed("", ("docs/a.md", "src/a.test.ts", ".github/workflows/ci.yml", ".claude/settings.json")),
           "a PR with no runtime effect was asked for a check")
 
-    claim = "## Screenshots\nNo visible surface: refactor only. Checked outputs: the settings page, identical\n"
-    surface = lambda patches, body=claim: gate.check_surface_claim(body, patches)  # noqa: E731
-    for name, patches in (("a template", {"mail/templates/a.html": patch_of("<b>Hi</b>")}),
-                          ("a style", {"web/a.css": patch_of("color: red;")}),
-                          ("UI words", {"web/a.tsx": patch_of('<p>Saved for later</p>')}),
-                          ("a server-sent answer", {"api/answer.py": patch_of('return "No seats left on that day"')}),
-                          ("a picture", {"web/public/hero.png": None})):
-        check(surface(patches) and gate.FALSE_SURFACE in surface(patches)[0], "a false no-surface line passed for " + name)
-    for name, patches in (("a rename in code", {"web/a.tsx": patch_of('const next = load(id);', removed=['const row = load(id);'])}),
-                          ("moved words", {"web/a.tsx": patch_of(removed=['<p>Saved for later</p>']),
-                                           "web/b.tsx": patch_of('<p>Saved for later</p>')}),
-                          ("metric math", {"api/rate.py": patch_of("rate = sales / max(walls, 1)")}),
-                          ("a log line", {"api/a.ts": patch_of('console.log("read all the rows now");')}),
-                          ("a lower-case query", {"api/a.py": patch_of('q = "select case when seen then the row from seats"')}),
-                          ("a check of a query", {"ops/a.sqlcheck.ts": patch_of('it("members who were seen stay quiet", run);')}),
-                          ("a test only", {"web/a.test.tsx": patch_of('<p>Saved for later</p>')})):
-        check(not surface(patches), f"a true no-surface line failed for {name}: {surface(patches)}")
-    answer = {"api/answer.ts": patch_of('return "No seats left on that day";')}
-    named = claim + "Not shown to anyone: api/answer.ts (only the retry queue reads it)\n"
-    check(not surface(answer, named), "a named server string still failed")
-    check(surface(answer, claim + "Not shown to anyone: other.ts (only the retry queue reads it)\n"), "naming another file cleared it")
-    check(surface({"web/a.tsx": patch_of('<p>Saved for later</p>')},
-                  claim + "Not shown to anyone: web/a.tsx (only the retry queue reads it)\n"), "a UI file was named away")
-    check(not surface(answer, "## Screenshots\n<img src=\"https://example.com/a.png\">\n"), "posted pictures were judged a claim")
-    check(surface(answer, "## Screenshots\nsee runs\n\n## Verification runs\nDoes not apply: no journey of a person changed\n")[0]
-          .startswith("Verification runs:"), "the claim under Verification runs was not read")
-
-    # A CI bot's footer at the end of the last section is no picture of the change.
-    bare_claim = PASSING.split("## Screenshots")[0].split("## Verification runs")[0] + "## Screenshots\nNo visible surface: refactor.\n"
-    rows = check_body_with_real_html(bare_claim + "\n" + BADGE, HTML, 0, sensitive=False)
-    check(any(r.startswith("Screenshots: a no-surface") for r in rows), f"the bot footer counted as a picture: {rows}")
-    check(not any(r.startswith("Verification runs: no scenario") for r in rows), "the bot footer made the change visible")
-
-    whole = lambda **kw: check_body_with_real_html(  # noqa: E731
-        PASSING, HTML, 0, changed=("web/app/paywall/card.tsx",), **kw)
+    whole = lambda **kw: check_body_unrolled(PASSING, 0, changed=("web/app/paywall/card.tsx",), **kw)  # noqa: E731
     rows = whole(patches=copy)
     check(any(r.startswith("Money:") for r in rows), "the body check does not ask for the Money line")
     check(not any(r.startswith("Money:") for r in whole()), "a caller with no diff was asked for a Money line")
-    rows = check_body_with_real_html(bare_claim + "Checked outputs: the settings page, identical\n", HTML, 0,
-                                     sensitive=False, patches={"web/a.tsx": patch_of('<p>Saved for later</p>')})
-    check(any(gate.FALSE_SURFACE in r for r in rows), f"the body check does not read a no-surface line against the diff: {rows}")
-
-    new = ["Money: x", "After-deploy check: y", "Screenshots: " + gate.FALSE_SURFACE + ": z"]
+    new = ["Money: x", "After-deploy check: y"]
     old_kept, old_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1900000000)
     check(old_kept == [] and old_notes == new, "an older PR is bound by the new rows")
     fresh_kept, fresh_notes = gate.result_rollout(new, "2026-12-01T00:00:00Z", 1, 1, 1)
@@ -2888,11 +2412,9 @@ def check_money_and_gate_lines():
     import obligations
     out, opened = io.StringIO(), []
     with patch.object(sys, "argv", ["pr-landing-gate.py", "--repo", "fixture/project", "--pr", "42"]), \
-         patch.object(gate, "fetch", return_value=(PASSING, HTML, 0, (), False, "a" * 40, False, (), "change",
+         patch.object(gate, "fetch", return_value=(PASSING, HTML, 0, (), False, "a" * 40, (),
                                                    "2026-12-01T00:00:00Z", {})), \
-         patch.object(gate, "fetch_comments", return_value=("author", [])), patch.object(gate, "gh_lines", return_value=[]), \
-         patch.object(gate, "viewer", return_value="author"), patch.object(gate, "check_body", return_value=["Money: none"]), \
-         patch.object(gate, "check_evidence_comments", return_value=[]), patch.object(gate, "check_before_base", return_value=[]), \
+         patch.object(gate, "gh_lines", return_value=[]), patch.object(gate, "check_body", return_value=["Money: none"]), \
          patch.object(gate, "merge_ordered", return_value=True), patch.object(gate, "carry_for", return_value=None), \
          patch.object(gate, "result_rollout", side_effect=lambda m, c: (m, [])), \
          patch.object(gate, "finish_line_failures", return_value=[]), \
@@ -2908,23 +2430,21 @@ def test_a_text_is_checked_before_it_is_posted_and_nothing_is_recorded():
     import io
     from contextlib import redirect_stdout
     import obligations
-    for rows, code, said in ((["TLDR: no table"], 1, "TEXT NEEDS TLDR: no table"), ([], 0, "ready to post")):
+    for rows, code, said in ((["Prod data: no verdict"], 1, "TEXT NEEDS Prod data: no verdict"), ([], 0, "ready to post")):
         out, seen = io.StringIO(), []
         with tempfile.TemporaryDirectory() as folder:
             Path(folder, "body.md").write_text("the new text " * 30)
             with patch.object(sys, "argv", ["pr-landing-gate.py", "--repo", "fixture/project", "--pr", "42", "--body", folder + "/body.md"]), \
-                 patch.object(gate, "fetch", return_value=("posted", "", 0, (), False, "a" * 40, False, (), "change", "2026-12-01T00:00:00Z", {})), \
-                 patch.object(gate, "fetch_comments", return_value=("author", [])), patch.object(gate, "gh_lines", return_value=[]), \
-                 patch.object(gate, "viewer", return_value="author"), patch.object(gate, "rendered", return_value="<p>shown</p>"), \
-                 patch.object(gate, "check_body", side_effect=lambda body, html, *a, **k: seen.append((body, html)) or list(rows)), \
-                 patch.object(gate, "check_evidence_comments", return_value=[]), patch.object(gate, "check_before_base", return_value=[]), \
+                 patch.object(gate, "fetch", return_value=("posted", "", 0, (), False, "a" * 40, (), "2026-12-01T00:00:00Z", {})), \
+                 patch.object(gate, "gh_lines", return_value=[]), patch.object(gate, "rendered", return_value="<p>shown</p>"), \
+                 patch.object(gate, "check_body", side_effect=lambda body, *a, **k: seen.append(body) or list(rows)), \
                  patch.object(gate, "merge_ordered", return_value=False), patch.object(gate, "carry_for", return_value=None), \
                  patch.object(gate, "result_rollout", side_effect=lambda m, c: (m, [])), \
                  patch.object(gate, "finish_line_failures", return_value=[]), patch.object(gate, "his_word_failures", return_value=[]), \
                  patch.object(gate, "record_result", side_effect=AssertionError("recorded")), \
                  patch.object(obligations, "product_gate", side_effect=AssertionError("a plan was started")), redirect_stdout(out):
                 got = gate.main()
-        check(got == code and said in out.getvalue() and seen == [("the new text " * 30, "<p>shown</p>")], f"--body: {got} {out.getvalue()} {seen}")
+        check(got == code and said in out.getvalue() and seen == ["the new text " * 30], f"--body: {got} {out.getvalue()} {seen}")
 
 
 test_a_text_is_checked_before_it_is_posted_and_nothing_is_recorded()
@@ -2953,7 +2473,7 @@ def test_a_stacked_pr_is_judged_on_its_own_files():
              patch.object(gate, "gh_lines", side_effect=lines), patch.object(gate, "ships_native_app", return_value=False), \
              patch.object(gate, "reaches_installed_builds", side_effect=lambda changed, *a: sorted(changed)):
             got = gate.fetch("fixture/project", 42)
-        return got[3], got[7], got[4], sorted(got[10]), [a for a in asked if "/compare/" in a]
+        return got[3], got[6], got[4], sorted(got[8]), [a for a in asked if "/compare/" in a]
     own = ["bot/wishes.py"]
     check(files_of() == (own, own, own, own, ["repos/fixture/project/compare/main..." + end for end in ("b" * 40, "feature%2Fbase")]), f"a stacked PR kept its base's files: {files_of()}")
     everything = (listed, listed, sorted(listed), sorted(listed))

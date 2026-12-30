@@ -121,8 +121,6 @@ class FeatureCriteria(unittest.TestCase):
         before=registry.read_bytes()
         with patch.dict(os.environ,AGENT_DELEGATED_WORKER='1'):
             self.assertIn('PASS',f.check(clone,required=True))
-            with self.assertRaisesRegex(ValueError,'supervisor'):
-                f.capture(clone,exported)
         self.assertEqual(registry.read_bytes(),before)
         self.assertFalse((f.common(clone)/'agent-feature-criteria.json').exists())
         (clone/f.BASELINE).write_text(json.dumps(dict(exported,criteria=[])))

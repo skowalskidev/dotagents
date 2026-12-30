@@ -87,15 +87,15 @@ def test_helper() -> None:
           'an agent verdict keeps all reason text, line breaks and structured evidence')
 
     os.environ["CLAUDE_HAIKU_JUDGE"] = "off"
-    v = hj.judge("learning-go", {"messages": ["go"]})
+    v = hj.judge("status-only", {"messages": ["go"]})
     check(v["ok"] is None and v["source"] == "off", "CLAUDE_HAIKU_JUDGE=off returned a verdict")
     os.environ["CLAUDE_HAIKU_JUDGE"] = "on"
     check(hj.judge("no-such-kind", {})["ok"] is None, "an unknown kind returned a verdict")
 
     os.environ["CLAUDE_HAIKU_JUDGE_STUB"] = str(STUB)
-    stub({"learning-go": {"ok": True, "reason": "said go"}, "status-only:rename": {"ok": False, "reason": "work"},
+    stub({"status-only:rename": {"ok": False, "reason": "work"},
           "status-only": {"ok": True, "reason": "status"}, "decision-bind": "timeout", "decision-extract": "error"})
-    check(hj.judge("learning-go", {"messages": ["go"]}) == {"ok": True, "reason": "said go", "source": "stub"},
+    check(hj.judge("status-only", {"messages": ["go"]}) == {"ok": True, "reason": "status", "source": "stub"},
           "a stub verdict was not returned as is")
     check(hj.judge("status-only", {"messages": ["rename the button"]})["ok"] is False,
           "a kind:<substring> stub entry did not take precedence")
@@ -147,9 +147,9 @@ def test_helper() -> None:
           "the verdict log misses a row or a field")
 
     # CLI exit codes: 0 ok, 1 not ok, 3 no verdict.
-    stub({"learning-go": {"ok": True, "reason": "go"}, "status-only": {"ok": False, "reason": "work"},
+    stub({"secret-output": {"ok": True, "reason": "go"}, "status-only": {"ok": False, "reason": "work"},
           "decision-extract": "error"})
-    for kind, want in (("learning-go", 0), ("status-only", 1), ("decision-extract", 3)):
+    for kind, want in (("secret-output", 0), ("status-only", 1), ("decision-extract", 3)):
         p = subprocess.run([sys.executable, str(ROOT / "bin" / "haiku_judge.py"), "ask", kind], input="{}",
                            text=True, capture_output=True, env=judged_env())
         check(p.returncode == want, f"`haiku_judge.py ask {kind}` exited {p.returncode}, want {want}")
@@ -231,77 +231,10 @@ def test_work_resource() -> None:
     check('"deny"' in out, "a fact rule (model-API shell call) was cleared by the Haiku step")
 
 
-# ------------------------------------------------------------------ intent-ledger: learning go and status-only stops
-
-def test_intent_ledger() -> None:
-    base = TMP / "ledger"
-    home, repo = base / "home", base / "repo"
-    home.mkdir(parents=True)
-    repo.mkdir()
-    subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
-    (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-    env = judged_env({"HOME": str(home), "AGENT_HOME": str(ROOT), "AGENT_INTENT_LEDGER": "on",
-                      "CLAUDE_PROJECT_DIR": str(repo), "CLAUDE_CODE_SESSION_ID": "judge-test",
-                      "CLAUDE_HAIKU_JUDGE_HOME": str(home / ".agents")})
-    hook = HOOKS / "intent-ledger.sh"
-    transcript = base / "t.jsonl"
-    transcript.write_text("")
-
-    def invoke(mode, prompt=None, active=False):
-        payload = {"cwd": str(repo), "session_id": "judge-test", "stop_hook_active": active,
-                   "transcript_path": str(transcript), "background_tasks": [], "last_assistant_message": "Done."}
-        if prompt is not None:
-            payload["prompt"] = prompt
-        r = subprocess.run(["bash", str(hook), mode], input=json.dumps(payload), text=True, capture_output=True,
-                           cwd=repo, env=env)
-        check(r.returncode == 0, "ledger hook failed: " + r.stderr)
-        return r.stdout
-
-    def note(kind, body, extra=None):
-        scratch = base / f"{kind}.md"
-        scratch.write_text(body)
-        return subprocess.run(["bash", str(hook), "note", kind, str(scratch)], text=True, capture_output=True,
-                              cwd=repo, env={**env, **(extra or {})})
-
-    stub({"learning-go:self imrpove": {"ok": True, "reason": "asks to update config from learnings"},
-          "learning-go:go\\n2 yes": {"ok": True, "reason": "go on its own line"},
-          "learning-go:go ahead and merge": {"ok": False, "reason": "aimed at merging"},
-          "status-only:whats the status": {"ok": True, "reason": "a status question"},
-          "status-only": {"ok": False, "reason": "new work"}})
-    invoke("submit", "Build the importer.")
-    note("reconcile", "- Built.\n- each other ask: done, verified\n- remaining asks: none open")
-    time.sleep(1.1)
-    invoke("submit", "ensure at the end you upfate the config based on learnings ... self imrpove")
-    check(note("learning", "session learning: done").returncode == 0,
-          "the typo'd explicit learning request was refused as Simon's go")
-    # A done note's go stands until a skip note (intent-ledger.sh learning_state), so each refusal
-    # check below starts after a skip, where only the judge can open the next note.
-    check(note("learning", "session learning: skipped").returncode == 0, "a skip under a standing go was refused")
-    time.sleep(1.1)
-    invoke("submit", "go ahead and merge #12")
-    check(note("learning", "session learning: done").returncode != 0, "'go ahead and merge' counted as a learning go")
-    time.sleep(1.1)
-    invoke("submit", "go\n2 yes tour-prices-ahead are you sure\n3 yes\n4 yes")
-    check(note("learning", "session learning: done").returncode == 0, "the multi-line go was refused")
-    check(note("learning", "session learning: skipped").returncode == 0, "a skip under a standing go was refused")
-    time.sleep(1.1)
-    invoke("submit", "ensure you learn from this, self imrpove")
-    stub({"learning-go": "timeout"})
-    check(note("learning", "session learning: done").returncode != 0,
-          "with no verdict a non-bare request counted as a go: the fallback must be the keyword rule")
-    time.sleep(1.1)
-    invoke("submit", "go")
-    check(note("learning", "session learning: done").returncode == 0,
-          "with no verdict a bare go was refused: the keyword fallback must still pass it")
-
-    check('"block"' not in invoke("stop"), "ledger Stop must be silent")
-
-
 def main() -> int:
     os.environ["CLAUDE_HAIKU_JUDGE_HOME"] = str(TMP / "home")
     try:
-        for t in (test_helper, test_secret_echo, test_process_kill, test_work_resource,
-                  test_intent_ledger):
+        for t in (test_helper, test_secret_echo, test_process_kill, test_work_resource):
             try:
                 t()
             except Exception as exc:  # a crash is a failure with its name, not a silent pass

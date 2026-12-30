@@ -7,7 +7,7 @@
   noticed.py line                     the misses of the last recorded day in one line; nothing when all hold
 
 A check that a script ran says nothing about its outcome (24 Dec 2026: about three of four real-use checks counted only
-that). Each number here is read from what reached him, through the parser that already owns it: reply length and his part
+that). Each number here is read from what reached him, through the parser that already owns it: reply length
 (reply_shape.py), links (bin/reference_links.py), asks he typed again (kpi.py), merges he ordered
 and merge orders that got no row (decision_ledger.py, over the chats ask_audit.py lists) and the machine a worker started
 on (the placement rows). Only counts are stored, never his words.
@@ -29,7 +29,7 @@ KEEP_DAYS = 14
 ORDER_LATE_S = 2 * 3600  # a merge he ordered and still waits for; the slowest of 26 took 3 h 21 min
 ORDER_SETTLE_S = 600  # a message this fresh may still wait for its hook's worker to write the row
 # result -> (its name for a reader, the share or count that may miss it)
-LIMITS = {"long-replies": ("replies over the length he set", 0.05), "long-answers": ("answers to him over 120 words", 0.10), "part-missing": ("replies that do not open with what he has to do", 0.02), "missing-links": ("replies with an item that has no link", 0.02),
+LIMITS = {"long-answers": ("answers to him", 0), "missing-links": ("replies with an item that has no link", 0.02),
           "asked-again": ("asks he had to type again", 0.02), "late-merges": ("merges he ordered, repeated or open over 2 h", 0),
           "lost-orders": ("merge orders he typed that left no row", 0),
           "open-records": ("open asks, follow-ups and promises without an owner, without a deadline or past it, or closed without proof", 0),
@@ -96,20 +96,19 @@ def trim_shown(now):
 
 
 def replies(days, now, kept=None):
-    """(long, with a missing link, without his part first, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
+    """(with a missing link, all): the replies to prompts he typed. `kept` collects which ones, without any words."""
     import reply_shape
     since = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now - days * DAY))
-    rows = [row for found in reply_shape.replay(days, since)[2].values() for row in found]
+    rows = [row for found in reply_shape.replay(days, since).values() for row in found]
     refs, shown = guard().bare_references, shown_links(now - days * DAY - SHOWN_S)
-    found = [dict(at=at, chat=chat, long=wrong.get("long", ""), part="part" in wrong, unlinked=still_bare(refs(reply), chat, epoch(at), shown))
-             for at, reply, prompt, chat in rows for wrong in [reply_shape.problems(reply, prompt)]]
+    found = [dict(at=at, chat=chat, unlinked=still_bare(refs(reply), chat, epoch(at), shown)) for at, reply, _, chat in rows]
     if kept is not None:
-        kept += sorted((row for row in found if row["long"] or row["unlinked"] or row["part"]), key=lambda row: row["at"])
-    return sum(bool(row["long"]) for row in found), sum(bool(row["unlinked"]) for row in found), sum(row["part"] for row in found), len(found)
+        kept += sorted((row for row in found if row["unlinked"]), key=lambda row: row["at"])
+    return sum(bool(row["unlinked"]) for row in found), len(found)
 
 
 def save_list(kept, now):
-    """Which replies they were: time, chat, how long, which items had no link. Private to this machine and never his words."""
+    """Which replies they were: time, chat, which items had no link. Private to this machine and never his words."""
     path = list_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(mode=0o600)
@@ -233,10 +232,10 @@ def misjudged_runs(days, now):
 
 
 def long_answers(days, now):
-    """(over the cap, all, their median) of the closing messages that answered him, dictated prompts included."""
+    """(0, all, their median) of the closing messages that answered him, dictated prompts included. No length is wrong by itself."""
     import reply_shape
     words = sorted(w for _, kind, w in reply_shape.recent_closings(days, now)[1] if kind == "answer")
-    return sum(w > reply_shape.BODY_WORDS for w in words), len(words), {"median": words[len(words) // 2] if words else 0}
+    return 0, len(words), {"median": words[len(words) // 2] if words else 0}
 
 
 def open_records(days, now):
@@ -267,16 +266,8 @@ def measure(days=1, now=None, kept=None):
         for extra in more:
             row.update(extra, holds=row["holds"] and extra.get("median", 0) <= ANSWER_MEDIAN)
         out.append(row)
-    shown = []
-
-    def read_replies(index):
-        if not shown:
-            shown.append(replies(days, now, kept))
-        return shown[0][index], shown[0][-1]
-    add("long-replies", lambda: read_replies(0))
     add("long-answers", lambda: long_answers(days, now))
-    add("missing-links", lambda: read_replies(1))
-    add("part-missing", lambda: read_replies(2))
+    add("missing-links", lambda: replies(days, now, kept))
     add("asked-again", lambda: asked_again(days, now))
     add("late-merges", lambda: late_merges(days, now))
     add("lost-orders", lambda: lost_orders(days, now, kept))
@@ -327,11 +318,12 @@ def record(rows, now=None):
 def text(row):
     if row.get("unread"):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
-    median = f", median {row['median']} words" if "median" in row else ""
+    if "median" in row:
+        return f"{LIMITS[row['result']][0]}: {row['total']}, median {row['median']} words"
     parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n and k != 'dropped')
     if row['result'] == 'open-records':
         parts += f", {row.get('parts', {}).get('dropped', 'unread')} dropped, {row.get('dated', 'unread')} dated"
-    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{median}{parts}"
+    return f"{LIMITS[row['result']][0]}: {row['missed']} of {row['total']}{parts}"
 
 
 def last_day(now):

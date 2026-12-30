@@ -98,18 +98,11 @@ PR, original merge SHA and, for batched releases, `production_deployment.sha`. T
 GitHub reader confirms the production deployment ID, exact promoted SHA, success time and containment of
 the merged change. The observer computes the verdict from the measured value. A provider without a verified
 deployment adapter remains outstanding with the smoke owner. `obligations.py product-observe` uses
-the same checks as the background reader. For a PR already open when this requirement first shipped,
-include its number as `existing_pr` in the plan. The reader verifies its creation time, repository, branch,
-base and head against the native provider and the first confirmed config push. It still requires actual CI
-and post-deploy measurements. The KPI marks that generation late and preserves the missing upfront credit.
-Recovery of an external merge also retains its missing upfront history.
+the same checks as the background reader. A plan written after the work had begun
+is taken and counted as late; the KPI keeps the missing upfront credit.
 
-For config landings, put `Acceptance:` JSON in the commit body, one row per criterion, naming
-`id`, `catalog`, `test`, `isolation_test`, `signal`, an allowlisted native `source`, a
-read-only scalar `check`, cadence and deadline. The check names `where`, `field`, `op: eq|ge|le` and
-`value`; it never executes a command. `catalog` is the exact contract criterion owning the assertion test; optional `isolation_catalog`
-names a different criterion owning the isolation test. A named PASS on the validated tree is required; a zero exit with no criterion verdict fails.
-The lander arms observations from the native log’s EOF. Source rotation and missing events remain
+A config landing whose commit text has an `Observe: <what to watch, by when>` line waits for somebody to see it in real use; any
+other landing is read by the next full suite on main (`bin/outcome_verification.py`). Source rotation and missing events remain
 unknown until verified; the KPI keeps missing or overdue evidence in its denominator.
 
 **Keep each original PR’s observation open across every merge path:** single, batch,

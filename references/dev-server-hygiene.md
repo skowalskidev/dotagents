@@ -983,8 +983,7 @@ verify it's gone by checking the port rather than by trusting the kill, and swee
 own. Not restated here.
 
 **The MECHANICS live here**, because they are deep how-to and this file already owns process-group
-teardown and signal discipline. They moved out of the always-on rule, which was at 69,993 bytes of a
-70,000 ceiling and could not afford to carry them.
+teardown and signal discipline.
 
 **DO prefer on-demand / event-driven over always-on.** An idle CPU-burning daemon is rarely right;
 reach for a hook, a manual command, or a session-start check instead.
