@@ -625,7 +625,7 @@ def cmd_auto(args):
     print('measured after %ss: free %s -> %s GiB, swap paging %s -> %s MiB/s: %s' % (
         t['park_settle_s'], before.get('free_gib'), after.get('free_gib'), before.get('swap_io_mib_s'),
         after.get('swap_io_mib_s'), decision))
-    if decision == 'revert':
+    if decision == 'revert' and not getattr(args, 'room', False):  # a step without room says nothing about the pressure line
         # Go back on the POLICY, not the sessions: relaunching them under pressure would add the memory back.
         # Park less eagerly next time (double the idle bar); the parked sessions stay resumable on demand.
         new = int(t['park_idle_min']) * 2

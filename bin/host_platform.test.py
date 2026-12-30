@@ -63,6 +63,19 @@ class CpuHardwareTests(unittest.TestCase):
 
 
 class HostPlatformTests(unittest.TestCase):
+    def test_upkeep_waits_for_simons_share_in_its_own_program_and_no_longer_than_asked(self):
+        import host_platform as hp, machine_allocator
+        clock = [0.0]
+        for short_for, seconds, waited, free in ((0, 60, 0, True), (50, 60, 60, True), (999, 60, 60, False), (999, 0, 0, False)):
+            clock[0] = 0.0
+            with patch.object(hp.platform, 'system', return_value='Darwin'), patch.dict(os.environ, AGENT_STEP_ASIDE=''), \
+                    patch.object(machine_allocator, 'share_short', side_effect=lambda: 'short' if clock[0] < short_for else None), \
+                    patch('time.monotonic', side_effect=lambda: clock[0]), patch('time.sleep', side_effect=lambda s: clock.__setitem__(0, clock[0] + s)), \
+                    patch.object(hp.os, 'setpriority') as background, patch.object(hp.subprocess, 'run') as child, contextlib.redirect_stderr(io.StringIO()):
+                self.assertEqual((hp.step_aside('clean-up', seconds), clock[0]), (free, waited))
+            background.assert_called_once()
+            child.assert_not_called()  # a child would go on waiting after its caller was ended
+
     def test_quota_windows_and_identity_remain_paired_during_a_switch(self):
         import host_platform as hp
         import quota_resume as q

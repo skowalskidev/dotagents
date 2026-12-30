@@ -264,12 +264,12 @@ ten past runs of its kind on that machine (`finish_time.need`), a careful first 
 what runs and what those before it in the line need, and on the Mac beside 4 GiB and 2 cores kept for him (`HIS_SHARE`). While the
 kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
 The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself for up to
-an hour. A run always starts in the end: number 1 at once; the first of the line when nothing else runs, on the Mac after 15 minutes at
-the latest; and each hour of waiting counts one level. Lack of room parks idle chats (`session_park.py auto --room`), never a working
+an hour. One that gives up or is killed while it waits has its place back when it asks again within five minutes. A run always starts in the end: number 1 at once; the first of the line when nothing else runs, on the Mac after 15 minutes at
+the latest; and each hour of waiting counts one level. Lack of memory (not of cores) parks idle chats (`session_park.py auto --room`), never a working
 one. Reserving before the start is what Kubernetes, Slurm and Bazel do
 ([requests](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/),
 [system-reserved](https://kubernetes.io/docs/tasks/administer-cluster/reserve-compute-resources/)). TEST: `local-capacity.test.py RoomTests`.
-Our own upkeep (clean-up, repairs, learning) waits while his share is short, an hour at most, and then runs in the background class
+Our own upkeep (clean-up, repairs, learning) waits while his share is short, an hour at most and before it takes the machine's cleanup turn, and then runs in the background class
 (`host_platform.step_aside`). A running step is never stopped or paused for memory. TEST: `local-capacity.test.py MachineSaysNoTests` (the fix for one simulator
 kept off all night at swap 91% and level warn, 2026-12-29, and for work that waited behind our own lines while the machine had
 room, 2026-12-30). `jobs` gives a build on a dedicated machine (`machine_allocator.py profile --name <n> --dedicated on`) all its cores.

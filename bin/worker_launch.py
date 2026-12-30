@@ -360,6 +360,10 @@ def place_worker_once(args, boundary):
         for provider in providers:
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
+            named = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
+            if not result['placements'] and named and (override_reason(args, named) or not any(
+                    loads.get(m['name']) for m in machines if m is not named)):   # no other machine answers: the named one takes it
+                result = machine_allocator.place([named], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))

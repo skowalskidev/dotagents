@@ -465,14 +465,22 @@ def _mac_cpu():
     return idle, swap_rate_mib_s(pages, swap_pages(), time.monotonic() - start)
 
 
-def step_aside(what, minutes=60):
-    """Our own upkeep on the Mac he works at: it waits while his share is short (machine_allocator.share_short), an hour at the longest,
-    and then runs in the background class, for the processor and the disk. Nothing on another system."""
-    if platform.system() == 'Darwin' and os.environ.get('AGENT_STEP_ASIDE') != 'off':
-        subprocess.run([sys.executable, str(Path(__file__).with_name('local-capacity.py')), 'background-wait', '--share', '--what', what,
-                        '--max-min', str(minutes)], stdout=subprocess.DEVNULL, check=False)
-        os.setpriority(4, 0, 0x1000)  # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: setpriority(2)
-
+def step_aside(what, seconds=3600):
+    """Our own upkeep on the Mac he works at: it waits while his share is short (machine_allocator.share_short), `seconds` at the longest,
+    and then runs in the background class, for the processor and the disk. Nothing on another system. Returns whether his share is
+    free now. The wait is in this program, so it ends with it."""
+    if platform.system() != 'Darwin' or os.environ.get('AGENT_STEP_ASIDE') == 'off':
+        return True
+    import machine_allocator
+    import time
+    until, told = time.monotonic() + seconds, False
+    while (why := machine_allocator.share_short()) and (left := until - time.monotonic()) > 0:
+        if not told:
+            print('%s waits: %s; up to %d min' % (what, why, round(seconds / 60)), file=sys.stderr, flush=True)
+        told = True
+        time.sleep(min(30, left))
+    os.setpriority(4, 0, 0x1000)  # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: setpriority(2)
+    return not why
 
 def _psi_10(resource, line=0):
     """Linux pressure stall information: % of the last 10 s at least one task waited on `resource` (cpu or memory),

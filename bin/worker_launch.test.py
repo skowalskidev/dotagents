@@ -831,6 +831,15 @@ for remote in ('server', 'second-server'):
                   f'alias/path {alias}/{path}: {result}')
 registry.write_text(json.dumps({'machines':fleet}))
 
+# Normal work named onto the Mac starts there when no server answers, and not when one does.
+for server, starts in ((None, True), (loads['server'], False)):
+    state, run = fake_hc(True)
+    with mock.patch.object(alloc, 'live_loads', return_value=({'mac': dict(loads['mac']), 'server': server}, [])), \
+            mock.patch.object(alloc, 'apply_reservations'), mock.patch.object(alloc, '_held', return_value=[]), \
+            mock.patch.object(alloc, 'reserve'):
+        rc, result = worker_launch.launch(args('here'), run=run, sleep=lambda s: None)
+    check((rc == 0 and len(state['runs']) == 1) == starts, f'named onto the Mac, server {bool(server)}: {result}')
+
 # With the remote in setup, a Mac at its critical level still takes the work; what an offline one could do waits, and says so.
 for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (fleet[1], None)):
     registry.write_text(json.dumps({'machines': [fleet[0], remote]}))

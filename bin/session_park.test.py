@@ -132,8 +132,9 @@ class LoopTests(unittest.TestCase):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}
         calm = {'swap_io_mib_s': 0.0, 'free_gib': 9}
         with mock.patch.object(park, 'pressure_reason', return_value=''):
-            _, run = self.run_auto(calm, {'swap_io_mib_s': 0.0, 'free_gib': 9.5}, [row], mock.Mock(room=True))
+            _, run = self.run_auto(calm, calm, [row], mock.Mock(room=True))
         self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
+        self.assertEqual(self.tune, [], 'each step without room doubled the idle bar, until nothing was parked any more')
 
     def test_pressure_parks_records_resume_and_keeps_when_memory_returns(self):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}

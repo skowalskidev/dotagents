@@ -108,6 +108,7 @@ class GateError(Exception):
 class Busy(GateError):
     """Deferred, exit 75. `kind` names a cap refusal and `first` what runs before it, for the log row."""
     kind = first = None
+    memory = False  # what is missing is memory
     wait_kind = None
 
     def waiting(self, kind):
@@ -1091,13 +1092,11 @@ def admission_guard(what):
 BACKGROUND_RECHECK_SECONDS = 180
 
 
-def background_wait(what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, waits_dir=None, share=False):
+def background_wait(what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep=time.sleep, waits_dir=None):
     """Hold background work (a config suite) while his sleep order holds this machine, with a wait beacon (bin/wait_beacon.py);
-    Busy once max_seconds pass. With `share`, our own upkeep: also while the Mac he works at is short of his share, and it goes on
-    once max_seconds pass. Returns True when it waited."""
+    Busy once max_seconds pass. Returns True when it waited."""
     import machine_allocator
-    asleep = lambda: machine_allocator.quiet_active(machine_allocator.read_hold())  # noqa: E731
-    quiet = lambda: "machine quiet by verified sleep order" if asleep() else share and machine_allocator.share_short()  # noqa: E731
+    quiet = lambda: "machine quiet by verified sleep order" if machine_allocator.quiet_active(machine_allocator.read_hold()) else None  # noqa: E731
     reason, start = quiet(), time.monotonic()
     if not reason:
         return False
@@ -1106,8 +1105,6 @@ def background_wait(what, max_seconds, recheck=BACKGROUND_RECHECK_SECONDS, sleep
         while reason := quiet():
             beacon.beat(reason)
             left = max_seconds - (time.monotonic() - start)
-            if left <= 0 and share and not asleep():
-                break
             if left <= 0:
                 raise Busy("%s deferred: %s; gave up after %d min" % (what, reason, round(max_seconds / 60)))
             sleep(min(recheck, left))
@@ -2533,41 +2530,56 @@ def used_by(pids):
 
 
 def rooms(root, own=None):
-    """The other runs that ask or run now. A record whose program ended is removed. Call under `locked`."""
+    """The other runs that ask or run now. A record whose program ended is removed, one that still waited only WAIT_SECONDS later: until
+    then the same run may ask again and take its place back (ask_room). Call under `locked`."""
     out = []
     for path in Path(root).glob(ROOM_PREFIX + "*"):
         if path == own:
             continue
         fd = secure_open(path)
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            path.unlink()
-        except BlockingIOError:
+            row = None
             try:
-                out.append(json.loads(os.read(fd, 1025)))
+                row = json.loads(os.read(fd, 1025))
             except ValueError:
                 pass
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not row or row["runs"] or time.time() - os.fstat(fd).st_mtime > WAIT_SECONDS:
+                path.unlink()
+        except BlockingIOError:
+            if row:
+                out.append(row)
         finally:
             os.close(fd)
     return out
 
 
 def ask_room(root, kind, owner, gib=None, cores=None):
-    """A run's own record. What it needs comes from measured runs of its kind (finish_time.need). A run whose owner gave up waiting
-    a moment ago keeps its place in the line."""
+    """A run's own record. What it needs comes from measured runs of its kind (finish_time.need). When the same step waited until a
+    moment ago and gave up or was killed, it takes that place in the line back."""
     import finish_time
-    log, now = root / "telemetry.jsonl", time.time()
-    last = next((r for r in reversed(finish_time.rows(log)) if r.get("owner") == owner), {})
-    kept = last.get("asked") if last.get("event") == "deferred" and now - last["time"] < WAIT_SECONDS else None
-    need = (gib, cores) if gib else finish_time.need(kind, log)
-    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": kept or now, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
-                                            "runs": False, "pid": os.getpid(), "what": "%s by %s" % (kind, owner)}}
+    asked, what = time.time(), "%s by %s" % (kind, owner)
+    for path in Path(root).glob(ROOM_PREFIX + "*"):
+        try:
+            with open(path) as old:
+                row = json.load(old)
+                if row["what"] == what and not row["runs"] and time.time() - path.stat().st_mtime < WAIT_SECONDS:
+                    fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)  # its program has ended
+                    asked = row["asked"]
+                    path.unlink()
+                    break
+        except (OSError, ValueError, KeyError):
+            continue
+    need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl")
+    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
+                                            "runs": False, "pid": os.getpid(), "what": what}}
 
 
 def leave_room(room):
     if room and room["fd"] is not None:
-        room["path"].unlink(missing_ok=True)
-        os.close(room["fd"])
+        if room["row"]["runs"]:
+            room["path"].unlink(missing_ok=True)
+        os.close(room["fd"])  # of one that never started it stays: its place in the line (rooms)
 
 
 def room_reading(root, room):
@@ -2597,7 +2609,7 @@ def take_room(root, room, reading):
     others = rooms(root, room["path"])
     before = [r for r in others if not r["runs"] and place(r) < place(row)]
     running = [r for r in others if r["runs"]]
-    why, share = None, machine_allocator.HIS_SHARE if load_counts_io() else (0, 0)
+    why, memory_short, share = None, True, machine_allocator.HIS_SHARE if load_counts_io() else (0, 0)
     if row["rank"] >= 2 and (running or before or now - row["asked"] < FIRST_STARTS_S):
         why = machine_allocator.stall_reason(memory)
         if not why and (running or before or any(share)):
@@ -2605,7 +2617,8 @@ def take_room(root, room, reading):
             free = [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
                 max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running)
                 for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
-            if any(have is not None and have < row[key] for have, key in zip(free, ("gib", "cores"))):
+            memory_short = free[0] is not None and free[0] < row["gib"]
+            if memory_short or free[1] is not None and free[1] < row["cores"]:
                 why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", " and ".join(
                     "%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores"))))
     row["runs"] = not why
@@ -2618,7 +2631,9 @@ def take_room(root, room, reading):
     if why:
         names = ["; %s: %s" % (word, ", ".join(r["what"] for r in sorted(rows, key=place)))
                  for word, rows in (("before it", before), ("running", running)) if rows]
-        raise cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:]).waiting("slot")
+        busy = cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:])
+        busy.memory = memory_short and not before  # only then does a parked chat help this one
+        raise busy.waiting("slot")
 
 
 def drop_hold(root, token):
@@ -3361,11 +3376,13 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
                             code = BUSY
                 break
             except Busy as exc:
-                if "deferred: " in str(exc) and not metrics.get("reclaimed"):
-                    metrics["reclaimed"] = True
-                    for line in reclaim_under_pressure(root, memory=exc.kind == "room" and "before it" not in str(exc) or "available memory" in str(exc)):
+                memory = exc.memory or "available memory" in str(exc)
+                if "deferred: " in str(exc) and memory not in metrics.setdefault("reclaimed", []):  # once, and once more when it is memory
+                    metrics["reclaimed"].append(memory)
+                    for line in reclaim_under_pressure(root, memory=memory):
                         print("capacity reclaim: %s" % line, file=sys.stderr)
-                remaining = (metrics["requested"] + room_seconds if exc.kind == "room" else deadline) - time.monotonic()
+                in_line = (metrics.get("room") or {}).get("fd") is not None  # its place holds whatever keeps it now, a lock another reads too
+                remaining = (metrics["requested"] + room_seconds if in_line else deadline) - time.monotonic()
                 if exc.kind and not metrics.get("logged"):
                     metrics["logged"] = True
                     log_refusal(exc, wait_seconds)
@@ -3395,7 +3412,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
             waited = metrics.get('wait', time.monotonic() - metrics['requested'])
             telemetry(root, event="deferred", owner=owner, result=BUSY,
                       wait_seconds=round(waited, 3), reason=str(exc)[:120],
-                      **({"asked": metrics["room"]["row"]["asked"]} if exc.kind == "room" else {}),
+                      **({"asked": metrics["room"]["row"]["asked"]} if (metrics.get("room") or {}).get("fd") is not None else {}),
                       wait_breakdown=wait_breakdown(metrics, waited))
         except GateError:
             pass
@@ -3498,7 +3515,6 @@ def main(argv=None):
     sub.add_parser("cpu", help="one read-only line: GO with CPU idle and load, or DEFER and exit 75 on his sleep order or short memory. Load defers nothing")
     background_parser = sub.add_parser("background-wait", help="background work (config landing suites) waits while his "
                                        "sleep order holds this machine (exit 75 after --max-min)")
-    background_parser.add_argument("--share", action="store_true", help="our own upkeep: also waits while the Mac he works at is short of his share")
     background_parser.add_argument("--what", default="background work")
     background_parser.add_argument("--max-min", type=float, default=240)
     sub.add_parser("watchdog", help="read-only runaway report: hot processes, unleased simulators, extra test browsers, idle stacks")
@@ -3652,7 +3668,7 @@ def main(argv=None):
         elif args.action == "background-wait":
             if not math.isfinite(args.max_min) or args.max_min < 0:
                 raise GateError("--max-min must be a finite number at or above 0")
-            background_wait(args.what, args.max_min * 60, share=args.share)
+            background_wait(args.what, args.max_min * 60)
         elif args.action == "jobs":
             dedicated, cores = dedicated_profile()[0], os.cpu_count() or 1
             print(host_platform.build_jobs(sample_host()[0], dedicated=dedicated, cores=cores if dedicated else None))

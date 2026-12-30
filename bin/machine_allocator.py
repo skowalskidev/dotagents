@@ -2123,7 +2123,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
               'spilled_from': None, 'finish': {}}
     others = [m for m in machines if not is_orchestrator(m, machines) and (queue_row is None or not queue_fits(dict(queue_row, _not_now={}), m))
               and not hard_filter(m, task) and (loads.get(m['name']) is None or not needs_filter(m, task, machines, loads)[0])]
-    able = [m for m in others if loads.get(m['name']) and not start_refusal(m, loads[m['name']])]
+    able = [m for m in others if loads.get(m['name']) and not start_refusal(m, loads[m['name']]) and not account_reason(loads[m['name']], task, m)]
     kept = [m['name'] for m, _ in eligible if is_orchestrator(m, machines)
             and (able if urgent(task.get('priority')) else others) and m['name'] not in (task.get('prefer'), task.get('succeeds_on'))]
     for name in kept:

@@ -2756,6 +2756,13 @@ class LoadAndCapacity(unittest.TestCase):
                     self.assertEqual(alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, dict(task(), **named))['placements'][0]['name'], 'mac', named)
         used = {'label': 'x', 'boundary': 'work', 'agent': 'claude', '_not_now': {'box': 'takes no further task in this call'}}
         self.assertEqual(alloc.queued_placement(used, [MAC, LINUX], {'mac': mac, 'box': dict(IDLE_LINUX)})['placements'], [], 'a second row took the Mac')
+    def test_number_one_takes_the_mac_when_the_only_server_has_no_quota_left(self):
+        loads = {'mac': dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0), 'box': dict(IDLE_LINUX)}
+        with mock.patch.object(alloc, 'account_reason', side_effect=lambda load, job, machine=None: 'spent' if machine and machine['name'] == 'box' else None):
+            for level, where in (('high', ['mac']), ('normal', [])):
+                got = alloc.place([MAC, LINUX], loads, dict(task(), priority=level))
+                self.assertEqual([p['name'] for p in got['placements']], where, (level, got['busy'], got['refused']))
+
     def test_a_batch_fills_the_server_and_leaves_the_mac_alone(self):
         box = dict(IDLE_LINUX, cpu_idle_percent=60, mem_available_gib=60)
         mac = dict(IDLE_MAC, cpu_idle_percent=90, swap_io_mib_s=0.0, mem_available_gib=None)

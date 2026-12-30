@@ -4198,15 +4198,71 @@ class RoomTests(unittest.TestCase):
                 self.assertEqual([r["what"] for r in gate.rooms(self.root) if r["runs"]], [])
         self.mac.start()
 
-    def test_what_a_kind_needs_is_learned_and_a_run_that_gave_up_keeps_its_place(self):
+    def test_a_place_in_the_line_outlives_the_run_that_gave_up_or_was_killed_for_five_minutes(self):
+        for ended in (gate.leave_room, lambda room: os.close(room["fd"])):
+            old = self.ask("build", 6, waited=700)
+            self.assertFalse(self.starts(old, available=5))
+            other = gate.ask_room(self.root, "build", "someone else")
+            self.assertEqual(self.ask_again("build") > old["row"]["asked"] + 600, True, "a live run's place was taken")
+            ended(old)
+            self.assertFalse(self.starts(other, available=5), "it waits like the first")  # reads all records, and keeps this one
+            self.assertEqual(self.ask_again("build"), old["row"]["asked"])
+            self.assertEqual(self.ask_again("build") > old["row"]["asked"] + 600, True, "one place served two runs")
+            gate.leave_room(other)
+        late = self.ask("late", 6)
+        self.starts(late, available=5)
+        os.close(late["fd"])
+        os.utime(late["path"], (time.time() - 400,) * 2)
+        with gate.locked(self.root):
+            gate.rooms(self.root)
+        self.assertFalse(late["path"].exists())
+
+    def ask_again(self, what):
+        return gate.ask_room(self.root, what, what, 6, 1)["row"]["asked"]
+
+    def test_a_run_in_the_line_waits_out_a_lock_past_its_first_five_minutes_and_parks_only_for_memory(self):
+        clock, tries, parked = [1000.0], [], []
+
+        def run(root, owner, simulator, command, max_seconds, metrics, *rest):
+            tries.append(clock[0])
+            metrics["room"] = metrics.get("room") or self.ask("build", 6)
+            if len(tries) == 1:
+                cores = gate.cap_busy("room", "build deferred: cores")
+                self.starts(metrics["room"], available=30, idle=0.5)
+                raise cores
+            if clock[0] < 1900:
+                raise gate.StateLockBusy("another reads the state")
+            if len(parked) < 2:
+                self.starts(metrics["room"], available=5)
+                busy = gate.cap_busy("room", "build deferred: memory")
+                busy.memory = True
+                raise busy
+            return 0
+        with mock.patch.object(gate, "_run_command", run), mock.patch.object(gate.time, "monotonic", lambda: clock[0]), \
+                mock.patch.object(gate.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s)), \
+                mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "legacy_bridge", lambda *a: gate.nullcontext(((), False))), \
+                mock.patch.object(gate, "reclaim_under_pressure", lambda root, memory=False: parked.append(memory) or []):
+            self.assertEqual(gate.run_command(self.root, "me", None, ["true"]), 0)
+        self.assertEqual(parked, [False, True], "idle chats are closed for memory only")
+
+    def test_what_is_missing_is_named_as_memory_or_not(self):
+        first = self.ask("first", 1)
+        self.assertTrue(self.starts(first))
+        for available, idle, memory in ((30, 0.5, False), (5, 8, True), (5, 0.5, True)):
+            room = self.ask("next", 3, 2)
+            with self.assertRaises(gate.Busy) as said, gate.locked(self.root):
+                gate.take_room(self.root, room, ({"mem_available_gib": available}, idle))
+            self.assertEqual(said.exception.memory, memory)
+            room["path"].unlink()
+            os.close(room["fd"])
+
+    def test_what_a_kind_needs_is_learned(self):
         import finish_time
         log = self.root / "telemetry.jsonl"
         self.assertEqual(finish_time.need("build", log), finish_time.FIRST_NEED["other"])
         rows = [{"event": "result", "result": 0, "kind": "build", "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
-        rows.append({"event": "deferred", "owner": "me", "asked": 12345.0, "time": time.time()})
         log.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.assertEqual(finish_time.need("build", log), (1.2, 1.5))
-        self.assertEqual([gate.ask_room(self.root, "build", who)["row"]["asked"] == 12345.0 for who in ("me", "other")], [True, False])
 
 
 class HeavyHoldTests(unittest.TestCase):
