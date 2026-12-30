@@ -2162,6 +2162,7 @@ def hold_word(clause) -> str:
     """"all" or "newest" for a clause that holds merging and names no number, as stop_word reads it, else ""."""
     typed = _typed()
     text = " ".join(re.sub(typed.ATTACHMENT_TAG, " ", str(clause).translate(typed.APOSTROPHES)).split())
+    text = typed.COUNT_RE.sub("some", text)  # "don't merge it, 200 tests fail"
     if len(text) > CLAUSE_MAX or text.endswith("?") or checks_only(text) or _REASON_ORDERS.search(text, re.match(_STOP_LEAD, text).end()):
         return ""
     if said := HOLD_CLAUSE.fullmatch(text):
@@ -2519,7 +2520,14 @@ def typed_holds(root: Path, prompt: str) -> list:
     Two readings together: the one his orders are set aside by (plain_holds), and one that also takes the numbers of
     another repository's links. Neither leaves a hold out for what follows it: `met_or_ordered` does that, for the guard."""
     both = plain_holds(root, prompt) + _holds(prompt, _numbers, lambda s: hold_word(s) or _BARE_HOLD.fullmatch(s)) + numbered_stop(prompt)
-    return list(dict.fromkeys(both))
+    return list(dict.fromkeys(both + beside(prompt, both)))
+
+
+def beside(prompt: str, known=()) -> list:
+    """[(PR, his words)] for each number that stands beside a stop word (bin/typed_messages.py held_beside) and that no row of
+    `known` holds for the guard."""
+    held = {n for n, sentence in known if not met_or_ordered(prompt, n, sentence)}
+    return [(n, words[:300]) for n, words in _typed().held_beside(prompt).items() if n not in held]
 
 
 def _numbers(text) -> list:
@@ -2536,26 +2544,28 @@ def numbered_stop(prompt: str) -> list:
 def plain_holds(root: Path, prompt: str) -> list:
     """The holds that name this repository's numbers, or none: what they cover is dropped for good."""
     import monitoring_only
-    if not _typed().HOLD_MERGE_RE.search(prompt.translate(_typed().APOSTROPHES)):
+    if not _typed().HOLD_MERGE_RE.search(prompt.translate(_typed().APOSTROPHES)) and not _typed().held_beside(prompt):
         return []
     slug = monitoring_only.origin_slug(root).lower()
     def here(text):
         return [n for n in _numbers(text)
                 if slug in {s.lower() for s in re.findall(r"github\.com/([\w.-]+/[\w.-]+)/pull/" + n + r"\b", text)} or
                 not re.search(r"/pull/" + n + r"\b", text)]
-    return _holds(prompt, here, _BARE_HOLD.fullmatch)
+    found = _holds(prompt, here, _BARE_HOLD.fullmatch)
+    ours = set(here(prompt)) | {n for n in _typed().held_beside(prompt) if n not in _numbers(prompt)}  # a number without a # is this repository's
+    return found + [(n, words) for n, words in beside(prompt, found) if n in ours]
 
 
 def _bare_numbers(sentence: str) -> list:
     """The numbers without a # that a hold names, as an order may ("merge 101"); one behind its condition ("until 500 users are in") is none."""
-    return [bare for _, bare in _typed().PR_NUMBERS_RE.findall(re.split(r"\b(?:before|until|till|unless|if|when|because|since)\b", sentence, maxsplit=1, flags=re.I)[0]) if bare]
+    return [bare for _, bare in _typed().PR_NUMBERS_RE.findall(re.split(r"\b(?:before|until|till|unless|if|when|because|since)\b", sentence, maxsplit=1, flags=re.I)[0]) if bare and bare not in _typed().counts(sentence)]
 
 
 def _holds(prompt: str, named, bare) -> list:
     typed, found = _typed(), []
     if len(prompt) > TYPED_HOLD_CHARS or not typed.HOLD_MERGE_RE.search(prompt.translate(typed.APOSTROPHES)):
         return []
-    ordered = {n for n, _, _ in explicit_orders(prompt)}
+    ordered, alone = {n for n, _, _ in explicit_orders(prompt)}, typed.ordered_alone(prompt)
     for clause in directive_clauses(prompt.translate(typed.APOSTROPHES)):
         if (not typed.HOLD_MERGE_RE.search(clause) or not any(typed.holds(clause, n) for n in named(clause) or ["0"])
                 or _HOLD_EXCEPT.search(clause) or _NOT_A_HOLD.search(clause)):
@@ -2564,7 +2574,7 @@ def _holds(prompt: str, named, bare) -> list:
                          if typed.HOLD_MERGE_RE.search(s)), clause)
         everywhere, plain = named(prompt), _bare_numbers(sentence)
         numbers = named(sentence) or [n for n in everywhere if n not in ordered] or ([] if plain else everywhere)
-        numbers = list(dict.fromkeys([*numbers, *plain]))
+        numbers = [n for n in dict.fromkeys([*numbers, *plain]) if n not in alone]
         if numbers:
             found += [(n, sentence) for n in numbers]
         elif bare(sentence.strip()):
@@ -4227,6 +4237,10 @@ def _log_extracted(root: Path, session: str, prompt: str, got: dict, prs: list, 
         if not keep(prompt, item, prev_merge, asked_merge):
             continue  # a question, or a fragment with no order verb outside a merge exchange
         target = re.sub(r"\D", "", str(item.get("target") or ""))
+        if item["action"] in ("merge", "approve"):  # a number beside a stop word, or one that counts something, is no order here either
+            no_order = set(_typed().held_beside(prompt)) | _typed().counts(prompt)
+            if target in no_order or not target and no_order and set(_HOLD_PR.findall(quote) + _bare_numbers(quote)) & no_order:
+                continue
         if item["action"] == "merge" and target in logged:
             continue  # already logged from the explicit order
         if item["action"] in ("merge", "approve") and (orders_nothing(quote) or void_merge_words(prompt)):

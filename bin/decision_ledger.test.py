@@ -1491,6 +1491,58 @@ def test_a_typed_hold_always_wins_and_agent_text_orders_nothing(dl):
         check(t.own_text(text) == "", "an agent's message was read as his: " + text[:40])
 
 
+def test_each_number_takes_the_word_beside_it(dl):
+    """30 Dec 2026: "merge #101 but hold #102" and "hold 101 and merge 102" ordered both and held none, and "hold 101. merge 102"
+    left an earlier order on 101 standing. (his words, ordered, held); the model step is at its most willing: it orders every number."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/owner/repo/pull/"
+    both = [("merge #101 but hold #102", "101", "102"), ("hold 101 and merge 102", "102", "101"), ("hold 101. merge 102", "102", "101"),
+            ("hold 101\nmerge 102", "102", "101"), ("don't merge 101 yet, merge 102", "102", "101"), ("don't merge #101 yet, merge #102", "102", "101"),
+            (f"merge {link}101 but hold {link}102", "101", "102"), ("merge #101, #102: hold", "101", "102"), ("101: hold, merge 102", "102", "101"),
+            ("merge 101, 102 should wait", "101", "102"), ("merge 101, 102 not yet", "101", "102"), ("merge 101 not 102", "101", "102"),
+            ("merge 101 and put 102 on hold", "101", "102"), ("merge 101, wait with 102", "101", "102"), ("merge 101, cancel 102", "101", "102"),
+            ("merge #101 and #102, hold #103 and #104", "101 102", "103 104"), ("hold 101, 102 and 103, merge 104", "104", "101 102 103"),
+            ("hold 101, the price is wrong, merge 102", "102", "101"), ("hold 101 until i say so and merge 102 when green", "102", "101"),
+            ("merge 101 and 102. can you hold 102?", "101", "102"), ("101 is broken, don't merge it, merge 102", "102", "101"),
+            ("merge 101 instead of 102", "101", "102"), ("don't deploy 101, merge 102", "102", "101"), ("hold 101 until 102 is merged", "", "101"),
+            ("merge everything but hold 102", "", "102"),
+            # unsure: a hold, never an order
+            ("cancel the build of 101, merge 102", "102", "101"), ("merge 101, no wait, 102", "", "101 102"), ("merge 101, hold on", "", "101"),
+            ("you can merge 101 but you can't merge 102", "101", "102"),
+            ("don't merge anything yet, hold 101, merge 102", "", "101 102")]
+    alone = [("merge 101 then stop", "101", ""), ("merge both 101 and 102 but wait with the deploy", "101 102", ""), ("merge 101 and don't stop", "101", ""),
+             ("hold 101 until ci passes then merge it", "101", ""), ("stop the tests on 101 and merge it", "101", ""), ("merge 101, wait for green", "101", ""),
+             ("stop, merge 101 now", "101", ""), ("the hold on 101 is over, merge 101", "101", ""), ("merge 101 tests pass", "101", ""),
+             # a count is no pull request
+             ("merge 300 branches", "", ""), ("don't ship 500 emails", "", ""), ("merge 101, 200 tests pass now", "101", ""),
+             ("don't merge it, 200 tests fail", "", "it"),
+             # read as a stop once, on the replay of his messages: a choice, an opener, a condition with its own path
+             ("see if we should merge or cancel 101", "", ""), ("#101 Wait, but you said it is live", "", ""),
+             ("merge 101 and if the checks fail stop it", "101", "")]
+    with patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), patch.object(dl, "not_his", return_value=""):
+        for text, ordered, held in both + alone:
+            numbers = [n for n in ("101", "102", "103", "104", "200", "300", "500") if n in text]
+            willing = ({"data": {"decisions": [dict(action="merge", target=n, quote=" ".join(text.split()), condition="now") for n in numbers]}}, False)
+            for model in (({}, False), willing):
+                for earlier in (False, True):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp)
+                        for n in [n for n in numbers if n < "105"] if earlier else ():
+                            dl.append(root, {"t": "decision", "id": "old" + n, "session": "s1", "action": "merge", "kind": "explicit", "target": n, "target_text": "",
+                                             "exclude": [], "condition": "now", "quote": "merge #" + n, "supersedes": [], "open_before": [], "head": ""})
+                        with patch.object(dl, "_extract", return_value=model):
+                            dl.record(root, {"prompt": text, "session_id": "s1", "prior_reply": ""}, [dict(number=n, title="t", branch="b", head="h") for n in numbers], captured=True)
+                        rows = dl.replay(root).values()
+                        stands = {d["pr"] for d in rows if d["action"] == "merge" and d["status"] == "pending" and not (earlier and d["id"].startswith("old"))}
+                        holds = {d["pr"] or "it" for d in rows if d["action"] == "hold" and not d.get("soft")}
+                        old = {d["pr"] for d in rows if d["id"].startswith("old") and d["status"] == "pending"}
+                        where = f"{text!r}, model {'willing' if model is willing else 'silent'}, earlier order {earlier}: "
+                        check(stands - {""} == set(ordered.split()), where + f"ordered {sorted(stands)}")
+                        check(holds == set(held.split()) or earlier and held == "it" and "it" not in holds, where + f"held {sorted(holds)}")
+                        check(not old & set(held.split()), where + f"an earlier order on {sorted(old)} still stands")
+
+
 def test_a_headless_chat_orders_nothing(dl):
     """A `claude -p` chat without the worker mark holds a program's words: its "merge #7" was recorded as his order,
     and an unchecked `gh pr merge` then passed. His terminal and desktop chats are recorded as before."""
@@ -3521,6 +3573,7 @@ def main() -> int:
     test_an_unpinned_class_lookup_does_no_login_or_journal_read(dl)
     test_an_empty_git_folder_is_no_checkout(dl)
     test_the_order_of_several_pull_requests(dl)
+    test_each_number_takes_the_word_beside_it(dl)
     test_a_headless_chat_orders_nothing(dl)
     grounded_binding_and_withdrawal_cases(dl)
 
