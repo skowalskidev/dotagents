@@ -309,9 +309,15 @@ TIMED = ("\n\nThe message may say when: \"in 5\", \"at 17:00\", \"30 dec\", \"to
          "Add \"when\": \"unclear\" to a number whose merge waits for a moment that neither a clock nor the work itself can show (\"when i'm back\", \"after the call\", \"in a bit\").")
 
 
+def question(kind: str, data) -> str:
+    """What the model is asked, before the data: the kind's text and what is explained only for data that has it."""
+    if kind != "decision-extract":
+        return KINDS[kind]
+    return KINDS[kind] + (ORDERED if data.get("ordered") else "") + (LATER if data.get("later") else "") + (TIMED if data.get("timed") else "")
+
+
 def _call_model(kind: str, data, timeout: float) -> dict:
-    extract = kind == "decision-extract"
-    user = KINDS[kind] + (ORDERED if extract and data.get("ordered") else "") + (LATER if extract and data.get("later") else "") + (TIMED if extract and data.get("timed") else "") + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
+    user = question(kind, data) + "\n\nDATA:\n" + json.dumps(data, ensure_ascii=False, indent=1)
     if part := needed_part(kind, data):  # said last: about one answer in four left it out (30 Dec 2026)
         user += f'\n\nReply with {{"ok": ..., "reason": ..., "data": {{... "{part}": ...}}}}. "data" is required and must hold "{part}".'
     argv = ["claude", "-p", "--safe-mode", "--model", MODEL, "--effort", "low", "--tools", "",
@@ -353,7 +359,7 @@ def judge(kind: str, data, timeout: float = None) -> dict:
         stubbed, verdict = _stub(kind, data)
         if not stubbed:
             # The answer belongs to the question too: a reworded question asks the model again.
-            key = hashlib.sha256((digest + SYSTEM + KINDS[kind]).encode()).hexdigest()
+            key = hashlib.sha256((digest + SYSTEM + question(kind, data)).encode()).hexdigest()
             cached = _cache_get(key)
             if cached and not lacks_part(kind, data, cached):
                 verdict = {**cached, "source": "cache"}

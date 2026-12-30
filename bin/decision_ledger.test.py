@@ -2179,6 +2179,21 @@ def test_words_behind_an_order_put_it_off(dl):
             check(dl.order_waits(row, state, passed=True, merged=("102",)) == "", f"{text!r}: still waits once 102 is merged")
 
 
+def test_a_no_beside_another_number_holds_the_order_unread(dl):
+    """30 Dec 2026: "no, 102" behind "merge 101" left 101 free when no model answered: 102 was taken for all he speaks of."""
+    for text, free in (("no, 102", []), ("no. i mean 102", []), ("never mind, look at 102", []), ("close 102", ["101"]), ("how is 102?", ["101"])):
+        with typed_chat(dl) as chat:
+            chat.say("merge 101")
+            chat.model = None
+            chat.say(text, drain=False)
+            check(bool(dl.stop_waiting(chat.root, "101", "o/shop")), f"{text!r}: free before anybody read it")
+            dl.drain_intakes(chat.root, dl.open_prs(chat.root))
+            check(chat.free() == free, f"{text!r} with no model: free {chat.free()}, not {free}")
+            if not free:
+                chat.say("merge 101")
+                check(chat.free() == ["101"], f"{text!r}: his new order does not count")
+
+
 def test_a_bare_number_is_told_to_be_no_order(dl):
     """30 Dec 2026: "no, 102" held 101, and nobody heard that 102 was not ordered."""
     from unittest.mock import patch
@@ -4619,6 +4634,7 @@ def main() -> int:
     test_a_time_nobody_can_tell_waits_and_is_one_question(dl)
     test_words_behind_an_order_put_it_off(dl)
     test_a_bare_number_is_told_to_be_no_order(dl)
+    test_a_no_beside_another_number_holds_the_order_unread(dl)
     test_an_asked_wait_ends_when_the_model_is_back(dl)
     test_any_message_after_an_order_holds_it_until_it_is_read(dl)
     test_words_read_late_never_beat_his_newer_ones(dl)

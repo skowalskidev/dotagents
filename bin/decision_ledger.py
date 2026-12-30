@@ -3075,8 +3075,9 @@ def placed(order: dict) -> dict:
 
 
 def taken_back(root: Path, prompt: str, session: str) -> dict:
-    """The open orders that wait from the moment he types a clear "no" (takes_back): a number he names is the only one he speaks of."""
-    named = numbers_named(prompt)
+    """The open orders that wait from the moment he types a clear "no" (takes_back): a number he names is the only one he speaks of,
+    but for a "no" that stands by itself beside it."""
+    named = set() if doubts_the_rest(prompt) else numbers_named(prompt)
     rest = orders_beside(root, prompt, session, rest=True) if mixed(prompt) and doubts_the_rest(prompt) else {}
     return rest | {n: d for n, d in orders_beside(root, prompt, session).items() if not named or n in named} if takes_back(prompt) and not typed_holds(root, prompt) else {}
 
@@ -4472,7 +4473,8 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False, a
         aside = [(n, found[n][1]) for n in each if n in found and found[n][0] == "hold"]
         if not (stops or clear):
             sure |= bare_orders(prompt)
-        unread = [n for n in each if n not in found and n not in sure and not (n in rest and clear and not takes_back(said_whole)) and not (asks_back and (clear and not takes_back(said_whole) or n not in (numbers_named(said_whole) or each)))]
+        spoken = each if doubts_the_rest(said_whole) else numbers_named(said_whole) or each  # the "no" of "no, 102" is about what he ordered
+        unread = [n for n in each if n not in found and n not in sure and not (n in rest and clear and not takes_back(said_whole)) and not (asks_back and (clear and not takes_back(said_whole) or n not in spoken))]
         refused = {n for n in each if n in found and found[n][0] not in ("order", "condition")} | set(unread)
         typed_out = {row[0] for row in explicit_orders(prompt) + leanings(prompt)}  # a finish line he typed stands on its command, whatever is said beside it
         ruled = typed_out | {n for n, _ in order_numbers(prompt)}
