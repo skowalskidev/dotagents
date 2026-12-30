@@ -1606,10 +1606,13 @@ def _pass_key(affected):
 
 
 def affected_pass(root, tree, affected, now=None):
-    """The recorded pass of the affected criteria on this exact tree and file list, if still fresh."""
+    """The recorded pass of the affected criteria on this exact tree, if still fresh: of this file list, or of a longer one that
+    holds it, since fewer files pick fewer criteria. An empty list means the whole suite, so only its own pass covers it."""
     now, key = time.time() if now is None else now, _pass_key(affected)
     for entry in reversed(_read_passes(os.path.join(common_dir(root), AFFECTED_PASS))):
-        if entry["tree"] == tree and entry.get("key") == key and 0 <= now - float(entry.get("epoch", 0)) <= SUITE_PASS_MAX_AGE_S:
+        held = entry.get("files")
+        covers = entry.get("key") == key or bool(affected) and isinstance(held, list) and set(affected) <= set(held)
+        if entry["tree"] == tree and covers and 0 <= now - float(entry.get("epoch", 0)) <= SUITE_PASS_MAX_AGE_S:
             return entry
     return None
 
@@ -1617,7 +1620,7 @@ def affected_pass(root, tree, affected, now=None):
 def record_affected_pass(root, tree, affected):
     path = os.path.join(common_dir(root), AFFECTED_PASS)
     entries = [e for e in _read_passes(path) if time.time() - float(e.get("epoch", 0)) < BY_HAND_PASS_S]
-    entries.append({"tree": tree, "key": _pass_key(affected), "at": now_iso(), "epoch": time.time()})
+    entries.append({"tree": tree, "key": _pass_key(affected), "files": sorted(affected), "at": now_iso(), "epoch": time.time()})
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump({"passes": entries}, f, indent=1)
