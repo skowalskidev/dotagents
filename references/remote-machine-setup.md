@@ -126,7 +126,7 @@ sudo and login steps over one night.)
 DO run the setup in this order, and prepare all of it before a person is called: the owner once, Simon once, at the end.
 1. **The owner's list, before anything else.** `python3 ~/.agents/bin/machine_onboard.py owner --os macos|linux [--xcode] [--own] --key <public key>`
    prints everything only the machine's owner can do, in one message: user, key and `AllowUsers` in one paste block, sleep and power-cut start,
-   the macOS that today's Xcode needs, Tailscale, automatic login with what it means, what else runs there. It goes out with Simon's word.
+   the macOS that today's Xcode needs, Tailscale (or automatic login), FileVault and what it means, what else runs there. It goes out with Simon's word.
 2. `machine_onboard.py check <user@host> [--xcode]` as soon as SSH answers: it names what is left for the owner and for you, and changes nothing.
    Linux: `bin/remote-box-preflight.sh <user@host> [key]` too (§ 1); each `FIX (Simon):` line becomes a prepared step.
 3. `dotfiles/cloud-setup.sh` on the box (§ 5), then `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` in the background (`hc exec` stops
@@ -137,16 +137,18 @@ DO run the setup in this order, and prepare all of it before a person is called:
 5. **Simon's one sitting, last:** open a tab with `python3 ~/.agents/bin/machine_onboard.py signin <name> --profile <profile> [--repo Org/repo]`
    and bring it to the front when he says he is ready. Each page opens by itself in the browser profile of that side, one-time codes are in
    his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
-   his own. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
+   his own. The last step is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
+   every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already signed in.` three times and asks nothing.
+TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
 
-**A Mac for agents.** Herdr's start entry is a LaunchAgent at the login of the agents' user, so the Mac comes back by itself only with automatic
-login ([GitLab Runner does the same and advises it](https://docs.gitlab.com/runner/install/osx/)). That works only with FileVault off
-([Apple](https://support.apple.com/en-us/102316)): never switch FileVault off for us, a person logs in after a restart then. Tailscale's app also
-starts only after a login. The open-source `tailscaled` starts before it, and [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants)
-only for unattended Macs that an experienced administrator looks after. Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
+**A Mac for agents.** Two ways bring it back after a restart. With the open-source `tailscaled` nobody logs in: it starts with the Mac, and our
+connection starts Herdr's core (seen 2026-12-31, 98 s after the boot); [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants) only for
+unattended Macs that an experienced administrator looks after. Tailscale's app and Herdr's start entry, a LaunchAgent, both wait for a login, so
+beside the app the Mac needs automatic login ([GitLab Runner advises the same](https://docs.gitlab.com/runner/install/osx/)), which works only with
+FileVault off ([Apple](https://support.apple.com/en-us/102316)). Never switch FileVault off for us: with it on, a person's password brings the Mac back
+after each restart, there or with `ssh` from its own network (`man apple_ssh_and_filevault`). Name the machine after its tailnet name; `hostname -s` can be just `Mac`.
 Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
 
 ### After setup: agents work without a password

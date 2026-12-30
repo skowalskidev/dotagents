@@ -17,9 +17,9 @@ if [ "$(uname -s)" = Darwin ]; then
   echo "herdr-startup: $plist starts the core at login; remove it: launchctl bootout gui/$(id -u)/$label; rm $plist"
   exit 0
 fi
-mkdir -p "$HOME/.config/systemd/user"
+mkdir -p "$HOME/.config/systemd/user/hc-.service.d"  # `install -D` is GNU only, and the tests of this part run on a Mac too
 install -m 644 "$DOT/dotfiles/agents-herdr-start.service" "$HOME/.config/systemd/user/agents-herdr-start.service"
-install -D -m 644 "$DOT/dotfiles/herdr-chats-first.conf" "$HOME/.config/systemd/user/hc-.service.d/chats-first.conf"
+install -m 644 "$DOT/dotfiles/herdr-chats-first.conf" "$HOME/.config/systemd/user/hc-.service.d/chats-first.conf"
 systemctl --user daemon-reload
 systemctl --user enable --now agents-herdr-start.service
 echo 'herdr-startup: native server start enabled; verify user linger and unattended boot'

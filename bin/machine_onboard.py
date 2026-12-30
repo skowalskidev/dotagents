@@ -3,13 +3,13 @@
 
   machine_onboard.py owner --os macos|linux [--xcode] [--key FILE.pub] [--user agents] [--own]   the whole list for whoever runs the machine
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo]    GitHub, Claude and Codex: each page opens by itself in the
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo]    GitHub, Claude, Codex, Claude's first start: each page opens by itself in the
                                                                  browser profile of that side, the human only clicks and pastes there
 
 `owner` before anyone can reach the machine, `check` after it, so nobody is asked for what is done. An agent sends `owner` only with the human's
-word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § One list, one sitting
+word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § Run order
 """
-# mainstream: a LaunchAgent plus automatic login, as GitLab Runner documents it for macOS, https://docs.gitlab.com/runner/install/osx/
+# mainstream: a LaunchAgent, as GitLab Runner documents it for macOS, https://docs.gitlab.com/runner/install/osx/; tailscaled before a login, https://tailscale.com/kb/1065/macos-variants
 import argparse
 import base64
 import getpass
@@ -54,6 +54,7 @@ lsblk -no TYPE 2>/dev/null | grep -q crypt && p locked yes
 PATHS = 'export PATH="$HOME/.local/launchers:/usr/local/bin:$HOME/.local/bin:$PATH"; '  # a sign-in of no login shell finds the programs too
 BOTH = PATHS + r"""p() { printf '%s=%s\n' "$1" "$2"; }; p me "$(id -un)"
 claude auth status 2>/dev/null | grep -q '"authMethod": *"claude.ai"' && p claude yes
+grep -q '"hasCompletedOnboarding": *true' "$HOME/.claude.json" 2>/dev/null && p first yes
 codex login status 2>&1 | grep -q ChatGPT && p codex yes; gh auth status -h github.com >/dev/null 2>&1 && p github yes
 if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@ fi
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
@@ -79,12 +80,19 @@ if [ -n "$a" ] && ! echo $a | grep -qw $u; then echo "AllowUsers $u" > /etc/ssh/
 loginctl enable-linger $u
 echo "Done: $u may sign in with our key, and its programs start with the machine."'"""}
 
-AUTO = ("System Settings > Users & Groups > \"Automatically log in as\": {user}. After a restart or a power cut the Mac then comes back by itself. "
-        "It also means that whoever stands at the Mac is in the {user} user, not in yours. It works only with FileVault off. "
-        "If you don't want that, tell me: then someone logs in as {user} after each restart.")
-SHARE = "Install Tailscale (https://tailscale.com/download), sign in, then in https://login.tailscale.com/admin/machines: this machine > Share, and send me the link."
-JOIN = ("Install Tailscale (https://tailscale.com/download) and sign in with your own account, then in https://login.tailscale.com/admin/machines: "
-        "this machine > Disable key expiry.")
+# 31 Dec 2026, on the shared Mac mini: with tailscaled as a system service our own connection started Herdr 98 s after the boot, with nobody logged
+# in as the agents' user. So automatic login is asked for only beside Tailscale's app, which starts after a login.
+TAIL = {"macos": ("Tailscale, so that I reach the Mac also when nobody is logged in. With Homebrew there, paste this and sign in on the page it names:\n"
+                  "brew install --formula tailscale && sudo brew services start tailscale && sudo tailscale up\n"
+                  "Without Homebrew: install the app (https://tailscale.com/download) and sign in. The app starts only after a login, so also set System Settings > "
+                  "Users & Groups > \"Automatically log in as\": {user}. Whoever stands at the Mac is then in the {user} user, not in yours, and it works only "
+                  "with FileVault off. If you don't want that, tell me.\n" + "{locked}"),
+        "linux": "Install Tailscale (https://tailscale.com/download) and sign in. It starts with the machine."}
+# Apple's `man apple_ssh_and_filevault`; on 31 Dec 2026 the shared Mac mini had it on minutes after its upgrade, off before.
+LOCKED = ("If FileVault is on (System Settings > Privacy & Security), I can't reach the Mac after a restart until someone types a password: at the Mac, or from the "
+          "same network with ssh (macOS 26 and later). Leave it on if you want the disk encrypted, and tell me who does that.")
+SHARE = "In https://login.tailscale.com/admin/machines: this machine > Share, and send me the link."
+JOIN = "In https://login.tailscale.com/admin/machines: this machine > Disable key expiry."
 TELL = "Tell me what else runs there that we must leave alone, and when the machine may restart."
 
 
@@ -114,9 +122,9 @@ def owner(system, user="agents", key="", xcode=False, own=False):
         steps = [xcode_step()] if xcode else []
         steps += [f"System Settings > Users & Groups > Add User: a Standard user named {user}, not an administrator. The password is yours to choose.",
                   f"System Settings > General > Sharing > Remote Login: on. Under \"Allow access for\" add {user}.",
-                  paste, net, AUTO.format(user=user), TELL]
+                  paste, TAIL[system].format(user=user, locked=LOCKED), net, TELL]
     else:
-        steps = [paste, net, "When I'm in, I send you one line. It asks for your password once and installs what the agents need.", TELL]
+        steps = [paste, TAIL[system], net, "When I'm in, I send you one line. It asks for your password once and installs what the agents need.", TELL]
     return "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1))
 
 
@@ -143,17 +151,19 @@ def judge(facts, xcode=False, now=None):
     if mac and facts.get("power") in ("0", "1"):  # a laptop has no such setting
         add("done" if facts["power"] == "1" else "OWNER", "starts after a power cut", "" if facts["power"] == "1" else "paste: sudo pmset -a autorestart 1")
     if facts.get("locked"):
-        add("NOTE", "comes back after a restart", "the disk is encrypted: a person unlocks it at each start. Leave it on, never switch it off for us")
-    elif facts.get("auto") == me:
-        add("done", "comes back after a restart")
+        add("NOTE", "comes back after a restart", "FileVault is on: a person types a password after each restart, at the Mac or with ssh from its own network. "
+            "Leave it on, never switch it off for us" if mac else "the disk is encrypted: a person unlocks it at each start. Leave it on")
+    elif facts.get("auto") == me or mac and facts.get("early"):
+        add("done", "comes back after a restart", "" if facts.get("auto") == me else "nobody has to log in: Tailscale starts with the Mac, and our connection starts Herdr")
     else:
-        add("OWNER", "comes back after a restart", AUTO.format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
-    if mac and not facts.get("early") and facts.get("auto") != me:
-        add("NOTE", "reachable before a login", "Tailscale's app starts only after a login; the open-source tailscaled starts with the Mac, for one that nobody sits at")
+        add("OWNER", "comes back after a restart", TAIL["macos"].format(user=me, locked="").strip() if mac else f"paste: sudo loginctl enable-linger {me}")
     add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", {"yes": "", "waits": f"at the next login of {me}, who is not logged in now"}.get(
         facts.get("entry"), "bash ~/.agents/dotfiles/herdr-startup.sh there"))
     out = [name for name in ("github", "claude", "codex") if not facts.get(name)]
     add("AGENTS" if out else "done", "signed in", f"{', '.join(out)}: prepare the tab with `machine_onboard.py signin`, then the human signs in" if out else "GitHub, Claude, Codex")
+    if facts.get("claude"):
+        add("done" if facts.get("first") else "AGENTS", "Claude's first start", "" if facts.get("first") else
+            "a new user's first chat stops at the text style and security pages, so no job starts yet: `machine_onboard.py signin`, then the human presses Enter")
     if facts.get("beside", "").strip():
         add("NOTE", "runs beside us, leave it alone", facts["beside"].strip())
     return rows
@@ -238,6 +248,12 @@ def github_key(argv, machine, repo, email):
     return "" if push == 200 else f"saved, but it can't push to {repo} yet ({push}): the organisation may have to approve it"
 
 
+def first_start(terminal):
+    """A new user's first chat shows pages that no agent answers (31 Dec 2026: the first job on the shared Mac mini stood at them)."""
+    print("Claude opens here. Press Enter on the text style and on the pages after it, then type /exit.")
+    subprocess.run([*terminal, PATHS + "cd ~/.agents && claude"])
+
+
 def signin(machine, profile, repo=None):
     side = boundaries.profiles().get(profile)
     if side is None:
@@ -249,13 +265,14 @@ def signin(machine, profile, repo=None):
     steps = (("GitHub", "github", (lambda: github_key(argv, machine, repo, email)) if repo
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
-             ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)))
+             ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),
+             ("Claude's first start", "first", lambda: first_start(terminal)))
     print(f"Signing {machine} in for {side['label']}. Each page opens by itself.")
     left = 0
     for n, (name, fact, do) in enumerate(steps, 1):
         print(f"\n{n} of {len(steps)}. {name}")
         if facts_of(machine).get(fact):
-            print("Already signed in.")
+            print("Already done.")
             continue
         why = do()
         why = why if isinstance(why, str) else ""
@@ -263,8 +280,8 @@ def signin(machine, profile, repo=None):
         if there and fact == "github":  # git itself asks gh for the key
             subprocess.run([*argv, PATHS + "gh auth setup-git"], capture_output=True, timeout=60)
         left += bool(why) or not there
-        print(f"Not done: {why or 'the machine is not signed in yet'}. Run this again, it goes on here." if why or not there else "Done.")
-    print("\nAll three are signed in. You can close this tab." if not left else f"\n{left} left.")
+        print(f"Not done: {why or 'the machine does not show it yet'}. Run this again, it goes on here." if why or not there else "Done.")
+    print("\nEverything is signed in. You can close this tab." if not left else f"\n{left} left.")
     return int(bool(left))
 
 

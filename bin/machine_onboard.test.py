@@ -20,7 +20,7 @@ on = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(on)
 
 MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
-       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes"}
+       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes"}
 NOW = ("27.3", "26.6", 3.1)
 KEY = "github_pat_" + "a" * 30
 
@@ -30,7 +30,7 @@ class OwnersList(unittest.TestCase):
         with mock.patch.object(on, "store", return_value=NOW):
             text = on.owner("macos", key="ssh-ed25519 AAAA us", xcode=True)
         for part in ("macOS to 26.6", "Xcode 27.3", "Standard user", "Remote Login", "AllowUsers", "ssh-ed25519 AAAA us", "sleep 0 autorestart 1",
-                     "Tailscale", "Automatically log in", "whoever stands at the Mac", "FileVault off", "what else runs"):
+                     "Tailscale", "Automatically log in", "Whoever stands at the Mac", "with FileVault off", "FileVault is on", "what else runs"):
             self.assertIn(part, text)
         self.assertLess(text.index("Update macOS"), text.index("Standard user"), "the longest step goes first")
         self.assertNotIn("\u2014", text)
@@ -66,10 +66,12 @@ class Check(unittest.TestCase):
         left = self.left(system="macOS 26.3.1", xcode="", auto=None, entry=None, claude=None, power="0", free="20")
         self.assertEqual({k: v[0] for k, v in left.items()}, {
             "Xcode": "OWNER", "free disk": "OWNER", "starts after a power cut": "OWNER", "comes back after a restart": "OWNER",
-            "reachable before a login": "NOTE", "Herdr starts by itself": "AGENTS", "signed in": "AGENTS"})
+            "Herdr starts by itself": "AGENTS", "signed in": "AGENTS"})
         self.assertIn("macOS to 26.6", self.left(system="macOS 26.3.1")["Xcode"][1], "an Xcode that this macOS can't run is not done")
         self.assertNotIn("Update", self.left(xcode="")["Xcode"][1], "a macOS that fits is not asked for again")
+        self.assertEqual({k: v[0] for k, v in self.left(first=None).items()}, {"Claude's first start": "AGENTS"}, "the first job would stop at its first page")
         self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
+        self.assertEqual(self.left(auto=None, early="yes"), {}, "tailscaled starts before a login, so nobody is asked for an automatic one")
 
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]
@@ -128,7 +130,7 @@ class Sitting(unittest.TestCase):
                 mock.patch.object(on, "drive", side_effect=AssertionError), mock.patch.object(on, "github_key", side_effect=AssertionError), \
                 mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), contextlib.redirect_stdout(said):
             self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
-        self.assertEqual(said.getvalue().count("Already signed in."), 3)
+        self.assertEqual(said.getvalue().count("Already done."), 4)
 
     def test_the_whole_sitting_in_a_real_terminal(self):
         """31 Dec 2026: every part passed alone, and the program did not start without --repo."""
@@ -137,9 +139,10 @@ class Sitting(unittest.TestCase):
             (t / "bin").mkdir()
             (t / "bin/ssh").write_text(f"""#!/bin/bash
 case "${{@: -1}}" in
- "bash -s") echo os=linux; echo me=ann; for f in github claude codex; do [ -e {t}/$f ] && echo $f=yes; done; cat > /dev/null ;;
+ "bash -s") echo os=linux; echo me=ann; for f in github claude codex first; do [ -e {t}/$f ] && echo $f=yes; done; cat > /dev/null ;;
  *"gh auth login"*) echo "First copy your one-time code: AB12-CD34"; echo "Open https://github.com/login/device in your browser"; read -r x; touch {t}/github ;;
  *"claude auth login"*) echo "visit: https://claude.ai/oauth/authorize?code=true "; printf "Paste code here: "; read -r x; [ "$x" = good ] && touch {t}/claude ;;
+ *".agents && claude") printf "Text style? "; read -r x; touch {t}/first ;;
  *"codex login"*) echo "Open https://auth.openai.com/codex/device "; echo " Code: WXYZ-12345"; read -r x; touch {t}/codex ;;
 esac
 """)
@@ -153,7 +156,7 @@ esac
             child = subprocess.Popen([sys.executable, str(ROOT / "bin/machine_onboard.py"), "signin", "ann@box.example", "--profile", "acme"],
                                      stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
             os.close(slave)
-            said, feeds, end = b"", [(b"login/device in", b"\n"), (b"Paste code here", b"good\n"), (b"WXYZ", b"\n")], time.time() + 60
+            said, feeds, end = b"", [(b"login/device in", b"\n"), (b"Paste code here", b"good\n"), (b"WXYZ", b"\n"), (b"Text style?", b"\n")], time.time() + 60
             while time.time() < end:
                 if select.select([master], [], [], 0.2)[0]:
                     try:
@@ -170,7 +173,7 @@ esac
                     os.write(master, feeds.pop(0)[1])
             os.close(master)
             self.assertEqual(child.wait(10), 0, said.decode())
-            self.assertIn(b"All three are signed in", said)
+            self.assertIn(b"Everything is signed in", said)
             self.assertEqual((t / "opened").read_text().split(), ["https://github.com/login/device", "https://claude.ai/oauth/authorize?code=true", "https://auth.openai.com/codex/device"])
             if sys.platform == "darwin":
                 self.assertEqual((t / "clip").read_text().split(), ["AB12-CD34", "WXYZ-12345"])
