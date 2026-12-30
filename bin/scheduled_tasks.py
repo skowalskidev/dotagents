@@ -724,6 +724,11 @@ def fleet_command(cmd, root, sid):
             import session_rotate
             session_rotate.start_finish()
             return ()
+        def replies():
+            # The reader of live conversations has no end time: one that a restart or a changed program ended starts again.
+            import reply_watch
+            reply_watch.wake()
+            return ()
         def orders():
             import decision_ledger
             decision_ledger.retry_sync(root)
@@ -733,6 +738,7 @@ def fleet_command(cmd, root, sid):
             # First: with nothing lost it is one short read, and a slow fleet reading must not cost a message its turn.
             collectors.insert(0,('lost-messages',lambda:lost_messages(root,sid)))
             collectors.insert(1,('orders',orders))
+            collectors.insert(2,('replies',replies))
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
                                ('restarts',restarts)])
