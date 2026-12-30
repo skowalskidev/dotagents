@@ -29,8 +29,8 @@ before his logged merge word (bin/refresh_merges.py `early`).
 `ssh`, `hc run`, `hc exec`, `bash -c`, `eval` and the like are read like the command itself. A repository or number behind a
 `$` is refused: write it out, as is one git cannot name the folder's origin for in ORIGIN seconds. NOT seen: a merge inside a script file, an alias, a program (`python3 -c`), a heredoc fed to a
 shell, a push straight to main, an address that is one variable, a GraphQL file that cannot be read here in a command that never says merge, the web page.
-A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off: the
-answer is a decision then too, with a row `merge-record-late`. A write waits WAIT seconds in all for another program's lock,
+A command that is no merge costs one text search. All reads together end after 10 s, and after 12 s whatever hangs is cut off and
+tried once more. The answer is a decision then too: too slow, not refused, with a row `merge-record-late`. A write waits WAIT seconds in all for another program's lock,
 then the answer says what was not written: a guard the host stops gives no answer, and the merge passes. A record that cannot be read holds the merge, but never
 one he ordered; malformed hook input passes. A crash in here, a part that exits included, lets the merge through and leaves one row `merge-record-crash`, which the daily count (bin/ask_audit.py) names. A hold that already stands when it crashes stays a hold.
 """
@@ -48,7 +48,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 BIN = HERE.parent / "bin"
-LIMIT, LAST = 10, 12  # seconds: all reads outside this program together, and the answer whatever hangs; the guard is stopped at 15
+LIMIT, LAST = 10, 12  # seconds, for each try: all reads outside this program together, and the end of the try whatever hangs
+TRIES = 2  # a try that ends with no answer is made again; the guard is stopped at 30
 WAIT, AFTER = 2, 1  # seconds all writes together wait for another program's lock, and what writing a row may take after LAST
 ORIGIN = 2  # seconds git has to say which repository a folder is
 MAYBE = re.compile(r"\bmerges?\b|(?:enqueue|merge)PullRequest|enablePullRequestAutoMerge|graphql")
@@ -567,21 +568,31 @@ def hook() -> int:
         log = impatient(command)
         before = signal.signal(signal.SIGALRM, too_late), signal.setitimer(signal.ITIMER_REAL, LAST)
         read = []
-        HUNG.clear()
 
         def early():
             if not read:
                 notes.extend(too_early(command, cwd))
                 read.append(True)
         try:
-            why = held(command, cwd, notes, said, early)
-            if not why and not read:
-                said[:] = []
-                early()
-            late = bool(HUNG)
+            for left in reversed(range(TRIES)):
+                HUNG.clear()
+                try:
+                    why = held(command, cwd, notes, said, early)
+                    if not why and not read:
+                        said[:] = []
+                        early()
+                    break
+                except Late:
+                    if said or not left:
+                        raise
+                    late = True  # what hung may still run beside the next try
+                    notes.clear()
+                    read.clear()
+                    signal.setitimer(signal.ITIMER_REAL, LAST)
+            late = late or bool(HUNG)
         except Late as exc:  # something that has no limit of its own hangs: the answer stands, or the merge waits
             late = True
-            why = said[0] if said else [f"it could not be judged in {LAST} s. Run the same command again"]
+            why = said[0] if said else [f"Too slow, not refused: it could not be judged in {LAST} s, tried {TRIES} times. Run the same command again"]
             signal.setitimer(signal.ITIMER_REAL, AFTER)  # the alarm is used up, and this row must not hang either
             with contextlib.suppress(Late):
                 crashed(command, cwd, exc, "merge-record-late")

@@ -1357,13 +1357,13 @@ def models_kpi() -> str:
 
 def orchestrator_kpi() -> str:
     """Count yesterday of each Orchestrator session once a night (KPIS.md; bin/kpi.py orchestrator-day --record):
-    production reads, worker messages and rows of another area, each with a target of 0."""
+    production reads, messages it sent to workers and rows of another area, each with a target of 0."""
     try:
         p = subprocess.run([sys.executable, str(CODE / "bin" / "kpi.py"), "orchestrator-day", "--record"],
                            capture_output=True, text=True, timeout=600, env={**os.environ, "PATH": PATH})
         if p.returncode:
             return f"exit {p.returncode}: {(p.stderr or p.stdout).strip()[-200:]}"
-        return "; ".join(f"{r['productionReads']} production reads, {r['workerMessages']} worker messages, "
+        return "; ".join(f"{r['productionReads']} production reads, {r['workerMessages']} messages sent to workers, "
                          f"{r['otherAreaRows']} rows of another area, {r['linesToAnswerMedian']} lines before an answer"
                          for r in json.loads(p.stdout)) or "no Orchestrator day"
     except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:

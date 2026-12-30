@@ -814,7 +814,7 @@ def session_load_balancing(path, state=None, now=None):
     return olog.lb_metrics(olog._rows(str(log), since, kinds=("cap", "live")), since, until)
 
 
-# The Orchestrator's day (KPIS.md § Units): it talks to Simon, the Sub-orchestrators and the Reviewer, nobody else.
+# The Orchestrator's day (KPIS.md § Units): it sends to Simon, the Sub-orchestrators and the Reviewer; anyone may write to it.
 DAY_SEND = re.compile(r"\bhc\s+(?:send|read|kill)\s+((?:[\w.-]+/)?t\d[a-z0-9]*)(?![\w-])")
 DAY_START = re.compile(r"worker_launch\.py\s+--|\bhc\s+run\s")
 DAY_FROM = re.compile(r'<hc\s+from="([^"]+)"[^>]*>([\s\S]*?)</hc>')
@@ -844,7 +844,7 @@ def another_areas_row(line, tops=()):
 
 def orchestrator_day(path, day, roles=(), tops=()):
     """Four counts for one local day ("YYYY-MM-DD") of one Orchestrator transcript, read as a stream: production reads,
-    messages to or from anyone but Sub-orchestrators and the Reviewer (`roles`: their addresses), hook rows of another
+    messages it sent to anyone but Sub-orchestrators and the Reviewer (`roles`: their addresses), hook rows of another
     area, and the lines and tool calls shown between a message of Simon's and its answer. Counts only, no text."""
     from datetime import date, datetime, timedelta
     wanted = [(date.fromisoformat(day) + timedelta(days=n)).isoformat().encode() for n in (-1, 0, 1)]
@@ -918,7 +918,7 @@ def orchestrator_day(path, day, roles=(), tops=()):
                 if (reads, sends, started) != before:
                     tries[block.get("id")] = (reads - before[0], sends - before[1], started - before[2])
             open_asks = [n + seen for n in open_asks]
-    return {"day": day, "productionReads": reads, "workerMessages": sends + started + len(received),
+    return {"day": day, "productionReads": reads, "workerMessages": sends + started,
             "sent": sends, "started": started, "received": len(received),
             "otherAreaRows": handed + queued_rows, "otherAreaRowsDistinct": len(rows),
             "asksAnswered": len(shown), "linesToAnswerMedian": statistics.median(shown) if shown else None,
@@ -2007,7 +2007,7 @@ def main(argv=None):
     one.add_argument("what", choices=("requests", "routing"))
     one.add_argument("path")
     one.add_argument("start", type=int)
-    od = sub.add_parser("orchestrator-day", help="the Orchestrator's day: production reads, worker messages, rows of "
+    od = sub.add_parser("orchestrator-day", help="the Orchestrator's day: production reads, messages sent to workers, rows of "
                         "another area, lines before an answer")
     od.add_argument("--day")
     od.add_argument("--transcript")

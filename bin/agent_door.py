@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Count agent messages by the shared report kinds; never refuse one in the count or save its text (bin/quiet_reports.py does).
+"""Count agent messages by the shared report kinds; never refuse one in the count or save its text.
 Orders and merge words come from the native parent; only native human input is Simon's.
 report --json exports aggregate counts only. --counts-only is an explicit safe fleet capability.
 """
@@ -391,7 +391,7 @@ def counts(days,now=None):
     if data is None:return [dict(kind='unobserved-source',count=1,worker_to_top=0,sub_to_top=0,unknown_identity=1)]
     by={};known=set(table().get('kinds',{}))
     for row in data:
-        if row.get('verdict') in ('refused','note'):continue  # never sent, or a remark on a counted send; bin/quiet_reports.py report counts it
+        if row.get('verdict') in ('refused','note'):continue  # a row of the summary windows that ended on 30 Dec 2026: never sent, or a remark on a counted send
         kind=row.get('kind') or 'unknown'
         if kind not in known:kind='unknown'
         got=by.setdefault(kind,dict(kind=kind,count=0,worker_to_top=0,sub_to_top=0,unknown_identity=0))
