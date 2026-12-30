@@ -94,8 +94,12 @@ def login_home(profile):
 def login_env(profile, account=None):
     """The environment of a run for PROFILE: its login, no terminal of its own. ValueError unless the login it would run
     on can be read and stands in that profile's own list."""
-    env = {key: value for key, value in os.environ.items() if key != 'HC_TERMINAL_ID'}
-    env.update(AGENT_ALLOW_CROSS_PROVIDER='1', AGENT_DELEGATED_WORKER='1')
+    import boundaries
+    # A key or token in the environment outranks the login file, so the account checked below would not be the one that runs.
+    env = {key: value for key, value in os.environ.items() if key not in ('HC_TERMINAL_ID', *boundaries.KEY_ENV['claude'])}
+    # The last one: a run that answers at once starts before its connectors are there and says it has no tool. Tried 30 Dec 2026:
+    # without it 0 of 3 runs saw Slack, with it 6 of 6, in 5 to 7 s and without his settings.
+    env.update(AGENT_ALLOW_CROSS_PROVIDER='1', AGENT_DELEGATED_WORKER='1', MCP_CONNECTION_NONBLOCKING='false')
     profiles = _profiles()
     own = profiles.get(profile)
     if not own:
