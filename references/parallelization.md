@@ -872,7 +872,10 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
-  done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it. `IN WORK` and each
+  done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
+  A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more
+  (`cpu_taken_share`; our nice checks and lower work don't count) plus one core for each chat under five minutes old must leave a core for it. The next pass of the
+  queue starts it, so nobody has to ask. `high`, `live` and a start by name don't wait. TEST: `work_queue.test.py ProcessorTaken`. `IN WORK` and each
   start's log row show the number. In work = an open PR whose live worker is
   busy; one that waits for him, for CI or only in GitHub's merge queue is not counted, nor is a read-only helper.
   What a worker works on is read from the folder its last commands ran in (`work_queue.py working-on`), not from its name: a worker

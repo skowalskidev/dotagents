@@ -130,6 +130,21 @@ class HostPlatformTests(unittest.TestCase):
         self.assertEqual(sample['ram_sampled_at'],1000)
         self.assertEqual(clock[0]-sample['ram_sampled_at'],61)
 
+    def test_the_processor_share_of_work_leaves_out_the_nice_checks_and_looks_back_a_minute(self):
+        import host_platform as hp
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_CPU_SAMPLES=tmp + '/state/cpu-samples.json'):
+            def look(now, user, nice, kernel, idle, first=None):
+                with patch.object(hp, '_cpu_times', return_value=[user, nice, kernel, idle, 0, 0, 0, 0, 0, 0]):
+                    return hp.cpu_taken_share(first, now)
+            self.assertIsNone(look(1000, 100, 100, 100, 100))
+            self.assertEqual(look(1001, 120, 180, 100, 100, [100, 100, 100, 100, 0, 0, 0, 0]), .2, 'no old reading yet: the last moment')
+            # 90 s later: 100 of 400 taken by work, 200 by checks, 60 by the kernel for both, 40 idle.
+            self.assertEqual(look(1090, 200, 300, 160, 140), .3)
+            self.assertEqual(look(1155, 600, 300, 160, 140), 1.0, 'since the youngest reading that is a minute old')
+            self.assertIsNone(look(1160, 1, 1, 1, 1), 'the machine started again')
+        with patch.object(hp, '_cpu_times', side_effect=OSError):
+            self.assertIsNone(hp.cpu_taken_share())
+
     def test_admission_preserves_fractional_backlog_on_linux_and_mac(self):
         import contextlib
         import host_platform as hp

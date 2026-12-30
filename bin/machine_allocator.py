@@ -288,6 +288,8 @@ def apply_reservations(data, loads, now_ts):
 
     for row in _reserved(now_ts):
         load = loads.get(row['name'])
+        if load and seen(row, load) and row['expires'] - RESERVE_MINUTES * 60 > now_ts - FRESH_S:
+            load['fresh_workers'] = load.get('fresh_workers', 0) + 1
         try:
             hw = find(data, row['name'])['audit']['hardware']
         except (SystemExit, KeyError, TypeError):
@@ -1913,6 +1915,29 @@ def expected_throughput(machine, load, fallback_single=1.0):
             'logical_cores': cores}
 
 
+FRESH_S = 300  # a chat that started less than this ago has not shown yet what it takes
+
+
+def processor_taken(machine, load, task, held):
+    """Why a start the queue makes by itself waits, or None. Simon, 31 Dec 2026: "not to do all of them at once and get choked up on all
+    machines". It fits when what the work there took lately (host_platform.cpu_taken_share: the average, without our nice checks), plus one
+    slot for each chat too young to have shown its need, leaves a slot for this one. Lower work does not hold it, and where no chat of
+    ours works nothing does: nobody's end would free that machine."""
+    share, working = load.get('cpu_taken_share'), load.get('active_workers') or 0
+    young = load.get('reserved_workers', 0) + load.get('fresh_workers', 0)
+    if share is None or not working + young or urgent(task.get('priority')) or task.get('succeeds_on') == machine['name']:
+        return None
+    level, names = LEVEL_ORDER[task.get('priority') or 'normal'], load.get('active_worker_names') or ()
+    lower = {(r.get('task') or {}).get('worker_name') for r in held if r['name'] == machine['name']
+             and LEVEL_ORDER.get((r.get('task') or {}).get('priority') or 'normal', 1) > level} & set(names)
+    cores = machine['audit']['hardware']['cores'] * (room(load).get('share') or 1.0)
+    taken = cores * share * (1 - len(lower) / max(working, len(lower), 1))
+    if taken + (young + 1) * SLOT_CORES <= cores:
+        return None
+    return 'its processor is taken: work there took %.1f of %.1f cores%s; this starts by itself when one is free' % (
+        taken, cores, ' and %d just started' % young if young else '')
+
+
 def cpu_full(load):
     """Whether the processor is taken now, on a machine that may be filled up too."""
     idle = load.get('cpu_idle_percent')
@@ -2173,7 +2198,8 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                 load = unasked(load)  # it takes the place of a worker there
             hw = machine['audit']['hardware']
             lead = is_orchestrator(machine, names)
-            no = start_refusal(machine, load) or (not high and stall_reason(load))
+            no = start_refusal(machine, load) or (not high and stall_reason(load)) or (
+                queue_row is not None and processor_taken(machine, load, task, held))
             if no:
                 busy[machine['name']] = no
                 continue

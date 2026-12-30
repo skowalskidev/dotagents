@@ -420,6 +420,35 @@ def smoothed_idle(idle, now=None):
     return round(min(idle, ewma), 1)
 
 
+def cpu_taken_share(first=None, now=None):
+    """0..1: how much of the processor work took since the youngest reading at least a minute old, without what programs at a lower
+    nice took: our checks run at 19 and take only what is left over, and the kernel's own time is split between the two alike. The first
+    look in 20 minutes compares with `first`, a reading of a moment ago. None off Linux."""
+    import time
+    now, path = time.time() if now is None else now, samples_path().with_name('cpu-times.json')
+    try:
+        t = _cpu_times()
+        times = [t[0], t[1], t[2] + t[5] + t[6], sum(t[:8])]
+    except (OSError, ValueError, IndexError):
+        return None
+    try:
+        rows = [r for r in json.loads(path.read_text()) if 0 <= now - r[0] <= 1200 and r[1][3] <= times[3]]
+    except (OSError, ValueError, TypeError, IndexError):
+        rows = []
+    old = [r[1] for r in rows if now - r[0] >= 60]
+    if not rows or now - rows[-1][0] >= 10:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_file.write_text(path, json.dumps((rows + [[now, times]])[-30:]))
+        except OSError:
+            pass
+    before = old[-1] if old else first and [first[0], first[1], first[2] + first[5] + first[6], sum(first[:8])]
+    if not before or times[3] <= before[3]:
+        return None
+    user, nice, kernel, total = (b - a for a, b in zip(before, times))
+    return round(min(1.0, (user + kernel * user / max(1, user + nice)) / total), 3)
+
+
 def build_jobs(idle, cores=None, dedicated=False):
     """Parallel jobs a build or test runner may use now: half the idle cores, 1 to 4 (xcodebuild -jobs,
     vitest --maxWorkers, Gradle --max-workers). 8 cores at 90% idle -> 4; at 40% -> 2; under 25% -> 1.
@@ -678,6 +707,10 @@ def load():
     info = _meminfo() if linux else {}
     memory = memory_capacity(info if linux else None)
     avg = os.getloadavg()
+    try:
+        first = _cpu_times() if linux else None
+    except (OSError, ValueError):
+        first = None
     steal, idle, swap_rate = _linux_cpu() if linux else ((None,) + _mac_cpu())
     raw_idle = idle
     raw_steal = steal
@@ -691,6 +724,7 @@ def load():
             'steal_percent': steal, 'cpu_instant_steal_percent': raw_steal,
             'cpu_idle_percent': idle,
             'psi_cpu_some10': _psi_10('cpu'),
+            'cpu_taken_share': cpu_taken_share(first) if linux else None,
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores, 'heavy': _heavy_steps(), **_account_probe()}

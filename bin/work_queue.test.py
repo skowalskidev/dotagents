@@ -584,6 +584,68 @@ class FinishPullsNext(unittest.TestCase):
         self.assertEqual(workers['box/t2']['idle_since'], 10)
 
 
+class ProcessorTaken(unittest.TestCase):
+    """Simon, 31 Dec 2026: "you know not to do all of them at once and get choked up on all machines as well", and "it was too conservative"."""
+
+    def night(self, there, uses, cores=4, priority='normal', others=(), lasts=30):
+        """Ten rows thrown in within a minute beside `there` chats that take `uses` cores each and end one every ten minutes; the queue
+        looks once a minute. Returns [(minute, how many started)], the labels in the order they started and what the first wait said."""
+        box = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': cores, 'ram_gib': 32}})
+        wq.alloc.reservations_path().unlink(missing_ok=True)
+        self.addCleanup(wq.alloc.reservations_path().unlink, missing_ok=True)
+        rows, chats = [row('part %02d' % n, priority, at=n) for n in range(10)], ['chat%d' % n for n in range(there)]
+        began, when, order, said, started = wq.now_ts(), {}, [], '', {}
+        value = [r['label'] for r, _, _ in wq.by_value(copy_rows(rows), began)]
+        for minute in range(200):
+            if len(order) == len(value):
+                break
+            ts = began + minute * 60
+            if minute and minute % 10 == 0 and there and chats and chats[0].startswith('chat'):
+                chats.pop(0)
+            chats = [c for c in chats if minute < started.get(c, minute) + lasts]
+            old = [c for c in chats if minute >= started.get(c, -9) + 2]   # the others don't show in the average yet
+            load = dict(LOAD, cores=cores, cpu_idle_percent=0, load_per_core=11, cpu_taken_share=min(1, len(old) * uses / cores),
+                        active_workers=len(chats), active_worker_names=list(chats))
+            load.update(others)
+            with patch.object(wq.alloc, 'live_loads', side_effect=lambda data: ({'box': dict(load)}, [])):
+                while True:
+                    got, line, rows, _ = wq.take_next(rows, {}, 'box', ts=ts, machines={'box': box}, hold=False)
+                    if not got:
+                        said = said or (line if any(r['state'] == 'queued' for r in rows) else '')
+                        break
+                    name = wq.worker_name(got['label'], got['decision_id'])
+                    wq.alloc.reserve([{'name': 'box'}], ts, dict(got, worker_name=name), got['label'])
+                    got['worker'], started[name] = name, minute
+                    chats.append(name)
+                    load.update(active_workers=len(chats), active_worker_names=list(chats))
+                    when[minute] = when.get(minute, 0) + 1
+                    order.append(got['label'])
+        self.assertEqual(order, value, 'the order of the list, and none is lost')
+        return sorted(when.items()), said
+
+    def test_ten_rows_on_a_full_server_start_as_chats_end_and_on_an_empty_one_several_at_once(self):
+        full, said = self.night(5, .75)
+        self.assertGreaterEqual(full[0][0], 10, 'one started before a chat ended: %s' % full)
+        self.assertEqual({count for _, count in full}, {1}, full)
+        self.assertIn('its processor is taken: work there took 3.8 of 4.0 cores', said)
+        empty, said = self.night(0, .3)
+        self.assertEqual(empty[0], (0, 4), empty)
+        self.assertLessEqual(empty[-1][0], 20, 'chats that wait for their model leave room for more: %s' % empty)
+        self.assertIn('4 just started', said)
+
+    def test_what_a_wait_does_not_look_at(self):
+        started = lambda **more: self.night(5, .75, **more)[0][0]  # noqa: E731
+        self.assertEqual(started(priority='high'), (0, 10), 'number one waits for nobody')
+        self.assertEqual(started(others=[('cpu_taken_share', None)]), (0, 10), 'a machine that does not measure it')
+        self.assertEqual(self.night(0, 0, others=[('cpu_taken_share', 1)], lasts=3)[0][0], (0, 1), 'no chat works there, so none would free it')
+        self.assertEqual(self.night(5, .25)[0][0], (0, 2), 'an idle reading of 0 with our nice checks in it holds nobody')
+        box = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 4, 'ram_gib': 32}})
+        load = {'cpu_taken_share': .9, 'active_workers': 3, 'active_worker_names': ['a', 'b', 'c']}
+        held = [{'name': 'box', 'task': {'worker_name': name, 'priority': 'low'}} for name in ('b', 'c', 'gone')]
+        self.assertIsNone(wq.alloc.processor_taken(box, load, {'priority': 'normal'}, held), 'two of the three do lower work')
+        self.assertIn('took 3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
+
+
 class FleetDispatch(unittest.TestCase):
     def test_cool_machine_claims_hot_or_unreachable_owner_followup(self):
         for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
