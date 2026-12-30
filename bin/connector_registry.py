@@ -1067,16 +1067,17 @@ FRESH = '-fresh'  # the ladder step that restarts a claude.ai connector in a new
 
 
 def with_fresh_steps(out, capability, identity, roots, boundary):
-    """OUT with the fresh start after every claude.ai connector route. A dead connector sorts its own route last; its
-    fresh start stays where that route stood."""
+    """OUT with one fresh start per provider, right after its first claude.ai connector route that may be tried (two
+    such routes restart into the same signed-in account). A dead connector sorts its own route last; its fresh start
+    stays where that route stood."""
     import connector_fresh
-    ordered = []
+    ordered, restarted = [], set()
     for item in out:
         key = item['_key']
-        if item['kind'] != 'claude-connector':
-            ordered.append((key + (0,), item))
-            continue
         ordered.append((key + (0,), item))
+        if item['kind'] != 'claude-connector' or item['blocker'] or item['provider'] in restarted:
+            continue
+        restarted.add(item['provider'])
         root = next(root for root in roots if str(root['path']) == item['root'])
         record = next((route for route in flat_routes(root) if (route['provider'], route['route']) ==
                        (item['provider'], item['route'])), None)

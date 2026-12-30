@@ -147,7 +147,7 @@ class RegistryTests(unittest.TestCase):
         routes = [{'id': 'claude-ai', 'name': 'chat', 'kind': 'claude-connector', 'requires': {'claudeAccount': 'workEmail'}},
                   {'id': 'claude-b', 'name': 'chat', 'kind': 'claude-connector', 'requires': {'claudeAccount': 'b@work.test'}}]
         third = self.chat_ladder(routes, account='c@work.test', identity=identity)
-        self.assertEqual([r['blocker'] for r in third], ['', '', '', ''])
+        self.assertEqual([(r['route'], r['blocker']) for r in third], [('claude-ai', ''), ('claude-ai-fresh', ''), ('claude-b', '')])
         own = {r['route']: r['blocker'] for r in self.chat_ladder(routes, account='b@work.test', identity=identity)}
         self.assertEqual(own['claude-b'], '')
         self.assertIn('a@work.test', own['claude-ai'])
