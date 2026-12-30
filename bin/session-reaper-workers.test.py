@@ -734,14 +734,14 @@ class Fleet(unittest.TestCase):
                 def there(argv, **kw):
                     asked.append((argv, kw.get("input")))
                     return subprocess.CompletedProcess(argv, 0, said["out"], "")
-                with patch.object(machine_allocator, "run_hc", side_effect=there), patch.object(machine_allocator, "ruled_out", return_value=set()):
+                with patch.object(machine_allocator, "run_hc", side_effect=there), patch.object(machine_allocator, "left_alone", return_value={}):
                     self.assertTrue(r.arrived("box/t1", text, at - 600), "its own machine shows that it was read")
                     said["out"] = "not shown\n"
                     self.assertFalse(r.arrived("box/t1", text, at - 600))
-                    with patch.object(machine_allocator, "ruled_out", return_value={"box"}):
+                    with patch.object(machine_allocator, "left_alone", return_value={"box": "quiet on his order"}):
                         self.assertFalse(r.arrived("box/t1", text, at - 600))
                 self.assertEqual([(a[:4], a[-2:], given) for a, given in asked], [(["hc", "exec", "--on", "box"], ["t1", repr(at - 600)], text)] * 2,
-                                 "asked there, and not on a machine he ruled out")
+                                 "asked there, and not on a machine he put to sleep or ruled out")
                 out = io.StringIO()
                 with patch.object(sys, "stdin", io.StringIO(text)), contextlib.redirect_stdout(out):
                     r.main(["arrived", "t1", repr(at - r.ARRIVED_EARLY_S)])
