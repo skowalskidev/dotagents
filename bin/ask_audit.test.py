@@ -115,14 +115,18 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
     def test_the_kept_message_goes_when_its_row_stands_and_a_second_start_writes_no_second_row(self):
         kept = self.root / "1798000000-7.json"
         given = {"at": T, "session_id": "chat", "transcript_path": "/x", "cwd": "/x", "prompt": "add the export button", "kept": str(kept)}
-        for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
+        with mock.patch.object(aa, "STATE_DIR", self.root / "state"):
+            for prompt, rows in (("add the export button", 1), ("add the export button", 1), ("REPORT: done. the button is there, please read", 1)):
+                kept.write_text("x")
+                aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
+                self.assertEqual((kept.exists(), len(self.open_rows())), (True, rows), "the order ledger has not had it: " + prompt)
+                aa.obligations.took(kept, "ledger")
+                self.assertEqual((kept.exists(), kept.with_suffix(".ask").exists()), (False, False), prompt)
             kept.write_text("x")
-            aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
-            self.assertEqual((kept.exists(), len(self.open_rows())), (False, rows), prompt)
-        kept.write_text("x")
-        with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
-            aa.typed(given, lambda *_: ({"asks": []}, {}))
-        self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
+            with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):
+                aa.typed(given, lambda *_: ({"asks": []}, {}))
+            aa.obligations.took(kept, "ledger")
+            self.assertTrue(kept.exists(), "no row, so the file stays for the next prompt")
 
     def test_no_list_of_words_decides_that_he_asked_for_nothing(self):
         nothing = lambda *_: ({"asks": []}, {})  # noqa: E731
@@ -143,6 +147,12 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 self.type(f"{first}\n{left}", lambda *_: ({"asks": [ask(first)]}, {}))
                 self.assertEqual([(r["item"], r.get("unlisted", False)) for r in aa.obligations.store_state(self.root)[0].values() if r["state"] == "open"],
                                  [(first, False), (left, True)])
+
+    def test_a_judged_ask_brings_no_verdict_into_the_text_of_its_row(self):
+        judged = dict(ask("add the menu"), state="done", said="done")  # the audit's verdict stands in `said`
+        parts, _ = aa.every_sentence("add the menu", [dict(judged, quote="add the menu"), dict(judged, quote="words he never typed")])
+        self.assertEqual([p.get("said") or p["quote"] for p in parts], ["add the menu", "words he never typed"])
+        self.assertEqual(judged["said"], "done", "the audit's own verdict is left as it was")
 
     def test_neighbours_share_a_part_and_an_ask_or_a_fault_stands_alone(self):
         text = "add the menu\nwhat a week. It rains.\n---\nWe had tea. please paint the page blue. The sun is back. the link doesn't work"
@@ -172,6 +182,25 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 said = [{**m, "origin_root": self.root} for m in said]
                 self.assertEqual(aa.missed_when_typed(said, [], NOW), 2)
                 self.assertEqual(self.open_rows()[1:], ["change the label to Voice", "fix the import"], "his words, never the brief")
+
+    def test_a_resumed_copy_of_a_chat_gets_no_second_row(self):
+        stamp = aa.dt.datetime.fromtimestamp(T + 120, aa.dt.timezone.utc).isoformat()
+        words = ["change the label to Voice", "fix the import"]
+        chats = self.root / "chats/-x-shop-worktree"
+        chats.mkdir(parents=True)
+        self.type("add the calendar export button", lambda *_: ({"asks": [ask()]}, {}))
+        for name in ("first", "resumed"):  # the resumed chat starts with a copy of the first one's rows
+            (chats / (name + ".jsonl")).write_text("".join(json.dumps({"type": "user", "timestamp": stamp, "origin": {"kind": "human"},
+                "message": {"role": "user", "content": text}}, separators=(",", ":")) + "\n" for text in words))
+            os.utime(chats / (name + ".jsonl"), (NOW, NOW))
+        for sid, text in zip(("first", "resumed"), words):  # one listed under each id, so either file read first would list one again
+            aa.obligations.write_message(self.root, sid, T + 120, text)
+        with patch.object(aa, "PROJECTS", self.root / "chats"), patch.object(aa, "CONFIG", self.root / "agents"):
+            said, _ = aa.read_chats(self.root / "shop", T, NOW)
+        rows = len(self.open_rows())
+        self.assertEqual(aa.missed_when_typed([{**m, "origin_root": self.root} for m in said], [], NOW), 0, "listed under one copy is listed")
+        self.assertEqual(len(self.open_rows()), rows)
+        self.assertEqual([(m["text"], sorted(m["sids"])) for m in sorted(said, key=lambda m: m["text"])], [(t, ["first", "resumed"]) for t in words])
 
     def test_the_words_around_a_quote_are_not_lost(self):
         def items(text, *quotes):

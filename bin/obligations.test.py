@@ -189,9 +189,10 @@ def test_the_daily_list_names_a_dated_part_once():
          patch.object(ob, 'held_rows', return_value=[row]), patch.object(ob, 'take_in'), patch.object(ob, 'settle_parts'), \
          patch.object(ob, 'live_terminals', return_value=[]), patch.object(ob, 'owner_alive', return_value=True), \
          patch.object(ob, 'closed_parts', return_value=[]), patch.object(ob, 'older_asks', return_value=0), \
-         patch.object(asked_questions, 'daily', return_value=[]):
+         patch.object(asked_questions, 'daily', return_value=[]), patch('worker_liveness.nobody_kept', return_value=2, create=True):
         ob.typed_daily('.', lambda _, text: sent.append(text) or True, now)
     check(len(sent) == 1 and sent[0].count('part-once') == 1, 'a dated part appears in one group, once')
+    check('for nobody: 2.' in sent[0], 'the texts kept for nobody are counted in the daily list')
     check('Dated: 1' in sent[0], 'its dated group remains visible')
 
 
@@ -4072,15 +4073,21 @@ def forward_list_contract():
                 os.utime(left / name, (float(name.split('-')[0]),) * 2)
             before = len(given)
             with patch.dict(os.environ, {'CLAUDE_PROJECT_DIR': '/other', 'HC_TERMINAL_ID': 't9', 'CLAUDE_CONFIG_DIR': '/login/other'}):
-                check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[1]['prompt'] for g in given[before:]] == ['add the old button'], 'a left message is listed once')
-            check(given[-1][1]['at'] == float(old.split('-')[0]) and given[-1][1]['kept'] == str(left / old), 'with the time he typed it, and its file stays until the row stands')
-            check([given[-1][2]['env'].get(k) for k in ('CLAUDE_PROJECT_DIR', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')] == ['/work/shop', 't4', '/login/shop'],
+                check(ob.left_prompts(left) == 1 and ob.left_prompts(left) == 0 and [g[0][-1] for g in given[before:]] == ['typed', 'left']
+                      and {g[1]['prompt'] for g in given[before:]} == {'add the old button'}, 'a left message goes once to the ask list and once to the order ledger')
+            listed = given[before]
+            check(listed[1]['at'] == float(old.split('-')[0]) and listed[1]['kept'] == str(left / old), 'with the time he typed it, and its file stays until the row stands')
+            check([listed[2]['env'].get(k) for k in ('CLAUDE_PROJECT_DIR', 'HC_TERMINAL_ID', 'CLAUDE_CONFIG_DIR')] == ['/work/shop', 't4', '/login/shop'],
                   'it goes to the folder, terminal and login it was typed in, not to those of the chat that found it')
             start.side_effect = OSError('no process')
             ob.left_prompts(left, time.time() + 120)
             check(sorted(p.name for p in left.iterdir()) == sorted([old, new]), 'a listing that does not start loses nothing')
             ob.left_prompts(left, time.time() + 3 * 86400)
-            check(not list(left.iterdir()), 'after two days the daily check has read the chat itself')
+            check(sorted(p.name for p in left.iterdir()) == sorted([old, new]), 'no age deletes a message that a reader still lacks')
+            ob.took(left / old, 'ask')
+            check((left / old).exists(), 'one reader is not both')
+            ob.took(left / old, 'ledger')
+            check(sorted(p.name for p in left.iterdir()) == sorted([new]), 'both have it: the file and their marks are gone')
     with patch.object(ob, 'list_in_background') as began:
         ob.capture_prompt(dict(typed, hook_event_name='UserPromptSubmit'))
         check(began.call_count == 1, 'the prompt hook starts it')

@@ -537,7 +537,7 @@ class Ordered(Case):
         """What the prompt hook logs for these messages; the order of setUp is taken back first."""
         decision_ledger.append(self.shop, {"t": "cancel", "id": "o7", "reason": "x"})
         known = set(decision_ledger.replay(self.shop))
-        with patch.object(decision_ledger, "_extract", return_value=({}, False)):
+        with patch.object(decision_ledger, "_extract", side_effect=lambda data, **_: ({"data": {"numbers": [dict(n=n, verdict="order", words=data["message"]) for n in data.get("numbers", ())]}}, False)):
             for text in messages:
                 decision_ledger.record(self.shop, {"session_id": "s1", "prompt": text}, prs=[])
         return [d for d in decision_ledger.replay(self.shop).values() if d["id"] not in known]
@@ -559,7 +559,8 @@ class Ordered(Case):
             said = data["message"]
             order = (re.match(r"(?:yes|yup|of course|ok merge|go)\b|.*\bmerge\b", said, re.I)
                      and not re.search(r"don't|do not|never|\bno\b|stop|hold|wait|cancel", said, re.I))
-            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else []}}, False
+            return {"data": {"decisions": [dict(action="merge", target="", target_text="", quote=said, condition="now", exclude=[])] if order else [],
+                             "numbers": [dict(n=n, verdict="order", words=said) for n in data.get("numbers", ())]}}, False
         out = ""
         prs = [dict(number=n, title="Banner label " + n, branch="feature/banner-" + n, head=H) for n in ("7", "8")]
         for earlier in ((), ("merge #7",)):

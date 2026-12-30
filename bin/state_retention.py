@@ -1398,6 +1398,8 @@ def _split(lines, items, overrides, t):
     live |= {k for k, item in items.items() if item.get("source") == "symptom"}
     live |= {r["id"] for r in overrides.values() if r.get("t") == "answer"}
     live |= overrides_kept(overrides, t)
+    # an ask read from the intent ledger has no row of its own: without its close it is open again
+    live |= {k for k, r in overrides.items() if r.get("t") == "close" and k.startswith("ask-")}
     for line in lines:
         try:
             r = json.loads(line)
