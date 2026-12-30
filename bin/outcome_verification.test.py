@@ -433,7 +433,7 @@ class Outcomes(unittest.TestCase):
                              'what is read decides; a row with nothing left to read is never called good')
             self.assertEqual(outcome.read()[red]['history'][-1]['ended'],['links'])
             outcome.scan_acceptance(now=4800+90000)
-            self.assertEqual([state(i) for i in (kept,only)],['reopened','pending'],'the date counts only for what can still be read')
+            self.assertEqual([state(i) for i in (red,both,kept,only)],['observed','observed','reopened','pending'],'the date counts only for what can still be read')
             commit('three',95000,'signal("links-seen", unlinked=0)\n')
             self.assertEqual(outcome.ended_criteria(outcome.read().values()),set(),'taken back: the signal is written again')
             with mock.patch.object(outcome,'repo_of',lambda row:self.root/'nowhere'):

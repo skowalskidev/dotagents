@@ -1144,8 +1144,8 @@ def signal_of(criterion):
 def ended_criteria(rows):
     """{(row, criterion)} that a landing after them ended with an `Ends:` line on main, while no program on main writes their signal (a
     landing taken back writes it again). Nothing can read such a one any more, so neither its old failures nor its date decide. When git
-    does not answer, none has ended. 30 Dec 2026: three rows stayed red on a signal that Simon's own order had taken out."""
-    open_ones = [(r, c, signal_of(c)) for r in rows if r.get('session') == 'config' and r.get('state') != 'observed' and not r.get('staged')
+    does not answer, none has ended. A row that ended well counts too: its dates are read on. 30 Dec 2026: three rows stayed red on a signal that Simon's own order had taken out."""
+    open_ones = [(r, c, signal_of(c)) for r in rows if r.get('session') == 'config' and not r.get('staged')
                  for c in r.get('criteria') or [] if signal_of(c)]
     if not open_ones:
         return set()
