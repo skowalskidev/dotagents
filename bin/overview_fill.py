@@ -28,34 +28,9 @@ import overview  # noqa: E402
 import pr_status  # noqa: E402
 import record_sync  # noqa: E402
 import typed_messages  # noqa: E402
+from overview_live import answer_of, finals, his, ident, kept  # noqa: E402
 
 BATCH = 100
-
-
-def ident(session, at, kind):
-    return str(uuid.uuid5(overview.FACTS, f"{session}|{int(at.timestamp())}|{kind}"))
-
-
-def answer_of(ident_):
-    return str(uuid.uuid5(overview.FACTS, f"{ident_}|replied"))
-
-
-def finals(path):
-    """[(time, text)] of the last reply of each turn in a chat, oldest first."""
-    out = []
-    with open(path, encoding="utf-8", errors="replace") as lines:
-        for line in lines:
-            if '"end_turn"' not in line or '"assistant"' not in line:
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:
-                continue
-            message = row.get("message") or {}
-            text = typed_messages.part_text(message.get("content")).strip()
-            if row.get("type") == "assistant" and message.get("stop_reason") == "end_turn" and not row.get("isSidechain") and text and row.get("timestamp"):
-                out.append((overview.when(row["timestamp"]), text))
-    return out
 
 
 def names(path, pattern):
@@ -75,11 +50,6 @@ def worth_reading(paths, wanted, about):
         return [path for path, hit in zip(paths, many.map(names, paths, [pattern] * len(paths), chunksize=4)) if hit]
 
 
-def kept(words, profile, machine):
-    """The words as they may go out: whole, or a note that they stay on this machine."""
-    return f"[kept on {machine}: looks like a key or names other work]" if record_sync.private(json.dumps(words, ensure_ascii=False), profile) else words
-
-
 def chat_facts(paths, wanted, root, repo, project, profile, about=()):
     """(rows, ties): what he typed about the open pull requests with its answer, and which message each word in ABOUT was found in."""
     machine, rows, ties = record_sync.me(), {}, []
@@ -87,15 +57,13 @@ def chat_facts(paths, wanted, root, repo, project, profile, about=()):
         found, _ = typed_messages.typed_messages(str(path))
         mine = []
         for (text, *_), stamp in zip(found, found.times):
-            if not stamp or not pr_status.his_words(text) or pr_status.AGENT_OPENING.match(text):
-                continue  # a brief or a report of an agent that stands in the chat as if typed
-            text = re.sub(r"[ \t]*[\u2500-\u257f][\u2500-\u257f \t]*", " ", text).strip()  # the lines of a table copied from the terminal
+            text = his(text) if stamp else ""
             numbers = sorted(int(n) for n in pr_status.prompt_prs(text, root, wanted, repo))
             flat = " ".join(text.lower().split())
             tied = [n for n, parts in about if n not in numbers and all(p in flat for p in parts)]
             if numbers or tied:
                 mine.append((overview.when(stamp), text, numbers, tied))
-        ends = finals(path) if mine else []
+        ends = finals(path.read_text(encoding="utf-8", errors="replace").split("\n")) if mine else []
         for at, text, numbers, tied in mine:
             said = ident(path.stem, at, "said")
             base = {"project": project, "session": path.stem, "machine": machine}

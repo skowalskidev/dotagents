@@ -121,6 +121,8 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 aa.typed({**given, "prompt": prompt}, lambda *_: ({"asks": []}, {}))
                 self.assertEqual((kept.exists(), len(self.open_rows())), (True, rows), "the order ledger has not had it: " + prompt)
                 aa.obligations.took(kept, "ledger")
+                self.assertTrue(kept.exists(), "nor has the overview: " + prompt)
+                aa.obligations.took(kept, "fact")
                 self.assertEqual((kept.exists(), kept.with_suffix(".ask").exists()), (False, False), prompt)
             kept.write_text("x")
             with mock.patch.object(aa.obligations, "write_message", side_effect=OSError("disk full")), self.assertRaises(OSError):

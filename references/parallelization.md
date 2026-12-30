@@ -868,6 +868,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   address>] [--boundary b]`. `--where mac` for iOS/Xcode, phone walks and work needing a login only the Mac
   holds (prod, Stripe test); `any` for code, tests and review. `--owner` names the worker whose own
   follow-up it is. A plan row with work an agent can do and no queue row is a defect.
+- **DO hand out the machines in the order of `/sk:plan-set-priorities`,** the one list he confirms: number 1 gets all it can really use, in
+  parallel parts, what is left over goes to 2, then 3. A lower one starts when all above wait for something no machine speeds up, or can't use the free room.
+  It is an order, so no cap, no refusal and no idle machine comes from it. Source: his words of 30 Dec 2026, in the skill.
 - **DO let the queue decide what goes first, by value:** effect on buyers, time pressure and risk, over the work left (WSJF,
   https://framework.scaledagile.com/wsjf/). A production break or money fault (level `live`) stands first, then the lead agent's written
   order, then the score; waiting raises a row, so none starves. The effect is the `Effect:` number of the PR (status table's order);

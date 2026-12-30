@@ -23,6 +23,8 @@ applied through to a verified finish — resuming the main thread after any tang
 - **This skill OWNS**: the single entry point, the always-on progress bar, verifying each routed skill is
   installed, returning the current plan path, and resuming skills after a tangent.
 
+A task that is new open work gets its place in the one list first (`/sk:plan-set-priorities` § 3); the day's order is that skill's.
+
 ## Step 0 — open the session record
 
 - Apply `rules/living-plan.md` before routing. Run
