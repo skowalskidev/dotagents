@@ -1830,6 +1830,42 @@ def test_a_yes_without_details_is_no_reading(dl):
             check(dl._extract({"message": "better leave all merging until i am back", **asked})[1] is failed, f"{answer} counts as {'a reading' if failed else 'no answer'}")
 
 
+def test_a_hold_and_an_order_stand_at_their_real_moments(dl):
+    """30 Dec 2026: rows sorted by their time alone let a hold dated earlier than an order that stood before it in the record pass."""
+    from unittest.mock import patch
+    import datetime as dt
+    import monitoring_only
+    noon = dt.datetime(2026, 12, 20, 12, 0, 0).astimezone()
+    forms = {"naive": lambda t: t.replace(tzinfo=None).isoformat(), "offset": lambda t: t.astimezone(dt.timezone(dt.timedelta(hours=7))).isoformat(),
+             "far offset": lambda t: t.astimezone(dt.timezone(dt.timedelta(hours=-8))).isoformat(), "utc": lambda t: t.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    def held(*rows):
+        """Is #101 held by these rows (ledger, action, time, late)? In the order of the record."""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"):
+            roots = [Path(tmp) / n for n in "ab"]
+            for i, (where, action, ts, late) in enumerate(rows):
+                dl.append(roots[where], {"t": "decision", "id": f"r{i}", "session": "s1", "action": action, "target": "101", "target_text": "", "exclude": [], "condition": "now",
+                                         "quote": f"{action} #101", "supersedes": [], "open_before": [], "head": "", "ts": ts, **({"late": True} if late else {})})
+            return bool(dl.his_stop(roots, "o/shop", "101"))
+    minute = dt.timedelta(minutes=1)
+    for a, b in (("naive", "utc"), ("utc", "naive"), ("offset", "far offset"), ("far offset", "utc"), ("naive", "offset")):
+        one, other = forms[a], forms[b]
+        for late in (False, True):
+            for hold, order in ((0, 1), (1, 0)):
+                check(held((hold, "hold", one(noon), late), (order, "merge", other(noon + minute), False)) is False, f"a hold ({a}) a minute before the order ({b}), late={late}, holds")
+                check(held((order, "merge", other(noon), False), (hold, "hold", one(noon + minute), late)) is True, f"a hold ({a}) a minute after the order ({b}), late={late}, holds nothing")
+                check(held((order, "merge", other(noon), False), (hold, "hold", one(noon), late)) is True, f"a hold ({a}) of the same second as the order ({b}), late={late}, holds nothing")
+        check(held((0, "merge", other(noon), False), (0, "hold", one(noon), True)) is True, f"a late hold ({a}) of the same second, same record ({b}), holds nothing")
+        check(held((0, "merge", other(noon + minute), False), (0, "hold", one(noon), True)) is False, f"a hold ({a}) read late beats his newer order ({b})")
+    now = dt.datetime.now().replace(microsecond=0)
+    for ts in ("", "2026-13-40T99:00:00"):
+        for late in (False, True):
+            check(held((0, "merge", now.isoformat(), False), (0, "hold", ts, late)) and held((0, "merge", now.isoformat(), False), (1, "hold", ts, late))
+                  and held((1, "merge", now.isoformat(), False), (0, "hold", ts, late)), f"a hold with the time {ts!r}, late={late}, sinks to the oldest place")
+    old = (now - dt.timedelta(days=20)).isoformat(timespec="seconds")
+    check(held((0, "merge", now.isoformat(), False), (0, "hold", old, False)), "a hold behind an order in the record holds nothing, for its older date")
+    check(not held((0, "hold", old, False), (0, "merge", now.isoformat(), False)), "an order after an old hold is held")
+
+
 def test_words_read_late_never_beat_his_newer_ones(dl):
     """30 Dec 2026: "hold all" typed while the model was dead held at once; after his "merge 101" the watch read it again and held everything."""
     from unittest.mock import patch
@@ -4166,6 +4202,7 @@ def main() -> int:
     test_no_receipt_is_left_without_a_reader(dl)
     test_a_message_goes_only_after_it_was_read(dl)
     test_a_yes_without_details_is_no_reading(dl)
+    test_a_hold_and_an_order_stand_at_their_real_moments(dl)
     test_words_read_late_never_beat_his_newer_ones(dl)
     test_his_later_word_wins_over_a_late_answer(dl)
     test_a_plain_no_after_an_order_holds_it_until_it_is_read(dl)
