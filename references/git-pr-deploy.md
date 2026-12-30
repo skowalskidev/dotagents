@@ -532,6 +532,7 @@ change; `bin/obligations.test.py` product_plan_waiver_contract.
 
 Simon, 2026-12-02: "maybe instead of asking me, just state which ones you're merging and merge them, so
 I just see the thing you're doing and intervene only if I want".
+His later word, 2026-12-30: a product PR waits for his `merge #N`; monitoring-only changes keep their own section. So this holds for the rest:
 DO merge a PR the session itself shipped or finished once it is at its bar (ready, CI green on the head,
 the ship gate passed, no regression, recommended merge): write "Merging #N (title) now" in the message,
 then run `gh pr merge <N> -R github.com/<owner>/<name> --match-head-commit <head sha>`. No merge ask,
