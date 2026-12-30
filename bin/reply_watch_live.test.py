@@ -187,6 +187,20 @@ class Live(unittest.TestCase):
         self.run_reader()
         self.assertEqual([to for _, to, _ in self.delivered], ["t5"])
 
+    def test_only_a_read_that_shows_the_whole_conversation_marks_it_seen(self):
+        self.send()
+        self.world({f"{DM} {SENT:.6f}": [self.mine(), message(SENT + 38, "ok")]})
+        newer = [message(SENT + 50, "in the thread")]
+        rw.mark_seen(DM, "%.6f" % SENT, newer, str(self.cwd))
+        self.run_reader()
+        self.assertEqual(len(self.delivered), 1, "a thread read may have missed a direct message")
+        self.delivered.clear()
+        os.environ["REPLY_WATCH_NOW"] = str(SENT)
+        self.send()
+        rw.mark_seen(DM, "", newer, str(self.cwd))
+        self.run_reader()
+        self.assertEqual(self.delivered, [], "what the session read itself is not handed to it again")
+
     def test_in_a_channel_only_the_thread_is_ours(self):
         self.send(ROOM)
         self.world({f"{ROOM} {SENT:.6f}": [self.mine()]})

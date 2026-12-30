@@ -559,8 +559,9 @@ def mark_seen(channel, thread, messages, cwd):
     newest = max((m["ts"] for m in messages), key=float)
     with _live(profile_of(cwd)) as entries:
         for e in entries.values():
-            if e["channel"] == channel and e["terminal"] == mine and (not thread or thread == e["anchor"]) \
-                    and float(newest) > float(e["seen"]):
+            # a thread read shows nothing outside the thread: it counts for a conversation that is only that thread
+            covered = thread == e["anchor"] if e["threads_only"] else not thread
+            if e["channel"] == channel and e["terminal"] == mine and covered and float(newest) > float(e["seen"]):
                 e["seen"] = newest
                 e["last"] = max(e["last"], float(newest))
 
