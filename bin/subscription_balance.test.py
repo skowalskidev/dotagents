@@ -231,6 +231,82 @@ def test_a_new_login_joins_the_balance_by_itself_or_starts_nothing():
               'a plan another machine took in is known at home: %s %s' % (names(), items))
 
 
+def test_a_plan_with_a_service_on_it_comes_last_and_is_never_refused():
+    """27 Dec 2026: his bot shared a plan with the workers, who took the most urgent week first and left it nothing."""
+    tmp = setup(codex_used=70.0, claude_used=1.0)
+    os.chmod(tmp / 'subs.json', 0o600)
+    before = (tmp / 'subs.json').read_text()
+    check('worker order: anthropic > openai' in run(tmp, 'status'), 'the numbers put Claude first')
+    check('dry run' in run(tmp, 'service', 'bot', 'max', '--dry-run') and (tmp / 'subs.json').read_text() == before, 'a dry run writes nothing')
+    run(tmp, 'service', 'bot', 'max')
+    out = run(tmp, 'status')
+    check(order(tmp) == ['openai', 'anthropic'] and 'carries bot, last for new work' in out and (tmp / 'subs.json').stat().st_mode & 0o777 == 0o600,
+          'the plan with the bot comes last at once:\n' + out)
+    run(tmp, 'service', 'Bot', 'Pro')
+    check([s.get('services') for s in json.loads((tmp / 'subs.json').read_text())['subscriptions']] == [None, ['Bot']]
+          and order(tmp) == ['anthropic', 'openai'], 'one command moves it, the old plan is free again')
+    run(tmp, 'service', 'bot', 'none')
+    check((tmp / 'subs.json').read_text() == json.dumps(json.loads(before), indent=1) + '\n', 'and one takes it off')
+    full = setup(codex_used=96.0, claude_used=94.0)
+    run(full, 'service', 'bot', 'max')
+    check(order(full) == ['anthropic'], 'with no room elsewhere workers use it up to the one stop')
+
+    sb, env = balancer(tmp)
+    subs = [dict(provider='anthropic', plan=p, account='one@shop.test', organization=o, **more)
+            for p, o, more in (('Bots', 'org-a', {'services': ['bot']}), ('Free', 'org-b', {}))]
+    (tmp / 'subs.json').write_text(json.dumps({'subscriptions': subs}))
+    with env:
+        even = lambda provider, services: dict(provider=provider, services=services, used=50, headroom=45, resets_at=NOW + 86400)  # noqa: E731
+        check(sb.order_rows([even('anthropic', 'bot'), even('openai', '')], 'anthropic', NOW - 60, NOW) == ['openai', 'anthropic'],
+              'a near tie never holds the plan of the bot in front')
+
+        def offer(sub, pct, days):
+            return {sb.plan_id(sub): dict(provider='anthropic', account=sub['account'], organization=sub['organization'], read_at=NOW - 60,
+                                          windows={'seven_day': {'pct': pct, 'resets_at': NOW + days * 86400}})}
+        pick = lambda *offers: sb.placement_plan('anthropic', list(offers)).get('plan')  # noqa: E731
+        check(pick(offer(subs[0], 5, 1), offer(subs[1], 90, 6)) == 'Free', 'another plan with room goes first, however urgent the week of the bot is')
+        check(pick(offer(subs[0], 94, 1), offer(subs[1], 96, 6)) == 'Bots' == pick(offer(subs[0], 94, 1)), 'alone with room it takes work')
+        r = subprocess.run([sys.executable, str(ENGINE), 'service', 'bot', 'one@shop.test'], capture_output=True, text=True, timeout=30)
+        check(r.returncode == 2 and 'Free [org-b]' in r.stderr, 'an address with two plans asks which: ' + r.stderr)
+
+
+def test_the_plan_of_a_service_near_its_stop_is_said_once_per_reset():
+    import obligations
+    from unittest import mock
+    tmp = setup()
+    subs = [dict(provider='anthropic', plan=p, account='one@shop.test', organization=o, **more)
+            for p, o, more in (('Bots', 'org-a', {'services': ['bot']}), ('Free', 'org-b', {}))]
+    (tmp / 'subs.json').write_text(json.dumps({'subscriptions': subs}))
+    sb, env = balancer(tmp)
+    items, opened = {}, []
+
+    def add(_, row, **kw):
+        items[row['id']] = dict(items.get(row['id']) or {}, **row, state='closed' if row['t'] == 'close' else 'open')
+        opened.extend([row] if row['t'] == 'open' and row['source'] == 'subscription-service' else [])
+
+    def hour(week, five, other=10, at=NOW, reset=NOW + 3 * 86400, short=NOW + 7200):
+        with mock.patch.dict(os.environ, QUOTA_NOW=str(at)):
+            rows = [{sb.plan_id(s): dict(read_at=at - 60, source='live', windows={
+                'seven_day': {'pct': w, 'resets_at': reset}, 'five_hour': {'pct': f, 'resets_at': short}})} for s, w, f in ((subs[0], week, five), (subs[1], other, 1))]
+            sb.report_readings(rows, tmp, at)
+        return len(opened)
+    with env, mock.patch.object(obligations, 'store_state', side_effect=lambda _: (dict(items), {})), mock.patch.object(obligations, 'store_add', side_effect=add):
+        check(hour(84.9, 84, other=90) == 0, 'under 85 nothing is said, and never about a plan without a service')
+        check(hour(85, 20) == 1, 'at 85 of the week, one line')
+        line = opened[0]
+        check(all(w in line['item'] for w in ('bot', 'Bots', '85%', '7d', sb.quota_resume.clock(NOW + 3 * 86400), 'Free')) and 'move its login' in line['next']
+              and (line['owner'], line['scope']) == ('orchestrator', 'project'), 'use, reset, the plan with room and what to do: %s' % line)
+        items[line['id']]['state'] = 'closed'   # the lead has told him
+        check(hour(88, 20, at=NOW + 3600, reset=NOW + 3 * 86400 + 30) == 1, 'not again before the reset, also when the meter words it seconds later')
+        check(hour(88, 86, at=NOW + 3600) == 2 and '5h' in opened[1]['item'], 'the 5 hours have their own line')
+        check(hour(88, 3, at=NOW + 7300, short=NOW + 25300) == 2 and items[opened[1]['id']]['state'] == 'closed', 'it ends with its reset')
+        check(hour(91, 3, at=NOW + 4 * 86400, reset=NOW + 10 * 86400, short=NOW + 5 * 86400) == 3, 'a new week may say it again')
+        subs[0].pop('services')
+        (tmp / 'subs.json').write_text(json.dumps({'subscriptions': subs}))
+        check(hour(92, 90, at=NOW + 4 * 86400 + 60, reset=NOW + 10 * 86400, short=NOW + 5 * 86400) == 3
+              and items[opened[2]['id']]['state'] == 'closed', 'a moved bot ends the line')
+
+
 def test_codex_at_its_stop_leaves_the_order():
     tmp = setup(codex_used=96.0)
     out = run(tmp, 'status')
@@ -947,7 +1023,8 @@ def main():
                test_codex_reading_age_is_the_rate_event_not_an_idle_files_mtime, test_launch_explanation_never_borrows_a_blocked_local_plans_number,
                test_weekly_loss_risk_has_no_multi_hour_leader_margin, test_a_short_window_never_supplies_weekly_usage_or_urgency,
                test_the_provider_he_asked_for_leads_until_its_end_or_its_stop, test_a_start_after_his_word_ended_asks_the_numbers, test_one_number_for_every_plan_to_start_and_to_stop,
-               test_a_new_login_joins_the_balance_by_itself_or_starts_nothing,
+               test_a_new_login_joins_the_balance_by_itself_or_starts_nothing, test_a_plan_with_a_service_on_it_comes_last_and_is_never_refused,
+               test_the_plan_of_a_service_near_its_stop_is_said_once_per_reset,
                test_simons_numbers, test_codex_at_its_stop_leaves_the_order, test_all_at_their_stop_then_reset,
                test_sub_needing_simon, test_two_claude_accounts_read_their_own_meter,
                test_a_machine_is_judged_by_its_own_account, test_each_real_run_records_how_often_the_order_changed_in_a_day,

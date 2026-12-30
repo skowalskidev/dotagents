@@ -11,7 +11,8 @@ SUBSCRIPTIONS (local, never committed): ~/.config/agents/subscriptions.local.jso
   {"subscriptions": [{"provider": "anthropic"|"openai", "plan": "Max", "account": "<address>", "organization": "<id>",
                       "weekly_reset": {"weekday": "Sat", "time": "18:00", "tz": "Asia/Bangkok"} | null,
                       "resets_at": <epoch Simon stated, optional>, "stated": {"used_pct": 82, "at": <epoch>},
-                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet"}],
+                      "needs": "what Simon must do to use it, e.g. a login, when it is not usable yet",
+                      "services": ["what runs by itself on this plan's login, e.g. a bot in CI"]}],
    "switch_orders": "off" | absent (off: no order to move the running agents is written or shown),
    "prefer": {"provider": "openai", "until": <epoch>, "words": "what he said"} | absent}
 
@@ -27,6 +28,8 @@ POLICY (one decision, recomputed on every reading):
   preference      = the provider the owner asked to use first (`prefer`), with his words and an end: it leads the worker
                     order while it has usable headroom, and the numbers decide again at its end or at its stop. A start past
                     the end asks them itself, whatever order is still on file.
+  services        = a plan that also carries a service comes last for new work: a place in the order, no lower stop. Its key lives
+                    where the service runs and no machine may read it, so the list says which plan it is (`service`).
   `apply` writes the order to identity.local.json `workerProviderOrder` (agent_setup.worker_provider_order reads it)
   only when it changes, and records the switch in state/quota/balance-log.jsonl.
 
@@ -38,6 +41,8 @@ Commands:
                        on the Mac hub, flip every machine's overlay and queue the agent migration for the orchestrator
   prefer <provider> --until <ISO time with zone> --words "<his words>"   |   prefer none
                        put that provider first until then, at most 7 days ahead, on this machine; then apply --local
+  service <name> <plan|none> [--dry-run]
+                       say which plan a service runs on now, by its label, organization or address in the list on this machine
 
 Standard library only; Python 3.9+. QUOTA_NOW, AGENT_HOME, AGENT_IDENTITY_FILE, AGENT_SUBSCRIPTIONS_FILE are seams.
 """
@@ -441,7 +446,7 @@ def placement_plan(provider: str, offers: list) -> dict:
         rows.append(dict(value, provider=provider, plan=sub.get('plan'), plan_id=plan_id(sub),
                          account=sample.get('account') or '', organization=sample.get('organization') or '',
                          stop=stop_of(sub), headroom=None if used is None else max(0, stop_of(sub) - used),
-                         away=False, own_login=False, assumed=False, needs=None))
+                         services=services_of(sub), away=False, own_login=False, assumed=False, needs=None))
     order_rows(rows)
     return min(eligible_rows(rows), key=allocation_rank, default={})
 
@@ -553,6 +558,42 @@ def report_logins(snapshots: list, root: Path, at: float) -> None:
             obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'no longer so at the hourly check'}, blocking=False)
 
 
+def services_of(sub: dict) -> str:
+    """The services that run on this plan's login, '' for none."""
+    return ', '.join(sub.get('services') or [])
+
+
+def report_services(readings: dict, root: Path, at: float) -> None:
+    """One line to the leads per plan with a service and window, once until that window resets, while there is time to move the login."""
+    import obligations
+    items, open_now = obligations.store_state(root)[0], set()
+    for sub in filter(services_of, load_subs()):
+        ident, windows = plan_id(sub), quota_resume.counting((readings.get(plan_id(sub)) or {}).get('windows') or {})
+        open_now.add(ident)
+        for name, w in windows.items():
+            if w['pct'] < quota_resume.STOP_PCT - quota_resume.WARN_BEFORE or (w.get('resets_at') or 0) <= at:
+                continue
+            said = [old for old in items.values() if (old.get('source'), old.get('plan_id'), old.get('window')) == ('subscription-service', ident, name)
+                    and abs(old['resets_at'] - w['resets_at']) < 3600]   # a meter words the same reset some seconds apart
+            if said:
+                continue
+            others = [r for r in eligible_rows(decide()['rows']) if r['provider'] == sub['provider'] and not r['services']]
+            best = min(others, key=allocation_rank, default=None)
+            obligations.store_add(root, {
+                't': 'open', 'id': 'subscription-service-%s-%s-%d' % (ident, name, w['resets_at']), 'source': 'subscription-service', 'owner': 'orchestrator',
+                'scope': 'project',   # to the one who talks to him, as the daily report
+                'plan_id': ident, 'window': name, 'resets_at': w['resets_at'],
+                'item': '%s runs on %s, %s: %d%% of its %s is used, it resets %s. Nothing stops for this line; %s.' % (
+                    services_of(sub), sub.get('plan'), sub_address(sub) or 'address unstated', round(w['pct']), quota_resume.window_label(name),
+                    quota_resume.clock(w['resets_at']), 'room is on %s, %s (%d%% used)' % (best['plan'], best['account'] or 'address unstated', round(best['used']))
+                    if best else 'no other plan of this provider is known to have room'),
+                'next': 'tell him in one line that he can move its login to another plan; once moved: python3 ~/.agents/bin/subscription_balance.py '
+                        'service "<name>" "<plan>"'}, blocking=False)
+    for ident, old in items.items():
+        if old.get('source') == 'subscription-service' and old.get('state') in ('open', 'blocked') and (old['resets_at'] <= at or old['plan_id'] not in open_now):
+            obligations.store_add(root, {'t': 'close', 'id': ident, 'evidence': 'that window has reset, or the service runs on another plan'}, blocking=False)
+
+
 def report_readings(snapshots: list, root: Path, at: float) -> dict:
     """One open question per plan and one daily line, through the existing owner queue on the home machine only."""
     import obligations
@@ -571,6 +612,7 @@ def report_readings(snapshots: list, root: Path, at: float) -> dict:
         elif attempted > (old.get('at') or 0) and attempted - (old.get('at') or 0) >= READ_ATTEMPT_S:
             streaks[key] = {'at': attempted, 'failed': (old.get('failed') or 0)+1}
     quota_resume.write_json(path, dict(readings, _attempts=streaks))
+    report_services(readings, root, at)
     items = obligations.store_state(root)[0]
     for sub in load_subs():
         ident = 'subscription-reading-' + plan_id(sub)
@@ -605,8 +647,13 @@ def eligible_rows(rows: list) -> list:
             and not r.get('needs') and not r.get('own_login') and not r.get('blocked')]
 
 
+def access_rank(row: dict) -> tuple:
+    """What comes before any number: a plan signed in here, then one without a service on it, then one whose use was read."""
+    return bool(row.get('away')), bool(row.get('services')), bool(row.get('assumed'))
+
+
 def allocation_rank(row: dict) -> tuple:
-    return (bool(row.get('away')), bool(row.get('assumed')), not row.get('loss_before_full'), -row['loss_score'],
+    return (*access_rank(row), not row.get('loss_before_full'), -row['loss_score'],
             row.get('reset_quality') == 'weak', -row['headroom'], row['provider'])
 
 
@@ -629,7 +676,7 @@ def order_rows(rows: list, lead: str = '', since: float = 0, at: float | None = 
     best = {provider: next(r for r in usable if r['provider'] == provider) for provider in order}
     if lead in order[1:] and since and 0 <= at - since < LEAD_HOLD_S:
         first, current = best[order[0]], best[lead]
-        same_access = (bool(first.get('away')), bool(first.get('assumed'))) == (bool(current.get('away')), bool(current.get('assumed')))
+        same_access = access_rank(first) == access_rank(current)
         sure_before_weak = first.get('reset_quality') != 'weak' and current.get('reset_quality') == 'weak'
         if same_access and not first['loss_before_full'] and not sure_before_weak and first['loss_score'] <= current['loss_score'] * 1.02:
             order.remove(lead)
@@ -679,7 +726,7 @@ def decide() -> dict:
         rows.append({'provider': sub['provider'], 'plan': sub.get('plan'), 'used': r['used'], 'source': r['source'],
                      'stop': stop, 'resets_at': r['resets_at'], 'headroom': headroom,
                      'reset_quality': r.get('reset_quality'), 'blocked': r.get('blocked', False),
-                     'needs': sub.get('needs'), 'reset_drift': drift,
+                     'needs': sub.get('needs'), 'services': services_of(sub), 'reset_drift': drift,
                      'own_login': bool(sub_folder(sub)), 'profile': sub.get('profile') or '', 'account': sub_address(sub),
                      'organization': sub_key(sub).get('organization') if sub['provider'] == 'anthropic' else '',
                      'organization_label': quota_resume.login_label(sub_key(sub)) if sub['provider'] == 'anthropic' else '',
@@ -817,7 +864,8 @@ def cmd_status(args) -> int:
             + ('; %s\'s own login, never room for others' % r['profile'] if r['own_login'] else '')
             + ('; signed in here' if r['signed_in'] else '; not signed in on this machine' if r['account'] else '')
             + ('; weak reset estimate' if r.get('reset_quality') == 'weak' else '')
-            + ('; at its stop' if r.get('blocked') else ''))
+            + ('; at its stop' if r.get('blocked') else '')
+            + ('; carries %s, last for new work' % r['services'] if r['services'] else ''))
     print('worker order: %s' % (' > '.join(decision['order']) or 'unchanged (all at their stop)'))
     if decision['prefer']:
         asked = decision['prefer']
@@ -846,6 +894,31 @@ def cmd_prefer(args) -> int:
     def write(data):
         data.pop('prefer', None)
         return data.update({'prefer': asked} if asked else {}) or True
+    if not change_list(write):
+        print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
+        return 1
+    return cmd_apply(argparse.Namespace(dry_run=False, local=True))
+
+
+def cmd_service(args) -> int:
+    """A move is one command: the name leaves the plan it was on."""
+    same = lambda text: str(text or '').casefold() == args.plan.strip().casefold()  # noqa: E731
+    found = [s for s in load_subs() if any(map(same, (s.get('plan'), s.get('organization'), sub_address(s))))]
+    if args.plan != 'none' and len(found) != 1:
+        print('%r names %d plans of the list; use one label or organization of: %s' % (
+            args.plan, len(found), '; '.join('%s [%s]' % (s.get('plan'), s.get('organization') or '?') for s in load_subs())), file=sys.stderr)
+        return 2
+    target = '' if args.plan == 'none' else plan_id(found[0])
+
+    def write(data):
+        for sub in data['subscriptions']:
+            kept = [n for n in sub.pop('services', []) if n.casefold() != args.name.casefold()] + [args.name] * (
+                sub.get('provider') in RUNTIME and plan_id(sub) == target)
+            sub.update({'services': kept} if kept else {})
+        return True
+    print('%s%s runs on: %s' % ('dry run, nothing written: ' if args.dry_run else '', args.name, found[0].get('plan') if target else 'no plan of the list'))
+    if args.dry_run:
+        return 0
     if not change_list(write):
         print('no subscriptions recorded in %s' % subs_path(), file=sys.stderr)
         return 1
@@ -928,6 +1001,11 @@ def main(argv=None) -> int:
     p.add_argument('--until', help='ISO time with its zone, at most 7 days ahead')
     p.add_argument('--words', help='what he said')
     p.set_defaults(fn=cmd_prefer)
+    p = sub.add_parser('service')
+    p.add_argument('name', help='what runs by itself, in a word or two')
+    p.add_argument('plan', help='label, organization or address of the plan in the list, or none')
+    p.add_argument('--dry-run', action='store_true')
+    p.set_defaults(fn=cmd_service)
     args = parser.parse_args(argv)
     return args.fn(args)
 

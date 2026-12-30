@@ -102,6 +102,8 @@ NUMBER: 95 percent of any limit that holds for the session's model, for every pl
 it (`STOP_PCT`), until that window's reset. The last points pay for saving the work. The weekly window and a "Heads up" pace warning count the same.
 DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --words "<what he typed>"`. It holds for the one plan he
 means (`--runtime`, `--account`; default the one signed in) and ends when its week resets, or at `--hours`.
+A plan that also carries a service (a bot that runs by itself) comes last for new work, up to the same stop. Ten points before it the
+lead gets one line per reset: he can move the bot's login. After a move: `subscription_balance.py service "<name>" "<plan>"`.
 His words, 2026-12-23: "you can go to 98 usage then it resets at 6am".
 An order for an occasion ends with it, after 7 days at most (`OCCASION_S`), and passes to nothing else. One that holds back a merge,
 money, access, a message or production stands until he lifts it, and so does an unclear one.
