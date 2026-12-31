@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import github_fake  # noqa: E402
 import herdr_fake  # noqa: E402
 herdr_fake.quiet()  # its prompt events start no background reader
 
@@ -3095,7 +3096,7 @@ class FinishLineHolds(unittest.TestCase):
 
     def test_a_flagged_pull_request_taken_out_of_the_queue_is_never_put_back(self):
         import finish_line_ledger
-        pr=dict(number=42,state='OPEN',headRefOid='a'*40,isDraft=False,title='change',mergeStateStatus='DIRTY',autoMergeRequest={'enabledAt':'x'},
+        pr=dict(github_fake.row(mergeStateStatus='DIRTY',**github_fake.ARMED),
                 mergeQueueEvents=[dict(__typename='RemovedFromMergeQueueEvent',createdAt='2026-12-23T01:10:00Z',reason='failed_checks',actor={'__typename':'Bot'})])
         self.assertIsNotNone(wq.pr_assignment(pr,{}))
         with patch('monitoring_only.origin_slug',return_value='fixture/project'),patch.object(finish_line_ledger,'merge_status',return_value=dict(state='hold',reason='FLAG: open point')):
@@ -3104,17 +3105,32 @@ class FinishLineHolds(unittest.TestCase):
 
 class MergeQueueWaits(unittest.TestCase):
     def test_removal_and_dirty_restart_repair_but_a_human_hold_wins(self):
-        pr = dict(number=42, state='OPEN', isDraft=False, title='change', headRefOid='a'*40,
-                  mergeQueueEntry=None, autoMergeRequest={'enabledAt':'2026-12-23T01:00:00Z'},
+        pr = dict(github_fake.row(**github_fake.ARMED),
                   mergeQueueEvents=[{'__typename':'AddedToMergeQueueEvent','createdAt':'2026-12-23T01:00:00Z'},
                                     {'__typename':'RemovedFromMergeQueueEvent','createdAt':'2026-12-23T01:10:00Z','reason':'merge_conflict','actor':{'__typename':'Bot'}}])
         found = wq.pr_assignment(pr, {})
         self.assertIsNotNone(found)
         self.assertIn('removed from merge queue', found[2])
         self.assertIsNone(wq.pr_assignment(pr, {'42':'hold'}))
-        dirty = dict(pr, mergeQueueEvents=[], mergeStateStatus='DIRTY')
-        self.assertIn('conflict', wq.pr_assignment(dirty, {})[2])
-        self.assertIsNone(wq.pr_work(dict(dirty, autoMergeRequest=None)))
+
+    def test_what_stops_a_merge_at_github_is_offered_once_and_a_healthy_one_never(self):
+        order = dict(id='o1', source='decision', owner='t1', pr='42', since=1, merge_order=True, item='merge #42', next='carry out #42', status='overdue', kind='self')
+        failed_run = dict(mergeGroupRuns=[dict(id=7, workflow_id=1, status='completed', conclusion='failure', created_at='2026-12-23T02:00:00Z')])
+        armed, queued = github_fake.ARMED, github_fake.QUEUED
+        for facts, more, why in ((armed, {}, None), (queued, {}, None), (dict(armed, mergeStateStatus='DIRTY'), {}, 'conflict'), (dict(queued, mergeStateStatus='DIRTY'), {}, 'conflict'),
+                                 (dict(armed, conclusion='FAILURE'), {}, 'failing check test'), (queued, failed_run, 'merge_group failed (7)'), (dict(mergeStateStatus='DIRTY'), {}, None)):
+            pr = dict(github_fake.row(**facts), **more)
+            with self.subTest(facts=facts, more=bool(more)):
+                offered = wq.open_work('.', prs=[pr], obligation_rows=[])
+                self.assertEqual([label for label, _ in offered], ['#42 change'] if why else [])
+                self.assertIn(why or '', offered[0][1] if offered else '')
+                with_order = [label for label, _ in wq.open_work('.', prs=[pr], obligation_rows=[order])]
+                self.assertEqual(with_order, ['#42 change'] if why else [] if pr['landing'] else ['ob o1'], 'his order of it is no second piece of work')
+                with patch.object(wq, 'holders', return_value={}), patch.object(wq, 'young', return_value=False), patch.object(wq, 'known_prs', return_value={}):
+                    row_of_it = dict(label='ob o1', state='queued', source_id='project/ob/o1', cwd='.', boundary='work')
+                    eligible, _ = wq.discover_event_work([row_of_it], '.', 'project', 'work', [pr], [order], [], 102)
+                self.assertEqual([r['label'] for r in eligible], with_order)
+                self.assertEqual(row_of_it.get('discovery_hold') == wq.GITHUB_HOLD, bool(pr['landing']))
 
     def test_real_removal_reasons_repair_only_known_automation_failures(self):
         for reason, actor, repair in [('merged','Bot',False),('failed_checks','Bot',True),
@@ -3126,8 +3142,7 @@ class MergeQueueWaits(unittest.TestCase):
                        actor={'__typename':actor} if actor else None)
             if reason is None: event.pop('reason')
             if actor is None: event.pop('actor')
-            pr=dict(number=42,state='OPEN',isDraft=False,headRefOid='a'*40,mergeQueueEntry=None,
-                    autoMergeRequest={'enabledAt':'x'},mergeQueueEvents=[event])
+            pr=dict(github_fake.row(**github_fake.ARMED),mergeQueueEvents=[event])
             self.assertEqual(wq.pr_assignment(pr,{}) is not None,repair,(reason,actor))
             if not repair:
                 self.assertTrue(wq.merge_wait_notice(pr),(reason,actor))
@@ -3155,7 +3170,7 @@ class MergeQueueWaits(unittest.TestCase):
         route=Mock()
         route.graphql.return_value={'data':{'repository':{'p42':{'timelineItems':{'nodes':[]}}}}}
         route.return_value={'workflow_runs':[]}
-        prs=[dict(number=42,mergeQueueEntry={'id':'entry'})]
+        prs=[github_fake.row(**github_fake.QUEUED)]
         with patch.object(wq.time,'monotonic',return_value=10),patch.object(wq,'log_line') as log:
             wq.observe_merge_waits(route,prs,'fixture/project',10.5)
         route.assert_not_called();self.assertTrue(log.called)
@@ -3164,7 +3179,7 @@ class MergeQueueWaits(unittest.TestCase):
         self.assertEqual(route.call_args.kwargs['timeout'],3)
 
     def test_reentry_and_new_running_attempt_retire_old_failures(self):
-        pr = dict(number=42, isDraft=False, headRefOid='a'*40, mergeQueueEntry={'id':'entry'},
+        pr = dict(github_fake.row(**github_fake.QUEUED),
                   mergeQueueEvents=[{'__typename':'RemovedFromMergeQueueEvent','createdAt':'2026-12-23T01:10:00Z'}],
                   mergeGroupRuns=[dict(id=2,event='merge_group',head_branch='gh-readonly-queue/main/pr-42-a',
                                        status='in_progress',conclusion=None,workflow_id=1,created_at='2026-12-23T02:00:00Z')])
@@ -3186,7 +3201,7 @@ class MergeQueueWaits(unittest.TestCase):
                 return {'workflow_runs': [dict(id=n,event='merge_group',head_branch=f'gh-readonly-queue/main/pr-{pr}-a',
                     status='completed',conclusion='failure',workflow_id=1,created_at='2026-12-23T02:00:00Z')
                     for n,pr in ((1,42),(2,43))]}
-        route=Route();prs=[dict(number=42,mergeQueueEntry={'id':'entry'})]
+        route=Route();prs=[github_fake.row(**github_fake.QUEUED)]
         wq.observe_merge_waits(route, prs, 'fixture/project', time.monotonic()+10)
         self.assertEqual([r['id'] for r in prs[0]['mergeGroupRuns']], [1])
         self.assertIn('REMOVED_FROM_MERGE_QUEUE_EVENT', route.reads[0])

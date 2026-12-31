@@ -95,7 +95,7 @@ def is_ask(item):
 
 
 def ask_rows(item, rows):
-    """The queue rows carrying this ask: `ob <id>` rows, and for a merge order every merge row naming its PR."""
+    """The queue rows carrying this ask: `ob <id>` rows, and for a merge order every merge row naming its PR and the queue's own row of it."""
     pr = str(item.get('pr') or '')
     out = []
     for r in rows:
@@ -103,7 +103,7 @@ def ask_rows(item, rows):
         if (label == 'ob %s' % item['id'] or item['id'] in (r.get('ask_id'), r.get('typed'))
                 or str(r.get('source_id') or '').endswith('/ob/' + item['id'])):
             out.append(r)
-        elif item.get('merge_order') and pr and label.startswith('merge') and pr in PR_RE.findall(label):
+        elif item.get('merge_order') and pr and (label.startswith('merge') and pr in PR_RE.findall(label) or str(r.get('source_id') or '').endswith('/pr/' + pr)):
             out.append(r)
     return out
 
@@ -142,9 +142,11 @@ def terminal_owner(item, terms):
 
 
 def live_owner(rows, pr, alive, item=None, terms=()):
-    """A short owner description, or None: an armed PR merge, a running row bound to a live worker, or a live
+    """A short owner description, or None: a merge GitHub does by itself and nothing stops, a running row bound to a live worker, or a live
     terminal named for the ask."""
-    if pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'):
+    import pr_status
+    import work_queue
+    if pr_status.github_wait(pr) and not work_queue.pr_work(pr):
         return 'auto-merge armed'
     named = terminal_owner(item, terms) if item else None
     if named:
@@ -163,10 +165,11 @@ def waits_for(rows):
 
 
 def fingerprint(item, rows, pr):
+    import pr_status
     return json.dumps([item.get('status'), item.get('next'), item.get('owner'), item.get('since'),
                        sorted((r.get('label') or '', r.get('state') or '', r.get('worker') or '',
                                bool(r.get('launch_attempted'))) for r in rows),
-                       pr.get('headRefOid'), bool(pr.get('autoMergeRequest') or pr.get('mergeQueueEntry'))],
+                       pr.get('headRefOid'), bool(pr_status.github_wait(pr))],
                       default=str)
 
 
@@ -226,7 +229,7 @@ def repair(item, rows, matched, ts, ctx):
             return 'relaunched claim %s' % r['decision_id'][:8], r['decision_id'], None
     fillable = [r for r in matched if r.get('state', 'queued') in ('queued', 'paused')]
     if fillable:
-        r = fillable[0]
+        r = min(fillable, key=lambda f: bool(f.get('discovery_hold')))  # the one the queue offers, before one it holds
         r['priority'] = 'high'
         r['merge_lane'] = True
         held = r.pop('discovery_hold', None)

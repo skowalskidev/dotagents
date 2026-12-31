@@ -121,6 +121,13 @@ def authored_open(rows, repo, login):
     return [pr for pr in rows if pr["state"] == "OPEN"]
 
 
+def github_wait(pr):
+    """Where GitHub has the merge in hand: "queued" in the merge queue, "armed" on auto-merge, or None. Whoever asks a row for this asks here: the queue's
+    rows hold the answer as `landing`, a row with GitHub's own two fields gives it from them. The queue looked for the fields in its own rows and
+    never saw one, so until 31 Dec 2026 it offered no conflict on auto-merge as work and called a healthy one an order that does not move."""
+    return pr["landing"] if "landing" in pr else "queued" if pr.get("mergeQueueEntry") else "armed" if pr.get("autoMergeRequest") else None
+
+
 def authored_check_rollups(route, repo):
     """Get GitHub's aggregate and individual attempts from the same authenticated head read."""
     prs = authored_open(search(route, f"repo:{repo} is:pr is:open author:{route.login}",
@@ -129,8 +136,9 @@ def authored_check_rollups(route, repo):
         observed = head_check_rollup(pr)
         pr.pop("commits", None)
         # The queue ranks by the effect number (search kept it from the body) and by who has the merge in hand.
-        entry, armed = pr.pop("mergeQueueEntry", None), pr.pop("autoMergeRequest", None)
-        pr["landing"] = "queued" if entry else "armed" if armed else None
+        pr["landing"] = github_wait(pr)
+        for field in ("mergeQueueEntry", "autoMergeRequest"):
+            pr.pop(field, None)
         pr["statusCheckRollup"] = []
         if observed is not None:
             state, checks = observed
