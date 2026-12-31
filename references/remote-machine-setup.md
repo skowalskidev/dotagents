@@ -129,8 +129,10 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    start, the macOS that today's Xcode needs, Tailscale, FileVault or automatic login, what else runs there. It goes out with Simon's word.
 2. `machine_onboard.py check <user@host> [--xcode]` as soon as SSH answers: it names what is left for the owner and for you, and changes nothing.
    Linux: `bin/remote-box-preflight.sh <user@host> [key]` too (§ 1); each `FIX (Simon):` line becomes a prepared step.
-3. `dotfiles/cloud-setup.sh` on the box (§ 5), then `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` in the background (`hc exec` stops
-   at about 60 s): programs, browsers and PATH without a password, on Linux and on a Mac (§§ 4, 6), and Herdr's start entry once `hc` is there.
+3. **Our whole part, one run.** Register it (§ 2, last points), then, in the background:
+   `python3 ~/.agents/bin/machine_onboard.py setup <name> --profile <profile> --repo <the project's folder here> [--off-limits "<what others run there>"]`
+   It brings this config with its links, what the machine may know of us (that side's names alone, never another's), Herdr with its start entry, the programs and browsers in
+   the versions the project pins, and the skill packs. It says each part's time, goes on when one fails, and ends with what is left. Nothing of it is done by hand.
 4. **Linux, the one root script:** open a terminal tab with the preflight's checksum-pinned `Simon's line` and leave its password prompt for him.
    It pins the home copy; a box whose clone differs stops before any sudo. It joins Tailscale: open its approval page yourself, and
    set **Disable key expiry** for that machine through a capable API or the signed-in admin page.
@@ -141,7 +143,8 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    (`bin/set_secret.py --on`). The project's own local start makes its test prices in the empty sandbox; one that has no such script gets it first. Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
    The last sign-in is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
-6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
+6. The line of step 3 once more: what is done stays, and now the project opens there, so it is cloned to the same place as here with its packages, its Git hooks and
+   the programs only it needs, and the machine learns which plans are signed in. Then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
 7. **The shared work database:** every work machine talks to it directly, with a login of its own (§ 7 row 7e). The human says yes to it in `dotfiles/set-up-once.py`.
 TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
@@ -450,8 +453,7 @@ TEST: `machine_allocator.test.py ThroughputRegression FullCpuBudget` and
 
 ## 3 · GitHub and git identity
 
-- **DO copy the git identity from the local machine** (`git config --global user.name` and
-  `user.email` read locally, written on the box). Never print the email into chat.
+- The git identity is the project folder's own here; `machine_onboard.py setup` writes it there when the machine has none. Never print the email into chat.
 - **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
   through `dotfiles/remote-box-sudo.sh`, and sign it in through `bin/machine_onboard.py signin` (§ Run order).
   Verify `gh auth status` names the expected account.
@@ -543,8 +545,8 @@ Update notes, tips and Codex's year recap are lines beside the input: a typed me
 
 ## 5 · This config and its skills
 
-- **DO run `dotfiles/cloud-setup.sh` on the box** (copy it over, or `curl` it from the public repo):
-  it clones `~/.agents` and runs `bin/agents-link.sh install`, which links `~/.claude/CLAUDE.md`,
+`machine_onboard.py setup` does this section (§ Run order, step 3); its parts and why:
+- `dotfiles/cloud-setup.sh` clones `~/.agents` and runs `bin/agents-link.sh install`, which links `~/.claude/CLAUDE.md`,
   `settings.json`, `rules/` and the `sk` plugin, moving a real file aside first.
 - **DO confirm the hourly cleanup timer is on:** `dotfiles/cloud-setup.sh` runs `python3
   ~/.agents/bin/session-reaper.py install-timer` (systemd user timer `agents-session-reaper.timer`, the
@@ -555,11 +557,11 @@ Update notes, tips and Codex's year recap are lines beside the input: a typed me
   This timer also runs the automatic Herdr update pass (§ Automatic Herdr updates). Re-run
   `install-timer` after changing its template; `OnCalendar=hourly` makes `Persistent=true` catch up
   missed runs. TEST: `systemctl --user cat agents-session-reaper.timer` includes both settings.
-- **DO set `git -C ~/.agents config core.fileMode false`.** Tools that chmod files make every file
+- `core.fileMode false` for `~/.agents`: tools that chmod files make every file
   read as modified with zero content change, and `git pull --ff-only` then refuses.
-- **DO copy `identity.local.json` to the box at mode 600** (`scp`, then `chmod 600`). It is the
-  untracked overlay naming the work/personal boundary; the guard hooks need it.
-- **DO run `bin/install-third-party-skills.sh --setup-gstack` after the sudo script** (gstack's
+- `identity.local.json`, mode 600: the untracked overlay naming the work/personal boundary, which the guard hooks need. It is made for that machine and never
+  copied: it holds the names of the machine's own side alone. What somebody wrote into it there stays.
+- `bin/install-third-party-skills.sh --setup-gstack`; on Linux run `setup` again after the sudo script (gstack's
   Chromium bootstrap needs Playwright's system libraries). It clones the packs, runs gstack's `./setup
   --pack full --no-destructive-guard`, then restores the tracked `~/.agents/settings.json`: setup writes
   its own Claude Code hooks into `~/.claude/settings.json`, which is linked to the config repo, and
@@ -697,8 +699,10 @@ worktree or change the live checkout to make a fixture pass.
    This changes tool exposure only, never permission or authentication policy. Preserve the tool-call
    receipt and response status. DON'T use `claude -p` for it: the Stop hooks replace its final text.
 4. **Subscriptions:** `agent_runtime.py subscriptions` prints nothing.
-4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
-   § Host platform.
+4b. **What only this machine can show of the config:** GitHub runs the whole suite with every landing, but not with this machine's own shell, Python, paths and hooks. So here run
+   the criteria that start what a chat uses there, chosen by the words of their names, so that a new one of these kinds comes along by itself:
+   `python3 hooks/config-contract.test.py $(for w in guard hooks- prompt- parts-pass worker-reports unwatched native-codex native-slot port-registry own-python fresh-clone host-platform; do echo --only $w; done)`
+   through `local-capacity.py`, at most ten minutes. It ends with 0 fail; every SKIP names a capability from § Host platform. The whole suite is no setup step: beside other work the Mac mini got through 12 of its 151 criteria in an hour (31 Dec 2026).
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
 6. **CPU speed:** run the read-only `machine_allocator.py audit --name <machine>` and cache its exact
    CPU model's published Geekbench 6 single-core score/source with `cpu-score` (the scoring procedure in
@@ -760,6 +764,7 @@ worktree or change the live checkout to make a fixture pass.
 8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
    test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
    Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
+   A new walk is tried first on a wiped stack: a second visit hides faults. "took" counts waiting for a place too (`capacity waiting` in the row's log): write both, `4 min of work, 9 waiting`.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
