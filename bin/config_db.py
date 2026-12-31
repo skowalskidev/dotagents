@@ -292,10 +292,13 @@ class Line:
 
     def ask(self, command, env, sql, limit_s):
         """(what subprocess.run would say, whether the connection was open already)."""
-        with self.turn:
+        end = time.monotonic() + limit_s
+        if not self.turn.acquire(timeout=limit_s):  # another thread's question hangs in it
+            raise subprocess.TimeoutExpired(command, limit_s)
+        try:
             if self.psql and (self.psql.poll() is not None or abs(time.time() - self.used) > QUIET_S):
                 self.close()
-            was_open, end = bool(self.psql), time.monotonic() + limit_s
+            was_open = bool(self.psql)
             if not was_open:
                 self.errors = tempfile.TemporaryFile()
                 self.psql = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, bufsize=0)
@@ -322,6 +325,8 @@ class Line:
                     out += some
             self.used = time.time()  # the other clock stands still while a Mac sleeps
             return subprocess.CompletedProcess(command, 0, out[:-len(mark)].decode(), ""), was_open
+        finally:
+            self.turn.release()
 
     def close(self):
         if self.psql:

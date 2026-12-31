@@ -105,6 +105,14 @@ for line in iter(sys.stdin.readline, ""):
                 self.ask("hang;", 1)
             self.assertLess(db.time.time() - began, 5)
             self.assertEqual((self.ask("say 8;"), opened()[-1]), (8, True))
+            hangs = threading.Thread(target=lambda: self.assertRaises(db.Slow, self.ask, "hang;", 3))
+            hangs.start()
+            time.sleep(0.3)
+            began = db.time.time()
+            with self.assertRaises(db.Slow):
+                self.ask("say 8;", 1)  # waits its own time for the line, not the other thread's
+            self.assertLess(db.time.time() - began, 2)
+            hangs.join(5)
             with mock.patch.object(db.time, "time", return_value=db.time.time() + db.QUIET_S + 1):  # a Mac that slept
                 self.assertEqual((self.ask("say 9;"), opened()[-1]), (9, True))
             self.assertEqual(self.ask("count " + "y" * 3_000_000 + ";"), 3_000_000, "more than a pipe holds goes up")
