@@ -1456,7 +1456,7 @@ def sync(root: Path, dry: bool = False) -> list:
             if r["id"] in seen or not at or now_s - at.timestamp() > 86400:
                 continue
             import lost_machine
-            hears = [h for h in dict.fromkeys(filter(None, (_owner(root, r["pr"]), _lead(root, r["pr"])))) if dry or lost_machine.tell(h, "[from decision ledger] " + bare_number(r["pr"], r["words"]))]
+            hears = [h for h in dict.fromkeys(filter(None, (_owner(root, r["pr"]), _lead(root, r["pr"])))) if dry or lost_machine.tell(h, "[from decision ledger] " + bare_number(r["pr"], r["words"], r.get("unclear")))]
             if hears:
                 seen.append(r["id"])
                 out.append(f"told {', '.join(hears)} #{r['pr']} is not ordered")
@@ -2122,7 +2122,9 @@ def numbers_named(text: str) -> set:
     return {(a or b).lstrip("0") for a, b in _typed().PR_NUMBERS_RE.findall(text)}
 
 
-def bare_number(number: str, words: str) -> str:
+def bare_number(number: str, words: str, unclear=False) -> str:
+    if unclear:
+        return f'NOT ORDERED: his "{words}" orders a merge, and whether #{number} goes with it can not be told from it. Read the sentence; only his "merge #{number}" orders it.'
     return f'NOT ORDERED: he named #{number} in "{words}", and a bare number orders no merge. Only his "merge #{number}" does.'
 
 
@@ -3311,12 +3313,14 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
     # "" beside a list: the model step's unbound reading of the same words adds no second row
     explicit = explicit + listed + ([("", "", False)] if listed else []) + leans
     state = replay(root)
+    told = [(n, sentence[:300], True) for n, sentence in _typed().unclear_orders(prompt) if n in heads or not heads]
     if any(d["action"] == "merge" and d.get("session") == session and d["pr"] for d in state.values()):
-        known = {d["pr"] for d in state.values() if d.get("pr") and d["action"] == "merge" and d.get("kind") != "standing"}
+        known = {n for n, *_ in told} | {d["pr"] for d in state.values() if d.get("pr") and d["action"] == "merge" and d.get("kind") != "standing"}
         for n in [n for n in bare_numbers(said_whole) if n in heads and n not in known and re.search(r"[^\W\d_]", own_words(said_whole))]:
-            words = " ".join(said_whole.split())[:120]
-            stop_note(root, session, bare_number(n, words) + " Ask him with one question if it is to go.")
-            append(root, {"t": "bare-number", "id": uuid.uuid4().hex[:8], "session": session, "pr": n, "words": words})
+            told.append((n, " ".join(said_whole.split())[:120], False))
+    for n, words, unclear in told:
+        stop_note(root, session, bare_number(n, words, unclear) + " Ask him with one question if it is to go.")
+        append(root, {"t": "bare-number", "id": uuid.uuid4().hex[:8], "session": session, "pr": n, "words": words, **({"unclear": True} if unclear else {})})
     if not prompt or not (DECISION_WORDS.search(prompt) or awaits_a_number(state)):  # a clarification follows an unbound order
         return
     data = {"message": prompt[:MIXED_CHARS], "previous_assistant": previous,
@@ -3331,7 +3335,9 @@ def record(root: Path, payload: dict, prs: list | None = None, captured=False) -
         append(root, {"t": "unextracted", "id": uuid.uuid4().hex[:8], "session": session, "data": data, "explicit": [],
                       "prev_merge": _prev_had_merge(root), "asked_merge": asked_merge,
                       "previous_assistant": binding_reply, **({"quiet": True} if BENIGN.fullmatch(said_whole) else {})})
-    logged_merge = _log_extracted(root, session, prompt, got, prs, {n for n, _, _ in explicit}, _prev_had_merge(root), asked_merge,
+    # in the sentence of an order the reader has judged each number: the model step adds none of them
+    judged = {n for n, _, _ in explicit}.union(*(numbers_named(sentence) for _, sentence, _ in explicit))
+    logged_merge = _log_extracted(root, session, prompt, got, prs, judged, _prev_had_merge(root), asked_merge,
                                   previous_assistant=binding_reply)
     _set_prev(root, logged_merge or bool(explicit))
 

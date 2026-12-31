@@ -5,6 +5,7 @@ Used by learning, metrics, memory, outbound messages and the decision journal.
 This module parses text only. It does not intercept or authorize Git commands.
 """
 import hashlib
+import functools
 import json
 import os
 import re
@@ -714,39 +715,139 @@ def left_out(text: str, number: str) -> bool:
     return any(m.start() <= last < m.end() for m in LEFT_OUT_RE.finditer(text))
 
 
+# One "merge" orders the numbers of its own clause. 31 Dec 2026: "101 is broken, don't merge it, merge 102" ordered both, because every number
+# of the sentence took the neighbour's verb. A number the verb does not reach is no order: it is told to the lead (unclear_orders).
+_LINK_RE = re.compile(r"\[[^\[\]\n]{0,300}\]\(\S*?/pull/(\d+)[^)\s]*\)|(?<![\w./-])(?:https?://)?[\w./-]*/pull/(\d+)(?:/\w+)*/?(?:[?#][\w=&.-]+)?")
+_JOINT_RE = re.compile(r"[,;:()\u00b7\u2022|&+\n]|\s[-\u2013\u2014*]\s|\b(?:and|but|then|so|also|plus|while|though|because|since|which)\b", re.I)
+_LIST_WORD = r"and|also|then|plus|too|both|prs?|pull requests?|next|now|please|pls|first|last|lastly|finally|afterwards|after that|together with|along with|as well(?: as)?|(?:when|if|once) (?:ready|green)"
+_LISTED_RE = re.compile(rf"(?:[\s,;:&/+()<>|*.\u00b7\u2022\u2013\u2014-]|\b(?:{_LIST_WORD})\b|\b\d{{1,2}}[.)](?=\s))*", re.I)  # nothing but a list goes on here
+_THE_ONE_RE = re.compile(r"\s*(?:the|my|our|this|that|these|those)\s+(?:(?!(?:for|of|from|in|on|after|before|with|to|about|into|behind|by|is|are)\b)[\w'-]+\s+){0,3}", re.I)
+_AND_DEPLOY_RE = re.compile(r"(?:\s*(?:(?:[,/&+]|\b(?:and|then)\b)\s*)+[a-z]+)+\s+(?:(?:the|prs?)\s*)*", re.I)  # "merge and deploy 101": two acts, one object
+_ONLY_NAMED_RE = re.compile(r"\b(?:after|before|until|till|into|onto|from|instead of|rather than|than|like|not|except|without|against|behind|for|of|by|on|once|when|if)"
+                            r"\s+(?:(?:the|pr|prs)\s+)*$", re.I)  # "after 101", "the fix for 101": what it is about, not what it merges
+_SAYS_RE = re.compile(r"\s*(?:(?:is|are|was|were|has|have|does|did|can|could|should|must|will|would)(?:n't)?|cannot|won't|needs?|waits?|stays?|goes|fail(?:s|ed|ing)?|breaks?|broken?|red|blocked|stuck"
+                      r"|depends|never|nope|nah|still (?:not|is|has|needs|fails|open|red)|not (?:yet|ready|now|done|green|good|ok|working))\b", re.I)
+_CHOICE_RE = re.compile(r"[\s,;:.()-]*(?:\b(?:or|no|nope|wait|sorry|actually|rather|i mean|i meant|make (?:it|that)|scratch that|prs?)\b[\s,;:.()-]*)+", re.I)  # "101 or 102", "101, no wait, 102"
+_AGAINST_RE = re.compile(r"n't\b|\b(?:not|dont|never|no|broke|broken|breaks|fail\w*|red|wrong|bugs?|wait\w*|hold|stop|cancel|close|skip|leave|pause|revert|block\w*|draft|later)\b", re.I)
+_COUNTS_RE = re.compile(rf"\s+(?!(?:{_LIST_WORD}|or|but|when|if|once|after|before|as|asap|today|tonight|tomorrow|later|in|at|on|unless|only|with|it|this|merge)\b)[a-z]{{3,}}", re.I)
+_OTHER_ONE_RE = re.compile(r"\W*(?:(?:only|just)\s+)?(?:the\s+)?(?:other|others|another|rest|remaining)\b", re.I)
+_BARE_VERB_RE = re.compile(r"\W*(?:$|[.,;:!)]|(?:when|if|once|now|please|pls|asap|and|but|then|after|before|as|today|tonight|tomorrow|in|later|unless|only|too|first|so|because|v)\b)", re.I)
+
+
+@functools.lru_cache(maxsize=512)
+def _own_numbers(sentence: str, verb: tuple) -> tuple:
+    """(the numbers this merge verb orders, those it leaves open, every number of the sentence). Its own come behind it as one list
+    ("merge 101, 102 too"), or stand before it when it has none ("#101 merge when ready", "101 and 102 are ready, merge both"). A number
+    with an act or a statement of its own ("deploy 101", "101 is broken") is none of them, and what could be either is left open."""
+    s = _LINK_RE.sub(lambda m: ("#" + (m[1] or m[2])).ljust(len(m[0])), re.sub(ATTACHMENT_TAG, lambda m: " " * len(m[0]), sentence))
+    refs = [(m.start(), m.end(), (m[1] or m[2]).lstrip("0")) for m in PR_NUMBERS_RE.finditer(s)]
+    everyone = {n for *_, n in refs}
+    if signed := {m[1].lstrip("0") for m in PR_NUMBERS_RE.finditer(s) if m[1]}:  # beside "#12" a plain "the 300 limit" or "300 members" counts something
+        refs = [r for r in refs if r[2] in signed or not (re.search(r"\b(?:the|a|an)\s+$", s[:r[0]], re.I) or _COUNTS_RE.match(s, r[1]))]
+    amounts = everyone - {n for *_, n in refs}
+    everyone -= amounts
+    if len(everyone) < 2:  # "101 is broken, merge the other one" speaks of another; "101 is broken, merge it when fixed" does not
+        other = refs and refs[0][1] <= verb[0] and _OTHER_ONE_RE.match(s, verb[1])
+        return (set(), everyone, everyone | amounts) if other else (everyone, set(), everyone | amounts)
+    verbs = [m.span() for m in EXPLICIT_VERB_RE.finditer(s)]
+    until = min((a for a, _ in verbs if a > verb[0]), default=len(s))
+    behind, before = [r for r in refs if verb[1] <= r[0] < until], [r for r in refs if r[1] <= verb[0]]
+
+    def part(ref):  # what stands with this number between two joints
+        start = max((m.end() for m in _JOINT_RE.finditer(s, 0, ref[0])), default=0)
+        end = _JOINT_RE.search(s, ref[1])
+        return s[start:end.start() if end else len(s)]
+    against = {r[2] for r in refs if _AGAINST_RE.search(part(r))}
+    own, open_, named, at = set(), set(), set(), verb[1]
+    for i, (start, end, n) in enumerate(behind):
+        gap = s[at:start]
+        joints = list(_JOINT_RE.finditer(gap))
+        last = gap[joints[-1].end():] if joints else gap
+        if i and _CHOICE_RE.fullmatch(gap):
+            open_ |= {behind[i - 1][2], n}
+        elif not (listed := _LISTED_RE.fullmatch(last) or _THE_ONE_RE.fullmatch(last)) and _ONLY_NAMED_RE.search(gap):
+            named.add(n)
+        elif (listed or not i and (not joints or len(gap) < 80 and _AND_DEPLOY_RE.fullmatch(gap) and not _AGAINST_RE.search(gap))) and not _SAYS_RE.match(s, end):
+            own.add(n)
+        at = end
+    own -= open_
+    if not own and not open_ and before:
+        rest, taken = s[verb[1]:until], set()
+        for a, b in verbs:
+            if b < verb[0]:
+                taken |= {r[2] for r in refs if b <= r[0] and _LISTED_RE.fullmatch(s, b, r[0])}
+        meant = [r for r in before if r[2] not in taken] or before
+        run = [meant[-1]]
+        for r in reversed(meant[:-1]):
+            if not _LISTED_RE.fullmatch(s, r[1], run[0][0]):
+                break
+            run.insert(0, r)
+        several, one = re.match(r"\W*(?:both|them|these|those|all|everything)\b", rest, re.I), re.match(r"\W*(?:it|this|that)\b", rest, re.I)
+        every, last_run = {r[2] for r in meant}, {r[2] for r in run}
+        good = every - against
+        if several and every != last_run:
+            own = good if len(good) > 1 else set()
+        elif (several or one or _BARE_VERB_RE.match(rest)) and not (one and len(last_run) > 1):
+            own = last_run if every == last_run or good == last_run or not one and _LISTED_RE.fullmatch(s, run[-1][1], verb[0]) else set()
+        if re.match(r"\W*both\b", rest, re.I) and len(own) != 2:
+            own = set()
+    return own, everyone - own - against - named | open_, everyone | amounts
+
+
+_AND_AGAIN_RE = re.compile(r"\b(?:auto[- ]?)?merge\b(?:\s+(?:both|them|all|these|those))?(?=\s)", re.I)
+
+
+def _live_merges(text: str):
+    """(his sentence, the same in plain signs, the verb, does it open its clause) for each merge verb of a typed message that orders:
+    after lead words such as "ok" or "also", not negated, no question and no noun ("merge ready", "merge queue", "merge main into")."""
+    for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(text.translate(APOSTROPHES))):
+        restated = RESTATED_ORDER_RE.search(s)
+        if not s.strip() or not restated and (s.rstrip().endswith("?") or QUESTION_RE.match(s)):
+            continue
+        for m in EXPLICIT_VERB_RE.finditer(s):
+            before, after = s[:m.start()], s[m.end():]
+            if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
+                continue
+            opens = bool(ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before) or restated and restated.end() == m.start())
+            # "#2116 merge when ready", "<url> merge it": the PR first, then the verb. "merge #7 merge #8" is an order behind an order
+            if opens or ORDER_LEAD_RE.match(LEADING_REFS_RE.sub(" ", _AND_AGAIN_RE.sub(" ", before))):
+                yield raw, s, m, opens
+
+
+def _kept_out(s: str, n: str) -> bool:
+    return bool(re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I)
+                or re.search(rf"\b(?:the|a|an)\s+{n}(?!\d)", s, re.I) and n not in {x.lstrip("0") for x in PR_REF_RE.findall(s)}
+                and PR_REF_RE.search(s))  # "merge <link> ... the 300 limit": an amount beside the PR he linked
+
+
 def explicit_order(text: str, number: str) -> str:
-    """The sentence of one typed message that orders #N merged in the imperative, else "". "merge" (or "automerge")
-    opens its clause (after lead words such as "ok", "also"), is not negated, not a question and not a noun
-    ("merge ready", "merge queue", "merge main into"); the sentence names #N and does not exclude it ("merge #1877
-    and #1735", "merge if ready <url>", "merge #1848 #1649 #1857"), or the message names #N and no other number
-    and the verb takes a referent ("1656 ... when you're done, merge this in"). A referent never reaches a PR another message named. The sentence is returned from the original text (the ledger's
-    quote)."""
+    """The sentence of one typed message that orders #N merged in the imperative, else "". The verb is a live one (_live_merges) and reaches
+    #N (_own_numbers: "merge #1877 and #1735", "merge if ready <url>", "merge #1848 #1649 #1857"), and he does not leave #N out; or the
+    message names #N and no other number and the verb takes a referent ("1656 ... when you're done, merge this in"). A referent never
+    reaches a PR another message named. The sentence is returned from the original text (the ledger's quote)."""
     flat = text.translate(APOSTROPHES)
     n = number.lstrip("0") or "0"
     if left_out(flat, n):
         return ""
     only_this = {(a or b).lstrip("0") for a, b in PR_NUMBERS_RE.findall(flat)} == {n}
-    for raw, s in zip(SENTENCE_SPLIT_RE.split(text), SENTENCE_SPLIT_RE.split(flat)):
-        restated = RESTATED_ORDER_RE.search(s)
-        if not s.strip() or not restated and (s.rstrip().endswith("?") or QUESTION_RE.match(s)):
+    for raw, s, m, opens in _live_merges(text):
+        if _kept_out(s, n):
             continue
-        if re.search(rf"\b(?:not|except|excluding|apart from|other than|without|but)\W+(?:pr\s*)?#?0*{n}(?!\d)", s, re.I):
-            continue
-        if (re.search(rf"\b(?:the|a|an)\s+{n}(?!\d)", s, re.I) and n not in {x.lstrip("0") for x in PR_REF_RE.findall(s)}
-                and PR_REF_RE.search(s)):
-            continue  # "merge <link> ... the 300 limit": an amount beside the PR he linked
-        named = names_pr(s, number)
-        for m in EXPLICIT_VERB_RE.finditer(s):
-            before, after = s[:m.start()], s[m.end():]
-            if not _verb_orders(s, m) or NOT_AN_ORDER_AFTER_RE.match(after):
-                continue
-            if not (ORDER_LEAD_RE.match(before) or CLAUSE_START_RE.search(before) or restated and restated.end() == m.start()
-                    or (named and ORDER_LEAD_RE.match(LEADING_REFS_RE.sub(" ", before)))):
-                continue  # "#2116 merge when ready", "<url> merge it": the PR named first, then the verb
-            if named or (only_this and REFERENT_AFTER_RE.match(after)):
-                return " ".join(raw.split())
+        own, _, everyone = _own_numbers(s, m.span())
+        if names_pr(s, number) and (n in own or n not in everyone) or opens and only_this and REFERENT_AFTER_RE.match(s[m.end():]):
+            return " ".join(raw.split())
     return ""
 
+
+def unclear_orders(text: str) -> list:
+    """[(number, his sentence)] for each number beside a merge order of which nobody can tell whether it goes too ("merge 101 or 102",
+    "merge 102 and ship 101"). It is no order; the lead reads the sentence. Not one he speaks against ("101 is broken, merge 102")."""
+    out = {}
+    for raw, s, m, _ in _live_merges(text):
+        for n in sorted(_own_numbers(s, m.span())[1], key=s.find):
+            if not (_kept_out(s, n) or left_out(text.translate(APOSTROPHES), n) or explicit_order(text, n)):
+                out.setdefault(n, " ".join(raw.split()))
+    return list(out.items())
 
 
 # A leaning in his own words: "I think maybe it's worth merging in", "I'm leaning towards merging it". Every word between
