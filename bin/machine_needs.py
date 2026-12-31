@@ -39,7 +39,7 @@ say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
 own=$HOME/.local/share/fnm/aliases/default/bin; lacks=""; linked=""; mac=""; [ "$(uname -s)" = Darwin ] && mac=1
 [ -z "$mac" ] || PATH="$HOME/.local/launchers:$HOME/.local/bin:$PATH:/opt/homebrew/bin"  # as dotfiles/mac-worker-userspace.sh sets it for zsh
 for t in "$@"; do
-  case "$mac$t" in 1docker|1bwrap) continue;; esac
+  case "$mac$t" in 1docker|1bwrap) continue;; 1psql) [ -d "$HOME/.config/agents/config-db" ] || continue;; esac  # no login for the records, no need
   command -v "$t" >/dev/null 2>&1 && continue
   for d in "$own" "$HOME/.deno/bin"; do  # there, and on the path of an interactive shell only
     [ -x "$d/$t" ] && [ "$fill" = 1 ] && mkdir -p "$HOME/.local/bin" && ln -s "$d/$t" "$HOME/.local/bin/$t" 2>/dev/null && break

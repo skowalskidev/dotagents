@@ -141,6 +141,8 @@ DO run the setup in this order, and prepare all of it before a person is called:
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
+7. **The shared work database** gets a login only on a machine that nobody else administers and whose disk is encrypted. Elsewhere the machine has none:
+   its workers' reports and records go through the home Mac, which collects them every few minutes (`session-reaper.py` `relay_lost`).
 TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
 
 **A Mac for agents.** Two ways bring it back after a restart. With the open-source `tailscaled` nobody logs in: it starts with the Mac, and our
