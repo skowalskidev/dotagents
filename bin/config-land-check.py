@@ -1656,6 +1656,18 @@ def check_branch(root, remote, base):
     if git(root, "status", "--porcelain", "--untracked-files=no"):
         fail("tracked changes are uncommitted; commit them so the checks run on HEAD")
     git(root, "fetch", "--quiet", remote, "main")
+def stop_when_outdated(root, head):
+    """A check of a head that its branch has left could only end with "HEAD moved": it stops at once and frees the machine."""
+    import threading
+
+    def watch():
+        while git(root, "rev-parse", "HEAD", check=False) in (head, ""):
+            time.sleep(float(os.environ.get("AGENT_LAND_HEARTBEAT_S", HEARTBEAT_S)))
+        note(f"HEAD moved on from {head[:12]} while the checks ran: this check stops; run it again on the new head")
+        os.kill(os.getpid(), signal.SIGTERM)  # unwinds run_suite (install_sigterm)
+    threading.Thread(target=watch, daemon=True).start()
+
+
     head, start = git(root, "rev-parse", "HEAD"), git(root, "merge-base", "HEAD", base)
     if show_receipts(root, start):
         fail("a private detail, a picture or another binary file would become public (above)")
@@ -1667,6 +1679,7 @@ def check_branch(root, remote, base):
     contract_suite(root, tree_of(root), affected=affected)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
+    stop_when_outdated(root, head)
     record_affected_pass(root, tree_of(root), affected)
     note(f"checked {head[:12]}: ready to queue")
     return 0
