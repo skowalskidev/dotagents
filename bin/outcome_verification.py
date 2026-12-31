@@ -61,7 +61,10 @@ def transaction(*, skip_busy=False, wait_s=0):
         yield data
         for ident in first.keys() & data.keys():
             data[ident]['first_due_at'] = first[ident]  # no verb moves it, one that is written later neither
-        atomic_file.write_text(path, json.dumps(data, indent=1), mode=0o600)
+        text = json.dumps(data, indent=1)
+        if path.exists() and path.read_text() == text:
+            return  # 31 Dec 2026: 7 of 19 writes changed nothing, and each started a pass of bin/item_sync.py
+        atomic_file.write_text(path, text, mode=0o600)
     import config_db
     config_db.share_items()
 

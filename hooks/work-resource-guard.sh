@@ -114,8 +114,9 @@ is_cmd() {
 }
 
 # A shell, a loop or a runner can start stripe where is_cmd doesn't look: "bash -c '…'", "timeout 5 …", "… | sh". This prints one line
-# for each call, with only the words that name its account, read with the guards' one shell reader (secret-echo-guard.py). What it
-# can't read adds nothing, so the rule still stands on the text as typed. A call from inside a file or a program stays unseen.
+# for each call, with only the words that name its account, and "live write" for each that changes something in the live account, read
+# with the guards' one shell reader (secret-echo-guard.py). What it can't read adds nothing, so the rules still stand on the text as
+# typed. A call from inside a file or a program stays unseen.
 stripe_calls() {
   local code
   IFS= read -rd '' code <<'PY'
@@ -131,22 +132,56 @@ RUNS = {"sudo": ("ughpCTrtU", 0), "env": ("uCP", 0), "xargs": ("IJLnPsEdaRS", 0)
 VERBS = {"npm": ("exec", "x"), "pnpm": ("exec", "dlx"), "yarn": ("exec", "dlx"), "bun": ("x",), "hc": ("exec", "run")}
 LONG = {"--user", "--group", "--unset", "--chdir", "--signal", "--kill-after", "--adjustment", "--max-args", "--max-procs", "--package",
         "--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}
-OURS = {"local-capacity.py", "native-slot.sh"}  # `<one of them> run … -- <command>`
+OURS = {"local-capacity.py", "native-slot.sh", "connector_registry.py"}  # `<one of them> run … -- <command>`
+KEY = "STRIPE_API_KEY="
 TOOL = re.compile(r"(?:@stripe/cli|(?:.*/)?stripe)(?:@[\w.-]+)?")
 ACCOUNT = re.compile(r"--project-name=|--help|(--)?version|-h")
-HEREDOC = re.compile(r"^([^\n]*<<-?[ \t]*(['\"]?)(\w+)\2[^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
+# The words that only read. Of the 931 API commands in the tool's own list (github.com/stripe/stripe-cli, pkg/cmd/resources, 1.41.2 and
+# the newest of 31 Dec 2026) each that sends a GET holds one of these after its first word, and of the others only `invoices
+# create_preview`, which creates nothing. A word nobody knows counts as a write. ITSELF is about the tool, not the account
+# (docs.stripe.com/cli).
+READS = re.compile(r"(?:list|retrieve|get)(?:_\w+)?|(?:create_)?preview|preview_lines|search|find|me|pdf|persons|capabilities|(?:balance|source)_transactions")
+ITSELF = {"get", "listen", "logs", "login", "logout", "open", "config", "status", "version", "whoami", "switch", "help", "completion", "samples",
+          "serve", "resources", "feedback", "community", "docs", "upgrade", "daemon", "plugin", "overview", "agent", "reauth", "sandbox", "sandboxes"}
+ALONE = {"--live", "--dry-run", "--confirm", "-c", "--show-headers", "-s", "--dark-style", "--help", "-h", "--version", "--yes", "-y", "--json"}
+LIVE = re.compile(r"(?<![a-z])(?:live|prod|production)(?![a-z])", re.I)  # in the name of a key or a profile
+HEREDOC = re.compile(r"^([^\n]*(?<!<)<<(?!<)-?[ \t]*(['\"]?)(\w+)\2[^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
+
+
+def live_write(args, piped, key):
+    """Whether this call changes something in the live account. KEY is the one it gets from its surroundings, "" for none."""
+    said, own, live, rest = [], set(), any(re.fullmatch(r"--live(?:=(?:1|t|true))?", a, re.I) for a in args), list(args)
+    while rest:
+        name, given, value = rest.pop(0).partition("=")
+        if not name.startswith("-"):
+            said.append(name)
+            continue
+        own.add(name if value.lower() != "false" else "")
+        if not given and name not in ALONE and rest:
+            value = rest.pop(0)
+        live = live or name in ("--api-key", "--project-name", "-p") and bool(LIVE.search(value))
+    if own & {"--help", "-h", "--dry-run"} or not said or said[0] in ITSELF:
+        return False
+    if said[0] == "pay":  # sends money from the account that is logged in, and has no test switch
+        return True
+    return (live or bool(LIVE.search(key))) and (piped or len(said) > 1) and not any(READS.fullmatch(w) for w in said[1:])
 
 
 def started(words):
-    """(what runs in the end, whether its arguments come from a pipe): `sudo -u me timeout 10s X a` runs `X a`."""
-    piped = False
+    """(what runs in the end, whether its arguments come from a pipe, the key it gets, whether a route of ours gives it):
+    `sudo -u me timeout 10s X a` runs `X a`."""
+    piped, key, route = False, "", False
     while words:
         base, rest = os.path.basename(words[0]), words[1:]
         dash = words.index("--") if "--" in words else 0
         if P.ASSIGN_RE.match(words[0]):
+            key = words[0] if words[0].startswith(KEY) else key
             words = rest
             continue
-        if "run" in words[:dash] and OURS & {os.path.basename(w) for w in words[:dash]}:
+        ours = {os.path.basename(w) for w in words[:dash]} & OURS if "run" in words[:dash] else ()
+        if ours:
+            if "connector_registry.py" in ours:  # `run <provider> <route> --`: each of them is a real account, but one for tests
+                key, route = "test" if re.search("test|sandbox", " ".join(words[:dash])) else "live", True
             words = words[dash + 1:]
             continue
         if rest and rest[0] in VERBS.get(base, ()):
@@ -162,7 +197,7 @@ def started(words):
         piped = piped or base in ("xargs", "parallel")
         # A runner that got its command as one text gives it to a shell, and ssh does so with all its words.
         words = ["sh", "-c", " ".join(rest)] if rest and (base == "ssh" or re.search(r"\s", rest[0])) else rest
-    return words, piped
+    return words, piped, key, route
 
 
 def commands(cmd):
@@ -177,36 +212,44 @@ def reads_stdin(words):
         "-s" in words or all(w.startswith("-") or w == "/dev/stdin" for w in words[1:]))
 
 
-def calls(text, depth=0):
+def calls(text, key="", depth=0):
+    """(its arguments, whether more come from a pipe, its key, whether a route of ours gives that) of each call in TEXT."""
     if depth > 5 or "stripe" not in text:
         return
-    text = text.replace("<<<", "< ")  # the reader takes a one-word here-string for a here-document
     for doc in HEREDOC.finditer(text):
         if any(reads_stdin(started(words)[0]) for cmd in P.parse(doc[1]) for words in commands(cmd)):
-            yield from calls(doc[4], depth + 1)
+            yield from calls(doc[4], key, depth + 1)
     todo = [P.parse(text)]
     while todo:
         said = ""  # what the steps before it in a pipe print
         for cmd in todo.pop():
             todo += cmd.substs
+            inside = " ".join(w for sub in cmd.substs for c in sub for w in c.texts())  # `KEY=$(grep LIVE .env)`: the reader cuts it out
+            whole = cmd.texts()
+            if whole[:1] == ["export"] or all(P.ASSIGN_RE.match(w) for w in whole):
+                key = next((f"{w} {inside}" for w in whole if w.startswith(KEY)), key)
             for words in commands(cmd):
-                words, piped = started(words)
+                words, piped, own, route = started(words)
+                own = f"{own} {inside}" if own.startswith(KEY) else own or key
                 if not words:
                     continue
                 if TOOL.fullmatch(words[0]) and (piped or words[1:]):  # alone it only prints its help, or is a `case` pattern
-                    yield words[1:]
+                    yield [a.replace(P.DYN, f" {inside} ") for a in words[1:]], piped, own, route
                 body = P.shell_body(words)
                 if body is None and reads_stdin(words):
-                    body = "\n".join([said, *(target for _, op, target in cmd.redirs if op == "<")])
+                    body = "\n".join([said, *(target for _, op, target in cmd.redirs if op == "<<<")])
                 if body:
-                    yield from calls(body, depth + 1)
+                    yield from calls(body, own, depth + 1)
                 if os.path.basename(words[0]) in ("echo", "printf"):
                     said = re.sub(r"%[a-z]", " ", " ".join(w for w in words[1:] if not w.startswith("-"))).replace("\\n", "\n")
             said = said if cmd.op in ("|", "|&") else ""
 
 
-for args in calls(sys.stdin.read()):
-    print("stripe", *(re.sub(r"[\s;&|()#\"'\x00]", "_", a) for a in args if ACCOUNT.match(a)))
+for args, piped, key, route in calls(sys.stdin.read()):
+    if not route:
+        print("stripe", *(re.sub(r"[\s;&|()#\"']", "_", a) for a in args if ACCOUNT.match(a)))
+    if live_write(args, piped, key):
+        print("live write")
 PY
   printf '%s' "$cmd" | "$PY" -c "$code" "$ROOT/hooks/secret-echo-guard.py" 2>/dev/null
 }
@@ -280,8 +323,9 @@ esac
 # `~/.gitignore_global` ignores `.env.op`, `*serviceAccountKey*.json`, `.firebase/` so `git add .` never
 # stages them), and gitleaks/pre-commit content scanning — not by blocking git commands.
 if [ "$tool" = "Bash" ]; then
-  pay="$cmd"
-  case "$cmd" in *stripe*) pay="$cmd"$'\n\n'"$(stripe_calls)" ;; esac
+  calls="" pay="$cmd" live=0
+  case "$cmd" in *stripe*) calls="$(stripe_calls)"; pay="$cmd"$'\n\n'"$calls" ;; esac
+  case $'\n'"$calls"$'\n' in *$'\n'"live write"$'\n'*) live=1 ;; esac
 
   # A command that ONLY drives git is exempt. The header contract above says git is allowed
   # everywhere and the guard's own contract entry says staging must always work, but the
@@ -293,7 +337,7 @@ if [ "$tool" = "Bash" ]; then
   # to every rule below, so `git pull && firebase --project <other> deploy` is still denied.
   if is_cmd git && \
      ! { is_cmd firebase || is_cmd gcloud || is_cmd gsutil || is_cmd bq || is_cmd aws \
-         || runs_stripe || is_cmd codex || is_cmd gh || is_cmd npx || is_cmd node \
+         || [ -n "$calls" ] || is_cmd stripe || is_cmd codex || is_cmd gh || is_cmd npx || is_cmd node \
          || is_cmd python3 || is_cmd curl || is_cmd wget || is_cmd op || is_cmd sh || is_cmd bash; }; then
     exit 0
   fi
@@ -340,13 +384,13 @@ if [ "$tool" = "Bash" ]; then
       *--project-name=personal*) deny "Blocked by work-resource policy: a Stripe PERSONAL profile (--project-name=personal) in a work repo. Use your work Stripe profile." ;;
     esac
 
-    # Stripe LIVE (production) writes are gated; live reads are fine.
+    # Stripe LIVE (production) writes are gated; live reads are fine. What a call does decides (live_write), and three words in the text.
     if is_cmd stripe && printf '%s' "$cmd" | grep -qE -- '(--live|--project-name=work-prod)'; then
       case "$cmd" in
-        *" post "*|*" delete "*|*" post"|*" delete"|*" trigger "*)
-          [ "${AGENT_PROD_WRITE_OK:-0}" = "1" ] || deny "Blocked: Stripe LIVE/production write. Ask the user FIRST and get explicit confirmation for this exact change; live reads are fine, live writes are gated." ;;
+        *" post "*|*" delete "*|*" post"|*" delete"|*" trigger "*) live=1 ;;
       esac
     fi
+    [ $live = 0 ] || [ "${AGENT_PROD_WRITE_OK:-0}" = "1" ] || deny "Blocked: Stripe LIVE/production write. Ask the user FIRST and get explicit confirmation for this exact change; live reads are fine, live writes are gated."
 
     # Firebase CLI has a single GLOBAL active account; in a work repo it must be the work one.
     if is_cmd firebase; then

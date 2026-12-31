@@ -3909,6 +3909,65 @@ def test_a_merge_row_waits_for_the_day_its_smoke_line_can_be_read():
 test_a_merge_row_waits_for_the_day_its_smoke_line_can_be_read()
 
 
+def test_a_merge_with_nothing_in_production_takes_its_reading_as_proof():
+    """31 Dec 2026: a merge of tests only was closed by the very read that asked for a Smoke line to be added, so it was dated as open."""
+    import contextlib
+    import io
+    import subprocess
+    import time
+    import guarded_rollback
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as raw, patch.dict(os.environ,AGENT_CONFIG_DB='off'):
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        files={'1':'web/e2e/list.spec.ts','2':'web/src/list.ts','3':'web/e2e/menu.spec.ts'}
+        deploy=dict(state='success')
+        def route(args):
+            number=args[1].split('/pulls/')[1].split('/')[0]
+            if '/files?' in args[1]:
+                return [dict(filename=files[number])]
+            return dict(body='## Deploy TLDR\n\n1. Merge.\n',base=dict(ref='main'),changed_files=1,user=dict(login='me'))
+        route.login='me'
+        for n in files:
+            ob.store_add(root,dict(t='open',id=f'product-missing-{n}-'+n*40,source='product',session='',owner='t1',repo='o/r',pr=n,head=n*40,
+                                   item='x',next='read it',criteria=[],checks=[],landed_at=time.time()-3600,merge_sha='a'*40,watch=True))
+        row=lambda n: ob.store_state(root)[0][f'product-missing-{n}-'+n*40]  # noqa: E731
+        def smoke(n):
+            try:
+                return ob.product_smoke(root,int(n),'pass','the browser job on main ended green')
+            except ValueError as refused:
+                return str(refused)
+        with patch.object(guarded_rollback,'github',return_value=route),patch.object(guarded_rollback,'signed_rows',return_value=[]), \
+             patch.object(ob,'merge_deploy',side_effect=lambda *a: dict(deploy)),patch.object(ob,'merge_orders',return_value={}):
+            said=smoke('1')
+            check('smoke pass recorded' in said and 'nothing had to be read' in said,f'a merge of tests only was refused its proof: {said}')
+            check(row('1')['state']=='closed' and row('1')['delivery']['smoke']['result']=='pass',f'it did not close with that proof: {row("1")}')
+            check('add one' in smoke('2') and row('2')['state']=='open','a merge with a shipped file was taken without a Smoke line')
+            deploy['state']='pending'
+            check('no successful deploy' in smoke('3') and row('3')['state']=='open','a proof was taken before the deploy succeeded')
+        heard=io.StringIO()
+        with contextlib.redirect_stderr(heard):
+            ob.main(['block',row('1')['id'],'read it on the second','--owner','t1','--root',str(root)])
+        check('closed already' in heard.getvalue(),f'a note on a closed merge row looked like a wait: {heard.getvalue()!r}')
+
+
+test_a_merge_with_nothing_in_production_takes_its_reading_as_proof()
+
+
+def test_a_note_on_how_to_undo_a_release_is_no_step():
+    """31 Dec 2026: "To roll back, revert this change" stood as a row that somebody owed."""
+    steps=ob.tldr_steps('## Deploy TLDR\n\n1. Merge this PR.\n2. To roll back, revert this change. The browser jobs stay.\n'
+                        '3. If the sweep starts duplicate fixes, revert this commit.\n4. **To undo** it, set the switch to 0.\n'
+                        '5. If the key is missing, add it. Rollback: revert.\n6. Turn the switch on and tell Dana how to revert it.\n')
+    check([x['text'] for x in steps]==['If the key is missing, add it. Rollback: revert.','Turn the switch on and tell Dana how to revert it.'],
+          f'a note on how to undo became a step, or a step was lost: {steps}')
+
+
+test_a_note_on_how_to_undo_a_release_is_no_step()
+
+
 def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
     """27 Dec 2026: each read timed out, its error went nowhere, and the same slow merges came first for four days."""
     import guarded_rollback

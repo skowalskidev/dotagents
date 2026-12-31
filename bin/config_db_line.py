@@ -30,7 +30,11 @@ def said(ask):
         return f"{type(why).__name__}: {str(why)[:200]}"
 
 
-def turn(away, now):
+def told(text):
+    print(text, file=sys.stderr, flush=True)
+
+
+def turn(away, now, say=told):
     """Each question once. A line that hung or was cut is no database that is away, so what failed is asked again at once, in a new one: else its
     readers would wait for a program that cannot ask. `away` {profile: when to try again} leaves the other database its pace."""
     for profile, ask in questions():
@@ -39,13 +43,13 @@ def turn(away, now):
         why = said(ask) and said(ask)
         if why:
             if profile not in away:
-                print(f"config_db_line: {profile}: {why}", file=sys.stderr, flush=True)
+                say(f"config_db_line: {profile}: {why}")
             away[profile] = now + AWAY_S
         elif away.pop(profile, None):
-            print(f"config_db_line: {profile} answers again", file=sys.stderr, flush=True)
+            say(f"config_db_line: {profile} answers again")
 
 
-def keep_asking(alive, sleep=time.sleep):
+def keep_asking(alive, sleep=time.sleep, say=told):
     if db.of_a_test():
         return
     away = {}
@@ -59,7 +63,7 @@ def keep_asking(alive, sleep=time.sleep):
             with db.one_line():
                 while alive():
                     try:
-                        turn(away, time.time())
+                        turn(away, time.time(), say)
                     except Exception as why:  # noqa: BLE001 - a shared folder that is gone, a file that is written just now: the next turn reads them anew
-                        print(f"config_db_line: {type(why).__name__}: {str(why)[:200]}", file=sys.stderr, flush=True)
+                        say(f"config_db_line: {type(why).__name__}: {str(why)[:200]}")
                     sleep(ASK_S)

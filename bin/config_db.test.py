@@ -69,6 +69,8 @@ class OneLine(unittest.TestCase):
 import sys, time
 for line in iter(sys.stdin.readline, ""):
     word, _, rest = line.strip().rstrip(";").partition(" ")
+    if not word:
+        continue
     if word == "fail":
         print("ERROR:  22012: division by zero\\nLOCATION:  int4div, int.c:1", file=sys.stderr)
         sys.exit(3)
@@ -124,7 +126,7 @@ for line in iter(sys.stdin.readline, ""):
     def test_only_one_program_asks_for_all_and_the_next_goes_on_when_it_ends(self):
         import config_db_line as line
         asked, on, threads = [], {"one": True, "two": True}, []
-        def turn(away, now):
+        def turn(away, now, say):
             asked.append(threading.current_thread().name)
             raise ValueError("a folder that is gone")
         with mock.patch.object(line, "turn", turn), contextlib.redirect_stderr(io.StringIO()):
@@ -439,6 +441,7 @@ class Real(unittest.TestCase):
         self.sql(f"update config.task set title = 'again' where id = '{one}'")
         away = {}
         with line.db.one_line():
+            self.assertEqual(db.query("personal", db.login_for("personal"), "select 1 -- why"), 1)
             line.turn(away, time.time())
             before = questions()
             self.assertEqual((read(), questions()), (["again", "two"], before), "confirmed by the program that asks for all")

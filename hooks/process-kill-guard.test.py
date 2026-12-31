@@ -66,6 +66,7 @@ MUST_FIRE = [
     ("timeout prefix", "timeout 5 pkill node"),
     ("env prefix", "FOO=1 env pkill node"),
     ("nohup prefix", "nohup killall node"),
+    ("the line after a one-word here-string", "cat <<< word\npkill -f vitest"),
     ("stderr silenced", "pkill -f vitest 2>/dev/null || true"),
     # pgrep feeding kill
     ("pgrep piped to xargs kill", 'pgrep -f "local-capacity.py run" | xargs kill'),

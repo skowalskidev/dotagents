@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 import agent_setup
@@ -165,6 +166,34 @@ def merged_settings(args, cwd, excludes, delegated=False, native_single=None):
     return merged, forwarded
 
 
+def ask_for_all(pause=15):
+    """A launcher lives as long as its chat, so on a worker machine one of them asks the config databases for all programs (bin/config_db_line.py):
+    the first with the lock, and when it ends the next. What fails goes to the log, never to the chat's screen. A chat runs for hours, so code that
+    changed is loaded anew."""
+    known = set(sys.modules)
+
+    def ours():
+        return {name: file for name, module in list(sys.modules.items()) if name not in known
+                and (file := getattr(module, '__file__', None) or '').startswith(str(ROOT / 'bin'))}
+
+    def as_loaded(began):
+        try:
+            return all(os.stat(file).st_mtime < began for file in ours().values())
+        except OSError:
+            return False
+    while True:
+        try:
+            began = time.time()
+            import config_db_line
+            import orchestrator_log
+            config_db_line.keep_asking(lambda: as_loaded(began), say=lambda why: orchestrator_log.signal('config-db-line', why=why))
+        except Exception:  # noqa: BLE001, S110 - side work beside a running chat; a file that a landing writes just now is read whole next time
+            pass
+        for name in ours():
+            sys.modules.pop(name, None)
+        time.sleep(pause)
+
+
 def run_with_settings(binary, args, settings, cwd):
     """Keep caller settings out of argv; remove the private overlay after Claude exits."""
     with tempfile.TemporaryDirectory(prefix='agent-claude-settings-') as private_dir:
@@ -182,6 +211,7 @@ def run_with_settings(binary, args, settings, cwd):
         when_the_terminal_answers(args)
         child = subprocess.Popen([binary, '--settings', str(path), *args], cwd=cwd,
                                  env=dict(os.environ))
+        threading.Thread(target=ask_for_all, daemon=True).start()
         previous = {}
         termination_deadline = None
         def forward(number, _frame):
