@@ -200,6 +200,17 @@ for on in ('here', 'server'):
         line = sent.partition(worker_launch.REPORT_STEP)[2]
         check(rc == 0 and line.startswith(want) and 'Never to Simon' in line and sent.count(worker_launch.REPORT_STEP) == 1,
               f'report line of a worker the queue starts itself ({on}): {line!r} {result}')
+        check('lead=' + to['address'] in state['runs'][0], f'the tree shows a queue worker under who started it, not under its lead ({on})')
+
+# 31 Dec 2026: the config lead launched a claim of the PR area, and that worker got the config's scope and stood under the config lead.
+for to, want in ((dict(address='t10', area='pr-checks'), ['lead=t10']), (dict(address='t5', area='config'), ['scope=config']), (None, ['scope=config'])):
+    state, run = fake_hc(codex_starts=True)
+    request = args('here', boundary='personal')
+    request.report_to = to
+    with mock.patch.dict(os.environ, HC_TERMINAL_ID='t5', AGENT_SEATS=seat_fleet), mock.patch('agent_door.who', return_value={'scope': 'config'}):
+        worker_launch.launch(request, run=run, sleep=lambda s: None)
+    got = [w for w in state['runs'][0] if str(w).startswith(('lead=', 'scope='))]
+    check(got == want, f'labels of a worker that the config lead launches for {to}: {got}')
 
 state, run = fake_hc(codex_starts=True)
 attempt = mock.Mock()
@@ -1288,6 +1299,7 @@ for provider in ('anthropic','openai'):
           and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
           and 'AGENT_DELEGATED_WORKER=1' in command and [v for v in command if v.startswith('AGENT_WORKER_ROLE=')]==['AGENT_WORKER_ROLE=implementer'],
           provider+' terminal lost its role marker or launch-brief provenance')
+    check(('--keep' in command)==(provider=='anthropic'), provider+': kept over a restart only where it reports how it comes back')
 
 # A caller that runs on a login folder of its own does not hand it to work that runs on the default login.
 for folder in ('/home/me/.claude-personal', None):

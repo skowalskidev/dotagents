@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""What each registered Linux machine must have, so that any task can run on any of them, and the pass that makes it so.
+"""What each registered machine must have, so that any task can run on any of them, and the pass that makes it so.
 
   machine_needs.py check [machine ...]   name what each one lacks; changes nothing
   machine_needs.py fill [machine ...]    install what needs no password, name the rest (the nightly job does this on the home machine)
 
 NEEDS is the one list, by kind of work; versions and packages come from the file that already owns them. A step that only a Mac can do stands
-in MAC_ONLY and is never called missing. A machine that Simon ruled out or put to sleep is not contacted.
+in MAC_ONLY and is never called missing. A Mac for agents gets the same pass without apt packages and systemd. A machine that Simon ruled out or put to sleep is not contacted.
 """
 import json
 import os
@@ -21,7 +21,7 @@ sys.path.insert(0, str(HOME / "bin"))
 NEEDS = (  # (kind of work, what, which)
     ("every chat", "programs", "git gh jq rg python3 node npm npx uv claude codex hc gitleaks"),
     ("config checks", "programs", "ruby zsh bwrap ffmpeg psql docker"),
-    ("web work", "programs", "deno"),
+    ("web work", "programs", "deno pnpm stripe"),  # stripe: test payments on a local stack; never `stripe login`, whose session can reach live mode
     ("config checks", "packages", "dotfiles/apt-packages.txt"),
     ("config checks, local databases", "image", "IMAGE in bin/config_schema.py"),
     ("browser checks", "browsers", "chromium webkit"),
@@ -36,9 +36,13 @@ GAPS = "agent-config-host-gaps.json"  # bin/config-land-check.py: criteria a ser
 SCRIPT = r"""
 fill=$1 codex=$2 image=$3 browsers=$4 timer=$5; shift 5
 say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
-own=$HOME/.local/share/fnm/aliases/default/bin; lacks=""; linked=""
+own=$HOME/.local/share/fnm/aliases/default/bin; lacks=""; linked=""; mac=""; [ "$(uname -s)" = Darwin ] && mac=1
+[ -z "$mac" ] || PATH="$HOME/.local/launchers:$HOME/.local/bin:$PATH:/opt/homebrew/bin"  # as dotfiles/mac-worker-userspace.sh sets it for zsh
 for t in "$@"; do
+  [ "$mac$t" != 1bwrap ] || continue  # Codex uses macOS's own sandbox
   command -v "$t" >/dev/null 2>&1 && continue
+  case "$fill$t" in 1pnpm) npm_name=pnpm ;; 1stripe) npm_name=@stripe/cli ;; *) npm_name= ;; esac
+  [ -z "$npm_name" ] || [ -x "$own/$t" ] || PATH="$HOME/.local/bin:$own:$PATH" npm install -g --no-fund --no-audit "$npm_name@latest" >/dev/null 2>&1
   for d in "$own" "$HOME/.deno/bin"; do  # there, and on the path of an interactive shell only
     [ -x "$d/$t" ] && [ "$fill" = 1 ] && mkdir -p "$HOME/.local/bin" && ln -s "$d/$t" "$HOME/.local/bin/$t" 2>/dev/null && break
   done
@@ -49,6 +53,7 @@ export PATH="$PATH:$HOME/.local/bin:$own"
 [ -z "$lacks" ] || say programs lacks "${lacks# }: bash ~/.agents/dotfiles/remote-box-userspace.sh"
 [ -n "$linked$lacks" ] || say programs ok ""
 
+if [ -z "$mac" ]; then
 apt_lacks() { for p in $(sed 's/#.*//' "$HOME/.agents/dotfiles/apt-packages.txt"); do dpkg -s "$p" >/dev/null 2>&1 || printf '%s ' "$p"; done; }
 add() { sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$@" >/dev/null 2>&1; }
 need=$(apt_lacks)
@@ -63,6 +68,7 @@ elif docker image inspect "$image" >/dev/null 2>&1; then say image ok ""
 elif [ "$fill" != 1 ]; then say image lacks "docker pull $image"
 elif docker pull -q "$image" >/dev/null 2>&1; then say image installed "$image"
 else say image failed "docker pull $image"; fi
+fi
 
 cli=$(npm root -g 2>/dev/null)/playwright/cli.js
 [ -f "$cli" ] || { [ "$fill" = 1 ] && npm install -g --no-fund --no-audit playwright@latest >/dev/null 2>&1; }
@@ -80,7 +86,7 @@ have=$(codex --version 2>/dev/null | awk '{print $NF}')
 if [ -z "$have" ] || [ -z "$codex" ] || [ "$have" = "$codex" ]; then say version ok "$have"
 elif [ "$fill" != 1 ]; then say version lacks "Codex $codex, has $have"
 # Only a run of this very copy waits: a background Codex with a copy of its own once held the update for ever.
-elif for p in $(pgrep -x codex); do readlink "/proc/$p/exe"; done 2>/dev/null | grep -q "^$(npm root -g 2>/dev/null)/"; then say version waits "Codex $have, one runs"
+elif for p in $(pgrep -x codex); do [ -n "$mac" ] && ps -o comm= -p "$p" || readlink "/proc/$p/exe"; done 2>/dev/null | grep -q "^$(npm root -g 2>/dev/null)/"; then say version waits "Codex $have, one runs"
 # Only npm's own copy, where it is: `codex` itself may be this config's launcher, and a second copy would come before it.
 elif [ ! -d "$(npm root -g 2>/dev/null)/@openai/codex" ]; then say version failed "Codex $have is not npm's here"
 else
@@ -89,6 +95,13 @@ else
   else npm install -g --no-fund --no-audit "@openai/codex@$have" >/dev/null 2>&1; say version failed "Codex $codex does not run, back on $(codex --version 2>/dev/null | awk '{print $NF}')"; fi
 fi
 
+if [ -n "$mac" ]; then
+  entry() { [ -f "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist" ]; }
+  if entry; then say start ok ""
+  elif [ "$fill" = 1 ] && bash "$HOME/.agents/dotfiles/herdr-startup.sh" >/dev/null 2>&1 && entry; then say start installed "Herdr starts at a login"
+  else say start lacks "bash ~/.agents/dotfiles/herdr-startup.sh"; fi
+  exit 0
+fi
 case "$(systemctl --user show -p UnitFileState -p ActiveState "$timer" 2>/dev/null | sort | tr '\n' ' ')" in
   "ActiveState=active "*) say timer ok "" ;;
   *"UnitFileState=enabled "*) say timer lacks "$timer is set up and stopped; the next hourly pass starts it again" ;;
@@ -136,7 +149,7 @@ def ask(names=(), fill=False, run=subprocess.run):
     words = ["1" if fill else "0", codex_here(run), config_schema.IMAGE, which("browsers"), which("timer"), *programs()]
     out = {}
     for m in machine_allocator.read_registry().get("machines", []):
-        if m.get("local") or not m.get("ssh") or (m.get("audit") or {}).get("os", "linux") != "linux" \
+        if m.get("local") or not m.get("ssh") or (m.get("audit") or {}).get("os", "linux") not in ("linux", "macos") \
                 or names and m["name"] not in names or machine_allocator.closed(m):
             continue
         try:

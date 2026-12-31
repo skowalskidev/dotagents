@@ -2378,7 +2378,7 @@ class SSHTransport(unittest.TestCase):
         verbs = 'get|read|label|send|wait|keys|interrupt|keep|rm|kill|put|attach|file'
         raw = re.compile(r"""(?<!run_hc\()(?<!_hc\()\[\s*(?:hc_bin\(\)|['"]hc['"])\s*,\s*['"](?:%s)['"]""" % verbs)
         # Each hands its list to a function that goes through run_hc: _run, _hc_quick, call, snapshot.read.
-        through = {'agent_roles.py': 9, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1}
+        through = {'agent_roles.py': 10, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1}
         found = {}
         for path in sorted(Path(alloc.__file__).parent.glob('*.py')):
             if not path.name.endswith('.test.py'):
@@ -2410,6 +2410,23 @@ class SSHTransport(unittest.TestCase):
                 run = mock.Mock(return_value=subprocess.CompletedProcess([], 0, '', ''))
                 self.assertTrue(alloc.push_hold(box, {'priority': 'normal'}, run=run))
                 self.assertEqual(run.call_args.args[0][:-1], alloc.ssh_argv(box))
+
+    def test_registering_again_keeps_the_way_a_machine_is_reached(self):
+        """31 Dec 2026: a second `register` dropped a Mac's pinned host key, and only a hand edit of the file could set one."""
+        kept = {'machines': [dict(name='mini', ssh='u@mini', state='ready')]}
+        def register(*more):
+            with mock.patch.object(alloc, 'read_registry', side_effect=lambda: json.loads(json.dumps(kept))), mock.patch.object(alloc, 'audit'), \
+                    mock.patch.object(alloc, 'write_registry', side_effect=lambda data: kept.update(data)), \
+                    mock.patch.object(alloc, 'herdr_machines', return_value=[]), mock.patch.object(alloc, 'herdr_name', return_value=('mini', None)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                alloc.main(['register', '--name', 'mini', '--ssh', 'u@mini', '--boundary', 'work', *more])
+            return kept['machines'][0].get('ssh_options')
+        self.assertEqual(register('--ssh-option', 'HostKeyAlias=mini', '--ssh-option', 'Port=2222'), {'HostKeyAlias': 'mini', 'Port': '2222'})
+        self.assertEqual(register('--ssh-option', 'Port=22'), {'HostKeyAlias': 'mini', 'Port': '22'})
+        for bad in ('ProxyCommand=sh', 'Port', 'UserKnownHostsFile=/no/such'):
+            with self.assertRaisesRegex(SystemExit, 'ssh-option'):
+                register('--ssh-option', bad)
+        self.assertEqual(register(), {'HostKeyAlias': 'mini', 'Port': '22'})
 
     def test_registry_cannot_inject_commands_or_weaken_host_key_policy(self):
         for options in ({'ProxyCommand':'sh -c bad'}, {'StrictHostKeyChecking':'no'},
@@ -2734,9 +2751,25 @@ class SetupBeforeWork(unittest.TestCase):
                  '| 6 Load | PASS on steal, FAIL on memory | OOM |\n')
         self.assertEqual(len(alloc.failing_rows(table)), 3)
 
+    def test_a_check_without_a_row_is_missing_like_a_failed_one(self):
+        page = '## 6 x\n1. **Not here.**\n## 7 · Verify\n1. **CI gate list** (lint)\n4b. **Suite:** ends\n10. **Last one**\n## Notes\n2. **Nor here**\n'
+        self.assertEqual(alloc.missing_rows('| Row | Verdict |\n|---|---|\n| 1 CI | PASS |\n| 10 last | PASS |\n', page), ['4b. Suite'])
+        self.assertEqual(alloc.missing_rows(full_table()), [])
+        self.assertTrue({'1', '4b', '7e', '7f'} <= set(alloc.verify_rows()), 'the page is read')
+
+    def test_only_a_check_that_the_page_calls_optional_may_stay_open(self):
+        """31 Dec 2026: test payments need a person's keys; a machine without them is ready, one without its database is not."""
+        rows = '| Row | Verdict | Evidence |\n|---|---|---|\n| 7e database | NOT DONE | |\n| 7h test payments | NOT DONE | no keys |\n'
+        self.assertEqual([r[:13] for r in alloc.failing_rows(rows)], ['| 7e database'])
+        self.assertEqual(len(alloc.failing_rows(rows.replace('7h test payments | NOT DONE', '7h test payments | FAIL'))), 2)
+
     def test_all_pass_table_has_no_failing_rows(self):
         table = '| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 2 | PASS | b |\n'
         self.assertEqual(alloc.failing_rows(table), [])
+
+
+def full_table(but=''):
+    return '| Row | Verdict | Evidence |\n|---|---|---|\n' + ''.join('| %s %s | PASS | a |\n' % row for row in alloc.verify_rows().items() if row[0] != but)
 
 
 class LoadAndCapacity(unittest.TestCase):
@@ -3962,7 +3995,7 @@ class Cli(unittest.TestCase):
     def test_ready_transition_wakes_queue_once_after_validation(self):
         with tempfile.TemporaryDirectory() as tmp:
             table = Path(tmp) / 'verify.md'
-            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | check |\n')
+            table.write_text(full_table())
             data = {'machines': [dict(LINUX, state='setup')]}
             args = type('Args', (), dict(name='box', state='ready', pass_table=str(table)))()
             with mock.patch.object(alloc, 'read_registry', return_value=data), \
@@ -3991,7 +4024,11 @@ class Cli(unittest.TestCase):
             table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | FAIL (5) | b |\n')
             self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
             self.assertNotEqual(run('set-state', '--name', 'box', '--state', 'ready').returncode, 0)
-            table.write_text('| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 4b | PASS | b |\n')
+            table.write_text(full_table(but='7e'))
+            lacks = run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table))
+            self.assertNotEqual(lacks.returncode, 0)
+            self.assertRegex(lacks.stderr, r'no row for:\n  7e\. The shared work database\n?$')
+            table.write_text(full_table())
             self.assertEqual(run('set-state', '--name', 'box', '--state', 'ready', '--pass-table', str(table)).returncode, 0)
             self.assertEqual(run('place', '--boundary', 'work', '--dry-run').returncode, 0)
             box = json.loads(registry.read_text())['machines'][0]
@@ -4459,6 +4496,12 @@ class FleetEventHooks(unittest.TestCase):
                     with mock.patch.object(alloc.time, 'time', return_value=now):
                         step('stranger', 'SessionStart', terminal=terminal, source='fork')
                     self.assertFalse(subscribed('stranger'))
+            with self.subTest('its own chat, back after a restart of the machine'):  # 31 Dec 2026: 13 minutes, and no watch until somebody saw it
+                self.enable()
+                step(self.sid, 'SessionEnd')
+                with mock.patch.object(alloc.time, 'time', return_value=time.time() + alloc.SUCCESSOR_S + 1):
+                    step(self.sid, 'SessionStart', source='resume')
+                self.assertTrue(subscribed(self.sid))
 
     def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil

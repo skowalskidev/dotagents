@@ -182,6 +182,41 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 rows["worker-reports/ticket.md"]["text"] = "ACM-12 is live"
             self.assertEqual((home / ".local/state/agents/worker-reports/ticket.md").read_text(), "ACM-12 is live")
 
+    def lead_page(self, home, name, profile, folder, note=""):
+        page = home / ".local/state/agents/resume-notes" / name
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"role: sub-orchestrator\nprofile: {profile}\nmachine: {records.me()}\naddress: t4\nchat: c1\nfolder: {folder}\n\n{note}")
+        return page
+
+    def test_the_page_of_a_lead_goes_to_the_database_of_its_login_and_to_no_other(self):
+        with self.on("one") as home:
+            self.lead_page(home, "acme-lead.md", "acme", home / "theirs", "go on with ACM-12")
+            self.lead_page(home, "personal-lead.md", "personal", home / "mine", "water the plants")
+            self.lead_page(home, "mixed.md", "personal", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "for-acme-from-my-folder.md", "acme", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "key.md", "personal", home / "mine", "password: hunter2x")
+            pages = {k.partition("/")[2]: (k, b) for k, b in items.FILES["note"].read().items() if "part" in b}
+            got = {name: [p for p in ("acme", "personal") if not items.why_not("note", *row, p)] for name, row in pages.items()}
+            self.assertEqual(got, {"acme-lead.md": ["acme"], "personal-lead.md": ["personal"], "mixed.md": [], "for-acme-from-my-folder.md": ["acme"], "key.md": []})
+
+    def test_a_lead_goes_on_elsewhere_from_its_page_and_its_machine_hears_it_later(self):
+        import tab_resume
+        name = "personal-sub-orchestrator-shop.md"
+        with self.on("one") as home:
+            page = self.lead_page(home, name, "personal", home / "mine", "the third shelf is next")
+            items.run("personal", ["note"])
+            with self.assertRaises(SystemExit):
+                tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")  # its own page is no other machine's
+        with self.on("two"):
+            row, said = tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")
+            self.assertIn("the third shelf is next", said)
+            tab_resume.moved("personal", row, "t9")
+        with self.on("one"):
+            items.run("personal", ["note"])
+            head = tab_resume.head_of(page.read_text())
+            self.assertTrue(head["moved"].startswith("t9 on two-"))
+            self.assertEqual(tab_resume.missing([page], [dict(address="t4", state="finished", reason="stopped_by_restart")], records.me()), [])
+
     def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
         with self.on("one") as home:
             path, real, late = home / "parked.json", items.after, []
@@ -531,6 +566,9 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(code, 0)
             self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in (far / "db").glob("pg*")}, {"pg_service.conf": 0o600, "pgpass": 0o600})
             self.assertEqual(self.owner("select count(*), count(read_at), min(from_agent), min(to_agent) from config.message", "-At").stdout.strip(), "2|2|worker_macmini|worker_macmini")
+            # An inbox hands out its 100 oldest: with more than that unread, the new message is there and not among them.
+            self.owner("insert into config.message (from_agent, to_agent, body, created_at) select 'worker_macmini', 'worker_macmini', 'old', now() - interval '1 day' from generate_series(1, 101)")
+            self.assertIn("macmini reads and writes", base.call(*line)[1])
             for shell, words in ((["bash", "-c", 'cat >/dev/null; echo "no way in" >&2; exit 1; '], "far did not take its logins: no way in. Its old ones still work"),
                                  (["bash", "-c", "cat >/dev/null; : "], "but did not try it: its config is older"),
                                  ([*there, "PATH=/usr/bin:/bin", "bash", "-c", f"cat >/dev/null; echo \"can't use the database: no answer in 5 s\"; : "], "but can't use the database: no answer in 5 s. The same line can run again")):

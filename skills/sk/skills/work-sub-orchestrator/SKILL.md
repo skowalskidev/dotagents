@@ -31,6 +31,8 @@ DO send a config answer, proof or question with `agent_roles.py report-to-origin
 
 DO check `agent_roles.py config-idle --cwd <config root>` when config work settles. Close only when `can_close` is true: no open row, no live config worker and no unknown worker inventory. A human-waiting row remains open. No timer or ended birth parent closes the service; the next message atomically starts exactly one again.
 
+DO run `python3 ~/.agents/bin/tab_resume.py page` each time you saved your return note: a lead that has to start in your place reads that page (`references/agent-hosts.md` § After a restart).
+
 ## Fleet and queue steps
 
 The standing area runs these for the fleet and a named area for its own workers; an Orchestrator runs them only while its profile has no live Sub-orchestrator. "Orchestrator" in them means the session running them.

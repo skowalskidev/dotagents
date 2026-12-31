@@ -1582,10 +1582,15 @@ def launch_worker(args, run, sleep, placement, before_start):
         elif args.parent:
             cmd += ['--parent', args.parent]
         import agent_door
-        scope = ['--label', 'scope=config'] if agent_door.who(os.environ.get('HC_TERMINAL_ID', '')).get('scope') == 'config' else []
+        mine, lead = os.environ.get('HC_TERMINAL_ID', ''), (getattr(args, 'report_to', None) or {}).get('address')
+        other = bool(lead) and lead not in (mine, args.parent)   # who leads is a label: Herdr sets a parent only at the start (agent_roles.led_by)
+        scope = ['--label', 'lead=' + lead] if other else ['--label', 'scope=config'] if agent_door.who(mine).get('scope') == 'config' else []
         named = any(pair.startswith(boundaries.LOGIN_ENV['claude'] + '=') for pair in environment)
         unset = [] if ssh_on or named else default_login(provider)
-        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope, '--outlive-parent', 'env', *unset, 'AGENT_DELEGATED_WORKER=1',
+        # A kept worker comes back after a restart of its machine (tab_resume.py). Codex reports no command on a login of its own, so it
+        # would come back as an empty shell and its lead would never hear that it ended.
+        cmd += ['--label', 'launch_id=' + args.launch_id, '--label', 'profile=' + profile, *scope,
+                *(['--keep'] if provider == 'anthropic' else []), '--outlive-parent', 'env', *unset, 'AGENT_DELEGATED_WORKER=1',
                 'AGENT_WORKER_LAUNCH_ID=' + args.launch_id, 'AGENT_WORKER_ROLE=' + args.role,
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *(['AGENT_TASK_PRIORITY=' + level] if (level := worker_level(args)) else []),

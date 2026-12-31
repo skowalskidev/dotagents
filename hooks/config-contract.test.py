@@ -522,11 +522,11 @@ CRITERIA: list[tuple[str, str]] = [
      "check refuses a third clean merge in a day; git-pr-deploy.md, parallelization.md and "
      "ship-check-merge-readiness name the check."),
     ("remote-box-setup-is-three-scripts-and-two-lines",
-     "A remote box is set up by bin/remote-box-preflight.sh, dotfiles/remote-box-userspace.sh, "
-     "remote-box-sudo.sh and remote-box-login.sh, so Simon's block is one ssh -t line plus the "
-     "additionalDirectories line: the preflight names a changed host key with its ssh-keygen -R fix "
-     "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the login script skips "
-     "a done login, gstack setup restores the tracked settings.json, and the sudo script keeps a "
+     "A new machine is set up by bin/machine_onboard.py (one list for its owner, one sitting for Simon that opens each "
+     "sign-in page itself), bin/remote-box-preflight.sh, dotfiles/remote-box-userspace.sh with its macOS part and "
+     "remote-box-sudo.sh, so Simon types a password and signs in, once: the preflight names a changed host key with its ssh-keygen -R fix "
+     "and never edits ~/.ssh, the PATH block puts /usr/local/bin after fnm env, the sitting skips "
+     "a done sign-in, gstack setup restores the tracked settings.json, and the sudo script keeps a "
      "dedicated box from ever sleeping (logind ignores, masked sleep targets, consoleblank) with a "
      "verify row on suspend.target (the fix for the asus setup's seven separate human steps and its "
      "accidental suspend, 2026-12-11)."),
@@ -4291,7 +4291,7 @@ def check_remote_box_one_root_script_covers_every_capability() -> None:
         no_reboot = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box', '--startup-risk'],
                         env={**os.environ, 'REMOTE_BOX_SSH': str(stub)})
         check('reboot permission only' in no_reboot.stdout and '--enable-agent-reboot' in no_reboot.stdout
-              and 'bash dotfiles/remote-box-login.sh' not in no_reboot.stdout,
+              and 'sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh &&' not in no_reboot.stdout,
               'An otherwise provisioned box must front-load only its missing exact reboot permission')
         stub.write_text('#!/bin/sh\ncase "$*" in *"hostname -s"*) echo box;; *) exit 1;; esac\n')
         bootstrap = run(['bash', str(ROOT / 'bin/remote-box-preflight.sh'), 'u@box'],
@@ -4510,7 +4510,7 @@ else: raise SystemExit('unexpected privileged action: '+str(a))
 def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     import tempfile
     scripts = ["bin/remote-box-preflight.sh", "dotfiles/remote-box-userspace.sh",
-               "dotfiles/remote-box-sudo.sh", "dotfiles/remote-box-login.sh"]
+               "dotfiles/remote-box-sudo.sh", "dotfiles/mac-worker-userspace.sh"]
     for rel in scripts:
         check((ROOT / rel).exists(), f"{rel} is missing.")
         if (ROOT / rel).exists():
@@ -4537,8 +4537,11 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
           and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
           'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
-    login = read("dotfiles/remote-box-login.sh")
-    check(login.count("already logged in") == 3, "remote-box-login.sh must skip each of the three done logins.")
+    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py"):
+        result = run([sys.executable, str(ROOT / part)])
+        check(result.returncode == 0, f"{part} failed:\n" + result.stderr[-3000:])
+    check("mac-worker-userspace.sh" in user and "shasum -a 256 -c" in read("dotfiles/mac-worker-userspace.sh"),
+          "A Mac given to agents must get its programs from the same command, each checked against its checksum.")
     sudo = read("dotfiles/remote-box-sudo.sh")
     for key in ("HandleSuspendKey=ignore", "HandleSuspendKeyLongPress=ignore", "HandleHibernateKey=ignore",
                 "HandleLidSwitch=ignore", "HandleLidSwitchExternalPower=ignore",

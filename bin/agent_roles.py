@@ -21,6 +21,7 @@ message goes).
                                  role in its home space (contracts/agent_roles.json `home`)
                                  `sub-orchestrator --scope config` is the shared area role: one on the home machine, for
                                  every profile. Everything that changes or doubts the config goes to it.
+  agent_roles.py start <role> --from-page [--area A]   lead in place of one whose machine stays away, from its shared page (tab_resume.py)
   agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
                                  an orchestrator handover: tell every live agent the old terminal launched to
                                  report to the new one (Herdr cannot re-parent a live terminal), and move the
@@ -660,17 +661,19 @@ def _one_at_a_time():
     return lock
 
 
-def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
-    """Read native identity; direct creation belongs to the Top, config service wake resolves its home Top."""
+def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False, scope="project"):
+    """(address, profile) of the Top it is started for. Read native identity; direct creation belongs to the Top, config service
+    wake resolves its home Top. The config folder names a profile of its own, but its one service serves every Top."""
     caller = os.environ.get("HC_TERMINAL_ID", "")
     p = _run(["hc","get",caller,"--json"]) if caller else None
     native = json.loads(p.stdout) if p and not p.returncode else {}
     labels = native.get("labels") or {}
-    if labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project" and labels.get("profile") == profile:
-        return native["address"]
+    if (labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project"
+            and (labels.get("profile") == profile or scope == "config" and labels.get("profile"))):
+        return native["address"], labels["profile"]
     if automatic:
         top = find(roles,"orchestrator",profile=profile,owner=owner,ident=ident,cwd=cwd)
-        if top: return top["address"]
+        if top: return top["address"], profile
     raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
 
 
@@ -702,7 +705,7 @@ def own_login(profile, argv, ident=None):
 
 def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
     profile,owner=profile_here(cwd,ident)
-    parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
+    parent,profile=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config",scope=scope)
     area="config" if scope == "config" else area
     if not area: raise SystemExit("agent_roles: a project Sub-orchestrator needs --area <slug>")
     if argv is None:
@@ -713,7 +716,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
     argv=own_login(profile,argv,ident)
-    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
+    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent","--keep",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
     result=_run(command)
@@ -769,6 +772,7 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         if new:
             _run(["hc", "label", new[0]["address"], f"role={role}", f"profile={profile}",
                   *(["scope=config"] if scope == "config" else [])])
+            _run(["hc", "keep", new[0]["address"]])  # the same address after a restart: servers' workers may write to that one only
             return new[0]["address"]
         time.sleep(0.25)
     raise SystemExit(f"agent_roles: started {role} but no new terminal appeared in 10 s; read `herdr-app ls`")
@@ -1086,10 +1090,20 @@ def main(argv):
             if t:
                 print(t["address"])
             return 0 if t else 1
-        cwd, agent_argv, text, handover = _opts(options)
+        page = action == "start" and "--from-page" in options  # its machine stays away (tab_resume.py)
+        cwd, agent_argv, text, handover = _opts([o for o in options if o != "--from-page"])
         if "--cwd" not in options and os.environ.get("AGENT_DELEGATED_WORKER") == "1" and os.environ.get("HC_TERMINAL_ID"):
             import agent_door  # wherever its shell stands now, a worker writes as part of the project it was started in
             cwd = agent_door._get(os.environ["HC_TERMINAL_ID"]).get("cwd") or cwd
+        if page:
+            import tab_resume
+            whose, owner = profile_here(cwd)
+            whose = sub_parent(roles, cwd, whose, owner, scope=scope)[1] if role == SUB else whose
+            row, read = tab_resume.shared_page(role, scope, area, whose)
+            made = start(roles, role, cwd, " ".join([text, read]).strip(), agent_argv, handover=handover, scope=scope, area=area)
+            tab_resume.moved(whose, row, made)
+            print(made)
+            return 0
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2
