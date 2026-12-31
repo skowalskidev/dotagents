@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 import unittest
@@ -221,10 +222,13 @@ class Coverage(unittest.TestCase):
             self.assertIn('author:owner merged:',search.call_args.args[1])
             self.assertEqual(retain.call_args.args[-2:],([merged],[external]))
             provider.assert_called_with(Path('.'),'github.read',deadline=deadline)
+            with patch.object(ps,'pull_request',side_effect=subprocess.TimeoutExpired('gh',1)):   # no time left for a single one
+                self.assertEqual(ps.refresh_merged(Path('.'),1000,2000,deadline,[7]),[merged])
+            self.assertEqual(retain.call_args.args[-2:],([merged],[]))
             route.graphql.return_value['data']['repository']=None
             with self.assertRaisesRegex(ValueError,'scope'):
                 ps.refresh_merged(Path('.'),1000,2000,deadline)
-            self.assertEqual(retain.call_count,1)
+            self.assertEqual(retain.call_count,2)
 
     def test_foreign_repository_is_refused_before_resolving_credentials(self):
         with patch("monitoring_only.origin_slug",return_value="org/repo"),patch("guarded_rollback.github") as route:
