@@ -3792,6 +3792,77 @@ def after_merge_contract():
 after_merge_contract()
 
 
+def test_a_merge_row_waits_for_the_day_its_smoke_line_can_be_read():
+    """31 Dec 2026: no merge's row could carry that day, so each was named as unknown again and again."""
+    import datetime as dt
+    import subprocess
+    import time
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as raw:
+        root=Path(raw).resolve()
+        for cmd in (['init','-q'],['remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git','-C',str(root),*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        now=time.time()
+        green,red=dict(state='success'),dict(state='failure',at=now)
+        def merge(n,deploy=green,**more):
+            ident=f'product-missing-{n}-'+str(n)*40
+            ob.store_add(root,dict(t='open',id=ident,source='product',session='',owner='t1',repo='o/r',pr=str(n),head=str(n)*40,item='x',next='read it',
+                                   criteria=[],checks=[],landed_at=now-2*86400,merge_sha='a'*40,**more))
+            with ob.store_lock(root):
+                ob.append_locked(root,dict(t='product-delivery',id=ident,deploy=deploy,smokes=['read the log'],steps=[],no_smoke=''))
+            return ident
+        waits,broke,fails,bare=merge(1),merge(2,red),merge(3),merge(4)
+        ob.product_smoke(root,3,'fail','real: no mail came after the sale of 10:00')
+        planned=merge(5)
+        with ob.store_lock(root):
+            ob.append_locked(root,dict(t='product-recovery',id=planned,criteria=[dict(id='c',deadline_seconds=10**7,cadence_seconds=10**7,signal='s')],owner='t1'))
+        ob.store_add(root,dict(t='open',id='w1',source='promise',session='s',owner='t1',item='y',pr=''))
+        day=lambda days: dt.datetime.fromtimestamp(now+days*86400,dt.timezone.utc).isoformat()  # noqa: E731
+        def block(ident,why,until,*more):
+            try:
+                ob.main(['block',ident,why,*(['--until',until] if until else []),'--owner','t1','--root',str(root),*more])
+                return ''
+            except SystemExit as refused:
+                return str(refused)
+        check('at most 14 days' in block(waits,'the report runs on the first',day(15)),'a date 15 days out was taken')
+        check('needs' in block(waits,'',day(3)),'a date with no reason was taken')
+        check('frozen plan' in block(planned,'the report runs on the first',day(3)),'a planned check took a date')
+        for ident in (waits,broke,fails):
+            check(block(ident,'the report runs on the first',day(3))=='',f'a date was refused for {ident[:20]}')
+        check(block(bare,'no day is known yet','')=='','a note without a date was refused')
+        check(block('w1','waits for the report',day(3))=='','another kind of row lost its date')
+        row=lambda ident: ob.store_state(root)[0][ident]  # noqa: E731
+        check(row(waits)['quiet_until']==ob._local(day(3)) and row(waits)['next'].endswith('because the report runs on the first') and row(waits)['evidence']=='',
+              f'the row does not carry its date and reason: {row(waits)}')
+        check(all(not row(i).get('quiet_until') for i in (broke,fails,bare,planned)),'a failed or undated row is quiet')
+        check(row(waits)['state']=='open','the date closed the row')
+        status=lambda at: {r['id']:r['status'] for r in ob.collect(root,'',now=at,facts={})[0]}  # noqa: E731
+        then=status(now+60)
+        check((then[waits],then[broke],then[fails],then[bare])==('waiting','overdue','overdue','overdue'),f'before its day: {then}')
+        check(status(now+3*86400+60)[waits]=='overdue','after its day the row is not due')
+        late=[i['why'] for i in ob.observe_due_products(root,time.monotonic()-1)['incidents']]
+        check(sorted(w.split()[0] for w in late)==['#2','#3','#4'],f'the reading names a dated line or keeps quiet about a failure: {late}')
+        seats=dict(subs={'t1':dict(area=ob.AFTER_MERGE_AREA,scope='personal')},reviewers=set(),orchestrator='t9')
+        sent=[]
+        def alert(at):
+            del sent[:]
+            import agent_roles
+            with patch.object(agent_roles,'area_seats',return_value=seats),patch.object(agent_roles,'home',return_value=('t1','')), \
+                 patch.object(agent_roles,'pr_areas',return_value={}),patch.object(ob,'rehome',return_value=False),patch.object(ob,'_own_steps',return_value=0),patch.object(agent_roles,'on_it',return_value=True):
+                ob.alert_overdue(root,lambda _root,text,target=None: sent.append(text) or True,at)
+            return ' '.join(sent)
+        named=lambda text: sorted(set(re.findall(r'product-missing-(\d)-',text)))  # noqa: E731
+        first=alert(now+3600)
+        check(named(first)==['2','3','4','5'],f'the list before the day: {first}')
+        after=alert(now+3*86400+3600)
+        check('1' in named(after) and re.search(r'product-missing-1-\S+ \| owner t1 \| x \| no proof yet; check overdue',after),f'the day is over: {after}')
+        check('1' not in named(alert(now+3*86400+3*3600)),'it is named twice')
+
+
+test_a_merge_row_waits_for_the_day_its_smoke_line_can_be_read()
+
+
 def test_a_deploy_reading_that_fails_says_why_and_becomes_a_row():
     """27 Dec 2026: each read timed out, its error went nowhere, and the same slow merges came first for four days."""
     import guarded_rollback
@@ -4847,8 +4918,8 @@ def put_off_contract():
         check('lies ahead' in answer and row()['state'] == 'open', f'{given} is no day ahead: {answer}')
     answer = cli(at + hour, 'block', 'w1', 'later', '--until', '2026-12-26T09:00+07:00')
     check(answer == '' and row()['quiet_until'] == ob._stamp('2026-12-26T02:00:00Z'), 'the zone counts')
-    ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at))
-    check('follows its own deploy' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a PR check has its own clock')
+    ob.store_add(root, dict(t='open', id='product-1', source='product', owner='t11', item='PR #9', next='check it', pr='9', ts=at, criteria=[dict(id='c')]))
+    check('frozen plan' in cli(at + hour, 'block', 'product-1', 'later', '--owner', 't11', '--until', iso(at + day)), 'a planned PR check has its own clock')
 
     # 4. how often and how far is for whoever leads it: the newest date counts, for a line of the intent ledger too
     root = fresh()

@@ -1871,7 +1871,7 @@ def observe_delivery(root,item,route,now,read):
         return 'open',incident('no deploy workflow in its repository',item['landed_at'])
     if deploy!='success' and age>DEPLOY_WAIT_S:
         return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
-    if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside'):
+    if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside') and (item.get('quiet_until') or 0)<=now:
         what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
         rest=unread_smokes(delivery) if delivery.get('smoke_lines') else []
         what+=': line '+', '.join(rest) if rest else ''
@@ -2832,8 +2832,10 @@ def state_of(rows, kept=()):
                 if t == 'close' and 'part' in o and not r.get('shows'):
                     continue  # whoever wrote it: a part of his message closes only on purpose, with what shows it
                 if o.get('source') in ('symptom','product'):
-                    if o['source']=='product' and t=='block' and r.get('owner'):
-                        take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
+                    if o['source']=='product' and t=='block':  # its state still follows its deploy, smoke and watch
+                        o['read_on'] = (r['until'], r.get('evidence') or r.get('reason')) if r.get('until') else None
+                        if r.get('owner'):
+                            take_owner(o, r)  # who watches it
                     elif o['source']=='symptom' and t in ('block', 'update') and o['state'] == 'open':
                         fault_wait(o, r)
                     continue
@@ -2895,6 +2897,7 @@ def state_of(rows, kept=()):
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
         say_put_off(item)
+        say_read_on(item)
     return items, overrides
 
 
@@ -2925,6 +2928,19 @@ def say_put_off(item):
         day = time.strftime('%d %b %Y %H:%M', time.localtime(item['quiet_until']))
         item['put_off'] = f"fault, put off until {day} by {item.get('put_off_by') or 'unknown'}"
         item['next'] = f"{item['put_off']}: {item.get('next') or ''}"
+
+
+def say_read_on(item):
+    """A merge's row that its watcher dated (`block --until`) is quiet until then: some Smoke lines can only be read on a certain day, and each
+    of those rows was named as unknown again and again (31 Dec 2026). Where a deploy, a smoke or a watch failed, the date holds nothing."""
+    held = item.get('read_on')
+    delivery = item.get('delivery') or {}
+    if (not held or item.get('source') != 'product' or item.get('criteria') or (delivery.get('deploy') or {}).get('state') == 'failure'
+            or (delivery.get('smoke') or {}).get('result') == 'fail' or watch_state(delivery)[1]):
+        return
+    until, why = held
+    item.update(quiet_until=until, next_check_at=until, due=max(item.get('due') or 0, until), evidence=item.get('evidence') or '',
+                next=f"read on {time.strftime('%d %b %Y %H:%M', time.localtime(until))}, because {why}")
 
 
 def not_a_fault(root, ident, session, verdict='', why=''):
@@ -4067,7 +4083,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                     push(d,'waiting')
                     continue
                 d['smoke_failed']=(delivery.get('smoke') or {}).get('result')=='fail'
-                push(d,'overdue' if late or state in ('success','failure') else 'waiting')
+                push(d,'overdue' if (o.get('quiet_until') or 0)<=now and (late or state in ('success','failure')) else 'waiting')
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
             continue
@@ -8420,7 +8436,8 @@ def main(argv):
         if name == "block":
             c.add_argument("--due", default="", help="ISO time of the new deadline")
             c.add_argument("--until", default="", help="ISO time ahead: quiet until then, overdue one minute later. An ask he typed stays on the daily list, and "
-                           "so does what waits for him (--owner simon); after the date that is overdue for the lead of its area")
+                           "so does what waits for him (--owner simon); after the date that is overdue for the lead of its area. On a merge's row it is the day its "
+                           "Smoke line can be read: at most 14 days ahead, and a failed deploy, smoke or watch is told all the same")
             c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
             c.add_argument("--words", default="", help=WORDS_HELP)
         if name == "close":
@@ -8788,8 +8805,12 @@ def main(argv):
                 (hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('a PR check is held only by who watches it: add --owner <terminal>')
         until = until_time(a.until, _now()) if a.cmd == 'block' and a.until else None
-        if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
-            raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
+        if until and any((hits := named(i)) and all(o.get('source') == 'product' and o.get('criteria') for o in hits) for i in ids):
+            raise SystemExit('block: a PR check with a frozen plan follows the times of its criteria, so --until holds nothing there')
+        if until and any(o.get('source') == 'product' for i in ids for o in named(i)):
+            longest = _sibling('ask_audit', 'ask_audit.py').UNSEEN_MAX_S
+            if until - _now() > longest:
+                raise SystemExit(f'block: a PR check is dated at most {longest // 86400} days ahead, not {a.until!r}: read it then and date it again')
         import raw_words
         behind, said = {}, raw_words.named(a.words) if a.cmd == 'block' else []
         for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
