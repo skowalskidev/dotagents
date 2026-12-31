@@ -289,7 +289,6 @@ SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same
 NEXT_PLACEHOLDERS = {''.join(c for c in step.lower() if c.isalpha())
                      for step in ('later', TYPED_NEXT, LEDGER_NEXT, SYMPTOM_NEXT)}
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
-TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 REPORT_MAX = 4000  # retired truncation marker, used only to recover/protect historical cut rows; new reports stay whole
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = 20  # of his asks and of the rest, in one summary; it says how many more there are and where
@@ -3581,11 +3580,15 @@ def alert_overdue(root, send, now=None, mine=None):
     waits = [r for r in rows if r.get('after') and r['state'] == 'open']
     evts, merged = events(now=now), pr_states(root, {n for r in waits for n in r['after'].get('prs') or []}) if waits else {}
     late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows
+    seated = bool(live and live['subs'])
+    mine_here = agent_roles.profile_here(str(root))[0] if seated else ''
+    of_prs = agent_roles.pr_areas(rows, live) if seated else {}
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon' or row['id'] in on_list
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
-                or TYPED_DAILY and only_typed(row) and now - typed_at(row, now) >= 86400): continue  # the daily list has it
+                or TYPED_DAILY and only_typed(row) and now - typed_at(row, now) >= 86400
+                and not lead_holds(row, live, mine_here, of_prs, config_repo(root))): continue  # the daily list has it
         if standing_hold(row): continue
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
@@ -3717,28 +3720,43 @@ def last_sent(rows, kind):
     return out
 
 
+def lead_holds(row, live, profile, prs, config_root):
+    """Does the live lead of an area have this row (agent_roles.home, as the hourly alerts ask it)? Then it goes to that lead."""
+    if not (live and live['subs']):
+        return False
+    import agent_roles
+    area, why = agent_roles.home(row, live, profile, prs, config_root)
+    return bool(area) and not why
+
+
 def typed_daily(root, send, now=None):
-    """Once a day, by name, every ask that is still only_typed() after 24 hours, until it gets a next step or closes on a
-    proof. A list the receiver has not confirmed is looked up by the same text, never typed twice: without a receipt it counts as told."""
+    """Once a day: what its reader does today, and the whole list in a file (bin/daily_list.py). On it are every ask that is still
+    only_typed() after 24 hours, what was put off or dropped or closed, and the questions to him. A message the receiver has not
+    confirmed is looked up by the same text, never typed twice: without a receipt it counts as told."""
     now, last = _now(now), last_sent(store_rows(root), 'typed-list').get('')
+    state = None
     if last and now - last['ts'] < 86400:
         if not last.get('unconfirmed'): return 0
         text, count, at = last['unconfirmed'], last['count'], last['ts']
     else:
+        import agent_roles
         import asked_questions
+        import daily_list
         from config_events import scrub
         from shlex import quote
         take_in(root)
         settle_parts(root, now=now)
         parts = dropped_parts(root, now, 'groups')
-        dropped = [r for group in parts.values() for r in group] + closed_parts(root, now, last and last['ts'])
+        shut = closed_parts(root, now, last and last['ts'])
+        dropped = [r for group in parts.values() for r in group] + shut
         rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - typed_at(r, now) >= 86400),
                       key=lambda r: typed_at(r, now), reverse=True)
         asked = asked_questions.daily(root, now)
         import worker_liveness
         nobody = worker_liveness.nobody_kept()
-        first = ''.join(f'\n- "{scrub(words, limit=80)}"' for words in nobody[:TYPED_NAMED])
-        dropped += [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
+        first = ''.join(f'\n- "{scrub(words, limit=80)}"' for words in nobody)
+        bare = [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
+        dropped += bare
         named = {r['id'] for r in dropped}
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
                         and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
@@ -3746,21 +3764,41 @@ def typed_daily(root, send, now=None):
         faults = [r for r in ours(store_state(root)[0].values()) if r.get('put_off') and r['quiet_until'] >= now]  # all: there are few
         if not rows and not asked and not dropped and not waits and not faults: return 0
         at, count = now, len(rows) + len(asked) + len(dropped) + len(waits) + len(faults)
-        text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
+        live = agent_roles.area_seats(me='')
+        if live and live['subs']:
+            profile, prs = agent_roles.profile_here(str(root))[0], agent_roles.pr_areas(held_rows(root, now), live)
+            his_leads = [r for r in rows if lead_holds(r, live, profile, prs, config_repo(root))]
+        else:
+            his_leads = []
+        doubts = daily_list.doubtful(root, [r for r in shut if r['state'] == 'closed'] + bare)
+        replaced = [r for r in store_rows(root) if r.get('t') == 'close' and r.get('replaced_by') and r['ts'] >= (last['ts'] if last else now - DROPPED_S)]
+        full = '\n'.join([f'[from obligation safety net] The whole list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(typed_at(r, now)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
-                            for r in rows[:TYPED_NAMED]]
-                         + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                            for r in rows]
                          + ([f'Put off to a date: {len(waits)}, each with its cause. {len(for_him)} of them wait for him; after the date their area has them again.'] if waits else [])
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
-                            for r in waits[:TYPED_NAMED]]
-                         + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
+                            for r in waits]
                          + ([f'Faults put off to a date: {len(faults)}'] if faults else [])
                          + [f"- {r['id']} | {r['put_off']} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}" for r in faults]
-                         + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
+                         + dropped_text(root, now, None, last and last['ts'], groups=parts)
+                         + ([f'Closed with doubtful proof: {len(doubts)}.'] if doubts else [])
+                         + [f"- {r['id']} | {why}" for r, why in doubts]
                          + ([f'Messages between agents kept for nobody: {len(nobody)}. hc knows neither end; they stay in {worker_liveness.lost_dir()}. They begin:{first}'] if nobody else [])
-                         + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
+                         + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else [])
+                         + ([f'Questions closed because a newer one replaced them: {len(replaced)}. A wrong one opens again when it is put again.'] if replaced else [])
+                         + [f"- {r['id']} | {r['evidence']}" for r in replaced])
+        questions = asked_questions.unlisted(root) if asked else []
+        terms = live_terminals(fresh=True) if faults else None
+        ownerless = [r for r in faults if (address := agent_roles.terminal_of(r.get('owner'))) and owner_alive(address, terms) is False]
+        found = daily_list.items(now, [r for r in rows if r not in his_leads], questions,
+                                 [line.split(' | ', 1)[1] for line in asked if line.startswith('- asked together')], ownerless, doubts,
+                                 asked_questions.replacements(questions)[1])
+        text, state = daily_list.compose(root, now, last['ts'] if last else 0, full, found, len(parts['dropped']), [
+            ('put off to a date', len(waits)), ('faults put off', len(faults)), ('asks a live lead has', len(his_leads)),
+            ('questions open to him', len(questions)), ('closed since the last list', len(shut)), ('of them doubtful', len(doubts)),
+            ('closed as replaced', len(replaced)), ('perhaps answered', len(parts['perhaps'])), ('messages kept for nobody', len(nobody))])
     try:
         got = send(root, text)
     except SystemExit:  # agent_roles.send ends so when it typed and found no receipt: looked up once more, then it counts as told
@@ -3770,6 +3808,8 @@ def typed_daily(root, send, now=None):
         return 0
     if got is not False:
         store_add(root, dict(t='typed-list', ts=at, count=count, **({'unconfirmed': text} if got != True else {})))  # noqa: E712
+        if state is not None:
+            daily_list.keep(root, state)
     return count if got is True else 0
 
 
@@ -5624,6 +5664,11 @@ def _ledger_text(root, *, strict=False):
         return ""
 
 
+def and_more(count, where, what="rows"):
+    """The one line for what a message only counts: how many, and where the rest stands."""
+    return f"and {count} more {what}, " + (f"in {where}" if where.startswith("/") else f"`{where}` lists them")
+
+
 def context_directory(root, sid):
     import hashlib
     scope = json.dumps([str(Path(root).resolve()), sid])
@@ -7374,6 +7419,10 @@ def dropped_parts(root, now=None, kind='dropped'):
 def asks_him(items, part, question=''):
     """The open question to him that this part waits for, put to him after he typed the part; {} without one."""
     row = items.get(question or part.get('question') or '') or {}
+    followed = set()
+    while row and row['state'] not in ('open', 'blocked') and (newer := re.match(r'withdrawn: replaced by (\w+)', str(row.get('evidence') or ''))) and newer[1] not in followed:
+        followed.add(newer[1])
+        row = items.get(newer[1]) or {}
     return row if row.get('source') in ('his-question', 'pr-question') and row['state'] in ('open', 'blocked') and row['ts'] > part['source_message']['at'] else {}
 
 

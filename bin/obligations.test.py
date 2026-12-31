@@ -36,6 +36,11 @@ CHECKS = 0
 HANG_S = 60  # only stops a hung child; how long a live hook takes is measured on the event log, not here
 
 
+def whole_list(message):
+    """The whole daily list, which the message names by its path."""
+    return Path(message.rsplit('The whole list: ', 1)[1]).read_text()
+
+
 def check(cond, msg):
     global CHECKS
     CHECKS += 1
@@ -195,9 +200,9 @@ def test_the_daily_list_names_a_dated_part_once():
          patch.object(ob, 'closed_parts', return_value=[]), patch.object(ob, 'older_asks', return_value=0), \
          patch.object(asked_questions, 'daily', return_value=[]), patch('worker_liveness.nobody_kept', return_value=['hello', 'DONE: the table'], create=True):
         ob.typed_daily('.', lambda _, text: sent.append(text) or True, now)
-    check(len(sent) == 1 and sent[0].count('part-once') == 1, 'a dated part appears in one group, once')
-    check('for nobody: 2.' in sent[0] and '- "DONE: the table"' in sent[0], 'the daily list counts the texts kept for nobody and shows how they begin')
-    check('Dated: 1' in sent[0], 'its dated group remains visible')
+    check(len(sent) == 1 and whole_list(sent[0]).count('part-once') == 1, 'a dated part appears in one group, once')
+    check('for nobody: 2.' in whole_list(sent[0]) and '- "DONE: the table"' in whole_list(sent[0]), 'the daily list counts the texts kept for nobody and shows how they begin')
+    check('Dated: 1' in whole_list(sent[0]), 'its dated group remains visible')
 
 
 def test_docs_without_smoke_close_only_after_verified_deploy():
@@ -574,7 +579,7 @@ def test_a_fault_put_off_says_so_wherever_it_is_listed():
         sent = []
         with patch.object(ob, 'live_terminals', return_value=None):
             ob.typed_daily(root, lambda _root, text, *to: sent.append(text) or True)
-        check(sent and mark in sent[0] and 's000000000003' in sent[0] and 'by t2b' in sent[0], f'the daily list leaves it out: {sent}')
+        check(sent and mark in whole_list(sent[0]) and 's000000000003' in whole_list(sent[0]) and 'by t2b' in whole_list(sent[0]), f'the daily list leaves it out: {sent}')
         ob.store_add(root, dict(t='update', id='s000000000003', changes=dict(next=rows[0]['next'])))
         check(ob.store_state(root)[0]['s000000000003']['next'].count('put off') == 1, 'a step copied back says it once')
         sys.path.insert(0, str(Path(ob.__file__).parent))
@@ -4403,7 +4408,7 @@ def promise_records_contract():
     check(alerts(root, at + 3 * H, fleet) == [], 'and once')
     check({r['id']: r['age_min'] for r in ob.collect(root, '', '', at + H)[0]}['typed'] == 49 * 60, 'the list shows its real age')
     ob.typed_daily(root, lambda r, text: typed.append(text) or True, at + 23.5 * H)
-    check(len(typed) == 1 and 'the export page is slow' in typed[0], f'the daily list has it all the same: {typed}')
+    check(len(typed) == 1 and 'the export page is slow' in whole_list(typed[0]), f'the daily list has it all the same: {typed}')
     ob.store_add(root, dict(t='update', id='told', evidence='read again', changes=dict(next='read the last page'), ts=at + 24 * H))
     check('import' in str(alerts(root, at + 27 * H, fleet)), 'a new step on it is told again')
     root = fresh()
@@ -4598,7 +4603,8 @@ def forward_list_contract():
         sent = []
         with patch.object(ob, 'take_in'), patch.object(ob, 'settle_parts'):
             ob.typed_daily(root, lambda _, text: sent.append(text) or True, time.time() + 9 * 86400)
-        check(len(sent) == 1 and one in sent[0] and 'closed without proof' in sent[0], f'and it alone is reason enough for the list: {sent}')
+        check(len(sent) == 1 and one in sent[0] and 'closed, doubtful: ' not in sent[0] and 'its proof only says that it is done' in sent[0]
+              and 'closed without proof' in whole_list(sent[0]), f'and it alone is reason enough for the list: {sent}')
         cli(root, 'block', one, 'put it back')
         check(stored(root)[one]['state'] == 'blocked' and not ob.closed_parts(root), 'a wrong close opens again')
         cli(root, 'close', one, '--evidence', '#4200', '--shows', 'it stands on the calendar page')
@@ -4800,8 +4806,9 @@ def forward_list_contract():
         sent = []
         with patch.object(ob, 'TYPED_DAILY', True):
             ob.typed_daily(root, lambda _, text: sent.append(text) or True, later)
-        check(len(sent) == 1 and 'Dropped: 3 parts' in sent[0] and all(ident[n] in sent[0] for n in ('lives', 'gone', 'handed')) and ident['moved'] not in sent[0]
-              and 'Perhaps answered, still open: 1.' in sent[0] and '(u9)' in sent[0] and 'Older, being read by hand: 1' in sent[0],
+        full = whole_list(sent[0])
+        check(len(sent) == 1 and 'Dropped: 3 parts' in full and all(ident[n] in full for n in ('lives', 'gone', 'handed')) and ident['moved'] not in full
+              and 'Perhaps answered, still open: 1.' in full and '(u9)' in full and 'Older, being read by hand: 1' in full,
               f'the daily list has the number and the names: {sent}')
 
 
@@ -4907,7 +4914,7 @@ def put_off_contract():
         cli(at + hour, 'block', 'w1', 'the vendor answers on Saturday', '--owner', 't11', '--until', iso(at + 5 * day))
         for n in (2, 3):
             ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + n * day)
-        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1, ' in text and '0 of them wait for him' in text and 'the vendor answers on Saturday' in text for text in sent), f'{source}: {sent}')
+        check(len(sent) == (2 if listed else 0) and all('Put off to a date: 1, ' in whole_list(text) and '0 of them wait for him' in whole_list(text) and 'the vendor answers on Saturday' in whole_list(text) for text in sent), f'{source}: {sent}')
 
     # 8. a message the model never read comes back to it when its date is over, four hours after a block without one, and stays listed until then
     import agent_roles
@@ -4924,7 +4931,7 @@ def put_off_contract():
                 with patch.object(ob, 'dropped_parts', side_effect=lambda root, now=None, kind='dropped':
                                   {k: [] for k in ('dropped', 'dated', 'perhaps', 'waits')} if kind == 'groups' else []):
                     ob.typed_daily(root, lambda _, text: sent.append(text) or True, over - 60)
-                check(ident in ''.join(sent), 'also when nobody counts it as dropped')
+                check(sent and ident in whole_list(sent[0]), 'also when nobody counts it as dropped')
             check(ob.read_again(root, over + 60, lambda *_: (None, {})) == 0 and ob.store_state(root)[0][ident]['again'] == 1, f'after it the model is asked: {given}')
             check(ob.read_again(root, over + 2 * hour, answer) == 1, f'and asked again as any other: {given}')
         after = ob.store_state(root)[0]
@@ -4948,7 +4955,7 @@ def put_off_contract():
         check(not told(until - 60) and not told(until + 60) and told(until + 31 * 60) == [('area:fixture:pr-checks', True)], f'then the lead of its area hears of it: {source}')
         check(next(r for r in ob.collect(root, '', '', until + 60, facts={})[0])['owner'] == 't11' and ob.record_counts(root, 1, until + 60)['past deadline'] == 1, f'it is its last holder\'s again: {source}')
         ob.typed_daily(root, lambda _, text: sent.append(text) or True, at + 2 * day)
-        check(len(sent) == 1 and '1 of them wait for him' in sent[0] and 'he picks the colour, look 2 | waits for him' in sent[0], f'the daily list names it: {sent}')
+        check(len(sent) == 1 and '1 of them wait for him' in whole_list(sent[0]) and 'he picks the colour, look 2 | waits for him' in whole_list(sent[0]), f'the daily list names it: {sent}')
     root = fresh()
     cli(at + hour, 'block', 'w1', 'he picks the colour', '--owner', 'simon')
     check(status(at + 9 * day) == 'simon' and not told(at + 9 * day), 'without a date it is his until he answers, as before')
