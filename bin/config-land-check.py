@@ -514,11 +514,11 @@ _LANDING_FIRST = False  # this process holds the landing lock and re-checks a mo
 
 
 @contextlib.contextmanager
-def landing_first():
+def landing_first(first=True):
     """Mark this process as the landing: every finished branch waits behind it, so its suites go first (suite_level). On 31 Dec 2026 only
     its last re-check did, and a landing stood 12 minutes behind an outdated check of its own branch."""
     global _LANDING_FIRST
-    _LANDING_FIRST = True
+    _LANDING_FIRST = first
     try:
         yield
     finally:
@@ -834,7 +834,8 @@ def wait_for_other_run(root, branch, there, runs, poll_s):
     unread, until = 0, time.monotonic() + GITHUB_BUDGET_S
     try:
         while time.monotonic() < until and unread < 5:  # an ended run whose branch stays: its lander was killed
-            if there not in git(root, "ls-remote", "origin", f"refs/heads/{branch}"):
+            heads = git(root, "ls-remote", "origin", "refs/heads/main", f"refs/heads/{branch}", check=False)
+            if heads and there not in heads:  # no answer at all is a lost connection: not known, so look again
                 return True
             unread += (runs(there) or {}).get("status") == "completed"
             time.sleep(poll_s)
@@ -2527,7 +2528,8 @@ def main():
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}
     git(root, "fetch", "--quiet", args.remote, "main")
     git(root, "rev-parse", "--verify", base)
-    with landing_first():  # the queue lands one at a time: neither a --check nor a follow-up run keeps it waiting for a machine
+    # The queue lands one at a time, so neither a --check nor a follow-up run keeps it waiting for a machine. Landings by hand take turns.
+    with landing_first(os.environ.get("AGENT_LAND_BY_MARSHAL") == "1"):
         head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
     note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
     if not github_first(root) and suite_host() is None:

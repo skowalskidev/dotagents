@@ -1838,8 +1838,23 @@ def test_a_landing_that_rechecks_waits_for_no_other_suite():
                     pass
     check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():" in SCRIPT.read_text(),
           "landing first: main() no longer re-checks as the first one")
-    first = SCRIPT.read_text().split("with landing_first():", 1)[1].lstrip(" #").split("\n")[1]
-    check("validate(root, args.remote, args.reviewed, base)" in first, f"landing first: its first run waits behind a --check: {first}")
+
+
+def test_the_queues_landing_waits_for_no_check_and_one_by_hand_does():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        for name, env in (("queued", {"AGENT_LAND_BY_MARSHAL": "1"}), ("by-hand", {})):
+            wt = repo.worktree(name, f"{name}.txt")
+            with contextlib.redirect_stderr(io.StringIO()), patch.dict(os.environ, AGENT_TASK_PRIORITY="", HC_TERMINAL_ID=""), \
+                    mod.suite_lock(str(repo.config), ["--check of another branch"]):
+                lander = repo.popen(wt, "--reviewed", repo.digest(wt), "--lock-wait", "60", **env)
+                try:
+                    said = lander.communicate(timeout=60 if env else 8)[1]
+                    waited = False
+                except subprocess.TimeoutExpired:
+                    said, waited = "", True
+            said += lander.communicate(timeout=60)[1] if waited else ""
+            check(lander.returncode == 0 and waited == (not env), f"landing first: {name} waited behind the check: {waited}; {said}")
 
 
 def test_a_check_of_a_head_its_branch_has_left_stops():
@@ -2704,6 +2719,14 @@ def test_a_commit_that_runs_at_github_already_is_waited_for():
         git(fx.root, "push", "-q", "origin", "HEAD:refs/heads/suite/left")
         left = mod.wait_for_other_run(str(fx.root), "suite/left", fx.head(), lambda _sha: {"status": "completed"}, 0.01)
         check(left is False and mod._WAITING == 0, "a killed lander's branch keeps the next one waiting")
+        looks, real = [], mod.git
+
+        def lost_twice(*a, **k):  # the connection is lost twice, then GitHub says that the branch is gone
+            looks.append(a)
+            return real(*a, **k) if len(looks) > 2 else ""
+        with patch.object(mod, "git", side_effect=lost_twice):
+            gone = mod.wait_for_other_run(str(fx.root), "suite/none", "0" * 40, lambda _sha: None, 0.01)
+        check(gone is True and len(looks) == 3, f"a lost connection counted as an answer: {gone} after {len(looks)} looks")
 
 
 def test_a_criterion_named_twice_is_a_whole_result():
@@ -3167,7 +3190,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,
