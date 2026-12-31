@@ -2826,6 +2826,10 @@ def state_of(rows, kept=()):
                     continue  # A waiting-state note cannot revive an older delivery report, nor a program's prompt that was never his ask.
                 if r.get("session"):
                     o["touched_session"] = r["session"]
+                if r.get('handed'):  # a new owner, not a new row: it is as old as before, and its lead knows what it was told of
+                    o['told_as'] = o.get('told_as') or alert_version(o)
+                else:
+                    o.pop('told_as', None), o.pop('handed_ts', None)
                 still = r.get('handed') or 'part' in o and t == 'block' and (o.get('noted') or not r.get('moves'))
                 o['moved'] = o.get('moved', o['since']) if still else r['ts']
                 o['noted'] = t == 'block' or bool(r.get('handed') and o.get('noted'))  # a second block in a row moves nothing
@@ -2838,7 +2842,10 @@ def state_of(rows, kept=()):
                     if r.get('changes', {}).get('owner'):
                         take_owner(o, r['changes'])
                     if 'due' in r.get('changes', {}): o.pop('quiet_until', None)  # a new time was named
-                    o["since"] = r["ts"]
+                    if r.get('handed'):
+                        o['handed_ts'] = r['ts']
+                    else:
+                        o["since"] = r["ts"]
                     if o.get('next_check_at') is not None and 'next_check_at' not in r.get('changes', {}):
                         o['next_check_at'] = r['ts'] + OVERDUE_MIN * 60
                     continue
@@ -3436,7 +3443,7 @@ AREA_TARGET = 'area:'  # a summary for a Sub-orchestrator: area:<profile>:<area>
 
 def alert_version(row):
     """What must stay the same for a row to count as already told. A live check's readings count too."""
-    seen = [row['id'],row.get('since'),row.get('owner'),row.get('next_check_at'),row.get('evidence')]
+    seen = [row['id'],row.get('handed_ts') or row.get('since'),row.get('owner'),row.get('next_check_at'),row.get('evidence')]
     if row.get('source') == 'product':
         seen += [row.get('delivery'),len(row.get('checks') or [])]
     return hashlib.sha256(json.dumps(seen,sort_keys=True).encode()).hexdigest()
@@ -3572,7 +3579,7 @@ def alert_overdue(root, send, now=None, mine=None):
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon' or row['id'] in on_list
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
-                or TYPED_DAILY and only_typed(row) and now - (row.get('since') or row.get('ts') or now) >= 86400): continue  # the daily list has it
+                or TYPED_DAILY and only_typed(row) and now - typed_at(row, now) >= 86400): continue  # the daily list has it
         if standing_hold(row): continue
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
@@ -3597,7 +3604,7 @@ def alert_overdue(root, send, now=None, mine=None):
             if row['id'] not in late: continue
         row['note'] = 'past its deadline' if past else 'what it waited for has happened' if fired else ''
         version = alert_version(row) + row['note']
-        if last.get('version') == version:
+        if last.get('version') in (version, row.get('told_as', '') + row['note']):
             told_lead = str(last.get('to','')).startswith(AREA_TARGET) or row.get('source') == 'promise' and last.get('to') == CONFIG_LEAD
             if not (told_lead and now - last.get('at',now) >= agent_roles.SILENT_S
                     and not (live and agent_roles.on_it(live, row))): continue
@@ -3686,6 +3693,12 @@ def only_typed(row):
     return (row.get('source'), row.get('next')) in (('request', TYPED_NEXT), ('ask', LEDGER_NEXT), ('symptom', SYMPTOM_NEXT)) and not row.get('merge_order')
 
 
+def typed_at(row, now):
+    """How old it is: since he typed it or somebody wrote it. Not `since`, the last note on it: on 31 Dec 2026 a restart gave each row a new
+    owner, and 834 old asks were told as new."""
+    return row.get('ts') or row.get('since') or now
+
+
 def last_sent(rows, kind):
     """{receiver: the newest note of this kind}. A note without its receipt carries the whole text and may stay on this machine for a name in it;
     it is then read after the short one that settled it, of the same time. The settled one counts: on 28 Dec 2026 a list went out seven times."""
@@ -3708,13 +3721,12 @@ def typed_daily(root, send, now=None):
         import asked_questions
         from config_events import scrub
         from shlex import quote
-        since = lambda r: r.get('since') or r.get('ts') or now  # noqa: E731
         take_in(root)
         settle_parts(root, now=now)
         parts = dropped_parts(root, now, 'groups')
         dropped = [r for group in parts.values() for r in group] + closed_parts(root, now, last and last['ts'])
-        rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - since(r) >= 86400),
-                      key=since, reverse=True)
+        rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - typed_at(r, now) >= 86400),
+                      key=lambda r: typed_at(r, now), reverse=True)
         asked = asked_questions.daily(root, now)
         import worker_liveness
         nobody = worker_liveness.nobody_kept()
@@ -3730,7 +3742,7 @@ def typed_daily(root, send, now=None):
         text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
-                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(since(r)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
+                         + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(typed_at(r, now)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
                             for r in rows[:TYPED_NAMED]]
                          + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
                          + ([f'Put off to a date: {len(waits)}, each with its cause. {len(for_him)} of them wait for him; after the date their area has them again.'] if waits else [])
@@ -3807,7 +3819,7 @@ def _alert(root, send, now, target, items, out):
     programs = [i for i in rest if target == CONFIG_LEAD and only_counted(i[0])]
     shown = his[:ALERT_NAMED] + [i for i in rest if i not in programs][:ALERT_NAMED]
     # The first receipt an Orchestrator ever gives covers its whole backlog: 369 rows were called new at once on 24 Dec 2026.
-    old = sum(not row.get('last_overdue_alert') and now-(row.get('since') or row.get('ts') or now) > ALERT_OLD_S for row,_,_ in items)
+    old = sum(not row.get('last_overdue_alert') and now-typed_at(row, now) > ALERT_OLD_S for row,_,_ in items)
     lines = [f"[from obligation safety net] {due-old} rows new or changed" + (f", and {old} older ones never confirmed as told before" if old else '')
              + f"; {len(his)} of the {due} are asks he typed; {unknown} with unknown fields."]
     for row,_,known in shown:
@@ -3900,7 +3912,8 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                 d["touched_session"] = o["session"]
             if o["t"] == "update":
                 d.update(o.get("changes", {}))
-                d["since"] = o["ts"]
+                if not o.get('handed'):
+                    d["since"] = o["ts"]
                 d['owner'] = holder(d, now)
                 if owner_kind(d.get('owner')) == 'simon':
                     status = 'simon'
@@ -5547,6 +5560,9 @@ def promise_note(root, sid, said, at=None):
     now, notes = _now(at), []
     clock = lambda t: time.strftime('%d %b %H:%M', time.localtime(t))  # noqa: E731
     try:
+        # Most replies promise nothing, and their chat has no promise yet: the whole list, a second of processor, is not read for them.
+        if not follow_promises(said, [], now, root)[0] and not record_sync.holds(root, 'obligations', sid, 'promise'):
+            return ''
         with store_lock(root, blocking=False, attempts=2):
             items = store_state(root)[0]
             mine = [r for r in items.values() if r.get('source') == 'promise' and r.get('session') == sid and r['state'] in ('open', 'blocked')]
@@ -7165,7 +7181,8 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {}), **({'first': True} if p.get('first') else {}), **({'names': p['prs'][:5]} if task or p.get('first') else {}),
-                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if hears else {})))
+                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'judge': scrub(p.get('ask') or said, limit=200), 'brings': [b for b in brings if b != 'work']} if hears and does
+                                        else {'unsure': True} if hears else {})))
         why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
         append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
                                  **({'again': again} if again else {})))

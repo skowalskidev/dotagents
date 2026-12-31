@@ -581,6 +581,8 @@ def test_a_fault_put_off_says_so_wherever_it_is_listed():
         import outcome_verification
         held = outcome_verification.completion_problem(root, 'talk', 'All done.')
         check('s000000000003 (fault, put off until' in held, f'the hand-back check hides the date: {held}')
+        with patch.object(ob, 'store_state', side_effect=AssertionError('the whole list was read')):
+            outcome_verification.completion_problem(root, 'quiet', 'All done.')  # a chat with no fault of its own
         ob.store_add(root, dict(t='recurrence', id='s000000000003', evidence='my page shows an error', offset=None))
         check('put off' not in ob.store_state(root)[0]['s000000000003']['next'], 'he reported it again, so no date holds it')
 
@@ -4175,6 +4177,10 @@ def promise_records_contract():
           and len(stored(root)) == 1, 'the same promise, or other words for it, writes nothing')
     ob.promise_note(root, 's2', said, at)
     check(len(stored(root)) == 2, 'another chat has its own')
+    with patch.object(ob, 'store_state', side_effect=AssertionError('the whole list was read')):
+        check(ob.promise_note(root, 's3', 'The button is larger now.', at) == '', 'no promise in the reply or in its chat: the list is not read')
+    with patch.object(ob.record_sync, '_both', side_effect=OSError('not read yet')):
+        check(ob.record_sync.holds(root, 'obligations', 's3', 'promise'), 'a list that cannot be searched is read whole')
     ob.store_add(root, dict(t='close', id=rows[0]['id'], ts=at + 70, evidence='412 exports'))
     check(ob.promise_note(root, 's1', said, at + 80) == '', 'a kept promise is not opened again by the same reply')
     root = fresh()
@@ -4350,6 +4356,23 @@ def promise_records_contract():
     ob.store_add(root, dict(t='open', id='plain', source='handoff', owner='orchestrator', item='read the import report', next='read it', ts=at - H))
     first, second = alerts(root, at, fleet), alerts(root, at + 60, fleet)
     check(len(first) == 1 and 'Daily list' in first[0][1] and len(second) == 1 and 'import report' in second[0][1], f'one message to one reader per pass: {first} {second}')
+    # 31 Dec 2026: the Mac restarted, every chat was gone, and 834 asks he typed days before were told as new, again every two hours.
+    root, typed = fresh(), []
+    ob.store_add(root, dict(t='open', id='typed', source='request', owner='t99', item='the export page is slow', next=ob.TYPED_NEXT, ts=at - 48 * H))
+    ob.store_add(root, dict(t='open', id='told', source='handoff', owner='t99', item='read the import report', next='read it', ts=at - 9 * H, due=at + 99 * H))
+    ob.store_add(root, dict(t='typed-list', ts=at - H, count=1))
+    check(len(alerts(root, at - 3 * H, [*fleet, term('t99', 't1')])) == 1, 'its lead hears of the overdue one')
+    ob.store_add(root, dict(t='open', id='new', source='handoff', owner='t99', item='read the sales report', next='read it', ts=at - 2 * H, due=at + 99 * H))
+    sent = alerts(root, at, fleet)
+    rows = stored(root)
+    check([(rows[i]['owner'], rows[i]['since']) for i in ('typed', 'told', 'new')] == [('orchestrator', at - n * H) for n in (48, 9, 2)], f'a new owner, and as old as before: {rows}')
+    check(len(sent) == 1 and 'sales' in sent[0][1] and 'import' not in sent[0][1] and 'export' not in sent[0][1], f'after a restart only what is new is told: {sent}')
+    check(alerts(root, at + 3 * H, fleet) == [], 'and once')
+    check({r['id']: r['age_min'] for r in ob.collect(root, '', '', at + H)[0]}['typed'] == 49 * 60, 'the list shows its real age')
+    ob.typed_daily(root, lambda r, text: typed.append(text) or True, at + 23.5 * H)
+    check(len(typed) == 1 and 'the export page is slow' in typed[0], f'the daily list has it all the same: {typed}')
+    ob.store_add(root, dict(t='update', id='told', evidence='read again', changes=dict(next='read the last page'), ts=at + 24 * H))
+    check('import' in str(alerts(root, at + 27 * H, fleet)), 'a new step on it is told again')
     root = fresh()
     ob.store_add(root, dict(t='open', id='timer', source='request', owner='orchestrator', item='a reminder of a timer', next='do it', ts=at))
     ob.store_add(root, dict(t='close', id='timer', evidence='withdrawn: a program sent it, not Simon', ts=at + 1))
@@ -4521,7 +4544,9 @@ def forward_list_contract():
     second = ob.write_message(root, 's1', at + 90, 'maybe a blue menu, then send it to the team and merge #4100 #4101, send the pictures of #4100 to the client, fix #4100 then merge it', 't7', str(chat))
     ob.write_parts(root, second, [part('maybe a blue menu'), dict(part('send it to the team'), does=['writes']), dict(part('merge #4100 #4101', prs=[4100, 4101]), does=['merges', 'work']), dict(part('send the pictures of #4100 to the client', prs=[4100]), does=['writes']),
                                    dict(part('fix #4100 then merge it', prs=[4100]), does=['merges', 'work'])])
-    check([(stored(root)[f'{second}-{n}'].get('task'), stored(root)[f'{second}-{n}'].get('unsure')) for n in range(1, 6)] == [(None, True), (None, True), (None, None), (None, True), (None, True)], 'the lead hears of all but the merge, which has its own list')
+    check([(stored(root)[f'{second}-{n}'].get('task'), stored(root)[f'{second}-{n}'].get('judge'), stored(root)[f'{second}-{n}'].get('brings')) for n in range(1, 6)] == [
+        (None, 'maybe a blue menu', []), (None, 'send it to the team', ['writes']), (None, None, None), (None, 'send the pictures of #4100 to the client', ['writes']), (None, 'fix #4100 then merge it', ['merges'])],
+        'its lead judges all but the merge, which has its own list')
     check(ob.only_typed(stored(root)[f'{second}-1']) and ob.main(['block', f'{second}-1', 'builds the menu', '--owner', 'box/t9', '--root', str(root)]) in (0, None)
           and not ob.only_typed(stored(root)[f'{second}-1']), 'a next step hands it out')
 

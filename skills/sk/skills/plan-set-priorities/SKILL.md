@@ -46,9 +46,9 @@ row. Words it can't read: work out which row he means and give it as `<name> <pl
 ## 3 · A new wish during the day
 
 It stands on the list seconds after he typed it, oldest first among those without a number, on top when he said "this first" (the newest one wins), marked
-"not handed out yet". It starts when you release it, no clock does:
+"not handed out yet". What isn't plain work stands there too, as "waits for its lead", with the yes it needs. It starts when you release it, no clock does:
 
-1. Give it its number (`priorities.py set "ob <id>" ...`). The answer is its place, so say that line to him ("stands at 3 of 60").
+1. Give it its number, and a short name with `--title` when his words make a poor one (`priorities.py set "<name>" ...`). The answer is its place, so say that line to him ("stands at 3 of 60").
 2. Release it: `machine_allocator.py park --state queued --typed <id> --label "<name>"`, and the queue starts it when its place comes. Or a worker has it:
    `obligations.py block <id> "<its step>" --owner <worker>`. It belongs to running work: `--parent <name>`, tell that worker, then close its row
    (`obligations.py close <id> --evidence ... --shows ...`), which takes it off the list.

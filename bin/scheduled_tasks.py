@@ -40,6 +40,7 @@ import re
 import select
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -261,6 +262,21 @@ def scheduled_slots(start, interval, alive, tick, clock=time.time, sleep=time.sl
         slot = max(slot+1, int((clock()-start)//interval))
 
 
+PASS_LOG = Path(__file__).resolve().parent.parent / 'state' / 'fleet-pass.log'
+
+
+def keep_error(said):
+    """The last line a pass wrote to stderr, with its time: bin/config_health.py LOG_OUTCOMES tells a pass that keeps failing."""
+    try:
+        said.seek(0)
+        last = said.read().decode('utf-8', 'replace').strip().rpartition('\n')[2]
+        if last:
+            old = PASS_LOG.read_text(encoding='utf-8').splitlines()[-500:] if PASS_LOG.exists() else []
+            atomic_file.write_text(PASS_LOG, '\n'.join([*old, f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {last[:300]}']) + '\n', mode=0o600)
+    except (OSError, ValueError):
+        pass
+
+
 def fleet_tick(root, sid, state, due, event=None):
     import machine_allocator as alloc
     import prompt_hook
@@ -268,14 +284,17 @@ def fleet_tick(root, sid, state, due, event=None):
     directory = alloc.event_session(root, sid)[1]
     cmd = [sys.executable, str(Path(__file__).resolve()), 'fleet-event-sample' if event else 'fleet-sample', str(root), sid]
     readings, raw = {}, b''
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
-        raw, _ = proc.communicate(timeout=50)
-    except subprocess.TimeoutExpired as exc:
-        raw = exc.output or b''
-        prompt_hook._kill(proc)
-    except OSError:
-        pass
+    with tempfile.TemporaryFile() as said:  # a file, never a pipe: a program the pass left behind would hold it open
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=said, start_new_session=True)
+            raw, _ = proc.communicate(timeout=50)
+        except subprocess.TimeoutExpired as exc:
+            raw = exc.output or b''
+            prompt_hook._kill(proc)
+            said.write(b'\nTimeoutError: the pass was ended after 50 s\n')
+        except OSError:
+            pass
+        keep_error(said)
     for line in raw.splitlines(keepends=True):
         if not line.endswith(b'\n'):
             continue
@@ -715,8 +734,8 @@ def fleet_command(cmd, root, sid):
             try:
                 import ask_audit
                 ask_audit.watch()  # the clock that runs while he types nothing: a message of his that is missing or late is told
-            except Exception:  # noqa: BLE001 - the fleet reading goes on; each prompt runs the same watch
-                pass
+            except Exception as why:  # noqa: BLE001 - the fleet reading goes on; each prompt runs the same watch
+                print(f'typed watch: {type(why).__name__}: {why}', file=sys.stderr)
             alloc.observation_readings(root, publish=publish)
             return ()
         def restarts():

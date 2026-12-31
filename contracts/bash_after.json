@@ -3,21 +3,31 @@
     {
       "type": "command",
       "command": "$HOME/.agents/hooks/intent-ledger.sh push",
+      "when": "push|cd |-C ",
       "timeout": 5
     },
     {
       "type": "command",
       "command": "$HOME/.agents/bin/config_branches.py hook",
+      "when": "worktree\\s+add",
       "timeout": 5
     },
     {
       "type": "command",
       "command": "$HOME/.agents/bin/decision_ledger.py hook",
+      "chats": true,
+      "when": "pr\\W+merge|workflow\\W+run",
+      "recent": "pr\\W+merge|workflow\\W+run",
       "timeout": 5
     },
     {
       "type": "command",
       "command": "$HOME/.agents/bin/session-reaper.py hook",
+      "when": "pr\\s+(?:merge|close)",
+      "stale": [
+        "state/session-reaper/pressure-look.stamp",
+        60
+      ],
       "timeout": 5
     },
     {
@@ -33,16 +43,19 @@
     {
       "type": "command",
       "command": "$HOME/.agents/bin/connector_fallback.py hook",
+      "when": "connector|^\\s*(?!(?:cd|git|sed|cat|grep|rg|ls|find|echo|printf|head|tail|awk|for|if|while|sleep|rm|mkdir|date|wc)(?:\\s|$))",
       "timeout": 10
     },
     {
       "type": "command",
       "command": "$HOME/.agents/bin/machine_allocator.py event",
+      "chats": true,
       "timeout": 5
     },
     {
       "type": "command",
       "command": "$HOME/.agents/bin/obligations.py hook",
+      "lead": true,
       "timeout": 5
     }
   ]

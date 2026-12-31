@@ -10,7 +10,7 @@
 set -u
 when="${1:-before}" list=bash_guards apart=bash-guards-apart event=PreToolUse mark=
 [ "$when" != after ] || { list=bash_after apart=bash-after-apart event=PostToolUse mark=@PostToolUse; }
-root="$(cd "$(dirname "$0")/.." && pwd)"
+root="$(cd "${0%/*}/.." && pwd)"
 input="$(cat)"
 # A Monitor command runs in the shell too. The matcher names Monitor, so its own input arrives here and the guards read it as
 # a Bash call: done here, so the runner and the old way both get it. A rewrite made for a Bash call does not fit a Monitor,
@@ -58,10 +58,10 @@ print(json.dumps(said))
 esac
 why="switched by hand"
 if [ ! -e "$HOME/.config/agents/$apart" ]; then
-  out="$(printf '%s' "$input" | "$root/hooks/bash-guards.py" "$when")"
+  out="$(printf '%s' "$input" | python3 -S "$root/hooks/bash-guards.py" "$when")"  # -S: no guard needs an installed package
   rc=$?
   case $rc in
-    0) [ -z "$out" ] || printf '%s\n' "$out"; exit 0 ;;
+    10) [ -z "$out" ] || printf '%s\n' "$out"; exit 0 ;;  # it asked every guard; 0 would be an empty file's
     3) exit 1 ;;  # Codex: a guard failed, so the command stops
   esac
   why="hooks/bash-guards.py ended with $rc"
