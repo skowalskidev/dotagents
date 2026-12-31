@@ -2234,6 +2234,7 @@ TYPED_HOLD = 'his typed words without a next step: the chat he typed them in has
 SAID_HOLD = 'a promise from an agent\'s own reply: that agent keeps it, or its lead once it is gone'
 READER_HOLD = 'a reply watch needs a reader, not a worker'
 AFTER_MERGE_HOLD = "a step after a merge: the after-merge Sub-orchestrator holds it, and it may need him or a message in his name"
+ORDER_HOLD = "his merge order: the lead of the pull requests carries it out, with whoever built it"
 CONFIG_HOLD = "work on this agent config: it is on the config Sub-orchestrator's list, no product worker starts on it"
 CUT_HOLD = 'its text is cut off: a worker would guess the rest; the Orchestrator reads the whole report'
 NAMELESS_HOLD = 'its text names no pull request, ticket, file or alert: the Orchestrator writes the next step first'
@@ -2258,18 +2259,23 @@ def unclear(o):
     return None if o.get('pr') or o.get('url') or NAMED.search(text + ' ' + step) else NAMELESS_HOLD
 
 
-def after_merge_lead(terms):
-    """True while a live lead has the checks after a merge. `hc ls` leaves the labels out, so its name counts too."""
-    import obligations
-    area = obligations.AFTER_MERGE_AREA
+def area_lead(terms, area):
+    """True while a live lead has this area. `hc ls` leaves the labels out, so its name counts too."""
     return any(t.get('state', 'live') in ('live', None) and (
         t.get('name') in (area, 'sub-orchestrator-' + area) or isinstance(t.get('labels'), dict) and t['labels'].get('area') == area)
         for t in terms or ())
 
 
+def after_merge_lead(terms):
+    """True while a live lead has the checks after a merge."""
+    import obligations
+    return area_lead(terms, obligations.AFTER_MERGE_AREA)
+
+
 def starts_nobody(o, terms=None):
     """Why nobody starts on his bare words, a reply watch, or a worker's own report or question; None when a worker may. 24 Dec 2026, 10:03: a second worker was started on a
     question whose worker was live on the same ticket and had been answered minutes before."""
+    import agent_roles
     import agent_sends
     import obligations
     if obligations.only_typed(o):
@@ -2277,6 +2283,8 @@ def starts_nobody(o, terms=None):
     if o.get('source') == obligations.AFTER_MERGE or o.get('source') == 'product' and after_merge_lead(
             obligations.live_terminals() if terms is None else terms):   # production is read by that lead alone
         return AFTER_MERGE_HOLD
+    if o.get('merge_order') and area_lead(obligations.live_terminals() if terms is None else terms, agent_roles.load()[agent_roles.SUB]['standing_area']):
+        return ORDER_HOLD   # 31 Dec 2026: a second worker was started on a pull request its lead was already landing
     if o.get('source') == 'scheduled':
         return CHECK_HOLD
     if o.get('said'):

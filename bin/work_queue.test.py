@@ -4759,6 +4759,12 @@ class ValueAndCap(unittest.TestCase):
             self.assertEqual(wq.starts_nobody(check, lead), hold, lead)
         self.assertIsNone(wq.starts_nobody(dict(check, source='request'), [dict(address='t9', name='after-merge')]))
 
+    def test_a_merge_order_is_the_pull_requests_lead_s_while_one_lives(self):
+        order = dict(id='o', source='decision', merge_order=True, pr='41', state='open', owner='t1', item='merge #41', next='carry out #41')
+        for lead, hold in (([dict(address='t9', name='sub-orchestrator-pr-checks')], wq.ORDER_HOLD), ([dict(address='t9', name='after-merge')], None), ([], None)):
+            self.assertEqual(wq.starts_nobody(order, lead), hold, lead)
+        self.assertIsNone(wq.starts_nobody(dict(order, merge_order=False), [dict(address='t9', name='sub-orchestrator-pr-checks')]))
+
     def test_a_chat_s_last_commands_say_its_folder(self):
         home, stamp = self.state / 'home', lambda s: '2026-12-25T00:%02d:00.000Z' % s
         main, linked, clone = home / 'dev/app', home / 'work/fix-501', home / 'work/checks'

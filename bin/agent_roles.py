@@ -612,6 +612,8 @@ def home(row, live, profile, prs=None, config_root=False):
         area = holders.pop()
         blocked = "area %s waits on a dialog" % subs[area]["area"] if subs[area]["blocked"] else ""
         return area, why or blocked or silent
+    if row.get("merge_order") and row.get("pr") and standing in areas:  # his word on a pull request, whoever wrote it down: its lead lands it
+        return areas[standing], why or silent
     default = not address or address in live["tops"]
     if not default and not (live["terms"].get(address) or {}).get("live"):
         if "/" not in address or address in live["terms"]:  # a far terminal that is not listed here proves nothing

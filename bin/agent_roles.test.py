@@ -654,17 +654,19 @@ def test_one_resolver_says_who_is_handed_a_row():
             row('loose', 't60', 'handoff'), row('far', 'box/t4', 'handoff', pr=900), row('mine', 't11', 'handoff'),
             row('risk', 't11', 'handoff', report='RISK: the backfill lost rows'),
             row('said', 't11', 'handoff', report='the live page contradicts the brief'),
-            row('two', 't11', 'handoff', **{'from': 't21'}), row('timer', source='scheduled')]
+            row('two', 't11', 'handoff', **{'from': 't21'}), row('timer', source='scheduled'),
+            row('order', 't99', 'decision', pr=800, merge_order=True), row('order-pay', 't99', 'decision', pr=700, merge_order=True)]
     def given(me, rows=rows, fleet=fleet):
         with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)):
             live = ar.seats(me)
         return {r['id']: r.get('up', '') for r in ar.handed(rows, live)}
     pay, standing, top = given('t20'), given('t10'), given('t1')
-    check(set(pay) == {'merged-pay', 'his'}, f"a merged PR's live check goes to its area's session: {pay}")
-    check(set(standing) == {'merged-none', 'far', 'mine', 'risk', 'said'}, f"a PR no area holds goes to the standing area: {standing}")
+    check(set(pay) == {'merged-pay', 'his', 'order-pay'}, f"a merged PR's live check goes to its area's session: {pay}")
+    check(set(standing) == {'merged-none', 'far', 'mine', 'risk', 'said', 'order'}, f"a PR no area holds goes to the standing area: {standing}")
     check(set(given('t30')) == {'config'}, f"the config row goes to config: {given('t30')}")
     check(top.get('gone') == 'its owner t99 is gone', f"an owner that is gone comes up with the reason: {top}")
     check(top.get('his') == 'needs Simon' and top.get('risk') == 'a risk', f"his rows and risks come up: {top}")
+    check(top.get('order') == top.get('order-pay') == 'his merge word', f"his merge order is its lead's, and the top hears of it, also when the chat that wrote it down is gone: {top}")
     check('said' not in top, f"no set of phrases decides what comes up: {top}")
     check(top.get('loose') == 'its worker t60 is in no area' and top.get('two') == 'it crosses pay and pr-checks',
           f"a row no area holds, or two hold, comes up: {top}")
