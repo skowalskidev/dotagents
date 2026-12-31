@@ -1823,6 +1823,7 @@ before reporting done.** "Merged" is not "live".
    Record it, or the PR stays open: `python3 ~/.agents/bin/obligations.py product-smoke <PR> --result
    pass|fail --evidence "<what was read on production and what it showed>"`, run in the project's checkout.
    With several Smoke lines name the ones this reading covers (`--line 1 2`): the check closes when every line has a pass.
+   A merge of docs, tests or CI only, with no Smoke line, closes by itself once its deploy succeeded; a `pass` with its green run is kept.
    The row stands on the machine that recorded the merge: a worker elsewhere reports what it read and saw, and its parent records it.
    A row exists for our own merged PRs, whoever pressed merge, and for merges he ordered; another author's own PR is theirs.
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a

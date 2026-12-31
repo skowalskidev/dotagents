@@ -2067,7 +2067,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         deploy=(item.get('delivery') or {}).get('deploy') or {}
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet'+(f' (it could not be read now: {unread})' if unread else ''))
-        if result=='pass' and not item['delivery'].get('smokes'):
+        nothing=item['delivery'].get('no_smoke')   # nothing of it is in production: what was read, a green run for one, is its proof
+        if result=='pass' and not item['delivery'].get('smokes') and not nothing:
             raise ValueError(f'#{number} has no Smoke line on record and its text could not be read now ({unread}): run this again' if unread
                              else f'#{number} has no Smoke line in its Deploy TLDR (its text was read now): add one, then run this again')
         smokes=(item.get('delivery') or {}).get('smokes') or []
@@ -2079,7 +2080,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now,
                                   **({'lines':[smokes[n-1] for n in lines]} if lines else {})))
         rest=unread_smokes(store_state(common)[0][item['id']].get('delivery') or {}) if lines else []
-    return f"#{number} smoke {result} recorded"+('; still to read: line '+', '.join(rest) if rest else '')
+    return (f"#{number} smoke {result} recorded"+(f"; {nothing}: nothing had to be read" if nothing and result=='pass' else '')
+            +('; still to read: line '+', '.join(rest) if rest else ''))
 
 
 def merge_commit(row):
@@ -8822,6 +8824,9 @@ def main(argv):
         for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
             if a.words or a.until or a.due or a.owner and a.owner != o.get('owner') and owner_kind(a.owner) != 'simon':  # put off, or handed over
                 behind[o['id']] = (o, raw_words.needed(o, items, said))
+        for i in ids if a.cmd == 'block' else ():
+            if items.get(i, {}).get('source') == 'product' and items[i].get('state') == 'closed':  # its state follows its release: a note changes nothing
+                print(f'block: saved, but {i} is closed already: nothing waits on it', file=sys.stderr)
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.cmd == "block" and items.get(i, {}).get("source") == "symptom":  # the list names who put a fault off
