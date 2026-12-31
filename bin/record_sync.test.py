@@ -1078,6 +1078,8 @@ class Sync(base.Real):
                       "1 name no repository", self.moved("one"))
         there = self.receipts()
         self.assertIn("3 lines for the database, 3 were there before, 3 are there now", self.moved("one"))
+        with self.on("one"):
+            self.assertLess([size for size, _, who in rs.db.reads("personal", 0) if who == "merge_record.send:receipts"][-1], 60, "with nothing missing no id comes back")
         self.assertEqual((self.receipts(), [r["at"][:10] for _, r in there]), (there, ["2026-12-21", "2026-12-26", "2026-12-27"]))
         self.assertEqual(self.file("one").splitlines(), lines, "nothing leaves the file")
         for head, said in ((HEAD, "Money: missing"), (HEAD2, mr.UNREADABLE), (HEAD3, "token: ")):
