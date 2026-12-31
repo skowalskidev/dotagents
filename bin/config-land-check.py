@@ -826,6 +826,23 @@ def lost_parts(run, jobs):
     return before if len(before) == len(failed) else []
 
 
+def wait_for_other_run(root, branch, there, runs, poll_s):
+    """Wait while another lander has `there` on `branch` at GitHub; it keeps the result, then removes the branch. True once that is gone.
+    On 31 Dec 2026 a landing did not wait for the check of the same commit and ran all of it on a server beside it."""
+    global _WAITING
+    _WAITING += 1  # progress of its own: the landing lock stays
+    unread, until = 0, time.monotonic() + GITHUB_BUDGET_S
+    try:
+        while time.monotonic() < until and unread < 5:  # an ended run whose branch stays: its lander was killed
+            if there not in git(root, "ls-remote", "origin", f"refs/heads/{branch}"):
+                return True
+            unread += (runs(there) or {}).get("status") == "completed"
+            time.sleep(poll_s)
+        return False
+    finally:
+        _WAITING -= 1
+
+
 def github_suite(root, extra, timeout):
     """This exact commit's suite on GitHub's runners (WORKFLOW). None when GitHub gave no whole result (not a public
     repository, something that may not be published, no start in time, an API error, a cancelled run, a lost or foreign
@@ -845,12 +862,17 @@ def github_suite(root, extra, timeout):
     target = git(root, "rev-parse", "HEAD")
     branch = f"suite/{target[:12]}"
     key = [target, tree_of(root), sorted(only)]  # one commit, one list of criteria; empty is the whole catalog
-    for kept in github_results(root):
-        if kept.get("key") == key:
-            note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
-            result = subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
-            result.said = kept.get("said", {})
-            return result
+
+    def stored():
+        for kept in github_results(root):
+            if kept.get("key") == key:
+                note(f"remote suite on {GITHUB}: the whole result it gave for {target[:12]} within a day stands")
+                result = subprocess.CompletedProcess([GITHUB], kept["code"], kept["out"], "")
+                result.said = kept.get("said", {})
+                return result
+        return None
+    if result := stored():
+        return result
     poll_s = float(os.environ.get("AGENT_LAND_GITHUB_POLL_S", GITHUB_POLL_S))
 
     def push(*what):
@@ -878,8 +900,10 @@ def github_suite(root, extra, timeout):
         pushed = True  # a push that runs out of time may still have reached GitHub
         if not push("origin", f"{carrier}:refs/heads/{branch}"):  # never forced: a young branch of this commit is another lander's
             pushed = False
-            note(f"remote suite on {GITHUB}: the push of {branch} was refused")
-            return None
+            there = git(root, "ls-remote", "origin", f"refs/heads/{branch}", check=False)[:40]
+            note(f"remote suite on {GITHUB}: the push of {branch} was refused" + (": another lander runs this commit, its result will do" if there else ""))
+            ended = wait_for_other_run(root, branch, there, runs, poll_s) if there else False
+            return stored() or (github_suite(root, extra, timeout) if ended else None)
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
         start_s = float(os.environ.get("AGENT_LAND_GITHUB_START_S", GITHUB_START_S))
         budget_s = min(GITHUB_BUDGET_S, timeout)

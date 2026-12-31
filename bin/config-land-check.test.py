@@ -2679,6 +2679,33 @@ def test_a_green_run_thrown_away_says_why():
         check(fx.run() is None and "ended success, but gave no whole result" in fx.said and "two verdicts for beta" in fx.said, f"not said: {fx.said}")
 
 
+def test_a_commit_that_runs_at_github_already_is_waited_for():
+    """31 Dec 2026: the landing's push was refused beside a check of the same commit, and a server ran all 149 once more."""
+    for label, keeps, want in (("the other one keeps its result", True, 1), ("the other one keeps none", False, 2)):
+        with github_fixture() as fx:
+            branch, asked, real = f"refs/heads/suite/{fx.head()[:12]}", [], mod.wait_for_other_run
+            theirs = git(fx.root, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "suite: of another lander")
+            git(fx.root, "push", "-q", "origin", f"{theirs}:{branch}")
+
+            def other(root, name, there, runs, poll_s):
+                git(fx.root, "push", "-q", "origin", f":{branch}")  # it has ended, so its branch goes
+                if keeps:
+                    done = subprocess.CompletedProcess([], 0, "PASS  alpha\nPASS  beta\nPASS  gamma\n", "")
+                    done.said = {}
+                    mod.keep_github_result(root, [fx.head(), mod.tree_of(root), []], done)
+                asked.append(there)
+                return real(root, name, there, runs, poll_s)
+            with patch.object(mod, "wait_for_other_run", side_effect=other):
+                result = fx.run()
+            check(result is not None and result.returncode == 0 and asked == [theirs] and "its result will do" in fx.said, f"{label}: {fx.said}")
+            check((fx.message == "") == keeps, f"{label}: a run of its own: {fx.said}")
+            check(fx.pushed() == ["refs/heads/main"], f"{label}: a branch is left: {fx.pushed()}")
+    with github_fixture() as fx, contextlib.redirect_stderr(io.StringIO()):  # killed: the run ended, its branch stays
+        git(fx.root, "push", "-q", "origin", "HEAD:refs/heads/suite/left")
+        left = mod.wait_for_other_run(str(fx.root), "suite/left", fx.head(), lambda _sha: {"status": "completed"}, 0.01)
+        check(left is False and mod._WAITING == 0, "a killed lander's branch keeps the next one waiting")
+
+
 def test_a_criterion_named_twice_is_a_whole_result():
     with github_fixture() as fx:  # 30 Dec 2026: every small landing began again on the overloaded Mac, for one name that stood twice
         result = fx.run(["--only-id", "alpha", "--only-id", "gamma", "--only-id", "alpha"])
@@ -3167,7 +3194,8 @@ def main():
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read,
-             test_a_green_run_thrown_away_says_why, test_a_check_of_a_head_its_branch_has_left_stops,
+             test_a_green_run_thrown_away_says_why, test_a_commit_that_runs_at_github_already_is_waited_for,
+             test_a_check_of_a_head_its_branch_has_left_stops,
              test_a_run_on_a_server_ends_when_its_lander_is_gone, test_a_criterion_named_twice_is_a_whole_result, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,
              test_nothing_is_pushed_that_may_not_be_public, test_a_landing_reads_each_commit_and_stops_without_the_list_of_names,
              test_a_merge_of_main_is_read_against_main_and_a_clean_commit_is_read_once, test_github_comes_first_then_the_machines_and_it_can_be_left_out,
