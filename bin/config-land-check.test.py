@@ -1545,7 +1545,7 @@ def test_a_branch_checked_before_queuing_is_not_checked_again():
         repo = Repo(tmp)
         calls = Path(tmp) / "calls"
         def go(wt, *args, **env):
-            return repo.run(wt, *args, STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="", **env)
+            return repo.run(wt, *args, **{"STUB_SUITE_CALLS": str(calls), "AGENT_LAND_PRELAND": "", **env})
         (repo.config / "shared.txt").write_text("".join(f"line {i}\n" for i in range(40)))
         git(repo.config, "add", "shared.txt")
         git(repo.config, "commit", "-q", "-m", "fix: shared", "-m", FIXTURE_BODY)
@@ -1563,6 +1563,12 @@ def test_a_branch_checked_before_queuing_is_not_checked_again():
               f"check: expected one affected run each, got {calls_of(calls)}")
         go(same, "--check")
         check(len(calls_of(calls)) == 2, "check: an unchanged branch ran its criteria twice")
+        whole, own = Path(tmp) / "whole", Path(tmp) / "own"
+        go(same, "--check", STUB_SUITE_CALLS=str(whole), AGENT_LAND_PRELAND="full")
+        check(calls_of(whole) == [""], f"check: the affected pass stood in for the whole run that was asked for: {calls_of(whole)}")
+        (own / "hooks").mkdir(parents=True)
+        (own / "hooks/config-contract.test.py").write_text("import os\nprint(os.environ.get('AGENT_CONFIG_SUITE_HERE'))\n")
+        check(mod.local_suite(str(own), "--selection-json", timeout=60).stdout == "1\n", "check: the lander's own run here would be sent to GitHub")
         r = go(same, "--reviewed", repo.digest(same))
         check(r.returncode == 0 and len(calls_of(calls)) == 2, f"reuse: the same tree was tested again: {calls_of(calls)} {r.stderr!r}")
         r = go(elsewhere, "--reviewed", repo.digest(elsewhere))

@@ -25,7 +25,7 @@ them; a renumber silently orphans the mapping the coverage test relies on.
 
 HOW TO RUN
 
-    /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion
+    /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion; the home Mac names the command for GitHub
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --only <text>   # ids containing <text>
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --last-failed   # last run's failures
     AGENT_CONFIG_SUITE_JOBS=4 /usr/bin/python3 <checkout>/hooks/config-contract.test.py  # 4 forked workers
@@ -4090,6 +4090,21 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         check(none.returncode == 2, f"an --only matching nothing must exit 2, got {none.returncode}")
         chosen, _ = select_criteria([], True, Path(tmp) / "absent.json")
         check(len(chosen) == len(CRITERIA), "--last-failed with no cache file must select every criterion")
+        sys.path.insert(0, str(ROOT / "bin"))
+        import config_home
+        def started(argv, platform="darwin", home=True, **env):
+            """Whether main() came as far as running the criteria; none runs here."""
+            with patch.dict(globals(), run_criteria=lambda *a: 1 / 0), patch.object(sys, "argv", ["suite", *argv]), patch.object(
+                    sys, "platform", platform), patch.object(config_home, "is_home", return_value=(home, "")), patch.dict(
+                    os.environ, {"AGENT_CONTRACT_CACHE": str(Path(tmp) / "none.json"), "AGENT_CONFIG_SUITE_HERE": "", **env}):
+                try:
+                    return main() != 2
+                except ZeroDivisionError:
+                    return True
+        got = [started([]), started(["--last-failed"]), started(["--only", cheap]), started([], platform="linux"), started([], home=False),
+               started([], AGENT_CONFIG_SUITE_HERE="1")]
+        check(got == [False, False, True, True, True, True],
+              f"by hand on the home Mac a whole run names GitHub's command, and nothing else is held back: {got}")
 
 
 EXIT_LOAD_TIMEOUT = 75  # every failed criterion only timed out under load; bin/config-land-check.py retries
@@ -4784,6 +4799,18 @@ def is_full_selection(selected, only):
     return {cid for cid, _ in CRITERIA} - WITH_THEIR_PART <= {cid for cid, _ in selected} and not only
 
 
+def whole_run_elsewhere() -> str:
+    """What a whole run started by hand on the home Mac hears instead. On 31 Dec 2026 one ran there twice at once, 57 and 43 minutes at
+    load 84; GitHub's runners need about 5. The lander's own fallback, and a person who means it, set AGENT_CONFIG_SUITE_HERE=1."""
+    if sys.platform != "darwin" or os.environ.get("AGENT_CONFIG_SUITE_HERE"):
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import config_home
+    return "" if not config_home.is_home()[0] else (
+        f"not started: the whole suite runs at GitHub, not on this Mac. Commit, then: AGENT_LAND_PRELAND=full python3 "
+        f"{ROOT}/bin/config-land-check.py --root {ROOT} --check   (here: --only <criterion>)")
+
+
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(description="Config acceptance criteria.")
@@ -4838,6 +4865,10 @@ def main() -> int:
         print(f"no criterion matches ({why})", file=sys.stderr)
         return 2
     full = is_full_selection(selected, args.only or args.only_id)
+    elsewhere = whole_run_elsewhere() if full else ""
+    if elsewhere:
+        print(elsewhere, file=sys.stderr)
+        return 2
     tree_before = clean_tree() if full else ""
     if why:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")
