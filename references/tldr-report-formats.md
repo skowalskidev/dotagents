@@ -788,8 +788,9 @@ An agent's or another session's message, a timer or monitor, a task notification
 not write. He isn't waiting on it, and every text he didn't ask for is one more to scroll past when he looks. Send nothing, or one line
 naming the new fact, an outcome such as a verdict or a merge included. What he needs when he is back goes in the plan and ledger, and the
 answer to his next message carries it once (§ Needs you). Said at once, one line each and once: a new failure, block, risk or cost, a
-step only he can take and a promised time that moved. An alarm (money lost, something removed or broken) goes with its second reading,
-else it says `one reading, being checked`: three taken back within minutes had reached him on a worker's first reading. Whole, as on
+step only he can take and a promised time that moved. An alarm (money lost, something removed or broken) says at once what was seen and
+what is still open; the cause, count or verdict follows when its check is done: of 56 answers taken back in two weeks, 36 had gone out before it was, half
+of them corrected within ten minutes. Whole, as on
 his own turn: a result he still waits for (§ Answer the prompt). An agent's message that lands in the middle of his turn changes nothing
 he is owed: his message still gets its answer. Such a turn takes no `Priority:` line, `PR status` block or `Needs you` list. A Stop-hook
 reconcile turn records the ledger note and sends no restatement. TEST: two assistant messages with no Simon message between never carry

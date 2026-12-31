@@ -88,8 +88,9 @@ asked of Simon on a read made THIS turn at the claim's primary source,** or pref
 | how a vendor behaves, what it needs from a human | the vendor's own docs (§ Claims about third parties) |
 | which package or approach is best | `/sk:meta-verify-best-most-popular-approaches-online` |
 
-**DO check a claim that drives Simon's call a second, independent way** (a second query, the code path
-that writes the number, the owner's docs) before it reaches him, and name both reads in one line.
+**DO check a claim that drives Simon's call a second, independent way** (one that could show it wrong:
+who is counted and from which day, not the total again; what people saw, not the code or the PR text; for a cause, the case without
+it) before it reaches him, and name both reads in one line. The state of code, a PR or a switch needs only its own source.
 Absence, timing and count claims also follow `references/code-best-practices.md` § Claims from complete reads.
 **DO treat a worker's or teammate's report as a candidate, never a read:** before relaying its inference
 as fact or recommending an irreversible step on it ("lock in", "delete", "merge"), re-read the claim at
