@@ -449,10 +449,10 @@ def his_mac():
 
 
 def keys():
-    """{machine: the key files its line may use}. No machine is asked, so one that rests on his order is in it too."""
+    """{machine: the key files its row or Host block names, [] without one}. No machine is asked, so one that rests on his order is in it too."""
     import machine_allocator as alloc
     rows = [m for m in alloc.read_registry().get("machines", []) if m.get("ssh") and not m.get("local") and not alloc.is_ruled_out(m)]
-    return {m.get("herdr") or m["name"]: files for m in rows if (files := alloc.ssh_keys(m))}
+    return {m.get("herdr") or m["name"]: alloc.ssh_keys(m) for m in rows}
 
 
 def in_agent(key):
@@ -488,6 +488,8 @@ def shut(ahead=False):
         return {}
     dark, out = screen_locked(), {}
     for name, files in keys().items():
+        if not files:
+            continue
         do = f"He types once in a Terminal on this Mac, and his keychain opens it from then on: `ssh-add --apple-use-keychain {shlex.quote(str(files[0]))}`"
         if not any(in_agent(f) or opens(f) for f in files):
             out[name] = f"its key {files[0]} is locked. {DARK if dark else ''}{do}"
@@ -597,7 +599,9 @@ def main(argv=()):
             print("not checked: " + ("the keychain can't be read while the screen is locked" if his_mac() else "only the Mac he logs in to has keys in a keychain"))
             return 2
         waits = shut(ahead=True)
-        print("\n".join(f"{n}: {why}" for n, why in sorted(waits.items())) or "every machine comes back by itself")
+        said = [f"{n}: {why}" for n, why in sorted(waits.items())]
+        said += [f"{n}: not checked, neither its row nor ~/.ssh/config names a key for it" for n, files in sorted(keys().items()) if not files]
+        print("\n".join(said) or "every machine comes back by itself")
         return 1 if waits else 0
     if argv[:1] == ["page"]:
         page_of((argv[1:] or [os.environ.get("HC_TERMINAL_ID", "")])[0])

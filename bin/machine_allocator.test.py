@@ -2465,10 +2465,15 @@ class SSHTransport(unittest.TestCase):
             box = dict(LINUX, ssh='u@box.invalid', ssh_options={'IdentityFile': str(key)}, _quiet_order=dict(quiet=True, until=None, machine='box', ordered_at=1))
             with self.assertRaises(alloc.RuledOut):
                 alloc.ssh_argv(box)
-            said = subprocess.CompletedProcess([], 0, 'user u\nidentityfile %s\nidentityfile /no/such\n' % key, '')
-            with mock.patch.object(alloc.subprocess, 'run', return_value=said) as run:
+            usual = 'identityfile %s\nidentityfile ~/.ssh/id_b\n' % key
+            said = {'u@box.invalid': 'user u\nidentityfile %s\nidentityfile /no/such\n' % key, 'none.invalid': usual}
+            def ran(argv, **_):
+                self.assertEqual(argv[:2], ['ssh', '-G'])
+                return subprocess.CompletedProcess(argv, 0, said[argv[-1]], '')
+            with mock.patch.object(alloc.subprocess, 'run', side_effect=ran):
                 self.assertEqual(alloc.ssh_keys(box), [key])
-            self.assertEqual((run.call_count, run.call_args.args[0][:2]), (1, ['ssh', '-G']))
+                said['u@box.invalid'] = 'user u\n' + usual   # no key is named, so each of them may belong to something else
+                self.assertEqual(alloc.ssh_keys(box), [])
 
     def test_registering_again_keeps_the_way_a_machine_is_reached(self):
         """31 Dec 2026: a second `register` dropped a Mac's pinned host key, and only a hand edit of the file could set one."""

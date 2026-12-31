@@ -1115,11 +1115,16 @@ def ssh_argv(machine, timeout=6, _connects_nowhere=False):
 
 
 def ssh_keys(machine):
-    """The key files this machine's line may use, as ssh reads it: `-G` prints the settings and ends, so one that rests is asked nothing."""
+    """The key files that this machine's row or its Host block names, as ssh reads it: `-G` prints the settings and ends, so one that rests is
+    asked nothing. Where none is named ssh lists every usual name (`id_rsa`, `id_ed25519` ...), keys of other purposes among them: then []."""
+    def named(line):
+        said = subprocess.run([line[0], '-G', *line[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).stdout
+        return [x.split(' ', 1)[1] for x in said.splitlines() if x.startswith('identityfile ')]
     line = ssh_argv(machine, _connects_nowhere=True)
-    said = subprocess.run([line[0], '-G', *line[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).stdout
-    files = [Path(x.split(' ', 1)[1]).expanduser() for x in said.splitlines() if x.startswith('identityfile ')]
-    return [f for f in files if f.is_file()]
+    files = named(line)
+    if files == named([line[0], '-F', '/dev/null', 'none.invalid']):
+        return []
+    return [f for f in (Path(x).expanduser() for x in files) if f.is_file()]
 
 
 def _remote(machine, flag):

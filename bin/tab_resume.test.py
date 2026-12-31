@@ -365,14 +365,14 @@ class Return(unittest.TestCase):
         import machine_allocator as alloc
         made = [dict(name=name, ssh=f"u@{name}.invalid", **more) for name, more in rows] + [dict(name="here", local=True)]
         for one in (mock.patch.object(alloc, "read_registry", return_value=dict(machines=made)), mock.patch.object(tr, "his_mac", return_value=True),
-                    mock.patch.object(alloc, "ssh_keys", side_effect=lambda m: [self.tmp / f"key {m['name']}"])):
+                    mock.patch.object(alloc, "ssh_keys", side_effect=lambda m: [] if m["name"] == "unnamed" else [self.tmp / f"key {m['name']}"])):
             one.start()
             self.addCleanup(one.stop)
 
     def test_a_key_that_nobody_can_open_is_named_also_where_a_machine_rests(self):
         """31 Dec 2026: the Mac restarted at 05:13. One machine used a key with a passphrase and rested on his order, so nobody saw that it was away."""
         order = dict(quiet=True, until=None, ordered_at=1)
-        self.machines(("open", {}), ("rests", dict(_quiet_order=dict(order, machine="rests"))), ("held", dict(herdr="shown")), ("gone", dict(runs=["none"])))
+        self.machines(("open", {}), ("rests", dict(_quiet_order=dict(order, machine="rests"))), ("held", dict(herdr="shown")), ("gone", dict(runs=["none"])), ("unnamed", {}))
         with mock.patch.object(tr, "in_agent", side_effect=lambda k: k.name == "key held"), mock.patch.object(tr, "opens", side_effect=lambda k: k.name == "key open"), \
                 mock.patch.object(tr, "opens_after_a_restart", side_effect=lambda k: k.name == "key open"), \
                 mock.patch.object(tr, "screen_locked", return_value=False) as dark:
@@ -384,6 +384,7 @@ class Return(unittest.TestCase):
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 self.assertEqual(tr.main(["ready"]), 1)
             self.assertIn("shown: its key", said.getvalue())
+            self.assertIn("unnamed: not checked", said.getvalue())
             dark.return_value = True  # then nobody can say what the keychain holds: only the key that is missing now is named
             now = tr.shut(ahead=True)
             self.assertEqual(list(now), ["rests"])
