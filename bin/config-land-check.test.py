@@ -755,7 +755,7 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
 
 
 def test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds():
-    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard"]}
+    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard", "own-slow"]}
     with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "a-guard": 70, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
         check(mod.before_landing("/r", selection) == ["own-slow", "a-guard", "other-quick", "not-timed"], "a small fix waits for the wrong ones")
         check(mod.before_landing("/r", dict(selection, running_code_changed=True)) == selection["selected"], "the code that runs the checks")

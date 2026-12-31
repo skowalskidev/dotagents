@@ -1734,7 +1734,7 @@ def before_landing(root, selection, on_github=False):
     the code that runs the checks waits for all it can break. On 31 Dec 2026 two changes broke a criterion of over a minute unseen."""
     if selection.get("running_code_changed"):
         return selection["selected"]
-    took, own = {} if on_github else github_seconds(root), selection.get("own", selection["selected"])
+    took, own = {} if on_github else github_seconds(root), dict.fromkeys(selection.get("own", selection["selected"]))  # each once
     return [*own, *(cid for cid in selection["selected"] if cid not in own and took.get(cid, 0) <= QUICK_S)]
 
 
