@@ -4639,26 +4639,39 @@ def trigger_event(payload):
         command = command if isinstance(command, str) else ''
         if re.search(r'\b(?:work_queue\.py\s+reconcile|machine_allocator\.py\s+event)\b', command):
             return
-        # Explicit work/capacity changes bypass the ordinary tool-result throttle.
-        changed = re.search(r'\b(?:work_queue\.py\s+(?:report|reclaim)|machine_allocator\.py\s+(?:park|set-state))\b', command)
-        if not changed:
-            import time
-            import prompt_hook
-            fd = prompt_hook._locked(directory / 'post.lock')
-            if fd is None:
-                return
-            try:
-                last = directory / 'last-post'
-                if last.exists() and time.time() - last.stat().st_mtime < 60:
-                    return
-                last.touch(mode=0o600)
-            finally:
-                os.close(fd)
+        urgent = re.search(r'\b(?:work_queue\.py\s+(?:report|reclaim)|machine_allocator\.py\s+(?:park|set-state))\b', command)
+    elif event == 'UserPromptSubmit':
+        urgent = urgent_prompt(payload.get('prompt') or '')
+    else:
+        urgent = event == 'SessionStart'
     key = event_key(payload)
     if (directory / 'completed').exists() and (directory / 'completed').read_text() == key:
         return
     atomic_file.write_text(directory / 'pending', key, mode=0o600)
+    if urgent:  # after the event is written down, so the round that no longer waits reads this one
+        (directory / 'last-round').unlink(missing_ok=True)
     start_event_drainer(root, sid, directory)
+
+
+def urgent_prompt(prompt):
+    """True unless it is only an agent's message that neither reports a result nor passes on a merge word."""
+    from intent_intake import peer_transport_only
+    if not peer_transport_only(prompt) or re.search(r'\bmerge #?\d{3,}', prompt, re.I):
+        return True
+    import obligations
+    return bool(obligations.handoffs(prompt))
+
+
+ROUND_GAP_S = 180  # one queue round for all events of three minutes: 44 of 45 rounds in an hour found nothing new (31 Dec 2026)
+
+
+def round_waits(directory):
+    """Seconds until the next queue round. An urgent event takes the time of the last one away."""
+    try:
+        age = time.time() - (directory / 'last-round').stat().st_mtime
+    except FileNotFoundError:
+        return 0
+    return ROUND_GAP_S - age if 0 <= age < ROUND_GAP_S else 0
 
 
 EVENT_DRAIN_SECONDS = 15 * 60
@@ -4945,7 +4958,15 @@ def drain_events(root, sid, directory, fd, budget=EVENT_DRAIN_SECONDS):
                                                                    state='deadline-pending', attempted=attempted))
             handoff_events(fd, root, sid, directory, attempted if remaining <= 0 else None)
             return
+        early = min(1, round_waits(directory))
+        if early > 0:
+            time.sleep(early)
+            deadline += early  # waiting for company is no part of the drainer's own time
+            continue
+        (directory / 'last-round').touch(mode=0o600)
         rc = deliver_event(root, sid, directory, key, PASS_LIMIT_S)
+        if rc:
+            (directory / 'last-round').unlink(missing_ok=True)  # that was no round: the retry below keeps its own pace
         attempted = key
         if rc == 0 or pending_event(directory, root) != key:
             delay = 1
