@@ -845,6 +845,8 @@ def close_area(profile, area, moved_at, dry=False):
 def tidy(profile):
     """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages 30 days after they were sent, older versions of an item 30 days after they were written.
     The clean-up login may delete nothing else (supabase/migrations/0004_row_rules.sql). Each row is on disk before it goes."""
+    if not db.holds(profile, "cleanup"):  # a machine with the worker's login alone: the human's own machine does it
+        return 0
     gone, user = 0, db.login_for(profile, "cleanup")
     for table, key, old in (("task", ("id",), "finished_at < now() - interval '90 days' and ask_id is null"),
                             ("message", ("id",), "created_at < now() - interval '30 days'"),
@@ -875,7 +877,7 @@ def nightly():
             if word and account.awake(word, ref_of(profile), wait=False):
                 more.append(f"{profile} was paused and wakes up")
                 continue
-            tidied += tidy(profile) if db.holds(profile, "cleanup") else 0
+            tidied += tidy(profile)
             seen += 1
             if word:
                 more += [f"{profile} got new SQL files"] if update(profile) else []
