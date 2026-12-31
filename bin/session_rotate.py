@@ -1055,16 +1055,20 @@ def newest_release(model: str) -> str:
     return max((i for i in ids if alias(i) == alias(model).replace('[1m]', '')), key=numbers, default='')
 
 
+ENV_LABEL = 'launch_env'
+
+
 def launch_parts(info: dict, last: dict) -> tuple:
-    """(env assignments, launcher or '', the launcher's current arguments) of a terminal. A worker restarted once is
-    a shell in Herdr's record, so its environment comes from its last restart row."""
+    """(env assignments, launcher or '', the launcher's current arguments) of a terminal. One that was restarted is a shell in Herdr's
+    record, so its environment comes from the label its first start left (tab_resume.py), else from its last restart row."""
     argv, fg = info.get('argv') or [], (info.get('foreground') or {}).get('argv') or []
     at = next((i for i, a in enumerate(argv) if a.endswith('-launch.py')), None)
     before = argv[:at or 0]
     env = [x for i, a in enumerate(before) if a == '-u' and i + 1 < len(before) for x in ('-u', before[i + 1])]
     env += [a for a in before if re.match(r'[A-Za-z_]\w*=', a) and not a.startswith('AGENT_CLAUDE_FIRST_TASK=')]
-    if at is None and last.get('birth') == info.get('created_ms'):
-        env = last.get('env') or []
+    if at is None:
+        kept = (info.get('labels') or {}).get(ENV_LABEL)
+        env = json.loads(kept) if kept else (last.get('env') or []) if last.get('birth') == info.get('created_ms') else env
     start = next((i for i, a in enumerate(fg) if a.endswith('-launch.py') or '/claude/versions/' in a
                   or Path(a).name in ('claude', 'codex')), None)
     launcher = next((a for a in [*fg, *argv] if a.endswith('-launch.py')), '')
@@ -1374,9 +1378,7 @@ def restart_one(target: dict, wanted='', grace=GRACE_S, ask=True, report='', wai
             stop(address, 'the relaunch did not start', **facts)
             return dict(row, verdict='FAILED', why='the relaunch did not start', command=command)
         down = disturbed = False  # it restarted: an error from here on never tells it otherwise
-        kept = bool(facts.get('unkeep'))
-        if kept:
-            hc('keep', address, '--off')
+        kept = False  # nothing to undo: it stays kept, so the next restart of its machine brings it back too (tab_resume.py)
         deadline = time.time() + VERIFY_S
         while True:
             seen = probe(machine, timeout=60, mode='verify', session=session, since=facts['since'], size=facts['size'],

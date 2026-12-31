@@ -21,6 +21,7 @@ message goes).
                                  role in its home space (contracts/agent_roles.json `home`)
                                  `sub-orchestrator --scope config` is the shared area role: one on the home machine, for
                                  every profile. Everything that changes or doubts the config goes to it.
+  agent_roles.py start <role> --from-page [--area A]   lead in place of one whose machine stays away, from its shared page (tab_resume.py)
   agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
                                  an orchestrator handover: tell every live agent the old terminal launched to
                                  report to the new one (Herdr cannot re-parent a live terminal), and move the
@@ -770,6 +771,7 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         if new:
             _run(["hc", "label", new[0]["address"], f"role={role}", f"profile={profile}",
                   *(["scope=config"] if scope == "config" else [])])
+            _run(["hc", "keep", new[0]["address"]])  # the same address after a restart: servers' workers may write to that one only
             return new[0]["address"]
         time.sleep(0.25)
     raise SystemExit(f"agent_roles: started {role} but no new terminal appeared in 10 s; read `herdr-app ls`")
@@ -1071,7 +1073,17 @@ def main(argv):
             if t:
                 print(t["address"])
             return 0 if t else 1
-        cwd, agent_argv, text, handover = _opts(options)
+        page = action == "start" and "--from-page" in options  # its machine stays away (tab_resume.py)
+        cwd, agent_argv, text, handover = _opts([o for o in options if o != "--from-page"])
+        if page:
+            import tab_resume
+            whose, owner = profile_here(cwd)
+            whose = sub_parent(roles, cwd, whose, owner, scope=scope)[1] if role == SUB else whose
+            row, read = tab_resume.shared_page(role, scope, area, whose)
+            made = start(roles, role, cwd, " ".join([text, read]).strip(), agent_argv, handover=handover, scope=scope, area=area)
+            tab_resume.moved(whose, row, made)
+            print(made)
+            return 0
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2

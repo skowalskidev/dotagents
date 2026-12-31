@@ -410,6 +410,50 @@ DO compare with `python3 bin/kpi.py models` § `startText`: start tokens, first 
 DON'T keep it when a safety rule is lost, or missed asks, corrections or the median time go up. TEST: `bin/claude-launch.test.py`,
 `bin/rules_reread.test.py` and `bin/config-land-check.test.py` (`worker_pages`).
 
+## After a restart
+
+Simon's words, 2026-12-31: "a restart brings everything back". A restart of a machine or of Herdr needs nothing from him: every chat is in its
+tab again, under its address and in its conversation, and goes on. Each machine does this for its own chats (`bin/tab_resume.py`). Herdr's core
+starts with the app on his Mac and at boot or login elsewhere (`references/remote-machine-setup.md`).
+
+1. **In place:** Herdr starts a kept terminal again with the command its chat reported (`hc run --keep`,
+   [OSC 7577](https://github.com/anthropics/claude-code/issues/112408)). Every role and every Claude worker is kept from its start, and a rotation
+   leaves it so. A Codex worker is not: it would come back as an empty shell, and so its lead hears that it ended.
+2. **With a status:** Claude Code asks its terminal once whether it may show one, and gives up after some seconds. The launcher waits until Herdr
+   answers at once, 60 s at most, and chats start 5 s apart. A chat without a status is in no list; `session_rotate.py rotate <address>` repairs it.
+3. **At work:** a lead or a worker with something open returns with one line: the turn that was cut, its helpers, background commands, terminals
+   and next wake-up. One that rested rests again, and his own chats wait for him. The crons and the five-minute observer come back with their chat.
+   `Resume this conversation?` never came in three tries (325k to 364k tokens, away 2 to 180 h); a chat that shows it is named, never answered.
+4. **The rest once:** the first chat after a start of Herdr starts a pass of five minutes. It logs in again to each machine whose login Herdr gave
+   up on, and starts a lead that ended without `--keep`, from its page. One that somebody closed or ended stays closed.
+
+**A lead keeps its address: the default on every machine** (Simon, 2026-12-31). Its workers on other machines have only that address: a machine
+may write to a chat here that started something there, Herdr stores that with the chat, and a kept chat still has it after a restart. Where work
+outlives the process that leads it, the name stays: a [StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/) pod
+keeps its name, an [Akka](https://doc.akka.io/libraries/akka-core/current/general/addressing.html) reference holds over a restart and is dead after a
+replacement, an [OTP supervisor](https://www.erlang.org/doc/man/supervisor) is registered by name. So bring a lead back, don't replace it. One that
+was really replaced is reached by its role (`references/parallelization.md` § Agent roles), as work waits in a
+[Temporal](https://docs.temporal.io/tasks) queue and a [ReplicaSet](https://kubernetes.io/docs/concepts/workloads/controllers/replicaset/) adopts by
+label. DON'T open an address to a machine for it.
+
+DO run `tab_resume.py page` after you saved your return note, as a lead. Your page, `resume-notes/<profile>-<role>-<area>.md`, holds who leads, where
+and in which chat, and the end of that note. It is also written at each start and compaction, and shared as every page there is
+(`references/config-database.md`), a work page with the work database only.
+
+### Run book
+
+| Case | What happens by itself | Who does what |
+|---|---|---|
+| Any machine restarted | Points 1 to 4; the other machines connect again by themselves (seen: 21 s after one was back) | The Orchestrator reads `hc ls` and the `tab-back` rows after 5 minutes, and rotates a chat without a status |
+| macOS upgrade | The same, after a longer time away | The machine's owner starts it. Before: its workers' work is committed and pushed. After: `xcodebuild -version` and one simulator start, before iPhone work goes there |
+| A lead was replaced | Its page and open tasks are read by the new one | The Orchestrator: `agent_roles.py repoint --from <old> --to <new>`; workers write to the role |
+| Listening to teammates | The live conversations are read again once the observer runs | The Orchestrator reads `reply_watch.py list` and answers what came in meanwhile |
+| A step is blocked | Nothing goes round it | Whoever is stopped tells the one above: what, by which check, the exact words. A tool of ours that is wrong: the config lead. Money, access, messages: Simon |
+| A machine is suddenly away | Its workers go on without us, or come back with it; work from the queue goes elsewhere | The Orchestrator starts its lead elsewhere when the work can't wait: `agent_roles.py start <role> --area <area> --from-page`. The old chat and its uncommitted files stay there; back again, the old lead is told to hand over and end |
+| A new machine | | `references/remote-machine-setup.md` |
+
+TEST: `bin/tab_resume.test.py`; `grep tab-back state/orchestrator-log.jsonl` shows who came back, how and after how many seconds.
+
 ## Restart the whole fleet
 
 Simon's words, 2026-12-22: "so let's pause everything so i can restart all sessions because they don't have the new model".

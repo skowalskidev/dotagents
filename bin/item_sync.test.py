@@ -182,6 +182,41 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 rows["worker-reports/ticket.md"]["text"] = "ACM-12 is live"
             self.assertEqual((home / ".local/state/agents/worker-reports/ticket.md").read_text(), "ACM-12 is live")
 
+    def lead_page(self, home, name, profile, folder, note=""):
+        page = home / ".local/state/agents/resume-notes" / name
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"role: sub-orchestrator\nprofile: {profile}\nmachine: {records.me()}\naddress: t4\nchat: c1\nfolder: {folder}\n\n{note}")
+        return page
+
+    def test_the_page_of_a_lead_goes_to_the_database_of_its_login_and_to_no_other(self):
+        with self.on("one") as home:
+            self.lead_page(home, "acme-lead.md", "acme", home / "theirs", "go on with ACM-12")
+            self.lead_page(home, "personal-lead.md", "personal", home / "mine", "water the plants")
+            self.lead_page(home, "mixed.md", "personal", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "for-acme-from-my-folder.md", "acme", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "key.md", "personal", home / "mine", "password: hunter2x")
+            pages = {k.partition("/")[2]: (k, b) for k, b in items.FILES["note"].read().items() if "part" in b}
+            got = {name: [p for p in ("acme", "personal") if not items.why_not("note", *row, p)] for name, row in pages.items()}
+            self.assertEqual(got, {"acme-lead.md": ["acme"], "personal-lead.md": ["personal"], "mixed.md": [], "for-acme-from-my-folder.md": ["acme"], "key.md": []})
+
+    def test_a_lead_goes_on_elsewhere_from_its_page_and_its_machine_hears_it_later(self):
+        import tab_resume
+        name = "personal-sub-orchestrator-shop.md"
+        with self.on("one") as home:
+            page = self.lead_page(home, name, "personal", home / "mine", "the third shelf is next")
+            items.run("personal", ["note"])
+            with self.assertRaises(SystemExit):
+                tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")  # its own page is no other machine's
+        with self.on("two"):
+            row, said = tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")
+            self.assertIn("the third shelf is next", said)
+            tab_resume.moved("personal", row, "t9")
+        with self.on("one"):
+            items.run("personal", ["note"])
+            head = tab_resume.head_of(page.read_text())
+            self.assertTrue(head["moved"].startswith("t9 on two-"))
+            self.assertEqual(tab_resume.missing([page], [dict(address="t4", state="finished", reason="stopped_by_restart")], records.me()), [])
+
     def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
         with self.on("one") as home:
             path, real, late = home / "parked.json", items.after, []

@@ -270,7 +270,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
     # A restart puts the tab on that login, in the personal agents' own space, though the Reviewer's home is the repo.
     _made, _live = [], []
     with patch.object(_launch, "login_problem", return_value=""), patch.object(ar, "_spaces", return_value=[]), \
-            patch.object(ar, "_terminals", side_effect=lambda *a: list(_live)), patch.object(ar, "_run"), \
+            patch.object(ar, "_terminals", side_effect=lambda *a: list(_live)), patch.object(ar, "_run") as _ran, \
             patch.object(ar, "_herdr", side_effect=lambda c, a: _made.append((c, a)) or _live.append(
                 {"address": "t8", "state": "live"})), \
             patch.object(ar, "profile_here", return_value=("personal", True)), \
@@ -279,6 +279,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
     check(len(_made) == 1 and _made[0][1]["name"] == "Personal" and _made[0][1]["tab"] == "Reviewer"
           and "CLAUDE_CONFIG_DIR=" + _own["claude"] in _made[0][1]["argv"],
           f"the personal Reviewer comes back in the personal space on the personal login: {_made}")
+    check(["hc", "keep", "t8"] in [c.args[0] for c in _ran.call_args_list], "it keeps its address over a restart from its first second on")
     check(ar.space_for(roles, "reviewer", "personal", _LOGINS, cwd=_td) == "Personal",
           "the personal agents stand in their own area")
     check(ar.space_for(roles, "reviewer", "acme", _LOGINS, cwd=_td) == ar.repo_name(_td),
