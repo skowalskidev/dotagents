@@ -92,7 +92,7 @@ CONTROL = re.compile(r'(?:please\s+)?(?:hold|cancel)\s+(?:the\s+)?(all standing 
 
 def sensitive(text):
     from config_events import SCRUB
-    return any('[secret]' in mask and pattern.search(text) for pattern, mask in SCRUB) or bool(
+    return any(('[secret]' in mask or mask == '[sign-in code]') and pattern.search(text) for pattern, mask in SCRUB) or bool(
         re.search(r'\b(?:password|api[_-]?key|access[_-]?token|secret)\s*[:=]\s*\S+', text, re.I))
 
 
