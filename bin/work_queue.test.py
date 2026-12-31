@@ -1390,6 +1390,14 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(kept.get('asked_by'), asked.get('asked_by'), why + ': the row lost its caller')
             self.assertFalse({'asked_at', 'told_late'} & set(kept), why + ': a late message would still be owed')
 
+    def test_a_claim_launched_by_hand_goes_to_the_lead_of_its_area_too(self):
+        import argparse
+        seen, leads = [], {'subs': {}, 'tops': []}
+        with patch('agent_roles.seats', return_value=leads), patch.object(wq, 'paused', return_value=''), patch.object(wq, 'agent_terminals', return_value=[]), \
+                patch.object(wq, 'prepare_launch', side_effect=lambda args: seen.append(args.live) or 75):
+            self.assertEqual(wq.cmd_launch(argparse.Namespace(claim='by-hand')), 75)
+        self.assertEqual(seen, [leads], 'the launch did not read who leads')
+
     def draft_start(self, question='', paused=None, event='e1', **pr):
         """Does the clock start a worker on a draft PR, given the Orchestrator's question list and an ended session?"""
         folder = Path(tempfile.mkdtemp())
