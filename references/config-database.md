@@ -28,8 +28,10 @@ pooler's too. Its month starts on the day the organization was made; the dashboa
   read back in one, a pass over the items reads all four lists in one and sends in a second, and ten kept writes go together.
 - A read brings what is new: a row of an item that this machine holds at the same revision comes without its body.
 - A list that is asked for often and seldom changes comes through `if_changed` in `bin/config_db.py`: the database makes it at each call and
-  sends it only when its fingerprint is not that of this machine's copy, as
-  [HTTP does with ETag and If-None-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2).
+  sends only the rows whose fingerprint this machine's copy does not have, and the order, much as
+  [HTTP does with ETag and If-None-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2) for a whole answer. A fingerprint of
+  the whole list comes along each time; when the list put together here has another, all of it is read. A number that shifts in every row
+  when one is added stands beside the rows, not in them (`READ` in `bin/priorities.py`).
 - A whole reading (the nightly comparison, a lost read buffer) starts from a copy of the last one, and the database vouches for it by a count and
   a digest of the lines it holds now; what differs is read whole.
 - The comparison of files and database sends the bodies up and lets the database compare them, so a copy is never compared with a copy.

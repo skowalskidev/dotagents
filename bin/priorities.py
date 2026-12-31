@@ -39,7 +39,9 @@ import overview  # noqa: E402
 REASON = 100  # the line under a name, on a phone
 LINE = 120  # a source, a wait or a name: one line on a phone
 NAME = 60  # the name of a row made from his words; the page has all of them
-READ = "select coalesce(json_agg(r order by r.n), '[]') from config.task_ranked r;"
+# The rows in their order, and before them the one number that a new row changes in all others: so a write brings one row to each machine, not all.
+READ = """with one as materialized (select n, facts_n, to_jsonb(r) - 'n' - 'facts_n' as facts from config.task_ranked r)
+  select json_agg(x.part order by x.n) from (select 0 as n, coalesce(jsonb_agg(facts_n order by n), '[]') as part from one union all select n, facts from one) x;"""
 HIS = ("ok", "move")  # who gave a row its place: he agreed to the list, he moved it; "lead" is the third
 FAULTS = "config-repair"  # what the config's own checks found: they take these themselves
 
@@ -51,7 +53,8 @@ def read(cwd):
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
 
     def ranked(profile):  # the two empty fields: this version can run minutes before its SQL file does
-        return [{"before": None, "over": [], **r, "profile": profile} for r in db.if_changed(profile, db.login_for(profile), READ)]
+        places, *rows = db.if_changed(profile, db.login_for(profile), READ)
+        return [{"before": None, "over": [], **r, "facts_n": n, "profile": profile} for r, n in zip(rows, places, strict=True)]
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
         lists = list(many.map(ranked, profiles))
     rows = joined(lists)
