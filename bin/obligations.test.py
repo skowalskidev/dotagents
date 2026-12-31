@@ -8,6 +8,7 @@ import re
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 os.environ["AGENT_MACHINE_HEALTH"] = "off"  # never launch fleet work from offline fixtures
 os.environ["AGENT_DELEGATED_WORKER"] = "0"  # exercise Stop regardless of the test runner's role
@@ -1896,6 +1897,13 @@ with tempfile.TemporaryDirectory() as case:
     ob.queue_context(root,"native","adapter",["timeout"])
     check(ob.pending_context(root,"native")=="timeout" and ob.pending_context(root,"native")=="",
           "adapter diagnostic is delivered once at next intake")
+# What a chat is told of its rows: its own and the newest first; one that another terminal has for a later day is that one's alone.
+rows = [dict(id="old", owner="t5", since=10), dict(id="lead", owner="orchestrator", since=90), dict(id="new", owner="t5", since=50),
+        dict(id="later", owner="t9 export", since=95, due=2000), dict(id="late", owner="t9", since=20, due=900, late="past its deadline"),
+        dict(id="mine", owner="t9", since=30, session="s", due=900)]
+with patch.object(ob, "handed_rows", return_value=rows):
+    seen = [r["id"] for r in ob.to_tell(SimpleNamespace(terminal="t5", sid="s", now=1000))]
+    check(seen == ["new", "mine", "old", "lead", "late"], f"rows told in another order: {seen}")
 # Fast durable ledger append on the native dispatcher path, with the same privacy and authority boundaries.
 with tempfile.TemporaryDirectory() as tmp:
     import intent_intake as intake

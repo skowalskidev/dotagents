@@ -28,6 +28,7 @@ SAVE_PATIENCE = 2
 # Claude Code shows a hook's context whole up to 10,000 characters and a 2,000 character preview past it
 # (code.claude.com/docs/en/hooks); the config change notice takes only what the other contexts leave.
 CONTEXT_ROOM = 9500
+AFTER_READY = 1500  # of it, for what dispatch adds behind the saved bundle: a quota notice, the day's line, the reply shape
 
 
 def _directory(producer, payload, create=True):
@@ -53,7 +54,18 @@ def _locked(path, patience=0):
         time.sleep(.02)
 
 
-def _take(directory):
+def _cut(text, room):
+    """(what fits, the rest), cut between two lines; a line longer than a whole message is cut inside it."""
+    if len(text) <= room:
+        return text, ''
+    at = text.rfind('\n', 0, room + 1)
+    if at <= 0:
+        at = room if room >= CONTEXT_ROOM - AFTER_READY else 0
+    return text[:at].rstrip('\n'), text[at:].lstrip('\n')
+
+
+def _take(directory, room=MAX_OUTPUT):
+    """What waits for this message, `room` characters of it at most; the rest stays for the next one."""
     fd = _locked(directory / "context.lock")
     if fd is None:
         return ""
@@ -64,7 +76,12 @@ def _take(directory):
             texts = value if isinstance(value, list) else [value['hookSpecificOutput']['additionalContext']]
             chosen = []
             while texts and len(context_only('\n\n'.join(chosen + texts[:1])).encode()) <= MAX_OUTPUT:
-                chosen.append(texts.pop(0))
+                part, texts[0] = _cut(texts[0], room)
+                chosen += [part] * bool(part)
+                room -= len(part) + 2
+                if texts[0]:
+                    break
+                texts.pop(0)
             if texts:
                 _write_pending(directory, texts)
             else:
@@ -142,11 +159,11 @@ def stage_ready(producer, payload, text):
     _save(_directory(producer, payload), text)
 
 
-def take_ready(producer, payload):
+def take_ready(producer, payload, room=MAX_OUTPUT):
     """Consume a producer's completed context without starting work or creating empty state."""
     try:
         directory = _directory(producer, payload, create=False)
-        return _take(directory) if (directory / "context").is_file() else ""
+        return _take(directory, room) if (directory / "context").is_file() else ""
     except OSError:
         return ""
 
@@ -481,7 +498,7 @@ def dispatch(payload, hand_over=lambda payload, output, late: None):
     receipt = None
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1' and os.environ.get('AGENT_CLAUDE_FIRST_TASK'):
         receipt = [sys.executable, __file__, 'first-task-receipt']
-    ready = take_ready('advisory-bundle', payload)
+    ready = take_ready('advisory-bundle', payload, max(0, CONTEXT_ROOM - AFTER_READY - len('\n\n'.join(contexts))))
     behind.append(lambda: stage_ready('advisory-bundle', payload, deferred_context(
         'advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30, after_save_argv=receipt)))
     if os.environ.get('AGENT_DELEGATED_WORKER') != '1' and (Path(__file__).resolve().parent / 'decision_ledger.py').exists():

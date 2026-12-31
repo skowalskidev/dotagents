@@ -4363,7 +4363,7 @@ def main(argv: list) -> int:
                 bind(root, prs) if any(
                     d["status"] == "pending" and not d["pr"] and d["action"] == "merge"
                     for d in replay(root).values()) else None
-                from obligations import quiet_context
+                from obligations import quiet_context, said_to
                 sid = str(payload.get("session_id") or "")
                 follow_queue(root,sid,prs,deadline)
                 lost = []
@@ -4397,18 +4397,19 @@ def main(argv: list) -> int:
                 out = quiet_context(root,sid,"decisions",rows)
                 if out:
                     print(json.dumps({"hookSpecificOutput":{"hookEventName":event,"additionalContext":out}}))
+                told = said_to(root, sid, "decisions")  # not `out`: a background pass can end before anybody has read that
                 for d, line in ended:
-                    if line in out:
+                    if line in told:
                         append(root, {"t": "lapse-shown", "id": d["id"]})
                 for e in noted:
-                    if e["line"] in out:
+                    if e["line"] in told:
                         append(root, {"t": "stop-note-shown", "id": e["id"]})
                 for e, line in refused:
-                    if line in out:
+                    if line in told:
                         append(root, {"t": "unproven-shown", "id": e["id"]})
-                replaced_told(root, [ident for ident, line in unclosed if line in out])
+                replaced_told(root, [ident for ident, line in unclosed if line in told])
                 for d in classes:
-                    if surface_text([d],root=root,heads=heads) in out:
+                    if surface_text([d]) in told:
                         append(root,dict(t="standing-surfaced",id=d["id"],pr=d["pr"],head=d["head"]))
                 finish_class_page(root,cursor)
                 sync_in_background(root)

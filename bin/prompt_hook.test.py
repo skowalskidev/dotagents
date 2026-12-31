@@ -327,21 +327,43 @@ class PromptBudget(unittest.TestCase):
             with patch.object(obligations, '_root', return_value=self.home):
                 obligations.queue_context(self.home, chat, 'fleet', ['a second machine is full'])
                 obligations.quiet_context(self.home, chat, 'landing', ['never came'])
-                self.assertEqual(obligations.told_lines(1), (3, 1, 1, {chat[:8]: 1}))
+                self.assertEqual(obligations.told_lines(1), (3, 1, 1, 0, {chat[:8]: 1}))
 
-    def test_a_list_too_long_for_one_message_comes_in_parts(self):
+    def test_a_list_too_long_for_one_message_is_counted(self):
         """381 KB for one chat were dropped whole and marked as told (31 Dec 2026)."""
         import obligations
-        offered, rows = self.home / 'offered', [(str(n), f'{n} ' + 'x' * 50) for n in range(10)]
-        offered.mkdir()
-        env = dict(AGENT_QUIET_CONTEXT_STATE=str(self.home / 'quiet'), AGENT_PROMPT_OFFERED=str(offered), AGENT_PROMPT_CHAT='fixture')
-        parts = []
-        with patch.dict(os.environ, env), patch.object(obligations, 'GIVEN_AT_ONCE', 220):
-            while (part := obligations.quiet_context(self.home, 'fixture', 'rows', rows)) and len(parts) < 9:
-                obligations.mark_told(obligations.offered(offered))
-                parts.append(part.splitlines())
-        self.assertEqual([len(part) for part in parts], [4, 4, 2])
-        self.assertEqual(sum(parts, []), [text for _, text in rows])
+        rows = {str(n): f'{n} ' + 'x' * 50 for n in range(10)}
+
+        def said():
+            return obligations.quiet_context(self.home, 'fixture', 'rows', list(rows.items()), rest='the list').splitlines()
+
+        with patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=str(self.home / 'quiet')), patch.object(obligations, 'SAID_AT_ONCE', 220):
+            self.assertEqual(said(), [rows[str(n)] for n in range(4)] + ['and 6 more rows, `the list` lists them'])
+            self.assertEqual(said(), [], 'neither the rows bit by bit nor the number again')
+            rows['7'] = 'its date moved'
+            self.assertEqual(said(), ['its date moved'], 'a counted row whose text changes')
+            now = time.time()
+            with patch('time.time', return_value=now + 86401):
+                self.assertEqual(said(), ['and 5 more rows, `the list` lists them'], 'the number once a day')
+            for n in (4, 5, 6, 8, 9):
+                del rows[str(n)]
+            self.assertEqual(said(), [])
+            self.assertEqual(list((self.home / 'quiet').rglob('*.counted')), [])
+
+    def test_one_message_never_outgrows_what_the_host_shows(self):
+        """Past 10,000 characters the chat gets a preview of 2,000 and a file nobody is asked to read."""
+        folder, lines = prompt_hook._directory('advisory-bundle', self.payload), [f'{n} ' + 'y' * 480 for n in range(40)]
+        prompt_hook._save(folder, '\n'.join(lines[:30]))
+        prompt_hook._save(folder, '\n'.join(lines[30:]))
+        came = []
+        with patch.object(prompt_hook, 'catalog', return_value=[]), patch.object(prompt_hook, 'deferred_context', lambda *a, **k: ''):
+            for _ in range(5):
+                text = prompt_hook._text(prompt_hook.dispatch(self.payload))
+                self.assertLessEqual(len(text), prompt_hook.CONTEXT_ROOM)
+                came.append([line for line in text.split('\n') if line in lines])
+        self.assertEqual(sum(came, []), lines)
+        self.assertGreater(len(came[0]), 10)
+        self.assertEqual(prompt_hook._cut('z' * 20000, prompt_hook.CONTEXT_ROOM)[0], 'z' * prompt_hook.CONTEXT_ROOM)
 
     def test_a_handler_ended_at_its_limit_gave_nothing_out(self):
         import obligations
