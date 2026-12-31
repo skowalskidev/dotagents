@@ -567,7 +567,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    once: `sudo` without a password on machines that only run agents (whoever takes over an agent there owns that machine, so no
    customers' data, no key that changes production and no private logins belong on it), their
    [key to the tailnet that never ends](https://tailscale.com/kb/1028/key-expiry), a [tag](https://tailscale.com/docs/features/tags) that stops them from
-   reaching the human's other devices, and a narrow database key on each machine that holds one. Each is one paste or one password; a guard that agents want looser is never asked about. `--check` says what is missing and changes no setting. After it routine work runs without them. What still needs them some day: a Claude login on each
+   reaching the human's other devices, one login for the shared work database on each agent machine, and a narrow database key on each machine that holds one. Each is one paste, one yes or one password; a guard that agents want looser is never asked about. `--check` says what is missing and changes no setting. After it routine work runs without them. What still needs them some day: a Claude login on each
    machine and their own computer's key to the tailnet, all named in one message 30 days before (`bin/login_ends.py list`), and
    the disk password after their own computer restarts. **Lock a machine out:** the [Machines page](https://login.tailscale.com/admin/machines), its three
    dots, Remove: [it loses every connection at once](https://tailscale.com/docs/features/access-control/device-management/how-to/remove). Then end its logins in

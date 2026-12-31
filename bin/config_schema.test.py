@@ -287,17 +287,6 @@ class Built(unittest.TestCase):
         read = f"select config.message_read('{note}', 2)"
         self.assertEqual((self.ok("bob", read), self.ok("bob", read)), ("t", "f"))
 
-    def test_a_message_to_a_role_stands_there_once_until_its_holder_has_it(self):
-        call = f"select config.role_message('{ID % 131}', 'checks', 't5 on box', 'the plan is wrong', now()%s)"
-        waits = f"select count(*) from config.message where role = 'checks' and read_at is null and id = '{ID % 131}'"
-        self.ok("ann", call % "")
-        self.ok("ann", call % "")
-        self.assertEqual(self.ok("bob", waits), "1")
-        self.ok("bob", call % ", timestamptz '2026-12-31 07:00Z'")
-        self.ok("bob", call % ", now()")
-        self.assertEqual(self.ok("ann", f"select read_at = '2026-12-31 07:00Z' from config.message where id = '{ID % 131}'"), "t")
-        self.assertEqual(self.ok("ann", "select count(*) from config.message_take()"), "0", "no terminal's own message")
-
     def test_only_the_hook_writes_words_and_nobody_changes_them(self):
         ask = self.ask(140)
         self.refused("ann", "insert into config.ask (said_at, words, session, signature) values (now(), 'fake', 's', 'x')", "42501")

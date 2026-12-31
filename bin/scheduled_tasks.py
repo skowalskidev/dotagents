@@ -41,7 +41,6 @@ import select
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import uuid
 from pathlib import Path
@@ -705,51 +704,6 @@ def lost_messages(root, sid):
     return ()
 
 
-def relay_on_mark(alive=lambda: True, popen=subprocess.Popen, run=subprocess.run, clock=time.monotonic):
-    """A text that did not get through is marked on its sender's terminal, and `hc events` names each new mark of every machine at once: the
-    hand-over runs then, and again while a text waits for its reader. The mark only wakes it; the text is read where it lies, and the
-    five-minute reading finds what a broken line missed."""
-    import worker_liveness as wl
-    events, line, seen, due = None, b'', {}, None
-    try:
-        while alive():
-            if events is None:
-                events = popen(['hc','events','--json','--label',wl.LOST+'=1'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
-            if select.select([events.stdout],[],[],60 if due is None else min(60,max(0,due-clock())))[0]:
-                chunk = os.read(events.stdout.fileno(),1<<16)
-                if not chunk:  # Herdr restarted: a new line, whose first answer lists every mark
-                    events.kill()
-                    events.wait()
-                    events, line = None, b''
-                    time.sleep(5)
-                    continue
-                *whole, line = (line+chunk).split(b'\n')
-                for told in map(json.loads,filter(None,whole)):
-                    event = told.get('params') or {}
-                    marks = [(t.get('address'),t.get('labels') or {}) for t in told.get('terminals') or ()]
-                    if event.get('type')=='labels':
-                        marks.append((event.get('terminal'),(event.get('data') or {}).get('labels') or {}))
-                    for address, labels in marks:
-                        if labels.get(wl.LOST)=='1' and seen.get(address)!=(mark:=labels.get(wl.LOST_AT)):
-                            seen[address], due = mark, clock()
-            if due is not None and clock()>=due:
-                out = run([sys.executable,str(Path(__file__).with_name('session-reaper.py')),'relay-lost'],stdin=subprocess.DEVNULL,
-                          capture_output=True,text=True,timeout=300).stdout
-                again = 10 if '"skipped"' in out else json.loads(out or '{}').get('again_s')
-                due = again and clock()+again
-    finally:
-        if events:
-            events.kill()
-
-
-def keep_relaying(alive):
-    while alive():
-        try:
-            relay_on_mark(alive)
-        except (OSError,ValueError,AttributeError,subprocess.SubprocessError):
-            time.sleep(30)  # the five-minute reading goes on meanwhile
-
-
 def fleet_command(cmd, root, sid):
     import machine_allocator as alloc
     import prompt_hook
@@ -849,7 +803,6 @@ def fleet_command(cmd, root, sid):
                 return
             if select.select([wake],[],[],delay)[0]:
                 os.read(wake,4096)
-        threading.Thread(target=keep_relaying,args=(alive,),daemon=True).start()
         try:
             scheduled_slots(state['epoch'],state['interval_s'],alive,
                             lambda due: fleet_tick(root,sid,state,due), sleep=wait_or_event)

@@ -11,7 +11,7 @@ DO coordinate only the named area in your brief. A named project area opens for 
 
 DO prove the native Orchestrator parent at startup and use `--outlive-parent` so handover cannot kill the service or strand workers. Keep that immutable birth parent for ancestry; resolve reports to the current profile Orchestrator by role at send time. Never create another Sub-orchestrator; workers cannot create one. Dispatch implementation through `bin/worker_launch.py` and the existing provider, placement, boundary and native permission rules. Keep one scope per session and work data out of the public config repo.
 
-DO start your area's workers yourself, so you are their parent: their briefs name your role, so a successor of yours gets their reports too (the launcher writes that line). A worker the Orchestrator started for your area is the exception and says so. WHY: a server reaches only the Mac terminals that started one on it.
+DO start your area's workers yourself, so you are their parent: their briefs and reports name your terminal, never the Orchestrator's (the launcher writes that line). A worker the Orchestrator started for your area is the exception and says so. WHY: a server reaches only the Mac terminals that started one on it.
 
 DO act on every row your hooks and alerts hand you (your area's rows, a merged PR's live check, `QUEUE NEXT`) and record its owner or proof on the row (`obligations.py block <id> "<next step>" --owner <terminal>` or `close`). A row you were told and leave unchanged for 30 minutes goes up to the Orchestrator.
 

@@ -77,6 +77,8 @@ The browser sign-in gives a key that opens every project of the account ([Supaba
 
 1. `config_db_setup.py own-logins <profile> mac` on the machine that holds the owner's password; `own-logins <profile> <name> --on <ssh name>` for each other one.
    The passwords go there through ssh. A machine's new logins replace the shared ones on it at once.
+   A machine that somebody else administers, or whose disk is not encrypted, gets `--only worker`: messages and tasks go straight to the database, and what
+   the other logins do stays with the human's own machine. That is the step the human says yes to in `dotfiles/set-up-once.py`; an agent does not run it.
 2. When each machine has its own: `config_db_setup.py retire-shared <profile>`.
 
 A row then says which machine wrote it, and `config.agent_retire('worker_<name>')` and its siblings lock out one lost machine alone.
@@ -272,7 +274,7 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 |---|---|---|
 | `evidence` | the suite's result on each landed commit | after each landing |
 | `kpi_reading` | the ten KPIs of the last two recorded days; the count of each hourly check | each night; when a count changes |
-| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out. No program reads those back. A row with a `role` is no copy but the message itself (`references/parallelization.md` § Agent roles) | a copy: kept with each `hc send`, sent by the hourly check; one to a role: at once, read once at the mark of its sender's terminal, so nobody asks the database in a loop |
+| `message` | who told whom what, up to 2,000 characters, for a profile that is on in `items`; one that names another profile's work stays out. No program reads it back | kept with each `hc send`, sent by the hourly check |
 | `trial` | one running trial of the config | `bin/config_repair.py` |
 
 `config_feed.py week` sets yesterday's ten beside the seven days before.

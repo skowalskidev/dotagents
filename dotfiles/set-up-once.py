@@ -6,7 +6,7 @@
   set-up-once.py --looser  switch on looser guards that agents built and tested; never part of the sitting, nothing waits for it
 
 Steps: each agent machine gives its own user `sudo` without a password and keeps its key to the tailnet for good and may start no connection to the human's other devices (machines
-that only do agents' work, never this one), and each config database gets a key for its own project alone.
+that only do agents' work, never this one) and gets one login for the shared work database, and each config database gets a key for its own project alone.
 Only what a person alone can do stands here. A guard is no question: it stays as it is, and agents may not loosen one
 (bin/nightly_landing.py). Whatever has a best answer by KPIS.md the agents take themselves.
 Each step is one thing to paste or type here; this program does the rest. Run it in a terminal of your own: it stops when
@@ -67,7 +67,8 @@ def ssh(machine, command, tty=False, send=None):
 
 
 def workers():
-    return [m for m in machine_allocator.read_registry()["machines"] if not m.get("local") and m.get("ssh") and m.get("state") == "ready"]
+    """Every agent machine, a new one too: it is ready only after these steps."""
+    return [m for m in machine_allocator.read_registry()["machines"] if not m.get("local") and m.get("ssh") and m.get("state") in ("ready", "setup")]
 
 
 def rights_missing(machine):
@@ -317,6 +318,22 @@ def timer(machine):
     return "" if got["state"] in ("running", "skip") else f"the hourly cleanup is off: {got['why']}"
 
 
+def no_database(machine, profile):
+    done = ssh(machine, f"python3 ~/.agents/bin/config_db_setup.py check {profile}")
+    if done.returncode == 255:
+        return "the machine does not answer"
+    return "" if f"PASS  {profile}: each login connects" in done.stdout else "its agents can't reach the shared work database"
+
+
+def database_login(machine, profile):
+    """The worker's login alone: enough for its messages and tasks. The whole set of a machine of the human's own: config_db_setup.py own-logins."""
+    name = re.sub("[^a-z0-9]", "", machine["name"].lower())[:16]
+    print(f"This makes one login, worker_{name}, and puts it on {machine['name']}: its agents read and write the shared records of {profile} there.\n"
+          "It does not put there: the login for your own typed words, the one that deletes old rows, the owner's password, the account's key.")
+    if input("Your part: type yes. Enter alone leaves it for later: ").strip().lower() == "yes":
+        database.own_logins(profile, name, machine["name"], ["worker"])
+
+
 def github():
     done = subprocess.run(["gh", "api", "user", "--silent"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     return "" if not done.returncode else "agents can't use GitHub here"
@@ -328,12 +345,15 @@ def nothing():
 
 def steps():
     """[(name, what is missing or '', do it)]. The last ones are what agents asked a person for in the weeks before: each is tried without one."""
-    out = []
+    out, known = [], boundaries.profiles()
     for m in workers():
         out.append((f"{m['name']}: agents may install what they need", lambda m=m: rights_missing(m), lambda m=m: give_rights(m)))
         out.append((f"{m['name']}: it can't reach your other devices by itself", lambda m=m: reaches_others(m), lambda m=m: limit(m)))
         out.append((f"{m['name']}: its key to the other machines never ends", lambda m=m: key_ends(m), lambda m=m: stop_the_end(m)))
-    for profile in boundaries.profiles():
+        for p in known:  # only the databases of the work this machine takes
+            if p in database.services() and known[p]["class"] in {s["boundary"] for s in m.get("subscriptions") or []}:
+                out.append((f"{m['name']}: its agents share the database of {p}", lambda m=m, p=p: no_database(m, p), lambda m=m, p=p: database_login(m, p)))
+    for profile in known:
         if profile in database.services():
             out.append((f"{profile}: the database key opens the config's project alone", lambda p=profile: wide_key(p), lambda p=profile: narrow_key(p)))
     out += [(f"{m['name']}: its hourly cleanup starts by itself", lambda m=m: timer(m), nothing) for m in workers()]
