@@ -1059,8 +1059,8 @@ Unknown CI stays unknown. Green CI alone never proves ready: use `--evidence <lo
 keyed by PR number with `head`, `owner`, `ready`, `gate`, `merging`, `blocked_reason`, `decision` or
 `remaining`; readiness needs the current head, landing gate PASS and passing checks. Without proof,
 name the remaining verification and owner. Group by substantive state, never GitHub's base status;
-put routine base refresh only in an ending `(needs main merge at merge time)` FYI. A status request
-grants no merge permission; the merge flow still refreshes the base and runs its required new-head checks.
+put routine base refresh only in an ending `(joins on your word)` FYI. A status request
+grants no merge permission; the merge flow joins main after his word and runs its required new-head checks.
 
 **DO derive the reply from that inventory and verify the final draft before sending:**
 `python3 ~/.agents/bin/pr_status.py --snapshot <local-json> --verify-answer <draft-file>`.
@@ -1097,8 +1097,8 @@ The pointer lives in `rules/communication.md` § For anything you write. This se
 decision, being built with what remains, or blocked with the real reason and owner. Bringing main in
 is the routine last step, never a primary state or a task for Simon. Do not group a PR under
 `Needs main brought in`, `behind main`, `conflicts with main` or `DIRTY`. A gated, CI-passing PR stays
-`ready (needs main merge at merge time)` when its base needs refresh. Put that FYI at the end only.
-Keep the merge-time base refresh and all required checks; the status wording skips none of them.
+`ready (joins on your word)` when it is behind or in conflict. Put that FYI at the end only.
+The one join and all required checks come after his word; the status wording skips none of them.
 TEST: `bin/pr_status.test.py` renders a DIRTY, conflicting but gated PR as ready with the ending FYI,
 while keeping actual missing decisions, failed CI and provider access as substantive work or blockers.
 
