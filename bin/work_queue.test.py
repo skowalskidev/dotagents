@@ -1403,6 +1403,59 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(kept.get('asked_by'), asked.get('asked_by'), why + ': the row lost its caller')
             self.assertFalse({'asked_at', 'told_late'} & set(kept), why + ': a late message would still be owed')
 
+    def test_a_job_a_lead_wrote_starts_by_itself_and_reports_to_that_lead(self):
+        """31 Dec 2026: a job queued with its lead as owner was left out of every pass without a word, while two machines had room."""
+        import boundaries
+        mine = boundaries.profile_of('git@example.test:team/test.git', self.row['cwd'])
+        fleet = [dict(address=a, parent=p, name='', state='live', status='working', agent='claude-code', labels=dict(role=role, scope='project', profile=mine, **more)) for a, p, role, more in (
+            ('t1', None, 'orchestrator', {}), ('t10', 't1', 'sub-orchestrator', dict(area='checks')), ('t11', 't1', 'reviewer', {}), ('t12', 't10', 'worker', {}))]
+        roles = {t['address']: t['labels'] for t in fleet}
+        for n, (owner, starts, told) in enumerate((('t1', True, 't1'), ('t10 checks', True, 't10'), ('t11', True, None), ('orchestrator', True, None),
+                                                   ('t12', False, 't12'), ('t99', False, 't99'))):
+            row = dict(self.row, state='queued', worker=None, decision_id=None, label='lead row %d' % n, machine=None, owner=owner, discovery_hold=None)
+            wq.write([row])
+            with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)), patch.object(wq.alloc, 'log_rows') as log:
+                result, started = self.start_by_itself('lead%d' % n, clock=True, terms=fleet, labels=roles, run=wq.cmd_reconcile)
+            kept, line = wq.alloc.read_parked()[0], next(r for c in log.call_args_list for r in c.args[0] if r.get('t') == 'queue-reconcile-result')
+            self.assertEqual(bool(started), starts, (owner, line))
+            if starts:
+                if told:
+                    self.assertEqual(self.asked_for[0].report_to['address'], told, owner)
+                self.assertNotIn('left_out', line)
+            else:
+                why = f'its owner {told} goes on with it'
+                self.assertEqual((line['left_out'], kept['left_out']), ({why: [row['label']]}, why), owner)
+                self.assertEqual(wq.left_out_line([kept]), f'LEFT OUT: 1: {why} ({row["label"]})')
+
+    def test_a_row_left_out_says_why_and_a_held_or_offered_one_does_not(self):
+        rows = [dict(label='held', discovery_hold='x', left_out='old'), dict(label='far', cwd='/b'), dict(label='mine', boundary='personal'), dict(label='old', stalled_followup=True),
+                dict(label='gone', source_id='p/ob/1'), dict(label='offered'), dict(label='runs', state='running')]
+        for r in rows:
+            r.setdefault('state', 'queued')
+        got = wq.left_out(rows, [rows[5]], lambda r: r.get('cwd') != '/b', 'work', set())
+        self.assertEqual(list(got.values()), [['far'], ['mine'], ['old'], ['gone']])
+        self.assertEqual([r['label'] for r in rows if 'left_out' in r], ['far', 'mine', 'old', 'gone'])
+        self.assertFalse(wq.left_out_line([]))
+
+    def test_whoever_waits_for_the_queue_says_so(self):
+        """31 Dec 2026: a `park` stood 25 s without a word while a pass held the queue."""
+        import threading
+        out, inside = io.StringIO(), []
+        def wait():
+            with wq.queue_lock():
+                inside.append(1)
+        with patch.object(wq, 'LOCK_TELL_S', .3), patch('sys.stderr', out):
+            with wq.queue_lock():
+                other = threading.Thread(target=wait)
+                other.start()
+                other.join(1)
+                self.assertEqual((inside, out.getvalue().count('waits until it is free')), ([], 1))
+            other.join(5)
+            said = out.getvalue()
+            with wq.queue_lock():
+                pass
+        self.assertEqual((inside, out.getvalue()), ([1], said), 'a free queue says nothing')
+
     def test_a_claim_launched_by_hand_goes_to_the_lead_of_its_area_too(self):
         import argparse
         seen, leads = [], {'subs': {}, 'tops': []}
