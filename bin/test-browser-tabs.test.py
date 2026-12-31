@@ -321,6 +321,7 @@ def check_open_gives_one_labelled_window_per_persona() -> None:
     site = ThreadingHTTPServer(("127.0.0.1", 0), Site)
     threading.Thread(target=site.serve_forever, daemon=True).start()
     here = f"http://127.0.0.1:{site.server_port}"
+    # novm: `python3` starts this test, not the Mac's own; the closing browser still writes in the folder
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         browser = subprocess.Popen([chrome, "--headless=new", "--remote-debugging-port=0", "--no-first-run",
                                     # Playwright's own launch() default; Ubuntu refuses the sandbox to an unpacked browser. Only /one and /two open here.

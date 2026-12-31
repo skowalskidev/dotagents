@@ -21,6 +21,7 @@ Keys are repo-relative paths; the suite asserts that every one names a real file
 This is DATA, not logic — like skill_naming.py. Add a part here only when its low usage is genuinely
 expected; do not use it to silence a part that is simply broken.
 """
+from __future__ import annotations
 
 # Parts whose low or zero usage is warranted by design — safety / security / provenance / compliance.
 # The metrics report marks these "healthy-by-design" and never nominates them for a trigger fix or

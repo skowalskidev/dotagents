@@ -463,7 +463,7 @@ def mcp_of_claude(home, cwd):
 
 def mcp_of_codex(home, cwd):
     import agent_runtime
-    import tomllib
+    import tomllib  # novm: on 3.9 digest_of says unknown
     passed = [arg for arg in agent_runtime.overrides(Path(cwd or Path.home()))[0] if arg.startswith('mcp_servers.')]
     own = Path(home or Path.home() / '.codex') / 'config.toml'
     return [passed, tomllib.loads(own.read_text()).get('mcp_servers') if own.exists() else {}]
