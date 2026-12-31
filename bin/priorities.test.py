@@ -2,6 +2,7 @@
 """Tests for bin/priorities.py: how his words move rows, what he reads, and which rows lack a fact. No database is asked; the order itself is
 tested where it is made, in bin/config_schema_faults.test.py Priorities."""
 import argparse
+import contextlib
 import datetime as dt
 import os
 from pathlib import Path
@@ -77,7 +78,7 @@ class WhatHeTypes(unittest.TestCase):
         if what == "task_place":
             self.top = pr.json.loads(said["rows"])[0]["id"]
         elif "title" in facts:
-            self.list.append(row(said["ref"], title=facts["title"], n=len(self.list) + 1))
+            self.list.append(row(said["ref"], title=facts["title"], waits_for=facts.get("waits_for", ""), n=len(self.list) + 1))
         elif "status" in facts:
             self.list = [r for r in self.list if r["ref"] != said["ref"]]
 
@@ -92,16 +93,39 @@ class WhatHeTypes(unittest.TestCase):
         pr.remind(self.root, lambda _, text: self.told.append(text), now)
         return [line[2:] for text in self.told for line in text.split("\n") if line.startswith("- ")]
 
-    def test_only_plain_work_gets_a_place_and_a_command(self):
+    def test_only_plain_work_gets_a_command_and_the_rest_waits_for_its_lead(self):
         for n, (text, does) in enumerate((("pay the invoice", "pays"), ("send this to Ann", "writes"), ("delete the old accounts", "deletes"), ("give Ann access to the repo", "access"), ("rotate the api key", "access"),
                                           ("refund the last customer", "pays"), ("push it live", "live"), ("squash #12 into main", "merges"))):
             self.assertIsNone(self.ob.typed_words(self.types(n, text, does, "work")), text)
         login = self.types(20, "fix the login page", "work")
         pr.enlist(self.root)
-        self.assertEqual(([r["ref"] for r in self.list], self.ob.typed_words(login)), (["ob " + login], "fix the login page"))
+        self.assertEqual(([(r["title"], r["waits_for"]) for r in self.list], self.ob.typed_words(login)), ([
+            ("pay the invoice", "its lead: a payment needs your yes"), ("send this to Ann", "its lead: a message to people needs your yes"), ("delete the old accounts", "its lead: a deletion needs your yes"),
+            ("give Ann access to the repo", "its lead: access needs your yes"), ("rotate the api key", "its lead: access needs your yes"), ("refund the last customer", "its lead: a payment needs your yes"),
+            ("push it live", "its lead: a step in production needs your yes"), ("squash #12 into main", "its lead: a merge needs your yes"), ("fix the login page", pr.NOBODY)], "fix the login page"))
         lines = self.lines()
-        self.assertEqual((len(lines), [line for line in lines if "park --state" in line]), (9, lines[:1]))
-        self.assertIn(login, lines[0])
+        self.assertEqual((len(lines), [line for line in lines if "park --state" in line]), (9, lines[8:]))
+        self.assertIn(login, lines[8])
+
+    def test_three_asks_in_one_message_give_three_rows_and_the_message_to_people_has_no_command(self):
+        """31 Dec 2026: the third of three got no row, so to its lead it looked lost."""
+        text = "set the new machine up once, make that the default, then update the message you sent to Ann"
+        ident, parts = self.ob.write_message(self.root, "s", self.at, text), text.split(", ")
+        self.ob.write_parts(self.root, ident, [dict(quote=q, ask=q, type="do", prs=[], does=does) for q, does in zip(parts, (["work"], ["work"], ["work", "writes", "others"]))])
+        pr.enlist(self.root)
+        self.assertEqual([r["waits_for"] for r in self.list], [pr.NOBODY, pr.NOBODY, "its lead: a message to people needs your yes"])
+        self.assertEqual((["--typed" in line for line in self.lines()], self.ob.typed_words(ident + "-3")), ([True, True, False], None))
+        self.assertEqual(pr.shortly(dict(self.list[2], usd_week=0, hours_left=None), NOW), "No sales effect. Waits for its lead: a message to people needs your yes.")
+
+    def test_what_its_lead_judges_goes_on_top_when_he_says_so_and_is_what_this_means(self):
+        ann = self.types(0, "text Ann first", "writes", first=True)
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "ob " + ann)
+        self.types(5, "fix the login page", "work")
+        bob = self.types(10, "text Bob the news", "writes")
+        self.types(20, "this first", first=True)
+        pr.enlist(self.root)
+        self.assertEqual(self.top, "ob " + bob)
 
     def test_a_send_nobody_confirmed_counts_as_told(self):
         self.types(0, "fix the login page", "work")
@@ -151,7 +175,9 @@ class WhatHeTypes(unittest.TestCase):
         menu = self.types(2, "#12 needs a nicer menu somehow, top priority", "work", "unclear", first=True, prs=[12])
         self.types(3, "#12 first", first=True, prs=[12])
         pr.enlist(self.root)
-        self.assertEqual((self.top, [ident in line and "Is it work" in line for ident, line in zip((slow, menu), self.lines())], len(self.lines(time.time() + 2 * pr.AGAIN_S))), ("#12", [True, True], 2))
+        lines = self.lines()
+        self.assertEqual((self.top, [any(ident in line and "Is it work" in line for line in lines) for ident in (slow, menu)], len(self.lines(time.time() + 2 * pr.AGAIN_S))), ("#12", [True, True], 2))
+        self.assertEqual([r["ref"] for r in self.list], ["#12", "ob " + menu], "a question has no row")
 
     def test_the_lead_hears_without_the_database(self):
         login = self.types(0, "fix the login page", "work")
@@ -195,6 +221,33 @@ class WhatHeTypes(unittest.TestCase):
 
 
 class Reads(unittest.TestCase):
+    def test_he_never_sees_our_id_of_his_words(self):
+        """31 Dec 2026: a row the lead had named with --title still showed "ob work-ask-..." on his phone."""
+        long = "Fix the setup, so that the next machine is done in one go; then nobody has to do anything by hand again."
+        lists = [[row("ob w-1", title=long, member="", blocks=["ob w-2"]), row("ob w-2", title="Add a dark theme.", member="Dark pages at night.", after=["ob w-1", "ob w-9"], parent="ob w-1", place=2, placed_by="ok"), row("#12", blocks=["ob w-1"])]]
+        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "query", return_value=lists[0]), mock.patch.object(pr, "call", return_value=[]), \
+             mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch("record_sync.private", return_value=False):
+            rows = pr.read(".")
+            said = [pr.reply(rows, NOW), pr.page(rows, NOW), pr.set_facts(".", "ob w-1", {"title": "x"}), pr.set_facts(".", "ob w-1", {"status": "done"}), pr.order(".", "ok")]
+            for words in ("dark 1; dark 1", "nothing 2"):
+                with contextlib.suppress(ValueError):
+                    pr.order(".", words)
+            with self.assertRaises(ValueError) as several:
+                pr.find(rows, "ob")
+            with mock.patch.object(pr, "call") as wrote:
+                pr.set_facts(".", pr.name(rows[0]), {"parent": pr.name(rows[1]), "blocked_by": ["#7", pr.name(rows[1])]})
+            self.assertEqual((wrote.call_args[0][2]["ref"], pr.json.loads(wrote.call_args[0][2]["facts"])), (rows[0]["ref"], {"parent": rows[1]["ref"], "blocked_by": ["#7", rows[1]["ref"]]}), "the printed name is enough")
+        for text in (*said, str(several.exception)):
+            self.assertNotIn("ob w-", text)
+        one = {r["ref"]: r for r in rows}["ob w-1"]
+        self.assertEqual((pr.name(one), pr.line(one, NOW).split("\n")[0]), ("Fix the setup so that the next machine is done in one go\u2026", f"{one['n']}. `Fix the setup so that the next machine is done in one go\u2026`"))
+        self.assertIn("then nobody has to do anything by hand again", said[1])
+        self.assertEqual([r["ref"] for r, *_ in pr.moves(rows, f"{pr.name(one)} 2")], ["ob w-1"], "the name we show is one he can type back")
+        for title in ("Look at #12 (the menu): is it live?", "Read the numbers before the launch", "Check `the page` and then the menu, please"):
+            rows = pr.joined([[row("ob w-3", title=title), row("ob w-4", title="Look at the menu before the launch, then the page"), row("#12", member="A menu.")]])
+            self.assertEqual([(r["ref"], how, to) for r, how, to in pr.moves(rows, f"`{pr.name(next(r for r in rows if r['ref'] == 'ob w-3'))}` 2")], [("ob w-3", "to", 2)], title)
+        self.assertIn("`Add a dark theme` Dark pages at night.", said[0])
+
     def test_two_databases_make_one_list_and_each_keeps_its_order(self):
         rows = pr.joined([[row("a", usd_hour=9, facts_n=1), row("b", usd_hour=2, facts_n=2)], [row("c", usd_hour=5, facts_n=1), row("d", lane=2, usd_hour=1, facts_n=2)]])
         self.assertEqual([(r["n"], r["ref"]) for r in rows], [(1, "a"), (2, "c"), (3, "b"), (4, "d")])
@@ -206,6 +259,10 @@ class Reads(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, CONFIG_DB_STATE=home), mock.patch.object(pr.overview, "profiles_for", return_value=["own"]):
             with mock.patch.object(pr, "read", return_value=some("#12", "menu")):
                 self.assertEqual(pr.ranks(), {"o/r": {"#12": 1, "menu": 2}})
+            with mock.patch.object(pr, "read", return_value=[dict(row("ob w-1", title="Add a dark theme"), n=1)]):
+                self.assertEqual(pr.ranks(fresh_s=0), {"o/r": {"ob w-1": 1}}, "the queue finds its place by the id")
+            with mock.patch.object(pr, "read", return_value=some("#12", "menu")):
+                pr.ranks(fresh_s=0)
             with mock.patch.object(pr, "read", side_effect=pr.db.Away("gone")) as asked:
                 self.assertEqual(pr.ranks()["o/r"]["menu"], 2)
                 asked.assert_not_called()
