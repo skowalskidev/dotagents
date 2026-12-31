@@ -433,6 +433,11 @@ class Real(unittest.TestCase):
             with mock.patch.dict(os.environ, CONFIG_DB_LOGIN=name):
                 self.assertEqual(call(*ask)[0], 2, name)
 
+    def passwords(self, *users):
+        """As own-logins leaves them: each login of a machine of its own stands in its password file."""
+        with open(self.home / "pgpass", "a") as file:
+            file.writelines(f"127.0.0.1:*:*:{user}:x\n" for user in users)
+
     def test_a_pooler_user_keeps_its_project_part(self):
         path = self.home / "pg_service.conf"
         path.write_text(path.read_text().replace("user=ann", "user=ann.example"))
@@ -441,6 +446,7 @@ class Real(unittest.TestCase):
             self.assertEqual(db.login_for("personal"), "lead.example")
         self.assertEqual(db.login_for("personal", "cleanup"), "cleanup.example")
         path.write_text(path.read_text().replace("user=ann.example", "user=worker_mac.example"))
+        self.passwords("hook_mac.example", "hook_asus.example")
         self.assertEqual((db.login_for("personal", "hook"), db.login_for("personal", "hook_asus")), ("hook_mac.example", "hook_asus.example"))
 
     def test_writes_wait_while_the_server_is_away_and_arrive_once_in_order(self):
@@ -521,6 +527,7 @@ class Real(unittest.TestCase):
         db.keep(room, {"verb": "add", "what": "evidence", "values": {}, "login": "lead.example"})
         path = self.home / "pg_service.conf"
         path.write_text("\n".join("user=worker_mac.example" if line.startswith("user=") else line for line in path.read_text().splitlines()) + "\n")
+        self.passwords("lead_mac.example")
         with mock.patch.object(db, "query") as asked, mock.patch.object(db, "sql_for", return_value="select 1"):
             self.assertEqual(db.send_waiting("personal"), (1, []))
         self.assertEqual(asked.call_args.args[1], "lead_mac.example")
