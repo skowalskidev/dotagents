@@ -343,9 +343,10 @@ class OneRun(unittest.TestCase):
         for name, text in stubs.items():
             (t / "config" / name).write_text(text)
         self.commit(t / "config", "main")
-        (self.box / ".local/bin/npm").write_text('#!/bin/sh\necho "npm $1 in $(basename "$PWD")" >> "$HOME/ran"; mkdir node_modules\n')
-        (self.box / ".local/bin/claude").write_text("""#!/bin/sh\n[ -e "$HOME/signed-in" ] && echo '{"loggedIn": true, "email": "Bots@work.example"}'\n""")
-        (self.box / ".local/launchers").mkdir()  # before a codex of the machine that runs this test
+        # In the launchers' folder, which comes first: /usr/local/bin is before ~/.local/bin, so there the claude or npm of the machine that runs this test answered (31 Dec 2026).
+        (self.box / ".local/launchers").mkdir()
+        (self.box / ".local/launchers/npm").write_text('#!/bin/sh\n[ "$1" = ci ] || exit 0\necho "npm $1 in $(basename "$PWD")" >> "$HOME/ran"; mkdir node_modules\n')
+        (self.box / ".local/launchers/claude").write_text("""#!/bin/sh\n[ -e "$HOME/signed-in" ] && echo '{"loggedIn": true, "email": "Bots@work.example"}'\n""")
         (self.box / ".local/launchers/codex").write_text('#!/bin/sh\n[ -e "$HOME/codex-in" ] && echo "Logged in using ChatGPT"\n')
         (t / "bin/ssh").write_text(f'#!/bin/bash\ncd {self.box} && HOME={self.box} exec bash -c "${{@: -1}}"\n')
         for file in (*(t / "bin").iterdir(), *(self.box / ".local").rglob("*/*")):
