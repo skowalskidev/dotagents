@@ -291,7 +291,7 @@ def switch(profile, wanted):
         atomic_file.write_text(db.files() / "items", "".join(p + "\n" for p in rest), mode=0o600)
 
 
-def poke(hourly=False):
+def poke(hourly=False, profiles=None):
     """One pass in the background for each profile that is on. Never raises, never waits. A worker's own writes start none, so the hourly
     check of each machine does: a server had no other start, and what a worker wrote there never left it (28 Dec 2026)."""
     try:
@@ -299,7 +299,7 @@ def poke(hourly=False):
             return False
         if db.of_a_test():
             return False
-        for profile in on_for():
+        for profile in on_for() if profiles is None else profiles:
             subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "run", profile, "--poked"], stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return bool(on_for())
@@ -391,10 +391,44 @@ def look(profile, login, stores):
     return {row["store"]: (row["n"], asked[row["store"]], row["rows"]) for row in records.ask(profile, login, f"({' union all '.join(parts_)})")}
 
 
+LOOKED_S = 20  # as long a pass may go by the last look of bin/config_db_line.py
+
+
+def look_ahead(profile):
+    """The look for all programs here, in few bytes and little memory: only how far each list goes. A pass that has nothing but its own changes to
+    send need not ask then, and one is started when a list went on that this machine did not follow."""
+    asked = time.time()
+    named = " union all ".join(f"select {db.literal(s)} as store, (select coalesce(max(n), 0) from config.item where store = {db.literal(s)}) as n" for s in STORES)
+    there = {row["store"]: row["n"] for row in records.ask(profile, db.login_for(profile, "hook"), f"({named})")}
+    before = last_look(profile).get("n")
+    atomic_file.write_text(notes(profile, "looked"), json.dumps({"at": asked, "n": there}), mode=0o600)
+
+    def followed(store):
+        with contextlib.suppress(OSError, ValueError):
+            return int(notes(profile, store).with_suffix(".n").read_text()) == there[store]
+    if there != before and not all(map(followed, STORES)):
+        poke(hourly=True, profiles=[profile])
+
+
+def last_look(profile):
+    with contextlib.suppress(OSError, ValueError):
+        return json.loads(notes(profile, "looked").read_text(encoding="utf-8"))
+    return {}
+
+
+def looked(profile, stores):
+    """What that look says of these lists, in the form of look(): nothing new. None when it is old, or when a list stands elsewhere since."""
+    with contextlib.suppress(KeyError, TypeError):
+        last = last_look(profile)
+        if 0 <= time.time() - last["at"] < LOOKED_S and all(remembered(profile, store)["n"] == last["n"][store] for store in stores):
+            return {store: (last["n"][store], last["n"][store], []) for store in stores}
+    return None
+
+
 def run(profile, stores=STORES, as_it_is=False):
     """{store: (sent, taken from others, conflicts)}. One pass at a time; a second caller waits, so its own change goes too."""
     login, here, out, faults = db.login_for(profile, "hook"), records.me(), {}, []
-    found = look(profile, login, stores)
+    found = looked(profile, stores) or look(profile, login, stores)
     for store in stores:
         with open(notes(profile, store).with_suffix(".lock"), "a") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
@@ -417,6 +451,7 @@ def _one(profile, login, here, store, seen, found, as_it_is=False):
 
     def keep():  # a row that waits for its file is read again at the next pass
         atomic_file.write_text(notes(profile, store), json.dumps(dict(seen, n=start) if held else seen, ensure_ascii=False), mode=0o600)
+        atomic_file.write_text(notes(profile, store).with_suffix(".n"), str(start if held else seen["n"]), mode=0o600)
     if newest < seen["n"]:  # a database that went back to a backup has no row at that place, or another one: all of it is read again
         newest = records.ask(profile, login, f"(select coalesce(max(n), 0) as n from config.item where store = {db.literal(store)})")[0]["n"]  # asked anew: another pass may have gone on
         if newest < seen["n"]:
@@ -494,6 +529,12 @@ def _one(profile, login, here, store, seen, found, as_it_is=False):
             seen["sent"] = []
             keep()
         if not fresh:
+            if sent and not held:  # its own changes, read back while the connection is open: else the next pass opens one for them
+                back = list(after(profile, login, store, seen["n"], rows))
+                if back and all(row["home"] == here and (rows.get(row["id"]) or {}).get("rev") == row["rev"] for row in back):
+                    rows.update({row["id"]: row for row in back})
+                    seen["n"] = back[-1]["n"]
+                    keep()
             return sent, taken, clashes
     raise Stop(f"{len(fresh)} items changed again and again while they were sent: the next pass goes on")
 
@@ -585,6 +626,7 @@ def told(table):
     return "; ".join(f"{store}: " + (", ".join(f"{n} {what}" for what, n in sorted(row.items())) or "none") for store, row in table.items())
 
 
+@db.one_line()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)

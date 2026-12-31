@@ -35,9 +35,12 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import uuid
 
@@ -54,8 +57,10 @@ DRAIN_S = 10 * 60
 MESSAGES = {"message_send", "message_read"}
 LISTS = ("waiting", "messages")  # the folders of what has not gone out, in the order a drain takes them
 HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and the nightly clean-up; no variable picks them
-# What one connection costs on top of its answer: the pooler's TLS handshake is 3.5 kB (measured 29 Dec 2026), the login about 1 kB more.
-CONNECT_BYTES = 4500
+# What a question costs on top of its answer, measured at the pooler on 31 Dec 2026: 4.3 kB in a connection of its own, 3.5 kB of them the server's
+# certificates, and 90 bytes in one that is open already.
+CONNECT_BYTES, ASK_BYTES = 4320, 90
+QUIET_S = 120  # an open connection that was quiet for longer is not trusted with the next question
 RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour after a quiet night does not speak for a month
 STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
 PASSES_ON = {"query", "if_changed", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
@@ -204,7 +209,8 @@ def first_day(profile):
 
 
 def reads(profile, since):
-    """[(bytes, when, who)] of this machine since `since`. A line from before 29 Dec 2026 is a number alone: its file's month places it."""
+    """[(bytes, when, who)] of this machine since `since`, `~who` for a question in an open connection. A line from before 29 Dec 2026 is a number
+    alone: its file's month places it."""
     out = []
     for path in sorted((waiting_room(profile) / "traffic").glob("????-??")):
         if path.name < time.strftime("%Y-%m", time.gmtime(since)):
@@ -221,21 +227,25 @@ def reads(profile, since):
     return out
 
 
+def cost(row):
+    return row[0] + (ASK_BYTES if row[2].startswith("~") else CONNECT_BYTES)
+
+
 def forecast(profile, now=None):
     """What this machine has read since the plan's month started, what it reaches by its end at the rate of the last day, and the three
     askers that read the most in that day. Bytes, each call with what its connection cost."""
     now = now or time.time()
     start, end = month_of(now, first_day(profile))
     rows = reads(profile, start)
-    used = sum(size + CONNECT_BYTES for size, _, _ in rows)
+    used = sum(map(cost, rows))
     day = [row for row in rows if row[1] >= now - 86400]
     if day:
-        rate = sum(size + CONNECT_BYTES for size, _, _ in day) / max(now - min(at for _, at, _ in day), RATE_OVER_S)
+        rate = sum(map(cost, day)) / max(now - min(at for _, at, _ in day), RATE_OVER_S)
     else:
         rate = used / max(now - start, 86400)
     by = collections.Counter()
-    for size, _, who in day or rows:
-        by[who or "unnamed"] += size + CONNECT_BYTES
+    for row in day or rows:
+        by[row[2] or "unnamed"] += cost(row)
     return {"start": start, "end": end, "used": used, "month": used + rate * (end - now), "top": by.most_common(3)}
 
 
@@ -275,24 +285,95 @@ def answers(text):
     return out
 
 
+class Line:
+    """One psql that stays open for the next question. An error ends it, as it ends a call of its own, and the next question opens another."""
+    def __init__(self):
+        self.turn, self.psql, self.used, self.mark = threading.Lock(), None, 0, f"{uuid.uuid4().hex}\n"
+
+    def ask(self, command, env, sql, limit_s):
+        """(what subprocess.run would say, whether the connection was open already)."""
+        with self.turn:
+            if self.psql and (self.psql.poll() is not None or abs(time.time() - self.used) > QUIET_S):
+                self.close()
+            was_open, end = bool(self.psql), time.monotonic() + limit_s
+            if not was_open:
+                self.errors = tempfile.TemporaryFile()
+                self.psql = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, bufsize=0)
+                os.set_blocking(self.psql.stdin.fileno(), False)
+            left, out, mark = memoryview(f"{sql.rstrip().rstrip(chr(59))};\n\\echo {self.mark}".encode()), bytearray(), self.mark.encode()
+            while not out.endswith(mark):
+                reads_, writes, _ = select.select([self.psql.stdout], [self.psql.stdin] if left else [], [], max(0, end - time.monotonic()))
+                if not reads_ and not writes:
+                    self.close()
+                    raise subprocess.TimeoutExpired(command, limit_s)
+                if writes:
+                    try:
+                        left = left[os.write(self.psql.stdin.fileno(), left[:1 << 16]):]
+                    except BrokenPipeError:  # it ended: what it said is still to be read
+                        left = left[:0]
+                if reads_:
+                    some = os.read(self.psql.stdout.fileno(), 1 << 16)
+                    if not some:
+                        code = self.psql.wait()
+                        self.errors.seek(0)
+                        said = self.errors.read().decode("utf-8", "replace")
+                        self.close()
+                        return subprocess.CompletedProcess(command, code or 1, out.decode("utf-8", "replace"), said), was_open
+                    out += some
+            self.used = time.time()  # the other clock stands still while a Mac sleeps
+            return subprocess.CompletedProcess(command, 0, out[:-len(mark)].decode(), ""), was_open
+
+    def close(self):
+        if self.psql:
+            self.psql.kill()
+            self.psql.wait()
+            for stream in (self.psql.stdin, self.psql.stdout, self.errors):
+                with contextlib.suppress(OSError):
+                    stream.close()
+            self.psql = None
+
+
+LINES = None  # {(profile, login): Line} inside one_line()
+
+
+@contextlib.contextmanager
+def one_line():
+    """In here the questions of this program share one connection for each login: opening one costs more than most answers. For a program that asks
+    more than once and for a loop that goes on; the pages of Supabase and libpq say the same, one client for a program and not for a request."""
+    global LINES
+    if LINES is not None:  # a caller above holds them
+        yield
+        return
+    LINES = {}
+    try:
+        yield
+    finally:
+        lines, LINES = LINES, None
+        for line in lines.values():
+            line.close()
+
+
 def query(profile, login, sql, limit_s=ANSWER_S):
-    """The rows as a list. One short connection, no prepared statement: what the shared pooler allows. `sql` may be a list of statements that
-    each answer one JSON value: they run in this order, each committed for itself, and the answers come as a list. The first that fails ends
-    it, and the error's `done` says how many went through before."""
+    """The rows as a list. One short connection, or the open one inside one_line(), and no prepared statement: what the shared pooler allows. `sql`
+    may be a list of statements that each answer one JSON value: they run in this order, each committed for itself, and the answers come as a
+    list. The first that fails ends it, and the error's `done` says how many went through before."""
     several = isinstance(sql, list)
     sql = "\n".join(sql) if several else sql
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}  # a project's own PGHOST never applies
     env.update(PGSERVICEFILE=str(files() / "pg_service.conf"), PGPASSFILE=str(files() / "pgpass"),
                PGCONNECT_TIMEOUT=str(CONNECT_S), PGAPPNAME="config_db")
+    command = [psql_path(), "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", "-", f"service={profile} user={login}"]
+    lines, was_open = LINES, False
     try:
-        done = subprocess.run([psql_path(), "-X", "-q", "-A", "-t", "-w", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose",
-                               "-f", "-", f"service={profile} user={login}"],
-                              input=sql, env=env, capture_output=True, text=True, timeout=limit_s)
+        if lines is None:
+            done = subprocess.run(command, input=sql, env=env, capture_output=True, text=True, timeout=limit_s)
+        else:
+            done, was_open = lines.setdefault((profile, login), Line()).ask(command, env, sql, limit_s)
     except subprocess.TimeoutExpired:
         raise Slow(f"no answer in {limit_s} s")
     if not done.returncode:
         with contextlib.suppress(OSError), open(private(waiting_room(profile), "traffic") / time.strftime("%Y-%m", time.gmtime()), "a") as count:
-            count.write(f"{len(done.stdout.encode())} {int(time.time())} {asker(sql)}\n")
+            count.write(f"{len(done.stdout.encode())} {int(time.time())} {'~' * was_open}{asker(sql)}\n")
         return answers(done.stdout) if several else json.loads(done.stdout or "[]")
     fault = _fault(done)
     if several:
@@ -316,15 +397,26 @@ def _fault(done):
     return Away(said or f"psql ended with {done.returncode}")
 
 
-def if_changed(profile, login, sql):
+def wrote(profile):
+    """Called after a write of this machine that may change such a list: the next reader asks, however new the copy is."""
+    with contextlib.suppress(OSError):
+        (private(waiting_room(profile), "answers") / "written").touch()
+
+
+def if_changed(profile, login, sql, fresh_s=0):
     """The list that answers a question which is asked often and seldom has a new answer, as a conditional read (ETag and If-None-Match in HTTP) of each
     of its rows: the database makes the whole list at each call, but sends only the rows that are not in the copy here, and for the others their
     place in it. All chats of a machine share the copy. The fingerprints of its rows are made from the copy itself, so what is missing or broken in
-    it comes anew; and each answer carries the one of the whole list: when what stands here in the end has another, all of it is read."""
-    place, held = private(waiting_room(profile), "answers") / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json", []
-    with contextlib.suppress(OSError, ValueError, TypeError):
-        held = [row for row in json.loads(place.read_text(encoding="utf-8")) if isinstance(row, str)]
+    it comes anew; and each answer carries the one of the whole list: when what stands here in the end has another, all of it is read.
+    A copy that the database confirmed less than `fresh_s` ago, and after the last write from here, is the answer without a question."""
+    room, asked, whole, held = private(waiting_room(profile), "answers"), time.time(), "", []
+    place = room / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json"
     mark = lambda text: hashlib.md5(text.encode(errors="surrogatepass")).hexdigest()  # noqa: E731
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        whole, *held = [row for row in json.loads(place.read_text(encoding="utf-8")) if isinstance(row, str)]
+        since = max(asked - fresh_s, (room / "written").stat().st_mtime if (room / "written").exists() else 0)
+        if fresh_s and since < place.stat().st_mtime <= asked and mark("\n".join(held)) == whole:
+            return [json.loads(row) for row in held]
     for known in (held, []):
         got = query(profile, login, f"""with answer as materialized (select a::text as line, md5(a::text) as mark, n
               from json_array_elements(({sql.rstrip(';')})::json) with ordinality as x(a, n)), held as (select string_to_array('{",".join(map(mark, known))}', ',') as marks)
@@ -334,9 +426,10 @@ def if_changed(profile, login, sql):
         rows = known if got["rows"] is None else [known[row] if isinstance(row, int) else row for row in got["rows"]]
         if mark("\n".join(rows)) == got["mark"]:
             break
-    if rows != held:
-        with contextlib.suppress(OSError):
-            atomic_file.write_text(place, json.dumps(rows, ensure_ascii=False), mode=0o600)
+    with contextlib.suppress(OSError):
+        if rows != held or whole != got["mark"]:
+            atomic_file.write_text(place, json.dumps([got["mark"], *rows], ensure_ascii=False), mode=0o600)
+        os.utime(place, (asked, asked))  # the time of the question: a write that came while it was answered is newer
     return [json.loads(row) for row in rows]
 
 
@@ -576,6 +669,8 @@ def run(verb, what, values, limit=50, cwd=None, profile=None):
         if may_wait(verb, what, values) and kept(waiting_room(profile), list_of(what)):
             raise Away("earlier writes are still waiting")
         rows = query(profile, login, sql)
+        if verb != "read":
+            wrote(profile)
     except Refused as why:
         return REFUSED, {"ok": False, "refused": str(why)}
     except Away as why:

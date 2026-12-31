@@ -604,6 +604,21 @@ def old(root):
     return (stuck and stuck + "; ") + f"the lines in the config database {since}: " + (f"the config database gave no answer ({' '.join(why.split())[:160]})" if why else "they are being fetched")
 
 
+def look_ahead(root):
+    """The question of fresh() for all programs here (bin/config_db_line.py). Lines that are new are taken over by a program of their own, which
+    needs much memory for a moment. `.asked` gets the time of a question that was answered: with none, the readers soon ask for themselves."""
+    asked, (profile, name) = time.time(), known(str(root))
+    was = told(profile, name)
+    got = db.query(profile, db.login_for(profile, "hook"), _behind(name, was))
+    if any(store not in was or got[store]["rows"] or got[store]["low"] != was[store].get("low") or got[store]["last"] != was[store]["id"] for store in STORES):
+        return poke(root, "load") and ""
+    place = notes(profile, name).with_suffix(".asked")
+    why = fetch(root, None, (was, got))
+    if not why:
+        os.utime(place, (asked, asked))
+    return why
+
+
 def fetch(root, limit_s=None, got=None):
     """Brings the new lines into the buffer. "" when all are here, "more" when the one call that `limit_s` allows was not enough, else
     why the database gave no answer; the buffer then stays as it is. `got` is an answer that is here already: (told() before it was asked, the answer)."""
@@ -1103,6 +1118,7 @@ def nightly():
     return "; ".join(said) or "no folder is shared"
 
 
+@db.one_line()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("command", choices=("run", "load", "check", "compare", "on", "off", "clear"))

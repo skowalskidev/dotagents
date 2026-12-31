@@ -368,6 +368,34 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             self.assertEqual(done.returncode, 0, done.stderr)
             self.assertEqual(items.check("personal")["queue"], (1, 1, 0, 0, 0))
 
+    def test_after_the_look_for_all_a_pass_asks_only_to_send(self):
+        """31 Dec 2026: 122 passes an hour looked for news in a connection each, and 75 had something to send."""
+        with self.on("one") as home, mock.patch.object(items, "poke") as started:
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (1, 0, 0))
+            before = self.mark()
+            items.look_ahead("personal")
+            self.assertEqual((len(self.read_since(before)), sum(self.read_since(before)) < 300, started.call_count), (1, True, 0), "its own change was read back when it went out")
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (0, 0, 0))
+            self.assertEqual(len(self.read_since(before)), 1, "nothing to send, nothing asked")
+            (home / "parked.json").write_text(json.dumps([self.row(home, "a"), self.row(home, "b")]))
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (1, 0, 0))
+            self.assertEqual(len(self.read_since(before)), 3, "sent, and read back")
+            row, = (r for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0) if r["key"] == "a")
+        with self.on("two"):
+            items.change("personal", row["id"], {"priority": "high"})
+        with self.on("one") as home, mock.patch.object(items, "poke") as started:
+            for _ in range(3):
+                items.look_ahead("personal")
+            started.assert_called_once_with(hourly=True, profiles=["personal"])  # for each change, not for each look
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (0, 1, 0), "a pass that did not follow asks")
+            self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", None])
+            items.look_ahead("personal")
+            before = self.mark()
+            with mock.patch.object(items.time, "time", return_value=items.time.time() + items.LOOKED_S):
+                items.run("personal", ("queue",))
+            self.assertEqual(len(self.read_since(before)), 1, "an old look counts for nothing")
+
     def test_a_pass_with_nothing_new_asks_one_question(self):
         with self.on("one") as home:
             (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
