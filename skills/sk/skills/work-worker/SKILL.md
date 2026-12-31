@@ -15,17 +15,13 @@ DO follow `forwarding.worker` in `contracts/agent_roles.json`.
 
 DO bring the version, changed files, completed acceptance checks, red/green fault proof, whole-file logs and remaining blockers. Keep unknown or unmeasured outcomes explicit.
 
-DO reply through the native Herdr reverse channel, independent of Claude Remote Control. Use the
-parent's exact `reach="hc send <address> ..."` envelope or the fully qualified `parent` from `hc get`
-on the worker's machine. Verify that address/task before sending; a bare local terminal id can name
-another worker. Send one outcome or request with `hc send <verified parent> "<report>"` and inspect
-the native receipt. The current `hc --skill` documents this channel; do not infer it is unavailable
-from Remote Control being off. Never use `--force` to pass a permission dialog.
-DO retain the pull fallback if native delivery fails: print `REPORT TO ORCHESTRATOR:` (the outcome,
+DO report with the command at the end of your brief: `agent_roles.py send <role>` reaches whoever leads you now, from every machine
+(`references/parallelization.md` § Agent roles). A brief without one: `hc send` to the `parent` that `hc get` shows on your machine.
+`KEPT` means it is on its way, so don't send it again. Never use `--force` to pass a permission dialog.
+DO retain the pull fallback when it says `NOT SENT`: print `REPORT TO ORCHESTRATOR:` (the outcome,
 sha or PR link, and what waits on whom) as the last output, and leave the request open until its
 reply arrives. Keep the existing background status wait even when the push succeeds, so delivery
-failure never makes a worker invisible. TEST: a remote worker's report reaches its verified home
-parent without changing Remote Control, copying credentials or granting broad inbound access.
+failure never makes a worker invisible.
 DO use `references/tldr-report-formats.md` § PR status block's substantive-state rule in worker
 reports too; routine base refresh belongs only in the ending FYI, never the report's verdict.
 DO decide what the table gives your level alone, and ask the parent for the rest (`agent_roles.py decides worker`). DO ask the parent for missing authority; perform merges or writes only within the task's existing authorization. Preserve other sessions' files, refs and processes.
