@@ -505,7 +505,8 @@ class RuntimeTests(unittest.TestCase):
                          ('on-request', 'auto_review', 'workspace-write'))
         self.assertIs(data['sandbox_workspace_write']['network_access'], True)
         self.assertEqual(data['projects']['/x']['trust_level'], 'trusted')
-        self.assertEqual(len(added), 6)
+        self.assertEqual(len(added), 7)
+        self.assertIs(data['check_for_update_on_startup'], False)  # its question stood over the input with "Update now" chosen
         self.assertEqual(data['sandbox_workspace_write']['writable_roots'][0], str(self.home / '.agents/.intent-ledger'))
         self.assertEqual(data['model_reasoning_effort'], 'high')
         self.assertEqual(runtime.codex_defaults(path), [])

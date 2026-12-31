@@ -11,7 +11,7 @@ One pass works on the machine at a time (`machine_turn`). Three events skip the 
 Events alone miss a days-long orchestrator session and work merged by someone else, so `tick` sweeps every repo of the machine with no
 event: the nightly LaunchAgent on macOS (bin/nightly_learning.py), an hourly systemd user timer on a Linux agent box (`install-timer`;
 Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`, started by every orchestrator wake, on every
-registry machine at most every 30 min. A merge or close here starts the same sweep on every remote machine (`trigger_remotes`), once more
+registry machine at most every 30 min; another Mac also gets it from this machine's hourly check (`fleet --no-timer`). A merge or close here starts the same sweep on every remote machine (`trigger_remotes`), once more
 after a merge queue's lag (MERGE_LAG_S).
 The Linux timer is part of the net, so the net watches it: a `run` or `tick` starts it again when it is enabled,
 stopped and equal to `timer_units()`, unless the machine is ruled out or quiet on a sleep order (`heal_timer`).
@@ -40,9 +40,9 @@ touched. It removes ONLY:
   4. per-session config state via `session_learning.py prune-state` (age AND covered), and the repo's
      ledgers, plans, generated .context caches and machine scratch via bin/state_retention.py compact;
   5. Docker leftovers per `docker_sweep` (the one owner of that policy); a finished stack's volumes go with its folder;
-  6. a simulator the session created (absent from its SessionStart snapshot, present at SessionEnd),
-     deleted once shut down and its session is learned from, unless it is the shared `agent` device,
-     is named "<purpose> for <person>", or local-capacity claims or leases it.
+  6. a simulator that appeared while a session ran (absent from its SessionStart snapshot, present at SessionEnd), once that session is
+     learned from and nobody used the device for IDLE_HOURS (`sim_keep_reason`), unless it is the shared `agent` device, one of the set
+     Xcode makes itself, named "<purpose> for <person>", running, or claimed or leased in local-capacity;
   7. a finished worker terminal of this machine with no open work, task or lease (`worker_verdict`): `hc kill`, which keeps it in
      `hc ls --all`. One with an OPEN item is parked instead (bin/session_park.py), one whose own stack sits quiet is asked about first
      (`stack_hold_reason`), and under pressure the idle line drops (`pressure_idle_hours`);
@@ -1541,7 +1541,7 @@ def age_s(path: Path) -> float:
         return float("inf")
 
 
-# ---------------------------------------------------------------- simulators a session created
+# ---------------------------------------------------------------- simulators that appeared while a session ran
 SIM_DEVICES = Path(os.environ.get("AGENT_SIM_DEVICES_DIR") or
                    HOME / "Library" / "Developer" / "CoreSimulator" / "Devices")
 CAPACITY_STATE = Path(os.environ.get("AGENT_LOCAL_CAPACITY_STATE") or HOME / ".agents" / "state" / "local-capacity")
@@ -1550,25 +1550,36 @@ HUMAN_NAMED = re.compile(r"\bfor\b", re.I)  # "<purpose> for <person>" (referenc
 
 
 def sims() -> dict:
-    """{UDID: (name, state)} read from each device.plist, so no simulator service is started to read it."""
+    """{UDID: (name, state, last use, one of Xcode's own set)} read from each device.plist, so no simulator service is started to read it.
+    Last use is the later of Apple's lastUsedAt (UTC, written at a boot) and the file's own time (a creation, a shutdown); None is not known."""
     import plistlib
+    plain = lambda text: re.sub(r"[^a-z0-9]", "", str(text).lower())  # noqa: E731
     out = {}
     try:
         for plist in SIM_DEVICES.glob("*/device.plist"):
             try:
-                d = plistlib.loads(plist.read_bytes())
+                d, used = plistlib.loads(plist.read_bytes()), plist.stat().st_mtime
             except Exception:
                 continue
-            if d.get("UDID") and not d.get("isDeleted"):
-                out[d["UDID"]] = (str(d.get("name", "")), d.get("state"))
+            booted = d.get("lastUsedAt")
+            if isinstance(booted, datetime.datetime):
+                used = max(used, booted.replace(tzinfo=datetime.timezone.utc).timestamp())
+            elif booted is not None:
+                used = None
+            if d.get("UDID") and not d.get("isDeleted"):  # Xcode names its own after their type: "iPad (A16)", …SimDeviceType.iPad-A16
+                out[d["UDID"]] = (str(d.get("name", "")), d.get("state"), used, plain(str(d.get("deviceType")).rsplit(".", 1)[-1]).startswith(plain(d.get("name"))))
     except OSError:
         pass
     return out
 
 
-def sim_keep_reason(udid: str, name: str, state) -> str:
+def sim_keep_reason(udid: str, name: str, state, used, xcodes: bool) -> str:
+    """Why a device stays, or "". That it appeared while a session ran proves no owner (another chat's phone went that way three seconds
+    after its walk, 31 Dec 2026), so only a device nobody used for IDLE_HOURS goes."""
     if name.startswith("agent"):
         return "the shared warmed agent device"
+    if xcodes:
+        return "the shared set Xcode made"
     if HUMAN_NAMED.search(name):
         return "named for a person"
     if state != SHUTDOWN:
@@ -1579,25 +1590,26 @@ def sim_keep_reason(udid: str, name: str, state) -> str:
                 return "claimed or leased in local-capacity"
     except OSError:
         return "local-capacity state unreadable"
-    return ""
+    if used is None:
+        return f"{UNREAD} when it was last used"
+    return f"used in the last {IDLE_HOURS:g} h" if time.time() - used < IDLE_HOURS * 3600 else ""
 
 
 def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
-    """SessionStart snapshots the devices; SessionEnd records the ones created since as that session's.
-    Every run deletes recorded devices once their session is learned from and each passes sim_keep_reason."""
+    """SessionStart snapshots the devices; SessionEnd records the ones that appeared since, so what stood here before is never touched.
+    Every run deletes recorded devices once their session is learned from and each passes sim_keep_reason, read again right before it goes."""
     d = STATE / "sims"
     out = {"deleted": [], "retained": {}}
     if not SIM_DEVICES.is_dir():
         return out
     d.mkdir(parents=True, exist_ok=True)
-    now_sims = sims()
     if sid and learning.SID_RE.match(sid):
         start = d / f"{sid}.start.json"
         if event == "SessionStart" and not start.exists():
-            start.write_text(json.dumps(sorted(now_sims)))
+            start.write_text(json.dumps(sorted(sims())))
         elif event == "SessionEnd" and start.exists():
             before = set(json.loads(start.read_text() or "[]"))
-            made = sorted(set(now_sims) - before)
+            made = sorted(set(sims()) - before)
             if made:
                 (d / f"{sid}.created.json").write_text(json.dumps(made))
             start.unlink()
@@ -1605,10 +1617,10 @@ def sim_lifecycle(event: str, sid: str, dry: bool = False) -> dict:
         owner = rec.name.split(".", 1)[0]
         left = []
         for udid in json.loads(rec.read_text() or "[]"):
-            if udid not in now_sims:
+            device = sims().get(udid)
+            if not device:
                 continue
-            name, state = now_sims[udid]
-            why = sim_keep_reason(udid, name, state)
+            name, why = device[0], sim_keep_reason(udid, *device)
             if not why and not learning.classify(owner):
                 why = "unlearned: its session awaits end-of-session learning"
             if why:
@@ -2890,10 +2902,11 @@ def own_scope(event: str, argv: list, run=subprocess.run, start=os.execvp) -> bo
 
 def tick(event: str = "Timer") -> list:
     """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
-    systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
-    if event == "Timer":
-        import herdr_update
-        print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
+    systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end.
+    Whoever starts it, it asks for a new Herdr release first (once a day, bin/herdr_update.py): a Mac that others own has neither
+    timer nor night run, only the hourly pass the home machine starts there, and was reported as never checked (31 Dec 2026)."""
+    import herdr_update
+    print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
     try:
         fw = docker_firewall(time.time())
         if fw:
@@ -2979,7 +2992,7 @@ SWEEP_PASS = ('; mkdir -p "$HOME/.config/agents" && cd "$HOME/.config/agents" &&
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
-# one instance at a time, the unit's PATH; nothing new is installed); a host without it (macOS) falls back to nohup.
+# one instance at a time, the unit's PATH; nothing new is installed); a host without it falls back to nohup, which a Mac gets over ssh.
 # The braces keep the start in the foreground: a bare trailing `&` backgrounds the whole `a || b` list, so `sh` exits
 # at once and `hc exec` ends the job before the start runs (2026-12-21: a forced kick started nothing).
 REMOTE_TICK = ('systemctl --user start --no-block %(unit)s.service 2>/dev/null || '
@@ -2999,14 +3012,15 @@ def sweep_names(now: float) -> str:
         return ""
 
 
-def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False) -> dict:
+def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False, no_timer: bool = False) -> dict:
     """The orchestrator's periodic trigger, started detached by every `machine_allocator.py rebalance --event wake`
     and `work_queue.py check --apply` (kick_cleanup): relay open stack hand-off checks to their parents, then start one
     detached `tick` on each registry machine whose last fleet kick is over FLEET_DEBOUNCE_S old: locally, and over
     `hc exec --on` on a remote. The nightly job and the Linux hourly timer stay; this adds the wake cadence, so a
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
     nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started.
-    others: only the other machines, for the nightly run, which sweeps this one itself."""
+    others: only the other machines, for the nightly run, which sweeps this one itself.
+    no_timer: only the other Macs, once an hour (bin/supervisor.py watch_pass): a server has its own timer, a Mac there has only its chats."""
     now = time.time() if now is None else now
     out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now), "lost": relay_lost(now)}
     try:
@@ -3021,7 +3035,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
-        if others and m.get("local"):
+        if (others or no_timer) and m.get("local") or no_timer and (m.get("audit") or {}).get("os") != "macos":
             continue
         if name in out_of_bounds:
             out["skipped"][name] = "ruled out in the registry"
@@ -3041,8 +3055,10 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others
             argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
         else:
             names = sweep_names(now) if names is None else names
-            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c",
-                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")]
+            what = REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")
+            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c", what]
+            if (m.get("audit") or {}).get("os") == "macos":  # no unit there, and hc exec ends what it leaves behind; ssh lets it run on
+                argv = [*machine_allocator.ssh_argv(m), "sh -c " + shlex.quote(what)]
         try:
             with open(names if names and not m.get("local") else os.devnull, "rb") as given:
                 machine_allocator.run_hc(argv, popen, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3094,8 +3110,8 @@ def relay_handoffs(now: float) -> dict:
 
 
 def live_parent(info: dict) -> str:
-    """The first live terminal up the chain of who started this one, or ""."""
-    parent = info.get("parent")
+    """The first live terminal up the chain of who leads this one (its label `lead`, set when its lead was replaced) or started it, or ""."""
+    parent = (info.get("labels") or {}).get("lead") or info.get("parent")
     for _ in range(5):
         if not parent:
             break
@@ -3106,16 +3122,16 @@ def live_parent(info: dict) -> str:
     return ""
 
 
-def lead(cwd: str, profile: str = "", role: str = "orchestrator", scope: str = "project") -> str:
+def lead(cwd: str, profile: str = "", role: str = "orchestrator", scope: str = "project", area: str = "") -> str:
     """The live Orchestrator (or other role) of the project a worker ran in, or of this profile when one is named, or "". The one of scope
-    config is every profile's."""
+    config is every profile's; a project lead is named by its area."""
     try:
         import agent_roles
         roles = agent_roles.load()
         here, owner = agent_roles.profile_here(cwd)
         if profile and profile != here:
             here, owner = profile, bool((agent_roles.boundaries.profiles().get(profile) or {}).get("owner"))
-        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd, scope=scope) or {}).get("address") or "")
+        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd, scope=scope, area=area) or {}).get("address") or "")
     except (Exception, SystemExit):  # noqa: BLE001 - no Orchestrator found: the report stays marked for the next pass
         return ""
 
@@ -3213,32 +3229,49 @@ def claim(addr: str, entries: list, now: float) -> list:
 
 LOST_LOOK_S = 20    # a look starts no further send after this; the next one goes on
 LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears of it
+LEAD_AWAY_S = 600   # a text for a lead waits this long for the next holder of that role, then the Orchestrator gets it
+START_S = 60        # a chat that starts in its terminal has its input box by then
+MAIL_S = 3600       # what waits in the database for a role is read there once an hour; between two reads this machine remembers it
 
 
-def receiver(entry: dict, addr: str, info: dict) -> str:
+def receiver(entry: dict, addr: str, info: dict, now: float) -> str:
     """Who gets a kept text now, "" for nobody yet. One written to a role goes to who holds it, and waits while nobody does: its starter
-    did not ask for it. One for the config lead goes to the Orchestrator of the sender's profile when no config lead is live. A sender of this machine reaches the terminal it wrote to when that one lives; while
-    a dialog is open there the text waits. Else its live starter gets it, else the Orchestrator of its project."""
+    did not ask for it. For a lead who can't be reached for LEAD_AWAY_S the Orchestrator of the sender's profile gets it. A sender of this machine reaches the
+    terminal it wrote to when that one lives. Else its live lead gets it, else the Orchestrator of its project. A text waits while a dialog
+    is open there, while a shell stands in front (its agent ended) and for the first minute of the program in front (its agent starts).
+    A chat that was restarted says nothing until its next turn, so a missing status alone holds nothing back."""
     def closed(there):
-        state = there.get("status")
-        return (state.get("state") if isinstance(state, dict) else state) == "blocked"
+        state, front = there.get("status"), there.get("foreground") or {}
+        if state or not front:
+            return (state.get("state") if isinstance(state, dict) else state) == "blocked"
+        import agent_roles
+        import ended_sessions
+        return (front.get("name") or "unnamed") in agent_roles.SHELLS or "/" not in str(there.get("address")) and ended_sessions.etimes().get(front.get("pid"), START_S) < START_S
+
+    def awake(given):
+        rc, there = hc("get", given, "--json") if given else (1, None)
+        return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
     if "/" not in addr and not entry.get("role"):
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
             return "" if closed(there) else str(entry["to"])
     cwd, profile = str(info.get("cwd") or ""), str(entry.get("profile") or "")
-    if entry.get("scope") == "config":
-        given = lead(cwd, profile, str(entry["role"]), "config") or lead(cwd, profile)
+    if entry.get("role"):
+        given = awake(lead(cwd, profile, entry["role"], entry.get("scope") or "project", entry.get("area") or ""))
+        if not given and entry["role"] == "sub-orchestrator" and now - entry["at"] > LEAD_AWAY_S:
+            given = lead(cwd, profile)
     else:
-        given = lead(cwd, profile, str(entry["role"])) if entry.get("role") else live_parent(info) or lead(cwd, profile)
-    rc, there = hc("get", given, "--json") if given else (1, None)
-    return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
+        given = live_parent(info) or lead(cwd, profile)
+    return awake(given)
 
 
 def relay_lost(now: float) -> dict:
     """Hand over each message that did not get through (bin/worker_liveness.py keep_texts): marked on a terminal of any machine, or kept
     on this one. Unread or unsent, it stays and the next pass tries again. What was sent is remembered here, so a label that could not
-    be changed never sends the same text twice. `late`: one line for each sender whose texts wait over LOST_LATE_S."""
+    be changed never sends the same text twice. `late`: one line for each sender whose texts wait over LOST_LATE_S. `again_s`: a text
+    waits for its reader, and when a next look is worth it.
+    A text for a role is the home machine's to hand over: it waits in the shared database until somebody holds the role, one queue by name
+    whoever reads it (https://docs.temporal.io/task-queue)."""
     import worker_liveness as wl
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / "relay-lost.lock", "a") as lock:
@@ -3257,7 +3290,15 @@ def relay_lost(now: float) -> dict:
     return out
 
 
+def role_of_row(name: str) -> dict:
+    """The role a message in the database is for: `config`, a role's own name, else a project lead's area."""
+    import agent_roles
+    return (dict(role=name) if name in agent_roles.ROLE_NAMES else dict(role=agent_roles.SUB, scope="config") if name == "config"
+            else dict(role=agent_roles.SUB, area=name))
+
+
 def _relay_lost(now: float, wl, late: list) -> dict:
+    import config_feed
     rows = labelled(wl.LOST, "1")
     if rows is None:
         return {"skipped": "hc or the registry unavailable", "late": late}
@@ -3280,7 +3321,7 @@ def _relay_lost(now: float, wl, late: list) -> dict:
     for addr, info, labels in rows:
         machine, path = addr.rpartition("/")[0], str(labels.get(wl.LOST_FILE) or "")
         rc, data = (hc("file", "read", *(["--on", machine] if machine else []), path) if wl.is_lost_file(path) else (1, None))
-        work.append((addr, info, wl.lost_rows(data) if rc == 0 else None, path))
+        work.append((addr, info, wl.lost_rows(data) if rc == 0 else None if path or labels.get(wl.IN_DATABASE) != "1" else [], path))
     marked, nobody = {addr for addr, *_ in work}, []
     import config_home
     home = config_home.is_home()[0]
@@ -3309,6 +3350,58 @@ def _relay_lost(now: float, wl, late: list) -> dict:
                 work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
     with contextlib.suppress(OSError):  # a count never costs a hand-over
         wl.note_nobody(nobody)
+    box, mail, waiting, stored, unread = STATE / "role-mail.json", dict(at=0, rows=[]), [], {}, False
+
+    def hand(profile, row, by):
+        """True once whoever holds the role has the text. `by`: its sender as this machine names it, or "" when that is not known."""
+        if row["id"] in told:
+            return True
+        given = time.monotonic() - began < LOST_LOOK_S and receiver(dict(role_of_row(row["role"]), profile=profile, at=row["at"]), "", {}, now)
+        if not given:
+            return False
+        if not arrived(given, row["body"], row["at"] - ARRIVED_EARLY_S) and hc("send", given, "[from role-mail] %s to %s at %s.%s\n\n%s" % (
+                by or row["sender"], row["role"], time.strftime("%H:%M %Z", time.localtime(row["at"])),
+                " Answer it there with `hc send %s`:" % by.split()[0] if by else "", row["body"]))[0]:
+            return False
+        remember(row["id"])
+        return True
+
+    def broken(error, at):
+        """A fault of ours, never of the text: it waits, and bin/config_health.py reads the line, one a day for each fault."""
+        line = "%s: %s" % (type(error).__name__, error)
+        if told.get(line, 0) < now - 86400:
+            remember(line)
+            with open(STATE / "relay-lost.log", "a") as faults:
+                faults.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), line))
+        return at if isinstance(at, (int, float)) else now
+
+    def called(addr, info):
+        return "%s (%s)" % (addr, info.get("name") or "unnamed") if info else ""
+    if home:
+        with contextlib.suppress(OSError, ValueError):
+            mail = json.loads(box.read_text())
+        stored = {addr: called(addr, info) for addr, info, labels in rows if labels.get(wl.IN_DATABASE) == "1"}
+        if stored or now - mail["at"] > MAIL_S:
+            found = config_feed.role_messages()
+            unread = found is None
+            known = {row["id"]: by for _, row, by in mail["rows"] if by}  # one read before its sender's mark came is looked up again
+            for _, row in found or ():
+                senders = [by for addr, by in stored.items() if addr.rpartition("/")[2] == row["sender"].split()[0]]
+                known.setdefault(row["id"], senders[0] if len(senders) == 1 else "")
+            mail = dict(mail, at=now - MAIL_S + 300) if unread else dict(at=now, rows=[[profile, row, known[row["id"]]] for profile, row in found])
+        left = []
+        for profile, row, by in mail["rows"]:
+            try:
+                given = hand(profile, row, by)
+            except (ValueError, KeyError, TypeError) as error:
+                given = bool(broken(error, 0))
+            if given:
+                config_feed.role_message(profile, row, read_at=now)  # refused now: the next read shows the row again, and it is only noted then
+            else:
+                left.append([profile, row, by])
+                waiting.append((row["at"], by or row["sender"], "the database, for whoever holds the role " + row["role"]))
+        import atomic_file
+        atomic_file.write_text(box, json.dumps(dict(mail, rows=left)), mode=0o600)
     for addr, info, entries, path in work:
         to, left, ready, marks = "sent before", [], [], info.get("labels") or {}
 
@@ -3321,20 +3414,20 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             try:
                 if marks.get(text_mark(entry)) == "sent" or key(addr, entry) in told:
                     continue
-                in_time, by_role = time.monotonic() - began < LOST_LOOK_S, entry.get("role")
-                given = receiver(entry, addr, info) if by_role and in_time else ""  # its address is the sender's machine's name for it
-                there = given if by_role else str(entry["to"])
-                if there and arrived(there, str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
+                if entry.get("role"):
+                    row, to = config_feed.role_row(entry, addr.rpartition("/")[2]), "the role it names"
+                    over(entry) if home and hand(entry["profile"], row, called(addr, info)) else left.append(entry["at"])
+                    continue
+                if arrived(str(entry["to"]), str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
                     over(entry)  # it got there after all: only the label is left to put right
                     continue
-                if not by_role:
-                    given = receiver(entry, addr, info) if time.monotonic() - began < LOST_LOOK_S else ""
+                given = receiver(entry, addr, info, now) if time.monotonic() - began < LOST_LOOK_S else ""
                 if given and given != addr:
                     ready.append((entry, given))
                 else:
                     left.append(entry["at"])
-            except (ValueError, KeyError, TypeError):
-                left.append(now)
+            except (ValueError, KeyError, TypeError) as error:
+                left.append(broken(error, entry.get("at")))
         mine = [e for e, _ in ready]
         if ready and addr in marked:  # one kept without a mark is seen by this machine alone
             mine = claim(addr, mine, now)
@@ -3350,13 +3443,19 @@ def _relay_lost(now: float, wl, late: list) -> dict:
                 left.append(entry["at"])
                 if entry in mine and addr in marked:
                     hc("label", addr, text_mark(entry) + "=")  # not sent: free for the next look
-        done = entries is not None and not left
+        done = entries is not None and not left and not (unread and addr in stored)
         if done and addr in marked:
-            done = hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
+            done = hc("label", addr, "%s=%d" % (wl.LOST, int(now)), wl.IN_DATABASE + "=0")[0] == 0
+            since = (hc("get", addr, "--json")[1] or {}).get("labels") or {}
+            if since.get(wl.LOST_AT) != marks.get(wl.LOST_AT):  # it kept another text meanwhile, and its mark was just cleared
+                hc("label", addr, wl.LOST + "=1", wl.IN_DATABASE + "=1")
         out["sent" if done else "failed"].append(addr + (" -> " + to if done else ""))
-        if left and now - min(left) > LOST_LATE_S:
-            out["late"].append("messages of %s, the first of %s, have not reached anyone; they stay in %s"
-                               % (addr, time.strftime("%d %b %H:%M", time.localtime(min(left))), path))
+        waiting += [(at, addr, path) for at in left]
+    for addr, path in dict.fromkeys((addr, path) for at, addr, path in waiting if now - at > LOST_LATE_S):
+        out["late"].append("messages of %s, the first of %s, have not reached anyone; they stay in %s"
+                           % (addr, time.strftime("%d %b %H:%M", time.localtime(min(at for at, *of in waiting if of == [addr, path]))), path))
+    if waiting:
+        out["again_s"] = min(60, max(10, (now - max(at for at, *_ in waiting)) / 10))
     return out
 
 
@@ -3584,6 +3683,7 @@ def main(argv=None) -> int:
     f = sub.add_parser("fleet")
     f.add_argument("--event", default="Wake")
     f.add_argument("--others", action="store_true", help="not this machine: its own sweep runs anyway")
+    f.add_argument("--no-timer", action="store_true", help="only the other Macs, which have no hourly timer")
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
@@ -3654,7 +3754,7 @@ def main(argv=None) -> int:
         tick(a.event)
         return 0
     if a.cmd == "fleet":
-        print(json.dumps(fleet(a.event, others=a.others), indent=2))
+        print(json.dumps(fleet(a.event, others=a.others, no_timer=a.no_timer), indent=2))
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

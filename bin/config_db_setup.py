@@ -410,9 +410,10 @@ def first_use(profile, users):
         sent = ask("message_send", to=db.login_for(profile).partition(".")[0], body="first use of this machine's login")["id"]
         back = [row["attempt"] for row in ask("message_take", limit="100", lease="1 second")["rows"] if row["id"] == sent]
         took = time.monotonic() - start
-        if not back:
-            raise Stop("what it wrote did not come back")
-        ask("message_read", id=sent, attempt=str(back[0]))  # nothing stays open
+        if back:
+            ask("message_read", id=sent, attempt=str(back[0]))  # nothing stays open
+        elif db.query(profile, db.login_for(profile), f"select to_json(count(*)) from config.message where id = '{sent}' and to_agent = session_user;") != 1:
+            raise Stop("what it wrote did not come back")  # a full inbox hands out its 100 oldest first, so ours is there and not among them
     except (Stop, db.Away, db.Refused, db.Wrong) as why:
         return f"can't use the database: {why}"
     return f"{WORKS}the {profile} database ({took:.1f} s)"
@@ -905,7 +906,7 @@ def nightly():
             if word and account.awake(word, ref_of(profile), wait=False):
                 more.append(f"{profile} was paused and wakes up")
                 continue
-            tidied += tidy(profile) if db.holds(profile, "cleanup") else 0
+            tidied += tidy(profile)
             seen += 1
             if word:
                 more += [f"{profile} got new SQL files"] if update(profile) else []

@@ -21,16 +21,18 @@ message goes).
                                  role in its home space (contracts/agent_roles.json `home`)
                                  `sub-orchestrator --scope config` is the shared area role: one on the home machine, for
                                  every profile. Everything that changes or doubts the config goes to it.
+  agent_roles.py start <role> --from-page [--area A]   lead in place of one whose machine stays away, from its shared page (tab_resume.py)
   agent_roles.py repoint --from <old address> --to <new address> [--dry-run]
                                  an orchestrator handover: tell every live agent the old terminal launched to
                                  report to the new one (Herdr cannot re-parent a live terminal), and move the
                                  role and profile labels from the old terminal to the new one, so find returns
                                  only the new one while the old finishes; exit 1 if a send failed
-  agent_roles.py send  <role> [--cwd DIR] <message...>
-                                 send to the live one, or start one with the message as its brief. Exit 3,
-                                 typing nothing, when it is blocked on a dialog. Simon's view never moves.
-                                 A server has no Herdr app and starts nobody: there it goes to the role's agent above
-                                 the caller, the config Sub-orchestrator included. Exit 5, KEPT: the home machine hands it over. Exit 4: not sent, not kept.
+  agent_roles.py send  <role> [--area AREA | --scope config] [--cwd DIR] <message...>
+                                 send to whoever holds the role, the same from every machine; `sub-orchestrator --area pr-checks` is that
+                                 area's lead. Exit 3, typing nothing, when it is blocked on a dialog. Simon's view never moves.
+                                 On the home machine an absent role is started with the message as its brief, an area's lead only by the
+                                 Orchestrator. Exit 5, KEPT: nobody was reached from here, so the home machine hands it over in seconds, or
+                                 once somebody holds the role. Exit 4: not sent, not kept.
 
 The Orchestrator and Reviewer have no parent and a pane in their role's space: the Agents mod puts such an agent in the Team
 section and nests the workers it starts with `hc run`. `hc run` cannot make one (it parents the new terminal
@@ -360,13 +362,13 @@ def led_by(old, terminals=None):
     the start, so the label is what changes; the sidebar draws its tree from `lead`, else from the parent."""
     named = {t["address"] for t in _terminals(f"lead={old}")}
     rows = _terminals() if terminals is None else terminals
-    return [t for t in rows if t.get("state") == "live" and (t["address"] in named or t.get("parent") == old and not _lead(t))]
+    return [t for t in rows if t.get("state") == "live" and (t["address"] in named or t.get("parent") == old and not _labels(t["address"]).get("lead"))]
 
 
-def _lead(t):
-    """The label itself: `hc ls` lists none."""
-    p = _run(["hc", "get", t["address"], "--json"])
-    return (json.loads(p.stdout).get("labels") or {}).get("lead") if p.returncode == 0 else None
+def _labels(address):
+    """`hc ls` lists none."""
+    p = _run(["hc", "get", address, "--json"])
+    return json.loads(p.stdout).get("labels") or {} if p.returncode == 0 else {}
 
 
 def repoint_targets(old, terminals):
@@ -382,16 +384,16 @@ def follow(old, new, terminals=None):
     return led
 
 
-def repoint(old, new, terminals=None, send=None, label=None):
-    """Put each live worker of `old` under `new` and tell it to report there. Workers report to their parent with hc send,
-    and Herdr has no command that re-parents a live terminal, so a successor orchestrator never hears from the old one's
-    workers until each is told (2026-12-11: remote workers kept reporting to the Claude orchestrator after the
-    Codex one took over). Returns [(address, ok)]."""
+def repoint(old, new, terminals=None, send=None, label=None, way=""):
+    """Put each live worker of `old` under `new` and tell it to report there. A brief names the role, so a worker reaches the new holder by
+    itself; one that still writes to an address does not, as Herdr has no command that re-parents a live terminal (2026-12-11: remote
+    workers kept reporting to the Claude orchestrator after the Codex one took over). `way`: the command for that role. Returns [(address, ok)]."""
     if send is None:
         from worker_liveness import dispatch
         send = lambda addr, text: dispatch(addr, text)['delivered']
-    text = (f"[from agent-roles] ORCHESTRATOR CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
-            f"from now on with `hc send {new} \"...\"`, not to {old}. Reply `hc send {new} \"ack repoint\"` now.")
+    way = way or way_to(_labels(old)) or f"hc send {new}"
+    text = (f"[from agent-roles] YOUR LEAD CHANGED: {old} handed over to {new}. Send every report, READY, BLOCKED and DONE line "
+            f"from now on with `{way} \"...\"`, not to {old}. Reply `{way} \"ack repoint\"` now.")
     results = [(t["address"], bool(send(t["address"], text))) for t in follow(old, new, terminals) if t.get("agent") not in SHELLS]
     move_labels(old, new, label=label)
     return results
@@ -404,7 +406,7 @@ def take_over(new, labels):
     try:
         for t in json.loads(_run(["hc", "ls", "--all", "--json", *tags]).stdout or "{}").get("terminals") or []:
             if t.get("state") != "live":
-                repoint(t["address"], new)
+                repoint(t["address"], new, way=way_to(labels))
     except (OSError, ValueError, KeyError, SystemExit, subprocess.SubprocessError) as error:
         print(f"agent_roles: {new} runs, but its area's workers were not all taken over ({error}): agent_roles.py repoint --from <old lead> --to {new}",
               file=sys.stderr)
@@ -659,17 +661,19 @@ def _one_at_a_time():
     return lock
 
 
-def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
-    """Read native identity; direct creation belongs to the Top, config service wake resolves its home Top."""
+def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False, scope="project"):
+    """(address, profile) of the Top it is started for. Read native identity; direct creation belongs to the Top, config service
+    wake resolves its home Top. The config folder names a profile of its own, but its one service serves every Top."""
     caller = os.environ.get("HC_TERMINAL_ID", "")
     p = _run(["hc","get",caller,"--json"]) if caller else None
     native = json.loads(p.stdout) if p and not p.returncode else {}
     labels = native.get("labels") or {}
-    if labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project" and labels.get("profile") == profile:
-        return native["address"]
+    if (labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project"
+            and (labels.get("profile") == profile or scope == "config" and labels.get("profile"))):
+        return native["address"], labels["profile"]
     if automatic:
         top = find(roles,"orchestrator",profile=profile,owner=owner,ident=ident,cwd=cwd)
-        if top: return top["address"]
+        if top: return top["address"], profile
     raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
 
 
@@ -701,7 +705,7 @@ def own_login(profile, argv, ident=None):
 
 def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
     profile,owner=profile_here(cwd,ident)
-    parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
+    parent,profile=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config",scope=scope)
     area="config" if scope == "config" else area
     if not area: raise SystemExit("agent_roles: a project Sub-orchestrator needs --area <slug>")
     if argv is None:
@@ -712,7 +716,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
     argv=own_login(profile,argv,ident)
-    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
+    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent","--keep",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
     result=_run(command)
@@ -768,6 +772,7 @@ def start(roles, role, cwd, brief, argv=None, ident=None, handover=False, termin
         if new:
             _run(["hc", "label", new[0]["address"], f"role={role}", f"profile={profile}",
                   *(["scope=config"] if scope == "config" else [])])
+            _run(["hc", "keep", new[0]["address"]])  # the same address after a restart: servers' workers may write to that one only
             return new[0]["address"]
         time.sleep(0.25)
     raise SystemExit(f"agent_roles: started {role} but no new terminal appeared in 10 s; read `herdr-app ls`")
@@ -778,15 +783,16 @@ def _state(t):
     return s if isinstance(s, str) else (s or {}).get("state")
 
 
-def above(role, profile, scope="project"):
-    """The live agent of this role of this profile over the calling terminal, or None; the config lead is every profile's. `hc ls` on a server shows no terminal of another
+def above(role, profile, scope="project", area=""):
+    """The live agent of this role (and area) of this profile over the calling terminal, or None; the config lead is every profile's. `hc ls` on a server shows no terminal of another
     machine, but each parent's address leads there."""
     import agent_door
     at = os.environ.get("HC_TERMINAL_ID", "")
     for _ in range(agent_door.CLIMB):
         t = agent_door._get(at) if at else {}
         labels, status = t.get("labels") or {}, t.get("status")
-        if (labels.get("role"), labels.get("scope") or "project", t.get("state")) == (role, scope, "live") and (scope == "config" or labels.get("profile") == profile):
+        if (labels.get("role"), labels.get("scope") or "project", t.get("state")) == (role, scope, "live") and (
+                scope == "config" or (labels.get("profile"), labels.get("area") if area else "") == (profile, area)):
             return dict(t, agent=t.get("agent") or (status.get("app") if isinstance(status, dict) else None))
         at = t.get("parent") or ""
     return None
@@ -795,22 +801,35 @@ def above(role, profile, scope="project"):
 KEPT = 5  # send()'s exit code for a text that waits for the home machine: on its way, not delivered
 
 
-def kept_as(role, profile, scope="project"):
-    """Who a kept text is for. `profile` is the sender's: with no config lead live the text goes to that profile's own Orchestrator."""
-    return dict(role=role, profile=profile, **({"scope": scope} if scope == "config" else {}))
+def kept_as(role, profile, scope="project", area=""):
+    """Who a kept text is for. `profile` is the sender's: when a lead stays away the text goes to that profile's own Orchestrator."""
+    return dict(role=role, profile=profile, **({"scope": scope} if scope == "config" else {"area": area} if area else {}))
 
 
-def keep_for(role, profile, message, to="", scope="project"):
-    """(exit code, line): the text is kept for whoever holds the role, and the home machine hands it over (bin/session-reaper.py
-    relay_lost), from its sender's marked terminal or, when no terminal sent it, from the one file for those. Nothing is promised for a
-    text it could not find. It becomes a row in no database: it may name any profile's work."""
+def way_to(labels):
+    """The command that reaches whoever holds the role in these labels, from any machine, or "" for a terminal without a role."""
+    role = labels.get("role")
+    where = " --scope config" if labels.get("scope") == "config" else f" --area {labels.get('area')}" if role == SUB else ""
+    return f"python3 ~/.agents/bin/agent_roles.py send {role}{where}" if role in ROLE_NAMES else ""
+
+
+def keep_for(role, profile, message, to="", scope="project", area=""):
+    """(exit code, line): the text waits for whoever holds the role, and the home machine hands it over (bin/session-reaper.py
+    relay_lost). It waits in the shared database. One that may not stand there, one that no terminal sent and one from a machine whose
+    database is away waits in a file here, on its sender's mark. Nothing is promised for a text the home machine could not find."""
+    import config_feed
     import worker_liveness
     me = os.environ.get("HC_TERMINAL_ID", "")
-    name, whose = ("config Sub-orchestrator", "") if scope == "config" else (role, f" of {profile}")
-    kept = [dict(kept_as(role, profile, scope), to=to or name, text=message, at=time.time())]
-    if worker_liveness.keep_marked(me, kept, or_none=True) if me else worker_liveness.keep_texts(worker_liveness.PROGRAM, kept):
-        return KEPT, (f"KEPT: the {name}{whose} could not be reached from this machine now. The home machine hands the text over, "
-                   "with a look every few minutes. Don't send it again")
+    name, whose = ("config Sub-orchestrator", "") if scope == "config" else (f"lead of {area}" if area else role, f" of {profile}")
+    kept = [dict(kept_as(role, profile, scope, area), to=to or name, text=message, at=time.time())]
+    if me and config_feed.role_message(profile, config_feed.role_row(kept[0], me)):
+        worker_liveness.ring(me, worker_liveness.IN_DATABASE + "=1")
+        found = True
+    else:
+        found = worker_liveness.keep_marked(me, kept, or_none=True) if me else worker_liveness.keep_texts(worker_liveness.PROGRAM, kept)
+    if found:
+        return KEPT, (f"KEPT: the {name}{whose} could not be reached from this machine now. The home machine hands the text over "
+                   "within seconds, or as soon as somebody holds that role. Don't send it again")
     return 4, (f"NOT SENT: the {name}{whose} could not be reached from this machine, and the home machine would not find a kept text. "
                "Write the whole report as your final message")
 
@@ -826,6 +845,7 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
             return 2,"WAITING: unknown profile Orchestrator route; the row stays open"
         profile,owner=target_profile,bool(profiles[target_profile].get("owner"))
     t = find(roles, role, profile=profile, owner=owner, cwd=cwd, scope=scope, area=area)
+    mine = {}
     if role != "orchestrator" and scope != "config":
         import agent_door
         mine = agent_door.who(os.environ.get("HC_TERMINAL_ID", "")) if os.environ.get("HC_TERMINAL_ID") else {}
@@ -849,10 +869,11 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
                 return keep_for(role, profile, message, scope=scope)
     if not t and not wake:
         return 2, f"WAITING: no live {role}; nobody is started for this message"
-    if not t and role != SUB and not argv and not has_app():
-        t = above(role, profile)
+    # Only the Orchestrator starts an area's lead, and only where the Herdr app is.
+    if not t and not argv and (area or role != SUB) and not ((not area or mine.get("role") == "orchestrator") and has_app()):
+        t = above(role, profile, area=area)
         if not t:
-            return keep_for(role, profile, message)
+            return keep_for(role, profile, message, area=area)
     far = bool(t) and "/" in t["address"]
     if not t:
         with _one_at_a_time():
@@ -866,7 +887,7 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
         if typed:  # a program sends its own again; an agent's text goes out by itself (bin/session-reaper.py relay_lost)
             import worker_liveness
             kept = " " + worker_liveness.keep_and_hand_over(os.environ.get("HC_TERMINAL_ID"), [dict(
-                to=t["address"], text=message, at=time.time(), **(kept_as(role, profile, scope) if far else {}))])
+                to=t["address"], text=message, at=time.time(), **(kept_as(role, profile, scope, area) if far else {}))])
         return 3, (f"BLOCKED: {role} ({t['address']}) waits on a dialog in Herdr tab \"{where}\", and Herdr has "
                    f"notified Simon. Read its prompt with hc read {t['address']}; tell him the tab and the input it needs.{kept}")
     else:
@@ -880,7 +901,7 @@ def send(roles, role, cwd, message, argv=None, scope="project", area="", target_
                 return 4, result['next'] + ' ' + worker_liveness.keep_sent([(t['address'], message)])
             return 4, result['next']
         if far and not result['delivered'] and not result.get('pending'):
-            return keep_for(role, profile, message, t['address'], scope)
+            return keep_for(role, profile, message, t['address'], scope, area)
         if not result['delivered'] and not result.get('pending'):
             raise SystemExit(f"agent_roles: unconfirmed dispatch to {t['address']}; next: {result['next']}")
         address = t["address"]
@@ -1069,7 +1090,20 @@ def main(argv):
             if t:
                 print(t["address"])
             return 0 if t else 1
-        cwd, agent_argv, text, handover = _opts(options)
+        page = action == "start" and "--from-page" in options  # its machine stays away (tab_resume.py)
+        cwd, agent_argv, text, handover = _opts([o for o in options if o != "--from-page"])
+        if "--cwd" not in options and os.environ.get("AGENT_DELEGATED_WORKER") == "1" and os.environ.get("HC_TERMINAL_ID"):
+            import agent_door  # wherever its shell stands now, a worker writes as part of the project it was started in
+            cwd = agent_door._get(os.environ["HC_TERMINAL_ID"]).get("cwd") or cwd
+        if page:
+            import tab_resume
+            whose, owner = profile_here(cwd)
+            whose = sub_parent(roles, cwd, whose, owner, scope=scope)[1] if role == SUB else whose
+            row, read = tab_resume.shared_page(role, scope, area, whose)
+            made = start(roles, role, cwd, " ".join([text, read]).strip(), agent_argv, handover=handover, scope=scope, area=area)
+            tab_resume.moved(whose, row, made)
+            print(made)
+            return 0
         if not text:
             print(f"agent_roles: {action} needs a brief or message", file=sys.stderr)
             return 2

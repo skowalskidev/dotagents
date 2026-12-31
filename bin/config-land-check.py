@@ -816,6 +816,14 @@ def keep_github_result(root, key, result):
         note(f"could not keep GitHub's result: {type(exc).__name__}")
 
 
+def lost_parts(run, jobs):
+    """The parts that failed before their checks, the last step, which GitHub then skips; none when a part failed in its checks: what gave
+    a verdict never gets a second try."""
+    failed = [job for job in jobs if job["conclusion"] != "success"] if run["conclusion"] == "failure" else []
+    before = [job["name"] for job in failed if any(step["conclusion"] == "skipped" for step in job["steps"])]
+    return before if len(before) == len(failed) else []
+
+
 def github_suite(root, extra, timeout):
     """This exact commit's suite on GitHub's runners (WORKFLOW). None when GitHub gave no whole result (not a public
     repository, something that may not be published, no start in time, an API error, a cancelled run, a lost or foreign
@@ -824,7 +832,10 @@ def github_suite(root, extra, timeout):
 
     What is pushed is an empty commit on top of the commit under test, whose message names that commit and the criteria to
     run: a push can carry it, and its own sha tells this run from every earlier one. The logs of a public repository are
-    public: they stay only when the landing's scan passed on them."""
+    public: they stay only when the landing's scan passed on them.
+
+    A part that never reached its checks says nothing about the commit, so GitHub runs the failed parts once more (lost_parts): on
+    31 Dec 2026 a download from Ubuntu's servers cost two of four runs, and each landing another 20 to 30 minutes on our server."""
     global _REMOTE_LOG
     if set(extra[0::2]) - {"--only-id"}:
         return None  # a substring selector: no suite that has this workflow takes one
@@ -870,22 +881,36 @@ def github_suite(root, extra, timeout):
         note(f"remote suite on {GITHUB}: {branch}, {len(only) or 'all'} criteria")
         start_s = float(os.environ.get("AGENT_LAND_GITHUB_START_S", GITHUB_START_S))
         budget_s = min(GITHUB_BUDGET_S, timeout)
-        began, errors, ticks, started = time.monotonic(), 0, 0, False
+        began = asked = time.monotonic()
+        errors, ticks, started, attempt = 0, 0, False, 1
         with tempfile.NamedTemporaryFile(prefix="config-github-suite-") as log:
             _REMOTE_LOG = log.name  # the run is this lock holder's work and is invisible here (remote_ticks)
             while True:
                 try:
                     run = runs(carrier) or run
+                    if run and run.get("run_attempt", 1) < attempt:
+                        run = {**run, "status": "queued"}  # GitHub still shows the first try
                     errors = 0
                 except (OSError, subprocess.SubprocessError, ValueError, KeyError):
                     errors += 1
                     if errors >= GITHUB_ERRORS:
                         raise
                 if run and run["status"] == "completed":
-                    break
+                    jobs = json.loads(gh_read(root, poll_s, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]  # of the last attempt: all parts
+                    jobs = [job for job in jobs if job["conclusion"] != "skipped"]
+                    logs = [gh_read(root, poll_s, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)
+                            for job in jobs]  # gh withholds them otherwise
+                    lost = lost_parts(run, jobs) if attempt == 1 else []
+                    if not lost or not printed_is_clean(root, "\n".join(logs)):
+                        break
+                    note(f"remote suite on {GITHUB}: run {run['id']}: {', '.join(lost)} never reached the checks; GitHub runs only that again")
+                    attempt, run = 2, {**run, "status": "queued"}  # from here its logs are unread again
+                    gh(root, "api", "-X", "POST", f"{GITHUB_RUNS}/{run['id']}/rerun-failed-jobs")
+                    asked, started = time.monotonic(), False
+                    continue
                 started = started or bool(run) and run["status"] == "in_progress"
-                waited = time.monotonic() - began
-                if waited > (budget_s if started else min(start_s, budget_s)):
+                now = time.monotonic()
+                if now - began > budget_s or not started and now - asked > start_s:
                     note(f"remote suite on {GITHUB}: " + ("not through in time" if started else f"no start in {start_s:g} s"))
                     return None
                 if started:
@@ -893,9 +918,6 @@ def github_suite(root, extra, timeout):
                     log.write(b"\x1ecpu %d\n" % ticks)
                     log.flush()
                 time.sleep(poll_s)
-        jobs = json.loads(gh_read(root, poll_s, "api", f"{GITHUB_RUNS}/{run['id']}/jobs?per_page=100"))["jobs"]
-        logs = [gh_read(root, poll_s, "api", f"repos/{{owner}}/{{repo}}/actions/jobs/{job['id']}/logs", "--allow-escape-sequences", timeout=120)  # gh withholds them otherwise
-                for job in jobs if job["conclusion"] != "skipped"]
         if not printed_is_clean(root, "\n".join(logs)):
             kept = os.path.join(common_dir(root), GITHUB_REFUSED)
             with open(os.open(kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as private:
@@ -1644,7 +1666,7 @@ def check_branch(root, remote, base):
     return 0
 
 
-QUICK_S = 10  # seconds on a runner
+QUICK_S = 60  # seconds on a runner
 
 
 def before_landing(root, selection):

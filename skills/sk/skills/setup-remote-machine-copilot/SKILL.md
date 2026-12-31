@@ -26,7 +26,9 @@ whole verification passes.
 
 - Someone else runs the machine: `bin/machine_onboard.py owner` makes the one message, sent with Simon's word before any login
   is tried. `machine_onboard.py check` then says what is still theirs, so nobody is asked twice.
-- Install everything first and call Simon last: `machine_onboard.py signin` in a tab you opened, brought to the front when he is
+- A person's part comes first and once: administrator rights by their own hand (the owner's paste block, or `dotfiles/set-up-once.py` on Simon's own
+  machine), then Simon's yes to the shared database's login in `set-up-once.py`. Neither is ever typed by an agent.
+- Install everything first and call Simon last for the logins: `machine_onboard.py signin` in a tab you opened, brought to the front when he is
   ready (reference § Run order).
 - Join every remote to Tailscale at setup start (§ 1 in the reference), retaining OpenSSH keys;
   front-load its login gate, apply authorized trusted-device expiry settings yourself and register the verified MagicDNS name.

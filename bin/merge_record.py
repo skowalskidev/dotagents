@@ -222,17 +222,18 @@ def send(repo, limit_s, dry=False):
 
         def lacking():
             got = config_db.query(profile, login, f"""select json_build_object('takes', (select coalesce(bool_or(pg_get_constraintdef(oid) like '%{STORE}%'), false)
-                from pg_constraint where conrelid = 'config.record'::regclass and conname = 'record_store_check'), 'there', (select coalesce(json_agg(r.id), '[]')
-                from config.record r where r.project = {config_db.literal(name)} and r.store = '{STORE}'
-                and r.id in (select x::uuid from json_array_elements_text({config_db.literal(json.dumps(list(go)))}::json) x)));""", until.left(limit_s) or 0.1)
+                from pg_constraint where conrelid = 'config.record'::regclass and conname = 'record_store_check'), 'lacks', (select coalesce(json_agg(x), '[]')
+                from json_array_elements_text({config_db.literal(json.dumps(list(go)))}::json) x where not exists (select from config.record r
+                where r.project = {config_db.literal(name)} and r.store = '{STORE}' and r.id = x::uuid)));""", until.left(limit_s) or 0.1)
             if not got["takes"]:
                 raise config_db.Wrong("this database does not take them yet: config_db_setup.py update")
-            return [line for ident, line in go.items() if ident not in got["there"]]
+            lacks = set(got["lacks"])
+            return [line for ident, line in go.items() if ident in lacks]
         said.lines = said.lacks = len(go)  # until the database says otherwise
         lacks = lacking() if go else []
         said.had, said.lacks = len(go) - len(lacks), len(lacks)
         if lacks and not dry:
-            said.why = rs._send(lacks, STORE, profile, name, login)[2]
+            said.why = rs._send(rs.goes(lacks, profile), STORE, profile, name, login)[2]
             said.lacks = len(lacking())
         said.why = said.why or (f"{said.lacks} lines are missing there" if said.lacks else "")
     except Exception as exc:  # the lines stand in the file, so nothing that breaks here may stop who wrote them

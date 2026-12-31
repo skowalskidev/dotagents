@@ -30,6 +30,7 @@ import configparser
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -48,6 +49,7 @@ NAME = re.compile(r"[a-z][a-z0-9_]{0,60}")
 AWAY, REFUSED, WRONG = 75, 1, 2
 CONNECT_S, ANSWER_S = 5, 15
 SEND_AT_ONCE = 50
+IN_ONE_CALL = 10  # kept writes that share a connection: opening one costs more of the month than what comes back through it
 DRAIN_S = 10 * 60
 MESSAGES = {"message_send", "message_read"}
 LISTS = ("waiting", "messages")  # the folders of what has not gone out, in the order a drain takes them
@@ -56,7 +58,7 @@ HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and 
 CONNECT_BYTES = 4500
 RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour after a quiet night does not speak for a month
 STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
-PASSES_ON = {"query", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
+PASSES_ON = {"query", "if_changed", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
 # What a project over the free plan answers: a 402 name from the API's list, or Postgres refusing a write in read-only mode (25006).
 RESTRICTED = re.compile(r"exceed_\w*quota|payment required|project (?:is |has been )?restricted|fair use polic", re.I)
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
@@ -65,6 +67,7 @@ READS = {
     "task_open": ("task", "id, title, area, priority, status, owner, attempt, needs_level, question",
                   "status not in ('done', 'dropped')", "priority, created_at"),
     "ask_open": ("ask_open", "id, said_at, words", "", "said_at"),
+    "task_known": ("task", "id, title, status, created_at, finished_at, left(body, 200) as body", "", ""),
     "decision_now": ("decision_now", "id, kind, choice, why, level, author, created_at", "", "created_at desc"),
 }
 # These need no answer from the database, so they may wait. Everything else says "not reachable".
@@ -74,7 +77,11 @@ OWN_ID = {"task_add", "message_send"}
 
 
 class Away(Exception):
-    pass
+    done = 0  # of several statements in one connection: how many had their answer before this
+
+
+class Slow(Away):
+    """No answer in the time given; a dead line is a plain Away."""
 
 
 class Restricted(Away):
@@ -82,7 +89,7 @@ class Restricted(Away):
 
 
 class Refused(Exception):
-    pass
+    done = 0
 
 
 class Wrong(Exception):
@@ -258,8 +265,22 @@ def psql_path():
     return found
 
 
+def answers(text):
+    """What several statements said, one JSON value each."""
+    out, at, read = [], 0, json.JSONDecoder()
+    while text[at:].strip():
+        at += len(text[at:]) - len(text[at:].lstrip())
+        value, at = read.raw_decode(text, at)
+        out.append(value)
+    return out
+
+
 def query(profile, login, sql, limit_s=ANSWER_S):
-    """The rows as a list. One short connection, one statement, no prepared statement: what the shared pooler allows."""
+    """The rows as a list. One short connection, no prepared statement: what the shared pooler allows. `sql` may be a list of statements that
+    each answer one JSON value: they run in this order, each committed for itself, and the answers come as a list. The first that fails ends
+    it, and the error's `done` says how many went through before."""
+    several = isinstance(sql, list)
+    sql = "\n".join(sql) if several else sql
     env = {k: v for k, v in os.environ.items() if not k.startswith("PG")}  # a project's own PGHOST never applies
     env.update(PGSERVICEFILE=str(files() / "pg_service.conf"), PGPASSFILE=str(files() / "pgpass"),
                PGCONNECT_TIMEOUT=str(CONNECT_S), PGAPPNAME="config_db")
@@ -268,22 +289,48 @@ def query(profile, login, sql, limit_s=ANSWER_S):
                                "-f", "-", f"service={profile} user={login}"],
                               input=sql, env=env, capture_output=True, text=True, timeout=limit_s)
     except subprocess.TimeoutExpired:
-        raise Away(f"no answer in {limit_s} s")
+        raise Slow(f"no answer in {limit_s} s")
     if not done.returncode:
         with contextlib.suppress(OSError), open(private(waiting_room(profile), "traffic") / time.strftime("%Y-%m", time.gmtime()), "a") as count:
             count.write(f"{len(done.stdout.encode())} {int(time.time())} {asker(sql)}\n")
-        return json.loads(done.stdout or "[]")
+        return answers(done.stdout) if several else json.loads(done.stdout or "[]")
+    fault = _fault(done)
+    if several:
+        with contextlib.suppress(ValueError):
+            fault.done = len(answers(done.stdout))
+    raise fault
+
+
+def _fault(done):
+    """The error that psql's end stands for."""
     error = re.search(r"ERROR:\s+(\w{5}): (.*)", done.stderr)
     said = " ".join(done.stderr.split())[-300:]
     # Only the server's own error decides: an error with a code quotes the row in its DETAIL, and a row may hold any words.
     if error.group(1) == "25006" if error else RESTRICTED.search(done.stderr):
-        raise Restricted(f"Supabase refuses this project, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
+        return Restricted(f"Supabase refuses this project, over the free plan: read-only or blocked until its month starts anew ({said[-160:]})")
     # Class 57, 08 and 53: the server is stopping, the line broke, it is full. XX without a LOCATION line comes from the pooler. None of
     # these answers this statement. With that line Postgres itself failed on it: kept as away, its row would be sent again for ever.
     poolers = error and error.group(1)[:2] == "XX" and not re.search(r"^LOCATION:  ", done.stderr, re.M)
     if error and error.group(1)[:2] not in ("57", "08", "53") and not poolers:
-        raise Refused(f"{error.group(1)}: {error.group(2)}")
-    raise Away(said or f"psql ended with {done.returncode}")
+        return Refused(f"{error.group(1)}: {error.group(2)}")
+    return Away(said or f"psql ended with {done.returncode}")
+
+
+def if_changed(profile, login, sql):
+    """The answer to a question that is asked often and seldom has a new one, as a conditional read (ETag and If-None-Match in HTTP): the database
+    makes the whole answer at each call and sends it only when its fingerprint is not that of the copy here. All chats of a machine share the copy.
+    One that is missing or broken is read anew."""
+    place, mark, rows = private(waiting_room(profile), "answers") / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json", "", None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        kept = json.loads(place.read_text(encoding="utf-8"))
+        mark, rows = str(kept["mark"]), kept["rows"]
+    got = query(profile, login, f"with answer as materialized (select ({sql.rstrip(';')})::text as whole) select json_build_object('mark', md5(whole), "
+                                f"'rows', case when md5(whole) <> {literal(mark)} then whole::json end) from answer;")
+    if got["mark"] == mark:
+        return rows
+    with contextlib.suppress(OSError):
+        atomic_file.write_text(place, json.dumps(got, ensure_ascii=False), mode=0o600)
+    return got["rows"]
 
 
 def name(text):
@@ -303,13 +350,13 @@ def literal(value):
 
 def sql_for(verb, what, values, limit=50):
     what = name(what)
-    pairs = [(name(k), literal(v)) for k, v in values.items()]
-    if verb == "read":
+    if verb == "read":  # a list asks for the rows with any of its values
         table, columns, where, order = READS.get(what, (what, "*", "", ""))
-        tests = [f"{k} = {v}" for k, v in pairs] + ([where] if where else [])
+        tests = [f"{name(k)} in ({', '.join(map(literal, v))})" if isinstance(v, list) else f"{name(k)} = {literal(v)}" for k, v in values.items()] + ([where] if where else [])
         inner = (f"select {columns} from config.{table}" + (" where " + " and ".join(tests) if tests else "")
                  + (f" order by {order}" if order else "") + f" limit {int(limit)}")
         return f"select coalesce(json_agg(x), '[]') from ({inner}) x;"
+    pairs = [(name(k), literal(v)) for k, v in values.items()]
     if verb == "do":
         call = ", ".join(f"p_{k} => {v}" for k, v in pairs)
         return f"select coalesce(json_agg(x), '[]') from config.{what}({call}) x;"
@@ -410,25 +457,53 @@ def send_waiting(profile, place="waiting", until=None):
     part_messages(room)
     if not kept(room, place):
         return sent, refused
+
+    def refuse(path, row, why):
+        row["refused"] = str(why)
+        atomic_file.write_text(private(room, "refused") / path.name, json.dumps(row), mode=0o600)
+        path.unlink()
+        refused.append(row)
     with one_sender(room, place) as mine:
-        for path in kept(room, place)[:SEND_AT_ONCE] if mine else []:
-            if until is not None and time.time() >= until:
-                break
-            row = read_row(room, path)
-            if row is None:
-                if (room / "refused" / path.name).exists():
-                    refused.append({"verb": "read", "what": path.name, "refused": "the file cannot be read"})
+        left, at_once = kept(room, place)[:SEND_AT_ONCE] if mine else [], IN_ONE_CALL
+        while left and (until is None or time.time() < until):
+            some, login = [], None  # [(path, row, its statement)] of one login
+            while left and len(some) < at_once:
+                path = left[0]
+                row = read_row(room, path)
+                if row is None:
+                    if (room / "refused" / path.name).exists():
+                        refused.append({"verb": "read", "what": path.name, "refused": "the file cannot be read"})
+                    left.pop(0)
+                    continue
+                try:
+                    # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
+                    its = login_for(profile, row["login"].partition(".")[0])
+                    if some and its != login:
+                        break
+                    some.append((path, row, sql_for(row["verb"], row["what"], row["values"])))
+                    login = its
+                except (Refused, Wrong) as why:
+                    if some:
+                        break  # those before it go first
+                    refuse(path, row, why)
+                left.pop(0)
+            if not some:
                 continue
+            went, fault = len(some), None
             try:
-                # A machine that got logins of its own since then no longer holds the shared one: the same name with its ending sends it.
-                query(profile, login_for(profile, row["login"].partition(".")[0]), sql_for(row["verb"], row["what"], row["values"]))
+                query(profile, login, [sql for _, _, sql in some])
+            except (Refused, Away) as why:
+                went, fault = why.done, why
+            for path, _, _ in some[:went]:
                 path.unlink()
                 sent += 1
-            except (Refused, Wrong) as why:
-                row["refused"] = str(why)
-                atomic_file.write_text(private(room, "refused") / path.name, json.dumps(row), mode=0o600)
-                path.unlink()
-                refused.append(row)
+            if isinstance(fault, Refused):
+                refuse(*some[went][:2], fault)
+                left = [path for path, _, _ in some[went + 1:]] + left
+            elif isinstance(fault, Slow) and len(some) > 1:  # each for itself has the whole time, as it always had
+                left, at_once = [path for path, _, _ in some[went:]] + left, 1
+            elif fault:
+                raise fault
     return sent, refused
 
 

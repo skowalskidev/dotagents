@@ -25,15 +25,16 @@ T0 = 1_800_000_000
 class Base:
     """The tables task, trial and kpi_reading as rows in memory."""
     def __init__(self):
-        self.tasks, self.trials, self.kpis, self.away = {}, [], [], False
+        self.tasks, self.trials, self.kpis, self.away, self.reads = {}, [], [], False, 0
 
     def __call__(self, verb, what, **v):
         if self.away:
             return 75, {"away": "test"}
         rows = []
         if verb == "read":
-            table = {"task": list(self.tasks.values()), "trial": self.trials, "kpi_reading": self.kpis}[what]
-            rows = [dict(r) for r in table if all(str(r[k]) == x for k, x in v.items() if k in r)]
+            self.reads += 1
+            table = {"task": list(self.tasks.values()), "trial": self.trials, "kpi_reading": self.kpis}[what.replace("task_known", "task")]
+            rows = [dict(r) for r in table if all(str(r[k]) in x if isinstance(x, list) else str(r[k]) == x for k, x in v.items() if k in r)][:cr.ASK_ROWS]
         elif what == "task_add":
             self.tasks.setdefault(v["id"], dict(id=v["id"], title=v["title"], body=v["body"], area=v["area"], priority=int(v["priority"]), status="open",
                                                 attempt=0, created_at=cr.stamp(cr.now()), not_before=cr.stamp(cr.now()), finished_at=None, outcome=None))
@@ -97,6 +98,22 @@ class Queue(Case):
         again = cr.fault("parts-hook X", "mac: broken")
         self.assertNotEqual(again, one)
         self.assertEqual(self.base.tasks[again]["priority"], 1)
+
+    def test_a_hundred_standing_faults_are_one_question(self):
+        """30 Dec 2026: the hourly check asked for each fault in a connection of its own, 2,400 a day, the most this database was read for."""
+        import config_checks as cc
+        at = int(T0)
+        stands = {f"part {n}": {"text": f"broken {n}", "since": at - 9000} for n in range(100)}
+        def hand(found, state="red"):
+            self.base.reads = 0
+            cc.hand_over({"parts": {"state": state, "found": found}}, at)
+            return self.base.reads, sum(t["status"] == "open" for t in self.base.tasks.values()), len(self.base.tasks)
+        self.assertEqual(hand(stands), (1, 100, 100))
+        self.assertEqual(hand(stands), (1, 100, 100), "each stands there once")
+        self.assertEqual(hand(dict(list(stands.items())[10:])), (1, 90, 100), "ten were read good")
+        self.assertEqual(hand(stands), (1, 100, 110), "a fault that came back is a new row")
+        with mock.patch.object(cr, "ASK_ROWS", 50):  # it cannot say all: each is asked for itself, and none is taken for missing
+            self.assertEqual(hand(stands), (101, 100, 110))
 
     def test_without_a_database_nothing_is_claimed_to_be_kept(self):
         self.base.away = True

@@ -11,7 +11,7 @@ DO coordinate only the named area in your brief. A named project area opens for 
 
 DO prove the native Orchestrator parent at startup and use `--outlive-parent` so handover cannot kill the service or strand workers. Keep that immutable birth parent for ancestry; resolve reports to the current profile Orchestrator by role at send time. Never create another Sub-orchestrator; workers cannot create one. Dispatch implementation through `bin/worker_launch.py` and the existing provider, placement, boundary and native permission rules. Keep one scope per session and work data out of the public config repo.
 
-DO start your area's workers yourself, so you are their parent: their briefs and reports name your terminal, never the Orchestrator's (the launcher writes that line). A worker the Orchestrator started for your area is the exception and says so. WHY: a server reaches only the Mac terminals that started one on it.
+DO start your area's workers yourself, so you are their parent: their briefs name your role, so a successor of yours gets their reports too (the launcher writes that line). A worker the Orchestrator started for your area is the exception and says so. WHY: a server reaches only the Mac terminals that started one on it.
 
 DO act on every row your hooks and alerts hand you (your area's rows, a merged PR's live check, `QUEUE NEXT`) and record its owner or proof on the row (`obligations.py block <id> "<next step>" --owner <terminal>` or `close`). A row you were told and leave unchanged for 30 minutes goes up to the Orchestrator.
 
@@ -30,6 +30,8 @@ DO file every incoming ask in the existing journal before checking whether confi
 DO send a config answer, proof or question with `agent_roles.py report-to-origin <row id> --cwd <ledger root> "<message>"`. It resolves the originating profile's live Orchestrator each time; it never closes the row. For a fault of this service use `agent_roles.py report-own-fault --cwd <ledger root> "<message>"`, which resolves the home-profile Orchestrator. An absent Top or unknown route leaves the row waiting; do not fall back to another profile.
 
 DO check `agent_roles.py config-idle --cwd <config root>` when config work settles. Close only when `can_close` is true: no open row, no live config worker and no unknown worker inventory. A human-waiting row remains open. No timer or ended birth parent closes the service; the next message atomically starts exactly one again.
+
+DO run `python3 ~/.agents/bin/tab_resume.py page` each time you saved your return note: a lead that has to start in your place reads that page (`references/agent-hosts.md` § After a restart).
 
 ## Fleet and queue steps
 

@@ -182,6 +182,41 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 rows["worker-reports/ticket.md"]["text"] = "ACM-12 is live"
             self.assertEqual((home / ".local/state/agents/worker-reports/ticket.md").read_text(), "ACM-12 is live")
 
+    def lead_page(self, home, name, profile, folder, note=""):
+        page = home / ".local/state/agents/resume-notes" / name
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text(f"role: sub-orchestrator\nprofile: {profile}\nmachine: {records.me()}\naddress: t4\nchat: c1\nfolder: {folder}\n\n{note}")
+        return page
+
+    def test_the_page_of_a_lead_goes_to_the_database_of_its_login_and_to_no_other(self):
+        with self.on("one") as home:
+            self.lead_page(home, "acme-lead.md", "acme", home / "theirs", "go on with ACM-12")
+            self.lead_page(home, "personal-lead.md", "personal", home / "mine", "water the plants")
+            self.lead_page(home, "mixed.md", "personal", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "for-acme-from-my-folder.md", "acme", home / "mine", "go on with ACM-12")
+            self.lead_page(home, "key.md", "personal", home / "mine", "password: hunter2x")
+            pages = {k.partition("/")[2]: (k, b) for k, b in items.FILES["note"].read().items() if "part" in b}
+            got = {name: [p for p in ("acme", "personal") if not items.why_not("note", *row, p)] for name, row in pages.items()}
+            self.assertEqual(got, {"acme-lead.md": ["acme"], "personal-lead.md": ["personal"], "mixed.md": [], "for-acme-from-my-folder.md": ["acme"], "key.md": []})
+
+    def test_a_lead_goes_on_elsewhere_from_its_page_and_its_machine_hears_it_later(self):
+        import tab_resume
+        name = "personal-sub-orchestrator-shop.md"
+        with self.on("one") as home:
+            page = self.lead_page(home, name, "personal", home / "mine", "the third shelf is next")
+            items.run("personal", ["note"])
+            with self.assertRaises(SystemExit):
+                tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")  # its own page is no other machine's
+        with self.on("two"):
+            row, said = tab_resume.shared_page("sub-orchestrator", "project", "shop", "personal")
+            self.assertIn("the third shelf is next", said)
+            tab_resume.moved("personal", row, "t9")
+        with self.on("one"):
+            items.run("personal", ["note"])
+            head = tab_resume.head_of(page.read_text())
+            self.assertTrue(head["moved"].startswith("t9 on two-"))
+            self.assertEqual(tab_resume.missing([page], [dict(address="t4", state="finished", reason="stopped_by_restart")], records.me()), [])
+
     def test_a_row_that_changes_between_the_two_readings_is_no_difference(self):
         with self.on("one") as home:
             path, real, late = home / "parked.json", items.after, []
@@ -271,7 +306,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             got, ask = [], records.ask
             def counted(profile, login, call, **kw):
                 rows = ask(profile, login, call, **kw)
-                got.extend(rows if "item_after" in call else [])
+                got.extend([x for row in rows for x in (row["rows"] if "rows" in row else [row])] if "item_after" in call else [])
                 return rows
             with mock.patch.object(records, "ask", counted):
                 for _ in range(count):
@@ -342,6 +377,50 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             before = self.mark()
             items.run("personal")
             self.assertEqual(len(self.read_since(before)), 1, "one for all four stores, not two for each")
+
+    def test_a_pass_reads_and_sends_in_two_connections(self):
+        """30 Dec 2026: the last numbers, the own rows read back and the new ones were three for each change of a promised result, 4,600 a day."""
+        with self.on("one") as home:
+            rows = {"p1": {"root": str(home / "mine"), "state": "pending", "note": "x" * 50_000}}
+            def write(state):
+                rows["p1"]["state"] = state
+                (home / "outcomes.json").write_text(json.dumps(rows))
+            write("pending")
+            items.run("personal")
+            for state in ("met", "closed"):
+                write(state)
+                before = self.mark()
+                self.assertEqual(items.run("personal")["promise"], (1, 0, 0))
+                sizes = self.read_since(before)
+                self.assertEqual((len(sizes), sum(sizes) < 3_000), (2, True), sizes)
+
+    def test_a_pass_that_another_one_overtook_loses_no_row(self):
+        """What the first question brought is from before the lock: another pass may have read further, and a stop may have come between."""
+        login = lambda: items.db.login_for("personal", "hook")  # noqa: E731
+        with self.on("one") as home:
+            (home / "parked.json").write_text(json.dumps([self.row(home, name) for name in "abc"]))
+            items.run("personal", ("queue",))
+            items.run("personal", ("queue",))
+            ids = {r["key"]: r["id"] for r in items.after("personal", login(), "queue", 0)}
+            real, turns = items.look, []
+
+            def look(*a):
+                found = real(*a)
+                if not turns:  # meanwhile: another machine changes a row, another pass reads it, and a second row changes
+                    turns.append(1)
+                    items.change("personal", ids["a"], {"priority": "high"})
+                    items.run("personal", ("queue",))
+                    items.change("personal", ids["b"], {"priority": "low"})
+                return found
+            with mock.patch.object(items, "look", look):
+                items.run("personal", ("queue",))
+            items.run("personal", ("queue",))
+            with mock.patch.object(items, "_one", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                items.change("personal", ids["c"], {"priority": "last"})
+                items.run("personal", ("queue",))  # it is stopped behind the question
+            items.run("personal", ("queue",))
+            self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", "low", "last"])
+            self.assertEqual(items.check("personal")["queue"], (3, 0, 0, 0, 0))
 
     def test_a_reader_at_work_does_not_make_each_pass_read_the_list_again(self):
         """29 Dec 2026: while the reader of asks was at work, a pass kept its old place and read every row behind it, for hours."""
@@ -531,6 +610,9 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(code, 0)
             self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in (far / "db").glob("pg*")}, {"pg_service.conf": 0o600, "pgpass": 0o600})
             self.assertEqual(self.owner("select count(*), count(read_at), min(from_agent), min(to_agent) from config.message", "-At").stdout.strip(), "2|2|worker_macmini|worker_macmini")
+            # An inbox hands out its 100 oldest: with more than that unread, the new message is there and not among them.
+            self.owner("insert into config.message (from_agent, to_agent, body, created_at) select 'worker_macmini', 'worker_macmini', 'old', now() - interval '1 day' from generate_series(1, 101)")
+            self.assertIn("macmini reads and writes", base.call(*line)[1])
             for shell, words in ((["bash", "-c", 'cat >/dev/null; echo "no way in" >&2; exit 1; '], "far did not take its logins: no way in. Its old ones still work"),
                                  (["bash", "-c", "cat >/dev/null; : "], "but did not try it: its config is older"),
                                  ([*there, "PATH=/usr/bin:/bin", "bash", "-c", f"cat >/dev/null; echo \"can't use the database: no answer in 5 s\"; : "], "but can't use the database: no answer in 5 s. The same line can run again")):

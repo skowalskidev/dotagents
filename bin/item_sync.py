@@ -200,8 +200,17 @@ class Note:
         for part in REPORTS if out or records.shared() else ():
             for path in sorted(self.pages(part).glob("*.md")):
                 if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
-                    out[f"{part}/{path.name}"] = {"part": part, "text": path.read_text(encoding="utf-8", errors="replace")}
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    out[f"{part}/{path.name}"] = {"part": part, "text": text, **self.of_a_lead(text)}
         return out or None
+
+    @staticmethod
+    def of_a_lead(text):
+        """The page of a lead (tab_resume.py) names its folder. That one counts when it belongs to the login the lead runs on; the config lead
+        works for the profile that started it, so its page goes by what it names, as each other page does."""
+        import tab_resume
+        head = tab_resume.head_of(text) if text.startswith("role: ") or text.startswith("moved: ") else {}
+        return {"root": head["folder"]} if head.get("folder") and boundaries.folder_profile(head["folder"]) == head.get("profile") else {}
 
     @staticmethod
     def pages(part):
@@ -312,17 +321,26 @@ def remembered(profile, store):
 
 
 # ------------------------------------------------------------------ one pass
-def after(profile, login, store, n, have=None):
+def by_revision(have):
+    return {f"{i}:{row['rev']}": row["body"] for i, row in (have or {}).items()}
+
+
+def _page(store, n, known):
+    """The question for one page behind n; the body of a row in `known` comes back empty."""
+    call = f"config.item_after({db.literal(store)}, {int(n)}, {PAGE})"
+    if not known:
+        return call
+    return (f"(select r.n, r.id, r.home, r.project, r.key, r.rev, r.gone, r.updated_at, case when {db.literal(json.dumps(dict.fromkeys(known, 1)))}::jsonb "
+            f"? (r.id || ':' || r.rev) then null else r.body end as body from {call} r order by r.n)")
+
+
+def after(profile, login, store, n, have=None, first=None):
     """The rows changed behind n, in pages. The body of a row in `have` at the same revision is not sent again but taken from there: what
-    this machine wrote or read before costs no second download (29 Dec 2026: one machine read 436 MB a day of its own promised results)."""
-    known = {f"{i}:{row['rev']}": row["body"] for i, row in (have or {}).items()}
-    held_here = db.literal(json.dumps(dict.fromkeys(known, 1)))
+    this machine wrote or read before costs no second download (29 Dec 2026: one machine read 436 MB a day of its own promised results).
+    `first` is the first page when look() brought it already."""
+    known = by_revision(have)
     while True:
-        call = f"config.item_after({db.literal(store)}, {int(n)}, {PAGE})"
-        if known:
-            call = (f"(select r.n, r.id, r.home, r.project, r.key, r.rev, r.gone, r.updated_at, "
-                    f"case when {held_here}::jsonb ? (r.id || ':' || r.rev) then null else r.body end as body from {call} r order by r.n)")
-        rows = records.ask(profile, login, call)
+        rows, first = first if first is not None else records.ask(profile, login, _page(store, n, known)), None
         for row in rows:
             if row["body"] is None:  # never in the table: the body is an object
                 row["body"] = known[f"{row['id']}:{row['rev']}"]
@@ -358,21 +376,31 @@ def ident(store, home, key):
     return str(uuid.uuid5(SPACE, "\0".join((store, home, key))))
 
 
-def last_numbers(profile, login):
-    """{store: the number of its newest change}: one question for all stores, so a pass with nothing new costs one call, not eight."""
-    return {row["store"]: row["n"] for row in records.ask(profile, login, "(select store, max(n) as n from config.item group by store)")}
+def look(profile, login, stores):
+    """{store: (the number of its newest change, the place it was asked behind, the first page of what stands there)}: one question for all, so
+    a pass costs one connection, and one more for each list it has something to send of. A row this machine sent itself since that place
+    comes without its body; only those are named in the question, not the whole list."""
+    asked, parts_ = {}, []
+    for store in stores:
+        seen = remembered(profile, store)
+        n = seen["n"]
+        asked[store] = n
+        known = by_revision({i: row for i, row in seen["rows"].items() if row.get("n", 0) >= n})
+        parts_.append(f"select {db.literal(store)} as store, (select coalesce(max(n), 0) from config.item where store = {db.literal(store)}) as n, "
+                      f"(select coalesce(json_agg(x), '[]') from {_page(store, n, known)} x) as rows")
+    return {row["store"]: (row["n"], asked[row["store"]], row["rows"]) for row in records.ask(profile, login, f"({' union all '.join(parts_)})")}
 
 
 def run(profile, stores=STORES, as_it_is=False):
     """{store: (sent, taken from others, conflicts)}. One pass at a time; a second caller waits, so its own change goes too."""
     login, here, out, faults = db.login_for(profile, "hook"), records.me(), {}, []
-    newest = last_numbers(profile, login)
+    found = look(profile, login, stores)
     for store in stores:
         with open(notes(profile, store).with_suffix(".lock"), "a") as turn:
             fcntl.flock(turn, fcntl.LOCK_EX)
             seen = remembered(profile, store)
             try:
-                out[store] = _one(profile, login, here, store, seen, newest.get(store, 0), as_it_is)
+                out[store] = _one(profile, login, here, store, seen, found[store], as_it_is)
             except (Stop, db.Refused, OSError, ValueError, KeyError) as why:
                 faults.append(f"{store}: {type(why).__name__}: {str(why)[:200]}")
     if faults:
@@ -380,8 +408,9 @@ def run(profile, stores=STORES, as_it_is=False):
     return out
 
 
-def _one(profile, login, here, store, seen, newest, as_it_is=False):
+def _one(profile, login, here, store, seen, found, as_it_is=False):
     """`seen["sent"]` holds the ids that were on their way: one that is not in the file any more after a lost answer was taken out here."""
+    newest, behind, page = found
     rows, sent, taken, clashes = seen["rows"], 0, 0, 0
 
     held, start = set(), seen["n"]
@@ -394,7 +423,10 @@ def _one(profile, login, here, store, seen, newest, as_it_is=False):
             seen.update(n=0, rows={})
             rows, start = seen["rows"], 0
     fresh = {}
-    for row in after(profile, login, store, seen["n"], rows) if newest != seen["n"] else ():
+    # The page fits when no other pass went on since, and every body it left out is still held here; else it is asked for again.
+    known = by_revision(rows)
+    first = page if behind == seen["n"] and all(row["body"] is not None or f"{row['id']}:{row['rev']}" in known for row in page) else None
+    for row in after(profile, login, store, seen["n"], rows, first) if newest != seen["n"] else ():
         fresh[row["id"]], seen["n"] = row, row["n"]
     def as_sent(row, body):
         return row is not None and not row["gone"] and row["body"] == body

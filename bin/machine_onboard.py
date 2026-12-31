@@ -3,8 +3,8 @@
 
   machine_onboard.py owner --os macos|linux [--xcode] [--key FILE.pub] [--user agents] [--own]   the whole list for whoever runs the machine
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo]    GitHub, Claude, Codex, Claude's first start: each page opens by itself in the
-                                                                 browser profile of that side, the human only clicks and pastes there
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, Claude's first start,
+                    and test keys of its own if the human wants them: each page opens by itself in the browser profile of that side, the human only clicks and pastes there
 
 `owner` before anyone can reach the machine, `check` after it, so nobody is asked for what is done. An agent sends `owner` only with the human's
 word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § Run order
@@ -33,16 +33,20 @@ STORE = "https://itunes.apple.com/lookup?id=497799835&country=us"  # Xcode in th
 PAGES = re.compile(r"https://(?:claude\.ai|claude\.com|platform\.claude\.com|auth\.openai\.com|github\.com/login/device)[^\s\x1b]*(?=[\s\x1b])")
 CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b")
 ROOM = 60  # GB free that Xcode, one iOS runtime and a project need; our own figure
+# With both installed, one round of work: a work folder with packages and web build 2, an iPhone build 4, a used simulator 4, Docker's disk with one
+# stack 7 (measured on the shared Mac, 31 Dec 2026), and the 10 local-capacity.py keeps for swap (DISK_FLOOR_GIB). An iOS runtime alone is 8.3.
+WORK_ROOM, RUNTIME = 30, 10
 
 READ = {"macos": r"""
 p system "macOS $(sw_vers -productVersion)"; p xcode "$(defaults read /Applications/Xcode.app/Contents/Info CFBundleShortVersionString 2>/dev/null)"
+[ -d /Applications/Xcode.app ] && xcrun simctl runtime list 2>/dev/null | grep -q '^iOS .*(Ready)' && p phone yes  # without Xcode xcrun opens a window
 p free "$(df -g "$HOME" | awk 'NR==2{print $4}')"
 p sleep "$(pmset -g | awk '$1=="sleep"{print $2}')"; p power "$(pmset -g | awk '$1=="autorestart"{print $2}')"
 fdesetup status 2>/dev/null | grep -q 'is On' && p locked yes || p locked no
 p auto "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)"
 pgrep -x tailscaled >/dev/null && p early yes
 launchctl print "gui/$(id -u)/dev.dotagents.herdr-core" >/dev/null 2>&1 && p entry yes || { [ -f "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist" ] && p entry waits; }
-p beside "$(ls /Library/LaunchDaemons 2>/dev/null | grep -v '^com\.apple\.' | sed 's/\.plist$//' | tr '\n' ' ')"
+p beside "$(ls /Library/LaunchDaemons 2>/dev/null | grep -v '^com\.apple\.\|^com\.tailscale\.' | sed 's/\.plist$//' | tr '\n' ' ')"
 """, "linux": r"""
 p system "$(. /etc/os-release; echo "$PRETTY_NAME")"; p free "$(df -BG --output=avail "$HOME" | tail -1 | tr -dc 0-9)"
 { systemd-detect-virt -q --vm || [ "$(systemctl is-enabled suspend.target 2>/dev/null)" = masked ]; } 2>/dev/null && p sleep 0
@@ -55,9 +59,24 @@ PATHS = 'export PATH="$HOME/.local/launchers:/usr/local/bin:$HOME/.local/bin:$PA
 BOTH = PATHS + r"""p() { printf '%s=%s\n' "$1" "$2"; }; p me "$(id -un)"
 claude auth status 2>/dev/null | grep -q '"authMethod": *"claude.ai"' && p claude yes
 grep -q '"hasCompletedOnboarding": *true' "$HOME/.claude.json" 2>/dev/null && p first yes
+sudo -n true 2>/dev/null && p rights yes; grep -q '"offLimits": *"[^"]' "$HOME/.agents/identity.local.json" 2>/dev/null && p limits yes
+# npm's own folder is the only one the nightly pass (bin/machine_needs.py) and Claude Code's updater write to; npm itself comes with Node.
+root=$(npm root -g 2>/dev/null); root=$(readlink -f "$root" 2>/dev/null); [ -n "$root" ] && p npm yes; [ ! -d "$root/@openai/codex" ] && old=" codex" || old=""
+for f in "$HOME"/.local/bin/*; do r=$(readlink -f "$f" 2>/dev/null); case "$r" in "$root"/*|*/node_modules/npm/*) ;; */node_modules/*) old="$old ${f##*/}" ;; esac; done
+p old "$(printf '%s\n' $old | sort -u | tr '\n' ' ')"
 codex login status 2>&1 | grep -q ChatGPT && p codex yes; gh auth status -h github.com >/dev/null 2>&1 && p github yes
 if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@ fi
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
+
+# The one rule for `sudo` without a password, run as root for the user $u, only by a person's own hand: here and in dotfiles/set-up-once.py. It counts only
+# once visudo has read it; a wrong one is taken away again, so sudo never breaks. A second user of ours gets a file of its own (sudo skips a name with a dot). 31 Dec 2026: without it a shared Mac had no containers, and its owner was asked twice.
+RIGHTS = r"""visudo -cq || { echo "Nothing changed: another file of sudo is broken there."; exit 1; }
+f=/etc/sudoers.d/90-agent-all; n=/etc/sudoers.d/.90-agent-all.new
+[ ! -s $f ] || grep -q "^$u " $f || f=$f-$(echo $u | tr . _)
+(umask 227; echo "$u ALL=(ALL) NOPASSWD: ALL" > $n)
+visudo -cf $n >/dev/null || { rm -f $n; echo "Not changed: the rule was not valid."; exit 1; }
+mv $n $f; visudo -cq || { rm -f $f; echo "Taken back: sudo did not accept it."; exit 1; }
+"""
 
 # What the owner pastes once. It asks for their password, lets this one user in and says what it did. A second AllowUsers line adds to the first.
 BLOCK = {"macos": r"""sudo bash -c '
@@ -69,7 +88,8 @@ chown -R $u:staff $h/.ssh; chmod 700 $h/.ssh; chmod 600 $h/.ssh/authorized_keys
 a=$(/usr/sbin/sshd -T 2>/dev/null | sed -n "s/^allowusers //p")
 if [ -n "$a" ] && ! echo $a | grep -qw $u; then echo "AllowUsers $u" > /etc/ssh/sshd_config.d/050-$u.conf; fi
 pmset -a sleep 0 autorestart 1
-echo "Done: $u may sign in with our key, and this Mac stays awake and starts after a power cut."'""", "linux": r"""sudo bash -c '
+""" + RIGHTS + r"""dseditgroup -o edit -a $u -t user admin
+echo "Done: $u may sign in with our key and is an administrator without a password (to take that back: sudo rm $f). This Mac stays awake and starts after a power cut."'""", "linux": r"""sudo bash -c '
 u=%(user)s; k="%(key)s"
 id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u
 h=$(getent passwd $u | cut -d: -f6); mkdir -p $h/.ssh; touch $h/.ssh/authorized_keys
@@ -78,19 +98,19 @@ chown -R $u: $h/.ssh; chmod 700 $h/.ssh; chmod 600 $h/.ssh/authorized_keys
 a=$(sshd -T 2>/dev/null | sed -n "s/^allowusers //p")
 if [ -n "$a" ] && ! echo $a | grep -qw $u; then echo "AllowUsers $u" > /etc/ssh/sshd_config.d/050-$u.conf; systemctl reload ssh || systemctl reload sshd; fi
 loginctl enable-linger $u
-echo "Done: $u may sign in with our key, and its programs start with the machine."'"""}
+""" + RIGHTS + r"""echo "Done: $u may sign in with our key and is an administrator without a password (to take that back: sudo rm $f). Its programs start with the machine."'"""}
+READ_FIRST = ("What it allows: {user} can then change this whole machine without asking, so nobody comes back to you for an installation. That it leaves other people's "
+              "programs and homes alone is a rule our agents follow; nothing in the machine enforces it. To take it back: sudo rm /etc/sudoers.d/90-agent-all; the last line prints the name, a second user has one of its own")
 
-# 31 Dec 2026, on the shared Mac mini: with tailscaled as a system service our own connection started Herdr 98 s after the boot, with nobody logged
-# in as the agents' user. So automatic login is asked for only beside Tailscale's app, which starts after a login.
 TAIL = {"macos": ("Tailscale, so that I reach the Mac also when nobody is logged in. With Homebrew there, paste this and sign in on the page it names:\n"
                   "brew install --formula tailscale && sudo brew services start tailscale && sudo tailscale up\n"
-                  "Without Homebrew: install the app (https://tailscale.com/download) and sign in. The app starts only after a login, so also set System Settings > "
-                  "Users & Groups > \"Automatically log in as\": {user}. Whoever stands at the Mac is then in the {user} user, not in yours, and it works only "
-                  "with FileVault off. If you don't want that, tell me."),
+                  "Without Homebrew: install the app (https://tailscale.com/download) and sign in."),
         "linux": "Install Tailscale (https://tailscale.com/download) and sign in. It starts with the machine."}
-# Apple's `man apple_ssh_and_filevault`; on 31 Dec 2026 the shared Mac mini had it on minutes after its upgrade, off before.
-LOCKED = ("FileVault (System Settings > Privacy & Security) is your choice. Off: the Mac comes back by itself after a restart, and the disk is not encrypted. On: the disk is "
-          "encrypted, and after each restart someone types a password before I can reach it, at the Mac or with ssh from its own network (macOS 26 and later). "
+# Automatic login: https://support.apple.com/en-us/102316, it asks for that user's own password, so an administrator's right does not replace it. FileVault: Apple's
+# `man apple_ssh_and_filevault`; on 31 Dec 2026 the shared Mac mini had it on minutes after its upgrade, off before.
+LOCKED = ("FileVault (System Settings > Privacy & Security) is your choice. Off: also set System Settings > Users & Groups > \"Automatically log in as\": {user}. Then the Mac "
+          "works again by itself after a restart; whoever stands at it is in the {user} user, not in yours, and the disk is not encrypted. On: the disk is encrypted, "
+          "and after each restart someone types a password before I can reach it, at the Mac or with ssh from its own network (macOS 26 and later). "
           "Tell me which one, and with it on, who does that.")
 SHARE = "In https://login.tailscale.com/admin/machines: this machine > Share, and send me the link."
 JOIN = "In https://login.tailscale.com/admin/machines: this machine > Disable key expiry."
@@ -118,14 +138,14 @@ def xcode_step():
 def owner(system, user="agents", key="", xcode=False, own=False):
     """The one message for the machine's owner: everything only they can do, in the order that saves them waiting."""
     net = JOIN if own else SHARE
-    paste = "Open Terminal, paste this and type your password once:\n" + BLOCK[system] % {"user": user, "key": key or "<our public key>"}
+    paste = f"Open Terminal, paste this and type your password once. {READ_FIRST.format(user=user)}\n" + BLOCK[system] % {"user": user, "key": key or "<our public key>"}
     if system == "macos":
         steps = [xcode_step()] if xcode else []
-        steps += [f"System Settings > Users & Groups > Add User: a Standard user named {user}, not an administrator. The password is yours to choose.",
+        steps += [f"System Settings > Users & Groups > Add User: a Standard user named {user}. The password is yours to choose.",
                   f"System Settings > General > Sharing > Remote Login: on. Under \"Allow access for\" add {user}.",
-                  paste, TAIL[system].format(user=user), LOCKED, net, TELL]
+                  paste, TAIL[system], LOCKED.format(user=user), net, TELL]
     else:
-        steps = [paste, TAIL[system], net, "When I'm in, I send you one line. It asks for your password once and installs what the agents need.", TELL]
+        steps = [paste, TAIL[system], net, TELL]
     return "\n".join(f"{n}. {step}" for n, step in enumerate(steps, 1))
 
 
@@ -138,13 +158,18 @@ def judge(facts, xcode=False, now=None):
     mac, me, rows = facts.get("os") == "macos", facts.get("me", "agents"), []
     add = lambda who, what, detail="": rows.append((who, what, detail))
     add("done", "we can sign in", f"as {me}, {facts.get('system', 'system not read')}")
+    add("done" if facts.get("rights") else "OWNER", "we install what we need ourselves", "" if facts.get("rights") else
+        "sudo asks for a password: the paste block of `owner`, or on a machine of the human's own `dotfiles/set-up-once.py`. By a person's hand, never by an agent")
     if mac and xcode:
         have, need = number(facts.get("system")), number(now[1]) if now else ()
         fits = facts.get("xcode") and have >= need
         ask = xcode_step() if have < need or not now else f"Install Xcode {now[0]} from the App Store ({now[2]:.0f} GB) and open it once. The macOS there fits."
         add("done" if fits else "OWNER", "Xcode", f"Xcode {facts['xcode']}" if fits else ask)
     free = int(facts.get("free") or 0)
-    add("done" if free >= ROOM or not xcode else "OWNER", "free disk", f"{free} GB" + ("" if free >= ROOM or not xcode else f", Xcode and its simulator need {ROOM}"))
+    stands, need = facts.get("xcode"), 0 if not xcode else ROOM if not facts.get("xcode") else WORK_ROOM + (0 if facts.get("phone") else RUNTIME)
+    add("done" if free >= need else "AGENTS" if stands else "OWNER", "free disk", f"{free} GB" + (
+        "" if free >= need else f", Xcode and its simulator need {need}" if not stands else
+        f", a round of work{'' if facts.get('phone') else ' and the iPhone simulator'} needs {need}: remove finished work folders there first (/sk:meta-cleanup-worktrees)"))
     if facts.get("sleep") == "0":
         add("done", "stays awake")
     else:
@@ -158,16 +183,20 @@ def judge(facts, xcode=False, now=None):
         add("done", "comes back after a restart", ("FileVault is off, " if mac else "") + (
             "and it logs in by itself" if mac and facts.get("auto") == me else "nobody has to log in: Tailscale starts with the Mac, and our connection starts Herdr" if mac else "Linux starts our programs"))
     else:
-        add("OWNER", "comes back after a restart", TAIL["macos"].format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
+        add("OWNER", "comes back after a restart", LOCKED.format(user=me) if mac else f"paste: sudo loginctl enable-linger {me}")
     add("done" if facts.get("entry") else "AGENTS", "Herdr starts by itself", {"yes": "", "waits": f"at the next login of {me}, who is not logged in now"}.get(
         facts.get("entry"), "bash ~/.agents/dotfiles/herdr-startup.sh there"))
+    script, old = f"bash ~/.agents/dotfiles/{'mac-worker' if mac else 'remote-box'}-userspace.sh there", facts.get("old", "").split()
+    add("done" if facts.get("npm") and not old else "AGENTS", "programs stay up to date", "" if facts.get("npm") and not old else
+        f"{', '.join(old)}: not in the folder that updates reach. {script}, then remove an old copy once no program runs from it" if facts.get("npm") else f"no npm there yet: {script}")
     out = [name for name in ("github", "claude", "codex") if not facts.get(name)]
     add("AGENTS" if out else "done", "signed in", f"{', '.join(out)}: prepare the tab with `machine_onboard.py signin`, then the human signs in" if out else "GitHub, Claude, Codex")
     if facts.get("claude"):
         add("done" if facts.get("first") else "AGENTS", "Claude's first start", "" if facts.get("first") else
             "a new user's first chat stops at the text style and security pages, so no job starts yet: `machine_onboard.py signin`, then the human presses Enter")
     if facts.get("beside", "").strip():
-        add("NOTE", "runs beside us, leave it alone", facts["beside"].strip())
+        add("NOTE" if facts.get("limits") else "AGENTS", "runs beside us, leave it alone", facts["beside"].strip() + (
+            "" if facts.get("limits") else ": say so in `offLimits` of its identity.local.json, which every chat and worker there gets at its start"))
     return rows
 
 
@@ -257,7 +286,34 @@ def first_start(terminal):
     subprocess.run([*terminal, PATHS + "cd ~/.agents && was=$(git status --porcelain settings.json); claude; [ -n \"$was\" ] || git checkout -q -- settings.json"])
 
 
-def signin(machine, profile, repo=None):
+PAY = ("STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_", "STRIPE_TEST_SECRET_KEY", "sk_test_")
+LEFT_OUT = "left out"
+
+
+def pays(argv, file):
+    """Whether the file there holds both test keys; only their number travels."""
+    look = f"grep -cE '^(export )?({PAY[0]}={PAY[1]}|{PAY[2]}={PAY[3]})' " + (f'"$HOME"/{file[2:]}' if file.startswith("~/") else file)
+    return subprocess.run([*argv, look], capture_output=True, text=True, timeout=60).stdout.strip() == "2"
+
+
+def test_payments(argv, machine, file, email):
+    """An own Stripe sandbox for this machine: its keys open neither live money nor another machine's test data. Steps: https://docs.stripe.com/sandboxes/dashboard/manage"""
+    if pays(argv, file):
+        return ""
+    print(f"Optional: test payments on {machine}. Everything else works without them. Enter alone leaves them out.\n"
+          "Your part on the page that opens, in the account that takes your payments:\n"
+          f"  1. Account picker > Switch to sandbox > Create sandbox. Name: {machine}. Then Create sandbox.\n"
+          "  2. In that sandbox open its API keys page. Copy the publishable key, paste it here, then the same with the secret key. A live key is refused here.\n"
+          "A sandbox is a test account: no real money moves, and its keys open nothing of the live one.")
+    open_page("https://dashboard.stripe.com/", email)
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "set_secret.py"), "--on", machine, file, *PAY])
+    if not pays(argv, file):
+        return LEFT_OUT
+    print("Nothing else to do: the project's first local start fills the empty sandbox with its test prices.")
+    return ""
+
+
+def signin(machine, profile, repo=None, payments=None):
     side = boundaries.profiles().get(profile)
     if side is None:
         raise SystemExit(f"no profile {profile}; there is: {', '.join(boundaries.profiles())}")
@@ -269,11 +325,15 @@ def signin(machine, profile, repo=None):
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
              ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),
-             ("Claude's first start", "first", lambda: first_start(terminal)))
+             ("Claude's first start", "first", lambda: first_start(terminal)),
+             *([("Test payments", None, lambda: test_payments(argv, machine, payments, email))] if payments else []))
     print(f"Signing {machine} in for {side['label']}. Each page opens by itself.")
     left = 0
     for n, (name, fact, do) in enumerate(steps, 1):
         print(f"\n{n} of {len(steps)}. {name}")
+        if fact is None:
+            print("Left out. Run this again if you want them." if do() == LEFT_OUT else "Done.")
+            continue
         if facts_of(machine).get(fact):
             print("Already done.")
             continue
@@ -303,6 +363,8 @@ def main(argv=None):
     for part in (one, two):
         part.add_argument("--xcode", action="store_true")
     three.add_argument("--profile", required=True)
+    three.add_argument("--test-payments", metavar="FILE", type=lambda v: v if re.fullmatch(r"(~|/)[\w./-]+", v) else parser.error("a file there, absolute or from ~/"),
+                       help="the project's env file on that machine, which Git ignores")
     three.add_argument("--repo", type=lambda v: v if re.fullmatch(r"[\w.-]+/[\w.-]+", v) else parser.error("Org/repo"))
     args = parser.parse_args(argv)
     if args.do == "owner":
@@ -314,7 +376,9 @@ def main(argv=None):
     if args.do == "signin":
         if not sys.stdin.isatty():
             parser.error("a person signs in here, in a terminal")
-        return signin(args.machine, args.profile, args.repo)
+        home = str(Path.home()) + "/"  # his shell already wrote ~/ out as this machine's home
+        file = args.test_payments
+        return signin(args.machine, args.profile, args.repo, "~/" + file[len(home):] if file and file.startswith(home) else file)
     try:
         rows = judge(facts_of(args.machine), args.xcode, store() if args.xcode else None)
     except (OSError, ValueError, subprocess.SubprocessError) as why:

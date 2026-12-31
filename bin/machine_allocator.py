@@ -1576,17 +1576,33 @@ def setup_stall(machine, queued, at=None):
             % (name, age, machine.get('setup_reason') or 'no reason recorded', queued, name, name))
 
 
-def failing_rows(table_text):
-    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines."""
-    bad = []
+def failing_rows(table_text, page=None):
+    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines. A check that the page itself
+    calls optional may say NOT DONE."""
+    bad, optional = [], {n for n, name in verify_rows(page).items() if 'optional' in name.lower()}
     for line in table_text.splitlines():
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
         if len(cells) < 2 or set(cells[0]) <= set('-: ') or cells[1].lower() == 'verdict':
             continue
         verdict = cells[1].upper()
+        if verdict == 'NOT DONE' and cells[0].split(' ')[0].rstrip('.') in optional:
+            continue
         if not verdict.startswith('PASS') or any(w in verdict for w in FAILING_ROW_WORDS):
             bad.append(line.strip())
     return bad
+
+
+def verify_rows(page=None):
+    """{number: name} of every check that the setup page lists in § 7, the one list of them."""
+    text = page if page is not None else (Path(__file__).resolve().parent.parent / 'references/remote-machine-setup.md').read_text()
+    part = re.search(r'^## 7 .*?(?=^## |\Z)', text, re.M | re.S)
+    return dict(re.findall(r'^(\d+[a-z]?)\. \*\*(.+?)[.:]?\*\*', part.group(0), re.M)) if part else {}
+
+
+def missing_rows(table_text, page=None):
+    """Checks of § 7 that no row of the table names by its number. 31 Dec 2026: a Mac was ready with no row for the database, so nobody missed it."""
+    named = {m.group(1) for m in re.finditer(r'^\s*\|\s*(\d+[a-z]?)\b', table_text, re.M)}
+    return ['%s. %s' % row for row in verify_rows(page).items() if row[0] not in named]
 
 
 def hard_filter(machine, task):
@@ -3524,8 +3540,8 @@ def cmd_register(args):
                'boundary': args.boundary, 'subscriptions': subs,
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
                'state': 'setup', 'setup_reason': 'new machine', 'setup_since': time.time()}
-    # Re-registering refreshes metadata; it never silently drops a verified machine back into setup.
-    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since'):
+    # Re-registering refreshes metadata; it never silently drops a verified machine back into setup, nor the way it is reached.
+    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since', 'ssh_options'):
         if key in prior:
             machine[key] = prior[key]
     if machine['state'] == 'ready':
@@ -3535,6 +3551,12 @@ def cmd_register(args):
         machine['cpu_budget'] = args.cpu_budget
     if args.dedicated:
         machine['dedicated'] = True
+    if args.ssh_option:
+        try:  # an unknown or unsafe one is refused before anything is written
+            machine['ssh_options'] = {**machine.get('ssh_options', {}), **dict(pair.split('=', 1) for pair in args.ssh_option)}
+            ssh_argv(machine)
+        except ValueError as why:
+            raise SystemExit('register: --ssh-option: %s' % why)
     name, problem = herdr_name(machine, herdr_machines())
     if problem and name is None:
         raise SystemExit('register: ' + problem)
@@ -3678,7 +3700,7 @@ def cmd_set_role(args):
 
 def cmd_set_state(args):
     """Mark a machine setup or ready. ready needs the verify pass table (references/remote-machine-setup.md § Verify)
-    with at least one row and none failing, so a box half set up never takes regular work."""
+    with a row for every check there and none failing, so a box half set up never takes regular work."""
     data = read_registry()
     machine = find(data, args.name)
     if not machine:
@@ -3688,10 +3710,10 @@ def cmd_set_state(args):
             raise SystemExit('set-state ready needs --pass-table FILE: the verify pass table with every row PASS')
         text = Path(args.pass_table).read_text()
         rows = [l for l in text.splitlines() if l.strip().startswith('|')]
-        bad = failing_rows(text)
-        if len(rows) < 3 or bad:
-            raise SystemExit('%s stays in setup; %s' % (args.name, ('failing rows:\n  ' + '\n  '.join(bad)) if bad
-                                                         else 'no pass table rows in %s' % args.pass_table))
+        bad, lacks = failing_rows(text), missing_rows(text)
+        if len(rows) < 3 or bad or lacks:
+            said = [name + ':\n  ' + '\n  '.join(found) for name, found in (('failing rows', bad), ('no row for', lacks)) if found]
+            raise SystemExit('%s stays in setup; %s' % (args.name, '\n'.join(said) or 'no pass table rows in %s' % args.pass_table))
         if not machine.get('audit'):
             raise SystemExit('%s stays in setup: no capability audit; run machine_allocator.py audit --name %s'
                              % (args.name, args.name))
@@ -4602,7 +4624,7 @@ def event_key(payload):
     return hashlib.sha256(json.dumps([event, native], sort_keys=True).encode()).hexdigest()
 
 
-SUCCESSOR_S = 600  # a branch started 11 s after its session ended; closing a chat and resuming it by hand takes minutes
+SUCCESSOR_S = 600  # a branch started 11 s after its session ended
 
 
 def left_subscription(marker):
@@ -4630,8 +4652,10 @@ def take_over_subscription(payload, cwd, marker):
         return
     left.unlink(missing_ok=True)
     root = Path(row['root'])
-    goes_on = payload.get('source') in ('fork', 'clear') or payload.get('source') == 'resume' and payload['session_id'] == row['sid']
-    if goes_on and 0 <= time.time() - row['at'] < SUCCESSOR_S and (cwd == root or root in cwd.parents):
+    # The same chat takes up its own watch however long it was away: a restart of the machine took 13 minutes (31 Dec 2026).
+    goes_on = (payload.get('source') in ('fork', 'clear') and 0 <= time.time() - row['at'] < SUCCESSOR_S
+               or payload.get('source') == 'resume' and payload['session_id'] == row['sid'])
+    if goes_on and (cwd == root or root in cwd.parents):
         marker.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         atomic_file.write_text(marker, str(root), mode=0o600)
 
@@ -5075,6 +5099,8 @@ def main(argv=None):
                    'e.g. 0.5; see references/remote-machine-setup.md § CPU budget')
     p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: all its cores for each '
                    'build (references/dev-server-hygiene.md § Machine-wide capacity)')
+    p.add_argument('--ssh-option', action='append', metavar='KEY=VALUE', help='HostKeyAlias, UserKnownHostsFile, IdentityFile or Port, where no '
+                   'route in ~/.ssh/config has them; may repeat')
     p.set_defaults(fn=cmd_register)
     p = sub.add_parser('profile', help='update dedicated/CPU policy without resetting a registered machine')
     p.add_argument('--name', required=True)

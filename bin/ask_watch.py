@@ -184,7 +184,7 @@ def merge_brief(item):
             'out of draft, and once GitHub\'s checks are green, with no other check of ours before it, '
             '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
             'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls.\n'
-            'Report to your parent with hc send: merge sha, deploy run, smoke. A finding that changes the plan, a risk, or no '
+            'Report to your lead: merge sha, deploy run, smoke. A finding that changes the plan, a risk, or no '
             'answer in 10 minutes also goes to the Orchestrator (`agent_roles.py send orchestrator`). Never address Simon.'
             % (pr, item['id'], item.get('item', ''), 'It is %s. Prove it before the merge.\n' % item['conditional'] if item.get('conditional') else '', pr))
 
@@ -197,7 +197,7 @@ def ask_brief(item):
             ('at', item.get('since') and time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime(item['since'])))]
     return ('Open obligation %s: %s. Next: %s. Source: %s. If these words do not name their subject, or a live worker '
             'already has it, ask your parent before any work. Close it only on delivered evidence (merged sha, sent '
-            'permalink, landed sha or a verdict report). Report to your parent with hc send; never address Simon.'
+            'permalink, landed sha or a verdict report). Report to your lead; never address Simon.'
             % (item['id'], item.get('item', ''), item.get('next', ''),
                ', '.join('%s %s' % (k, v) for k, v in came if v) or 'not recorded'))
 

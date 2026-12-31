@@ -2292,8 +2292,10 @@ class GitHubFixture:
         self.identity = self.tmp / "identity.json"
         self.identity.write_text(json.dumps({"privateNames": ["Zanzibar Widgets"]}))
         self.calls, self.visibility, self.conclusion, self.states = [], "PUBLIC", "success", ["queued", "in_progress", "completed"]
+        self.again = ["queued", "in_progress", "completed"]
         self.broken, self.change, self.printed, self.carrier, self.message = False, lambda parts: parts, "", "", ""
         self.logs, self.left, self.kept, self.blips = [], {}, False, 0
+        self.lost, self.tries, self.late = [], 1, 0  # per try the parts whose tools gave nothing; polls that still show the first try
 
     def write(self, name, text):
         (self.root / name).parent.mkdir(parents=True, exist_ok=True)
@@ -2331,6 +2333,9 @@ class GitHubFixture:
         if args[:2] == ("api", "-X"):
             if args[2] == "DELETE" and self.kept and args[3].endswith("/9/logs"):
                 raise subprocess.CalledProcessError(1, "gh")
+            if args[3].endswith("/7/rerun-failed-jobs"):  # it checks the pushed commit out again, so the branch has to be there
+                check(any(name.startswith("refs/heads/suite/") for name in self.pushed()), "the branch went before the second try")
+                self.tries, self.states = 2, self.again
             return ""
         if self.broken:
             raise subprocess.CalledProcessError(1, "gh")
@@ -2339,7 +2344,15 @@ class GitHubFixture:
             raise subprocess.CalledProcessError(1, "gh", stderr="gh: HTTP 502")
         if args[1].endswith("/jobs?per_page=100"):
             self.logs = self.job_logs()
-            return json.dumps({"jobs": [{"id": i, "conclusion": "success"} for i in range(len(self.logs))]})
+            lost = self.lost[self.tries - 1] if len(self.lost) >= self.tries else []
+            for part in lost:
+                self.logs[part] = "2026-01-01T00:00:00.0000000Z try 3 of 'sudo timeout' gave nothing\n"
+            red = [i for i, log in enumerate(self.logs) if '"FAIL"' in log]
+            # As GitHub answered on 31 Dec 2026 (run 52891241980): the second try lists every part, the good ones with their first logs.
+            return json.dumps({"jobs": [{"id": i, "name": f"part ({i})", "run_attempt": self.tries, "conclusion": "failure" if i in [*lost, *red] else "success",
+                                         "steps": [{"name": "tools", "conclusion": "failure" if i in lost else "success"},
+                                                   {"name": "checks", "conclusion": "skipped" if i in lost else "failure" if i in red else "success"}]}
+                                        for i in range(len(self.logs))]})
         if args[1].endswith("/logs"):
             return self.logs[int(args[1].split("/")[-2])]
         carrier = args[1].partition("head_sha=")[2]
@@ -2350,9 +2363,14 @@ class GitHubFixture:
         if carrier != self.carrier:
             self.carrier = carrier
             self.message = git(self.origin, "show", "-s", "--format=%B", carrier)
-        state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
-        return json.dumps({"workflow_runs": [{"id": 7, "head_sha": carrier, "path": ".github/workflows/suite.yml",
-                                              "status": state, "conclusion": self.conclusion if state == "completed" else None}]})
+        tries = self.tries
+        if tries == 2 and self.late:
+            self.late, tries, state = self.late - 1, 1, "completed"
+        else:
+            state = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        ended = "failure" if len(self.lost) >= tries and self.lost[tries - 1] else self.conclusion
+        return json.dumps({"workflow_runs": [{"id": 7, "head_sha": carrier, "path": ".github/workflows/suite.yml", "run_attempt": tries,
+                                              "status": state, "conclusion": ended if state == "completed" else None}]})
 
     def run(self, extra=(), timeout=30, **env):
         env = {"AGENT_IDENTITY_FILE": str(self.identity), "AGENT_LAND_GITHUB_POLL_S": "0.01",
@@ -2511,6 +2529,33 @@ def test_a_finished_run_is_read_again_after_a_failed_read():
         fx.blips = 99
         check(fx.run() is None and "HTTP 502" in fx.said, f"it never gives up, or does not say why: {fx.said}")
         check(fx.blips == 96 and fx.pushed() == ["refs/heads/main"], f"three reads and no branch left: {99 - fx.blips} {fx.pushed()}")
+
+
+def test_a_part_that_never_reached_its_checks_runs_once_more_at_github():
+    def tries(fx):
+        return sum(call[:3] == ("api", "-X", "POST") and call[3].endswith("/rerun-failed-jobs") for call in fx.calls)
+    with github_fixture() as fx:  # 31 Dec 2026: a download from Ubuntu's servers cost two of four runs, and each landing 20 to 30 minutes
+        fx.lost, fx.late = [[1]], 2
+        result = fx.run()
+        check(result is not None and result.returncode == 0 and tries(fx) == 1, f"a lost part cost the whole run: {fx.said}")
+        check(result is not None and mod.CriterionRun(result, ["alpha", "beta", "gamma"]).verdicts == dict.fromkeys(["alpha", "beta", "gamma"], "PASS"), "verdicts")
+        check("part (1) never reached the checks" in fx.said and fx.pushed() == ["refs/heads/main"], f"{fx.said} {fx.pushed()}")
+        check(not fx.called("DELETE", "/logs") and not fx.called("POST", "/cancel"), "a good second try lost its logs")
+    with github_fixture() as fx:
+        fx.lost = [[1], [1]]
+        check(fx.run() is None and tries(fx) == 1 and fx.pushed() == ["refs/heads/main"], f"lost twice: one rerun, then the next host: {tries(fx)} {fx.said}")
+    with github_fixture() as fx:  # a criterion that failed never gets a second chance to pass
+        fx.commit("seed", "RED\n", "test: red")
+        fx.conclusion, fx.lost = "failure", [[0]]
+        fx.run()
+        check(tries(fx) == 0, f"a red part ran again beside a lost one: {fx.said}")
+    with github_fixture() as fx:
+        fx.lost, fx.printed = [[1]], "cloned for Zanzibar Widgets"
+        check(fx.run() is None and tries(fx) == 0 and fx.called("DELETE", "/7/logs"), f"private logs stayed for a second try: {fx.said}")
+    with github_fixture() as fx:
+        fx.lost, fx.again = [[1]], ["queued"]
+        check(fx.run(AGENT_LAND_GITHUB_START_S="0.3") is None and "no start in" in fx.said, f"a second try that never starts: {fx.said}")
+        check(fx.called("POST", "/7/cancel") and fx.called("DELETE", "/7/logs") and fx.pushed() == ["refs/heads/main"], f"left behind: {fx.calls[-3:]}")
 
 
 def test_logs_that_hold_something_private_are_deleted_and_count_as_no_result():
@@ -2953,7 +2998,7 @@ def main():
              test_load_timeout_criteria_are_retried_alone, test_nested_fail_lines_are_not_criteria_and_empty_retry_cannot_pass, test_a_red_on_a_runner_and_then_alone_here_is_not_run_a_third_time, test_a_preland_flake_passes_its_rerun_and_a_real_break_does_not,
              test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds, test_a_stacked_unit_is_judged_on_its_own_commits,
              test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command, test_the_next_run_is_split_by_what_each_criterion_took,
-             test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs,
+             test_a_push_that_runs_out_of_time_leaves_no_branch_and_no_logs, test_a_part_that_never_reached_its_checks_runs_once_more_at_github,
              test_a_failure_that_shows_a_key_hides_it_on_the_runner_and_keeps_the_run,
              test_github_runs_the_exact_commit_and_its_branch_is_deleted, test_github_without_a_selection_runs_the_whole_catalog_and_one_red_part_is_red,
              test_a_github_run_without_a_whole_result_is_never_a_pass_and_leaves_no_branch, test_a_finished_run_is_read_again_after_a_failed_read, test_a_criterion_named_twice_is_a_whole_result, test_a_github_run_that_does_not_start_or_end_is_cancelled_and_its_logs_go,

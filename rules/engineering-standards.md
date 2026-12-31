@@ -36,8 +36,8 @@ cost. A money case counts when one normal buyer can reach it, else note its coun
 
 ## Non-essential work runs in the background
 
-Telemetry, logging, analytics, prefetch, monitoring and sync never slow or break what the person does: start them early, don't wait for
-them, and catch their failures. Required payment, access and data checks keep their guarantees
+Telemetry, logging, analytics, prefetch, monitoring, sync and decoration (a logo, an avatar, a preview) never slow or break what the person
+does: start them early, don't wait for them, and catch their failures. Required payment, access and data checks keep their guarantees
 (`references/code-best-practices.md` § Background side work).
 
 ## Payment paths let people pay and recover

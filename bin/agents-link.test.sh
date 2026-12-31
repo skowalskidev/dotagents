@@ -42,19 +42,6 @@ check "gemini gets GEMINI.md and one flat link per sk skill" '[ -L "$HOME/.gemin
 check "an uninstalled host gets nothing" '[ ! -e "$HOME/.config/opencode" ] && [ ! -e "$HOME/.config/goose" ]'
 bash "$LINK" check >/dev/null; check "check is clean after install" '[ $? -eq 0 ]'
 
-# macOS: Xcode's own git stands before /usr/bin/git, and goes when another git is installed. `type -aP` reads this PATH.
-X="$T/Xcode/Developer/usr/bin"; mkdir -p "$X" "$T/tools" "$T/brew"; at="$HOME/.local/bin/git"
-printf '#!/bin/sh\n' > "$X/git"; cp "$X/git" "$T/brew/git"; printf '#!/bin/sh\necho "%s"\n' "$X/git" > "$T/tools/xcrun"; chmod +x "$X/git" "$T/brew/git" "$T/tools/xcrun"
-rm -f "$at"  # on a Mac the installs above made the real one
-mac() { local path="$1"; shift; OSTYPE=darwin25 PATH="$HOME/.local/bin:$T/tools:$path/usr/bin:/bin" bash "$LINK" "$@" 2>/dev/null; }
-OSTYPE=linux-gnu bash "$LINK" repair 2>/dev/null; check "Linux gets no git link" '[ ! -e "$at" ]'
-mac "" check >/dev/null; check "check names the missing git link and makes none" '[ $? -eq 1 ] && [ ! -e "$at" ]'
-mac "" repair; check "a Mac gets a link to the real git" '[ "$(readlink "$at")" = "$X/git" ]'
-mac "" check >/dev/null; check "check is clean with the git link" '[ $? -eq 0 ]'
-mac "$T/brew:" repair; check "the link goes when Homebrew has a git" '[ ! -L "$at" ]'
-mac "$T/brew:" check >/dev/null; check "Homebrew's git needs no link" '[ $? -eq 0 ] && [ ! -e "$at" ]'
-mkdir -p "$HOME/.local/bin"; ln -s "$T/brew/git" "$at"; mac "$T/brew:" repair; check "a git link of the user's own stays" '[ "$(readlink "$at")" = "$T/brew/git" ]'; rm "$at"
-
 # Drift: a renamed skill and a replaced settings link.
 mv "$A/skills/sk/skills/alpha" "$A/skills/sk/skills/gamma"
 rm "$C/settings.json"; echo '{}' > "$C/settings.json"

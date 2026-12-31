@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Every login of this machine that ends by itself, with its date, so that a person renews all of a quarter in one sitting.
+"""Every login of this machine that ends by itself, with its date, so that a person renews all that end soon in one sitting.
 
   login_ends.py list [--json]   what ends and when: each Claude Code login, this machine's keys to the tailnet and to the config database
 
+A Claude Code login ends on its day however much it is used ("Using Claude Code doesn't extend the login",
+https://code.claude.com/docs/en/authentication#check-when-a-stored-login-ends); the page names no length, ours of December 2026 last about four weeks.
 A login that renews itself while it is used (Codex) and one without an end (`gh`, a service's API key) are not here.
 No key and no address is read or shown. Exit 0 it was read; 1 one of them could not be read.
 """
 import argparse
+import datetime
 import json
 import os
 from pathlib import Path
@@ -48,6 +51,15 @@ def signed_out(now=None):
         return {}
 
 
+def earliest(ends):
+    """Claude Code gives the end as two dates, three days apart ("Sign-in ends: between 2026-11-20 and 2026-11-23", the page above), and only
+    the later one as `loginExpiresAt`. The earlier one counts here: from that day on the login can be gone."""
+    try:
+        return (datetime.datetime.fromisoformat(ends.replace("Z", "+00:00")) - datetime.timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (AttributeError, ValueError):
+        return ends
+
+
 def claude_logins():
     """One row for each login home that exists here. The default home is read without its variable: named, it is another login."""
     clean = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")}
@@ -56,7 +68,7 @@ def claude_logins():
         if home and not os.path.isdir(home):
             continue
         got = answer(["claude", "auth", "status", "--json"], {**clean, "CLAUDE_CONFIG_DIR": home} if home else clean)
-        ends = got.get("loginExpiresAt") if got.get("loggedIn") else None
+        ends = earliest(got.get("loginExpiresAt")) if got.get("loggedIn") else None
         identity = quota_resume.login_fields(got)
         plan = ' (' + quota_resume.login_label(identity) + ')' if quota_resume.split_login(identity['account'], home) else ''
         yield {"what": f"Claude Code login {name}{plan}", "ends": ends, "renew": "bin/claude_login.py open",

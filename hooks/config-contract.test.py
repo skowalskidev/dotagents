@@ -934,7 +934,8 @@ def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
                 timeout_s = x.get("timeout")
     check(timeout_s is not None and timeout_s >= 10,
           f"settings.json gives intent-ledger.sh submit {timeout_s} s; keep the 10 s backstop")
-    with tempfile.TemporaryDirectory(prefix="ledger-budget-") as tmp:
+    tmp = tempfile.mkdtemp(prefix="ledger-budget-")
+    try:
         base = Path(tmp).resolve()
         home, repo = base / "home", base / "repo"
         (home / ".agents" / "bin").mkdir(parents=True)
@@ -972,6 +973,9 @@ def check_intent_ledger_submit_stays_under_its_hook_budget() -> None:
         check(wall < 60, f"submit took {wall:.1f} s with a hung obligations scan; the scan is not bounded")
         check("second ask while the scan hangs" in (repo / ".context" / "intent-ledger.md").read_text(),
               "submit lost the ask while the obligations scan hung")
+    finally:
+        # A program the hook started in the background may still write there: a landing failed on that alone (31 Dec 2026).
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def check_followup_feature_inherits_accepted_criteria() -> None:
@@ -4537,8 +4541,9 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
           and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
           'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
-    result = run([sys.executable, str(ROOT / "bin/machine_onboard.test.py")])
-    check(result.returncode == 0, "bin/machine_onboard.test.py failed:\n" + result.stderr[-3000:])
+    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py", "bin/run_there.test.py"):
+        result = run([sys.executable, str(ROOT / part)])
+        check(result.returncode == 0, f"{part} failed:\n" + result.stderr[-3000:])
     check("mac-worker-userspace.sh" in user and "shasum -a 256 -c" in read("dotfiles/mac-worker-userspace.sh"),
           "A Mac given to agents must get its programs from the same command, each checked against its checksum.")
     sudo = read("dotfiles/remote-box-sudo.sh")

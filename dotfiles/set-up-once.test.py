@@ -34,7 +34,7 @@ class Sitting(unittest.TestCase):
         once.HELD.clear()
         self.real_wide, self.real_stop = once.wide_key, once.stop_the_end
         self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
-        self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
+        self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, network=lambda: "mine.ts.net.", narrow_key=lambda p: self.do("wide", ""),
                  wide_key=lambda p: self.bad["wide"])
         self.use(once.boundaries, profiles=lambda: {"acme": {"class": "work"}, "none": {"class": "work"}, "mine": {"class": "personal"}})
         self.use(once.database, services=lambda: {"acme": {}})
@@ -58,7 +58,7 @@ class Sitting(unittest.TestCase):
             self.assertEqual(command, once.RIGHTS)
             self.do("rights", "")
         if "tailscale" in command:
-            return subprocess.CompletedProcess([], 0, json.dumps({"Self": {"KeyExpiry": self.bad["key"], "Tags": self.bad.get("tags", ["tag:agent"]), "TailscaleIPs": ["100.1.1.1"]}}), "")
+            return subprocess.CompletedProcess([], 0, json.dumps({"Self": {"KeyExpiry": self.bad["key"], "Tags": self.bad.get("tags", ["tag:agent"]), "TailscaleIPs": ["100.1.1.1"], "DNSName": self.bad.get("name", "box.mine.ts.net.")}}), "")
         if "/dev/tcp/" in command:
             found = "".join(f"{(self.wall or {}).get(a, 'SHUT')} {a}\n" for a in once.re.findall(r"100[.\d]+", command.split(";")[0]))
             return subprocess.CompletedProcess([], 0, "" if self.wall is None else found, "")
@@ -148,8 +148,13 @@ class Sitting(unittest.TestCase):
         self.wall = None  # the try itself never ran: no proof
         with self.assertRaises(ValueError):
             once.reaches_others(BOX)
-        self.bad["tags"] = None
+        self.bad["tags"], self.wall = None, {}
         self.assertIn("rights of your own devices", once.reaches_others(BOX))
+        # 31 Dec 2026: a Mac shared from its owner's own tailnet can't take our mark; there the try alone decides.
+        self.bad["name"] = "box.theirs.ts.net."
+        self.assertEqual(once.reaches_others(BOX), "")
+        self.wall["100.9.9.9"] = "OPEN"
+        self.assertIn("still reaches this computer", once.reaches_others(BOX))
         rules = json.loads(once.RULES)
         self.assertEqual([(r["src"], r["dst"]) for r in rules["acls"]], [(["autogroup:member"], ["*:*"])])  # his own devices keep everything
         self.assertEqual(rules["tagOwners"], {once.TAG: ["autogroup:admin"]})
@@ -171,8 +176,6 @@ class Sitting(unittest.TestCase):
         self.assertIn("PASS  new-Box 1: its agents share the database of acme", out)
 
     def test_the_try_tells_open_from_shut_on_a_real_port(self):
-        if not shutil.which("timeout"):
-            self.skipTest("the machines it runs on have GNU timeout")
         def tried(port, slow=""):
             env = {**os.environ, "PORT": str(port)}
             return subprocess.run(["bash", "-c", (slow or once.TRY) % "127.0.0.1"], env=env, capture_output=True, text=True).stdout
@@ -180,7 +183,7 @@ class Sitting(unittest.TestCase):
             port = server.getsockname()[1]
             self.assertEqual(tried(port), "OPEN 127.0.0.1\n")
         self.assertEqual(tried(port), "OPEN 127.0.0.1\n")  # refused: the packet arrived
-        self.assertEqual(tried(port, once.TRY.replace("timeout 5 bash -c", "timeout 1 bash -c 'sleep 3' #").replace('2>&1);', '\n);')), "SHUT 127.0.0.1\n")
+        self.assertEqual(tried(port, once.TRY.replace("alarm 5", "alarm 1").replace('bash -c "', 'bash -c "sleep 3; ')), "SHUT 127.0.0.1\n")
 
     def test_one_pasted_key_does_every_step_of_the_tailnet(self):
         """27 Dec 2026: he stopped at a page of rules to copy into a file. One key is pasted, the rest is done here."""
@@ -339,7 +342,7 @@ class Sitting(unittest.TestCase):
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": f"{tmp}/log"}
             wrong = subprocess.run(["sh", "-c", script], env={**env, "WRONG": "1"}, capture_output=True, text=True)
             self.assertEqual((wrong.returncode, "not the password" in wrong.stdout, Path(tmp, "90-agent-all").exists()), (1, True, False), wrong.stdout)
-            for bad, words in (("1", "another file of sudo is broken"), ("2", "the rule was not valid"), ("3", "taken back")):  # before, on the new file, after
+            for bad, words in (("1", "another file of sudo is broken"), ("2", "the rule was not valid"), ("3", "Taken back")):  # before, on the new file, after
                 Path(tmp, "log.n").unlink(missing_ok=True)
                 got = subprocess.run(["sh", "-c", script], env={**env, "BAD": bad}, capture_output=True, text=True)
                 self.assertEqual((got.returncode, words in got.stdout, Path(tmp, "90-agent-all").exists(), Path(tmp, ".90-agent-all.new").exists()), (1, True, False, False), got.stdout + got.stderr)
@@ -364,13 +367,13 @@ class Ends(unittest.TestCase):
                 mock.patch.object(login_ends.shutil, "which", return_value="/x/tailscale"), mock.patch.object(login_ends, "MACS_APP", "/bin/ls"), mock.patch.object(login_ends.boundaries, "profiles", return_value=[]), contextlib.redirect_stdout(io.StringIO()) as out:
             code = login_ends.main(["list", "--json"])
         got = json.loads(out.getvalue())
-        self.assertEqual((code, [r["ends"] for r in got["logins"]], got["lost"]), (1, ["2027-01-14T15:01:55Z", None], ["tailscale: OSError"]))  # the app's own answer failed
+        self.assertEqual((code, [r["ends"] for r in got["logins"]], got["lost"]), (1, ["2027-01-11T15:01:55Z", None], ["tailscale: OSError"]))  # the app's own answer failed
         self.assertEqual((got["logins"][1]["now"], "command line" in got["logins"][1]["what"]), ("not signed in", True))
         self.assertNotIn("ann@", out.getvalue())
         homes = {"/": {"loggedIn": False}, "/tmp": {"loggedIn": True}}
         with mock.patch.object(login_ends, "answer", side_effect=lambda argv, env=None: homes.get(env.get("CLAUDE_CONFIG_DIR"), {"loggedIn": True, "loginExpiresAt": "2027-01-14"})), \
                 mock.patch.object(login_ends.boundaries, "claude_homes", return_value=["/", "/tmp"]), mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/"):
-            self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-14", None), (None, "not signed in"), (None, "no end date given")])
+            self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-11T00:00:00Z", None), (None, "not signed in"), (None, "no end date given")])
 
 
 class Ended(unittest.TestCase):

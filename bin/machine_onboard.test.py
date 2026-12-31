@@ -19,8 +19,8 @@ spec = importlib.util.spec_from_file_location("machine_onboard", ROOT / "bin/mac
 on = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(on)
 
-MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
-       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes"}
+MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "phone": "yes", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
+       "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes", "rights": "yes", "npm": "yes", "old": ""}
 NOW = ("27.3", "26.6", 3.1)
 KEY = "github_pat_" + "a" * 30
 
@@ -30,9 +30,11 @@ class OwnersList(unittest.TestCase):
         with mock.patch.object(on, "store", return_value=NOW):
             text = on.owner("macos", key="ssh-ed25519 AAAA us", xcode=True)
         for part in ("macOS to 26.6", "Xcode 27.3", "Standard user", "Remote Login", "AllowUsers", "ssh-ed25519 AAAA us", "sleep 0 autorestart 1",
-                     "Tailscale", "Automatically log in", "Whoever stands at the Mac", "with FileVault off", "comes back by itself after a restart", "On: the disk is", "what else runs"):
+                     "Tailscale", "Automatically log in", "whoever stands at it", "works again by itself after a restart", "On: the disk is", "what else runs",
+                     "NOPASSWD", "a rule our agents follow", "sudo rm /etc/sudoers.d/90-agent-all"):
             self.assertIn(part, text)
         self.assertLess(text.index("Update macOS"), text.index("Standard user"), "the longest step goes first")
+        self.assertLess(text.index("nothing in the machine enforces it"), text.index("sudo bash -c"), "what it allows is read before it is pasted")
         self.assertNotIn("\u2014", text)
 
     def test_the_paste_blocks_are_valid_shell_and_let_our_user_past_an_existing_allowusers_line(self):
@@ -41,15 +43,25 @@ class OwnersList(unittest.TestCase):
             self.assertEqual(subprocess.run(["bash", "-n"], input=script, text=True, capture_output=True).stderr, "", system)
         inner = on.BLOCK["linux"].split("'")[1] % {"user": "agents", "key": "ssh-ed25519 AAAA us"}
         with tempfile.TemporaryDirectory() as tmp:
-            home, conf = Path(tmp, "home"), Path(tmp, "conf")
-            home.mkdir(), conf.mkdir()
+            home, conf, rules = Path(tmp, "home"), Path(tmp, "conf"), Path(tmp, "rules")
+            home.mkdir(), conf.mkdir(), rules.mkdir()
             fake = (f"id() {{ :; }}; getent() {{ echo agents:x:1:1::{home}:/bin/bash; }}; chown() {{ :; }}; loginctl() {{ :; }}; systemctl() {{ :; }}\n"
-                    'sshd() { echo "allowusers $ALLOWED"; }\n')
+                    'sshd() { echo "allowusers $ALLOWED"; }; visudo() { [ "$1" != -cf ] || [ "${RULE:-}" != bad ]; }\n')
+            inner = inner.replace("/etc/ssh/sshd_config.d", str(conf)).replace("/etc/sudoers.d", str(rules))
+            env = {**os.environ, "ALLOWED": "agents"}
+            wrong = subprocess.run(["bash", "-c", fake + inner], capture_output=True, text=True, env={**env, "RULE": "bad"})
+            self.assertEqual((wrong.returncode, list(rules.iterdir())), (1, []), "a rule that visudo refuses is never put in")
             for allowed, added in (("ann", True), ("ann agents", False)):
                 (conf / "050-agents.conf").unlink(missing_ok=True)
                 for _ in range(2):  # a second paste changes nothing
-                    subprocess.run(["bash", "-c", fake + inner.replace("/etc/ssh/sshd_config.d", str(conf))], check=True, capture_output=True, env={**os.environ, "ALLOWED": allowed})
+                    subprocess.run(["bash", "-c", fake + inner], check=True, capture_output=True, env={**env, "ALLOWED": allowed})
                 self.assertEqual((conf / "050-agents.conf").exists(), added, allowed)
+            rule = rules / "90-agent-all"
+            self.assertEqual((rule.read_text(), rule.stat().st_mode & 0o777, len(list(rules.iterdir()))), ("agents ALL=(ALL) NOPASSWD: ALL\n", 0o440, 1))
+            second = fake + inner.replace("u=agents;", "u=ann.b;")  # it took the first one's rights away until 31 Dec 2026
+            said = [subprocess.run(["bash", "-c", second], check=True, capture_output=True, text=True, env=env).stdout for _ in range(2)]
+            self.assertEqual({r.name: r.read_text().split()[0] for r in rules.iterdir()}, {"90-agent-all": "agents", "90-agent-all-ann_b": "ann.b"})
+            self.assertIn("sudo rm " + str(rules / "90-agent-all-ann_b"), said[1])
             keys = home / ".ssh/authorized_keys"
             self.assertEqual((keys.read_text(), keys.stat().st_mode & 0o777), ("ssh-ed25519 AAAA us\n", 0o600))
 
@@ -70,8 +82,45 @@ class Check(unittest.TestCase):
         self.assertIn("macOS to 26.6", self.left(system="macOS 26.3.1")["Xcode"][1], "an Xcode that this macOS can't run is not done")
         self.assertNotIn("Update", self.left(xcode="")["Xcode"][1], "a macOS that fits is not asked for again")
         self.assertEqual({k: v[0] for k, v in self.left(first=None).items()}, {"Claude's first start": "AGENTS"}, "the first job would stop at its first page")
+        self.assertEqual(self.left(rights=None)["we install what we need ourselves"][0], "OWNER")
+        self.assertEqual([self.left(beside="com.acme.phone", limits=l)["runs beside us, leave it alone"][0] for l in (None, "yes")], ["AGENTS", "NOTE"], "others' programs are named where every chat reads them")
         self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
         self.assertEqual(self.left(auto=None, early="yes"), {}, "tailscaled starts before a login, so nobody is asked for an automatic one")
+
+    def test_a_mac_with_xcode_is_asked_only_for_the_room_that_work_needs_and_we_make_it_ourselves(self):
+        self.assertEqual(self.left(free="53"), {}, "the shared Mac of 31 Dec 2026: 53 GB free, Xcode and simulator installed")
+        who, detail = self.left(free="20")["free disk"]
+        self.assertEqual((who, "needs 30" in detail and "meta-cleanup-worktrees" in detail), ("AGENTS", True), detail)
+        self.assertIn("needs 40", self.left(free="35", phone=None)["free disk"][1], "the simulator's system is still to come")
+        self.assertEqual(self.left(free="53", xcode="", phone=None)["free disk"], ("OWNER", "53 GB, Xcode and its simulator need 60"))
+        self.assertEqual([who for who, what, _ in on.judge({**MAC, "free": "5", "xcode": "", "phone": ""}) if what == "free disk"], ["done"], "no iPhone work, no such line")
+
+    def test_a_program_outside_the_folder_that_updates_reach_is_named(self):
+        """The shared Mac of 31 Dec 2026: Codex and Claude came from an earlier npm folder, and the nightly pass would never have brought a new one."""
+        for system, script in (("macos", "mac-worker-userspace.sh"), ("linux", "remote-box-userspace.sh")):
+            who, detail = self.left(os=system, old="claude codex ")["programs stay up to date"]
+            self.assertEqual((who, detail.startswith("claude, codex: "), script in detail), ("AGENTS", True, True), detail)
+        self.assertEqual(self.left(npm=None)["programs stay up to date"][0], "AGENTS", "before the setup script ran")
+        with tempfile.TemporaryDirectory() as home:
+            bins, new, first = Path(home) / ".local/bin", Path(home) / "node/lib/node_modules", Path(home) / ".local/lib/node_modules"
+            for folder in (bins, new / "@openai/codex", new / "pnpm", first / "claude"):
+                folder.mkdir(parents=True)
+            for file in (new / "@openai/codex/codex.js", new / "pnpm/pnpm", first / "claude/claude.exe", bins / "deno"):
+                file.write_text("")
+            for name, file in (("codex", new / "@openai/codex/codex.js"), ("pnpm", new / "pnpm/pnpm"), ("claude", first / "claude/claude.exe")):
+                (bins / name).symlink_to(file)
+            npm = Path(home) / ".local/launchers/npm"  # first on the path of BOTH, before this machine's own
+            npm.parent.mkdir()
+            npm.write_text(f"#!/bin/sh\necho {new}\n")
+            npm.chmod(0o755)
+            old = lambda: dict(line.split("=", 1) for line in subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, timeout=60, env={
+                "HOME": home, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}).stdout.splitlines() if "=" in line)["old"].split()
+            self.assertEqual(old(), ["claude"])
+            (bins / "claude").unlink()
+            self.assertEqual(old(), [], "a program that npm did not bring is not npm's to update")
+            (new / "@openai/codex/codex.js").unlink()
+            (new / "@openai/codex").rmdir()
+            self.assertEqual(old(), ["codex"], "the nightly pass finds no Codex to update")
 
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]
@@ -134,6 +183,25 @@ class Sitting(unittest.TestCase):
                 mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), contextlib.redirect_stdout(said):
             self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
         self.assertEqual(said.getvalue().count("Already done."), 4)
+
+    def test_test_payments_are_optional_and_no_key_is_read_back(self):
+        """31 Dec 2026: a wish of one line in the human's one sitting, never a second round and never a reason for an open step."""
+        keys, said, ran = [], io.StringIO(), []
+
+        def run(argv, **more):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, f"{len(keys)}\n", "")
+        for typed, word in ((0, "Left out."), (2, "Done."), (0, "Done.")):
+            with mock.patch.object(on, "facts_of", return_value=MAC), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                    mock.patch.object(on.subprocess, "run", side_effect=lambda argv, **more: (keys.extend("k" * typed) if "--on" in argv else None, run(argv, **more))[1]), \
+                    mock.patch.object(on, "open_page") as page, contextlib.redirect_stdout(said), \
+                    mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}):
+                self.assertEqual(on.signin("box", "acme", "Acme/app", "~/work/shop/.env"), 0)
+            self.assertTrue(said.getvalue().split("Test payments\n")[-1].count(word), said.getvalue())
+        self.assertFalse(page.called, "both keys are there: nothing is asked again")
+        looks = [a[-1] for a in ran if "grep" in a[-1]]
+        self.assertTrue(looks and all(x.startswith("grep -cE ") and x.endswith('"$HOME"/work/shop/.env') for x in looks), looks)
+        self.assertEqual([a[-7:] for a in ran if "--on" in a][0], ["--on", "box", "~/work/shop/.env", *on.PAY][-7:])
 
     def test_the_whole_sitting_in_a_real_terminal(self):
         """31 Dec 2026: every part passed alone, and the program did not start without --repo."""

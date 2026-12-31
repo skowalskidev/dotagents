@@ -11,6 +11,9 @@ model_reasoning_effort = "high"
 approval_policy = "on-request"
 approvals_reviewer = "auto_review"
 sandbox_mode = "workspace-write"
+# At a start without a brief Codex asks "Update now?" with yes preselected, so the next message to that chat would press it. The update
+# comes from here on this Mac and to every other machine (bin/deps_update.py, bin/machine_needs.py).
+check_for_update_on_startup = false
 
 [sandbox_workspace_write]
 network_access = true

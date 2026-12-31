@@ -21,7 +21,7 @@ sys.path.insert(0, str(HOME / "bin"))
 NEEDS = (  # (kind of work, what, which)
     ("every chat", "programs", "git gh jq rg python3 node npm npx uv claude codex hc gitleaks"),
     ("config checks", "programs", "ruby zsh bwrap ffmpeg psql docker"),
-    ("web work", "programs", "deno"),
+    ("web work", "programs", "deno pnpm stripe"),  # stripe: test payments on a local stack; never `stripe login`, whose session can reach live mode
     ("config checks", "packages", "dotfiles/apt-packages.txt"),
     ("config checks, local databases", "image", "IMAGE in bin/config_schema.py"),
     ("browser checks", "browsers", "chromium webkit"),
@@ -39,8 +39,10 @@ say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
 own=$HOME/.local/share/fnm/aliases/default/bin; lacks=""; linked=""; mac=""; [ "$(uname -s)" = Darwin ] && mac=1
 [ -z "$mac" ] || PATH="$HOME/.local/launchers:$HOME/.local/bin:$PATH:/opt/homebrew/bin"  # as dotfiles/mac-worker-userspace.sh sets it for zsh
 for t in "$@"; do
-  case "$mac$t" in 1bwrap) continue;; 1psql) [ -d "$HOME/.config/agents/config-db" ] || continue;; esac  # no login for the records, no need
+  [ "$mac$t" != 1bwrap ] || continue  # Codex uses macOS's own sandbox
   command -v "$t" >/dev/null 2>&1 && continue
+  case "$fill$t" in 1pnpm) npm_name=pnpm ;; 1stripe) npm_name=@stripe/cli ;; *) npm_name= ;; esac
+  [ -z "$npm_name" ] || [ -x "$own/$t" ] || PATH="$HOME/.local/bin:$own:$PATH" npm install -g --no-fund --no-audit "$npm_name@latest" >/dev/null 2>&1
   for d in "$own" "$HOME/.deno/bin"; do  # there, and on the path of an interactive shell only
     [ -x "$d/$t" ] && [ "$fill" = 1 ] && mkdir -p "$HOME/.local/bin" && ln -s "$d/$t" "$HOME/.local/bin/$t" 2>/dev/null && break
   done
