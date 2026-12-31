@@ -25,6 +25,24 @@ class Health(unittest.TestCase):
                               AGENT_MACHINE_REGISTRY=str(Path(self.tmp.name) / 'machines.json'))
         self.env.start()
         self.addCleanup(self.env.stop)
+        import tab_resume
+        for name, value in (('shut', {}), ('links', [])):  # never this machine's own keys and links
+            one = patch.object(tab_resume, name, return_value=value)
+            setattr(self, name, one.start())
+            self.addCleanup(one.stop)
+
+    def test_a_machine_whose_key_nobody_can_open_is_a_finding_with_its_command(self):
+        import obligations
+        self.shut.return_value = {'bed': 'its key /k is locked. He types once: `ssh-add /k`'}
+        with patch.object(h.status, 'fleet', return_value={'bed': {'left_alone': True, 'unknown': 'quiet on his order, not measured'}}), \
+                patch.object(h, 'admission_findings', return_value=[]), patch.object(h.status, 'save'), patch.object(obligations, 'store_state', return_value=({}, [])), \
+                patch.object(obligations, 'store_add') as add:
+            report = h.run_check(self.tmp.name, 't2')
+        self.assertEqual([(f['machine'], f['kind']) for f in report['findings']], [('bed', 'locked-key')])
+        row = add.call_args.args[1]
+        self.assertIn('bed locked-key', row['item'])
+        self.assertIn('bed: its key /k is locked. He types once: `ssh-add /k`', row['next'])
+        self.links.assert_called_once()
 
     def test_thresholds_preserve_unknowns_and_do_not_treat_cpu_as_failure(self):
         row = {'cpu_percent': 100, 'herdr_available': True, 'logs': {}, 'auth': {},
@@ -105,6 +123,13 @@ class Health(unittest.TestCase):
         self.assertIsNone(h.evidence_key(row, 'zombies'))
         row['terminals'][0].pop('status_ms')
         self.assertIsNone(h.evidence_key(row, 'idle-candidates'))
+
+    def test_a_mac_error_count_that_takes_too_long_is_no_finding_and_every_other_gap_is(self):
+        # 31 Dec 2026: both Macs raised this row on every pass, for a count that nothing acts on.
+        row = {'herdr_available': True, 'logs': {'jetsam_reports': 0, 'unknown': ['unified-log-timeout']}, 'auth': {}, 'memory': {}}
+        self.assertEqual(h.findings({'mac': row}), [])
+        row['logs']['unknown'] += ['diagnostic-reports']
+        self.assertEqual([(x['kind'], x['evidence']) for x in h.findings({'mac': row})], [('unknown-logs', 'diagnostic-reports')])
 
     def test_the_error_lines_of_a_mac_are_no_fault_and_those_of_a_server_are(self):
         """27 Dec 2026: the hourly check stood red for the 44,681 error lines a Mac writes by itself."""

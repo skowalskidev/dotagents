@@ -106,6 +106,7 @@ Do not add an agent daemon, LaunchAgent or package as an incidental repair.
 DO distinguish an empty `journalctl --grep` result (exit 1) from an unreadable journal by probing
 the same scope without grep. Keep a denied scope unknown. Query Mac unified logs with explicit
 start/end only; retain sandbox denial, permission failure and timeout as separate gaps.
+A timeout of the Mac error count alone is no finding, since nothing acts on that count: it stays in the reading and the status table.
 TEST: an empty readable user journal creates no unknown finding; sandbox denial never becomes zero.
 
 DO use Jetsam victim/reason metadata, not the largest process, to name the killed process. A recovered
@@ -148,8 +149,9 @@ What still stands goes into one queue for all machines, `bin/config_repair.py` (
 Refused work is read from the transcripts by `bin/blocked_work.py report`. DO close its row with one of four ends: `done:` the same result by an
 allowed way, `not needed:` why, `right:` the refusal was right, `repaired:` its cause. DON'T get a refused action done with another tool.
 TEST: `python3 bin/config_repair.py numbers` and the nightly line name what was found, repaired, open and refused.
-The hourly check `refused` counts a call that was refused, did not run later and whose chat row is not closed with one of
-those ends. A reply held at its end and a call paused for a lookup refuse nothing.
+The hourly check `refused` opens a row only for a chat that stopped right at a refusal, and closes it when the chat goes on: who is refused
+reads why and takes another way or says so (31 Dec 2026: 37 rows waited for a person; in the 31 read one by one no work was lost).
+A reply held at its end and a call paused for a lookup refuse nothing.
 
 DO read `unknown` as "nobody knows": look at its reason, repair the reading, and take no other step on it.
 DO let a job that must run once per profile take its turn first (`turn_take` in `supabase/SCHEMA.md`) and write its result with

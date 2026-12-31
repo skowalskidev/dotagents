@@ -78,8 +78,11 @@ def findings(rows, before=None):
             add('journal-errors', '%d errors since previous sample' % logs['journal_errors'])
         if any(logs.get('failed_units', {}).values()):
             add('failed-units', 'systemd units failed; see latest.json metadata')
-        if logs.get('unknown'):
-            add('unknown-logs', ', '.join(logs['unknown']))
+        # A Mac's error count takes longer to read than its limit and nothing acts on it: no finding each pass, the gap stays in the
+        # reading and in the status table (31 Dec 2026).
+        gaps = [g for g in logs.get('unknown') or [] if g != 'unified-log-timeout']
+        if gaps:
+            add('unknown-logs', ', '.join(gaps))
         if not row.get('herdr_available'):
             add('unknown-terminals', 'Herdr liveness unavailable')
         if row.get('stale_candidates'):
@@ -116,6 +119,18 @@ def admission_findings(at=None):
         if line:
             out.append({'machine': machine['name'], 'kind': 'setup-stalled', 'evidence': line})
     return out
+
+
+def link_findings():
+    """The machines whose key nobody can open now or after the next restart (bin/tab_resume.py), after another try to log in where only that
+    was missing. It is read on this Mac alone, so a machine that rests on his order is named too: that costs it nothing."""
+    try:
+        import tab_resume
+        waits = tab_resume.shut(ahead=True)
+        tab_resume.links()
+    except Exception as exc:  # noqa: BLE001
+        return [{'machine': 'fleet', 'kind': 'unknown-links', 'evidence': type(exc).__name__}]
+    return [{'machine': name, 'kind': 'locked-key', 'evidence': why} for name, why in sorted(waits.items())]
 
 
 # Only reviewed owner-retention diagnostics can be silenced. Incidents and unknown
@@ -214,7 +229,8 @@ def obligation(root, owner, issues):
     if previous and previous.get('state') not in obligations.SETTLED and previous.get('item') == item:
         return OBLIGATION_ID
     kept = previous.get('owner') if previous and previous.get('state') not in obligations.SETTLED else ''  # who took it keeps it
-    stalls = [r['evidence'] for r in issues if r['kind'] == 'setup-stalled']
+    stalls = [r['evidence'] if r['kind'] == 'setup-stalled' else '%s: %s.' % (r['machine'], r['evidence'])
+              for r in issues if r['kind'] in ('setup-stalled', 'locked-key')]
     obligations.store_add(root, {'t': 'open', 'id': OBLIGATION_ID, 'source': 'machine-health',
                                 'owner': kept or owner or owner_terminal(), 'item': item, 'pr': '',
                                 'next': ' '.join(stalls) + (' ' if stalls else '') +
@@ -284,9 +300,10 @@ def run_check(root, owner='', cleanup=False):
         except BlockingIOError:
             return {'skipped': 'another health pass is running'}
         previous = read_json(store / 'latest.json', {})
+        away = link_findings()  # before the reading: a machine that is logged in again is measured in this pass
         rows = status.fleet(previous)
         status.save(rows)
-        observed = findings(rows, previous) + admission_findings()
+        observed = away + findings(rows, previous) + admission_findings()
         record_docker_firewall(rows)
         issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'

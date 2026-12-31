@@ -495,9 +495,9 @@ never re-runs the Deep tier.
 **DO turn on auto-merge in the same step as the last push, before the checks are through, and stop merging main again.** The words every
 agent gets are `merge_step` in `bin/decision_ledger.py`; no other place writes them again. GitHub queues the PR when its checks are green
 ([GitHub, Merging with a merge queue](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/merging-a-pull-request-with-a-merge-queue)):
-35 of 35 of ours went in by themselves. A later push keeps auto-merge on, a red check keeps the PR out, and a drop from the queue ends it, so
-turn it on again after the repair. The queue tests the PR against the current main itself.
-A later main move is no reason to remerge; a queue ejection for a real conflict or failing check is.
+35 of 35 of ours went in by themselves. A later push keeps it on, so a product change nobody looked at would go in too: turn it off before that
+push and on again when the stages the change touches have run (main brought in, or a repaired test, needs none of this). A drop from the queue
+ends it too: on again after the repair. The queue tests against the current main itself, so only its conflict or red check is a reason to remerge.
 The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
 (`obligations.product_plan_waiver`), so no supervisor capture holds it.
 It reads N/A too for a PR nobody made a plan for (`obligations.product_unplanned`).
@@ -1828,6 +1828,9 @@ before reporting done.** "Merged" is not "live".
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
+   DO date a row whose line can only be read on a certain day: `obligations.py block <id> "<why only then>" --until <ISO time with its zone>
+   --owner <terminal>`, at most 14 days ahead. It is quiet until then and named once after; the date closes nothing, and a failed deploy,
+   smoke or watch is told all the same.
    A production deploy that stopped half way, red or cancelled with no run after it, is a `deploy-failed-<sha>` row of its
    project's after-merge lead, whoever started it, until a later deploy succeeds. The config reads deploys and starts none.
 5. **Real failure or a fault in our logging?** (Simon, 2026-12-24.) DO turn a harmful change off first

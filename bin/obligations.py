@@ -509,10 +509,10 @@ def ledger_items(ledger_text, now=None, include_old=False, session=""):
     return out, old
 
 
-def store_rows(root):
+def store_rows(root, having=()):
     """The rows of every machine (bin/record_sync.py load), a row of another one with its owner placed()."""
     try:
-        return placed(record_sync.load(root, "obligations", strict=False))
+        return placed(record_sync.load(root, "obligations", strict=False, having=having))
     except (OSError, ValueError):
         return []
 
@@ -1415,7 +1415,7 @@ def open_after_merge(root, now):
     """Each further step of a merged PR becomes its own row, once: the merge closes his order, never these."""
     orders=merge_orders(root)
     with store_lock(root,blocking=False,attempts=1):
-        items=store_state(root)[0]
+        items=product_state(root)
         for item in merged_items(items,now,MAX_AGE_S):
             quotes=[d.get('quote','') for d in orders.get(item['pr'],[])]
             for text,proof in expected_steps(quotes,(item.get('delivery') or {}).get('steps')):
@@ -1516,7 +1516,7 @@ def unproven(evidence, row=None):
 def after_merge_incidents(root, now):
     """The health list's lines: a merge of the last three days with a further step that has no row and no proof (goal 0),
     and a step still open 30 minutes after it was due."""
-    orders,items=merge_orders(root),store_state(root)[0]
+    orders,items=merge_orders(root),product_state(root)
     missed,late={},{}
     for item in merged_items(items,now,CALLED_DONE_S):
         quotes=[d.get('quote','') for d in orders.get(item['pr'],[])]
@@ -1872,7 +1872,7 @@ def observe_delivery(root,item,route,now,read):
         return 'open',incident('no deploy workflow in its repository',item['landed_at'])
     if deploy!='success' and age>DEPLOY_WAIT_S:
         return 'open',incident('has no deploy result',item['landed_at']+DEPLOY_WAIT_S)
-    if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside'):
+    if deploy=='success' and age>SMOKE_WAIT_S and not item.get('beside') and (item.get('quiet_until') or 0)<=now:
         what='smoke not recorded' if delivery.get('smokes') else 'has no Smoke line'
         rest=unread_smokes(delivery) if delivery.get('smoke_lines') else []
         what+=': line '+', '.join(rest) if rest else ''
@@ -2103,7 +2103,7 @@ def note_product_merges(root, merged_prs, *, blocking=True):
     common = product_root(root)
     fresh = []
     with store_lock(common,blocking=blocking,attempts=1):
-        items = list(store_state(common)[0].values())
+        items = list(product_state(common).values())
         for pr in merged_prs:
             number = str(pr.get('number',''))
             if (not number.isdigit() or not _local(pr.get('mergedAt')) or not re.fullmatch('[0-9a-f]{40}',pr.get('headRefOid') or '')
@@ -2156,7 +2156,7 @@ def registered_product_roots(deadline=None):
         if deadline is not None and time.monotonic()>=deadline:
             break
         root=Path(ledger).parent.parent
-        if root not in roots and any(r.get('source')=='product' for r in ours(store_state(root)[0].values())):
+        if root not in roots and any(r.get('source')=='product' for r in ours(product_state(root).values())):
             roots.add(root)
     return sorted(roots)
 
@@ -2165,7 +2165,7 @@ def product_known_merges(root):
     """Return only retained, independently confirmed native merge facts, never an arm or a PR verdict."""
     import datetime as dt
     result = []
-    for item in store_state(root)[0].values():
+    for item in product_state(root).values():
         if (item.get('source')!='product' or not item.get('landed_at') or item.get('beside') or
                 not re.fullmatch('[0-9a-f]{40}',item.get('merge_sha') or '') or
                 not re.fullmatch('[0-9a-f]{40}',item.get('head') or '')):
@@ -2213,6 +2213,7 @@ def refresh_product_inventories(deadline,now=None):
     """Use live authorized project routes on the background tick. A failed read never extends coverage."""
     import outcome_verification
     import pr_status
+    from concurrent.futures import ThreadPoolExecutor
     now=time.time() if now is None else now
     roots=set(registered_product_roots(deadline))
     import monitoring_only
@@ -2240,25 +2241,27 @@ def refresh_product_inventories(deadline,now=None):
     summary=dict(roots=len(roots),updated=0,unknown=0)
     if not candidates:
         return summary
-    # Rotate first opportunity when a provider is down. Never allow that scope to starve all others.
-    split=int(now//300)%len(candidates)
-    for root in candidates[split:]+candidates[:split]:
+    def refresh(root):
         if time.monotonic()>=deadline:
-            summary['unknown']+=1
-            continue
+            return False
         try:
             start=max(now-14*86400,min(latest.get(root,0)-600,now-3600))
-            rows_=[r for r in store_state(root)[0].values() if r.get('source')=='product' and str(r.get('pr','')).isdigit()]
+            rows_=[r for r in product_state(root).values() if r.get('source')=='product' and str(r.get('pr','')).isdigit()]
             extra=set(tracked.get(root,()))|{int(r['pr']) for r in rows_ if not r.get('landed_at')}
             # A merge he ordered is ours to check, whoever wrote the PR: it gets its row once GitHub shows it merged.
             fresh=lambda d:now-(_local(d.get('ts')) or 0)<=14*86400  # an older one never merged
             extra|={int(n) for n,orders in merge_orders(root).items() if n.isdigit() and any(map(fresh,orders))}-{int(r['pr']) for r in rows_ if r.get('landed_at')}
             rows=pr_status.refresh_merged(root,start,now,deadline,sorted(extra))
-            summary['updated']+=1
             if rows:
                 note_product_merges(root,rows,blocking=False)
+            return True
         except (OSError,RuntimeError,ValueError,KeyError,subprocess.SubprocessError):
-            summary['unknown']+=1
+            return False
+    # Side by side: a slow repository takes no other one's time. With more than four, another one is first each look.
+    split=int(now//300)%len(candidates)
+    with ThreadPoolExecutor(4) as pool:
+        done=list(pool.map(refresh,candidates[split:]+candidates[:split]))
+    summary.update(updated=sum(done),unknown=len(done)-sum(done))
     return summary
 
 
@@ -2313,7 +2316,7 @@ def product_inventory_gap(root, covered_through, now):
     """Track a missing daily paginated inventory in the existing owner's private obligation store."""
     ident = 'product-merged-inventory'
     with store_lock(root,blocking=False):
-        previous = store_state(root)[0].get(ident,{})
+        previous = product_state(root).get(ident,{})
         fresh = covered_through is not None and now-86400<=covered_through<=now
         if fresh and previous.get('state')=='open':
             append_locked(root,dict(t='close',id=ident,evidence='Verified paginated merge inventory through '+str(covered_through)))
@@ -2358,7 +2361,7 @@ def observe_due_products(root, deadline, share=None):
     incidents=[]
     unknown=False
     due=[]
-    for item in ours(store_state(root)[0].values()):
+    for item in ours(product_state(root).values()):
         if item.get('source')!='product' or not item.get('landed_at'):
             continue
         if not item.get('criteria'):
@@ -2500,7 +2503,7 @@ def observe_due_products(root, deadline, share=None):
                 pending=dict(list(pending.items())[excess:])
             try:
                 with store_lock(root,blocking=False,attempts=1):
-                    current=store_state(root)[0].get(item['id'],{})
+                    current=product_state(root).get(item['id'],{})
                     prev=current.get('scan',{}).get(c['id'],c['offset'])
                     prior_generation=current.get('source_generations',{}).get(c['id'],[c.get('device'),c.get('inode')])
                     if current.get('head')==item.get('head') and prev==initial_offset and prior_generation==initial_generation:
@@ -2545,7 +2548,7 @@ def observe_due_products(root, deadline, share=None):
         unknown=True
         errors.append(f'nothing read: the time was up before any of {tried} merges waiting for a reading')
     heartbeat='unknown' if unknown else 'pass'
-    values['unread']=max(0,len(unread)-sum(1 for i in store_state(root)[0].values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
+    values['unread']=max(0,len(unread)-sum(1 for i in product_state(root).values() if i['id'] in {u['id'] for u in unread} and i.get('delivery')))
     return dict(result='fail' if incidents else heartbeat,heartbeat=heartbeat,source='obligations',values=values,incidents=incidents,
                 errors=errors[:3],tried=tried,read=done,skipped=['#'+str(i['pr']) for i in skipped],
                 failed_at=min((i['failed_at'] for i in incidents),default=None))
@@ -2624,7 +2627,7 @@ def deploy_rows(root, reading, now):
               if note['why'].startswith('nothing read') else 'run `gh auth status` in this project; when that is good, hand this row to the config')
         want[DEPLOY_SOURCE]=(f"Nobody reads this project's deploys: {note['fails']} rounds in a row failed. Last error: {note['why']}",
                              step+'. It closes by itself on the next good reading')
-    items=store_state(root)[0]
+    items=product_state(root)
     held={i for i,r in items.items() if r.get('source')==DEPLOY_SOURCE and r['state'] in ('open','blocked')}
     done={i for i in held-set(want) if (not note if i==DEPLOY_SOURCE else red is not None)}
     if not done and set(want)<=held:
@@ -2669,6 +2672,17 @@ def product_units_inputs(root, merged_prs, since, now):
 def store_state(root):
     """id -> open item, after close/block/supersede rows. A close or block may name an id or a #N thread."""
     return state_of(store_rows(root), record_sync.kept_reports(root))
+
+
+# Each row of a merge, of its steps or of its deploy has an id that starts so; `"#` is a close or a block of a whole pull request.
+PRODUCT_LINES = ('"product-', '"after-merge', '"deploy-', '"#')
+
+
+def product_state(root):
+    """id -> item for the rows of merges, of their steps and of deploys alone; every other row here is incomplete. The five-minute look read
+    the whole record ten times: 27,000 lines, of which 6 of 100 were about a merge, took 3 s a read on a busy Mac, and the look was ended
+    before a new merge got its row (31 Dec 2026)."""
+    return state_of(store_rows(root, PRODUCT_LINES))[0]
 
 
 def state_of(rows, kept=()):
@@ -2819,8 +2833,10 @@ def state_of(rows, kept=()):
                 if t == 'close' and 'part' in o and not r.get('shows'):
                     continue  # whoever wrote it: a part of his message closes only on purpose, with what shows it
                 if o.get('source') in ('symptom','product'):
-                    if o['source']=='product' and t=='block' and r.get('owner'):
-                        take_owner(o, r)  # who watches it; its state still follows its deploy, smoke and watch
+                    if o['source']=='product' and t=='block':  # its state still follows its deploy, smoke and watch
+                        o['read_on'] = (r['until'], r.get('evidence') or r.get('reason')) if r.get('until') else None
+                        if r.get('owner'):
+                            take_owner(o, r)  # who watches it
                     elif o['source']=='symptom' and t in ('block', 'update') and o['state'] == 'open':
                         fault_wait(o, r)
                     continue
@@ -2884,6 +2900,7 @@ def state_of(rows, kept=()):
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
         say_put_off(item)
+        say_read_on(item)
     return items, overrides
 
 
@@ -2914,6 +2931,19 @@ def say_put_off(item):
         day = time.strftime('%d %b %Y %H:%M', time.localtime(item['quiet_until']))
         item['put_off'] = f"fault, put off until {day} by {item.get('put_off_by') or 'unknown'}"
         item['next'] = f"{item['put_off']}: {item.get('next') or ''}"
+
+
+def say_read_on(item):
+    """A merge's row that its watcher dated (`block --until`) is quiet until then: some Smoke lines can only be read on a certain day, and each
+    of those rows was named as unknown again and again (31 Dec 2026). Where a deploy, a smoke or a watch failed, the date holds nothing."""
+    held = item.get('read_on')
+    delivery = item.get('delivery') or {}
+    if (not held or item.get('source') != 'product' or item.get('criteria') or (delivery.get('deploy') or {}).get('state') == 'failure'
+            or (delivery.get('smoke') or {}).get('result') == 'fail' or watch_state(delivery)[1]):
+        return
+    until, why = held
+    item.update(quiet_until=until, next_check_at=until, due=max(item.get('due') or 0, until), evidence=item.get('evidence') or '',
+                next=f"read on {time.strftime('%d %b %Y %H:%M', time.localtime(until))}, because {why}")
 
 
 def not_a_fault(root, ident, session, verdict='', why=''):
@@ -4056,7 +4086,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
                     push(d,'waiting')
                     continue
                 d['smoke_failed']=(delivery.get('smoke') or {}).get('result')=='fail'
-                push(d,'overdue' if late or state in ('success','failure') else 'waiting')
+                push(d,'overdue' if (o.get('quiet_until') or 0)<=now and (late or state in ('success','failure')) else 'waiting')
             else:
                 push(d,'overdue' if o.get('landed_at') else 'waiting')
             continue
@@ -8412,7 +8442,8 @@ def main(argv):
         if name == "block":
             c.add_argument("--due", default="", help="ISO time of the new deadline")
             c.add_argument("--until", default="", help="ISO time ahead: quiet until then, overdue one minute later. An ask he typed stays on the daily list, and "
-                           "so does what waits for him (--owner simon); after the date that is overdue for the lead of its area")
+                           "so does what waits for him (--owner simon); after the date that is overdue for the lead of its area. On a merge's row it is the day its "
+                           "Smoke line can be read: at most 14 days ahead, and a failed deploy, smoke or watch is told all the same")
             c.add_argument("--question", default="", help="the open question to Simon (its row id) that a part of his message waits for")
             c.add_argument("--words", default="", help=WORDS_HELP)
         if name == "close":
@@ -8780,8 +8811,12 @@ def main(argv):
                 (hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
             raise SystemExit('a PR check is held only by who watches it: add --owner <terminal>')
         until = until_time(a.until, _now()) if a.cmd == 'block' and a.until else None
-        if until and any((hits := named(i)) and all(o.get('source') == 'product' for o in hits) for i in ids):
-            raise SystemExit('block: a PR check follows its own deploy, smoke and watch, so --until holds nothing there')
+        if until and any((hits := named(i)) and all(o.get('source') == 'product' and o.get('criteria') for o in hits) for i in ids):
+            raise SystemExit('block: a PR check with a frozen plan follows the times of its criteria, so --until holds nothing there')
+        if until and any(o.get('source') == 'product' for i in ids for o in named(i)):
+            longest = _sibling('ask_audit', 'ask_audit.py').UNSEEN_MAX_S
+            if until - _now() > longest:
+                raise SystemExit(f'block: a PR check is dated at most {longest // 86400} days ahead, not {a.until!r}: read it then and date it again')
         import raw_words
         behind, said = {}, raw_words.named(a.words) if a.cmd == 'block' else []
         for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
