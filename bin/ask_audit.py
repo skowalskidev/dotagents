@@ -1037,7 +1037,8 @@ def add_event(row, event, records=None):
 
 def landed(sha, at, plan, records=None):
     """A landing is live (bin/outcome_verification.py writes its row): each clause it names waits for a new reading, and two
-    rows that worked, the longest unread first, are to be looked at again."""
+    rows that worked, the longest unread first, are to be looked at again. Two such looks are open at a time: twelve landings in
+    two days each asked for the same two, 24 lines for two readings (29 Dec 2026)."""
     if records is None:
         import outcome_verification
         records = outcome_verification.read()
@@ -1051,12 +1052,15 @@ def landed(sha, at, plan, records=None):
                   if i not in ids and r.get("state") == "live"}
         looked = sorted((max([e["at"] for e in rows[i]["events"]] or [got["at"]]), i)
                         for i, got in worked.items() if got and got["result"] == "pass")
-        kept = {i: f"as seen before: {worked[i]['evidence']}" for _, i in looked[:2]}
+        unread = {i for _, i in looked if rows[i].get("look_for") != sha and rows[i].get("check_at", 0) > worked[i]["at"]}
+        kept = {i: f"as seen before: {worked[i]['evidence']}" for _, i in [x for x in looked if x[1] not in unread][:max(0, 2 - len(unread))]}
         for ident, event in ids.items():
             row = rows.setdefault(ident, {"ask": event or ident, "words": [], "builder": "", "ref": "", "state": "branch",
                                           "live_at": 0, "awaits": "", "events": []})
             if row["ref"] != sha and at >= row["live_at"]:
                 row.update(ref=sha, live_at=at, state="live", awaits=event)
+        for ident in kept:
+            rows[ident]["look_for"] = sha
         for ident in [*ids, *kept]:
             rows[ident]["check_at"] = max(at, rows[ident].get("check_at", 0))
             if plan.get("builder"):
