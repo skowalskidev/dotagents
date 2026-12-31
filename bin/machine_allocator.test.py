@@ -3888,7 +3888,8 @@ class HerdrNames(unittest.TestCase):
                 identity=channels[None]
             else:
                 self.assertEqual(argv[:3],['hc','exec','--on'])
-                self.assertEqual(argv[4:7],['--timeout','5','--'])
+                self.assertEqual(int(argv[5])>6,argv[3]=='old-native','only the machine it asks for gets time under load')
+                self.assertEqual((argv[4],argv[6]),('--timeout','--'))
                 self.assertEqual(argv[7:],alloc.ROUTE_PROBE)
                 identity=channels[argv[3]]
             return subprocess.CompletedProcess(argv,0,json.dumps(identity),'')
