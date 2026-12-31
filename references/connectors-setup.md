@@ -175,6 +175,8 @@ DO run it before any `/mcp` or `/login` ask, and record its outcome under the `-
   (`READ_TOOLS`), loads no settings, and takes only a login that the session's own profile lists; a login that cannot
   be read is refused.
 - It never sends. A send goes on over the other routes of the ladder, each with Simon's yes for that exact text.
+- A chat an agent starts leaves out the connectors in `bin/claude-launch.py` `UNUSED_CONNECTORS`, which every step
+  carried and none called: read them this way; a chat that must hold one starts with `AGENT_ALL_CONNECTORS=1`.
 TEST: `bin/connector_fresh.test.py` and `bin/connector_registry.test.py`; a chat with a dead connector reads a
 channel with no question to him.
 

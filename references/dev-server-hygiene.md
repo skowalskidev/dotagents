@@ -568,7 +568,8 @@ upgrade that receipt under lock before any new admission; the owner and child id
 
 **Test runs, type checks, lints and builds of a chat go there by themselves:** `hooks/bash-guards.py` puts the gate in front of each one inside your
 command and changes nothing else; also inside the quotes of `ssh <machine> '…'`, so there that machine's own gate decides. You type it yourself for
-a script, a step inside `$(…)` or sent by `hc exec`, a stack and a simulator. Tests of up to three named files run at once. What stays outside
+a script, a step inside `$(… 2>&1)` or sent by `hc exec`, a stack and a simulator. Tests of up to three named files run at once, and so does
+every step while your chat has a slot of this machine: it gets no second one and would wait for itself. What stays outside
 stands as `ungated` in `state/local-capacity/telemetry.jsonl`, with its kind and reason and never the command.
 
 DO start every command over a minute from a Codex session on Linux as the one command of its call, under

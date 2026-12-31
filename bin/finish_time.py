@@ -255,13 +255,17 @@ def heavy_steps(text, hosts=()):
     return out
 
 
-def through_the_gate(text, owner, hosts=()):
+def through_the_gate(text, owner, hosts=(), held=False):
     """(the same text with the gate in front of each heavy step, [(kind, why it stays)] of the steps left as typed). Every other letter stays,
-    so pipes, exit codes and the permission rules see what was typed; a text that can't be read for sure stays whole."""
+    so pipes, exit codes and the permission rules see what was typed; a text that can't be read for sure stays whole. With `held` the chat has
+    a slot of this machine already: the gate gives it no second one, so a step for this machine would only wait for the chat itself and stays."""
     if not MAY_BE_HEAVY.search(text):
         return text, []
     try:
         steps = heavy_steps(text, hosts)
+        if held:
+            here = {where for where, _, _ in heavy_steps(text)}   # with no hosts named, a step sent to another machine has no place
+            steps = [(None, kind, why or 'its chat has a step running') if where in here else (where, kind, why) for where, kind, why in steps]
     except (ValueError, IndexError, RecursionError):
         kind = kind_of([text])
         return text, [] if kind == 'other' or any(gate in text for gate in GATES) else [(kind, 'a text it does not read for sure')]

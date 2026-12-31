@@ -539,6 +539,22 @@ class Outcomes(unittest.TestCase):
             with mock.patch.object(outcome,'builder_of',lambda row:'another'):
                 self.assertEqual(outcome.judge(red,'superseded','taken out by '+sha,now=104001)['state'],'observed')
 
+    def test_one_commit_is_searched_once_for_a_name_and_every_new_name_or_commit_is_searched(self):
+        home=self.root/'config';home.mkdir();on_main(home);(home/'bin').mkdir()
+        def commit(body):
+            (home/'bin'/'links.py').write_text(body)
+            for args in (('add','-A'),('commit','-q','-m','x')):
+                subprocess.run(['git','-C',str(home),'-c','user.email=f@example.com','-c','user.name=F',*args],check=True)
+        commit('signal("one")\n')
+        run=subprocess.run
+        with mock.patch.object(outcome.subprocess,'run',side_effect=run) as ran:
+            asked=lambda *kinds:outcome.written_signals(home,'main',set(kinds))
+            searched=lambda:sum('grep' in call.args[0] for call in ran.call_args_list)
+            self.assertEqual((asked('one','two'),asked('one'),asked('two','one'),searched()),({'one'},{'one'},{'one'},1))
+            self.assertEqual((asked('one','other'),searched()),({'one'},2),'a new name is searched')
+            commit('signal("two")\n')
+            self.assertEqual((asked('one','two'),searched()),({'two'},3),'a new commit is searched')
+
     def test_a_criterion_a_landing_ended_holds_no_row_open_while_its_signal_stays_unwritten(self):
         """30 Dec 2026: three rows stayed red on a signal that Simon's order had taken out the day before, and no reset could close them."""
         home=self.root/'config';home.mkdir();on_main(home);(home/'bin').mkdir()

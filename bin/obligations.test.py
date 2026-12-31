@@ -4713,6 +4713,7 @@ def forward_list_contract():
     check([(rows[f'{whole}-{n}'].get('task'), rows[f'{whole}-{n}'].get('unsure')) for n in (1, 2, 3)] == [('add the export button', None), (None, None), (None, None)], 'only the thing to do is a task')
     with patch.object(ob, 'store_roots', return_value=[root]):
         check([ob.typed_words(i) for i in (f'{whole}-1', f'{whole}-2', f'{whole}-3', whole, 'nothing')] == ['add the export button', None, None, None, None], 'only his words of the plain work, no merge order beside it')
+        check([ob.typed_words(f'{whole}-{n}', judged=True) for n in (1, 2, 3)] == ['add the export button', None, 'is the page live?'], 'read since by somebody: all but what needs his word')
     check(ob.write_parts(root, whole, [part('again')]) == 0 and len(stored(root)) == 4, 'a second listing adds nothing')
     check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
           and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')
