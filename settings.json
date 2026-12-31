@@ -508,5 +508,7 @@
   "skillOverrides": {
     "auto-mode-setup": "off"
   },
-  "agentPushNotifEnabled": true
+  "agentPushNotifEnabled": true,
+  "tui": "default",
+  "feedbackSurveyRate": 0
 }

@@ -336,7 +336,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   Done, instead of under the Orchestrator).
 - **DO read the new terminal's screen before sending the task** (`hc read <name>/t<N>`): a new
   folder shows the folder-trust prompt and a repo with project MCP servers shows the MCP prompt.
-  Answer both, then `hc send` the task; resend it when the prompts swallowed it.
+  Answer both, then `hc send` the task; resend it when the prompts swallowed it. Every other question that can stand there: § 4, the table.
 - **DO register it with the allocator** so tasks get placed there: `~/.agents/bin/machine_allocator.py
   register --name <name> --ssh <alias> --herdr <name> --boundary work|personal|shared --sub
   claude:<boundary> --sub codex:<boundary> --role worker|orchestrator`, with Simon's answer for the
@@ -515,6 +515,28 @@ TEST: `claude auth status` shows `"authMethod": "claude.ai"`; `codex login statu
 "Logged in using ChatGPT"; `agent_runtime.py subscriptions` prints nothing; `codex sandbox -- /bin/echo
 ok` prints `ok`; a fresh Codex space shows `high` in its status line and runs `gh pr list` with no prompt
 (the fix for a server whose Codex spaces stalled on accept prompts, 2026-12-02).
+
+### Questions that can stand over a chat's input
+
+A message typed into such a question answers it, so each one that has a switch is off for every machine. Read on 31 Dec 2026 in the
+[settings reference](https://code.claude.com/docs/en/settings-reference) for Claude Code 2.1.358 and in the source of
+[Codex 0.180](https://github.com/openai/codex/tree/rust-v0.180.0/codex-rs/tui/src).
+
+| Question | When | Its switch | Here |
+|---|---|---|---|
+| Claude: "Try the new fullscreen renderer?" | the first three starts, "Yes" chosen; a newer install can start in it unasked | [`tui`](https://code.claude.com/docs/en/fullscreen#fullscreen-by-default) | `default` in `settings.json` |
+| Claude: "How is Claude doing?", then "Can Anthropic look at your session transcript?" | any chat, by chance | [`feedbackSurveyRate`](https://code.claude.com/docs/en/data-usage#session-quality-surveys) | `0` in `settings.json` |
+| Claude: style, sign-in, security notes | a user's very first start | none documented | his one sitting |
+| Claude: trust this folder | the first start in a repository; its worktrees count with it | none; kept in `~/.claude.json` | `claude-launch.py` for our own repositories, else by hand |
+| Claude: MCP servers of the project | a repository with `.mcp.json` | `enableAllProjectMcpServers` | not set: it would start a repository's programs unasked |
+| Claude: files that `CLAUDE.md` takes from outside | the first start in such a project | none | by hand |
+| Claude: auto mode, bypass mode, Chrome extension | gone since 2.1.353; only in that mode; only in a Chrome with the extension | `skipDangerousModePermissionPrompt`; `claudeInChromeDefaultEnabled` in `~/.claude.json` | none comes on a machine for agents |
+| Codex: "Update now?" | a newer version and a start without a brief, yes chosen | `check_for_update_on_startup` | `false` in `dotfiles/codex/config.toml` |
+| Codex: trust this folder, trust these hooks | the first start in a repository | `projects.<root>.trust_level`; `--dangerously-bypass-hook-trust` | `codex-launch.py` for our own repositories; a repository's own hooks stay a question |
+| Codex: a newer model | the chat's model has a successor | `notice.model_migrations`, one entry a model | by hand |
+| Codex: which folder | a resume from another folder than the chat's | `tui.resume_cwd` | we resume in the chat's own |
+
+Update notes, tips and Codex's year recap are lines beside the input: a typed message passes them.
 
 ## 5 · This config and its skills
 
