@@ -122,6 +122,7 @@ def run_case(fn):
         tmp = str(Path(tmp).resolve())
         os.environ["AGENT_MARSHAL_FOREGROUND"] = "0"
         os.environ["AGENT_MARSHAL_RETRY_AFTER_S"] = "0"
+        q.LANDINGS_AT_ONCE = 1  # the fake landers take no landing lock, and an order shows only one by one; a case on several sets its own
         try:
             fn(tmp)
         except Exception as error:  # noqa: BLE001 - one failing case must not hide the rest
@@ -450,6 +451,103 @@ def test_the_four_landing_numbers(tmp):
            got["full_runs_per_landing"]) == (2, 4, 4.0, 31.0, 1, 1, 1.0), f"the numbers are wrong: {got}")
 
 
+def test_landings_are_checked_side_by_side(tmp):
+    """Three are under way at once, never four. A red one goes back with the names of what failed, a slow one holds nobody up, and a new
+    script takes over only when none runs. Each fake check waits for the others, so one after the other would end red."""
+    config = make_repo(tmp)
+    seen, script = Path(tmp) / "seen", Path(tmp) / "side.py"
+    seen.mkdir()
+    (config / "bin").mkdir()
+    live = config / "bin" / "config_land_queue.py"
+    live.write_text("# v1\n")
+    git(config, "add", "-A")
+    git(config, "commit", "-q", "-m", "chore: script")
+    git(config, "push", "-q", "origin", "main")
+    script.write_text(
+        "import fcntl, pathlib, subprocess, sys, time\n"
+        f"root, seen, live = pathlib.Path(sys.argv[1]), pathlib.Path({str(seen)!r}), pathlib.Path({str(live)!r})\n"
+        "def until(*names):\n"
+        "    end = time.monotonic() + 30\n"
+        "    while not all((seen / n).exists() for n in names):\n"
+        "        if time.monotonic() > end: sys.exit('never saw ' + ' '.join(names))\n"
+        "        time.sleep(0.02)\n"
+        "running = len(list(seen.glob('*.on'))) - len(list(seen.glob('*.off')))\n"
+        "(seen / (root.name + '.on')).write_text(str(running + 1))\n"
+        "try:\n"
+        "    if root.name != 'fourth': until('red.on', 'slow.on', 'quick.on')\n"
+        "    if root.name == 'red':\n"
+        "        until('quick.off'); time.sleep(0.5); print('config-land-check: FAIL: the affected contract criteria failed: some-criterion'); sys.exit(1)\n"
+        "    if root.name == 'slow': until('fourth.off')\n"
+        "    with open(seen / 'lock', 'w') as lock:\n"
+        "        fcntl.flock(lock, fcntl.LOCK_EX)\n"
+        "        for a in (['fetch', '-q', 'origin'], ['merge', '-q', '--no-edit', 'origin/main'], ['push', '-q', 'origin', 'HEAD:main']):\n"
+        "            subprocess.run(['git', '-C', str(root), *a], check=True, capture_output=True)\n"
+        "    if root.name == 'fourth': live.write_text('# v2\\n')\n"
+        "finally:\n"
+        "    (seen / (root.name + '.off')).touch()\n")
+    with patch.object(q, "start_marshal", return_value=0):
+        for minutes, slug in enumerate(("fourth", "quick", "slow", "red"), 1):
+            q.enqueue(draft(config, slug, minutes), HASH, "s1")
+        for path in q.qdir(config).glob("*.json"):  # the order they came in: red, slow, quick, fourth
+            entry = json.loads(path.read_text())
+            q.write_json(path, dict(entry, enqueued_at=entry["finished_at"]))
+
+    class Reloaded(Exception):
+        pass
+
+    done = []
+
+    def reload(*_):
+        done.append(sorted(h["branch"].split("/")[1] for h in q.history(config)))
+        raise Reloaded
+
+    with patch.dict(os.environ, AGENT_MARSHAL_LAND_CMD=f"{sys.executable} {script}"), patch.object(q, "LANDINGS_AT_ONCE", 3), \
+            patch.object(q, "NOTICE_S", 0.1), patch.object(q.os, "execv", reload):
+        try:
+            q.marshal(config)
+        except Reloaded:
+            pass
+    rows = {h["branch"].split("/")[1]: h for h in q.history(config)}
+    at_once = {p.stem: int(p.read_text()) for p in seen.glob("*.on")}
+    check({n: r["result"] for n, r in rows.items()} == dict(red="blocked", quick="landed", fourth="landed", slow="landed"),
+          f"side by side: {rows}")
+    check("some-criterion" in rows.get("red", {}).get("reason", ""), f"side by side: the red one does not name what failed: {rows.get('red')}")
+    check(max(at_once.values()) == 3, f"side by side: running at the start of each: {at_once}")
+    check(done == [["fourth", "quick", "red", "slow"]], f"side by side: the new script took over while a landing ran: {done}")
+
+
+def test_a_landing_that_raises_fails_alone(tmp):
+    config, real = make_repo(tmp), q._land_one
+    with patch.object(q, "start_marshal", return_value=0):
+        for minutes, slug in ((2, "raises"), (1, "fine")):
+            q.enqueue(draft(config, slug, minutes), HASH, "s1")
+
+    def land(repo, entry):
+        if entry["branch"].endswith("raises"):
+            raise OSError("disk full")
+        time.sleep(0.5)  # it is still under way when the other one raises
+        return real(repo, entry)
+    with patch.dict(os.environ, AGENT_MARSHAL_LAND_CMD=fake_lander(tmp)), patch.object(q, "LANDINGS_AT_ONCE", 2), patch.object(q, "_land_one", land):
+        q.marshal(config)
+    rows = {h["branch"].split("/")[1]: h for h in q.history(config)}
+    check(rows.get("fine", {}).get("result") == "landed" and rows.get("raises", {}).get("result") == "blocked"
+          and "disk full" in rows["raises"]["reason"], f"raised: {rows}")
+    check(q.entries(config) == [] and cb.load(config, "config-update/raises").get("status") == "blocked", "raised: its owner is not told")
+
+
+def test_a_landing_that_joined_main_and_was_put_back_lands_the_next_time(tmp):
+    config, once = make_repo(tmp), Path(tmp) / "once.sh"
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(draft(config, "one", 1), HASH, "s1")
+    git(config, "commit", "-q", "--allow-empty", "-m", "chore: main moved")
+    git(config, "push", "-q", "origin", "main")
+    once.write_text('[ -e "$0.ran" ] && exec "$@"; touch "$0.ran"; git -C "$3" fetch -q origin && '
+                    'git -C "$3" merge -q --no-edit origin/main; exit 75\n')
+    with patch.dict(os.environ, AGENT_MARSHAL_LAND_CMD=f"/bin/sh {once} {fake_lander(tmp)}"):
+        q.marshal(config)
+    check([h["result"] for h in q.history(config)] == ["landed"], f"put back: {q.history(config)}")
+
+
 def test_later_p1_lands_before_earlier_p3(tmp):
     config = make_repo(tmp)
     plain = draft(config, "plain", minutes_ago=30)
@@ -763,7 +861,7 @@ def main():
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_the_hourly_check_can_ask_what_waits, test_the_nightly_check_decides_who_enters_the_queue,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last,
-                 test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
+                 test_landings_are_checked_side_by_side, test_a_landing_that_raises_fails_alone, test_a_landing_that_joined_main_and_was_put_back_lands_the_next_time, test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
                  test_enqueue_takes_plain_words_and_leaves_the_checks_to_the_landing, test_a_landing_leaves_its_minutes_and_tokens, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,

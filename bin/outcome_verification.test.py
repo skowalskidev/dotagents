@@ -341,6 +341,17 @@ class Outcomes(unittest.TestCase):
         self.assertEqual(result['incidents'][0]['detected_at'],705)
         self.assertEqual(state['criteria'][0]['checks'][0]['first_read']['at'],105)
 
+    def test_a_transaction_that_changes_nothing_writes_nothing_and_starts_no_pass(self):
+        """31 Dec 2026: 7 of 19 writes in three minutes changed nothing, and each started a pass over all lists."""
+        import config_db
+        with outcome.transaction() as data:data['x']={'state':'pending'}
+        before=outcome.state_path().stat().st_ino
+        with mock.patch.object(config_db,'share_items') as shared:
+            with outcome.transaction() as data:data['x']=dict(data['x'])
+            self.assertEqual((shared.call_count,outcome.state_path().stat().st_ino),(0,before))
+            with outcome.transaction() as data:data['x']['state']='met'
+            self.assertEqual((shared.call_count,outcome.read()['x']['state']),(1,'met'))
+
     def test_prearm_missing_producer_busy_store_and_native_recovery(self):
         body='Outcome: actual result'
         with outcome.transaction(), mock.patch.object(outcome,'LANDING_WAIT_S',0):

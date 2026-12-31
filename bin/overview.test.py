@@ -57,10 +57,16 @@ class Groups(unittest.TestCase):
 
     def test_a_merge_pick_holds_only_while_nothing_changed(self):
         self.assertEqual(self.one(pr(1), picks=[pick(1)])[0], "merge")
-        for row, why in ((pr(1, head="h2"), "our second look"), (pr(1, conflict=True), "conflict"), (pr(1, red=["unit", "e2e"]), "a fix for the check unit and 1 more")):
+        for row, why in ((pr(1, head="h2"), "our second look"), (pr(1, red=["unit", "e2e"]), "a fix for the check unit and 1 more")):
             key, one = self.one(row, picks=[pick(1)])
             self.assertEqual(key, "wait")
             self.assertIn(why, one["holds"])
+
+    def test_a_conflict_before_his_word_stays_to_merge_and_says_it_joins_on_it(self):
+        key, one = self.one(pr(1, conflict=True), picks=[pick(1)])
+        self.assertEqual((key, one["holds"]), ("merge", ""))
+        self.assertIn("Ready, tested here, joins on your word.", ov.line(one, NOW))
+        self.assertIn("merge #1", ov.reply([answer([pr(1, conflict=True)], picks=[pick(1)])], NOW))
 
     def test_his_newer_words_without_an_answer_take_it_out_of_the_line_to_paste(self):
         key, one = self.one(pr(1), picks=[pick(1)], said=[said("a", -5, prs=[1])])
@@ -113,14 +119,14 @@ class Groups(unittest.TestCase):
 
     def test_without_a_pick_we_say_our_own_guess_and_its_reason(self):
         for row, words in ((pr(1), "a lead's look. Our guess: merge, because nothing conflicts and its checks are green"), (pr(1, state="none"), "no check is red"),
-                           (pr(1, state="running"), "its checks, running now"), (pr(1, red=["unit"]), "a fix for the check unit"), (pr(1, conflict=True), "main to be brought in")):
+                           (pr(1, state="running"), "its checks, running now"), (pr(1, red=["unit"]), "a fix for the check unit"), (pr(1, conflict=True), "merge, it joins on your word")):
             key, one = self.one(row)
             self.assertEqual((key, one["member"], one["why"]), ("wait", "Title 1.", "The reason."))
             self.assertIn(words, ov.line(one, NOW))
 
     def test_one_github_merges_by_itself_waits_for_github_until_a_red_check_or_a_conflict_makes_it_ours(self):
         alone, ours, typed = "GitHub alone{}: it merges by itself when its checks are green.", "us, {}. Left: {}", f"you said merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}"
-        queued, red, conflict = "GitHub alone{}: it is in the merge queue and goes in by itself.", "a fix for the check unit", "main to be brought in: they conflict"
+        queued, red, conflict = "GitHub alone{}: it is in the merge queue and goes in by itself.", "a fix for the check unit", "main to be joined: they conflict"
         for facts, github, left in ((dict(landing="armed"), alone, ""), (dict(landing="queued"), queued, ""), (dict(landing="queued", red=["unit"]), queued, ""),
                                     (dict(landing="armed", red=["unit"]), "", red), (dict(landing="armed", conflict=True), "", conflict), (dict(landing="queued", conflict=True), "", conflict)):
             for picks in ([pick(1)], [], [pick(1, "wait", holds="the pictures")]):

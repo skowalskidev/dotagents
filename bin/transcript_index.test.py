@@ -186,6 +186,20 @@ def bounded_prompt_case():
     check(ti.fold(path, "advice", 1, int, step)[0] == 1, "complete index remains usable after contention")
 
 
+def lines_since_case():
+    """What stands from a time on, newest first: a line without a time and one out of order stay, and older text in a row ends it."""
+    path = TMP / "since" / "session.jsonl"
+    path.parent.mkdir()
+    row = lambda at, name: b'{"timestamp":"2026-12-%sZ","n":"%s"}' % (at.encode(), name.encode())  # noqa: E731
+    rows = [row("29T10:00:00.000", "never reached")] + [row("30T10:00:00.000", "old")] * 9 + [
+        row("31T10:00:00.000", "first"), row("30T10:00:00.000", "out of order"), b'{"n":"no time"}', b'{"timestamp":"?","n":"unread"}', row("31T10:00:01", "last")]
+    path.write_bytes(b"\n".join(rows) + b"\n")
+    since = 1798711200  # 31 Dec 2026 10:00 UTC
+    names = lambda found: [json.loads(line)["n"] for line in found]  # noqa: E731
+    check(names(ti.lines_since(path, since, 300)) == ["last", "unread", "no time", "first"], "the lines since then, newest first")
+    check(names(ti.lines_since(path, since - 90000, 300))[-9:] == ["old"] * 9, "an earlier time reaches further back")
+
+
 def checkpoint_case():
     """A killed advisory worker resumes its last committed input and stream boundaries."""
     from unittest.mock import patch
@@ -284,6 +298,7 @@ def main():
     checkpoint_case()
     budget_case()
     bounded_prompt_case()
+    lines_since_case()
     incremental_case()
     rewrite_case()
     readers_case()

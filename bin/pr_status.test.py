@@ -263,7 +263,7 @@ class Orchestrator(unittest.TestCase):
         for phrase in ('phone preview', 'keep #2', 'remove #2', 'Recommend keep', 'merge #3'):
             self.assertIn(phrase, actions)
         self.assertIn('worker-8', rest)
-        self.assertIn('Needs main merge at merge time', rest)
+        self.assertIn('Joins on your word', rest)
 
     def test_all_repeats_in_status_and_footer_link_to_observed_inventory(self):
         import obligations
@@ -517,7 +517,7 @@ class States(unittest.TestCase):
     def test_blocked_draft_stale_and_merging_states(self):
         p = pr(1)
         self.assertEqual(ps.status({**p, "mergeable": "CONFLICTING"}, {}, NOW)[:3],
-                         ("being built: verify landing gate / reviews (needs main merge at merge time)", "pass", "yes"))
+                         ("being built: verify landing gate / reviews (joins on your word)", "pass", "yes"))
         self.assertEqual(ps.status({**p, "isDraft": True}, {}, NOW)[0], "draft parked")
         self.assertEqual(ps.status({**p, "autoMergeRequest": {"enabledAt": "now"}}, {}, NOW)[0], "merging")
         self.assertIn("stale >7 days", ps.status({**p, "updatedAt": "2026-12-01T00:00:00Z"}, {}, NOW)[0])
@@ -572,11 +572,11 @@ class States(unittest.TestCase):
         self.assertEqual(p['baseFailureChecks'],[check['detailsUrl']])
         p['commits']={'nodes':[{'commit':{'statusCheckRollup':{'state':'FAILURE'}}}]}
         state,ci,*_=ps.status(p,{'head':head,'ready':True,'gate':'PASS'},NOW)
-        self.assertEqual((state,ci),('awaiting merge prep (needs main merge at merge time)','fail'))
+        self.assertEqual((state,ci),('awaiting merge prep (joins on your word)','fail'))
         for fields,label in (({'reviewDecision':'CHANGES_REQUESTED'},'being built: address review changes'),
                              ({'autoMergeRequest':{'enabledAt':'now'}},'merging')):
             actual, red, *_ = ps.status(dict(p,**fields),{},NOW)
-            self.assertEqual((actual,red),(label+' (needs main merge at merge time)','fail'))
+            self.assertEqual((actual,red),(label if label=='merging' else label+' (joins on your word)','fail'))
         with patch.object(ps.subprocess,'run',side_effect=AssertionError('foreign diagnostic read')):
             foreign=dict(p,url='https://github.com/other/repo/pull/1')
             foreign.pop('baseFailureChecks',None)
@@ -593,9 +593,9 @@ class States(unittest.TestCase):
     def test_dirty_but_gated_is_ready_with_only_an_ending_fyi(self):
         p = {**pr(1), 'mergeStateStatus': 'DIRTY', 'mergeable': 'CONFLICTING'}
         proof = dict(head='abc', ready=True, gate='PASS')
-        self.assertEqual(ps.status(p, proof, NOW)[0], 'ready for your word: `merge #1` (needs main merge at merge time)')
+        self.assertEqual(ps.status(p, proof, NOW)[0], 'ready for your word: `merge #1` (joins on your word)')
         self.assertEqual(ps.status(p, {**proof, 'blocked_reason': 'needs main brought in'}, NOW)[0],
-                         'ready for your word: `merge #1` (needs main merge at merge time)')
+                         'ready for your word: `merge #1` (joins on your word)')
         self.assertTrue(ps.status(p, {**proof, 'decision': 'choose the pricing rule'}, NOW)[0].startswith('needs your decision'))
         self.assertTrue(ps.status(p, {**proof, 'blocked_reason': 'provider login required'}, NOW)[0].startswith('blocked: provider login'))
         snapshot = dict(repo='org/repo', viewer='owner', at=NOW.isoformat(), authored_open=[1],
@@ -2065,8 +2065,8 @@ class TableContent(unittest.TestCase):
         self.assertIn('## Actionable (1)', text)
         for state in (dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY'), dict(mergeable='UNKNOWN', mergeStateStatus='DIRTY')):
             text, row = view(**state)
-            self.assertEqual((table_of(text, 2706), columns(row)[1]), ('work', 'merge conflicts (‘changes’ is still open); newest version not proven yet'))
-            self.assertIn('## Actionable (0)', text)
+            self.assertIn('‘merge 2706’ (my pick)', row)  # a conflict is joined after his word, so it hides no pick
+            self.assertIn('## Actionable (1)', text)
         for answer in ("Please don't yet: a check still runs.", 'Do not merge #2706 yet.', '#2706 is not ready to merge.'):
             self.assertIn('| the last answer says not to merge yet (', view(answer)[1], answer)
             self.assertTrue(columns(view(answer)[1])[1].endswith('; last answer says wait'), answer)
@@ -2100,7 +2100,7 @@ class TableContent(unittest.TestCase):
         table = (f'| **merge without Kim** / **wait for Kim** | [#1968]({self.LINK}1968), Kim has not answered, go on? **merge without Kim**: live today. **wait for Kim**: live after the answer | merge without Kim |\n'
                  f'| **merge 2806** / **short text only** | [#2806]({self.LINK}2806), is the [longer text](https://pics.example/t.png) fine? **short text only**: one line | merge 2806 |\n')
         words = ['‘merge without Kim’ (my pick) / ‘wait for Kim’', '‘merge 2806’ (my pick) / ‘short text only’']
-        self.assertEqual(self.conflict_rows(table, 1968, 2806), [w+', takes effect once the conflicts are gone' for w in words])
+        self.assertEqual(self.conflict_rows(table, 1968, 2806), words)
         self.assertEqual(self.conflict_rows(table, 1968, 2806, conflict=False), words)
         self.assertEqual(self.conflict_rows(table, 1968, 2806, conflict=False, said='Do not merge yet.'),
                          [w+', takes effect once it can merge' for w in words])
@@ -2114,12 +2114,14 @@ class TableContent(unittest.TestCase):
         for options in ({}, dict(conflict=False), dict(said='Do not merge yet.')):
             self.assertEqual(self.conflict_rows(table, 1351, 2048, 2793, 2795, **options), words)
 
-    def test_a_bare_merge_pick_stays_hidden_during_a_conflict(self):
+    def test_a_bare_merge_pick_stays_during_a_conflict_and_hides_on_an_answer_that_says_wait(self):
         table = (f'| **merge 2706** / **changes** | [#2706]({self.LINK}2706), a banner | merge 2706 |\n'
                  f'| **merge 2811** / **hold 2811** | [#2811]({self.LINK}2811), a search | merge 2811 |\n'
                  f'| **merge 2810** / **change 2810** | [#2810]({self.LINK}2810), a rule | merge 2810 |\n')
         self.assertEqual(self.conflict_rows(table, 2706, 2811, 2810),
-                         [f'merge conflicts (‘{w}’ is still open)' for w in ('changes', 'hold 2811', 'change 2810')])
+                         [f'‘merge {n}’ (my pick) / ‘{w}’' for n, w in ((2706, 'changes'), (2811, 'hold 2811'), (2810, 'change 2810'))])
+        self.assertEqual(self.conflict_rows(table, 2706, 2811, 2810, said='Do not merge yet.'),
+                         [f'the last answer says not to merge yet (‘{w}’ is still open)' for w in ('changes', 'hold 2811', 'change 2810')])
 
     def test_words_he_dictated_or_typed_without_a_number_reach_the_right_pr(self):
         """24 Dec 2026: four PRs he had just written about printed "none"."""
@@ -2227,9 +2229,11 @@ class TableContent(unittest.TestCase):
 
     def test_a_conflict_with_main_never_makes_a_proven_change_not_ready(self):
         behind = dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY', headRefOid='abc1234ef')
-        last = 'merging main in, then it comes to you'
-        for state, left in ((behind, last), (dict(behind, mergeable='MERGEABLE', mergeStateStatus='BEHIND'), last),
-                            (dict(headRefOid='abc1234ef'), '**Merge it now?**<br>‘merge #2820’: goes live once its checks pass'),
+        asked = '**Merge it now?**<br>‘merge #2820’: goes live once its checks pass'
+        unrun = dict(behind, commits=dict(nodes=[]))  # no check ran at GitHub: only a proof at exactly this head asks him
+        for state, left in ((behind, asked), (dict(behind, mergeable='MERGEABLE', mergeStateStatus='BEHIND'), asked),
+                            (unrun, asked), (dict(unrun, headRefOid='fff'), 'newest version not proven yet'),
+                            (dict(headRefOid='abc1234ef'), asked),
                             (dict(behind, isDraft=True), 'draft'), (dict(behind, headRefOid='fff'), 'newest version not proven yet'),
                             (dict(headRefOid='abc1234ef', reviewDecision='CHANGES_REQUESTED'), 'changes requested')):
             answer, _ = self.view(2820, state=state, ready={'2820': [['report', 'abc1234']]})
@@ -2239,7 +2243,7 @@ class TableContent(unittest.TestCase):
         self.reports.joinpath('questions-4.md').write_text(f'- #2820 rules ({self.LINK}2820): `merge 2820` (rec) / `hold 2820`.\n')
         dirty = dict(mergeable='CONFLICTING', mergeStateStatus='DIRTY', headRefOid='abc1234ef')
         answer, _ = self.view(2820, state=dirty, ready={'2820': [['report', 'abc1234']]})
-        self.assertEqual(columns(self.row(answer, 2820)), ('-', 'merge conflicts (‘hold 2820’ is still open)', 'no time yet'))
+        self.assertIn('‘merge 2820’ (my pick)', columns(self.row(answer, 2820))[1])
         said = dict(q='is it safe?', a='Do not merge it yet.', at=time.time()+60, answer_at=time.time()+90, source='session')
         answer, _ = self.view(2820, state=dirty, ready={'2820': [['report', 'abc1234']]},
                               history={'2820': dict(questions=[said], typed_questions=[said], unread=0)})
