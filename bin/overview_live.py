@@ -93,8 +93,8 @@ def numbers(text, root, profile, project):
 
 
 def paste_step(state, row, streams):
-    """One row of a chat: keeps [time, words, the chat's first message] of a message the typed reader drops whole, because all of it was pasted,
-    and bin/ask_audit.py his_words takes for his (an agent's pasted message is not)."""
+    """One row of a chat: keeps [time, words, the chat's first message] of each message that bin/ask_audit.py his_words takes for his (an agent's
+    pasted message is not). read() takes from here what the typed reader drops whole: a paste alone, or a line of ours he sent back."""
     import ask_audit
     kind = row.get("type")
     if kind not in ("user", "attachment") or row.get("isMeta") or row.get("isSidechain"):
@@ -103,24 +103,25 @@ def paste_step(state, row, streams):
     raw = ask_audit.text_of(content or "")
     if not raw:
         return state
-    if "<pasted_content" in raw and row.get("timestamp") and not typed_messages.own_text(raw) and (words := ask_audit.his_words(row)):
+    if row.get("timestamp") and (words := ask_audit.his_words(row)):
         streams.append("pasted", json.dumps([row["timestamp"], words, not state["began"]]) + "\n")
     state["began"] = True
     return state
 
 
 def pasted(path):
-    """[(ISO time, words, the chat's first message)] of the messages that are pasted text alone. Only what was appended is read again."""
-    _, streams = transcript_index.fold(path, "pasted", "1", lambda: {"began": False}, paste_step, ("pasted",), budget_s=ROW_S)
+    """[(ISO time, words, the chat's first message)] of his messages, his pastes included. Only what was appended is read again."""
+    _, streams = transcript_index.fold(path, "pasted", "2", lambda: {"began": False}, paste_step, ("pasted",), budget_s=ROW_S)
     return [json.loads(line) for line in streams.lines("pasted")]
 
 
 def read(path, since):
-    """(his messages since then, the last replies, from when on the replies are whole, the times of the messages that are pasted text)."""
+    """(his messages since then, the last replies, from when on the replies are whole, the times of the messages that are pasted text or a line of ours)."""
     import ask_audit
     import human_record
     import obligations
     said = [(stamp, text) for text, stamp in human_record._typed_stamped(path) if stamp]
+    typed = {stamp for stamp, _ in said}
     worker = Path(path).stem in ask_audit.worker_chats()  # a launcher's chat opens with an agent's brief
     said = [m for m in said[worker:] if not m[1].startswith(ask_audit.sub_brief())]
     said += [(stamp, text) for stamp, _, text in typed_messages.subagent_typed(path, since) if stamp]
@@ -128,7 +129,7 @@ def read(path, since):
     first = next((m[1] for line in reversed(lines) if (m := re.search(r'"timestamp":\s*"([^"]+)"', line))), None)
     blocks = []
     with contextlib.suppress(OSError, RuntimeError):  # a fold another program holds: the typed ones still go, and these with the next start
-        blocks = [(stamp, words) for stamp, words, opens in pasted(path) if not (worker and opens) and not words.startswith(ask_audit.sub_brief())]
+        blocks = [(stamp, words) for stamp, words, opens in pasted(path) if stamp not in typed and not (worker and opens) and not words.startswith(ask_audit.sub_brief())]
     mine = sorted((overview.when(stamp), text) for stamp, text in said + blocks)
     return ([m for m in mine if m[0].timestamp() >= since], finals(lines), overview.when(first) if first else None,
             {overview.when(stamp) for stamp, _ in blocks})
