@@ -273,12 +273,12 @@ def ordered(words, number):
     return at
 
 
-def trouble(pr):
-    """The one thing GitHub itself names against a merge, or ""."""
+def trouble(pr, ordered=False):
+    """The one thing GitHub itself names against a merge, or "". A conflict with main is one only once it has his word: it is joined then."""
     data = pr["data"]
     red = data["checks"]["red"]
-    if data["conflict"]:
-        return "main to be brought in: they conflict"
+    if data["conflict"] and ordered:
+        return "main to be joined: they conflict"
     return f"a fix for the check {red[0]}" + (f" and {len(red) - 1} more" if red[1:] else "") if red else ""
 
 
@@ -331,6 +331,8 @@ def item(answer, pr, now):
         bad = trouble(pr) or stale
         if bad:
             out["holds"] = bad
+        elif data["conflict"]:
+            out["holds"] = "a lead's look. Our guess: merge, it joins on your word"
         elif data["checks"]["state"] == "running":
             out["holds"] = "its checks, running now. Our guess: merge once they are green"
         else:
@@ -353,13 +355,13 @@ def item(answer, pr, now):
     if github and out["group"] in ("merge", "wait"):
         out.update(group="wait", holds=f"GitHub alone: {github}", until=None, old=False, alone=True)
     elif data.get("landing") and out["group"] in ("merge", "wait"):
-        out.update(group="wait", holds=f"us, GitHub can't merge it yet. Left: {trouble(pr)}", alone=False)
+        out.update(group="wait", holds=f"us, GitHub can't merge it yet. Left: {trouble(pr, True)}", alone=False)
     if asked:
         q = asked[0]
         out.update(group="his", ask=q["words"], options=q["data"].get("options") or [], ours=q["data"].get("pick") or "")
     order = ordered(words, number)
     if order:
-        left = trouble(pr) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
+        left = trouble(pr, True) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
         said_at = f"you said merge at {clock(order, now)}"
         out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
                    holds=f"GitHub alone, {said_at}: {github}" if github else f"us, {said_at}" + (f". Left: {left}" if left else ""))
@@ -394,6 +396,8 @@ def line(one, now):
         text += f" **You choose:** {choice(one)}" if one["ask"] or one["options"] else ""
     elif one["group"] == "close":
         text += f" Say `close #{one['number']}`."
+    elif one["data"]["conflict"]:
+        text += " Ready, tested here, joins on your word."
     elif one["data"]["checks"]["state"] != "green":
         text += " Its checks run after your word."
     return text + (f" {one['shown']}" if one["shown"] else "") + (" (Said before its newest commit.)" if one["old"] else "")
