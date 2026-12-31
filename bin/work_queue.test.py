@@ -4556,6 +4556,27 @@ class ValueAndCap(unittest.TestCase):
         self.assertEqual([got['t2'][k] for k in ('folder', 'repo', 'branch', 'head')], [str(clone), 'app', 'feat/page', ''])
         self.assertNotIn('folder', got['t3'], 'the main checkout is nobody\'s own folder')
 
+    def test_a_worker_with_a_branch_name_of_its_own_holds_the_pull_request_it_builds_on(self):
+        """31 Dec 2026, #3368: its worker had two commits on top in a folder and under a branch named for the task, and the queue called it free."""
+        repo = self.state / 'last-steps'
+        git = lambda *a: subprocess.run(['git', '-C', str(repo), '-c', 'user.name=x', '-c', 'user.email=x@example.test', *a], check=True, capture_output=True)
+        repo.mkdir()
+        git('init', '-q', '-b', 'last-steps')
+        for name in ('main', 'feat/base', 'feat/page', None):
+            git('commit', '-q', '--allow-empty', '-m', str(name))
+            if name:
+                git('update-ref', 'refs/remotes/origin/' + name, 'HEAD')
+        self.assertEqual(wq.pushed_in(str(repo)), [], 'without a default branch nothing is said')
+        git('symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main')
+        self.assertEqual(sorted(wq.pushed_in(str(repo))), ['feat/base', 'feat/page'])
+        self.pr(501, headRefName='feat/page')
+        place = lambda **more: dict(dict(at=self.ts, folder='/w/last-steps', repo='app', branch='last-steps', head='', builds_on=['feat/page', 'feat/base']), **more)
+        known = wq.known_prs()
+        self.assertEqual(wq.folder_work(place(), known), ('pr', '501'))
+        self.assertEqual(wq.folder_work(place(builds_on=[]), known), ('branch', 'last-steps'))
+        self.pr(502, headRefName='last-steps')
+        self.assertEqual(wq.folder_work(place(), wq.known_prs()), ('pr', '502'), 'its own pull request comes first')
+
     def test_a_job_finds_its_pull_request_by_its_branch(self):
         self.pr(505, headRefName='feat/new-table')
         known = wq.known_prs()

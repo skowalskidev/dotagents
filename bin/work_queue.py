@@ -661,6 +661,15 @@ def checkout_at(path, seen):
     return None
 
 
+def pushed_in(folder):
+    """The pushed branches a checkout's history holds and the default branch does not, newest first: a worker that goes on with a pull request
+    under a branch name of its own is on that pull request. 31 Dec 2026, #3368: the queue saw nobody on it."""
+    git = ['git', '-C', folder, 'for-each-ref', '--sort=-committerdate', '--merged', 'HEAD', '--no-merged', 'origin/HEAD', '--format=%(refname:lstrip=3)', 'refs/remotes/origin']
+    with suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(git, capture_output=True, text=True, timeout=10, check=True).stdout.split()
+    return []
+
+
 def told_in(path, now):
     """{terminal: {pull request: messages}} a lead's chat sent within the last day. 25 Dec 2026: a worker holds several pull
     requests at once, and its folder names one; of ten held ones the folders and reports knew seven, the leads' messages all."""
@@ -740,6 +749,7 @@ def working_on(home=None, seats=None):
             row = dict(at=last, role=role)
             if places:
                 row.update(zip(('folder', 'repo', 'branch', 'head'), places.most_common(1)[0][0]))
+                row['builds_on'] = pushed_in(row['folder'])
             if last >= out.get(chat['terminal'], row)['at']:
                 out[chat['terminal']] = row
     for lead in told.keys() & out.keys():
@@ -884,6 +894,8 @@ def folder_work(place, known):
         if branch and pr.get('headRefName') == branch or head and pr.get('headRefOid') == head:
             return 'pr', number
     named = next((n for n in re.findall(r'(?<!\d)\d{3,5}(?!\d)', Path(place['folder']).name) if n in numbers), None)
+    by_name = {pr.get('headRefName'): number for number, pr in numbers.items()}
+    named = named or next((by_name[b] for b in place.get('builds_on') or () if b in by_name), None)
     return ('pr', named) if named else ('branch', branch) if branch else None
 
 
