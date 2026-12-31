@@ -2096,10 +2096,11 @@ def _write_pending(root, rows):
     os.replace(tmp, path)
 
 
-def record_pending(root, sha, before, branch=""):
+def record_pending(root, sha, before, branch="", left_of=None):
     with _pending_locked(root):
         rows = [r for r in read_pending(root) if r["sha"] != sha]
-        rows.append({"sha": sha, "before": before, "branch": branch, "at": now_iso(), "epoch": time.time()})
+        rows.append({"sha": sha, "before": before, "branch": branch, "at": now_iso(), "epoch": time.time(),
+                     **({"left_of": left_of} if left_of else {})})
         _write_pending(root, rows)
 
 
@@ -2255,13 +2256,16 @@ def attribute(root, batch, failing):
     landings were reverted one after another for a criterion that was red before all of them). The same for one that fails on the
     landing's own parent: a landing outside this range, undone since, had broken it."""
     blame = {c: None for c in failing_at(root, batch[0]["before"], failing)}
-    remaining = [c for c in failing if c not in blame]
-    judged = batch[0]["before"]
+    return {**blame, **first_to_fail(root, batch, [c for c in failing if c not in blame], batch[-1]["sha"])}
+
+
+def first_to_fail(root, batch, remaining, red_at):
+    """attribute() for criteria that pass before the first of `batch`: a list of landings, or the steps of one. All are red at `red_at`."""
+    blame, judged = {}, batch[0]["before"]
     for entry in batch:
         if not remaining:
             break
-        # The newest sha failed twice in the full run itself.
-        red = remaining if entry is batch[-1] else failing_at(root, entry["sha"], remaining)
+        red = remaining if entry["sha"] == red_at else failing_at(root, entry["sha"], remaining)
         inherited = failing_at(root, entry["before"], red) if red and entry["before"] != judged else []
         blame.update((c, None if c in inherited else entry) for c in red)
         remaining, judged = [c for c in remaining if c not in blame], entry["sha"]
@@ -2279,6 +2283,96 @@ def red_on_main_now(root, remote, criteria, judged):
         note(f"main has moved to {now[:12]}: {', '.join(criteria)} runs there before anything is undone")
         criteria, judged = failing_at(root, now, criteria), now
     return criteria
+
+
+def steps_of(root, before, sha):
+    """What a landing is made of, oldest first: each commit on its own line, `joined` where one merged a branch. A merge of main is no step."""
+    steps = []
+    for line in git(root, "rev-list", "--first-parent", "--reverse", "--parents", f"{before}..{sha}").splitlines():
+        commit, parent, *others = line.split()
+        if not others or git(root, "rev-list", "-1", others[0], f"^{before}"):
+            steps.append({"sha": commit, "before": parent, "joined": others[0] if others else ""})
+    return steps
+
+
+def in_words(root, steps):
+    """Each step by its newest commit's subject, so that nobody has to look up a hash."""
+    said = []
+    for step in steps:
+        subjects = git(root, "log", "--no-merges", "--format=%s", f"{step['before']}..{step['sha']}").splitlines()
+        said += [subjects[0] + (f" (and {len(subjects) - 1} more)" if len(subjects) > 1 else "")] if subjects else []
+    return said
+
+
+def guards_in(root, steps):
+    """What these steps changed in a guard, in the words of their commits and of the guard's own list (contracts/bash_guards.json)."""
+    try:
+        listed = json.loads(git(root, "show", f"{steps[-1]['sha']}:contracts/bash_guards.json", check=False))["handlers"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        listed = []
+    stops = {h["command"].split()[0].split("/.agents/")[-1]: h["hard_stop"] for h in listed if not h["hard_stop"].startswith("none")}
+    said = []
+    for commit in [c for s in steps for c in git(root, "rev-list", "--no-merges", f"{s['before']}..{s['sha']}").splitlines()]:
+        subject, _, body = git(root, "log", "-1", "--format=%s%n%b", commit).partition("\n")
+        touched = [f for f in git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines() if f in stops]
+        words = re.search(r"^Safeguard changes:\s*(.+?)(?:\n\s*\n|\Z)", body, re.M | re.S)
+        words = " ".join(words[1].split()) if words and not re.match(r"none\b(?! looser)", words[1], re.I) else ""
+        if touched or words:
+            said.append(f"{subject} ({'; '.join([f'{f} guards {stops[f]}' for f in touched] + ([words[:200]] if words else []))})")
+    return said
+
+
+def tell_lead(root, text):
+    """True when the live config lead has it. Nothing that goes wrong here stops an undo, and no copy of the repo (a test) tells anybody."""
+    import pwd
+    if common_dir(root) != os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".agents", ".git")):
+        return False
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import config_repair
+        why = config_repair.tell_lead(text)
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        why = f"{type(e).__name__}: {e}"
+    if why:
+        note(f"the config lead was not told: {why}")
+    return not why
+
+
+def undo_commit(root, onto, steps, message):
+    """A commit on `onto` without these steps, taken out in this order; None when one conflicts or nothing is left to take out."""
+    with _worktree_at(root, onto) as work:
+        for step in steps:
+            patch = subprocess.run(["git", "-C", root, "diff", "--binary", step["before"], step["sha"]], capture_output=True)
+            if subprocess.run(["git", "-C", work, "apply", "-R", "--3way", "--index"], input=patch.stdout, capture_output=True).returncode:
+                return None
+        if subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-F", "-"], input=message, text=True,
+                          capture_output=True).returncode:
+            return None
+        return git(work, "rev-parse", "HEAD")
+
+
+def red_part(root, onto, entry, failing):
+    """The branches of a landing that several made whose merge first fails a criterion, taken out of `onto` alone: {commit, gone, stays}. None
+    when the landing has to go whole: it is one piece, its own commits are at fault, the undo conflicts, or it stays red without them. 31 Dec
+    2026: one red branch of six took the other five along, a guard on payments among them."""
+    steps = steps_of(root, entry["before"], entry["sha"])
+    if entry.get("left_of") or len(steps) < 2 or not any(s["joined"] for s in steps):
+        return None
+    try:
+        blame = first_to_fail(root, steps, list(failing), entry["sha"])
+        gone = [s for s in reversed(steps) if s in blame.values()]
+        if set(blame) != set(failing) or None in blame.values() or len(gone) == len(steps) or not all(s["joined"] for s in gone):
+            return None
+        stays, words = [s for s in steps if s not in gone], in_words(root, gone)
+        commit = undo_commit(root, onto, gone, (
+            f"revert(config): auto-revert {gone[0]['joined'][:12]} alone, {len(stays)} of {len(steps)} stay\n\n"
+            f"Gone: {'; '.join(words)}.\nStays: {'; '.join(in_words(root, stays))}.\n"
+            f"Failing criteria: {', '.join(failing)}. They pass on this commit.\n"
+            f"Its commits: {', '.join(s['before'][:12] + '..' + s['sha'][:12] for s in gone)}. Re-land the fix as a new unit.\n"))
+        return {"commit": commit, "gone": gone, "stays": stays} if commit and not failing_at(root, commit, failing) else None
+    except Unattributed as e:
+        note(f"no single branch of {entry['sha'][:12]} could be blamed ({e})")
+        return None
 
 
 def verify_landings(root, remote, batch, lock_wait):
@@ -2383,14 +2477,14 @@ def judge(root, remote, batch, failing, lock_wait):
         return 1
     try:
         blame = attribute(root, batch, failing)
-        broken = sorted(c for c, e in blame.items() if e is not None)
+        broken = sorted(blame)
         repaired = sorted(set(broken) - set(red_on_main_now(root, remote, broken, newest)))
     except Unattributed as e:
         report(root, {"sha": newest, "result": "unknown", "failing": failing, "why": str(e), "range": shas},
                f"post-merge suite FAILED on {newest[:12]} ({', '.join(failing)}) but no landing could be blamed ({e}); "
                f"not reverted. Rerun: {rerun}")
         return 75
-    before_range = sorted(c for c, e in blame.items() if e is None)
+    before_range = sorted(c for c, e in blame.items() if e is None and c not in repaired)
     culprits = {}
     for c, e in blame.items():
         if e is not None and c not in repaired:
@@ -2407,11 +2501,22 @@ def judge(root, remote, batch, failing, lock_wait):
     kept = []
     for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
         entry, crits = culprits[sha]
-        revert_sha = auto_revert(root, remote, sha, entry["before"], sorted(crits), lock_wait)
-        kept += [] if revert_sha else [sha]
-        report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
-               f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
-               f"{(revert_sha or 'NOT REVERTED')[:12]}; re-land the fix as a new unit")
+        undo, names = auto_revert(root, remote, entry, sorted(crits), lock_wait), ", ".join(sorted(crits))
+        if not undo:
+            kept.append(sha)
+            report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": None, "range": shas},
+                   f"post-merge suite FAILED on {sha[:12]} ({names}): NOT REVERTED, all of it stays; the next run judges again")
+            continue
+        gone, stays, guards = in_words(root, undo["gone"]), in_words(root, undo["stays"]), guards_in(root, undo["gone"])
+        if undo["stays"]:  # nobody has seen this mix: it gets its own whole run, and goes whole when that is red
+            record_pending(root, undo["commit"], undo["onto"], f"what stays of {sha[:12]}", {k: entry[k] for k in ("sha", "before")})
+        back = guards and f"A guard is back to what it was before: {'; '.join(guards)}. What it stopped since gets through until it lands again"
+        told = back and tell_lead(root, f"[from config-land] {back}. An undo just now took it out; red was {names}.")
+        report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": undo["commit"], "range": shas, "gone": gone, "stays": stays,
+                      "guards": guards},
+               f"post-merge suite FAILED on {sha[:12]} ({names}): auto-reverted as {undo['commit'][:12]}. Gone: {'; '.join(gone)}. "
+               f"Stays: {'; '.join(stays) + '; the whole suite runs on that now' if stays else 'nothing of it'}. Re-land the fix as a new unit"
+               + (f". {back}" if back and not told else ""))
     clear_pending(root, set(shas) - set(kept))
     return 75 if kept else 1
 
@@ -2446,7 +2551,14 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
         result = verify_landings(root, remote, batch, lock_wait)
         if result == 0:
             start_restarts(root, batch[0]["before"], batch[-1]["sha"])
-        return result
+    return result if from_marshal else then_what_stays(root, remote, lock_wait, result)
+
+
+def then_what_stays(root, remote, lock_wait, result):
+    """An undo of one branch left a mix that nobody has seen: its whole run starts at once. The marshal does this by itself."""
+    if result == 1 and any(p.get("left_of") for p in read_pending(root)):
+        post_merge_pending(root, remote, lock_wait)
+    return result
 
 
 def post_merge(root, remote, sha, before, lock_wait):
@@ -2457,7 +2569,7 @@ def post_merge(root, remote, sha, before, lock_wait):
         result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
         if result == 0:
             start_restarts(root, before, sha)
-        return result
+    return then_what_stays(root, remote, lock_wait, result)
 
 
 def start_restarts(root, before, sha):
@@ -2475,39 +2587,33 @@ def start_restarts(root, before, sha):
         print(f"post-merge: the restarts were not started ({e}); the next fill starts them")
 
 
-def auto_revert(root, remote, sha, before, failing, lock_wait):
-    """Undo the landing's own change (before..sha) on top of main as it is now, through the landing lock."""
-    import tempfile
+def auto_revert(root, remote, entry, failing, lock_wait):
+    """Take a landing out of main as it was looked at last, the red branch alone where that is enough: {commit, onto, gone, stays}. None when
+    the undo conflicts, or when main moved while this one waited for its turn: maybe the repair went in, so the next run judges again."""
     base = f"refs/remotes/{remote}/main"
-    seen = git(root, "rev-parse", base)  # the main that red_on_main_now looked at last
-    with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {sha[:12]}"}):
+    onto = git(root, "rev-parse", base)
+    undo = red_part(root, onto, entry, failing)
+    if not undo:
+        whole = [entry] + ([entry["left_of"]] if entry.get("left_of") else [])  # what stayed of a landing goes too: its undo first, then all of it
+        first = whole[-1]
+        undo = {"gone": steps_of(root, first["before"], first["sha"]), "stays": [], "commit": undo_commit(root, onto, whole, (
+            f"revert(config): auto-revert {first['sha'][:12]}, the post-merge suite failed\n\n"
+            f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
+            f"The landing passed its affected criteria but not the full suite on main; this restores\n"
+            f"the tree before it ({first['before'][:12]}). Re-land the fix as a new unit.\n"))}
+    with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {entry['sha'][:12]}"}):
         git(root, "fetch", "--quiet", remote, "main")
-        if git(root, "rev-parse", base) != seen:
-            return None  # a landing went in while this one waited for its turn, maybe the repair: the next run judges again
-        work = tempfile.mkdtemp(prefix="config-revert-")
-        git(root, "worktree", "add", "--quiet", "--detach", work, git(root, "rev-parse", base))
-        try:
-            patch = subprocess.run(["git", "-C", root, "diff", "--binary", before, sha], capture_output=True)
-            applied = subprocess.run(["git", "-C", work, "apply", "-R", "--3way", "--index"], input=patch.stdout,
-                                     capture_output=True)
-            if applied.returncode:
-                return None
-            msg = (f"revert(config): auto-revert {sha[:12]}, the post-merge suite failed\n\n"
-                   f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
-                   f"The landing passed its affected criteria but not the full suite on main; this restores\n"
-                   f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n")
-            subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
-            head = git(work, "rev-parse", "HEAD")
+        if not undo["commit"] or git(root, "rev-parse", base) != onto:
+            return None
+        with _worktree_at(root, undo["commit"]) as work:
             try:
-                land(work, remote, head, "auto-revert", base)
+                land(work, remote, undo["commit"], "auto-revert", base)
             except SystemExit:
                 # Pushed but not activated: still a revert on main, so it is reported, never lost.
                 git(root, "fetch", "--quiet", remote, "main", check=False)
-                if git(root, "rev-parse", base, check=False) != head:
+                if git(root, "rev-parse", base, check=False) != undo["commit"]:
                     raise
-            return head
-        finally:
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
+        return {**undo, "onto": onto}
 
 
 def activate_live(root):
