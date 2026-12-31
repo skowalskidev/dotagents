@@ -229,6 +229,19 @@ class WhatHeTypes(unittest.TestCase):
 
 
 class Reads(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.state = Path(folder.name) / "db"
+        own = mock.patch.dict(os.environ, CONFIG_DB_STATE=str(self.state))
+        own.start()
+        self.addCleanup(own.stop)
+
+    def test_reading_the_list_makes_no_folder_and_without_one_nothing_waits(self):
+        """31 Dec 2026: a look at the list made the folder of the asks in the machine's live state, from a test too."""
+        with mock.patch.object(pr.overview, "profiles_for", return_value=["own"]), mock.patch.object(pr.db, "login_for"), mock.patch.object(pr.db, "if_changed", return_value=[row("#12")]):
+            self.assertEqual(([r["asks"] for r in pr.read(".")], self.state.exists()), ([0], False))
+
     def test_he_never_sees_our_id_of_his_words(self):
         """31 Dec 2026: a row the lead had named with --title still showed "ob work-ask-..." on his phone."""
         long = "Fix the setup, so that the next machine is done in one go; then nobody has to do anything by hand again."

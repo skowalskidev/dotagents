@@ -64,7 +64,7 @@ def asked():
     """{(project, "#12"): how many of his messages still wait under that pull request}, as the pass that last read his asks left it (_enlist): the
     asks are read there and not for each look at the list, and no database is asked for them."""
     out = {}
-    for file in db.private(db.waiting_room("_all"), "enlisted").glob("*.asks"):
+    for file in (db.waiting_room("_all") / "enlisted").glob("*.asks"):  # none yet is no asks: reading makes no folder
         with contextlib.suppress(OSError, ValueError, KeyError):
             kept = json.loads(file.read_text(encoding="utf-8"))
             out.update({(kept["project"], f"#{n}"): many for n, many in kept["asks"].items()})
