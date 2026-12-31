@@ -569,6 +569,7 @@ REQUIRES: dict[str, str] = {
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
+    "every-script-reads-under-the-macs-own-python": "uv",              # uvx brings vermin and ruff
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
     "herdr-gateway-matches-the-real-hc": "herdr",
 }
