@@ -47,6 +47,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
+import host_platform  # noqa: E402
 
 NAME = re.compile(r"[a-z][a-z0-9_]{0,60}")
 AWAY, REFUSED, WRONG = 75, 1, 2
@@ -303,7 +304,8 @@ class Line:
                 self.errors = tempfile.TemporaryFile()
                 self.psql = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, bufsize=0)
                 os.set_blocking(self.psql.stdin.fileno(), False)
-            left, out, mark = memoryview(f"{sql.rstrip().rstrip(chr(59))};\n\\echo {self.mark}".encode()), bytearray(), self.mark.encode()
+            # The closing `;` has a line of its own: behind a `--` it would end nothing, and the mark would come with no answer before it.
+            left, out, mark = memoryview(f"{sql.rstrip().rstrip(chr(59))}\n;\n\\echo {self.mark}".encode()), bytearray(), self.mark.encode()
             while not out.endswith(mark):
                 reads_, writes, _ = select.select([self.psql.stdout], [self.psql.stdin] if left else [], [], max(0, end - time.monotonic()))
                 if not reads_ and not writes:
@@ -652,7 +654,7 @@ def poke():
     try:
         if of_a_test() or not services().sections():
             return False
-        subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "drain"], stdin=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "drain"]), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except (OSError, configparser.Error):

@@ -25,6 +25,7 @@
     {"fault": "Each night's comparison read every line of the record again, 13 MB", "seen": "2026-12-30", "test": "bin/record_sync.test.py#test_a_whole_reading_comes_once_and_the_database_vouches_for_the_copy"},
     {"fault": "The hourly check asked the database for each standing fault in a connection of its own", "seen": "2026-12-30", "test": "bin/config_repair.test.py#test_a_hundred_standing_faults_are_one_question"},
     {"fault": "Each write to the one list sent all of it again to every program that asked, 118 kB each time", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_list_put_together_from_the_copy_is_the_one_read_whole"},
-    {"fault": "900 connections an hour, one for each question, were nine tenths of the database's traffic", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_copy_is_new_for_twenty_seconds_and_never_after_a_write_from_here"}
+    {"fault": "900 connections an hour, one for each question, were nine tenths of the database's traffic", "seen": "2026-12-31", "test": "bin/config_db.test.py#test_a_copy_is_new_for_twenty_seconds_and_never_after_a_write_from_here"},
+    {"fault": "262 passes an hour over the item lists judged the same 12,000 rows anew, 7 s of processor time each, and most had nothing to do", "seen": "2026-12-31", "test": "bin/item_sync.test.py#test_a_list_nobody_wrote_is_not_read_and_what_stays_is_judged_once"}
   ]
 }

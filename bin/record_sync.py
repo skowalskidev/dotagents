@@ -57,6 +57,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
+import host_platform  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
 WORKER_S = 600
@@ -108,7 +109,7 @@ def poke(root, command="run"):
             with contextlib.suppress(OSError):  # the note of the last run
                 if time.time() - notes(*known(str(root))).stat().st_mtime < WORKER_S:
                     return False
-        subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), command, str(root), "--poked"], stdin=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), command, str(root), "--poked"]), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
     except (OSError, ValueError, RuntimeError):

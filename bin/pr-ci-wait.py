@@ -375,7 +375,7 @@ def wait(args: argparse.Namespace) -> int:
         head = pr.get("headRefOid") or ""
         if conflicted(pr):
             print(f"CONFLICTING: PR #{args.pr} {merge_state(pr)}; GitHub starts no pull_request run on a "
-                  f"conflicting PR. Needs main merge at merge time. At final merge prep, merge the base once, push and rerun required gates.")
+                  f"conflicting PR. It joins main on his word: without one, hand it back as ready, joins on your word; with one, merge the base once, push and rerun required gates.")
             return EXIT_CONFLICT
         if not sha:
             sha = head

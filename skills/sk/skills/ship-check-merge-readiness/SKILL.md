@@ -1,6 +1,6 @@
 ---
 name: ship-check-merge-readiness
-description: Check that a PR (and its stack + every open PR it needs/influences) will merge onto CURRENT master and work together as one assembled end state — trial-merge onto up-to-date master during review and merge it in once the build is finished and again after his merge word, close every in-scope gap so it lands harmoniously, and for anything owned by ANOTHER PR/person, keep it in that owner's scope (a ticket + a comment + an explicit BLOCKING line in this PR's Deploy TLDR) rather than doing it unilaterally. Use for "is this ready to merge", "make these land together with master", "check merge readiness", "assemble the open PRs", "is it ready to ship to prod as-is", or before flipping a stacked PR to ready.
+description: Check that a PR (and its stack + every open PR it needs/influences) will merge onto CURRENT master and work together as one assembled end state — trial-merge onto up-to-date master and merge it in once, after his merge word, close every in-scope gap so it lands harmoniously, and for anything owned by ANOTHER PR/person, keep it in that owner's scope (a ticket + a comment + an explicit BLOCKING line in this PR's Deploy TLDR) rather than doing it unilaterally. Use for "is this ready to merge", "make these land together with master", "check merge readiness", "assemble the open PRs", "is it ready to ship to prod as-is", or before flipping a stacked PR to ready.
 ---
 
 # Check merge readiness — assemble onto current master, own only your scope
@@ -32,15 +32,15 @@ and flagged as blocking.**
   branch, and the same query showed a stored column rewritten by hand.) TEST: every value production
   holds in a column the PR branches on is named in the PR's code or its tests.
 
-## Step 2 — Draft the PR, trial-merge onto current master, merge it in when the build is finished
+## Step 2 — Draft the PR, trial-merge onto current master, merge it in after his merge word
 
-- **DO check the assembly WITHOUT writing it during build, review and fix rounds:**
+- **DO check the assembly WITHOUT writing it until he gives his merge word:**
   `git merge-tree --write-tree --name-only origin/<default> HEAD` (conflicts listed, nothing
   committed), plus the migration-order and object checks below run against `origin/<default>`'s
   migrations. Record the verdict (clean / conflicts in files X) in the plan and the PR's Deploy TLDR.
   **DON'T merge or rebase the base or a parent branch into the branch because it moved or the PR reads BEHIND:** a real
-  base merge happens when the build is finished and once more after his merge word, per `references/git-pr-deploy.md` § CI runs on the finished build
-  and § Refresh a PR branch only for a reason (`bin/refresh_merges.py check` before each merge).
+  base merge happens once, after his merge word, per `references/git-pr-deploy.md` § CI runs on the finished build
+  (`bin/refresh_merges.py check --pr <N> <source>` before every merge).
   TEST: between two review rounds the branch gains no base-merge commit solely because main moved (the fix for a PR whose base was merged in seven
   times in one day, each forcing a migration renumber and a rerun of every stage and CI while the PR's
   own diff stood still).
@@ -52,7 +52,7 @@ and flagged as blocking.**
   Step 5, once the assembly holds and every blocking dependency is tracked. If it was already draft,
   leave it and note so.
 - During the build, integrate only the named required parent head into its dependent branch.
-  At each of those two points, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
+  After his merge word, integrate current master once, bottom first for a stack. Never rebase or force-push a pushed branch (`references/git-pr-deploy.md`
   § Force-pushing a shared PR branch). Tag restore points first; a half-finished merge is the worst mid-state. When a later fix lands on a BASE branch, restacking
   the branches above it is clean if the edits sit on different lines — verify the merge kept BOTH
   intents (the base fix and each upper branch's own changes).

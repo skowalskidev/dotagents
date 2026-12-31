@@ -41,7 +41,7 @@ Simon's "cancel" means close.
 1. **Place the run.** One Herdr space named `Finish <N> + <M>` per `references/parallelization.md` § Herdr
    spaces, on the machine with free capacity: local when `local-capacity.py` grants a slot, else a remote
    agent machine (`machine` set, the plain name; the Herdr mods mark it remote). Record the space and terminal in the plan.
-2. **Refresh onto main.** Merge the current default branch into each PR branch (never rebase or force),
+2. **Refresh onto main.** His call of this skill is the merge word: merge the current default branch into each PR branch (never rebase or force),
    keep both sides' intent, renumber colliding numbered files (migrations, manifests) per
    `references/git-pr-deploy.md` § Merging several PRs at once, push, and wait on CI for that head with
    `bin/pr-ci-wait.py`.
