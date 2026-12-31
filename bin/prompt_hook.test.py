@@ -389,8 +389,10 @@ class PromptBudget(unittest.TestCase):
         prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM, 'v' * (prompt_hook.CONTEXT_ROOM - 1)])
         self.assertTrue(prompt_hook._save(folder, 'new', note))
         prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM] * 2)
-        self.assertFalse(prompt_hook._save(folder, 'new', note))
-        self.assertTrue(prompt_hook._save(folder, 'a quota notice nobody can say again'))
+        self.assertFalse(prompt_hook._save(folder, 'new\na notice nobody says again', note))
+        self.assertTrue(prompt_hook._save(folder, 'another one'))
+        self.assertTrue(prompt_hook._save(folder, 'another one\n'))
+        self.assertEqual(json.loads((folder / 'context').read_text())[2:], ['a notice nobody says again', 'another one'])
 
     def test_a_handler_ended_at_its_limit_gave_nothing_out(self):
         import obligations

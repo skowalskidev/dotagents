@@ -107,7 +107,8 @@ def _write_pending(directory, texts):
 
 def _save(directory, output, notes=()):
     """True once the text stands in the file the next message reads. A line the pass gave out before (`notes`) and that still waits there
-    is left out, so no message shows it twice."""
+    is left out, so no message shows it twice. Two messages' worth waits already: False, and the lines of `notes` stay untold and come later,
+    as they read by then. The others are still saved, since nobody says them again."""
     output = context_only(output)
     if not output.strip() or len(output.encode()) > MAX_OUTPUT:
         return False
@@ -120,18 +121,17 @@ def _save(directory, output, notes=()):
         if pending.exists():
             value = json.loads(pending.read_text())
             texts = value if isinstance(value,list) else [value['hookSpecificOutput']['additionalContext']]
-        if notes and sum(map(len, texts)) >= 2 * CONTEXT_ROOM:
-            return False  # two messages' worth waits: these lines stay untold and come later, as they read by then
         given = {line for note in notes for text in note['lines'] for line in text.split('\n') if line.strip()}
         waiting, current = {line for text in texts for line in text.split('\n')}, []
+        full = sum(map(len, texts)) >= 2 * CONTEXT_ROOM
         for line in json.loads(output)['hookSpecificOutput']['additionalContext'].split('\n'):
-            if line not in given or line not in waiting:
+            if not (line in given and (full or line in waiting) or full and line in waiting):
                 current.append(line)
                 waiting.add(line)
         current = '\n'.join(current)
         if current.strip() and current not in texts:
             _write_pending(directory, texts + [current])
-        return True
+        return not (full and notes)
     finally:
         os.close(fd)
 
