@@ -124,7 +124,7 @@ for line in iter(sys.stdin.readline, ""):
     def test_only_one_program_asks_for_all_and_the_next_goes_on_when_it_ends(self):
         import config_db_line as line
         asked, on, threads = [], {"one": True, "two": True}, []
-        def turn(away, now):
+        def turn(away, now, say):
             asked.append(threading.current_thread().name)
             raise ValueError("a folder that is gone")
         with mock.patch.object(line, "turn", turn), contextlib.redirect_stderr(io.StringIO()):

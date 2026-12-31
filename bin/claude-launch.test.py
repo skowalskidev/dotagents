@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline Claude launcher checks with temporary projects and fake binaries."""
 import contextlib
+import fcntl
 import io
 import importlib.util
 import json
@@ -389,6 +390,38 @@ class LauncherTests(unittest.TestCase):
                 self.assertEqual(settings, {**baseline, 'skillOverrides': {
                     'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
         self.assertEqual(json.loads(machine.read_text()), baseline)
+
+    def test_a_launcher_asks_the_databases_for_all_as_long_as_it_lives_and_no_longer(self):
+        """31 Dec 2026: eight workers of a machine without a watch of its own asked each for itself, in 900 connections an hour."""
+        binary = self.base / 'waiting-claude'
+        binary.write_text('#!' + sys.executable + '\nimport sys\nsys.stdin.read()\n')
+        binary.chmod(0o700)
+        room = self.base / 'rooms'
+        env = dict(os.environ, AGENT_CLAUDE_BIN=str(binary), AGENT_MACHINE_SETTINGS=str(self.base / 'absent'), AGENT_DELEGATED_WORKER='1',
+                   CONFIG_DB_HOME=str(self.home), CONFIG_DB_STATE=str(room))
+
+        def held():
+            lock = room / '_all/line/lock'
+            if not lock.exists():
+                return False
+            with open(lock, 'a') as mine:
+                try:
+                    fcntl.flock(mine, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    return True
+            return False
+
+        def comes(want):
+            until = time.monotonic() + 15
+            while held() is not want and time.monotonic() < until:
+                time.sleep(0.05)
+            return held() is want
+        for end in (signal.SIGKILL, signal.SIGTERM):
+            chat = subprocess.Popen([sys.executable, str(SOURCE), '--settings={}'], cwd=self.project, env=env, stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+            self.assertTrue(comes(True), end)
+            chat.send_signal(end)
+            self.assertEqual((comes(False), chat.communicate(timeout=15)[0]), (True, ''), 'nothing on the screen of the chat')
 
     def test_single_worker_settings_follow_native_layer_recovery(self):
         file = self.base / 'settings.json'
