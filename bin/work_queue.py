@@ -1354,12 +1354,13 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
     """The first row by value that can start now."""
     import worker_launch
     reasons, held, first = [], [], None
+    provider_check = provider_check or lru_cache(maxsize=None)(provider_hold)   # about a second each, the same for every row
     known = known_prs()
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
     pending = [r for r, _, _ in ordered]
     for r in pending:
         task, pinned, agent, reason = own_hold(r, ts)
-        usable = [] if reason else [a for a in [agent, *other_agents(pinned, agent)] if not (provider_check or provider_hold)(a)]
+        usable = [] if reason else [a for a in [agent, *other_agents(pinned, agent)] if not provider_check(a)]
         if usable:
             task['agent'] = agent = usable[0]
         elif not reason:
@@ -3696,8 +3697,14 @@ PR_ROW = re.compile(r'(?:Repair prerequisites for )?#(\d{3,5})\b')
 
 
 def repo_name(path) -> str:
-    """The repository a checkout path belongs to: a worktree's own link when readable here, else the path's shape."""
-    path = re.sub(r'/\.claude/worktrees/.*', '', str(path or '').rstrip('/'))
+    """The repository a checkout path belongs to: a worktree's own link when readable here, else the path's shape.
+    One pass asks for the same few folders thousands of times, so an answer stands for a minute."""
+    return repo_named(str(path or ''), int(time.monotonic() // 60))
+
+
+@lru_cache(maxsize=4096)
+def repo_named(path, _minute):
+    path = re.sub(r'/\.claude/worktrees/.*', '', path.rstrip('/'))
     if not path:
         return ''
     try:  # a linked worktree's .git file reads "gitdir: <main>/.git/worktrees/<name>"
