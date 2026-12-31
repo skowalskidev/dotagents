@@ -4392,14 +4392,54 @@ class RoomTests(unittest.TestCase):
                 self.assertEqual(QUOTA_SHARE(), 1.0)
 
     def test_what_gives_way_is_counted_apart_from_the_steps(self):
-        listed = "\n".join(("10 1 1048576 100.0 31 10", "11 10 1048576 50.0 12 19", "20 1 1024 70.0 12 19", "21 1 1024 30.0 4 0", "22 1 1024 90.0 31 0"))
-        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)):
+        listed = "\n".join(("10 1 1048576 100.0 31 10", "11 10 1048576 50.0 12 19", "20 1 1024 70.0 12 19", "21 1 1024 30.0 4 0", "22 1 1024 90.0 31 0", "23 2 0 0.0 139 -"))
+        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "cores_now", return_value={}):
             self.assertEqual(USED_BY([10]), {gate.BEHIND: (0, 1.0), 10: (2.0, 1.5)})
+        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "cores_now", return_value={10: .4, 11: .1, 20: 0.0, 21: .2}):
+            self.assertEqual(USED_BY([10]), {gate.BEHIND: (0, .2), 10: (2.0, .5)}, "a nice program that rests now, busy as it was, takes nothing")
+
+    def test_a_real_answer_of_ps_on_linux_is_read(self):
+        """Its realtime threads have "-" for their nice value: one such line and every program there counted as nothing (31 Dec 2026)."""
+        listed = """     18       2     0  0.0 139   -
+     20       2     0  0.0  90   -
+      1       0 10768  0.1  19   0
+     53       2     0  0.0  14   5
+4067917       1 58760 19.6  11   8
+4082990 4067917 45144  0.6  11   8
+4042269       1 101032 12.8  9  10
+    453       1 93748  0.0  20  -1
+     54       2     0  0.0   0  19
+3791876    1017 147516 2.4   0  19
+3886395       1 36800  0.0   0  19
+      4       2     0  0.0  39 -20
+"""
+        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "cores_now", return_value={}):
+            use = USED_BY([4067917])
+        self.assertEqual([round(n, 3) for n in use[4067917]], [.099, .202], "the step with what it started")
+        self.assertEqual(round(use[gate.BEHIND][1], 3), .024, "nice 19 gives way, a heavy step's 8 to 10 don't")
+
+    def test_a_long_step_nobody_could_read_teaches_nothing(self):
+        for took, samples, known in ((5, 0, True), (60, 0, False), (60, 3, True)):
+            metrics = dict(start=time.monotonic() - took, **({"samples": samples, "gib": 1.0} if samples else {}))
+            use = gate.step_use(metrics)
+            self.assertEqual((use["samples"], "gib" in use), (samples, known))
+
+    def test_on_linux_a_program_counts_with_what_it_takes_now(self):
+        """ps there says a program's mean since it began: 0.52 cores for the nice ones on 31 Dec 2026, 0.25 in truth."""
+        readings = [(100.0, {1: 3600.0, 2: 10.0}), (102.0, {1: 3600.0, 2: 13.0, 3: 1.0})]
+        with mock.patch.object(gate, "PROC_STAT", Path("/")), mock.patch.object(gate, "TICKS", [0.0, {}]), mock.patch.object(gate, "spent", side_effect=readings), \
+                mock.patch.object(gate, "time", mock.Mock(monotonic=lambda: 90.0)) as clock:
+            self.assertEqual(gate.cores_now(), {1: 0.0, 2: 1.5, 3: .5})
+            clock.sleep.assert_called_once_with(.5)
+        with mock.patch.object(gate, "PROC_STAT", Path("/")), mock.patch.object(gate, "TICKS", [100.0, {2: 10.0}]), mock.patch.object(gate, "spent", return_value=(102.0, {2: 13.0})), \
+                mock.patch.object(gate, "time", mock.Mock(monotonic=lambda: 101.0)) as clock:
+            self.assertEqual(gate.cores_now(), {2: 1.5})
+            clock.sleep.assert_not_called()
 
     def test_the_programs_of_a_running_simulator_count_for_its_run(self):
         """Its programs are no children of the run that holds it, so nothing else started on the Mac until it was over."""
         listed = "%d 1 1048576 10.0 31 0\n70 1 4194304 150.0 31 0\n71 70 1048576 50.0 31 0\n" % os.getpid()
-        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "used_by", USED_BY), \
+        with mock.patch.object(gate, "capacity_probe", return_value=mock.Mock(stdout=listed)), mock.patch.object(gate, "used_by", USED_BY), mock.patch.object(gate, "cores_now", return_value={}), \
                 mock.patch.object(gate, "process_table", return_value=[(70, 1, 0, 0, "/x/launchd_sim /y/CoreSimulator/Devices/%s/data/x" % SIM), (71, 70, 0, 0, "app")]):
             self.assertEqual([round(n, 1) for n in gate.used_now([{"pid": os.getpid(), "sim": SIM}])[os.getpid()]], [6.0, 2.1])
 
@@ -4592,7 +4632,11 @@ class RoomTests(unittest.TestCase):
         import finish_time
         log, step = self.root / "telemetry.jsonl", finish_time.step_of(["npm", "run", "build"], "/w/one")
         self.assertEqual(finish_time.need("build", log, step), finish_time.FIRST_NEED["other"])
-        rows = [{"event": "result", "result": 0, "kind": "build", "step": step, "gib": gib, "cores": 1.5, "time": time.time()} for gib in (1.0, 1.2, 1.1)]
+        rows = [{"event": "result", "result": 0, "kind": "build", "step": step, "gib": gib, "cores": 1.5, "time": time.time(), "samples": 2} for gib in (1.0, 1.2, 1.1)]
+        log.write_text("".join(json.dumps({k: v for k, v in r.items() if k != "samples"}) + "\n" for r in rows))
+        for system, learned in (("linux", finish_time.FIRST_NEED["other"]), ("darwin", (1.2, 1.5))):
+            with mock.patch.object(finish_time.sys, "platform", system):
+                self.assertEqual(finish_time.need("build", log, step), learned, "on Linux a run that doesn't say how often it was read teaches nothing")
         log.write_text("".join(json.dumps(r) + "\n" for r in rows))
         self.assertEqual(finish_time.need("build", log, finish_time.step_of(["--", "npm", "run", "build"], "/w/one")), (1.2, 1.5))
         for other in (finish_time.step_of(["npm", "run", "build"], "/w/two"), finish_time.step_of(["npm", "run", "build", "--all"], "/w/one"), None):
