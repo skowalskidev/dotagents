@@ -87,6 +87,25 @@ class Check(unittest.TestCase):
         self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
         self.assertEqual(self.left(auto=None, early="yes"), {}, "tailscaled starts before a login, so nobody is asked for an automatic one")
 
+    def test_our_key_is_missing_only_when_the_keychain_was_read(self):
+        """31 Dec 2026: he was asked for a passphrase that his keychain held since 10 Dec, because it could not be read behind a locked screen."""
+        self.assertEqual(self.left(key="opens"), {})
+        self.assertEqual({k: v[0] for k, v in self.left(key="shut").items()}, {on.OUR_KEY: "AGENTS"})
+        who, said = self.left(key="unseen")[on.OUR_KEY]
+        self.assertEqual(who, "NOTE", "nobody has a part in it")
+        self.assertIn("Nothing is missing by that", said)
+
+    def test_the_key_is_tried_in_an_agent_of_its_own_and_only_on_his_mac(self):
+        import tab_resume
+        row, files = {"name": "box", "ssh": "u@box"}, [Path("/k")]
+        with mock.patch.object(on.machine_allocator, "ssh_keys", return_value=files) as read, mock.patch.object(tab_resume, "his_mac", return_value=True) as his, \
+                mock.patch.object(tab_resume, "opens", side_effect=AssertionError), mock.patch.object(tab_resume, "opens_after_a_restart", return_value=tab_resume.SHUT):
+            self.assertEqual(on.our_key(row), ("shut", Path("/k")))
+            read.return_value = []
+            self.assertEqual((on.our_key(row), on.our_key({})), (("", None), ("", None)))
+            his.return_value, read.side_effect = False, AssertionError
+            self.assertEqual(on.our_key(row), ("", None))
+
     def test_a_mac_with_xcode_is_asked_only_for_the_room_that_work_needs_and_we_make_it_ourselves(self):
         self.assertEqual(self.left(free="53"), {}, "the shared Mac of 31 Dec 2026: 53 GB free, Xcode and simulator installed")
         who, detail = self.left(free="20")["free disk"]
@@ -227,6 +246,25 @@ class Sitting(unittest.TestCase):
         code, made, said, _ = self.sit(fresh, reads="FAIL")
         self.assertEqual((code, made), (1, []), "a login that does not connect right now is not replaced")
         self.assertIn("your agents repair this", said)
+
+    def test_the_passphrase_is_typed_into_ssh_add_itself_and_proven_right_after(self):
+        import tab_resume
+        for state, after, asked, code in (("shut", "opens", 1, 0), ("shut", "shut", 1, 1), ("opens", "opens", 0, 0), ("unseen", "unseen", 0, 0)):
+            now = [state]
+            facts = lambda: {**MAC, "key": now[0], "key_opens": "yes" if now[0] == "opens" else ""}
+            typed = []
+
+            def ran(argv, **how):
+                typed.append((argv, how))
+                now[0] = after
+            said = io.StringIO()
+            with mock.patch.object(on, "facts_of", side_effect=lambda m: facts()), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                    mock.patch.object(on, "our_key", side_effect=lambda row: (now[0], Path("/k"))), mock.patch.object(on.subprocess, "run", side_effect=ran), \
+                    mock.patch.object(on.database, "services", return_value={}), \
+                    mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), contextlib.redirect_stdout(said):
+                self.assertEqual(on.signin("box", "acme", "Acme/app"), code, said.getvalue())
+            self.assertEqual(typed, [([*tab_resume.ADD, "/k"], {})] * asked, "its own question on this terminal, and nothing of ours reads the answer")
+            self.assertEqual("The key of this Mac" in said.getvalue(), state != "unseen", "never asked because nobody could look")
 
     def test_a_database_that_refuses_never_ends_the_sitting(self):
         facts = {**MAC, "shares": "acme", "first": None}
