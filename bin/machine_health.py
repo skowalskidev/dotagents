@@ -15,6 +15,7 @@ import time
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import machine_status as status
+import host_platform  # noqa: E402
 
 CADENCE_S = 2 * 3600
 RUN_BUDGET_S = 15 * 60
@@ -356,7 +357,7 @@ def start_due(root, owner='', force=False, cleanup=False):
         if cleanup:
             args.append('--cleanup')
         with (store / 'run.log').open('w') as output:
-            child = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+            child = subprocess.Popen(host_platform.apart(args), stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                      start_new_session=True, close_fds=True)
         mark = {'at': now, 'cleanup_at': now if cleanup else mark.get('cleanup_at', 0), 'pid': child.pid,
                 'deadline': now + RUN_BUDGET_S, 'root': str(root)}

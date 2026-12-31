@@ -96,6 +96,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record_sync  # noqa: E402
+import host_platform  # noqa: E402
 from data_broker import SIGN_IN, only_sign_in_code, without_sign_in_codes  # noqa: E402
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
@@ -7160,7 +7161,7 @@ def _apart(command, data, whose=None):
     with tempfile.TemporaryFile() as given:  # never a pipe: a long message would wait for its reader
         given.write(json.dumps(data).encode())
         given.seek(0)
-        subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / command[0]), *command[1:]], stdin=given,
+        subprocess.Popen(host_platform.apart(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve().parent / command[0]), *command[1:]]), stdin=given,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, env=dict(env, **{k: v for k, v in (whose or {}).items() if v}))
 
 
@@ -7355,7 +7356,7 @@ def read_again_in_background(root, now=None):
     import tempfile
     if not config_repo(Path(__file__).resolve().parent.parent) or Path(root).resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()) or not to_read_again(root, now):
         return False
-    subprocess.Popen(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'reread', '--root', str(root)], stdin=subprocess.DEVNULL,
+    subprocess.Popen(host_platform.apart(['nice', '-n', '10', sys.executable, str(Path(__file__).resolve()), 'reread', '--root', str(root)]), stdin=subprocess.DEVNULL,
                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     return True
 

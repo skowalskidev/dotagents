@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
+import host_platform  # noqa: E402
 
 LIMIT_S = 2.5
 LINE = 200  # one line of a pick: longer is no longer read on a phone
@@ -198,7 +199,7 @@ def share(root):
     """Called after each good read of the open list: sends it in the background. Never raises, never waits."""
     try:
         if not db.of_a_test() and db.profile_here(root) in db.services().sections():
-            subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "github", "--kept", "--root", str(root)], stdin=subprocess.DEVNULL,
+            subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "github", "--kept", "--root", str(root)]), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:  # noqa: BLE001, S110 - side work: the next read sends it again
         pass
@@ -488,7 +489,7 @@ def show(cwd, now=None):
     answers = [a for some, _ in got.values() for a in some or []]
     away = "; ".join(f"{p}: {why}" for p, (_, why) in got.items() if why)
     if away and not db.of_a_test():
-        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "fetch", "--root", str(cwd)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "fetch", "--root", str(cwd)]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
     if not answers:
         lost = [p for p, (some, _) in got.items() if some is None]
