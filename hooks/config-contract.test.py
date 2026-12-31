@@ -3536,10 +3536,12 @@ ids = ["a-ok", "b-bad", "c-boom", "d-slow"]
 def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
 def killed(): m.os.kill(m.os.getpid(), 9)
+def leaves(): __import__("threading").Thread(target=time.sleep, args=(60,)).start()
 def hangs(): time.sleep(60)
 both = [verdicts(1), verdicts(2)]
-checks.update(e_killed=killed, f_hangs=hangs, **{m.SERIAL_CRITERIA[0].replace("-", "_"): hangs}); ids += ["e-killed", "f-hangs", m.SERIAL_CRITERIA[0]]
-m.os.environ["AGENT_CONFIG_SUITE_CRITERION_S"] = "2"
+checks.update(e_killed=killed, f_hangs=hangs, g_leaves=leaves, **{m.SERIAL_CRITERIA[0].replace("-", "_"): hangs})
+ids += ["e-killed", "f-hangs", "g-leaves", m.SERIAL_CRITERIA[0]]
+m.os.environ["AGENT_CONFIG_SUITE_CRITERION_S"] = "2"; m.end_process.__defaults__ = (1,)
 print(json.dumps([*both, sorted((c, msgs, load) for c, msgs, load, _ in m.run_criteria(ids, checks, 2, {}))]))
 """
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
@@ -3556,7 +3558,10 @@ print(json.dumps([*both, sorted((c, msgs, load) for c, msgs, load, _ in m.run_cr
     ends = {"e-killed": "check for e-killed ended without an answer, exit -9",
             **{cid: f"check for {cid} did not end within 2 s and was stopped" for cid in ("f-hangs", SERIAL_CRITERIA[0])}}
     check({c: said[0] for c, said, _ in lost if c in ends} == ends, f"a worker that was killed or hangs is not named: {lost}")
-    check([[c, bool(said), load] for c, said, load in lost if c not in ends] == want, f"it took other criteria with it: {lost}")
+    check([[c, bool(said), load] for c, said, load in lost if c not in ends] == [*want, ["g-leaves", False, False]],
+          f"it took other criteria with it, or an answer whose process stayed does not count: {lost}")
+    check([l.partition(":")[0] for l in result.stdout.splitlines() if l.startswith("LEFT")] == ["LEFT  g-leaves"],
+          "a process that stays after its answer is not named, or another one is: " + result.stdout[-400:])
     verdicts = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(("PASS  ", "FAIL  ", "SKIP  "))]
     check(not verdicts and result.stdout.count("  SKIP  b-bad: said by a check") == 3, f"a check's own words count as a verdict: {verdicts}")
     for cid in SERIAL_CRITERIA:
@@ -4280,6 +4285,7 @@ def run_criterion(cid: str, fn) -> tuple:
 # pytest-xdist keeps a group on one worker (2026-12-12: the lock-lease check took a progressing holder over
 # when 3 other workers held the 4-CPU host, and passed alone).
 SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
+LINGER_S = 10  # what a criterion's process gets to end after its answer
 
 
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
@@ -4299,6 +4305,17 @@ def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
     sys.stderr.flush()
     yield from in_processes(order, checks, jobs)
     yield from in_processes(alone, checks, 1)
+
+
+def end_process(child, grace: float = LINGER_S) -> bool:
+    """Whether a criterion's process ends by itself within `grace` seconds; else it is stopped. One that gave its answer still hangs on a
+    thread it left."""
+    child.join(grace)
+    if child.exitcode is not None:
+        return True
+    child.kill()
+    child.join()
+    return False
 
 
 def in_processes(waiting: list, checks: dict, jobs: int):
@@ -4322,15 +4339,15 @@ def in_processes(waiting: list, checks: dict, jobs: int):
                 try:
                     got = reads.recv()
                 except EOFError:
-                    child.join()
+                    end_process(child)
                     got = cid, [f"check for {cid} ended without an answer, exit {child.exitcode}"], False, time.monotonic() - began
-                child.join()
                 reads.close()
+                if not end_process(child):
+                    print(f"LEFT  {cid}: it answered, and its process did not end within {LINGER_S} s: a thread it started still runs", flush=True)
                 yield got
             for reads in [r for r, (_, _, began) in running.items() if time.monotonic() - began > limit]:
                 cid, child, began = running.pop(reads)
-                child.kill()
-                child.join()
+                end_process(child, 0)
                 reads.close()
                 yield cid, [f"check for {cid} did not end within {limit:g} s and was stopped"], True, time.monotonic() - began
     finally:

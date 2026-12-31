@@ -1066,6 +1066,8 @@ def suite_part(root, share, carrier):
                           env={"AGENT_CONFIG_SUITE_CRITERION_S": GITHUB_CRITERION_S, **os.environ}) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
+    for cid in re.findall(r"^LEFT  ([a-z0-9-]+): ", ran.stdout, re.M):  # it answered and left a thread running (config-contract.test.py)
+        print(f"LEFT  {cid}", flush=True)
     for cid, status in seen.verdicts.items():
         if status in ("FAIL", "TIMEOUT"):
             why = said_under(ran.stderr, cid)
