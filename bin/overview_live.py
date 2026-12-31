@@ -4,7 +4,8 @@ from his prompt, with the chat's data on its stdin: at each message of his (bin/
 
 It reads the chat's own file, so each fact has the same id whoever writes it, and a message no hook saw (one queued while an agent works) goes
 with the next turn. What did not go yet goes with the next start: the chat's file and the saved prompt hold it, then the list of bin/config_db.py.
-Only words that bin/typed_messages.py proves his count. A message that names a work project goes to that profile's database alone; one that
+Only words that bin/typed_messages.py proves his count, and a message that is pasted text and nothing else: a dictation tool pastes. Such a one
+opens with obligations.DICTATED, so that nothing takes it for an order. A message that names a work project goes to that profile's database alone; one that
 looks like it holds a key, or whose side is not clear, goes as a note that it stayed here.
 """
 import contextlib
@@ -24,6 +25,7 @@ import config_db as db  # noqa: E402
 import overview  # noqa: E402
 import pr_status  # noqa: E402
 import record_sync  # noqa: E402
+import transcript_index  # noqa: E402
 import typed_messages  # noqa: E402
 
 ROW_S = 30  # Claude Code writes the chat's row some seconds after the hooks end
@@ -90,22 +92,51 @@ def numbers(text, root, profile, project):
     return sorted({int(n) for n in found | pr_status.prompt_prs(text, root, there, project) if len(n) < 8})
 
 
+def paste_step(state, row, streams):
+    """One row of a chat: keeps [time, words, the chat's first message] of a message the typed reader drops whole, because all of it was pasted,
+    and bin/ask_audit.py his_words takes for his (an agent's pasted message is not)."""
+    import ask_audit
+    kind = row.get("type")
+    if kind not in ("user", "attachment") or row.get("isMeta") or row.get("isSidechain"):
+        return state
+    content = (row.get("attachment") or {}).get("prompt") if kind == "attachment" else (row.get("message") or {}).get("content")
+    raw = ask_audit.text_of(content or "")
+    if not raw:
+        return state
+    if "<pasted_content" in raw and row.get("timestamp") and not typed_messages.own_text(raw) and (words := ask_audit.his_words(row)):
+        streams.append("pasted", json.dumps([row["timestamp"], words, not state["began"]]) + "\n")
+    state["began"] = True
+    return state
+
+
+def pasted(path):
+    """[(ISO time, words, the chat's first message)] of the messages that are pasted text alone. Only what was appended is read again."""
+    _, streams = transcript_index.fold(path, "pasted", "1", lambda: {"began": False}, paste_step, ("pasted",), budget_s=ROW_S)
+    return [json.loads(line) for line in streams.lines("pasted")]
+
+
 def read(path, since):
-    """(his messages since then, the last replies, from when on the replies are whole)."""
+    """(his messages since then, the last replies, from when on the replies are whole, the times of the messages that are pasted text)."""
     import ask_audit
     import human_record
     import obligations
     said = [(stamp, text) for text, stamp in human_record._typed_stamped(path) if stamp]
-    said = [m for m in said[Path(path).stem in ask_audit.worker_chats():] if not m[1].startswith(ask_audit.sub_brief())]  # a launcher's chat opens with an agent's brief
+    worker = Path(path).stem in ask_audit.worker_chats()  # a launcher's chat opens with an agent's brief
+    said = [m for m in said[worker:] if not m[1].startswith(ask_audit.sub_brief())]
     said += [(stamp, text) for stamp, _, text in typed_messages.subagent_typed(path, since) if stamp]
     lines = [line.decode("utf-8", "replace") for line in obligations.native_tail(path)]
     first = next((m[1] for line in reversed(lines) if (m := re.search(r'"timestamp":\s*"([^"]+)"', line))), None)
-    mine = sorted((overview.when(stamp), text) for stamp, text in said)
-    return [m for m in mine if m[0].timestamp() >= since], finals(lines), overview.when(first) if first else None
+    blocks = []
+    with contextlib.suppress(OSError, RuntimeError):  # a fold another program holds: the typed ones still go, and these with the next start
+        blocks = [(stamp, words) for stamp, words, opens in pasted(path) if not (worker and opens) and not words.startswith(ask_audit.sub_brief())]
+    mine = sorted((overview.when(stamp), text) for stamp, text in said + blocks)
+    return ([m for m in mine if m[0].timestamp() >= since], finals(lines), overview.when(first) if first else None,
+            {overview.when(stamp) for stamp, _ in blocks})
 
 
-def facts(path, root, profile, project, said, ends, whole, sent):
+def facts(path, root, profile, project, said, ends, whole, sent, dictated=frozenset()):
     """[(profile, row)] of what is not in SENT: each message, and its answer once that is there."""
+    import obligations
     session, machine, out = Path(path).stem, record_sync.me(), []
     for at, text in said:
         own = ident(session, at, "said")
@@ -117,7 +148,8 @@ def facts(path, root, profile, project, said, ends, whole, sent):
         if own not in sent:
             named = [] if boundaries.names_other(text, where) else numbers(text, root, where, name)
             before = [t for t, _ in ends if t < at]
-            out.append((where, {"id": own, "kind": "said", "at": at.isoformat(), "prs": "{" + ",".join(map(str, named)) + "}", "words": kept(text, where, machine),
+            mark = obligations.DICTATED if at in dictated else ""
+            out.append((where, {"id": own, "kind": "said", "at": at.isoformat(), "prs": "{" + ",".join(map(str, named)) + "}", "words": mark + kept(text, where, machine),
                                 "reply_to": ident(session, before[-1], "reply") if before else None, **base}))
         if told and answer_of(own) not in sent:
             out.append((where, {"id": answer_of(own), "kind": "replied", "at": told[0].isoformat(), "prs": "{}", "reply_to": own,
@@ -154,16 +186,23 @@ def run(given):
     typed_at, flat = given.get("at"), lambda text: " ".join(text.split())
     end = (typed_at or time.time()) + ROW_S
     while True:
-        said, ends, whole = read(path, time.time() - BACK_S)
+        said, ends, whole, dictated = read(path, time.time() - BACK_S)
         if typed_at:
-            seen = any(t.timestamp() >= typed_at - 3 or t.timestamp() >= typed_at - 60 and flat(text) == flat(given["prompt"]) for t, text in said)
+            seen = any(t.timestamp() >= typed_at - 3 or t.timestamp() >= typed_at - 60 and flat(text) == flat(obligations.PASTE_MARK.sub(" ", given["prompt"])) for t, text in said)
         said = [(t, words) for t, text in said if (words := his(text))]
         if not typed_at:
             seen = flat(given["reply"]) in (flat(text) for _, text in ends) or all(answer_of(ident(Path(path).stem, t, "said")) in sent for t, _ in said)
         if seen or time.time() >= end:
             break
         time.sleep(1)
-    new = [(where, row) for where, row in facts(path, root, profile, project, said, ends, whole, sent) if where in there]
+    with db.one_line():  # many messages at once ask which pull requests are open and go out: one connection
+        new = [(where, row) for where, row in facts(path, root, profile, project, said, ends, whole, sent, dictated) if where in there]
+        keep(new, memory, sent)
+    return bool(seen or typed_at and time.time() - typed_at > GIVE_UP_S)
+
+
+def keep(new, memory, sent):
+    """Puts the new facts on the waiting list, notes them as sent from here, and sends."""
     for where, row in new:
         db.keep(db.waiting_room(where), {"verb": "add", "what": "fact", "login": db.login_for(where, "hook"), "values": row})
     if new:
@@ -174,7 +213,6 @@ def run(given):
                     old.unlink()
     for where in {where for where, _ in new}:
         send(where)
-    return bool(seen or typed_at and time.time() - typed_at > GIVE_UP_S)
 
 
 if __name__ == "__main__":

@@ -87,6 +87,18 @@ class Groups(unittest.TestCase):
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[*order, said("c", -2, f"don't merge {link}1", prs=[1])])[1], NOW), "he took it back")
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[said("a", -5, f"should we merge {link}1?", prs=[1])])[1], NOW), "a question is no order")
 
+    def test_a_pasted_message_orders_no_merge_and_answers_no_question_and_can_still_hold(self):
+        import obligations
+        order, paste = "please merge https://github.com/o/r/pull/1", obligations.DICTATED
+        for words, ordered in ((order, True), (paste + order, False)):
+            self.assertEqual("you said merge" in ov.line(self.one(pr(1), picks=[pick(1)], said=[said("a", -5, words, prs=[1])])[1], NOW), ordered, words)
+        held = [said("a", -9, order, prs=[1]), said("b", -5, paste + "don't merge https://github.com/o/r/pull/1", prs=[1])]
+        self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=held)[1], NOW))
+        question = [{"id": "q", "at": at(-10), "prs": [1], "reply": None, "words": "which?", "data": {}}]
+        for words, group in (("the first", "wait"), (paste + "the first", "his")):
+            key = self.one(pr(1), picks=[pick(1, "wait")], asked=question, said=[said("a", -5, words, prs=[1])])[0]
+            self.assertEqual(key, group, words)
+
     def test_old_pictures_or_video_keep_it_out_of_merge_unless_he_ordered_it(self):
         half = lambda found=0, **commits: {"found": found, "commits": commits}  # noqa: E731
         newest = {"commit": "c", "behind": 3, "at": at(-30), "file": "web/a.tsx"}

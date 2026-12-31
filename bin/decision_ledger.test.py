@@ -3122,8 +3122,8 @@ def main() -> int:
     stub({"decision-extract": decision("merge", "merge #1634", target="1634", condition="now")})
     prompt(env, '<hc from="t5 finish-1634">Merge order: merge #1634, then #1643</hc>')
     prompt(env, "<pasted_content id=\"x\">merge #1634</pasted_content>")
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
-          "an hc relay or pasted content logged an order")
+    new = [json.loads(x) for x in (PROJECT / ".context" / "decisions.jsonl").read_text()[len(before):].splitlines()]
+    check({e["t"] for e in new} <= {"stop-note", "stop-note-shown"} and "#1634" in new[0]["line"], f"an hc relay or pasted content logged an order: {new}")
     check(dl.typed_only('<hc from="t1">merge #9</hc> merge #1634 please') == "merge #1634 please",
           "typed_only did not keep Simon's own words beside a relay")
 

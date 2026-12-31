@@ -6,6 +6,7 @@ import contextlib
 import datetime as dt
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
@@ -131,7 +132,7 @@ class WhatHeTypes(unittest.TestCase):
         self.root, self.at, self.list, self.top, self.told = Path(folder.name).resolve() / "shop", time.time() - 2000, [], None, []
         self.root.mkdir()
         for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False), mock.patch.object(pr, "READ_SINCE", 0, create=True),
-                     mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", return_value=["said"]),
+                     mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", side_effect=lambda _, __, sql: {i: "said" for i in re.findall(r"\('([^']+)', 's'", sql)}),
                      mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]), mock.patch.object(obligations, "config_repo", return_value=True),
                      mock.patch.object(pr, "read", side_effect=lambda *_: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
             rule.start()
@@ -324,6 +325,22 @@ class WhatHeTypes(unittest.TestCase):
         lines = self.lines()
         self.assertEqual((self.top, len(lines), [any(ident in line and why in line for line in lines) for ident, why in wanted.items()]), (None, 3, [True] * 3))
 
+    def test_his_messages_are_asked_for_in_one_question_and_not_at_every_pass(self):
+        """31 Dec 2026: one question for each waiting row at each pass was most of a day of database traffic."""
+        rows, there, asked = [self.types(n * 5, f"make the page {n}", "work") for n in range(3)], {}, []
+        state = lambda: sorted(v for k, v in pr.json.loads(pr.note(self.root, "json").read_text()).items() if k)  # noqa: E731
+        passes = lambda: [pr.enlist(self.root) for _ in range(3)]  # noqa: E731
+        with mock.patch.object(pr.db, "query", side_effect=lambda _, __, sql: asked.append(sql) or {i: there[i] for i in there if i in sql}):
+            passes()
+            self.assertEqual((len(asked), len(self.list), state()), (1, 3, ["no words yet"] * 3))
+            there.update({row: "fact" for row in rows})
+            (pr.db.waiting_room("_all").parent / "facts").mkdir(parents=True, exist_ok=True)  # a chat wrote facts
+            passes()
+            self.assertEqual(len(asked), 1, "not before they can have arrived")
+            os.utime(pr.note(self.root, "said"), (time.time() - pr.SENT_S,) * 2)
+            passes()
+        self.assertEqual((len(asked), state()), (2, ["listed"] * 3))
+
     def test_the_pass_that_reads_his_asks_leaves_their_number_by_pull_request(self):
         for n, prs in enumerate(("#12", "#12 #34")):
             self.ob.append_locked(str(self.root), dict(t="block", id=self.types(n * 90, f"make the page {n}", "work"), ts=self.at + 200, evidence="", reason=f"Built. Carried by PR {prs}, row p1."))
@@ -399,6 +416,16 @@ class Reads(unittest.TestCase):
             rows = pr.joined([[row("ob w-3", title=title), row("ob w-4", title="Look at the menu before the launch, then the page"), row("#12", member="A menu.")]])
             self.assertEqual([(r["ref"], how, to) for r, how, to in pr.moves(rows, f"`{pr.name(next(r for r in rows if r['ref'] == 'ob w-3'))}` 2")], [("ob w-3", "to", 2)], title)
         self.assertIn("`Add a dark theme` Dark pages at night.", said[0])
+
+    def test_a_pasted_message_moves_no_place(self):
+        import obligations
+        with mock.patch.object(pr, "read", return_value=some("#12", "menu")), mock.patch.object(pr, "call") as wrote, mock.patch.object(pr, "placed", return_value=([], [])):
+            with self.assertRaisesRegex(ValueError, "moves no place"):
+                pr.order(".", obligations.DICTATED + "menu 1")
+            wrote.assert_not_called()
+        with mock.patch.object(pr.db, "query", return_value=[{"id": "u"}]) as asked, mock.patch.object(pr.db, "login_for", return_value="x"):
+            pr.message("own", "menu 1")
+        self.assertIn(f"not starts_with(words, '{obligations.DICTATED}')", asked.call_args[0][2], "nor does it stand behind a lead's --said")
 
     def test_two_databases_make_one_list_and_each_keeps_its_order(self):
         rows = pr.joined([[row("a", usd_hour=9, facts_n=1), row("b", usd_hour=2, facts_n=2)], [row("c", usd_hour=5, facts_n=1), row("d", lane=2, usd_hour=1, facts_n=2)]])
