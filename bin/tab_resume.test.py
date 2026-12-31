@@ -2,6 +2,7 @@
 """Tests for bin/tab_resume.py: what the terminal is told, and that nothing of it reaches the chat."""
 import atexit
 import base64
+import contextlib
 import datetime as dt
 import hashlib
 import io
@@ -12,6 +13,7 @@ import pty
 import re
 import select
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -357,6 +359,64 @@ class Return(unittest.TestCase):
             said["pid"] = 6
             self.assertTrue(tr.first_after_start())
         self.assertEqual(run.call_count, 2)
+
+    def machines(self, *rows):
+        """A registry with one key for each of these machines, on a Mac that somebody logs in to."""
+        import machine_allocator as alloc
+        made = [dict(name=name, ssh=f"u@{name}.invalid", **more) for name, more in rows] + [dict(name="here", local=True)]
+        for one in (mock.patch.object(alloc, "read_registry", return_value=dict(machines=made)), mock.patch.object(tr, "his_mac", return_value=True),
+                    mock.patch.object(alloc, "ssh_keys", side_effect=lambda m: [self.tmp / f"key {m['name']}"])):
+            one.start()
+            self.addCleanup(one.stop)
+
+    def test_a_key_that_nobody_can_open_is_named_also_where_a_machine_rests(self):
+        """31 Dec 2026: the Mac restarted at 05:13. One machine used a key with a passphrase and rested on his order, so nobody saw that it was away."""
+        order = dict(quiet=True, until=None, ordered_at=1)
+        self.machines(("open", {}), ("rests", dict(_quiet_order=dict(order, machine="rests"))), ("held", dict(herdr="shown")), ("gone", dict(runs=["none"])))
+        with mock.patch.object(tr, "in_agent", side_effect=lambda k: k.name == "key held"), mock.patch.object(tr, "opens", side_effect=lambda k: k.name == "key open"), \
+                mock.patch.object(tr, "opens_after_a_restart", side_effect=lambda k: k.name == "key open"), \
+                mock.patch.object(tr, "screen_locked", return_value=False) as dark:
+            self.assertEqual(list(tr.shut()), ["rests"])
+            ahead = tr.shut(ahead=True)
+            self.assertEqual(sorted(ahead), ["rests", "shown"])
+            self.assertIn(f"`ssh-add --apple-use-keychain '{self.tmp / 'key rests'}'`", ahead["rests"])
+            self.assertIn("until the next restart only", ahead["shown"])
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(tr.main(["ready"]), 1)
+            self.assertIn("shown: its key", said.getvalue())
+            dark.return_value = True  # then nobody can say what the keychain holds: only the key that is missing now is named
+            now = tr.shut(ahead=True)
+            self.assertEqual(list(now), ["rests"])
+            self.assertIn("the next look tries again by itself", now["rests"])
+            with contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(tr.main(["ready"]), 2)
+            self.assertIn("not checked", said.getvalue())
+        with mock.patch.object(tr, "his_mac", return_value=False), mock.patch.object(tr, "keys", side_effect=AssertionError):
+            self.assertEqual(tr.shut(), {}, "a server and a Mac for agents")
+
+    def test_the_keys_come_before_the_links_and_what_stays_shut_is_told_once(self):
+        did, waits = [], iter([dict(away="its key is locked"), dict(away="its key is locked. " + tr.DARK), {}])  # the screen went dark in between
+        import agent_roles
+        with mock.patch.object(tr, "shut", side_effect=lambda: did.append("keys") or next(waits)), mock.patch.object(tr, "links", side_effect=lambda: did.append("links") or []), \
+                mock.patch.object(tr, "pages", return_value=self.tmp), mock.patch.object(sr, "left_alone", return_value=""), mock.patch("item_sync.on_for", return_value=[]), \
+                mock.patch.object(agent_roles, "send", return_value=(0, "t1")) as send:
+            tr.after_start((0, 0), 1000)
+            self.assertEqual(did, ["keys", "links"] * 2)
+            (_, role, _, line), how = send.call_args
+            self.assertEqual((send.call_count, role, how["scope"], how["wake"]), (1, agent_roles.SUB, "config", False))
+            self.assertIn("away: its key is locked", line)
+            self.assertNotIn(tr.DARK, line)
+            tr.after_start((0,), 1000)  # every key is open: nobody hears anything
+            self.assertEqual(send.call_count, 1)
+
+    @unittest.skipUnless(sys.platform == "darwin", "the keychain option is Apple's")
+    def test_the_real_ssh_add_opens_only_what_needs_nobody_and_never_asks(self):
+        """Made-up keys in a folder of this test and an agent of its own: his keychain is asked for the second one, holds nothing, and gets nothing."""
+        for name, phrase in (("open", ""), ("locked", "made up")):
+            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", phrase, "-C", "test", "-f", str(self.tmp / name)], check=True)
+        self.assertEqual([tr.opens_after_a_restart(self.tmp / name) for name in ("open", "locked")], [True, False])
+        with mock.patch.dict(os.environ, SSH_AUTH_SOCK=str(self.tmp / "no agent")):
+            self.assertFalse(tr.in_agent(self.tmp / "open"))
 
     def test_a_lost_login_is_asked_again_in_a_terminal_of_its_own(self):
         calls = []

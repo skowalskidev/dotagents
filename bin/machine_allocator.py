@@ -1068,7 +1068,7 @@ def note_door(name, passed, since):
             log_rows([dict(t='asleep-door', at=now(), machine=name, program=who, passed=passed, since_order_s=round(since))])
 
 
-def ssh_argv(machine, timeout=6):
+def ssh_argv(machine, timeout=6, _connects_nowhere=False):
     """Build strict OpenSSH argv from private registry metadata, never a shell fragment.
 
     A string destination resolves its registry row so every caller shares the same trusted route.
@@ -1086,7 +1086,7 @@ def ssh_argv(machine, timeout=6):
             matches = [m for m in read_registry().get('machines', []) if m.get('ssh') and host(m['ssh']) == host(target) and closed(m)][:1]
         machine = matches[0] if matches else {'ssh': target}
         machine = dict(machine, ssh=machine.get('ssh') or target)
-    if why := closed(machine):
+    if not _connects_nowhere and (why := closed(machine)):
         raise RuledOut(why)
     target = machine.get('ssh')
     if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
@@ -1112,6 +1112,14 @@ def ssh_argv(machine, timeout=6):
             raise ValueError('invalid registry SSH option: %s' % key)
         argv += ['-o', key + '=' + value]
     return argv + [target]
+
+
+def ssh_keys(machine):
+    """The key files this machine's line may use, as ssh reads it: `-G` prints the settings and ends, so one that rests is asked nothing."""
+    line = ssh_argv(machine, _connects_nowhere=True)
+    said = subprocess.run([line[0], '-G', *line[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).stdout
+    files = [Path(x.split(' ', 1)[1]).expanduser() for x in said.splitlines() if x.startswith('identityfile ')]
+    return [f for f in files if f.is_file()]
 
 
 def _remote(machine, flag):
