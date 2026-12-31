@@ -686,21 +686,40 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
                      AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
     began = time.monotonic()
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, **kw)
+        return heard(subprocess.run(cmd, capture_output=True, text=True, **kw))
     except subprocess.TimeoutExpired:
         first = kw["timeout"]
     finally:
         note_slow(cmd, time.monotonic() - began, kw["timeout"])
     kw["timeout"] = 2 * first
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, **kw)
+        return heard(subprocess.run(cmd, capture_output=True, text=True, **kw))
     except subprocess.TimeoutExpired as e:
         raise LoadTimeout(e.cmd, first, e.timeout, e.output, e.stderr) from None
 
 
+FAILED_CASE = re.compile(r"^[ \t]*((?:FAIL|ERROR|not ok)\b.*)$", re.M)
+SAID = [""]  # all that the last child printed
+
+
+def heard(result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    SAID[0] = f"{result.stdout}\n{result.stderr}"
+    return result
+
+
+def named(msg: str) -> str:
+    """A failure text that shows the end of what a test printed, with the cases that failed before that end in its first line, which every
+    reader keeps. On 31 Dec 2026 a test was red twice and no log said in which case."""
+    if msg.rstrip().rpartition("\n")[2] not in map(str.rstrip, SAID[0].splitlines()):
+        return msg  # it shows nothing of that child
+    missing = [case for case in FAILED_CASE.findall(SAID[0]) if case not in msg]
+    first, *rest = msg.split("\n")
+    return "\n".join([f"{first} {'; '.join(missing)[:240]}", *rest]) if missing else msg
+
+
 def check(cond: bool, msg: str) -> None:
     if not cond:
-        FAILURES.append(msg)
+        FAILURES.append(named(msg))
 
 
 def settings() -> dict:

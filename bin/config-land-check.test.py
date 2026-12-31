@@ -569,6 +569,29 @@ def test_a_first_failure_keeps_what_it_said_when_the_rerun_passes():
     check(len(plain) == 12 and plain[0].endswith("full 0"), f"a long output without a named fault keeps its first lines: {plain[:2]}")
 
 
+def test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it():
+    """31 Dec 2026: the end of the text showed forty passes and a traceback of a test's own server; the failed case stood before them."""
+    spec = importlib.util.spec_from_file_location("suite_under_test", HERE.parent / "hooks/config-contract.test.py")
+    suite = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(suite)
+    printed = "PASS a\nFAIL the second case\n" + "PASS b\n" * 400 + "FAIL the last case\n"
+    child = [sys.executable, "-c", f"import sys; print({printed!r}); print('  Trace\\n', file=sys.stderr); sys.exit(1)"]
+
+    def told(message, *command):
+        del suite.FAILURES[:]
+        got = suite.run(list(command) or child)
+        suite.check(got.returncode == 0, message(got))
+        return suite.FAILURES
+    whole = told(lambda got: "x.test.py failed:\n" + got.stdout[-1500:] + got.stderr[-800:])[0].split("\n")
+    check(whole[0] == "x.test.py failed: FAIL the second case" and "FAIL the last case" in whole, f"the first line hides it: {whole[0]!r}")
+    check(told(lambda got: "a part is gone") == ["a part is gone"], "a message of its own got a child's words")
+    check(told(lambda got: "x failed:\n" + got.stdout) == ["x failed:\n" + printed + "\n"], "a text that shows the case is changed")
+    check(told(lambda got: "never", sys.executable, "-c", "print('FAIL in words')") == [], "a green child")
+    log = "FAIL  one-part\n      the promise\n      -> " + "\n         ".join(whole) + "\n"
+    check(mod.said_under(log, "one-part")[0].endswith("FAIL the second case"), "GitHub's log lost the name")
+    check("FAIL the second case" in mod.first_failure(subprocess.CompletedProcess([], 1, "", log), ["one-part"])[0], "the landing's log lost the name")
+
+
 def test_the_follow_up_of_a_landing_outlives_its_worktree():
     """29 Dec 2026: the follow-up ran from the landed worktree, which the marshal had deleted: "No module named 'ask_audit'"."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -3062,7 +3085,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 def main():
     tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
-             test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
+             test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,
              test_mixed_reference_timeout_cannot_revert_a_landing,
