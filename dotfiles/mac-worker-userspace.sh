@@ -72,7 +72,8 @@ deno_pin="$(pin .dvmrc)"
 if ! has deno || { [ -n "$deno_pin" ] && [ "$(deno --version | awk 'NR==1{print $2}')" != "$deno_pin" ]; }; then
   get denoland/deno "${deno_pin:+v}${deno_pin:-latest}" 'deno-aarch64-apple-darwin\.zip'; put deno
 fi
-if [ -n "$repo" ] && git -C "$repo" ls-files | grep -q '\(^\|/\)project\.yml$'; then  # an iPhone app: its project file and the simulator's hand
+# An iPhone app gets its project file and the simulator's hand. Asked without a pipe: `grep -q` stops at its first find, and in a big repo `pipefail` then said there is none (31 Dec 2026).
+if [ -n "$repo" ] && [ -n "$(git -C "$repo" ls-files -- project.yml '*/project.yml' 2>/dev/null)" ]; then
   has xcodegen || { get yonaskolb/XcodeGen latest 'xcodegen\.zip'; rm -rf "$O/xcodegen"; mv x/xcodegen "$O/xcodegen"; }
   # A script and no link: xcodegen looks for its presets beside the path it was called by, and writes a project without its Debug settings when they are not there.
   rm -f "$B/xcodegen"; printf '#!/bin/sh\nexec "$HOME/.local/opt/xcodegen/bin/xcodegen" "$@"\n' > "$B/xcodegen"; chmod 755 "$B/xcodegen"

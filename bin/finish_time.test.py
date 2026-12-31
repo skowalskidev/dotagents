@@ -191,6 +191,18 @@ class Timetable(unittest.TestCase):
         log.write_text(json.dumps(rows[2]) + '\n')
         self.assertNotIn('first', ft.summary(log, NOW))
 
+    def test_a_taken_simulator_counts_once_and_only_for_phone_work(self):
+        folder = Path(self.tmp.name)
+        log = folder / 'telemetry.jsonl'
+        log.write_text(''.join(json.dumps(dict(time=NOW - 60, event='result', result=0, hold_seconds=150, kind='simulator')) + '\n' for _ in range(3)))
+        for held, rest in ((None, 0), (30, 120), (140, 60), (600, 600)):  # one that is over its usual time goes on about as long as it ran
+            (folder / 'lease.json').write_text(json.dumps(dict(simulator='S', created=NOW - held) if held else None))
+            self.assertEqual(ft.summary(log, NOW)['sim_s'], rest, held)
+        busy, free = (dict(heavy={'sim_s': s}, single=20, cores=8, used_cores=0) for s in (600, 0))
+        for work, more in (('ios', 600), ('general', 0)):
+            got = ft.estimate({'busy': busy, 'free': free}, work)
+            self.assertEqual(got['busy']['finish_s'] - got['free']['finish_s'], more, work)
+
     def test_a_priority_order_gets_the_measured_times_and_other_prompts_nothing(self):
         for words in ('prio the gift test please', 'this is no 1 priority above all else', 'put the banner first', 'it shouldn\u2019t take that long', 'fix it ASAP'):
             self.assertIn('ci 8 min, deploy 5 min', ft.priority_line(words, self.TIMES), words)

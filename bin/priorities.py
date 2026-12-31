@@ -270,13 +270,13 @@ def exact(rows, words):
     return [r for r in rows if bare(words) in (r["ref"].lower(), r["ref"].lower().lstrip("#"), bare(name(r)))]
 
 
-def find(rows, words):
-    """The one row he means: its number or name, else the only one whose words hold his."""
+def find(rows, words, say=name):
+    """The one row he means: its number or name, else the only one whose words hold his. `say` names a row to the reader when several do."""
     hits, words = exact(rows, words), words.strip().strip("`\"'\u2026").lower()
     hits = hits or [r for r in rows if all(
         re.search(rf"\b{re.escape(w.rstrip('s') or w)}", f"{r['ref']} {r['title']} {r['member']}".lower()) for w in words.split())]
     if len(hits) != 1:
-        raise ValueError(f"{words!r} names " + ("no open row" if not hits else "several: " + ", ".join(name(r) for r in hits[:8])))
+        raise ValueError(f"{words!r} names " + ("no open row" if not hits else "several: " + ", ".join(map(say, hits[:8]))))
     return hits[0]
 
 
@@ -404,13 +404,10 @@ def set_facts(cwd, ref, said, words=""):
     profile = db.profile_here(cwd)
     ours = [r for r in read(cwd) if r["profile"] == profile]
 
-    def meant_by(words):  # the name this program prints for a row of his words is as good as its id
-        ids = [r["ref"] for r in ours if by_words(r) and name(r) == words]
-        if len(ids) > 1:
-            raise ValueError(f"{words!r} names several, take the id: {', '.join(ids)}")
-        return ids[0] if ids else words
-    ref = meant_by(called(ref))
-    said.update({k: meant_by(v) if isinstance(v, str) else [*map(meant_by, v)] for k, v in said.items() if k in ("parent", "blocked_by") and v})
+    def ref_of(words):  # a lead tells two of one name apart by the id
+        return find(ours, words, lambda r: f"{name(r)} ({r['ref']})")["ref"]
+    ref = called(ref) if "title" in said and not exact(ours, ref) else ref_of(ref)  # with a title, what is no row's whole name is a new row
+    said.update({k: ref_of(v) if isinstance(v, str) else [*map(ref_of, v)] for k, v in said.items() if k in ("parent", "blocked_by") and v})
     known = next((r for r in ours if r["ref"] == ref), None)
     project = known["project"] if known else record_sync.project(cwd)
     if words:

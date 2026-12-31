@@ -5,6 +5,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -47,6 +48,12 @@ def test_a_named_machine_with_a_reason_overrides_only_the_platform_guess():
     check(worker_launch.platform_need(request(placement_needs='macos')) == 'macos', 'queue platform constraints were waived')
     check(worker_launch.override_reason(request(reason='just because'), dict(audit=dict(os='linux'))) is None,
           'an arbitrary reason bypassed the existing machine override check')
+    for os_name in ('linux', 'macos'):   # the refusal names every word that counts, and its example is one that works
+        there, said = dict(audit=dict(os=os_name)), worker_launch.reason_help(dict(audit=dict(os=os_name)))
+        example = re.search(r"--reason '([^']+)'", said)[1]
+        check(worker_launch.override_reason(request(reason=example), there) == example, 'the example of the refusal is refused: ' + said)
+        for word in worker_launch.REASON_WORDS + worker_launch.SYSTEM_WORDS[os_name]:
+            check(word in said and worker_launch.override_reason(request(reason='for its ' + word), there), 'not named or not accepted: ' + word)
     alloc = worker_launch.machine_allocator
     with tempfile.TemporaryDirectory() as raw, mock.patch.object(alloc, 'read_registry', return_value={'machines': []}), \
          mock.patch.object(alloc, 'reservations_path', return_value=Path(raw)/'slots'), \
@@ -561,7 +568,7 @@ alloc = worker_launch.machine_allocator
 
 def test_platform_placement_and_receipt():
     catalog_separator = '\n\n<!-- connector-catalog -->\n'
-    catalog_text = 'route: example/xcode-account-upload'
+    catalog_text = 'route: example/xcode-account-upload\n' * 300  # as long as a real one, and full of native words
     for on, needs, brief, want, expected_need in (
             (None, 'any', 'Review the patch.', 'server', 'any'),
             (None, 'macos', 'Run Xcode checks.', 'here', 'macos'),
@@ -592,8 +599,9 @@ def test_platform_placement_and_receipt():
         if rc == 0:
             receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
             check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
-            check(receipt['brief'].count(catalog_separator) == 1 and receipt['brief'].endswith(catalog_text),
-                  'receipt did not contain the destination catalog exactly once')
+            check(launched[-1] == receipt['brief'] and launched[-1].startswith(brief.partition(catalog_separator)[0]), 'the first prompt and its receipt differ, or lost the task')
+            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py catalog' in launched[-1], 'the brief does not name the catalog exactly once')
+            check(sum(map(len, launched)) < 2500, f'the launch command holds {sum(map(len, launched))} letters: Herdr sends them at each change of a worker')
             journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
             event = json.loads(journal.read_text().splitlines()[-1])
             check(event.get('phase') == 'started' and event.get('launch_id') == receipt['launch_id']

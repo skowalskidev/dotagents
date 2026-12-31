@@ -437,9 +437,10 @@ that sentence binds nothing. A model paraphrase or its chosen number supplies no
 Plural, conflicting, non-unique or do-not-merge titles stay unbound.
 DO answer an unbound order, in the next reply of the session he typed it in, with your best guess as
 one question, "Merge #N now?" (several PRs: ask for `merge #N` naming each).
-DO read his later words for a stop yourself: no program does. "stop" or "hold #N" is obeyed at once: take the pull request out of the
-queue, end its order with `decision_ledger.py cancel <id> --reason "<his words>"`, and tell the worker that heard the order, on another
-machine too. A message about something else is no stop: his order stands until its pull request is merged or closed.
+DO read his later words for a stop yourself: no program does. "stop" or "hold #N" is obeyed at once by the agent he typed it to: turn
+auto-merge off (`gh pr merge <N> --disable-auto`), or take the pull request out of the queue when it is in (`gh api graphql`
+`dequeuePullRequest`), end its order with `decision_ledger.py cancel <id> --reason "<his words>"`, and tell the worker that heard the order,
+on another machine too. A message about something else is no stop: his order stands until its pull request is merged or closed.
 "hold 101 and merge 102" writes an order for 102 alone.
 DO keep descriptive/reply-bound authority in the parent session. Only his own words naming the PR
 may produce a finite worker merge token or instruction; existing carried-head and standing proofs
@@ -452,7 +453,9 @@ holds at mode 600, synced by `relay-key-sync`). The worker's machine takes it wi
 and 24-hour expiry.
 This runs by itself: after each typed prompt `bin/decision_ledger.py sync` sends every open order to
 each worker machine of the repo's boundary (`hc exec -i` carries the token on stdin), retries a machine it could not
-reach, and tells the live worker of that PR once to merge it once GitHub's checks are green. `sync --dry-run` prints it without sending.
+reach, and tells the live worker of that PR, else its lead, how it goes in (§ After Simon's merge order: the merge lane). The five-minute watch
+tells it again when the PR stands green outside the queue without auto-merge: its worker, at the next look its lead, then the lead every half
+hour, never on an order he took back or one that waits for his condition. `sync --dry-run` prints it without sending.
 An order that names no PR ("merge when ready v") takes the
 bare PR link of his next message, or the one PR the reply before it asked to merge (`pair_orders`). Still unnamed
 after 24 h it lapses and is shown once with his words; "merge it when you're done" waits 7 days for the PR its work
@@ -483,20 +486,23 @@ with a slot:** `work_queue.py check --apply` puts each queued row naming a live 
 (`machine_allocator.merge_order_prs`) in the merge lane (priority `high`) and dispatches each one that
 places (`MERGE LANE:` lines), idle slot or not; a `held:` reason names the machine refusal.
 A row leaves the lane once its order is carried out.
-**DO right-size the post-order work.** The worker merges main once, runs the local gate list, the tests
-the merge touched and CI, then checks `python3 ~/.agents/bin/pr-landing-gate.py --repo <o/r> --pr <N>
+**DO right-size the post-order work.** The worker merges main once, runs the local gate list and the tests
+the merge touched, then checks `python3 ~/.agents/bin/pr-landing-gate.py --repo <o/r> --pr <N>
 --rerun-plan <head of the last recorded PASS>`: `CARRY` re-runs no harness stage (evidence carries,
 `references/screenshot-review.md` § Evidence carries once Simon ordered the merge); `RERUN` names the
 first commit changing product files, and only the stages reading those files re-run. A pure catch-up
 never re-runs the Deep tier.
-**DO enable auto-merge (or enqueue) right after that one main merge's head passes, and stop merging
-main again:** the merge queue builds and tests the PR against the current main itself
-([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)).
+**DO turn on auto-merge in the same step as the last push, before the checks are through, and stop merging main again.** The words every
+agent gets are `merge_step` in `bin/decision_ledger.py`; no other place writes them again. GitHub queues the PR when its checks are green
+([GitHub, Merging with a merge queue](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/merging-a-pull-request-with-a-merge-queue)):
+35 of 35 of ours went in by themselves. A later push keeps auto-merge on, a red check keeps the PR out, and a drop from the queue ends it, so
+turn it on again after the repair. The queue tests the PR against the current main itself.
 A later main move is no reason to remerge; a queue ejection for a real conflict or failing check is.
 The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
 (`obligations.product_plan_waiver`), so no supervisor capture holds it.
 It reads N/A too for a PR nobody made a plan for (`obligations.product_unplanned`).
-NUMBER: one main merge and one CI run per merge-ordered PR, unless the queue ejects it.
+NUMBER: one main merge and one CI run per merge-ordered PR, unless the queue ejects it, and under 5 minutes from green to the queue (`merge-left-outside`
+in the orchestrator log names each that stood; before, half of 29 took 26 minutes or more from his word to the queue).
 TEST: `bin/work_queue.test.py` merge-lane case launches both ordered rows while unrelated rows wait;
 `bin/pr-landing-gate.test.py` gives CARRY for a pure main merge and RERUN naming the file for a product
 change; `bin/obligations.test.py` product_plan_waiver_contract.
@@ -935,13 +941,16 @@ The practice: small batches merged to trunk ([DORA](https://dora.dev/capabilitie
 merge, the large ones after it, with a rollback ([Google TAP](https://research.google/pubs/taming-google-scale-continuous-testing/),
 [Software Engineering at Google, ch. 23](https://abseil.io/resources/swe-book/html/ch23.html)).
 
-- **Before landing, once, on the merged tree:** private details, the secret scan, the change's own tests, and of the criteria it can break those
-  that take at most 60 seconds (`before_landing` in `bin/config-land-check.py`). The guards' own tests run with every landing, whatever it touches
+- **Before landing, once, on the merged tree:** private details, the secret scan, the change's own tests, and every criterion it can break
+  (`before_landing` in `bin/config-land-check.py`). GitHub's runners do that and take no machine of ours; when they can't, a machine of ours runs
+  those of at most 60 seconds. The guards' own tests run with every landing, whatever it touches
   (`GUARDS` in the suite): merge words, messages, access, secrets, others' work. A change to the code that runs the suite waits for all it can break.
 - **After landing, once per batch:** the marshal (`bin/config_land_queue.py`) runs the whole suite on the newest sha beside the next landings: when
   nothing is queued, or when one waited 10 minutes. A red criterion runs once more alone, on a server or on GitHub, then on the range's base and at
-  each landing, oldest first; only the landing that first fails it is undone. A timeout, a crash or an undo that conflicts keeps its landings on the
-  list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
+  each landing, oldest first; only the landing that first fails it is undone, and only when main as it stands now fails it too: after a repair
+  that landed meanwhile there is nothing to undo. A timeout, a crash or an undo that conflicts keeps its landings on the
+  list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing and stands
+  as a repair item (`main:suite` in `bin/config_health.py`) until a full run passes. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
 - **DO bring back every commit an automatic revert undid, not only the one its subject names:** `git log --no-merges --oneline <sha before>..<landed sha>`
   (both are in the revert's message). TEST: every listed commit's change is on main or has a drop reason (the fix for 12 changes lost after reverts
   whose failing check had nothing to do with them).

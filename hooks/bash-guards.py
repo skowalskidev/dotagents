@@ -274,7 +274,7 @@ def run_apart(handlers: list[dict], raw: bytes) -> list[dict]:
         given.write(raw)
         given.seek(0)
         started.append((handler, (out, err), subprocess.Popen(
-            ["/bin/bash", "-c", rooted(handler["command"])], stdin=given, stdout=out, stderr=err, process_group=0)))
+            ["/bin/bash", "-c", rooted(handler["command"])], stdin=given, stdout=out, stderr=err, start_new_session=True)))
         given.close()
     runs = []
     for handler, files, process in started:

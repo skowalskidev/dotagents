@@ -184,6 +184,78 @@ class Sitting(unittest.TestCase):
             self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
         self.assertEqual(said.getvalue().count("Already done."), 4)
 
+    def sit(self, facts, typed=None, person=True, reads="PASS", fails=None):
+        """One sitting at a work machine whose side has a shared database here. Every other side is a stand-in: no database, no machine, no page."""
+        made, said, order = [], io.StringIO(), []
+
+        def own_logins(*given):
+            made.append(given)
+            if fails:
+                raise fails
+            facts["database_acme"] = "yes"
+
+        def first(terminal):
+            order.append("first start, after " + str(len(made)))
+            facts["first"] = "yes"
+        asked = mock.Mock(side_effect=AssertionError("asked") if typed is None else [typed])
+        answer = subprocess.CompletedProcess([], 0, f"{reads}  acme: each login connects\n", "")
+        with mock.patch.object(on, "facts_of", side_effect=lambda m: dict(facts)), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                mock.patch.object(on, "drive", side_effect=AssertionError), mock.patch.object(on, "github_key", side_effect=AssertionError), \
+                mock.patch.object(on, "first_start", side_effect=first), mock.patch.object(on, "there", return_value=answer), mock.patch("builtins.input", asked), \
+                mock.patch.object(on.database, "services", return_value={"acme": {}}), mock.patch.object(on.database, "own_logins", side_effect=own_logins), \
+                mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), \
+                (mock.patch.object(on.nightly_landing, "person_here", return_value=True) if person is True else person), contextlib.redirect_stdout(said):
+            code = on.signin("new-Box 1", "acme", "Acme/app")
+        return code, made, said.getvalue(), order
+
+    def test_the_machines_database_login_is_one_step_of_the_sitting_and_only_by_a_typed_yes(self):
+        """31 Dec 2026: the shared Mac's login stood outside the sitting, so its human had to come back for one more line."""
+        left = lambda facts: [(who, what) for who, what, _ in on.judge(facts) if who in ("OWNER", "AGENTS")]
+        facts = {**MAC, "shares": "acme"}
+        self.assertEqual(left(facts), [("AGENTS", "the shared work database of acme")], "check names it as the one thing left")
+        for typed in ("", "no", "y"):
+            code, made, said, _ = self.sit(facts, typed)
+            self.assertEqual((code, made, said.count("Already done.")), (1, [], 4), said)
+            self.assertIn("Not done: skipped. Run this again", said)
+        fresh = {**facts, "first": None}
+        code, made, said, order = self.sit(fresh, "yes")
+        self.assertEqual((code, made, order), (0, [("acme", "newbox1", "new-Box 1", ["worker"])], ["first start, after 1"]), said)
+        self.assertIn("one login of its own, worker_newbox1", said)
+        self.assertEqual(left(fresh), [])
+        code, made, said, _ = self.sit(fresh)
+        self.assertEqual((code, made, said.count("Already done.")), (0, [], 5), "a machine that has one is never asked")
+        code, made, said, _ = self.sit(fresh, reads="FAIL")
+        self.assertEqual((code, made), (1, []), "a login that does not connect right now is not replaced")
+        self.assertIn("your agents repair this", said)
+
+    def test_a_database_that_refuses_never_ends_the_sitting(self):
+        facts = {**MAC, "shares": "acme", "first": None}
+        code, made, said, order = self.sit(facts, "yes", fails=on.database.Stop("box did not take its logins: no psql"))
+        self.assertEqual((code, len(made), order), (1, 1, ["first start, after 1"]), said)
+        self.assertIn("Not done: box did not take its logins: no psql", said)
+
+    def test_without_a_person_in_a_terminal_no_login_is_made(self):
+        """The guard of dotfiles/set-up-once.py itself, not a copy: no terminal, or an agent above this process, and nothing is asked or made."""
+        for tty, agent in ((False, False), (True, True), (False, True)):
+            guard = mock.patch.multiple(on.nightly_landing, agent_here=lambda agent=agent: agent)
+            with mock.patch.object(on.sys, "stdin", mock.Mock(isatty=lambda tty=tty: tty)):
+                code, made, said, _ = self.sit({**MAC, "shares": "acme"}, person=guard)
+            self.assertEqual((code, made), (1, []), said)
+            self.assertIn("only the human says yes to this", said)
+        self.assertIn("nightly_landing.person_here()", (ROOT / "dotfiles/set-up-once.py").read_text())
+
+    def test_a_machine_shares_the_databases_of_the_work_it_takes(self):
+        with mock.patch.object(on.database, "services", return_value={"acme": {}, "own": {}}), \
+                mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"class": "work"}, "bare": {"class": "work"}, "own": {"class": "personal"}}):
+            self.assertEqual(on.databases({"subscriptions": [{"agent": "claude", "boundary": "work"}]}), ["acme"])
+            self.assertEqual(on.databases({}), [], "a machine that is not registered yet")
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".config/agents/config-db").mkdir(parents=True)
+            Path(home, ".config/agents/config-db/pg_service.conf").write_text("[acme]\nhost=db.example\nuser=worker_box\n")
+            said = subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, env={**os.environ, "HOME": home}, timeout=90).stdout
+        self.assertIn("database_acme=yes\n", said)
+        self.assertNotIn("db.example", said)
+
     def test_test_payments_are_optional_and_no_key_is_read_back(self):
         """31 Dec 2026: a wish of one line in the human's one sitting, never a second round and never a reason for an open step."""
         keys, said, ran = [], io.StringIO(), []
@@ -248,6 +320,121 @@ esac
             self.assertEqual((t / "opened").read_text().split(), ["https://github.com/login/device", "https://claude.ai/oauth/authorize?code=true", "https://auth.openai.com/codex/device"])
             if sys.platform == "darwin":
                 self.assertEqual((t / "clip").read_text().split(), ["AB12-CD34", "WXYZ-12345"])
+
+
+class OneRun(unittest.TestCase):
+    """31 Dec 2026: the shared Mac's setup was some fourteen steps by an agent's hand, the page's order needed the project before the sign-in that opens it, and a fresh
+    Mac kept no instructions for Codex. `setup` runs for real here; only ssh, the programs' downloads and the machine's home folder are stand-ins."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.t = t = Path(tmp.name).resolve()
+        self.box, self.work = t / "box", t / "home/dev/acme/app"
+        for folder in ("bin", "box/.local/bin", "home/.config/agents", "config/bin", "config/dotfiles"):
+            (t / folder).mkdir(parents=True)
+        self.work.mkdir(parents=True)
+        note = 'echo "$(basename "$0") $*" >> "$HOME/ran"'
+        stubs = {"bin/config_home.py": "", "bin/agent_runtime.py": "import os, sys; open(os.path.expanduser('~/ran'), 'a').write('codex ' + ' '.join(sys.argv[1:]) + '\\n')\n",
+                 "bin/local-capacity.py": "import subprocess, sys; sys.exit(subprocess.run(sys.argv[sys.argv.index('--') + 1:]).returncode)\n",
+                 "bin/agents-link.sh": note, "bin/install-third-party-skills.sh": note + '; [ ! -e "$HOME/no-packs" ] || { echo "no network"; exit 1; }',
+                 "dotfiles/remote-box-userspace.sh": 'echo "programs node $(cat "$1/.nvmrc") from $(basename "$1")" >> "$HOME/ran"', "identity.example.json": '{"_comment": "x", "workEmail": "you@work.example"}',
+                 ".gitignore": "identity.local.json\n__pycache__\n"}
+        for name, text in stubs.items():
+            (t / "config" / name).write_text(text)
+        self.commit(t / "config", "main")
+        (self.box / ".local/bin/npm").write_text('#!/bin/sh\necho "npm $1 in $(basename "$PWD")" >> "$HOME/ran"; mkdir node_modules\n')
+        (self.box / ".local/bin/claude").write_text("""#!/bin/sh\n[ -e "$HOME/signed-in" ] && echo '{"loggedIn": true, "email": "Bots@work.example"}'\n""")
+        (self.box / ".local/launchers").mkdir()  # before a codex of the machine that runs this test
+        (self.box / ".local/launchers/codex").write_text('#!/bin/sh\n[ -e "$HOME/codex-in" ] && echo "Logged in using ChatGPT"\n')
+        (t / "bin/ssh").write_text(f'#!/bin/bash\ncd {self.box} && HOME={self.box} exec bash -c "${{@: -1}}"\n')
+        for file in (*(t / "bin").iterdir(), *(self.box / ".local").rglob("*/*")):
+            file.chmod(0o755)
+        (t / "id.json").write_text(on.json.dumps({"workOrgMatch": "Acme", "personalEmail": "ann@home.example", "connectorRoots": {"work": "~/dev/acme/connectors"}, "profiles": {
+            "own": {"label": "Own", "class": "personal", "owner": True, "emails": ["ann@home.example"], "cloudProjects": ["anns-blog"]},
+            "acme": {"label": "Acme", "class": "work", "match": ["Acme"], "emails": ["bots@work.example"], "logins": {"claude": "~/.claude-acme"}}}}))
+        (t / "home/.config/agents/subscriptions.local.json").write_text(on.json.dumps({"subscriptions": [
+            {"provider": "anthropic", "account": "bots@work.example", "plan": "Bots", "resets_at": 1}, {"provider": "anthropic", "account": "ann@home.example", "plan": "Ann"}, {"provider": "openai", "plan": "Codex"}]}))
+        (t / "herdr.json").write_text('[{"name": "box"}]')
+        (self.work / ".nvmrc").write_text("v24.1.0\n")
+        (self.work / "web").mkdir()
+        for folder in (self.work, self.work / "web"):
+            (folder / "package-lock.json").write_text("{}")
+        self.commit(self.work, "main")
+        subprocess.run(["git", "-C", self.work, "remote", "add", "origin", str(t / "app.git")], check=True)
+
+    def commit(self, folder, branch):
+        git = ["git", "-C", str(folder), "-c", "user.name=t", "-c", "user.email=t@localhost", "-c", "core.hooksPath=/dev/null"]
+        for step in (["init", "-q", "-b", branch], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+            subprocess.run([*git, *step], check=True, capture_output=True)
+
+    def run_setup(self, *more):
+        env = {**os.environ, "HOME": str(self.t / "home"), "PATH": f"{self.t}/bin:{os.environ['PATH']}", "AGENT_IDENTITY_FILE": str(self.t / "id.json"), "AGENT_REPO_URL": str(self.t / "config"),
+               "AGENT_SKIP_APT": "1", "AGENT_SKIP_TIMER": "1", "AGENT_ALLOCATOR_HERDR_FIXTURE": str(self.t / "herdr.json")}
+        done = subprocess.run([sys.executable, str(ROOT / "bin/machine_onboard.py"), "setup", "box", "--profile", "acme", "--repo", str(self.work), *more], env=env, capture_output=True, text=True)
+        ran = (self.box / "ran").read_text().splitlines()
+        (self.box / "ran").write_text("")
+        return done, ran
+
+    def test_one_run_before_the_sign_in_and_one_after_it_do_all_of_our_part(self):
+        done, ran = self.run_setup("--off-limits", "the phone service")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stderr, "")
+        self.assertIn("waits   project", done.stdout, "its remote does not open there yet")
+        self.assertEqual(on.json.loads((self.box / "dev/acme/connectors/index.json").read_text()), {"boundary": "work", "match": ["Acme"]})
+        self.assertIn("programs node v24.1.0 from pins", ran, "the project's own version, although the project is not there")
+        self.assertLess(ran.index("programs node v24.1.0 from pins"), len(ran) - 1 - ran[::-1].index("codex install"), "Codex's instructions need the Python that the programs bring")
+        self.assertIn("install-third-party-skills.sh --setup-gstack", ran)
+        file = self.box / ".agents/identity.local.json"
+        knows = on.json.loads(file.read_text())
+        self.assertEqual((file.stat().st_mode & 0o777, knows["offLimits"], knows["profiles"]["own"]), (0o600, "the phone service", {"label": "Own", "class": "personal", "owner": True}))
+        self.assertNotRegex(file.read_text(), "home.example|anns-blog|claude-acme|you@work", "nothing of another side, and nothing of the example")
+        listed = self.box / ".config/agents/subscriptions.local.json"
+        self.assertFalse(listed.exists(), "nobody is signed in there yet")
+
+        subprocess.run(["git", "clone", "-q", "--bare", str(self.work), str(self.t / "app.git")], check=True)
+        (self.box / "signed-in").touch()
+        file.write_text(on.json.dumps({**knows, "workOrgMatch": "written there"}))
+        done, ran = self.run_setup()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual([r for r in ran if r.startswith(("programs", "npm"))], ["programs node v24.1.0 from app", "npm ci in app", "npm ci in web"])
+        self.assertTrue((self.box / "dev/acme/app/.git").exists(), "at the same place as here")
+        self.assertEqual((on.json.loads(file.read_text())["workOrgMatch"], on.json.loads(file.read_text())["offLimits"]), ("written there", "the phone service"))
+        plans = lambda: on.json.loads(listed.read_text())["subscriptions"]
+        self.assertEqual([p["plan"] for p in plans()], ["Bots"])
+        self.assertNotIn("resets_at", plans()[0])
+        (self.box / "codex-in").touch()
+        done, ran = self.run_setup()
+        self.assertFalse([r for r in ran if r.startswith("npm")], "what is done stays")
+        self.assertEqual([p["plan"] for p in plans()], ["Bots", "Codex"], "a second login comes into our own list")
+        listed.write_text('{"note": "by hand", "subscriptions": []}')
+        self.run_setup()
+        self.assertEqual(plans(), [], "a list somebody wrote stays")
+
+    def test_an_iphone_app_is_found_in_a_big_repository(self):
+        """`git ls-files | grep -q` said no under pipefail: 10,000 files filled the pipe after grep had its find, so a new Mac got no xcodegen."""
+        script = (ROOT / "dotfiles/mac-worker-userspace.sh").read_text()
+        asked = next(line for line in script.splitlines() if line.startswith("if ") and "project" in line).split("; then")[0] + "; then echo found; else echo none; fi"
+        big = self.t / "big"
+        subprocess.run(["git", "init", "-q", str(big)], check=True)
+        for names, answer in (([f"site/web/components/a-long-folder-name/file-{n}.tsx" for n in range(20000)], "none"), (["ios/app/project.yml"], "found")):
+            subprocess.run(["git", "-C", str(big), "update-index", "--add", "--index-info"], input="".join(f"100644 {'1' * 40}\t{n}\n" for n in names), text=True, check=True)
+            said = subprocess.run(["bash", "-c", f"set -euo pipefail; repo={big}\n{asked}"], capture_output=True, text=True).stdout.strip()
+            self.assertEqual(said, answer)
+
+    def test_a_part_that_fails_is_named_and_the_others_still_run(self):
+        (self.box / "no-packs").touch()
+        done, ran = self.run_setup()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("done    what it knows of us", done.stdout)
+        self.assertRegex(done.stdout, r"FAILED  packs: no network \(whole: .*/packs\.log\)")
+        self.assertIn("Run it again", done.stdout)
+        (self.box / "no-packs").unlink()
+        (self.box / ".config").mkdir(exist_ok=True)
+        (self.box / ".config/agents").write_text("a file in the way")
+        (self.box / "signed-in").touch()
+        done, ran = self.run_setup()
+        self.assertEqual((done.returncode, "FAILED  what it knows of us" in done.stdout), (1, True), "a file that could not be written is no 'done'")
 
 
 if __name__ == "__main__":

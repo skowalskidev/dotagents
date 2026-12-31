@@ -167,7 +167,8 @@ def test_nothing_is_typed_where_a_question_is_open():
                 break
             time.sleep(.1)
         check((handed / "relay-lost.lock").exists(), "a hand-over starts at once")
-        kept = [r["text"] for f in Path(_KEPT.name).rglob("*.json") for r in json.loads(f.read_text())]
+        # The hand-over keeps its own notes in `handed`; on a busy machine they are there before this line reads (the shared Mac mini, 31 Dec 2026).
+        kept = [r["text"] for f in Path(_KEPT.name).rglob("*.json") if handed not in f.parents for r in json.loads(f.read_text())]
         check(g.OPEN_THERE in told and "is kept" in told and "goes out by itself" in told and kept == ["the brief is wrong"], f"a refused message is kept: {told} {kept}")
         check("is kept" not in said("hc keys t1 2"), "a key press is not kept")
         check(g.closed_to_keys("t4") is False, "open terminal reads as open")
