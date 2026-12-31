@@ -2,7 +2,7 @@
 # retro-trigger-log.sh
 # SessionEnd hook: records, one line per session, the mechanically-detectable moments where the
 # config got in the way. DETECTION AND REPORTING ONLY — it writes a log line and nothing else.
-# It never proposes, never prompts, never edits. Same hard separation as orphan-worker-sweep.sh:
+# It never proposes, never prompts, never edits. Detection and acting stay apart:
 # an unattended hook that ACTS is what rules/security.md forbids.
 #
 # Why SessionEnd and not Stop:
