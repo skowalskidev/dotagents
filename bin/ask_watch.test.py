@@ -55,6 +55,12 @@ class MergeOrder(unittest.TestCase):
         self.assertIn('gh pr merge 2561 --auto --match-head-commit', row['brief'])
         self.assertIn('ORDER NOT MOVING #2561', lines[0])
 
+    def test_an_order_that_names_no_pull_request_starts_nobody(self):
+        for pr in ('', None):
+            lines, launches, _, rows, _ = run([dict(ORDER, pr=pr, item='Simon\'s merge order #?: "so merge if ready"')], [])
+            self.assertIn('no worker is started on it', lines[0])
+            self.assertEqual((launches, rows), ([], []))
+
     def test_a_row_two_workers_could_not_close_is_surfaced_not_relaunched(self):
         held = dict(CLAIMED, state='queued', attempts=2, last_claim={'worker': 'server/t9'}, discovery_hold='two workers ended')
         lines, launches, _, rows, _ = run([ORDER], [held])
