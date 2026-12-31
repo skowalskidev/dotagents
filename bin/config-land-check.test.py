@@ -875,12 +875,12 @@ def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes
 def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait():
     """31 Dec 2026: a long run was sent to the slowest machine, and a second one elsewhere would have waited for it."""
     import machine_allocator as alloc
-    def box(name, score):
-        return {"name": name, "ssh": name, "audit": {"os": "linux", "hardware": {"cores": 4, "ram_gib": 16, "physical_cores": 4, "max_mhz": score}}}
+    def box(name, rate):
+        return {"name": name, "ssh": name, "audit": {"os": "linux", "hardware": {"cores": 4, "ram_gib": 16}, "cpu_rate": {"one": rate, "all": 4 * rate}}}
     calm = {"load_per_core": .2, "cpu_idle_percent": 95, "steal_percent": 2, "mem_available_gib": 8, "swap_io_mib_s": 0}
     full, gone = dict(calm, load_per_core=6.2, cpu_idle_percent=10), dict(calm, steal_percent=80, cpu_instant_steal_percent=80, cpu_average_window_s=300)
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_TASK_PRIORITY="", AGENT_TASK_LABEL="", HC_TERMINAL_ID=""), \
-            patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 1200), box("fast", 2600)]}), \
+            patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 12), box("fast", 26)]}), \
             contextlib.redirect_stderr(io.StringIO()) as said:
         root = str(Repo(tmp).config)
         for level, fast, want in (("high", full, "fast"), ("normal", full, "slow"), ("normal", calm, "fast"), ("low", full, "slow"),
@@ -1545,7 +1545,7 @@ def test_a_branch_checked_before_queuing_is_not_checked_again():
         repo = Repo(tmp)
         calls = Path(tmp) / "calls"
         def go(wt, *args, **env):
-            return repo.run(wt, *args, STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="", **env)
+            return repo.run(wt, *args, **{"STUB_SUITE_CALLS": str(calls), "AGENT_LAND_PRELAND": "", **env})
         (repo.config / "shared.txt").write_text("".join(f"line {i}\n" for i in range(40)))
         git(repo.config, "add", "shared.txt")
         git(repo.config, "commit", "-q", "-m", "fix: shared", "-m", FIXTURE_BODY)
@@ -1563,6 +1563,12 @@ def test_a_branch_checked_before_queuing_is_not_checked_again():
               f"check: expected one affected run each, got {calls_of(calls)}")
         go(same, "--check")
         check(len(calls_of(calls)) == 2, "check: an unchanged branch ran its criteria twice")
+        whole, own = Path(tmp) / "whole", Path(tmp) / "own"
+        go(same, "--check", STUB_SUITE_CALLS=str(whole), AGENT_LAND_PRELAND="full")
+        check(calls_of(whole) == [""], f"check: the affected pass stood in for the whole run that was asked for: {calls_of(whole)}")
+        (own / "hooks").mkdir(parents=True)
+        (own / "hooks/config-contract.test.py").write_text("import os\nprint(os.environ.get('AGENT_CONFIG_SUITE_HERE'))\n")
+        check(mod.local_suite(str(own), "--selection-json", timeout=60).stdout == "1\n", "check: the lander's own run here would be sent to GitHub")
         r = go(same, "--reviewed", repo.digest(same))
         check(r.returncode == 0 and len(calls_of(calls)) == 2, f"reuse: the same tree was tested again: {calls_of(calls)} {r.stderr!r}")
         r = go(elsewhere, "--reviewed", repo.digest(elsewhere))

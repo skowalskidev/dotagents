@@ -9,6 +9,11 @@ DO own the one task in the brief through its stated acceptance checks. Keep exis
 
 DO leave the supervisor's session plan and intent ledger alone: do not create, edit, update or reconcile them. Return your result in your final message. Worker-local ship evidence remains allowed by `hooks/intent-ledger.sh`.
 
+DO start each heavy step (Playwright, a build, a whole test suite), in a script too, as
+`python3 ~/.agents/bin/local-capacity.py run --owner <your session id> -- <command>`: it starts by itself, by priority, when the machine
+has room. It replaces a lock of your own for this (`lockf`, `flock`), also one your brief orders. Run it in the background when it may wait or
+take over a minute (the fix for three workers' browser suites side by side on ten cores, load 381, 2026-12-31).
+
 ## Proof and reporting
 
 DO follow `forwarding.worker` in `contracts/agent_roles.json`.

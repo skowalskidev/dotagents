@@ -437,7 +437,7 @@ sandbox settings are not copied into another host.
 ```bash
 python3 ~/.agents/bin/agent_runtime.py doctor --cwd /absolute/project/path
 python3 ~/.agents/bin/agent_runtime.test.py
-/usr/bin/python3 ~/.agents/hooks/config-contract.test.py
+/usr/bin/python3 ~/.agents/hooks/config-contract.test.py   # on the home Mac it names the command that runs it at GitHub
 ```
 
 The doctor prints the matched registry project and expected credential home without exposing secret values.
@@ -579,7 +579,7 @@ health passes. Commands and definitions: `references/machine-monitoring.md`.
    `config_db_setup.py setup <profile> --new-passwords`.
 9. **Verify (idempotent checks — all should pass):**
    ```bash
-   /usr/bin/python3 ~/.agents/hooks/config-contract.test.py  # every criterion passes
+   AGENT_CONFIG_SUITE_HERE=1 /usr/bin/python3 ~/.agents/hooks/config-contract.test.py  # every criterion passes on this new machine
    find -L ~/.agents/skills/sk -name SKILL.md                 # lists command folders, including old names; canonical inventories exclude OLD_NAMES
    readlink ~/.zsh-work-codex.zsh                            # -> $HOME/.agents/dotfiles/zsh-work-codex.zsh
    git -C ~/.agents status --short                           # clean working tree

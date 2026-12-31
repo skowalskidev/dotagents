@@ -195,5 +195,5 @@ if [ "$missing" -ne 0 ]; then
 fi
 echo "Ready. Overlay in place and wiring done; the work/personal boundary and its context load next session."
 if have python3 && [ -f "$ROOT/hooks/config-contract.test.py" ]; then
-  echo "Confirm with the config's own acceptance test:  /usr/bin/python3 hooks/config-contract.test.py"
+  echo "Confirm with the config's own acceptance test:  AGENT_CONFIG_SUITE_HERE=1 /usr/bin/python3 hooks/config-contract.test.py"
 fi
