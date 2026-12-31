@@ -23,10 +23,10 @@ check() {
 SIM=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE
 SIM2=11111111-2222-3333-4444-555555555555
 
-check 'empty status uses the shared gate' 'heavy slot 1: free:' "$("$NS" list | head -1 | cut -c1-19)"
+check 'empty status uses the shared gate' 'heavy slot 1: free' "$("$NS" list | head -1)"
 AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'unit tests' -- sh -c 'exit 7' >/dev/null
 check 'run passes child status' 7 "$?"
-check 'run releases completed command' 'heavy slot 1: free:' "$("$NS" list | head -1 | cut -c1-19)"
+check 'run releases completed command' 'heavy slot 1: free' "$("$NS" list | head -1)"
 
 AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --priority high --for 'first' -- true >/dev/null
 check 'run takes its priority' 0 "$?"

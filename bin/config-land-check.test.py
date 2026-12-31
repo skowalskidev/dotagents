@@ -3,7 +3,7 @@
 
 Standard library only. Each case builds a throwaway ~/.agents repo (HOME points at a temp dir) with
 a bare origin, a stub contract suite and a stub secret scan, so nothing touches the real config, its
-lock or the network. Covers: two landers validate in parallel and both land (merge queue); a waiter names the holder; the
+lock or the network. Covers: two landers check side by side and both land, the later one after only what both can break; a waiter names the holder; the
 bounded wait ends non-zero; a killed holder releases the lock; a suite pass recorded for the same tree
 is reused and one for another or a stale tree is not; a suite timeout under load, or a suite exit 75,
 gets one retry and a named failure gets one confirming rerun.
@@ -216,64 +216,154 @@ def test_a_landing_keeps_the_clauses_a_reader_must_see():
               f"clauses: the landing's row lost them: {plans}")
 
 
-def test_two_landers_validate_in_parallel_and_both_land():
-    """Merge queue: landers validate without the landing lock, one suite at a time; the landing lock covers only
-    the re-check and push.
-    The later lander merges the earlier landing; disjoint files re-run only the cross-file criteria."""
-    with tempfile.TemporaryDirectory() as tmp:
-        repo = Repo(tmp)
-        a, b = repo.worktree("alpha", "a.txt"), repo.worktree("beta", "b.txt")
-        da, db = repo.digest(a), repo.digest(b)
-        log, calls = Path(tmp) / "suite.log", Path(tmp) / "calls"
-        first = repo.popen(a, "--reviewed", da, "--lock-wait", "60", STUB_SUITE_SLEEP="2", STUB_SUITE_LOG=str(log),
-                           STUB_SUITE_CALLS=str(calls))
-        second = repo.popen(b, "--reviewed", db, "--lock-wait", "60", STUB_SUITE_SLEEP="2", STUB_SUITE_LOG=str(log),
-                            STUB_SUITE_CALLS=str(calls))
-        out_a, err_a = first.communicate(timeout=90)
-        out_b, err_b = second.communicate(timeout=90)
-        check(first.returncode == 0, f"parallel: first lander failed: {err_a}")
-        check(second.returncode == 0, f"parallel: second lander failed: {err_b}")
-        events = [ln.split()[0] for ln in log.read_text().splitlines()]
-        # One suite at a time per machine (SUITE_LOCK): landers still validate without the landing lock, but their
-        # suites never overlap (2026-12-03: parallel suites at load 235 made timing tests fail).
-        check(all(events[i] == "start" and events[i + 1] == "end" for i in range(0, len(events), 2)),
-              f"parallel: two suites overlapped: {events}")
-        for wt in (a, b):
-            check(git(repo.origin, "merge-base", "--is-ancestor", git(wt, "rev-parse", "HEAD"), "main") == "",
-                  f"parallel: {wt.name}'s landing is missing from origin main")
-        later = err_a if "main moved" in err_a else err_b
-        check("re-running the cross-file criteria only" in later,
-              f"parallel: the later lander did not take the cheap re-check for disjoint files: {err_a!r} {err_b!r}")
-        cheap = [c for c in calls.read_text().splitlines() if "--only" in c]
-        check(len(cheap) == 1 and all(f"--only {c}" in cheap[0] for c in mod.CROSS_FILE_CRITERIA),
-              f"parallel: expected one cross-file re-run, got {cheap}")
-        check(repo.lock.read_text() == "", "parallel: the released lock still names a holder")
+# A suite that picks by file, as the real one: what a criterion reads stands in its name. `pair` is red once both files hold RED.
+PICKING_SUITE = """import json, os, subprocess, sys, time
+CONTRACT_SELECTION_PROTOCOL = 1
+READS = {'reads-a': ['a.txt'], 'reads-b': ['b.txt'], 'pair': ['a.txt', 'b.txt'], 'always': []}
+args = sys.argv[1:]
+if '--selection-json' in args:
+    files = args[args.index('--affected') + 1:-1] if '--affected' in args else None
+    picked = [c for c, reads in READS.items() if '--affected' not in args or not reads or set(reads) & set(files)]
+    if '--only-id' in args:
+        picked = [c for c in READS if c in args]
+    print(json.dumps({'catalog': list(READS), 'selected': picked, 'own': picked, 'before': os.environ.get('AGENT_CONFIG_SUITE_BEFORE')}))
+    sys.exit()
+ids = [args[i + 1] for i, a in enumerate(args) if a == '--only-id']
+with open(os.environ['STUB_SUITE_CALLS'], 'a') as f:
+    f.write(' '.join(sorted(ids)) + chr(10))
+if os.environ.get('MOVE_MAIN') and len(open(os.environ['STUB_SUITE_CALLS']).readlines()) <= int(os.environ['MOVE_MAIN']):
+    main = os.environ['MAIN_CHECKOUT']  # somebody else lands while this check runs
+    for a in (['pull', '-q', '--ff-only', 'origin', 'main'], ['commit', '-q', '--allow-empty', '-m', 'chore: another landing'], ['push', '-q', 'origin', 'HEAD:main']):
+        subprocess.run(['git', '-C', main, *a], check=True, capture_output=True)
+time.sleep(float(os.environ.get('STUB_SUITE_SLEEP', '0')))
+held = lambda f: os.path.exists(f) and 'RED' in open(f).read()
+red = 'pair' in ids and held('a.txt') and held('b.txt')
+for cid in ids:
+    print(('FAIL  ' if red and cid == 'pair' else 'PASS  ') + cid)
+sys.exit(int(red))
+"""
 
 
-def test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock():
-    """When main moved during validation in a file this diff also touches, the later lander re-runs the
-    whole suite on the merged tree before it pushes, and both landings survive."""
+def picking_repo(tmp):
+    repo = Repo(tmp)
+    (repo.config / "hooks" / "config-contract.test.py").write_text(PICKING_SUITE)
+    git(repo.config, "commit", "-q", "-am", "chore: a suite that picks", "-m", FIXTURE_BODY)
+    git(repo.config, "push", "-q", "origin", "main")
+    return repo
+
+
+def two_side_by_side(tmp, a_text="fine\n", b_text="fine\n"):
+    """Two landers that start on the same main and check at the same time: ([(exit code, errors) of each], the runs in order, repo)."""
+    repo, calls = picking_repo(tmp), Path(tmp) / "calls"
+    trees = [repo.worktree(name, f"{name}.txt") for name in ("a", "b")]
+    for wt, text in zip(trees, (a_text, b_text)):
+        (wt / f"{wt.name}.txt").write_text(text)
+        git(wt, "commit", "-q", "-am", "fix: its text", "-m", FIXTURE_BODY)
+    procs = [repo.popen(wt, "--reviewed", repo.digest(wt), "--lock-wait", "60", STUB_SUITE_CALLS=str(calls), STUB_SUITE_SLEEP="2",
+                        AGENT_LAND_PRELAND="") for wt in trees]
+    said = [(p.communicate(timeout=120)[1], p.returncode) for p in procs]
+    return repo, trees, [(code, err) for err, code in said], calls.read_text().splitlines()
+
+
+def test_two_landers_check_side_by_side_and_the_later_runs_only_what_both_can_break():
+    """The landing lock covers only the push. Whoever comes second joins main again and runs what its own files and the moved ones both
+    reach, not all it can break, and not the few that read everything alone: `pair` reads a file of each."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, trees, ended, runs = two_side_by_side(tmp)
+        check([code for code, _ in ended] == [0, 0], f"side by side: a lander failed: {ended}")
+        check(sorted(runs[:2]) == ["always pair reads-a", "always pair reads-b"] and runs[2:] == ["always pair"],
+              f"side by side: the later one did not run just what both can break: {runs}")
+        for wt in trees:
+            check(git(repo.origin, "merge-base", "--is-ancestor", git(wt, "rev-parse", "HEAD"), "main") == "", f"side by side: {wt.name} is not on main")
+        check(repo.lock.read_text() == "", "side by side: the released lock still names a holder")
+
+
+def test_two_green_branches_that_break_together_do_not_both_land():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, trees, ended, runs = two_side_by_side(tmp, "RED\n", "RED\n")
+        check(sorted(code for code, _ in ended) == [0, 1], f"together: {ended} {runs}")
+        refused = "".join(err for code, err in ended if code)
+        check("the affected contract criteria failed: pair" in refused.strip().splitlines()[-1], f"together: what failed is not named last: {refused}")
+        on_main = [name for name in ("a.txt", "b.txt") if name in git(repo.origin, "ls-tree", "--name-only", "main").split()]
+        check(len(on_main) == 1, f"together: main holds {on_main}")
+
+
+def test_a_main_that_moves_every_time_does_not_keep_a_landing_out():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, calls = picking_repo(tmp), Path(tmp) / "calls"
+        wt, main = repo.worktree("a", "a.txt"), Path(tmp) / "main"
+        git(tmp, "clone", "-q", str(repo.origin), str(main))
+        for key, value in (("user.email", "t@example.invalid"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            git(main, "config", key, value)
+        r = repo.run(wt, "--reviewed", repo.digest(wt), STUB_SUITE_CALLS=str(calls), AGENT_LAND_PRELAND="", MOVE_MAIN=str(mod.ROUNDS + 1), MAIN_CHECKOUT=str(main))
+        runs = calls.read_text().splitlines()
+        # An empty commit moves main and no file, so nothing can differ: one run, then only joins.
+        check(r.returncode == 0 and runs == ["always pair reads-a"], f"moving main, no file changed: {runs} {r.stderr}")
+    import config_home
+    import nightly_landing
+    with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as said:
+        repo, held = Repo(tmp), []
+        wt = repo.worktree("a", "a.txt")
+        env = {**repo.env(AGENT_LAND_PRELAND=""), "HOME": str(repo.home)}
+        with patch.dict(os.environ, env), patch.object(sys, "argv", ["x", "--root", str(wt), "--reviewed", "0" * 64]), \
+                patch.object(config_home, "is_home", return_value=(True, "")), patch.object(nightly_landing, "gate", return_value=("attended", [])), \
+                patch.object(mod, "prove", side_effect=lambda *a: held.append(mod.contested(str(repo.lock))) or (git(wt, "rev-parse", "HEAD"), "digest")), \
+                patch.object(mod, "has_main", return_value=False), patch.object(mod, "land", return_value="before") as landed, \
+                patch.object(mod, "start_post_merge"), patch.object(mod, "install_sigterm"), patch.object(mod, "yield_to_priority"):
+            try:
+                code = mod.main()
+            except SystemExit as end:  # what it refused stands in `said`
+                code = end.code
+        check(code == 0 and landed.call_count == 1 and held == [False] * (mod.ROUNDS + 1) + [True],
+              f"moving main: the last join does not keep the lock, or an earlier one held it: {held} {said.getvalue()}")
+
+
+def test_a_branch_that_passed_before_main_moved_runs_only_the_difference():
+    """Its own --check counts: main moved since in a file no criterion of this branch reads, then in one that `pair` reads."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, calls = picking_repo(tmp), Path(tmp) / "calls"
+        env = {"STUB_SUITE_CALLS": str(calls), "AGENT_LAND_PRELAND": ""}
+        first, second, third = repo.worktree("a", "a.txt"), repo.worktree("b", "b.txt"), repo.worktree("other", "other.txt")
+        for wt in (first, second):
+            check(repo.run(wt, "--check", **env).returncode == 0, "the check itself failed")
+        check(repo.run(third, "--reviewed", repo.digest(third), **env).returncode == 0, "the landing between failed")
+        n = len(calls.read_text().splitlines())
+        for wt in (first, second):
+            r = repo.run(wt, "--reviewed", repo.digest(wt), **env)
+            check(r.returncode == 0, f"{wt.name} did not land: {r.stderr}")
+        runs = calls.read_text().splitlines()[n:]
+        check(runs == ["always", "always pair"], f"after a check of their own: {runs}")
+        with patch.dict(os.environ, repo.env()):  # a changed suite file is compared with the main it was checked on
+            since, main = git(second, "rev-parse", "HEAD~1"), git(second, "rev-parse", "origin/main")
+            asked, real = [], mod.subprocess.run
+            with patch.object(mod.subprocess, "run", side_effect=lambda *a, **k: asked.append(k.get("env", {}).get("AGENT_CONFIG_SUITE_BEFORE")) or real(*a, **k)):
+                mod.may_differ(str(second), ["b.txt"], since, "origin/main")
+            check([sha for sha in asked if sha] == [main, since], f"compared with {asked}, not {[main, since]}")
+        (second / "hooks" / "config-contract.test.py").write_text("no protocol\n")
+        check(mod.may_differ(str(second), ["b.txt"], since, "origin/main") is None, "a suite that cannot say was believed")
+
+
+def test_seconds_of_checks_run_here_and_minutes_at_github():
+    with tempfile.TemporaryDirectory() as tmp, patch.object(mod, "yield_to_priority") as asked:
+        root = str(Repo(tmp).config)
+        with patch.object(mod, "github_seconds", return_value={"quick": 9, "slow": 90}):
+            check([mod.takes_seconds(root, ids) for ids in (["quick"], ["slow"], ["quick", "slow"], ["never-measured"])] == [True, False, False, False],
+                  "which runs count as seconds")
+            asked.side_effect = mod.TurnFirst("his sleep order")
+            check(not mod.takes_seconds(root, ["quick"]), "it ran here under his sleep order")
+
+
+def test_a_fetch_beside_another_landings_fetch_is_tried_again():
     with tempfile.TemporaryDirectory() as tmp:
         repo = Repo(tmp)
-        seed = repo.worktree("omega", "doc.md")
-        (seed / "doc.md").write_text("".join(f"rule {i}\n" for i in range(30)))
-        git(seed, "commit", "-q", "-am", "fix(omega): seed", "-m", FIXTURE_BODY)
-        check(repo.run(seed, "--reviewed", repo.digest(seed)).returncode == 0, "overlap: seed landing failed")
-        a, b = repo.worktree("psi", "p.txt"), repo.worktree("rho", "r.txt")
-        for wt, line in ((a, 3), (b, 25)):
-            lines = (wt / "doc.md").read_text().splitlines(keepends=True)
-            lines.insert(line, f"{wt.name} line\n")
-            (wt / "doc.md").write_text("".join(lines))
-            git(wt, "commit", "-q", "-am", f"fix({wt.name}): add a rule", "-m", FIXTURE_BODY)
-        calls = Path(tmp) / "calls"
-        procs = [repo.popen(wt, "--reviewed", repo.digest(wt), "--lock-wait", "60", STUB_SUITE_SLEEP="2",
-                            STUB_SUITE_CALLS=str(calls)) for wt in (a, b)]
-        errs = [p.communicate(timeout=90)[1] for p in procs]
-        check(all(p.returncode == 0 for p in procs), f"overlap: a lander failed: {errs}")
-        check(any("running the full suite on the merged tree" in e for e in errs),
-              f"overlap: no lander re-ran the full suite after main touched its file: {errs}")
-        final = git(repo.origin, "show", "main:doc.md")
-        check("psi line" in final and "rho line" in final, "overlap: a landing's line is missing from main")
+        wt, before = repo.worktree("a", "a.txt"), git(repo.config, "rev-parse", "origin/main")
+        git(wt, "push", "-q", str(repo.origin), "HEAD:main")
+        lock = Path(git(repo.config, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "refs/remotes/origin/main.lock"
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        lock.touch()
+        threading.Timer(0.7, lock.unlink).start()
+        mod.git(str(repo.config), "fetch", "--quiet", "origin", "main")
+        check(git(repo.config, "rev-parse", "origin/main") == git(wt, "rev-parse", "HEAD") != before, "the fetch gave up, or never moved main")
 
 
 def test_finished_units_land_on_affected_criteria_only():
@@ -1721,7 +1811,7 @@ def test_an_agent_cannot_land_a_looser_guard_past_the_queue():
         repo = Repo(tmp)
         wt = repo.worktree("looser", "g.txt")
         with patch.object(config_home, "is_home", return_value=(True, "")), patch.object(nightly_landing, "gate", return_value=("attended", ["a person says yes"])) as gate, \
-                patch.object(mod, "validate", side_effect=AssertionError("went past the gate")), patch.object(sys, "argv", ["x", "--root", str(wt), "--reviewed", "a" * 64]), \
+                patch.object(mod, "prove", side_effect=AssertionError("went past the gate")), patch.object(sys, "argv", ["x", "--root", str(wt), "--reviewed", "a" * 64]), \
                 patch.object(mod, "common_dir", return_value="one"), patch.object(mod, "install_sigterm"):
             try:
                 mod.main()
@@ -1941,6 +2031,12 @@ def test_a_landing_that_rechecks_waits_for_no_other_suite():
                     check(False, "landing first: another validation ran beside the suite that holds this machine")
                 except mod.LockTimeout:
                     pass
+        with patch.object(mod, "SUITE_LOCK_WAIT_S", 0), contextlib.redirect_stderr(io.StringIO()), mod.landing_first(), mod.suite_lock(root, []):
+            try:
+                mod.suite_lock(root, []).__enter__()
+                check(False, "landing first: two landings ran their suites on one machine at once")
+            except mod.LockTimeout:
+                pass
     check("landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():" in SCRIPT.read_text(),
           "landing first: main() no longer re-checks as the first one")
 
@@ -2151,7 +2247,7 @@ def test_a_yielding_process_holds_no_lock():
         mod.subprocess.run = real
     check(calls == [0], f"yield: background-wait ran with a lock held or not at all: {calls}")
     source = SCRIPT.read_text()
-    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "_suite_under_lock(root, extra, timeout)\n"),
+    for before, lock in (("yield_to_priority()  # admission before the lock: a yielding", "_suite_under_lock(root, extra, timeout, here)\n"),
                          ("yield_to_priority()  # admission before the lock\n", "POST_LOCK), lock_wait"),
                          ("yield_to_priority()  # admission before the landing lock", "LOCK), args.lock_wait, owner)")):
         check(before in source and source.index(before) < source.index(lock),
@@ -2517,7 +2613,7 @@ def in_parts(cases):
         done = list(pool.map(lambda part: subprocess.run([sys.executable, __file__, str(part)], text=True, stdin=subprocess.DEVNULL,
                                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT), range(PARTS)))
     passed = sum(int(n) for d in done for n in re.findall(r"^config-land-check: (\d+) cases passed$", d.stdout, re.M))
-    bad = [d.stdout for d in done if d.returncode]
+    bad = [d.stdout or f"FAIL: part {n} ended with {d.returncode} and no word" for n, d in enumerate(done) if d.returncode]
     if bad or passed != cases:
         print("\n".join(bad) or f"FAIL: {passed} of {cases} cases ran")
         return 1
@@ -2824,8 +2920,11 @@ def test_a_commit_that_runs_at_github_already_is_waited_for():
             check(fx.pushed() == ["refs/heads/main"], f"{label}: a branch is left: {fx.pushed()}")
     with github_fixture() as fx, contextlib.redirect_stderr(io.StringIO()):  # killed: the run ended, its branch stays
         git(fx.root, "push", "-q", "origin", "HEAD:refs/heads/suite/left")
-        left = mod.wait_for_other_run(str(fx.root), "suite/left", fx.head(), lambda _sha: {"status": "completed"}, 0.01)
-        check(left is False and mod._WAITING == 0, "a killed lander's branch keeps the next one waiting")
+        for fx.kept, want in ((True, False), (False, True)):  # logs that cannot go keep the branch, and the next host runs the suite
+            with patch.object(mod, "gh", fx.gh):
+                left = mod.wait_for_other_run(str(fx.root), "suite/left", fx.head(), lambda _sha: {"id": 9, "status": "completed"}, 0.01)
+            check(left is want and mod._WAITING == 0 and ("refs/heads/suite/left" in fx.pushed()) != want,
+                  f"a killed lander's branch, its logs gone: {want}: {left} {fx.pushed()}")
         looks, real = [], mod.git
 
         def lost_twice(*a, **k):  # the connection is lost twice, then GitHub says that the branch is gone
@@ -2834,6 +2933,25 @@ def test_a_commit_that_runs_at_github_already_is_waited_for():
         with patch.object(mod, "git", side_effect=lost_twice):
             gone = mod.wait_for_other_run(str(fx.root), "suite/none", "0" * 40, lambda _sha: None, 0.01)
         check(gone is True and len(looks) == 3, f"a lost connection counted as an answer: {gone} after {len(looks)} looks")
+
+
+def test_a_run_that_waits_for_our_own_runs_is_not_given_up():
+    """31 Dec 2026: 20 jobs at once are all the account gets; a run that found them taken went to a server after three minutes."""
+    for others, want in ((3, True), (0, False)):
+        with github_fixture() as fx:
+            real, asked = fx.gh, []
+
+            def gh(root, *args, **k):
+                if "status=in_progress" in args[1]:
+                    asked.append(1)
+                    return json.dumps({"total_count": int(len(asked) <= others)})
+                return real(root, *args, **k)
+            fx.gh, fx.states = gh, ["queued"] * (30 if want else 500) + ["in_progress", "completed"]
+            result = fx.run(AGENT_LAND_GITHUB_START_S="0.05" if want else "0.02")
+            if want:
+                check(asked and (result is not None or len(asked) > others), f"a full house was given up at once: {asked} {fx.said}")
+            else:
+                check(result is None and "no start in" in fx.said, f"a GitHub that starts nothing was waited for: {fx.said}")
 
 
 def test_a_criterion_named_twice_is_a_whole_result():
@@ -3298,7 +3416,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 def main():
     tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_an_undo_that_waited_behind_a_landing_leaves_main_to_the_next_run,
-             test_a_main_that_has_passed_whole_settles_every_landing_in_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+             test_a_main_that_has_passed_whole_settles_every_landing_in_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_check_side_by_side_and_the_later_runs_only_what_both_can_break, test_two_green_branches_that_break_together_do_not_both_land, test_a_main_that_moves_every_time_does_not_keep_a_landing_out, test_a_branch_that_passed_before_main_moved_runs_only_the_difference, test_seconds_of_checks_run_here_and_minutes_at_github, test_a_fetch_beside_another_landings_fetch_is_tried_again, test_a_run_that_waits_for_our_own_runs_is_not_given_up, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,
@@ -3343,7 +3461,7 @@ def main():
     for test in tests[part::PARTS]:
         try:
             test()
-        except Exception as e:  # a crash in one case is a failure, not a skipped suite
+        except (Exception, SystemExit) as e:  # a crash in one case is a failure, not a skipped suite; so is the lander's own refusal
             FAILS.append(f"{test.__name__} crashed: {e!r}")
     if FAILS:
         print("\n".join(f"FAIL: {f}" for f in FAILS))
