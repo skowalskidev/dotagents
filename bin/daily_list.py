@@ -23,7 +23,8 @@ from config_events import scrub
 ROWS = 12          # named rows; with the lines around them the message stays under 20
 RESERVED = 2       # of each kind that has something new, so that forty questions push no fault off
 MORE = 30          # further new questions, by id and reply words on one line
-AGAIN_S = 3 * 86400  # one that nobody carries is named once more
+DAY_S = 86400      # a typed ask or a question under a day old is not named: he still has it in front of him
+AGAIN_S = 3 * DAY_S  # one that nobody carries is named once more
 KEEP_DAYS = 14
 HIS_STEP, NOBODY, QUESTION, FAULT, DOUBTFUL = range(5)  # the order of the message
 
@@ -134,12 +135,12 @@ def _cut(text, limit):
 
 
 def items(now, typed, acts_and_questions, bundled, faults, doubts, maybe):
-    """Each row that can need the reader, as dict(key, rank, id, at, line or short)."""
+    """Each row that can need the reader, as dict(key, rank, id, at, line or short). `at`: since when it can need them."""
     day = lambda t: time.strftime('%Y-%m-%d', time.localtime(t))  # noqa: E731
     out = []
     add = lambda rank, ident, at, key=None, **more: out.append(dict(key=key or ident, rank=rank, id=ident, at=at, **more))  # noqa: E731
     for row in typed:
-        add(NOBODY, row['id'], ob.typed_at(row, now), line=f'his ask, nobody carries it | "{_cut(row.get("item"), 100)}"', nobody=True)
+        add(NOBODY, row['id'], ob.typed_at(row, now) + DAY_S, line=f'his ask, nobody carries it | "{_cut(row.get("item"), 100)}"', nobody=True)
     for row in acts_and_questions:
         act, text = row.get('act'), str(row.get('item') or '').removeprefix('only he can: ')
         at = ob.said_time(text, row.get('ts') or now)[0] if act else None
@@ -147,10 +148,13 @@ def items(now, typed, acts_and_questions, bundled, faults, doubts, maybe):
             add(HIS_STEP, row['id'], now, key=f"{row['id']}@{day(now)}",
                 line=f"his step, today {time.strftime('%H:%M', time.localtime(at))} | {_cut(text, 120)}")
             continue
+        due = (row.get('ts') or 0) + DAY_S
+        if now < due:  # counted and in the file
+            continue
         words = ' / '.join(f'`{w}`' for w in row.get('reply_words') or [])
         asked = _cut(str(row.get('question') or '').strip('| '), 70) if words else ''
         more = (' | he wrote about it' if row.get('perhaps') else '') + (f" | maybe replaced by {maybe[row['id']]}" if row['id'] in maybe else '')
-        add(QUESTION, row['id'], row.get('ts') or now, short=_cut(words or text, 60), weight=0 if row.get('perhaps') else 1 if row['id'] in maybe else 2,
+        add(QUESTION, row['id'], due, short=_cut(words or text, 60), weight=0 if row.get('perhaps') else 1 if row['id'] in maybe else 2,
             line=f"{'his step, not done' if act else 'question'} | {_cut(words or text, 110)}" + (f' | {asked}' if asked else '') + more)
     for text in bundled:
         add(QUESTION, 'bundled', now, key='bundled:' + text[:80], short=_cut(text, 60),
@@ -168,7 +172,7 @@ def items(now, typed, acts_and_questions, bundled, faults, doubts, maybe):
 
 def pick(found, state, since, now):
     """(named rows, further new questions, new doubtful closes, what is told after this list, how many stay told and unchanged).
-    `since`: when the last list went out; before this program kept its own note, what is older stood in that list."""
+    `since`: when the last list went out; before this program kept its own note, what was due before it stood in that list."""
     seen = state.get('told')
     new, kept = [], {}
     for item in found:

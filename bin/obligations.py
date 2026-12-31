@@ -3812,7 +3812,7 @@ def typed_daily(root, send, now=None):
                             for r in waits]
                          + ([f'Faults put off to a date: {len(faults)}'] if faults else [])
                          + [f"- {r['id']} | {r['put_off']} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}" for r in faults]
-                         + dropped_text(root, now, None, last and last['ts'], groups=parts)
+                         + dropped_text(root, now, last and last['ts'], groups=parts)
                          + ([f'Closed with doubtful proof: {len(doubts)}.'] if doubts else [])
                          + [f"- {r['id']} | {why}" for r, why in doubts]
                          + ([f'Messages between agents kept for nobody: {len(nobody)}. hc knows neither end; they stay in {worker_liveness.lost_dir()}. They begin:{first}'] if nobody else [])
@@ -7484,9 +7484,8 @@ def older_asks(root):
     return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
 
 
-def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
-    """The number, then what is counted apart from it, each by name. `limit` never shortens what was closed: nothing else shows a wrong close."""
-    from shlex import quote
+def dropped_text(root, now=None, since=0, counts=None, groups=None):
+    """The number, then what is counted apart from it, each by name."""
     groups = dropped_parts(root, now, 'groups') if groups is None else groups
     dropped, dated, perhaps, waits = (groups[k] for k in ('dropped', 'dated', 'perhaps', 'waits'))
     if counts is not None:
@@ -7500,20 +7499,19 @@ def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
     return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
              + f' Dated: {len(dated)}, soonest {date}.'
              + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
-             + (f' Close each with what shows it is done: close <id> --evidence "<link, commit, file or his words>". Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
+             + (f' Close each with what shows it is done: close <id> --evidence "<link, commit, file or his words>". Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind])
             + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
-            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind[:limit], dropped_lines(blind[:limit]))]
+            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind, dropped_lines(blind))]
             + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
-            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
+            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps, dropped_lines(perhaps))]
             + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
-            + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits[:limit], dropped_lines(waits[:limit]))]
-            + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated[:limit], dropped_lines(dated[:limit]))]
+            + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits, dropped_lines(waits))]
+            + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated, dropped_lines(dated))]
             + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
             + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
             + ([f'Closed without proof: {len(bare)} asks of his. Look at each, then close it again with {PROOF}, or open it with block <id> "<next step>".'] if bare else [])
-            + [f"- {r['id']} | closed without proof: \"{' '.join(r['evidence'].split())[:60]}\" | {one_line(r)[:200]}" for r in bare[:limit]]
-            + ([f'Older, being read by hand: {older}'] if older else [])
-            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits, dated, bare))) > limit else []))
+            + [f"- {r['id']} | closed without proof: \"{' '.join(r['evidence'].split())[:60]}\" | {one_line(r)[:200]}" for r in bare]
+            + ([f'Older, being read by hand: {older}'] if older else []))
 
 
 def one_line(row):

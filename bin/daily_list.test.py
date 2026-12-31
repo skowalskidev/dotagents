@@ -64,7 +64,7 @@ class Message(Ledger):
     def test_many_rows_make_a_short_message_and_the_file_holds_them_all(self):
         for n in range(90):
             self.add(f'typed-{n:02}', source='request', item=f'add the button number {n}', next=ob.TYPED_NEXT, ts=AT - 2 * DAY + n)
-            self.question(f'q{n:02}', [f'shed {n} yes', f'shed {n} no'], f'Should I paint shed {n}?', ts=AT - DAY + n)
+            self.question(f'q{n:02}', [f'shed {n} yes', f'shed {n} no'], f'Should I paint shed {n}?', ts=AT - DAY - 100 + n)
         self.question('a1', [], 'put the key in at 15:00 on 20 Dec', act=True, ts=AT - 2 * DAY)
         message = self.send()
         lines = message.split('\n')
@@ -80,6 +80,26 @@ class Message(Ledger):
             self.assertIn(f'typed-{n:02} ', text)
             self.assertIn(f'q{n:02} ', text)
         self.assertEqual((path.stat().st_mode & 0o777, path.parent.stat().st_mode & 0o777), (0o600, 0o700))
+
+    def test_a_question_is_named_after_a_day_without_an_answer_and_a_step_of_today_at_once(self):
+        self.question('fresh', ['bench yes', 'bench no'], 'Should I buy the bench?', ts=AT - DAY + 60)
+        self.question('waited', ['shed yes', 'shed no'], 'Should I paint the shed?', ts=AT - DAY - 60)
+        self.question('today', [], 'put the key in at 15:00 on 20 Dec', act=True, ts=AT - 60)
+        first = self.send()
+        self.assertIn('- waited |', first)
+        self.assertIn('- today | his step, today 15:00', first)
+        self.assertNotIn('fresh', first.rsplit('The whole list: ', 1)[0])
+        self.assertIn('questions open to him 3', first)
+        self.assertIn('fresh |', self.whole(first).read_text())
+        self.assertIn('- fresh |', self.send(AT + DAY + 60), 'a day without an answer')
+
+    def test_the_first_list_names_what_came_due_after_the_last_one_of_the_old_program(self):
+        ob.store_add(self.root, dict(t='typed-list', ts=AT - DAY - 100, count=1))
+        self.add('typed', source='request', item='make the export faster', next=ob.TYPED_NEXT, ts=AT - DAY - 200)
+        self.question('q1', ['bench yes', 'bench no'], 'Should I buy the bench?', ts=AT - DAY - 200)
+        message = self.send()
+        self.assertIn('- typed |', message, 'a day old only since that list')
+        self.assertIn('- q1 |', message)
 
     def test_what_was_told_is_only_counted_and_one_nobody_carries_comes_back_once(self):
         self.add('typed', source='request', item='make the export faster', next=ob.TYPED_NEXT)
