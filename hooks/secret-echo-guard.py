@@ -670,7 +670,7 @@ def _by_text(cmds, k):
         k += 1
         words, _ = effective(cmds[k].texts()) if k < len(cmds) else ([], False)
         base = os.path.basename(words[0]) if words else ""
-        if not (base in KEEP_ALL or words == ["grep", "-v", "grep"]
+        if not (base in KEEP_ALL or words in (["grep", "-v", "grep"], ["grep", "-v", "pgrep"])  # the search itself, which the private list never holds
                 or base == "awk" and len(words) == 2 and re.fullmatch(r"\s*\{\s*(?:print|system)\b[^/~<>={}]*\}\s*", words[1])):
             return True
 

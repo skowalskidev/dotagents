@@ -306,6 +306,7 @@ MUST_REWRITE = [
     ("a second listing in the chain runs as typed", "pgrep -fl node; ps aux", "-)\"); ps aux"),
     ("two searches in a chain", "pgrep -fl a || pgrep -fl 'b c'", "|| (ids=$(pgrep -f 'b c') && ps"),
     ("ps -ef | grep -v grep", "ps -ef | grep vite | grep -v grep", "(ids=$(pgrep -f vite) && ps -o user=,pid=,ppid=,pcpu=,etime=,tt=,time=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
+    ("pgrep -fl | grep -v pgrep, at the end of a longer command", "echo \"--- left\"; pgrep -fl \"up.sh|web dev\" | grep -v pgrep; ls", "; (ids=$(pgrep -f \"up.sh|web dev\") && ps"),
     ("ps -axww", "ps -axww | grep vite", "(ids=$(pgrep -f vite) && ps -o pid=,tt=,time=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\")"),
     # every column stays where the typed command has it, so what stands behind reads the same
     ("the number stays the second column", "ps aux | grep node | awk '{print $2}'", "(ids=$(pgrep -f node) && ps -o user=,pid=,pcpu=,pmem=,vsz=,rss=,tt=,stat=,etime=,time=,ucomm= -p \"$(echo \"$ids\" | paste -sd, -)\") | awk '{print $2}'"),
