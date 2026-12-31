@@ -289,7 +289,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
   paused --machine <m> --worker <hc address> --agent <claude|codex> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
-  `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
+  `unpark --label <task>` when one ends another way. **A worker that must stop because its machine is full gets `session_park.py rest <worker>` in place of a
+  message:** it writes the row first, then tells the chat to save its place. That chat goes on by itself, before any new row, when there is room (its task starts again from
+  its note when the chat has ended). A rest for another reason (his word, a question, a hold) stays one: `park` it. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
   `place: ... place --prefer <m> ...`. A machine qualifies when it would refuse no start (`start_refusal`) with the
   resumed task on it; one read is enough, and each machine gets one task per `fill`. It never
@@ -858,14 +860,19 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
-- **Plain work he typed stands on the list at once and starts when its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
+- **What is free to start on a project's list starts without a lead.** `priorities.py judge` judges the next rows that nobody has judged: a small model reads each beside the
+  pull requests, the queue, the live chats and the notes on the same subject, and what it would start a stronger one has to find free as well. A row that is free goes into the queue with its
+  brief; the others get their verdict as their wait (looks done, the same as another, needs a word, somebody has it), and it stands until the row changes. Doubt is never a start. It closes nothing,
+  and it decides nothing on money, access, production, a deletion, a message to people or a merge. It runs beside the five-minute pass, only when a machine would start a normal job, at most every 15 minutes
+  and with fewer than twelve rows ready. TEST: `bin/priorities.test.py test_a_look_starts_only_what_is_free_and_only_once`.
+- **Plain work he typed stands on the list at once and starts when the look or its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
   access, deletes, merges and puts live nothing, in his own words and not in a paste or quotation. Release it with `machine_allocator.py park --state queued --typed <id>
   --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
-  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
-  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". What else he asked for
+  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. The config's lead gets a line with the ready command
+  after 15 minutes without any of these; a project's lead hears the look's verdict on a row that didn't start, or gets the command when no look came within two hours. Again after a day or when a hand moved it up; until then the list says "not handed out yet". What else he asked for
   stands on the list too, as "waits for its lead", with the yes it needs (a message to people, a payment) and never with a command. It comes in the same message, as do a question that
-  may hold work, what nobody read and a "this first" that fits nothing. No clock starts a worker on his words: a task that a lead already
-  works on would get a second one. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
+  may hold work, what nobody read and a "this first" that fits nothing. No clock starts a worker on his words alone: a task that a lead already
+  works on would get a second one, so the look asks first who has it. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
   A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more

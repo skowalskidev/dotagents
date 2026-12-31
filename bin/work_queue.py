@@ -579,7 +579,8 @@ def value_of(job, known, order, ts, aged=True, values=None, places=None):
             why += [words] if words else []
     if level == 'low':
         points, why = 0, why + ['low priority']
-    begun = pr or job.get('lost') or job.get('state') == 'paused' and job.get('worker')
+    rests = job.get('rested') and not job.get('discovery_hold')   # unfinished, and only room was missing (session_park.py rest)
+    begun = pr or job.get('lost') or rests or job.get('state') == 'paused' and job.get('worker')
     left = 1 if pr and nearly_merged(pr) else 2 if pr and not pr.get('isDraft') else 3 if begun else 4   # started work before new
     why.append('nearly merged' if left == 1 else 'open' if left == 2 else 'draft' if pr else 'no open PR')
     if waited >= 24 and job.get('at'):
@@ -590,6 +591,8 @@ def value_of(job, known, order, ts, aged=True, values=None, places=None):
     place = place_of(job, number, repo_at(job.get('cwd') or job.get('project_root'), known), listed_places() if places is None else places)
     if level == 'live':
         lane, why = 0, [str(job.get('past_queue') or 'live')] + why
+    elif rests:
+        lane, spot, why = 1, 0, ['unfinished work that rested for lack of room'] + why
     elif place:
         lane, spot, why = 1, place, ['number %d of all open work' % place] + why
     elif number in order.get('prs', ()) and repo_at(
@@ -1365,7 +1368,7 @@ def waits_for(machines, loads, ts):
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
     """The first row by value that can start now. `provider_check`: a pass that asks for several rows gives its one answer per provider."""
     import worker_launch
-    reasons, held, first = [], [], None
+    reasons, held, first, slow = [], [], None, []
     provider_check = provider_check or lru_cache(maxsize=None)(provider_hold)   # about a second each, the same for every row
     known = known_prs()
     ordered = by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE], ts, known)
@@ -1391,19 +1394,23 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
                 reasons.append(f'{r["label"]}: paused worker location unknown')
                 continue
             task['machine'] = name
-        if require_headroom or task.get('event_headroom'):
-            excluded = {}
+        fast = set()
+        def not_now(kind):   # what keeps an automatic start away: a full machine, or a plan used too fast
+            out = {}
             for name, machine in machines.items():
                 if loads.get(name) and machine.get('audit'):
-                    busy = alloc.start_refusal(machine, loads[name])
+                    busy = (require_headroom or task.get('event_headroom')) and alloc.start_refusal(machine, loads[name])
+                    if not busy and not goes_first(r) and (busy := alloc.plan_ahead(loads[name], kind, ts)):
+                        fast.add(busy)
                     if busy:
-                        excluded[name] = busy
-            task['_not_now'] = excluded
+                        out[name] = busy
+            return out
+        task['_not_now'] = not_now(task.get('agent'))
         result = alloc.queued_placement(task, list(machines.values()), loads, alloc._held(ts) if holds is None else holds)
         if not result['placements']:
             # No room for this provider anywhere: the next one in the worker order may have both room and quota.
             for other in usable[1:]:
-                retry = alloc.queued_placement(dict(task, agent=other), list(machines.values()), loads,
+                retry = alloc.queued_placement(dict(task, agent=other, _not_now=not_now(other)), list(machines.values()), loads,
                                                alloc._held(ts) if holds is None else holds)
                 if retry['placements']:
                     result, agent = retry, other
@@ -1411,12 +1418,17 @@ def select(rows, machines, loads, ts, record=False, require_headroom=False, *, h
         if result['placements']:
             log_held(held)
             return r, dict(result, agent=agent, platform=task['platform']), ''
+        if fast:   # one line for all of them, below
+            slow.append(fast)
+            continue
         why = dict(result['refused'], **result['busy'])
         if record and refusal_changed(r['label'], why):
             logged = alloc.log_queued_placement(task, result, list(machines.values()), loads, first=first)
             first = logged if 'load_before' in logged else first
         reasons.append(f'{r["label"]}: ' + ', '.join(f'{m} {reason}' for m, reason in why.items()))
     log_held(held)
+    if slow:
+        reasons.insert(0, '%d wait for the plan (%s); high priority, money or access, and what he ordered start' % (len(slow), ', '.join(sorted(set().union(*slow)))))
     return None, None, ('held: ' + '; '.join(reasons)) if pending else 'idle: queue is empty'
 
 
@@ -4011,6 +4023,12 @@ def asked_by_name(row):
     return bool(row.get('auto_launch'))
 
 
+def goes_first(row):
+    """What starts on a plan that is used too fast (alloc.plan_ahead): live and high work, a fault on money or access and whatever else was put past the
+    queue with its reason, and what he ordered: by name, with his merge word, or typed as an ask."""
+    return asked_by_name(row) or row.get('priority') in ('live', 'high') or any(row.get(k) for k in ('past_queue', 'merge_lane', 'typed'))
+
+
 def passes_pause(row):
     """What a pause lets start: a launch asked for by name, and a row of a pull request the pause excepts."""
     return asked_by_name(row) or row_pr(row) in excepted()
@@ -4431,8 +4449,9 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
             'PR #%s %s' % (number, states[number].lower()) if over and not by_hand else None) or (
             SMOKE_FAILED if item and item.get('smoke_failed') else None)
         running = row.get('state') == 'running'
+        rests = row.get('state') == 'paused' and row.get('rested') and row.get('worker') and row.get('brief')   # its chat ended while it rested for room: the task starts again from the note
         started = row.get('started_at') or row.get('at') or ts
-        gone = (running and ts - started >= HAND_CLAIM_S and not (
+        gone = ((running or rests) and ts - started >= HAND_CLAIM_S and not (
             row.get('worker') and re.search(r'\bresume %s\b' % re.escape(row['worker']), parked))
             and worker_gone(row, hc_state, machines) and not launching(row))
         fact = dict(at=alloc.now(), label=row['label'], decision_id=row.get('decision_id'),
@@ -4463,17 +4482,19 @@ def settle_rows(rows, root, hc_state, prs, items, ts, record=True):
                 row.pop('discovery_hold', None)
         if not gone:
             row.pop('gone_since', None)
-        elif ts - row.setdefault('gone_since', ts) >= HAND_CLAIM_S:   # a done report can still be on its way
+        elif ts - row.setdefault('gone_since', ts) >= (60 if rests else HAND_CLAIM_S):   # a done report can still be on its way
             reason = 'no live worker' + (' (%s ended)' % row['worker'] if row.get('worker') else ' ever started')
             journal.append(dict(fact, t='queue-requeued', reason=reason))
             requeued += 1
             drop_reservation(row)
             claim = dict({k: row.get(k) for k in ('worker', 'decision_id', 'to', 'source_generation')}, started_at=started)
-            ran = row.get('worker') or row.get('launch_attempted')
+            ran = not rests and (row.get('worker') or row.get('launch_attempted'))
             # The ask's age: a relaunch does not make it new.
-            old = needs_triage(item, ts) if item else ts - (row.get('at') or started) > TRIAGE_S
+            old = not rests and (needs_triage(item, ts) if item else ts - (row.get('at') or started) > TRIAGE_S)
             clear_claim(row)
-            if claim['worker']:
+            if rests:
+                row.pop('agent', None), row.pop('agent_why', None)   # a new chat, so the balance picks its provider
+            elif claim['worker']:
                 row['last_claim'] = claim
             if ran:
                 row['attempts'] = row.get('attempts', 0) + 1
@@ -4584,9 +4605,12 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             not row_project(row) and (row.get('project_root') == common or row.get('cwd') in (root, common)
                 or (row.get('cwd') and str(Path(row['cwd']).resolve()) in (root, common))))
     existing = [r for r in rows if local_row(r)]
-    eligible = [r for r in existing if r.get('state') == 'queued' and r.get('boundary') in (None, boundary) and not r.get('refilled')
+    at_rest = {t.get('address') for t in terms if t.get('status') in ('idle', 'done')}
+    eligible = [r for r in existing if r.get('boundary') in (None, boundary) and (
+                r.get('state') == 'paused' and r.get('rested') and r.get('worker') in at_rest and ts - r['rested'] >= HAND_CLAIM_S or
+                r.get('state') == 'queued' and not r.get('refilled')
                 and not r.get('source_id') and not r.get('owner') and not r.get('stalled_followup')
-                and not ob_row(r)]
+                and not ob_row(r))]
     added = []
     def offer(key, label, brief, generation, constraints, owner=None):
         source_id = project + '/' + key
@@ -4721,9 +4745,11 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
               ask_watch.ask_brief(o),
               str(o.get('item', '')).replace(o.get('extra') or obligations.merge_commit(o), '') + '/' + str(o.get('next', '')), constraints, owner)
     # Native active and human holds apply equally to matching previously parked PR rows.
-    held_numbers = human_prs | set(sources)
+    # One that rested is that work itself: only a hold keeps it, or another live chat on the same pull request.
+    held_numbers, stops = human_prs | set(sources), {n for n, why in holds.items() if why == 'hold'}
     eligible = [r for r in eligible if r.get('source_id') or
-                not any((r['label'] + ' ').startswith('#' + n + ' ') for n in held_numbers)]
+                not any((r['label'] + ' ').startswith('#' + n + ' ') for n in (held_numbers if not r.get('rested') else stops | {
+                    n for n, chats in sources.items() if any(t.get('address') != r.get('worker') for t in chats)}))]
     if unread:
         eligible = [r for r in eligible if not names_pr(r)]
     for r in existing:
@@ -4895,7 +4921,24 @@ def prepare_reconcile(args):
     if event_key:
         with alloc.migration_log(history=False) as (_, append):
             append(dict(t='queue-reconcile', at=alloc.now(), event_key=event_key, decision_id=claim))
-    return {'added': added, 'claim': claim, 'discovery_notes': notes}
+    return {'added': added, 'claim': claim, 'discovery_notes': notes, **({'wakes': chosen['worker']} if not resume and chosen.get('worker') else {})}
+
+
+def wake(claim, worker):
+    """Tell a chat that rested for lack of room to go on; its row is running again. One that can't be told rests on and steps aside, and once it
+    has ended its task starts again from the note (settle_rows)."""
+    import lost_machine
+    told = lost_machine.tell(worker, 'resume heavy: there is room again. Go on with your task from your note.')
+    with queue_lock(), redirect_stdout(io.StringIO()):
+        rows = alloc.read_parked()
+        row = next((r for r in rows if r.get('decision_id') == claim), None)
+        if told and row:
+            cmd_started(argparse.Namespace(label=row['label'], worker=worker, claim=claim))
+        elif row:
+            release_claim(rows, row, 'the resting chat %s could not be told' % worker)
+            row.update(state='paused', worker=worker)
+            write(rows)
+    return {'launched': told, 'given_back': not told, 'worker': worker, 'machine': (row or {}).get('to')}
 
 
 def reconcile_event(args):
@@ -4907,6 +4950,8 @@ def reconcile_event(args):
     asked = now_ts()
     getattr(args, 'stage', lambda name: None)('start')
     getattr(args, 'renew', lambda seconds: None)(START_S)
+    if decision.get('wakes'):
+        return {**decision, **wake(claim, decision['wakes'])}
     with redirect_stdout(io.StringIO()) as output:
         path = ('clock' if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1' else
                 'worker event' if getattr(args, 'drain_capacity', False) else None)

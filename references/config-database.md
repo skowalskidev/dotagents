@@ -283,7 +283,7 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 - `bin/priorities.py` writes through `task_set` and `task_place` and prints the list; `/sk:plan-set-priorities` says when and how.
 - A pull request's row opens and ends by itself: a trigger on `config.pr` does it at the reading that shows the change, on whichever machine that ran.
 - What he types comes in by itself: `bin/ask_audit.py typed` splits his message, `priorities.enlist` writes a row for each piece of plain work and ends it with its
-  obligation. The clock that reads his chats every five minutes brings what didn't get through and the queue's rows, and tells the lead what nobody has (`priorities.remind`).
+  obligation. The clock that reads his chats every five minutes brings what didn't get through and the queue's rows, starts what is free to start in a project (`priorities.judge`) and tells the lead what nobody has (`priorities.remind`).
 - A program asks `priorities.ranks()` for `{project: {ref: n}}`; the queue does so at each start.
 - A lead's own decision is `priorities.py put <name> <before which> --why "<reason>"`: shown as the lead's, beside its neighbour wherever that goes, beaten by any place of his.
 - A pull request no program here reads (a teammate's) ends by `priorities.pulls`, which asks GitHub every ten minutes on the same clock.

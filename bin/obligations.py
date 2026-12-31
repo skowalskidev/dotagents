@@ -7475,9 +7475,12 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     return len(parts)
 
 
-def typed_words(ident):
-    """His words of this open part, when it was read as plain work (write_parts), from whichever list of this machine holds it; None for all else."""
-    return next((row['item'] for root in store_roots() if (row := store_state(root)[0].get(ident)) and row.get('task') and row['state'] in ('open', 'blocked')), None)
+def typed_words(ident, judged=False):
+    """His words of this open part, when it was read as plain work (write_parts), from whichever list of this machine holds it; None for all else.
+    `judged`: somebody read it since and wrote the brief, so any part counts but one that brings money, a message, access, a deletion, a merge or production, or that waits for him."""
+    def free(row):
+        return row.get('task') or judged and not (row.get('brings') or row.get('merge_order') or row.get('pr') or waits_on_simon(row))
+    return next((row['item'] for root in store_roots() if (row := store_state(root)[0].get(ident)) and row['state'] in ('open', 'blocked') and free(row)), None)
 
 
 def split_part(root, ident, sentence):
