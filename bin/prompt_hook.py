@@ -14,14 +14,17 @@ import json
 import os
 import re
 from pathlib import Path
+import shutil
 import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 PROMPT_BUDGET = 1.5
 MAX_OUTPUT = 256 * 1024
+SAVE_PATIENCE = 2
 # Claude Code shows a hook's context whole up to 10,000 characters and a 2,000 character preview past it
 # (code.claude.com/docs/en/hooks); the config change notice takes only what the other contexts leave.
 CONTEXT_ROOM = 9500
@@ -37,14 +40,17 @@ def _directory(producer, payload, create=True):
     return directory
 
 
-def _locked(path):
-    fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return fd
-    except OSError:
-        os.close(fd)
-        return None
+def _locked(path, patience=0):
+    fd, end = os.open(path, os.O_CREAT | os.O_RDWR, 0o600), time.monotonic() + patience
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except OSError:
+            if time.monotonic() >= end:
+                os.close(fd)
+                return None
+        time.sleep(.02)
 
 
 def _take(directory):
@@ -80,25 +86,44 @@ def _write_pending(directory, texts):
         tmp.unlink(missing_ok=True)
 
 
-def _save(directory, output):
+def _save(directory, output, notes=()):
+    """True once the text stands in the file the next message reads. A line the pass gave out before (`notes`) and that still waits there
+    is left out, so no message shows it twice."""
     output = context_only(output)
     if not output.strip() or len(output.encode()) > MAX_OUTPUT:
-        return
-    fd = _locked(directory / "context.lock")
+        return False
+    fd = _locked(directory / "context.lock", patience=SAVE_PATIENCE)  # a reader holds it for a moment, and what isn't saved here is lost
     if fd is None:
-        return
+        return False
     try:
         pending = directory / 'context'
         texts = []
         if pending.exists():
             value = json.loads(pending.read_text())
             texts = value if isinstance(value,list) else [value['hookSpecificOutput']['additionalContext']]
-        current = json.loads(output)['hookSpecificOutput']['additionalContext']
-        if current not in texts:
-            texts.append(current)
-        _write_pending(directory, texts)
+        given = {line for note in notes for text in note['lines'] for line in text.split('\n') if line.strip()}
+        waiting, current = {line for text in texts for line in text.split('\n')}, []
+        for line in json.loads(output)['hookSpecificOutput']['additionalContext'].split('\n'):
+            if line not in given or line not in waiting:
+                current.append(line)
+                waiting.add(line)
+        current = '\n'.join(current)
+        if current.strip() and current not in texts:
+            _write_pending(directory, texts + [current])
+        return True
     finally:
         os.close(fd)
+
+
+def _hand_on(directory, output, folder):
+    """Save a pass's text for the next message, then mark its lines as told; in that order (bin/obligations.py mark_told says why)."""
+    if not any(Path(folder).rglob('*.json')):
+        _save(directory, output)
+        return
+    import obligations
+    notes = obligations.offered(folder)
+    if _save(directory, output, notes):
+        obligations.mark_told(notes)
 
 
 def _kill(process):
@@ -174,12 +199,15 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
             os.dup2(devnull, target)
         if devnull > 2:
             os.close(devnull)
-        env = dict(os.environ, AGENT_PROMPT_BACKGROUND="1")
+        env = dict(os.environ, AGENT_PROMPT_BACKGROUND="1", AGENT_PROMPT_CHAT=str(payload.get('session_id') or ''))
         deadline = time.monotonic() + min(60, max(.1, budget))
+        for dead in directory.glob('offered-*'):  # worker.lock is ours, so its pass has ended
+            shutil.rmtree(dead, ignore_errors=True)
         for attempt in range(2):
             (directory / "dirty").unlink(missing_ok=True)
+            folder = tempfile.mkdtemp(prefix='offered-', dir=directory)  # its own: a child that outlived the last pass can't write here
             process = subprocess.Popen(worker_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                       stderr=subprocess.DEVNULL, text=True, env=env,
+                                       stderr=subprocess.DEVNULL, text=True, env=dict(env, AGENT_PROMPT_OFFERED=folder),
                                        start_new_session=True, close_fds=True)
             try:
                 output, _ = process.communicate(json.dumps(payload), timeout=max(.01, deadline-time.monotonic()))
@@ -188,7 +216,9 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
                 break
             else:
                 if process.returncode == 0:
-                    _save(directory, output)
+                    _hand_on(directory, output, folder)
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
             if not (directory / "dirty").exists() or time.monotonic() >= deadline:
                 break
         if after_save_argv:
@@ -204,11 +234,13 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
         os._exit(0)
 
 
-def run(argv, data, budget=PROMPT_BUDGET, *, background=False):
+def run(argv, data, budget=PROMPT_BUDGET, *, background=False, offered=None):
     """Silently abandon advisory work before the host's visible timeout."""
     started = time.monotonic()
     env = dict(os.environ)
     env["AGENT_PROMPT_BACKGROUND" if background else "AGENT_PROMPT_FOREGROUND"] = "1"
+    if offered:
+        env["AGENT_PROMPT_OFFERED"] = offered
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env=env, start_new_session=True)
@@ -242,11 +274,15 @@ def catalog():
 
 
 def _invoke(handler, payload, budget):
-    output = run(['/bin/bash', '-c', handler['command']], json.dumps(payload).encode(), budget)
+    folder = os.environ.get('AGENT_PROMPT_OFFERED')
+    folder = folder and tempfile.mkdtemp(dir=folder)
+    output = run(['/bin/bash', '-c', handler['command']], json.dumps(payload).encode(), budget, offered=folder)
     try:
         clean = json.loads(context_only(output.decode()))
         return clean['hookSpecificOutput']['additionalContext']
     except (ValueError, KeyError, UnicodeError):
+        if folder:  # ended before it could speak: what it gave out reaches nobody
+            shutil.rmtree(folder, ignore_errors=True)
         return ''
 
 

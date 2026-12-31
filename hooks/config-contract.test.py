@@ -917,7 +917,7 @@ def check_runtime_asks_met_only_in_production() -> None:
         repo.mkdir()
         subprocess.run(["git", "init", "-q", str(repo)], check=True, capture_output=True)
         (repo / ".git" / "info" / "exclude").write_text(".context/\n")
-        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
+        env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT), AGENT_PROMPT_DISPATCH="1",  # as in real use: no second `context` behind it
                           AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo))
         hook = ROOT / "hooks" / "intent-ledger.sh"
 
@@ -2185,7 +2185,8 @@ def check_ship_gate_blocks_unproven_pushed_branches() -> None:
         sid = "ship-gate-contract"
         env = fixture_env(HOME=str(home), AGENT_HOME=str(ROOT),
                           AGENT_INTENT_LEDGER="on", CLAUDE_PROJECT_DIR=str(repo),
-                          CLAUDE_CODE_SESSION_ID=sid)
+                          CLAUDE_CODE_SESSION_ID=sid, AGENT_PROMPT_DISPATCH="1")
+        # DISPATCH as in real use: else `submit` starts a second `context` behind it, which can take a line before this test's own call.
         hook = ROOT / "hooks" / "intent-ledger.sh"
         pushes = home / ".agents" / ".intent-ledger" / (sid + ".pushes")
 
