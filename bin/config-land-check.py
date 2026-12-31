@@ -1644,7 +1644,7 @@ def check_branch(root, remote, base):
     return 0
 
 
-QUICK_S = 10  # seconds on a runner
+QUICK_S = 60  # seconds on a runner
 
 
 def before_landing(root, selection):
