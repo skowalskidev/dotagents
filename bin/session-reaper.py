@@ -797,6 +797,9 @@ def remove(wt: dict, ctx: dict) -> str:
     if not keep_commits(ctx["root"], path, wt["left"]):
         return "a commit only its log names could not be kept"
     try:
+        import record_sync
+        if record_sync.left_in(path):  # its chats' work rows go to the database while their file is still there
+            return "its work rows did not reach the config database yet"
         import state_retention
         state_retention.archive_context(Path(path), Path(ctx["root"]))
     except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
@@ -1703,7 +1706,7 @@ def hook() -> int:
 
 
 def detach(argv: list) -> None:
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(host_platform.apart(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
 
 
@@ -3553,8 +3556,8 @@ def kick(repo: str, pr: str) -> None:
     if not root or fixture_repo(root):
         return
     STATE.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
-                      "--pr", str(pr or "0")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
+                                          "--pr", str(pr or "0")]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 

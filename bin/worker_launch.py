@@ -412,12 +412,12 @@ def place_worker_once(args, boundary):
                 args.placed_provider = provider
                 args.placement_evidence = dict(
                     getattr(args, 'value_evidence', {}), task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
-                                               load_before=machine_allocator.load_snapshot(loads),
+                                               load_before=machine_allocator.load_snapshot(loads), first=result['placements'][0]['name'],
                                                refused=result['refused'], busy=result['busy'])
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
                 args.box_stops = box_stops(machines, loads, pick['name'], task)
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
-                why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
+                why += f'; needs={needs}, boundary={boundary}, score={pick["score"]}, full={pick.get("full")}'
                 if exception:
                     why += '; override=' + exception
                 return 0, pick, why
@@ -1220,10 +1220,10 @@ def report_step(run, to=None):
 
 
 def connector_brief(args):
-    """The task, and where its connector catalog stands: each host's start hook gives a chat the catalog itself. 31 Dec 2026: its 13 kB stood in every launch
+    """The task, and the way to a service for a worker whose start gave none. 31 Dec 2026: the catalog's 13 kB stood in every launch
     command, Herdr holds that twice per worker and sends its whole list at each change: 250 kB a time from eight workers."""
-    return task_brief(args.brief) + CATALOG_MARKER + ('\nThe connector catalog came with the start of this chat. If it is not there, '
-                                                      '`python3 ~/.agents/bin/connector_registry.py catalog` prints it in the project folder.')
+    return task_brief(args.brief) + CATALOG_MARKER + ('\nBefore you reach a service: `python3 ~/.agents/bin/connector_registry.py '
+                                                      'resolve <capability>` in the project folder.')
 
 
 @contextlib.contextmanager

@@ -2,6 +2,7 @@
 """work_queue.py: a finishing worker gets the next fitting item at once; Mac-only items never go to the server; an
 idle slot beside a fitting item is a finding with the fix applied; ready/blocked waits name a human-only step.
 Replays 2026-12-10: remote workers sat at 'done' for hours while items were queued."""
+import argparse
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import github_fake  # noqa: E402
@@ -627,12 +629,12 @@ class ProcessorTaken(unittest.TestCase):
     def test_ten_rows_on_a_full_server_start_as_chats_end_and_on_an_empty_one_several_at_once(self):
         full, said = self.night(5, .75)
         self.assertGreaterEqual(full[0][0], 10, 'one started before a chat ended: %s' % full)
-        self.assertEqual({count for _, count in full}, {1}, full)
-        self.assertIn('its processor is taken: work there took 3.8 of 4.0 cores', said)
+        self.assertLessEqual(max(count for _, count in full), 2, 'two only where two ended: %s' % full)
+        self.assertIn('the processor is full: 3.8 of 4.0 cores', said)
         empty, said = self.night(0, .3)
         self.assertEqual(empty[0], (0, 4), empty)
         self.assertLessEqual(empty[-1][0], 20, 'chats that wait for their model leave room for more: %s' % empty)
-        self.assertIn('4 just started', said)
+        self.assertIn('4.0 are promised', said)
 
     def test_a_pass_asks_once_whether_a_provider_is_at_its_stop(self):
         """31 Dec 2026: 21 of the 52 s of one check went into this question, asked anew for every row."""
@@ -647,23 +649,23 @@ class ProcessorTaken(unittest.TestCase):
     def test_what_a_wait_does_not_look_at(self):
         started = lambda **more: self.night(5, .75, **more)[0][0]  # noqa: E731
         self.assertEqual(started(priority='high'), (0, 10), 'number one waits for nobody')
-        self.assertEqual(started(others=[('cpu_taken_share', None)]), (0, 10), 'a machine that does not measure it')
+        self.assertEqual(started(others=[('cpu_taken_share', None), ('cpu_idle_percent', None)]), (0, 10), 'a machine that does not measure it')
         self.assertEqual(self.night(0, 0, others=[('cpu_taken_share', 1)], lasts=3)[0][0], (0, 1), 'no chat works there, so none would free it')
-        self.assertEqual(self.night(5, .25)[0][0], (0, 2), 'an idle reading of 0 with our nice checks in it holds nobody')
+        self.assertEqual(self.night(5, .25)[0][0], (0, 3), 'an idle reading of 0 with our nice checks in it holds nobody')
         box = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 4, 'ram_gib': 32}})
         load = {'cpu_taken_share': .9, 'active_workers': 3, 'active_worker_names': ['a', 'b', 'c']}
         held = [{'name': 'box', 'task': {'worker_name': name, 'priority': 'low'}} for name in ('b', 'c', 'gone')]
         self.assertIsNone(wq.alloc.processor_taken(box, load, {'priority': 'normal'}, held), 'two of the three do lower work')
-        self.assertIn('took 3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
-        # 31 Dec 05:44: a server that may use half of itself was full at 35 % of the whole, and one more would have started.
-        half = {'cpu_taken_share': .35, 'active_workers': 9, 'room': {'share': .5}}
-        self.assertIn('took 1.4 of 2.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
+        self.assertIn('3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
+        # A server that may use half of itself is full at 45 % of the whole.
+        half = {'cpu_taken_share': .46, 'active_workers': 9, 'room': {'share': .5}}
+        self.assertIn('1.8 of 4.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
         self.assertIsNone(wq.alloc.processor_taken(box, dict(half, room={'share': 1.0}), {'priority': 'normal'}, []))
 
 
 class FleetDispatch(unittest.TestCase):
     def test_cool_machine_claims_hot_or_unreachable_owner_followup(self):
-        for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
+        for hot in (None, dict(LOAD, load_per_core=5, cpu_idle_percent=2)):
             rows = [dict(row('fix tests', owner='box/t9'), agent='codex')]
             loads = {'mac': dict(LOAD), 'box': hot}
             fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))  # nobody works at it
@@ -1401,6 +1403,101 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(kept.get('asked_by'), asked.get('asked_by'), why + ': the row lost its caller')
             self.assertFalse({'asked_at', 'told_late'} & set(kept), why + ': a late message would still be owed')
 
+    def test_a_report_leaves_a_new_start_to_the_pass(self):
+        """31 Dec 2026: a report claimed the next row and printed its launch line into a chat that was compacted 49 s later; nobody started it."""
+        import scheduled_tasks
+        def queue(**extra):
+            wq.write([dict(self.row, state='running', worker='box/t3', to='box', label='done one', decision_id='d' * 32, started_at=1),
+                      dict(self.row, state='queued', worker=None, decision_id=None, label='free one', machine=None, **extra)])
+        for root, claimed in ((self.row['cwd'], False), ('', True)):   # no watch: nobody else would start it
+            queue()
+            out, asked = io.StringIO(), []
+            def ask():
+                with wq.queue_lock(wait=False):   # the pass it asks for must find the queue free
+                    asked.append(1)
+            with patch.object(scheduled_tasks, 'watched_root', return_value=root), patch.object(scheduled_tasks, 'ask_pass', side_effect=ask), \
+                    patch('worker_launch.checkout_origin', return_value='git@example.test:team/test.git'), patch('boundaries.origin', return_value='git@example.test:team/test.git'), \
+                    patch('sys.stdout', out):
+                self.assertEqual(wq.main(['report', '--worker', 'box/t3', '--status', 'done']), 0)
+            kept, = wq.alloc.read_parked()
+            self.assertEqual((kept['state'] == 'running', bool(kept.get('decision_id')), 'launch: ' in out.getvalue()), (claimed,) * 3, out.getvalue())
+            self.assertEqual(asked, [1])
+            if not claimed:
+                self.assertIn('stays queued', out.getvalue())
+                self.assertEqual(self.start_by_itself('after-report', clock=True)[1], ['box/t90'])
+
+    def test_a_report_still_hands_a_live_chat_its_own_work(self):
+        mine = dict(self.row, state='queued', worker=None, decision_id=None, label='follow-up', machine=None)
+        done = dict(self.row, state='running', worker='box/t3', to='box', label='done one', decision_id='d' * 32, started_at=1)
+        with patch('boundaries.origin', return_value='git@example.test:team/test.git'), patch('agent_roles.role_of', return_value='worker'):
+            lines, rows, _ = wq.apply_report([dict(done), dict(mine, owner='box/t3')], {}, 'box/t3', 'done', watched=self.row['cwd'])
+            self.assertTrue(lines[0].startswith('send: follow-up'), lines)
+            lines, rows, _ = wq.apply_report([dict(done), dict(mine, state='paused', worker='box/t4', machine='box', agent='codex')], {}, 'box/t3', 'done', watched=self.row['cwd'])
+            self.assertTrue(lines[0].startswith('resume: follow-up'), lines)
+            lines, rows, _ = wq.apply_report([dict(done), dict(mine, owner='box/t7')], {}, 'box/t3', 'done', watched=self.row['cwd'])
+            self.assertEqual((rows[0]['state'], 'owner' in rows[0]), ('queued', False), 'a row its worker cannot take is a new start')
+            for more in (dict(stalled_followup=True), dict(project_key='another/project')):   # no pass of this watch would start these
+                lines, rows, _ = wq.apply_report([dict(done), dict(mine, **more)], {}, 'box/t3', 'done', watched=self.row['cwd'])
+                self.assertTrue(lines[0].startswith('launch: follow-up'), (more, lines))
+            found, rows, _ = wq.findings([dict(mine)], {}, apply=True, active={}, watched=self.row['cwd'])
+            self.assertEqual((rows[0]['state'], [l for l in found if 'launch' in l], sum('stays queued' in l for l in found)), ('queued', [], 1), found)
+            for own, more in ((mine, 0), (dict(mine, owner='box/t3'), 1)):   # the message hook hands out by the same rule
+                lines, _, _ = wq.apply_report([dict(done), dict(own)], {}, 'box/t3', 'done', watched=self.row['cwd'], defer=True)
+                self.assertEqual(len(lines), more, lines)
+
+    def test_a_job_a_lead_wrote_starts_by_itself_and_reports_to_that_lead(self):
+        """31 Dec 2026: a job queued with its lead as owner was left out of every pass without a word, while two machines had room."""
+        import boundaries
+        mine = boundaries.profile_of('git@example.test:team/test.git', self.row['cwd'])
+        fleet = [dict(address=a, parent=p, name='', state='live', status='working', agent='claude-code', labels=dict(role=role, scope='project', profile=mine, **more)) for a, p, role, more in (
+            ('t1', None, 'orchestrator', {}), ('t10', 't1', 'sub-orchestrator', dict(area='checks')), ('t11', 't1', 'reviewer', {}), ('t12', 't10', 'worker', {}))]
+        roles = {t['address']: t['labels'] for t in fleet}
+        for n, (owner, starts, told) in enumerate((('t1', True, 't1'), ('t10 checks', True, 't10'), ('t11', True, None), ('orchestrator', True, None),
+                                                   ('t12', False, 't12'), ('t99', False, 't99'))):
+            row = dict(self.row, state='queued', worker=None, decision_id=None, label='lead row %d' % n, machine=None, owner=owner, discovery_hold=None)
+            wq.write([row])
+            with patch.dict(os.environ, AGENT_SEATS=json.dumps(fleet)), patch.object(wq.alloc, 'log_rows') as log:
+                result, started = self.start_by_itself('lead%d' % n, clock=True, terms=fleet, labels=roles, run=wq.cmd_reconcile)
+            kept, line = wq.alloc.read_parked()[0], next(r for c in log.call_args_list for r in c.args[0] if r.get('t') == 'queue-reconcile-result')
+            self.assertEqual(bool(started), starts, (owner, line))
+            if starts:
+                if told:
+                    self.assertEqual(self.asked_for[0].report_to['address'], told, owner)
+                self.assertNotIn('left_out', line)
+            else:
+                why = f'its owner {told} goes on with it'
+                self.assertEqual((line['left_out'], kept['left_out']), ({why: [row['label']]}, why), owner)
+                self.assertEqual(wq.left_out_line([kept]), f'LEFT OUT: 1: {why} ({row["label"]})')
+
+    def test_a_row_left_out_says_why_and_a_held_or_offered_one_does_not(self):
+        rows = [dict(label='held', discovery_hold='x', left_out='old'), dict(label='far', cwd='/b'), dict(label='mine', boundary='personal'), dict(label='old', stalled_followup=True),
+                dict(label='gone', source_id='p/ob/1'), dict(label='offered'), dict(label='runs', state='running')]
+        for r in rows:
+            r.setdefault('state', 'queued')
+        got = wq.left_out(rows, [rows[5]], lambda r: r.get('cwd') != '/b', 'work', set())
+        self.assertEqual(list(got.values()), [['far'], ['mine'], ['old'], ['gone']])
+        self.assertEqual([r['label'] for r in rows if 'left_out' in r], ['far', 'mine', 'old', 'gone'])
+        self.assertFalse(wq.left_out_line([]))
+
+    def test_whoever_waits_for_the_queue_says_so(self):
+        """31 Dec 2026: a `park` stood 25 s without a word while a pass held the queue."""
+        import threading
+        out, inside = io.StringIO(), []
+        def wait():
+            with wq.queue_lock():
+                inside.append(1)
+        with patch.object(wq, 'LOCK_TELL_S', .3), patch('sys.stderr', out):
+            with wq.queue_lock():
+                other = threading.Thread(target=wait)
+                other.start()
+                other.join(1)
+                self.assertEqual((inside, out.getvalue().count('waits until it is free')), ([], 1))
+            other.join(5)
+            said = out.getvalue()
+            with wq.queue_lock():
+                pass
+        self.assertEqual((inside, out.getvalue()), ([1], said), 'a free queue says nothing')
+
     def test_a_claim_launched_by_hand_goes_to_the_lead_of_its_area_too(self):
         import argparse
         seen, leads = [], {'subs': {}, 'tops': []}
@@ -1604,6 +1701,48 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertFalse(any(other.is_set() for other in there.values()), 'a round that may start nothing reads nothing')
         self.start_by_itself('together', labels={}, run=run)
         self.assertTrue(all(other.is_set() for other in there.values()))
+
+    def test_a_pass_picks_by_the_last_pull_requests_while_the_next_read_runs(self):
+        """31 Dec 2026: two rows waited ten minutes beside a free machine; every pass was cut while it waited for GitHub."""
+        import threading
+        read, seen = threading.Event(), []
+        def slow(*a, **k):
+            self.assertTrue(read.wait(20), 'the pass waited for the slow read')
+            return [dict(number=2)]
+        def discover(rows, root, project, boundary, prs, *a):
+            seen.append(prs)
+            read.set()
+            return [], []
+        args = argparse.Namespace(root=self.row['cwd'], session='s', event_id=None, pass_facts={}, check_snapshot=[])
+        with patch('worker_launch.repo_boundary', return_value='work'), patch.object(wq, 'quota_hold', return_value=False), patch.object(wq, 'paused', return_value=''), \
+                patch('worker_liveness.hc_json', return_value={'terminals': []}), patch.object(wq, 'terminal_labels', return_value={}), \
+                patch('obligations.collect', return_value=([], 0)), patch('obligations._ledger_text', return_value=''), patch.object(wq, 'read_folders'), \
+                patch.object(wq, 'hold_waiting', return_value={}), patch.object(wq, 'discover_event_work', side_effect=discover), \
+                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', return_value=[dict(number=1)]) as last:
+            wq.prepare_reconcile(args)
+            self.assertEqual((seen, args.check_snapshot), ([[dict(number=1)]], []), 'only a fresh read is evidence for the check')
+            self.assertEqual(args.pass_facts['prs'].result(), [dict(number=2)])
+            wq.prepare_reconcile(args)   # the next claim of the same drain has the new answer
+            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 1))
+
+    def test_the_last_pull_requests_count_for_three_minutes_and_only_when_the_read_was_good(self):
+        with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            for more, want in ((dict(ok=True, at=time.time() - 20), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
+                with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], **more)):
+                    self.assertEqual(wq.last_prs(d), want, more)
+
+    def test_a_cut_pass_says_where_it_stood(self):
+        def cut(args):
+            args.stage('history')
+            args.stage('pull requests')
+            raise wq.ReconcileDeadline()
+        with patch.object(wq, 'reconcile_event', side_effect=cut), patch.object(wq, 'tell_late'), patch.object(wq, 'check_window', return_value=None), \
+                patch.object(wq.alloc, 'log_rows') as log, redirect_out():
+            wq.cmd_reconcile(argparse.Namespace(event_id='e', session='s', json=True))
+        row = log.call_args.args[0][0]
+        self.assertIn('event deadline', row['held'])
+        self.assertEqual([name for name, _, _ in row['stages']], ['begin', 'history', 'pull requests'])
 
     def test_a_row_whose_work_waits_says_for_what(self):
         """31 Dec 2026: 30 rows said that their source was gone; 20 stood in the list of questions and 10 were open asks."""
@@ -2074,7 +2213,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(wq.main(['next','--machine','asus']),0)
                 before, = wq.alloc.read_parked()
                 self.assertEqual((before['to'],before['worker']),('asus',None))
-                loads.update(asus=dict(LOAD,load_per_core=2.25),vps=dict(LOAD,load_per_core=.55))
+                loads.update(asus=dict(LOAD,load_per_core=2.25,cpu_idle_percent=2),vps=dict(LOAD,load_per_core=.55))
                 argv = ['reconcile','--drain-capacity','--root',root,'--session','sid','--event-id','wake']
                 expected_name = wq.slug(before['label']) + '-' + before['decision_id'][:10]
                 with patch('worker_liveness.hc_json',return_value={'terminals':[{'name':expected_name}]}):
@@ -2084,7 +2223,15 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(wq.main(argv),0)
                 launch.assert_not_called()
                 wq.write([before])
-                self.assertEqual(wq.main(argv),0)
+                def unnamed(age_s):   # a terminal without a name, made this long before the claim
+                    return patch('worker_liveness.hc_json', return_value={'terminals': [dict(address='t9', agent='zsh', name=None,
+                        created_ms=None if age_s is None else int((before['started_at'] - age_s) * 1000))]})
+                for age_s in (-5, None):   # it can be this claim's worker: younger, or nobody can read its age
+                    with unnamed(age_s), patch.object(wq, 'terminal_labels', return_value=None):
+                        self.assertEqual(wq.main(argv),0)
+                    launch.assert_not_called()
+                with unnamed(3600):   # a lead that stood here before the claim is not its worker
+                    self.assertEqual(wq.main(argv),0)
             after, = wq.alloc.read_parked()
             self.assertEqual((after['decision_id'],after['worker']), (before['decision_id'],'vps/t4'),output.getvalue())
             launch.assert_called_once()

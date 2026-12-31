@@ -149,13 +149,12 @@ class RuntimeTests(unittest.TestCase):
     def configure_hook(self, event, handler, matcher='*'):
         self.write('settings.json', {'hooks': {event: [{'matcher': matcher, 'hooks': [handler]}]}})
 
-    def test_native_context_includes_complete_boundary_catalog_without_auth_values(self):
+    def test_native_context_names_the_resolver_in_one_line_of_its_boundary(self):
         self.remote = 'https://github.com/WorkOrg/project.git'
         self.manifest('work', match=['WorkOrg/'], boundary='work', connectors=[self.connector('work-route')])
         text = runtime.context(self.cwd)
-        self.assertIn('CONNECTOR CATALOG (work', text)
-        self.assertIn('work-route', text)
-        self.assertIn('verify live action', text)
+        self.assertEqual(len([line for line in text.splitlines() if line.startswith('Connectors (work boundary)') and 'resolve <capability>' in line]), 1)
+        self.assertNotIn('CONNECTOR CATALOG', text)
         self.assertNotIn('mcp.url', text)
 
     def test_remote_takes_precedence_over_directory_match(self):

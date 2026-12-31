@@ -51,13 +51,12 @@ Rules, in order (references/parallelization.md § Place tasks across machines):
    android-emulator); boundary (a personal task runs only on personal or shared machines, a work task
    on work, shared or personal machines unless `runs` narrows it); subscription (the machine holds a
    login of the task's agent whose boundary equals the task's: billing never crosses).
-2. No new work (start_refusal): the provider's own answer (`room`), and on Linux under MEMORY_EDGE_GIB available. Load, steal,
-   memory pressure and the number of agents never refuse: they only rank a machine (busy_reason).
-3. The machine that is done first takes it (bin/finish_time.py), from its measured speed (host_platform.cpu_rate), its load and the share its provider
-   lets it use now. High/live work takes the fastest core, a full machine too (CPU_WEIGHT). One nobody measured counts as the slowest and is named.
-   Within a tenth it is a tie: a worker before the orchestrator, a strong machine before a weak one, then the most headroom.
-4. No agent cap. A big job (job_size) counts double on a weak machine (strength < STRONG_STRENGTH); one short of memory, under a long steal or
-   with a no of its own takes work only when no other can (ranks_last).
+2. Strongest first (Simon, 31 Dec 2026: "use the machines in order of strongest to weakest"): by measured capacity (host_platform.cpu_rate), the next one
+   only when the stronger one is full. full_reason alone says what full is: the processor's measured use at 90 % of what we may use there, the machine's
+   own no, the system's own word that memory stalls, or no reading. Free GB and swap in use say nothing. One nobody measured counts as the slowest.
+3. The orchestrator's machine comes last: only when all others that can do the job are full, and while its processor is under 60 %.
+4. All full: the queue waits; a direct start and high work go to the strongest that refuses nothing (start_refusal). High work passes a full
+   processor, since its programs come first there (CPU_WEIGHT). When a machine would be done (bin/finish_time.py) is told, never the order.
 5. --count N places one at a time, adding each placement's expected load before the next. Each placement is
    reserved for RESERVE_MINUTES under a file lock, so two concurrent `place` calls never claim the same last slot (--dry-run reserves nothing).
 6. Each placement names the login to start the agent with (agent + boundary), so billing matches.
@@ -130,10 +129,9 @@ DEDICATED_HEAVY_JOB_GIB = 2.5
 # The machine he works at, kept quick for him: work any other machine can do waits for one and never starts there (Simon 2026-12-08:
 # "push as much as you can to the remote server"; 2026-12-31: "keep the MacBook usable and not pinned"). Number 1 takes it when no
 # server can start it now.
-KEPT_FOR_HIM = 'kept for Simon and for work that needs a Mac'
-BIG_ON_WEAK = 2         # a big job counts as twice as long on a weak machine: 7 kernel out-of-memory kills there on 22 Dec 2026
-PLAN_WORTH = 2          # a start waits up to twice as long for the plan with more left; past that, a machine without room is no gain
-STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-and-RAM score
+KEPT_FOR_HIM = 'comes last: kept for Simon while another machine has room'
+GETS_A_CORE = 0.8       # a program that starts gets this much of a core or more (cpu_turn): what fills the machine gives way to it. 31 Dec 2026: 0.85 to 1 on
+                        # Macs with idle cores, 0.2 to 0.67 on full ones
 KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
 # A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
 # through the one request channel (bin/data_broker.py DATA REQUEST), read-only, inside every existing gate.
@@ -1166,6 +1164,9 @@ ROUTE_PROBE = ['python3','-c', (
 )]
 
 
+ANSWERS_S = 20  # for the machine that is asked to say who it is, by each of its two ways
+
+
 def route_identity(machine, native, run, deadline):
     """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
     import shlex
@@ -1176,8 +1177,8 @@ def route_identity(machine, native, run, deadline):
         if native is None:
             argv = ROUTE_PROBE if machine.get('local') else ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
         else:
-            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
-        result = run_hc(argv,run,capture_output=True,text=True,timeout=min(remaining,6))
+            argv = ['hc','exec','--on',native,'--timeout',str(max(1,int(remaining)-1)),'--',*ROUTE_PROBE]
+        result = run_hc(argv,run,capture_output=True,text=True,timeout=remaining)
         pair = json.loads(result.stdout) if result.returncode==0 else None
         if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
                 and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
@@ -1202,11 +1203,12 @@ def herdr_name(machine, listing, run=None, identities=None):
     # One invocation (or registry sync transaction) owns this cache. A later placement
     # must observe fresh identity, including registered --via transports with opaque labels.
     cache = {} if identities is None else identities
-    deadline = time.monotonic()+7
+    began = time.monotonic()
     asleep = set(left_alone()) - {machine.get('herdr'), machine.get('name')}   # placing work elsewhere asks it nothing
     missing = [n for n in names if n not in cache and n not in asleep]
     with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
-        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        # The one work goes to gets time to answer under load (31 Dec 2026: 5 s and more at a load of 10, and no worker started there); a dead other one holds nobody up.
+        read = lambda native: route_identity(machine,native,run or subprocess.run,began+(ANSWERS_S if native in (None,want) else 6))
         ssh = pool.submit(read,None)
         cache.update(zip(missing,pool.map(read,missing)))
         expected = ssh.result()
@@ -1657,7 +1659,7 @@ def cpu_steal_fraction(load):
 
 
 def cpu_contention_reason(machine, load):
-    """CPU steal discounts throughput; a sustained unusable Linux sample ranks a machine last."""
+    """CPU steal discounts throughput; a sustained unusable Linux sample makes a machine full."""
     if (machine.get('audit') or {}).get('os') != 'linux':
         return None
     average = load.get('steal_percent')
@@ -1672,10 +1674,13 @@ def cpu_contention_reason(machine, load):
 
 
 def budget_reason(machine, load):
-    """Sustained unusable steal, and on a full-budget worker its unread or short memory: it ranks last."""
-    contention = cpu_contention_reason(machine, load)
-    if contention:
-        return contention
+    """Sustained unusable steal, and on a full-budget worker its unread or short memory."""
+    return cpu_contention_reason(machine, load) or unread_reason(machine, load) or (
+        thrash_reason(load, machine) if full_cpu_budget(machine) else None)
+
+
+def unread_reason(machine, load):
+    """What a full-budget worker's reading lacks, or None."""
     if full_cpu_budget(machine):
         if 'cpu_instant_percent' in load and load.get('cpu_instant_percent') is None:
             return 'full CPU budget: current CPU sample unavailable'
@@ -1684,7 +1689,6 @@ def budget_reason(machine, load):
             return 'full CPU budget: CPU steal sample unavailable; wait for a measured sample'
         if load.get('mem_available_gib') is None or load.get('swap_io_mib_s') is None:
             return 'full CPU budget: memory/swap sample unavailable; wait for a measured sample'
-        return thrash_reason(load, machine)
     return None
 
 
@@ -1698,7 +1702,7 @@ def load_counts_io(machine, load):
 
 
 def busy_reason(machine, load):
-    """Why a machine is no first choice now, or None: it ranks after the others (only start_refusal refuses).
+    """Why a machine is past its busy line, or None: a named one spills, a --quiet run waits. It refuses nothing (start_refusal), and full is full_reason.
     CPU idle now decides CPU when measured; the load average is only the fallback, because it lags on Linux and counts
     I/O-blocked threads on macOS."""
     budget = turns_away(load) or budget_reason(machine, load) or cpu_contention_reason(machine, load)
@@ -1721,7 +1725,7 @@ def busy_reason(machine, load):
 
 def start_refusal(machine, load):
     """Why no new work starts there now, or None: the provider's own answer, or the kernel's edge. Load, steal, memory pressure
-    and the number of agents only rank a machine (busy_reason): it shares itself."""
+    and the number of agents refuse nothing: it shares itself, and a full one (full_reason) comes after the others."""
     return turns_away(load) or memory_edge_reason(load, machine)
 
 
@@ -1737,7 +1741,17 @@ def stall_reason(load):
     return None
 
 
-HIS_SHARE = (4.0, 2.0)  # GiB and cores of the Mac he works at that lower work leaves free (Kubernetes' system-reserved)
+FULL, HIS_FULL = .90, .60  # share of the processor that work may take: on a machine for agents, on the Mac he works at
+
+
+def processor_full(cores, taken, coming=0, mine=1.0, his=False):
+    """Why a machine has no processor time left for one more start, or None. The processor is the first gauge (Simon, 31 Dec 2026: "when the Mac mini or other
+    machines have free CPU, then I think that's the metric you should be 1st judging by"); memory is only the brake (stall_reason).
+    `taken`: the cores in use now without our own background work, `coming`: what starts of a moment ago will still take, `mine`: the
+    share of the machine we may use (a provider's or a quota's)."""
+    line = (HIS_FULL if his else FULL) * mine * cores
+    return None if taken + coming < line else 'the processor is full: %.1f of %.1f cores are in use%s, the line is %.1f' % (
+        taken, cores, ' and %.1f are promised' % coming if coming else '', line)
 
 
 def his_mac(mac=None):
@@ -1749,14 +1763,11 @@ def his_mac(mac=None):
 
 
 def share_short(memory=None):
-    """Why our own upkeep (clean-up, repairs, learning) waits on the Mac he works at now, or None: it chokes, or his share is not free.
-    Never on another machine. AGENT_STEP_ASIDE=off (tests) switches it off."""
+    """Why our own upkeep (clean-up, repairs, learning) waits on the Mac he works at now, or None: the system says it chokes on memory. Upkeep runs in the
+    background class, so its processor time gives way by itself. Never on another machine. AGENT_STEP_ASIDE=off (tests) switches it off."""
     if memory is None and not his_mac() or os.environ.get('AGENT_STEP_ASIDE') == 'off':
         return None
-    memory = host_platform.memory_capacity() if memory is None else memory
-    free = memory.get('mem_available_gib')
-    return stall_reason(memory) or (
-        '%.1f GiB of memory are free, his share is %g' % (free, HIS_SHARE[0]) if free is not None and free < HIS_SHARE[0] else None)
+    return stall_reason(host_platform.memory_capacity() if memory is None else memory)
 
 
 MEMORY_EDGE_GIB = 1.0  # the one memory line that holds work: under it the Linux kernel would kill somebody's work
@@ -1774,8 +1785,8 @@ def memory_edge_reason(load, machine=None):
 
 
 def thrash_reason(load, machine=None):
-    """Why memory is short, or None. It ranks a machine after the others and starts the parking of idle chats
-    (bin/session_park.py); it refuses nothing (memory_edge_reason does). A Mac that states its pressure level is short at
+    """Why memory is short, or None. It starts the parking of idle chats (bin/session_park.py) and counts for the busy line;
+    it refuses nothing (memory_edge_reason does). A Mac that states its pressure level is short at
     critical only. Without a level (Linux, or a Mac level unread) the measured lines apply: PSI memory, swap paging,
     available RAM under the floor. Swap IN USE is never a reason on its own: both kernels leave
     old pages in swap for hours after a squeeze ends (2026-12-16: a 24 GiB Mac at 9.6/11 GiB swap, pressure normal,
@@ -1830,10 +1841,28 @@ def _cpu_used_share(machine, load):
     return load['load_per_core'] / limit
 
 
-def ranks_last(machine, load):
-    """Why a machine comes after every other, or None: its provider's no, processor time taken away for minutes, or short memory. How busy
-    its processor is keeps no work away: that is part of when work would be finished there (finish_times)."""
-    return turns_away(load) or budget_reason(machine, load) or stall_reason(load) or thrash_reason(load, machine)
+def full_reason(machine, load, task=None, held=()):
+    """Why a machine is full, so that the next one in the order gets the work, or None. The one place that says it (Simon, 31 Dec 2026: "the primary metric
+    you should be going by is probably the CPU ... the machines can manage their own RAM"): the processor, and as brakes the machine's own no and
+    the system's word that memory stalls. High work passes a full processor, but no taken simulator: no step is stopped for it."""
+    if not load:
+        return 'unreachable'
+    task = task or {}
+    why = turns_away(load) or memory_edge_reason(load, machine) or stall_reason(load) or cpu_contention_reason(machine, load) or unread_reason(machine, load)
+    if why or (load.get('memory_pressure_level') or 0) >= 4:
+        return why or 'macOS memory pressure critical'
+    taken = (load.get('heavy') or {}).get('sim_s') or 0 if task.get('kind') == 'ios' and urgent(task.get('priority')) else 0
+    return 'its simulator is taken for about %d more minutes' % (taken / 60) if taken > FRESH_S else processor_taken(machine, load, task, held)
+
+
+def slowest_core(machines):
+    """What a core of a machine nobody measured counts for."""
+    return min((s['capacity'] / m['audit']['hardware']['cores'] for m in machines if (s := cpu_speed(m))), default=1.0)
+
+
+def capacity_of(machine, unknown=1.0):
+    """What all its cores do together, as it measured itself: the order of the machines."""
+    return (cpu_speed(machine) or {'capacity': unknown * (machine['audit']['hardware'].get('cores') or 1)})['capacity']
 
 
 HANDOFF_SEED_S = 300  # commit + push a clean START, open the target space, pick up; replaced by the measured median
@@ -1854,9 +1883,7 @@ def expected_throughput(machine, load, unknown=1.0):
     reserved = load.get('reserved_workers', 0)
     worker_load = (workers if workers is not None else 0) + reserved
     free = max(0.0, cores * share - max(used, worker_load * SLOT_CORES))
-    if load.get('mem_available_gib') is not None:
-        free = min(free, max(0, load['mem_available_gib'] / SLOT_RAM_GIB))
-    capacity = (cpu_speed(machine) or {'capacity': unknown * cores})['capacity']
+    capacity = capacity_of(machine, unknown)
     return {'expected_throughput': capacity * free / cores * (1 - steal),
             'effective_capacity': capacity * share * (1 - steal), 'free_cores': free,
             'steal_discount': 1 - steal, 'active_workers': workers, 'reserved_workers': reserved,
@@ -1867,29 +1894,26 @@ FRESH_S = 300  # a chat that started less than this ago has not shown yet what i
 
 
 def processor_taken(machine, load, task, held):
-    """Why a start the queue makes by itself waits, or None. Simon, 31 Dec 2026: "not to do all of them at once and get choked up on all
-    machines". It fits when what the work there took lately (host_platform.cpu_taken_share: the average, without our nice checks), plus one
-    slot for each chat too young to have shown its need, leaves a slot for this one. Lower work does not hold it, and where no chat of
-    ours works nothing does: nobody's end would free that machine."""
-    share, working = load.get('cpu_taken_share'), load.get('active_workers') or 0
-    young = load.get('reserved_workers', 0) + load.get('fresh_workers', 0)
-    if share is None or not working + young or urgent(task.get('priority')) or task.get('succeeds_on') == machine['name']:
+    """Why the processor there is full for one more start, or None (processor_full): what the work there took lately (host_platform.cpu_taken_share: the
+    average, without our nice checks), plus one core for each chat too young to have shown its need. A Mac does not measure that share: there it is
+    what is not idle, and one place stays where a start gets its turn at once (GETS_A_CORE). Lower work does not count. High work passes, since its
+    programs come first there; on a Mac what nobody queued does not give way to it, and the turn says so."""
+    share, working, idle = load.get('cpu_taken_share'), load.get('active_workers') or 0, load.get('cpu_idle_percent')
+    booked, whole = load.get('reserved_workers', 0), machine['audit']['hardware']['cores']  # the share is measured on all of it, also where we may use only a part
+    young, his, mine = booked + load.get('fresh_workers', 0), is_orchestrator(machine), room(load).get('share') or 1.0
+    turn = load.get('cpu_turn')
+    if share is None and idle is None or task.get('succeeds_on') == machine['name']:
         return None
+    if urgent(task.get('priority')):
+        return 'a program that starts there gets %.0f%% of a core' % (100 * turn) if turn is not None and turn < GETS_A_CORE else None
     level, names = LEVEL_ORDER[task.get('priority') or 'normal'], load.get('active_worker_names') or ()
     lower = {(r.get('task') or {}).get('worker_name') for r in held if r['name'] == machine['name']
              and LEVEL_ORDER.get((r.get('task') or {}).get('priority') or 'normal', 1) > level} & set(names)
-    whole = machine['audit']['hardware']['cores']  # the share is measured on all of it, also where we may use only a part
-    cores, taken = whole * (room(load).get('share') or 1.0), whole * share * (1 - len(lower) / max(working, len(lower), 1))
-    if taken + (young + 1) * SLOT_CORES <= cores:
-        return None
-    return 'its processor is taken: work there took %.1f of %.1f cores%s; this starts by itself when one is free' % (
-        taken, cores, ' and %d just started' % young if young else '')
-
-
-def cpu_full(load):
-    """Whether the processor is taken now, on a machine that may be filled up too."""
-    idle = load.get('cpu_idle_percent')
-    return idle is not None and idle < thresholds()['busy_idle_percent']
+    # charge() took the booked ones off the idle share: they count once
+    taken = (whole * share if share is not None else max(0, whole * (1 - idle / 100) - booked * SLOT_CORES)) * (1 - len(lower) / max(working, len(lower), 1))
+    if share is None and not his and (turn or 0) >= GETS_A_CORE:
+        taken = min(taken, FULL * mine * whole - SLOT_CORES)
+    return processor_full(whole, taken, young * SLOT_CORES, mine, his)
 
 
 def saturated(machine, load):
@@ -2072,7 +2096,7 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
     """machines: registry entries; loads: name -> load dict or None (unreachable); held: the _held() rows (where
     high and low work runs now).
 
-    Returns {"placements": [...], "refused": {name: reason}, "busy": {name: reason}, "fallback": bool}.
+    Returns {"placements": [...], "refused": {name: reason}, "busy": {name: reason}, "saturated": bool}.
     """
     refused, busy, eligible, broker = {}, {}, [], {}
     for machine in machines:
@@ -2089,142 +2113,90 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
             continue
         eligible.append((machine, dict(load)))
         broker[machine['name']] = brokered
-    result = {'placements': [], 'refused': refused, 'busy': busy, 'fallback': False, 'saturated': False,
+    result = {'placements': [], 'refused': refused, 'busy': busy, 'saturated': False,
               'spilled_from': None, 'finish': {}}
     others = [m for m in machines if not is_orchestrator(m, machines) and (queue_row is None or not queue_fits(dict(queue_row, _not_now={}), m))
               and not hard_filter(m, task) and (loads.get(m['name']) is None or not needs_filter(m, task, machines, loads)[0])]
-    able = [m for m in others if loads.get(m['name']) and not start_refusal(m, loads[m['name']]) and not account_reason(loads[m['name']], task, m)
-            and not (task.get('kind') == 'ios' and ((loads[m['name']].get('heavy') or {}).get('sim_s') or stall_reason(loads[m['name']])))]
-    # Urgent phone work whose only other machine chokes or has its simulator taken: his Mac is asked too, and the one that is done first takes it.
-    kept = [m['name'] for m, _ in eligible if is_orchestrator(m, machines)
-            and (able if urgent(task.get('priority')) else others) and m['name'] not in (task.get('prefer'), task.get('succeeds_on'))]
-    for name in kept:
-        busy[name] = KEPT_FOR_HIM + ('' if any(loads.get(m['name']) for m in others) else
-                                     '; NO SERVER ANSWERS (%s), so this waits' % ', '.join(m['name'] for m in others))
-    eligible = [e for e in eligible if e[0]['name'] not in kept]
     if not eligible:
         return result
     result['unrated'] = {m['name']: why for m, _ in eligible if (why := unrated(m))}
-    slowest = min((s['capacity'] / m['audit']['hardware']['cores'] for m, _ in eligible if (s := cpu_speed(m))), default=1.0)
-    def capacity_of(machine):
-        return (cpu_speed(machine) or {'capacity': slowest * machine['audit']['hardware']['cores']})['capacity']
-    max_capacity = max(capacity_of(m) for m, _ in eligible)
-    max_ram = max(m['audit']['hardware']['ram_gib'] or 0 for m, _ in eligible) or 1
-    # Objective (Simon, 2026-12-24): "the load balancer ... needs to be just optimized towards the KPIs and it needs to
-    # be dynamic": among the machines with room, the one expected to finish first (bin/finish_time.py: its usual wait for a
-    # heavy step plus the run time there). Estimates within a tenth are the same: then a worker before the
-    # orchestrator, a strong machine before a weak one, then the most headroom.
-    # A busy processor leaves no machine out (Simon, 31 Dec 2026: "I wouldn't want you to limit our workloads because of a false
-    # positive conclusion"): its load is in that estimate, so the work goes where it is done first, full or not.
-    # The orchestrator is a candidate only for what no other machine can do (KEPT_FOR_HIM), and where he or a worker's successor names it.
-    # Tiers only name what was picked: 0 a strong worker, 1 a weak one, 2 the orchestrator, 3 a weak orchestrator for
-    # a big task; 5 ranks last (ranks_last): it takes work only when no other can.
+    slowest = slowest_core([m for m, _ in eligible])
+    # Simon, 31 Dec 2026: "we should use the machines in order of strongest to weakest. With the exception of the commanding top level orchestrator ...
+    # the last one to get work ... Unless all of the other remotes are capped out". Kubernetes: preferred node affinity by weight, MostAllocated, PreferNoSchedule.
     # Three task fields bend this (references/parallelization.md § Place tasks across machines):
     # prefer: Simon's placement word ("on remote", "on this machine") names the first choice, never a cap: it wins
     #   while under its busy line and spills to a machine under its own line once it is not (spilled_from).
-    # priority 'high': the fastest machine, a full one too: on Linux its programs get the processor before all others there
-    #   (CPU_WEIGHT), so other work's load does not count (finish_times). Of equally fast ones the one with a free processor.
-    # measure: a timing or performance run places like normal work on the least-loaded eligible machine and runs its
-    #   arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
+    # priority 'high': a taken processor is no full machine for it (full_reason).
+    # measure: a timing or performance run places like normal work and runs its arms INTERLEAVED (ab_plan), so shared load hits both arms alike; only --quiet (an absolute number, never an
     #   A/B) waits for a machine under its busy line. Its placement carries the load it ran at.
-    names = [m for m, _ in eligible]
     prefer, high = task.get('prefer'), urgent(task.get('priority'))
     quiet = task.get('measure') and task.get('quiet')  # an absolute number: only a machine under its busy line
+    live = dict(loads, **{m['name']: load for m, load in eligible})  # with what this call has placed so far
+
+    def kept(machine, load):
+        """Why the orchestrator's machine gets nothing, or None: another one has room, or it is over its own line. High work no other can start goes there at once."""
+        able = [m for m in others if live.get(m['name']) and not start_refusal(m, live[m['name']]) and not account_reason(live[m['name']], task, m)]
+        if any(not full_reason(m, live[m['name']], task, held) for m in able):
+            return KEPT_FOR_HIM
+        why = (able or not high) and (full_reason(machine, load, task, held) or processor_taken(machine, load, dict(task, priority='normal'), held))
+        return 'the others are full, and here ' + why if why else None
     for _ in range(count):
         ranked = []
         for machine, load in eligible:
-            if task.get('succeeds_on') == machine['name']:
-                load = unasked(load)  # it takes the place of a worker there
-            hw = machine['audit']['hardware']
-            lead = is_orchestrator(machine, names)
-            no = start_refusal(machine, load) or (not high and stall_reason(load)) or (
-                queue_row is not None and processor_taken(machine, load, task, held))
+            name, lead = machine['name'], is_orchestrator(machine, machines)
+            if task.get('succeeds_on') == name:
+                load, lead = unasked(load), False  # it takes the place of a worker there
+            full = full_reason(machine, load, task, held)
+            no = (lead and others and name != prefer and kept(machine, load)) or start_refusal(machine, load) or (
+                not high and stall_reason(load)) or account_reason(load, task, machine)  # free CPU without a free account starts a worker that must stop again
+            if not no and quiet and (why := busy_reason(machine, load)):
+                no = why + '; a --quiet timing run waits for a machine under its busy line'
+            if not no and queue_row is not None and not high and agents_held(machine, load):
+                no = full  # the queue waits for a chat to end; where none works nobody's end would free that machine
+            busy.pop(name, None)
+            if no or full:
+                busy[name] = no or full
             if no:
-                busy[machine['name']] = no
                 continue
-            spent = account_reason(load, task, machine)
-            if spent:  # free CPU without a free account starts a worker that must stop again
-                busy[machine['name']] = spent
-                continue
-            if quiet and (full := busy_reason(machine, load)):
-                busy[machine['name']] = full + '; a --quiet timing run waits for a machine under its busy line'
-                continue
-            capacity = capacity_of(machine)
-            strength = 0.5 * capacity / max_capacity + 0.5 * (hw['ram_gib'] or 0) / max_ram
-            strong = strength >= STRONG_STRENGTH
-            last = ranks_last(machine, load)
-            if last:
-                busy[machine['name']], tier = last, 5
-            else:
-                busy.pop(machine['name'], None)
-                tier = (2 if strong or task['size'] == 'small' else 3) if lead else (0 if strong else 1)
-            score = expected_throughput(machine, load, slowest)['expected_throughput'] / max_capacity
-            # Prefer usable memory and short run queues even when instantaneous CPU idle is high.
-            available = load.get('mem_available_gib')
-            if available is not None:
-                score *= 0.75 + 0.25 * min(1, max(0, available) / max_ram)
-            score /= 1 + max(0, load['load_per_core'])
-            ranked.append((tier, score, strength, machine, load))
+            score = expected_throughput(machine, load, slowest)['expected_throughput']
+            ranked.append((bool(full), bool(lead), -capacity_of(machine, slowest), -score, name, machine, load))
         if not ranked:
             break
-
-        finish = finish_times([(e[3], e[4]) for e in ranked], task, held)
-        roomy = [e for e in ranked if e[0] < 4]
-
-        def seconds(e):
-            return finish[e[3]['name']]['finish_s'] * (BIG_ON_WEAK if task['size'] == 'big' and e[2] < STRONG_STRENGTH else 1)
-        soonest = min(map(seconds, roomy), default=None)
-
-        def order(e):
-            tier, score, strength, machine, load = e
-            if tier >= 4:
-                return (tier, -score, -strength, machine['name'])
-            later = 0 if seconds(e) <= finish_time.NEAR * soonest else seconds(e)
-            return (0, later, high and cpu_full(load), is_orchestrator(machine, names), strength < STRONG_STRENGTH, -score, -strength, machine['name'])
-        under = [e for e in ranked if busy_reason(e[3], e[4]) is None]
-        pick = ([e for e in under if e[3]['name'] == prefer] or under or ranked) if prefer else ranked
-        selected_plan = {}
-        if not prefer and task.get('agent') in ('claude', 'codex'):
+        finish = finish_times([e[5:] for e in ranked], task, held)
+        first, selected_plan = min(ranked), {}
+        if named := [e for e in ranked if e[4] == prefer and not busy_reason(*e[5:])]:
+            first = named[0]
+        elif not prefer and task.get('agent') in ('claude', 'codex'):
             try:
                 import subscription_balance
                 provider = {'claude': 'anthropic', 'codex': 'openai'}[task['agent']]
                 def plan_offer(e):
-                    if task['agent'] == 'claude' and e[3].get('local'):
+                    if task['agent'] == 'claude' and e[5].get('local'):
                         import boundaries
                         if task.get('boundary') in boundaries.own_login_classes():
                             return {}  # this task uses its own folder, not the default meter in the machine probe
-                    return e[4].get('quota_plans') or {}
-                near = [e for e in roomy if seconds(e) <= PLAN_WORTH * soonest]
-                selected_plan = subscription_balance.placement_plan(provider, [plan_offer(e) for e in near])
-                matches = [e for e in near if selected_plan and subscription_balance.placement_matches(selected_plan, plan_offer(e))]
-                if matches:
-                    pick = matches  # the plan with more left until its reset gets every new start while one of its machines has room
-                else:
-                    selected_plan = {}
+                    return e[6].get('quota_plans') or {}
+                equal = [e for e in ranked if e[:2] == first[:2] and e[2] * finish_time.NEAR <= first[2]]  # the plan with more left decides among equally strong ones
+                selected_plan = subscription_balance.placement_plan(provider, [plan_offer(e) for e in equal])
+                matches = [e for e in equal if selected_plan and subscription_balance.placement_matches(selected_plan, plan_offer(e))]
+                first, selected_plan = (min(matches), selected_plan) if matches else (first, {})
             except Exception:
                 selected_plan = {}  # unknown plan preference does not erase an eligible machine
-        tier, score, strength, machine, load = min(pick, key=order)
+        full, lead, _, score, _, machine, load = first
         task['balance_plan'] = selected_plan
         if prefer and machine['name'] != prefer:
-            mine = [e for e in ranked if e[3]['name'] == prefer]
             result['spilled_from'] = prefer
-            result['spill_reason'] = (busy_reason(mine[0][3], mine[0][4]) if mine else
-                                      busy.get(prefer) or refused.get(prefer) or 'not registered')
-        if tier in (1, 3) and task['size'] != 'small':
-            result['fallback'] = True
-        if tier >= 4:
-            result['saturated'] = True
-        result['finish'] = {name: dict(row, room=name in {e[3]['name'] for e in ranked if e[0] < 4})
-                            for name, row in finish.items()}
+            result['spill_reason'] = next((busy_reason(*e[5:]) for e in ranked if e[4] == prefer), None) or busy.get(prefer) or refused.get(prefer) or 'not registered'
+        result['saturated'] = result['saturated'] or full
+        result['finish'] = {e[4]: dict(finish[e[4]], room=not e[0]) for e in ranked}
         result['placements'].append({'name': machine['name'], 'herdr': machine.get('herdr'),
-                                     'local': bool(machine.get('local')), 'score': round(score, 3),
-                                     'strength': round(strength, 3), 'cpu_speed': cpu_speed(machine),
-                                     'cpu_capacity': capacity_of(machine),
+                                     'local': bool(machine.get('local')), 'score': round(-score, 3), 'cpu_speed': cpu_speed(machine),
+                                     'cpu_capacity': capacity_of(machine, slowest),
                                      **expected_throughput(machine, load, slowest),
                                      'os': machine['audit'].get('os'),
                                      'load_per_core': load['load_per_core'],  # the live reading it was picked at
                                      'cpu_idle_percent': load.get('cpu_idle_percent'),
-                                     'orchestrator': is_orchestrator(machine, names), 'tier': tier,
+                                     'orchestrator': is_orchestrator(machine, machines), 'full': busy.get(machine['name']),
                                      'finish_s': finish[machine['name']]['finish_s'],
                                      'soonest_s': min((r['finish_s'] for r in result['finish'].values() if r['room']), default=None),
                                      'broker': broker.get(machine['name'], []),
@@ -2239,8 +2211,7 @@ def finish_times(entries, task, held=()):
     """bin/finish_time.py's estimate for (machine, load) pairs, from the same live readings the other rules use. A Mac's
     load average counts disk waits, so a Mac with measured idle CPU is judged on that idle CPU. High work waits only behind
     other high work: what else our queue runs there, and how long steps waited behind it, says nothing about its own time. On a Mac what nobody
-    queued does not give way to it, so there the measured turn counts (host_platform.cpu_turn). Where the memory a step takes is not free, the
-    part that is missing is swapped, and it takes as much longer."""
+    queued does not give way to it, so there the measured turn counts (host_platform.cpu_turn)."""
     facts, high = {}, urgent(task.get('priority'))
     for machine, load in entries:
         whole, speed = machine['audit']['hardware']['cores'], cpu_speed(machine) or {}
@@ -2251,18 +2222,17 @@ def finish_times(entries, task, held=()):
         if high:
             heavy = {k: v for k, v in heavy.items() if k not in ('wait_s', 'kinds')}
             used = sum(r['name'] == machine['name'] and urgent((r.get('task') or {}).get('priority')) for r in held)
-        need, free = finish_time.FIRST_NEED['simulator' if task.get('kind') == 'ios' else 'other'][0], load.get('mem_available_gib')
-        gets = (room(load).get('share') or 1) * (min(1, max(.1, free) / need) if free is not None else 1) * (load.get('cpu_turn') or 1 if high else 1)
+        gets = (room(load).get('share') or 1) * (load.get('cpu_turn') or 1 if high else 1)
         facts[machine['name']] = dict(heavy=heavy, single=speed.get('single'), cores=cores, used_cores=used, steal=1 - (1 - cpu_steal_fraction(load)) * gets)
     return finish_time.estimate(facts, task.get('kind') or 'general', task.get('size'))
 
 
 def suite_order(machines, loads, level='normal', held=()):
-    """The machines for a program that needs no login or tool (a config suite), the one that would finish first in front. One that
-    says no, is short of memory or gave no reading comes after the others and is still named: it takes what no other can."""
+    """The machines for a program that needs no login or tool (a config suite), in place()'s order. One that says no or gave no reading comes after the
+    others and is still named: it takes what no other can."""
     read = [(m, loads[m['name']]) for m in machines if loads.get(m['name'])]
-    finish = finish_times(read, {'priority': level}, held)
-    read.sort(key=lambda e: (start_refusal(*e) is not None, (budget_reason(*e) or thrash_reason(e[1], e[0])) is not None, finish[e[0]['name']]['finish_s']))
+    slowest = slowest_core([m for m, _ in read])
+    read.sort(key=lambda e: (start_refusal(*e) is not None, full_reason(*e, {'priority': level}, held) is not None, is_orchestrator(e[0], machines), -capacity_of(e[0], slowest)))
     return [m for m, _ in read] + [m for m in machines if not loads.get(m['name'])]
 
 
@@ -2276,8 +2246,8 @@ def priority_moves(machines, loads, held):
     moves = []
     for r in held:
         level, here = (r.get('task') or {}).get('priority'), by_name.get(r['name'])
-        if level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
-            continue
+        if r.get('job') or level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
+            continue  # a priority job (cmd_priority_job) belongs to its machine and names no boundary: place() died on it
         if urgent(level):
             if not busy_reason(here, loads[r['name']]):
                 continue
@@ -3881,9 +3851,7 @@ def cmd_place(args):
             print('move: %s work %s from %s to %s (should-move --priority %s, before any running handoff)' % (
                 mv['priority'], mv['label'] or '(unlabelled)', mv['from'], mv['to'], mv['priority']))
         if result.get('saturated'):
-            print('saturated: every eligible machine is short of memory or of processor time, so this runs on the one with the most room')
-        if result['fallback']:
-            print('fallback: a weak machine takes this big task, since a strong one would take over twice as long or can\'t take it')
+            print('saturated: every machine that can do this is full, so it runs on the strongest that refuses nothing')
         for name, row in sorted(result['finish'].items(), key=lambda kv: kv[1]['finish_s']):
             print('finish %s: about %d s (%d s wait, %d s run)' % (name, row['finish_s'], row['wait_s'], row['run_s']))
         for word in ('unrated', 'refused', 'busy'):
@@ -3927,14 +3895,9 @@ def local_processes():
 
 def balance_audit(machines, loads, processes, reservations=()):
     """Per machine: role, what it can run, live state; then every Linux-capable process on the orchestrator while a
-    worker with room would finish it no later (misplaced), and each queued reservation on the orchestrator such a worker
-    could take now."""
+    worker has room (misplaced), and each queued reservation on the orchestrator such a worker could take now."""
     rows, flags = [], []
-    finish = finish_times([(m, loads[m['name']]) for m in machines if m.get('audit') and loads.get(m['name'])], {})
-    lead_finish = min((finish[m['name']]['finish_s'] for m in machines if m['name'] in finish and is_orchestrator(m, machines)),
-                      default=float('inf'))
-    worker_room = [m['name'] for m in machines if m['name'] in finish and not is_orchestrator(m, machines)
-                   and not ranks_last(m, loads[m['name']]) and finish[m['name']]['finish_s'] <= finish_time.NEAR * lead_finish]
+    worker_room = [m['name'] for m in machines if m.get('audit') and not is_orchestrator(m, machines) and not full_reason(m, loads.get(m['name']))]
     for m in machines:
         a, load = m.get('audit') or {}, loads.get(m['name'])
         lead = is_orchestrator(m, machines)
@@ -3943,7 +3906,7 @@ def balance_audit(machines, loads, processes, reservations=()):
         elif thrash_reason(load, m):
             state = 'thrashing: ' + thrash_reason(load, m)
         else:
-            full = busy_reason(m, load) if lead else ranks_last(m, load)
+            full = busy_reason(m, load) if lead else full_reason(m, load)
             state = ('full: ' + full) if full else 'has room'
         caps = sorted(c for c, ok in (a.get('capabilities') or {}).items() if ok)
         inv = a.get('inventory') or {}
@@ -4390,7 +4353,7 @@ def load_snapshot(loads):
     fields = ('cores','load_per_core', 'load5_per_core', 'cpu_idle_percent', 'mem_available_gib', 'measured_mem_available_gib',
               'ram_sampled_at', 'reserved_workers',
               'active_workers', 'idle_workers', 'steal_percent', 'swap_io_mib_s', 'psi_memory_some10', 'memory_pressure_level',
-              'swap_used_percent', 'cpu_turn')
+              'swap_used_percent', 'cpu_turn', 'cpu_taken_share', 'fresh_workers', 'psi_memory_full10')
     return {name: {**{k: reading[k] for k in fields if k in reading}, **{k: v for k, v in room(reading).items() if k == 'share'}} if reading else None
             for name, reading in loads.items()}
 
@@ -4435,8 +4398,8 @@ def kick_cleanup(event='Wake'):
                                         'AGENT_HOST_LOAD_FIXTURE')):
         return None
     try:
-        return subprocess.Popen([sys.executable, str(Path(__file__).resolve().with_name('session-reaper.py')), 'fleet',
-                                 '--event', event], start_new_session=True, stdin=subprocess.DEVNULL,
+        return subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve().with_name('session-reaper.py')), 'fleet',
+                                                     '--event', event]), start_new_session=True, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
     except OSError:
         return None
@@ -4872,7 +4835,7 @@ def start_event_drainer(root, sid, directory):
     try:
         argv = [sys.executable, str(Path(__file__).resolve()), 'event', '--deliver', '--root', str(root),
                 '--session', sid]
-        subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart(argv), cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
                          env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1',
                                   AGENT_FLEET_CLOCK_EVENT='0'))
@@ -5180,7 +5143,7 @@ def main(argv=None):
     p.add_argument('--job', choices=('small', 'big'), help='declared execution size, retained by the queue')
     p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
     p.add_argument('--typed', default='', help="the id of the ask he typed that this row does: both are one row on the list (bin/priorities.py), and without --brief his words are the brief")
-    p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
+    p.add_argument('--owner', help='the hc address of the worker whose follow-up it is: the row waits for it. A lead here only gets the reports: the row starts by itself')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
     p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")

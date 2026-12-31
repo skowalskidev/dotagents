@@ -255,6 +255,23 @@ class PromptBudget(unittest.TestCase):
             release.touch()
             wait_for_refresh('pr-status', dict(cwd=str(self.project), session_id='pr-status'))
 
+    def test_nobody_waits_for_a_refresh_or_for_what_follows_the_answer(self):
+        """31 Dec 2026: ten to fifteen of these programs ran at the priority of the chat he types in."""
+        import host_platform
+        said = []
+        with patch.object(host_platform, "lower", side_effect=lambda: said.append("lowered")), \
+             patch.object(prompt_hook, "hand_over", side_effect=lambda *a: said.append("answered")):
+            prompt_hook.answered(self.payload, "out", "late")
+        self.assertEqual(said, ["answered", "lowered"])
+        argv = [sys.executable, "worker.py"]
+        self.assertEqual(prompt_hook._apart(argv), host_platform.apart(argv))
+        if sys.platform == "darwin":
+            prompt_hook.deferred_context("apart", self.payload, ["/bin/sh", "-c", "echo pri $(ps -o pri= -p $$)"], budget=60)
+            wait_for_refresh("apart", self.payload, timeout=90)
+            ready = prompt_hook._take(prompt_hook._directory("apart", self.payload))
+            said = json.loads(ready)["hookSpecificOutput"]["additionalContext"]
+            self.assertLessEqual(int(said.split()[1]), 20, "the worker gives way")
+
     def test_one_worker_per_producer_context_delivered_once(self):
         record = self.home / "launches"
         release = self.home / "release"
@@ -292,7 +309,7 @@ class PromptBudget(unittest.TestCase):
         def one_pass(then='', budget=10, **patched):
             with patch.multiple(prompt_hook, **(patched or dict(SAVE_PATIENCE=0))):
                 prompt_hook.deferred_context('lines', self.payload, [sys.executable, '-c', gives + then], budget=budget)
-            deadline, lock = time.monotonic() + 15, None
+            deadline, lock = time.monotonic() + 15 * prompt_hook.SLOWED, None
             while lock is None and time.monotonic() < deadline:  # the pass holds it until it has ended
                 time.sleep(.02)
                 lock = prompt_hook._locked(folder / 'worker.lock')

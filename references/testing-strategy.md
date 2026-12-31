@@ -1500,10 +1500,9 @@ touches native code. A row whose workflow `paths:` filter or job `if:` excludes 
 skipped with that reason. Fix every failure before the flip or enqueue, so CI confirms rather than
 discovers. Lease each heavy row through `local-capacity.py run --owner <session-id>-pr<n>`; its exit 75
 is a wait, never a pass or a skip. A failure in a test the change did not add or edit that passes
-when rerun alone is a load flake: record it by name with both results. Run the whole list again
-before every later push to a ready PR whose diff touches files any gate reads (a base-merge-only push
-takes the scoped pass below): a review fix that edits a test still owes the duplicate-code and
-dead-code gates, not only the suite it touched.
+when rerun alone is a load flake: record it by name with both results. A later push to a ready PR runs
+again only the gates that read a file it changed (a base-merge-only push takes the scoped pass below): a
+review fix that edits a test still owes the duplicate-code and dead-code gates, not only its suite.
 **DO let the pull request's own run on GitHub be the pass for whole test, type and build rows:** finish the work, commit, push once,
 get that one run as `references/git-pr-deploy.md` § CI runs on the finished build says and wait in the background. DON'T start an extra run there: its machines may be paid. Run here before the
 flip the rows GitHub skips, the quick static ones and the tests that name what you changed. TEST: 0 whole test rows run on both sides at one head, but to

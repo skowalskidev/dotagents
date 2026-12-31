@@ -242,8 +242,10 @@ merge time".
   list then passes locally in one pass on that head, on the base it was built on, and its last commit gets one full GitHub run: the draft's own
   run, else `gh pr ready <n>`. For whole test, type and build rows that run is the pass. A red run, or a later review fix, runs again. **Ready
   and green is not his word: a product PR waits for his `merge #N`.**
-- **Before his merge word main stays out,** for a run, a conflict, a migration number or BEHIND alike, and main moving starts no new pictures,
-  test run or review. Only a named stack parent the child needs, and code on main this PR's own work needs, come in. Check assembly with
+- **A finished PR rests until his `merge #N`:** nobody joins, tests, reads, films or rewrites it, but for an answer he or a reviewer asked
+  for on it, a fault found in it or a named dependency. Then once. A verdict or a green run stands until what it read changes, and then only
+  that is looked at.
+- **Before his merge word main stays out,** for a run, a conflict, a migration number or BEHIND alike. Only a named stack parent the child needs, and code on main this PR's own work needs, come in. Check assembly with
   `git merge-tree --write-tree --name-only origin/<default> HEAD`, which writes nothing. A conflicting PR gets its GitHub run after his word:
   hand it back as "ready, tested here, joins on your word".
 - **Until a repo's run on a draft takes the branch's own base:** where it refuses a branch without main's newest commit, the suites run on
@@ -309,10 +311,6 @@ its old parent’s updates unless the child still requires an identified depende
 **DON'T fold churn by rebasing or force-pushing a pushed branch** (§ Force-pushing a shared PR branch).
 GitHub's stacked PRs, Graphite, ghstack and Sapling restack by rebase; git-town defaults to merge.
 Allowing a rebase on a branch nobody has reviewed yet is Simon's call, not a default.
-NUMBER: at most 2 clean refresh merges per PR branch per day while its CI is green.
-TEST: `python3 ~/.agents/bin/refresh_merges.py audit --day <date> <branch>...` exits 0 for every
-PR branch the run touched (the fix for a 9-PR stack that gained 70 merge commits in one day, 5 clean
-parent re-merges per branch at every parent push, each restarting full CI).
 
 **DO bring the default branch into a stack through its bottom, when a reason above holds:** merge it into the bottom PR's
 branch, then each PR's branch into its child, in stack order, once per stack. A child merged with the default branch
@@ -408,9 +406,6 @@ a local command.
    Defects first).
 TEST: the hand-back names the install, the browser download, the applied-migration comparison, the
 `git status` result and the base sha the gate list was refreshed at.
-DO rewrite an open PR's body and re-shoot its evidence after a base merge that changes code it
-touches or renumbers a migration: `/sk:ship-pr` § Rewrite the body when the PR changes.
-
 ## Merging to the default branch — a general instruction is never a yes for a specific merge
 
 Simon's words, 2026-12-08: "wait i didn't tell you to merge them all".
@@ -936,7 +931,9 @@ merge, the large ones after it, with a rollback ([Google TAP](https://research.g
 - **After landing, once per batch:** the marshal (`bin/config_land_queue.py`) runs the whole suite on the newest sha beside the next landings: when
   nothing is queued, or when one waited 10 minutes. A red criterion runs once more alone, on a server or on GitHub, then on the range's base and at
   each landing, oldest first; only the landing that first fails it is undone, and only when main as it stands now fails it too: after a repair
-  that landed meanwhile there is nothing to undo. A timeout, a crash or an undo that conflicts keeps its landings on the
+  that landed meanwhile there is nothing to undo. Of a landing that joined several branches only the red one goes, and what stays gets its own whole
+  run at once; it all goes when that is red, the undo conflicts or no single branch is at fault. The undo says in words what is gone and what stays,
+  and the config lead hears by itself when a guard went with it. A timeout, a crash or an undo that conflicts keeps its landings on the
   list for the next run (three tries, then with the next landing). A criterion that was red before undoes nothing and stands
   as a repair item (`main:suite` in `bin/config_health.py`) until a full run passes. The verdicts: `<git-common-dir>/agent-config-postmerge.jsonl`.
 - **DO bring back every commit an automatic revert undid, not only the one its subject names:** `git log --no-merges --oneline <sha before>..<landed sha>`

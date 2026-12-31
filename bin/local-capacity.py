@@ -839,7 +839,7 @@ def start_status_reads():
         return
     from concurrent.futures import ThreadPoolExecutor
     pool = ThreadPoolExecutor(8)
-    EARLY["idle"] = pool.submit(sample_host)  # it measures for a second
+    EARLY["reading"] = pool.submit(host_reading)  # it measures for a second
     wanted = [(PROCESS_LIST, capacity_probe, 5)]
     if host_platform.has("ios-simulator"):
         wanted.append((SIMCTL_LIST, subprocess.run, 5))
@@ -970,9 +970,10 @@ def cpu_idle_percent():
         raise ProbeFailed("CPU probe failed (%s); defer heavy work" % detail) from exc
 
 
-def sample_host():
+def sample_host(credit=True):
     """One bounded probe set per decision; do not resample when evaluating an allowance.
-    (idle %, 1-minute load, cores, swap paging MiB/s or None) - paging is read over the iostat interval."""
+    (idle %, 1-minute load, cores, swap paging MiB/s or None) - paging is read over the iostat interval. `credit`: with what
+    macOS runs in the background counted as idle; a step's start counts that itself (used_by)."""
     if PRESSURE_FIXTURE is not None:
         swap = json.loads(PRESSURE_FIXTURE.read_text()).get("swap_mib_s")
         idle = cpu_idle_percent()
@@ -981,7 +982,7 @@ def sample_host():
         idle = host_platform.smoothed_idle(cpu_idle_percent())  # min(now, EWMA): a sustained recovery admits
         swap = host_platform.swap_rate_mib_s(pages, host_platform.swap_pages(), time.monotonic() - start)
     load, cores = simulator_pressure()
-    if PRESSURE_FIXTURE is None:
+    if credit and PRESSURE_FIXTURE is None:
         idle = min(100.0, idle + background_cpu_percent(cores))
     return idle, load, cores, swap
 
@@ -1506,16 +1507,13 @@ def my_level(owner, cwd=None, env=None):
 
 
 def second_simulator_fits(root, level):
-    """Whether one more simulator fits beside what runs, what that still has to take and his share. Only live and high work may ask."""
+    """Whether the machine has room for one more simulator beside what runs. Only live and high work may ask."""
     if ROOM_RANK[level] >= 2:
         return False
     import finish_time
-    import machine_allocator
+    reading = host_reading()
     with locked(root):
-        running = [r for r in rooms(root) if r["runs"]]
-    use, have = used_now(running), memory_now().get("mem_available_gib")
-    return have is not None and have - machine_allocator.HIS_SHARE[0] * machine_allocator.his_mac(load_counts_io()) - sum(
-        max(0, r["gib"] - use.get(r["pid"], (0,))[0]) for r in running) >= finish_time.need("simulator", root / "telemetry.jsonl")[0]
+        return bool(reading[0]) and not no_room(reading, [r for r in rooms(root) if r["runs"]], own=finish_time.FIRST_NEED["simulator"][1])
 
 
 def this_chat():
@@ -2876,18 +2874,52 @@ ROOM_PREFIX = "room-"  # one record per run that asks or runs, locked by its pro
 ROOM_RANK = {"live": 0, "high": 1, "normal": 2, "low": 3}
 LEVELS = list(ROOM_RANK)
 SAMPLE_SECONDS = 15
+SETTLES_S = 30  # what a step takes shows this long after its start (31 Dec 2026, five steps on the strongest machine: most of its memory within 15 to 30 s)
+BEHIND = 0  # in used_by: no step has this pid
 FIRST_STARTS_S = 15 * 60  # the first of the line on a server starts after this long whatever it says; on the Mac he works at its lead is told
 AGE_S = 3600  # and a run that waited this long counts one level higher, up to normal, so none waits for ever
 
 
+TICKS = [0.0, {}]  # Linux: when each program's own processor time was last read, and {pid: seconds}
+
+
+def spent():
+    """(the clock, {pid: processor seconds it has taken since it began}), from the kernel; nothing off Linux."""
+    took, tick = {}, os.sysconf("SC_CLK_TCK")
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rpartition(")")[2].split()
+            took[int(stat.parent.name)] = (int(fields[11]) + int(fields[12])) / tick
+        except (OSError, ValueError, IndexError):
+            continue  # it ended meanwhile
+    return time.monotonic(), took
+
+
+def cores_now():
+    """{pid: cores} since the reading host_reading() starts with, or over half a second; {} off Linux. There ps says a program's mean since it
+    began, so one that worked for an hour and rests now would count for hours (31 Dec 2026: 0.52 cores for the nice ones, 0.25 in truth)."""
+    if not PROC_STAT.exists():
+        return {}
+    began, before = TICKS  # held here: another thread's host_reading() may begin anew
+    if not .5 <= time.monotonic() - began <= 60:
+        TICKS[:] = began, before = spent()
+        time.sleep(.5)
+    now, took = spent()
+    return {pid: max(0.0, seconds - before.get(pid, 0)) / (now - began) for pid, seconds in took.items()}
+
+
 def used_by(pids, sims=None):
     """{pid: (GiB, cores)} that each program and all it started use now: no names, no arguments. {} when ps fails. `sims`, {pid: UDID}, adds
-    the programs of the simulator a run holds, which Apple's service starts: without them its memory counted as taken and as still to come."""
+    the programs of the simulator a run holds, which Apple's service starts: without them its memory counted as taken and as still to come.
+    BEHIND names the cores of all other programs that give way to work: our own checks (nice 19) and macOS's background class."""
     try:
-        listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,rss=,pcpu="], capture_output=True, text=True, timeout=5, check=False).stdout
-        rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100) for f in map(str.split, listed.splitlines()) if len(f) == 4}
+        listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,rss=,pcpu=,pri=,nice="], capture_output=True, text=True, timeout=5, check=False).stdout
+        rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100, int(f[4]) <= BACKGROUND_PRIORITY or f[5] != "-" and int(f[5]) >= LOW_NICE)  # "-": Linux's realtime threads
+                for f in map(str.split, listed.splitlines()) if len(f) == 6}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+    live = cores_now()
+    rows = {pid: (*row[:2], live.get(pid, 0) if live else row[2], row[3]) for pid, row in rows.items()}
     parents = {pid: row[0] for pid, row in rows.items()}
     trees = {top: family(top, parents) for top in pids}
     try:
@@ -2896,11 +2928,13 @@ def used_by(pids, sims=None):
                 trees[top].append(pid)
     except GateError:
         pass
-    return {top: tuple(sum(rows[pid][n] for pid in tree if pid in rows) for n in (1, 2)) for top, tree in trees.items()}
+    steps = {pid for tree in trees.values() for pid in tree}
+    return {BEHIND: (0, sum(row[2] for pid, row in rows.items() if row[3] and pid not in steps)),
+            **{top: tuple(sum(rows[pid][n] for pid in tree if pid in rows) for n in (1, 2)) for top, tree in trees.items()}}
 
 
 def used_now(running):
-    return used_by([r["pid"] for r in running], {r["pid"]: r["sim"] for r in running if r.get("sim")}) if running else {}
+    return used_by([r["pid"] for r in running], {r["pid"]: r["sim"] for r in running if r.get("sim")})
 
 
 def family(top, parents):
@@ -2949,7 +2983,7 @@ def rooms(root, own=None):
 def ask_room(root, kind, owner, gib=None, cores=None, step=None):
     """A run's own record. What it needs comes from measured runs of its very command (finish_time.need). When the same step waited until a
     moment ago and gave up or was killed, it takes that place in the line back. On the Mac he works at it asks for half the cores at most:
-    processor time can be shared, and a build that takes 6.8 of 8 would never fit beside his 2."""
+    processor time can be shared, and a build that takes 6.8 of 8 would never fit under his line."""
     import finish_time
     import machine_allocator
     asked, what = time.time(), "%s by %s" % (kind, owner)
@@ -2997,16 +3031,20 @@ def leave_room(room):
         os.close(room["fd"])  # of one that never started it stays: its place in the line (rooms)
 
 
-def room_reading(root, room):
-    """(memory reading, idle cores) for one decision, read before any lock. Number 1 needs none; a run alone here needs no idle time."""
-    if room["row"]["rank"] < 2:
-        return {}, None
-    alone = not load_counts_io() and all(path == room["path"] for path in Path(root).glob(ROOM_PREFIX + "*"))
+def host_reading():
+    """(memory reading, cores in use) of this machine; None for what can't be read."""
+    if PROC_STAT.exists():
+        TICKS[:] = spent()  # the same second as the reading below
     try:
-        idle = None if alone else sample_host()[0] / 100 * (os.cpu_count() or 1)
+        taken = (100 - sample_host(credit=False)[0]) / 100 * (os.cpu_count() or 1)
     except ProbeFailed:
-        idle = None
-    return memory_now(), idle
+        taken = None
+    return memory_now(), taken
+
+
+def room_reading(root, room):
+    """host_reading for one decision, read before any lock. Number 1 needs none."""
+    return host_reading() if room["row"]["rank"] >= 2 else ({}, None)
 
 
 def place(row, now):
@@ -3014,93 +3052,73 @@ def place(row, now):
     return (row["rank"] if row["rank"] < 2 else max(2, row["rank"] - int((now - row["asked"]) // AGE_S)), row["asked"])
 
 
-def room_left(reading, running, before, share, aside=()):
-    """[GiB, cores] one more step finds, None for what was not read: free now, less his share, what everyone before it in the line needs and
-    what the others that run still have to take."""
-    use, (memory, idle) = used_now(running), reading
-    idle = None if idle is None else idle + sum(use.get(pid, (0, 0))[1] for pid in aside)
-    return [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
-        max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running if not (n and r["pid"] in aside))
-        for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
+def quota_share():
+    """0..1: the part of this machine's processor that our programs may use here, a systemd CPUQuota read from the kernel; 1 without one."""
+    try:
+        quota, period = Path("/sys/fs/cgroup/user.slice/user-%d.slice/cpu.max" % os.getuid()).read_text().split()
+        return min(1.0, int(quota) / int(period) / (os.cpu_count() or 1))
+    except (OSError, ValueError):  # "max", or no such file
+        return 1.0
 
 
-def room_text(free):
-    return " and ".join("%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores")))
-
-
-def his_share():
+def no_room(reading, running, before=(), rank=2, own=0, peak=0):
+    """Why one more step doesn't start now, or None. The processor decides: what is in use, what the steps that started in the last SETTLES_S will
+    still take, and what those before it in the line take. A machine for agents is filled up to its line; the Mac he works at stays under it with
+    this step's `own` cores too. Memory is only the brake, by the system's own word (stall_reason); free memory decides nothing. Steps that start
+    together choke a machine before it can say so: until theirs shows, their learned peaks and this one's must fit into the whole machine."""
     import machine_allocator
-    return machine_allocator.HIS_SHARE if machine_allocator.his_mac(load_counts_io()) else (0, 0)
+    (memory, taken), use, now = reading, used_now(running), time.time()
+    young = [r for r in running if now - r.get("since", 0) < SETTLES_S]
+    peaks, coming = sum(r["gib"] for r in young), sum(max(0, r["cores"] - use.get(r["pid"], (0, 0))[1]) for r in young)
+    why = machine_allocator.stall_reason(memory)
+    if not why and young and peaks + peak > (memory.get("ram_gib") or math.inf):
+        why = "with this one, what started in the last %d s may take %.1f GiB, more memory than the whole machine has" % (SETTLES_S, peaks + peak)
+    if why or taken is None:
+        return why
+    gives_way = [r["pid"] for r in running if r.get("yields") and r["rank"] > rank]  # lower steps in the background class (GivesWay)
+    taken -= sum(use.get(pid, (0, 0))[1] for pid in (BEHIND, *gives_way))
+    his = machine_allocator.his_mac(load_counts_io())
+    coming += sum(r["cores"] for r in before) + his * own
+    return machine_allocator.processor_full(os.cpu_count() or 1, max(0, taken), coming, quota_share(), his)
 
 
 def room_now(root):
-    """What a step of no known kind would find if it started now, for `status`: "free" beside a number said nothing about room, and on 31 Dec
-    2026 it stood there at a load of 381."""
-    import machine_allocator
+    """Whether a step would find room now, for `status`: "free" beside a number said nothing about it, and on 31 Dec 2026 it stood there at a load of 381."""
     with locked(root):
         others = rooms(root)
-    waiting, memory = [r for r in others if not r["runs"] and not r.get("waits")], memory_now()
-    try:
-        early = EARLY.pop("idle", None)
-        idle = (early.result() if early else sample_host())[0] / 100 * (os.cpu_count() or 1)
-    except ProbeFailed:
-        idle = None
-    share, need = his_share(), ask_room(root, "other", "status")["row"]
-    free = room_left((memory, idle), [r for r in others if r["runs"]], waiting, share)
-    stalled = machine_allocator.stall_reason(memory)
-    fits = not stalled and all(have is None or have >= need[key] for key, have in zip(("gib", "cores"), free))
-    said = room_text(free) + (" beside Simon's share" if any(share) else "")
-    said = "free: " + said if fits else "no room now: %s; `run` waits for its turn by itself" % (stalled or "only " + said)
-    return said + (", %d waiting" % len(waiting) if waiting else "")
+    waiting = [r for r in others if not r["runs"] and not r.get("waits")]
+    early = EARLY.pop("reading", None)
+    why = no_room(early.result() if early else host_reading(), [r for r in others if r["runs"]])
+    return ("no room now: %s; `run` waits for its turn by itself" % why if why else "free") + (", %d waiting" % len(waiting) if waiting else "")
 
 
 def take_room(root, room, reading):
-    """Start this run or raise Busy: as Kubernetes, Slurm and Nomad do, it keeps what it needs free from the moment it starts, because
-    the load of a start shows only later (31 Dec 2026: three heavy starts within seconds, load 718). It starts when its need fits
-    beside what runs, what the others that run still have to take, what everyone before it in the line needs, so small runs
-    never slip past a big one, and on a Mac his share. While the kernel says the machine chokes nothing but number 1 starts. Every run
-    starts in the end: number 1 at once, the first of the line on a server when nothing else runs, and waiting makes a run first (AGE_S).
-    On the Mac he works at time alone starts nothing (31 Dec 2026, 04:52: a simulator that started after 15 minutes with nothing free
-    took the load from 130 to 576 while he sat there): room is made (run_command), and its lead is told. After those 15 minutes the ones
-    behind it no longer wait for it there: what fits beside his share goes on. Call under `locked`."""
+    """Start this run or raise Busy: while the processor has room for it (no_room) and never past one before it in the line. A start's load
+    shows only later (31 Dec 2026: three heavy starts within seconds, load 718), so what it needs counts from the moment it starts. While the kernel
+    says the machine chokes nothing but number 1 starts. Every run starts in the end: number 1 at once, the first of the line on a server when
+    nothing else runs, and waiting makes a run first (AGE_S). On the Mac he works at time alone starts nothing (31 Dec 2026, 04:52: a
+    simulator that started after 15 minutes with nothing free took the load from 130 to 576 while he sat there): room is made (run_command), and
+    its lead is told; the ones behind it no longer wait for it then. Call under `locked`."""
     import machine_allocator
-    row, memory, now = room["row"], reading[0], time.time()
+    row, now, why = room["row"], time.time(), None
     others = rooms(root, room["path"])
-    why, memory_short, share = None, True, his_share()
+    his = machine_allocator.his_mac(load_counts_io())
     before = [r for r in others if not r["runs"] and not r.get("waits") and place(r, now) < place(row, now)
-              and not (any(share) and now - r["asked"] >= FIRST_STARTS_S)]
+              and not (his and now - r["asked"] >= FIRST_STARTS_S)]
     running = [r for r in others if r["runs"]]
-    if row["rank"] >= 2 and (running or before or any(share) or now - row["asked"] < FIRST_STARTS_S):
-        why = machine_allocator.stall_reason(memory)
-        if not why and (running or before or any(share)):
-            aside = [r["pid"] for r in running if r.get("yields") and r["rank"] > row["rank"]]  # in the background class (GivesWay): its cores are free for this one
-            free = room_left(reading, running, before, share, aside)
-            memory_short = free[0] is not None and free[0] < row["gib"]
-            if memory_short or free[1] is not None and free[1] < row["cores"]:
-                why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", room_text(free))
-    row.update(runs=not why, waits="")
+    if row["rank"] >= 2:
+        if running or before or his:
+            why = no_room(reading, running, before, row["rank"], row["cores"], row["gib"])
+        elif now - row["asked"] < FIRST_STARTS_S:
+            why = machine_allocator.stall_reason(reading[0])
+    row.update(runs=not why, waits="", since=now)
     write_room(room)
     if why:
         names = ["; %s: %s" % (word, ", ".join(r["what"] for r in sorted(rows, key=lambda r: place(r, now))))
                  for word, rows in (("before it", before), ("running", running)) if rows]
         busy = cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:])
-        busy.heads, busy.memory = not before, memory_short and not before  # only then does a parked chat help this one
+        busy.heads, busy.memory = not before, "memory" in why and not before  # only then does a parked chat help this one
         raise busy.waiting("slot")
-
-
-def hold_what_it_takes(root, metrics):
-    """After five minutes a run keeps free the most it has taken so far, no longer all it asked for: on 31 Dec 2026 one kept 2.5 GiB and two
-    cores for 17 minutes and used none, and a test waited for them. When it takes more later, that counts again, up to what it asked."""
-    room = metrics["room"]
-    asked = metrics.setdefault("asked", {key: room["row"][key] for key in ("gib", "cores")})
-    holds = {key: round(min(need, metrics.get(key, 0)), 1) for key, need in asked.items()}
-    if any(room["row"][key] != value for key, value in holds.items()):
-        room["row"].update(holds)
-        try:
-            with locked(root):
-                write_room(room)
-        except GateError:
-            pass  # written at the next sample or look
 
 
 def drop_hold(root, token):
@@ -3743,10 +3761,10 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             deadline, metrics["yielded"] = deadline + yielded, metrics.get("yielded", 0) + yielded
             if time.monotonic() >= sample:
                 sample = time.monotonic() + SAMPLE_SECONDS
-                took = used_by([os.getpid()]).get(os.getpid(), (0, 0))
-                metrics["gib"], metrics["cores"] = (max(metrics.get(key, 0), now) for key, now in zip(("gib", "cores"), took))
-                if time.monotonic() - metrics["start"] >= WAIT_SECONDS:
-                    hold_what_it_takes(root, metrics)
+                took = used_by([os.getpid()]).get(os.getpid())
+                if took:
+                    metrics["gib"], metrics["cores"] = (max(metrics.get(key, 0), now) for key, now in zip(("gib", "cores"), took))
+                    metrics["samples"] = metrics.get("samples", 0) + 1
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
                 interrupted[0] = signal.SIGTERM
@@ -3969,13 +3987,15 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
 
 
 def step_use(metrics):
-    """{gib, cores} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step."""
+    """{gib, cores, samples} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step.
+    A long one that no sample could read has no gib, so nobody learns from it (finish_time.need)."""
     if "start" not in metrics:
         return {}
+    took, samples = time.monotonic() - metrics["start"], metrics.get("samples", 0)
     done = usage_of.getrusage(usage_of.RUSAGE_CHILDREN)
     biggest = done.ru_maxrss / (1024 ** 3 if sys.platform == "darwin" else 1024 ** 2)
-    return {"gib": round(max(metrics.get("gib", 0), biggest), 2),
-            "cores": round((done.ru_utime + done.ru_stime) / max(.1, time.monotonic() - metrics["start"]), 2)}
+    return {**({"gib": round(max(metrics.get("gib", 0), biggest), 2)} if samples or took < 2 * SAMPLE_SECONDS else {}),
+            "cores": round((done.ru_utime + done.ru_stime) / max(.1, took), 2), "samples": samples}
 
 
 def step_words(command, owner):

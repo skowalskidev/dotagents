@@ -49,7 +49,7 @@ iteration of the PR. Record it ONCE with `python3 ~/.agents/bin/pr-evidence.py e
 <owner/name> --pr <n> --apply` (the first parent of the PR's oldest commit, written as `<!-- evidence-base:
 <sha> -->` in the body). Shoot BEFORE screenshots and the BEFORE side of the video from a local production
 build at that commit ONCE, keep the raw takes, and reuse them on every later iteration, rebase or merge of
-main into the branch; only AFTER is retaken at each new head. Pass `--before-sha <evidence-base>
+main into the branch; AFTER is retaken only for a surface a later commit changed. Pass `--before-sha <evidence-base>
 --evidence-base <evidence-base>` to `pr-evidence.py shots|video|compare`, which refuse any other BEFORE and
 any PR commit.
 DO re-pin (`evidence-base --repin <new base sha> --apply`) and re-shoot BEFORE only when a main change
@@ -88,11 +88,8 @@ captured UI after publication. Finish the new work, then replace stale points on
 unchanged points only with recorded source/fixture equivalence and their original provenance; never
 relabel an old capture as newly captured. Reconcile all visible points against the final diff before
 publishing (e.g. a later color correction invalidates the earlier image of that control).
-DO re-shoot EVERY AFTER point at the new head, with no reuse proof, when a handed-back PR's behaviour or
-base moves (requested changes land, a base merge changes code it touches, a migration is renumbered,
-scope moves). BEFORE stays the recorded evidence-base; re-shoot it only when the main change altered a
-captured surface (§ BEFORE is the PR's original base). The body rewrite and its trigger: `/sk:ship-pr`
-§ Rewrite the body when the PR changes.
+DO re-shoot at a new head only the AFTER points whose surface changed; the rest carry with the head
+they were shot on. The body rewrite and its trigger: `/sk:ship-pr` § Rewrite the body when the PR changes.
 TEST: every current AFTER point has final-source capture proof or explicit unchanged-point reuse proof;
 zero points depict a superseded state as the current result.
 

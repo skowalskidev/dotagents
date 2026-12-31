@@ -441,7 +441,7 @@ CRITERIA: list[tuple[str, str]] = [
      "The SessionEnd retro logger writes one JSON line and does nothing else: silent when nothing "
      "triggered, silent when the transcript is missing, no stdout ever, and nothing written outside "
      "~/.agents/logs/. It runs unattended with no provenance gate, so the moment it ACTS it becomes "
-     "the thing rules/security.md forbids. Same detect-and-report contract as orphan-worker-sweep.sh."),
+     "the thing rules/security.md forbids."),
     ("metrics-criticality-tags-name-real-parts",
      "Every part tagged safety or stub in part_criticality.py names a real file, so a renamed or "
      "removed part cannot leave a stale tag that silently exempts the wrong thing from the dead bar."),
@@ -1494,8 +1494,8 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         e.update(CLAUDE_PROJECT_DIR=str(web), FAKE_NATIVE_STATE="held")
         held = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                               text=True, capture_output=True, cwd=web, env=e)
-        check("holder=other" in held.stdout,
-              "A held lease was hidden from a session with no native project.")
+        check("heavy builds and simulators" not in held.stdout,
+              "A session with no native project received the build slots.")
         e["FAKE_NATIVE_STATE"] = "hot"
         hot = subprocess.run(["bash", str(ROOT / "hooks" / "port-registry-sweep.sh")],
                              text=True, capture_output=True, cwd=web, env=e)
@@ -2011,6 +2011,8 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
             tool = case["tool"]
             if matcher is None:
                 hit = True  # no matcher = fires for every event of this type
+            elif case["event"] == "SessionStart":
+                hit = re.search(matcher, case.get("source", "startup")) is not None
             elif tool is None:
                 hit = False
             else:
@@ -2990,9 +2992,9 @@ def check_automatic_config_repair_lifecycle() -> None:
                                     text=True, capture_output=True, timeout=10)
             assert result.returncode == 0, result.stderr
             return result.stdout.strip()
-        def context():
+        def context(source='startup'):
             result = subprocess.run(['bash', str(hook)], env=env, capture_output=True,
-                                    text=True, timeout=10)
+                                    text=True, timeout=10, input=json.dumps({'source': source}))
             check(result.returncode == 0, 'SessionStart repair hook failed: ' + result.stderr)
             output = result.stdout.strip()
             if output.startswith('{'):
@@ -3010,6 +3012,7 @@ def check_automatic_config_repair_lifecycle() -> None:
         clean = context()
         check('own-config repairs are yours to land' in clean, 'Clean sessions do not hear who lands a config repair')
         check('OUT OF SYNC' not in clean, 'Clean config incorrectly reported dirty')
+        check(context('compact') == '', 'A compaction brought the config state again')
         worker = subprocess.run(['bash', str(hook)], env={**env, 'AGENT_DELEGATED_WORKER': '1'},
                                 capture_output=True, text=True, timeout=10)
         check(worker.returncode == 0 and worker.stdout.strip() == '',
@@ -3239,7 +3242,7 @@ def check_session_state_parts_pass_their_own_tests() -> None:
     check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
     for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
                  "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
-                 "bin/noticed.test.py", "bin/asked_questions.test.py", "bin/overview.test.py", "bin/priorities.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
+                 "bin/noticed.test.py", "bin/asked_questions.test.py", "bin/daily_list.test.py", "bin/overview.test.py", "bin/priorities.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
                  "bin/scenario_preconditions.test.py", "hooks/link-display.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
@@ -3893,23 +3896,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
         check(set(signals.read_text().splitlines()) == {"-TERM 71001", "-TERM 71006"},
               "Initial signals and rescan must preserve agent roots and their children while clearing eligible framework families")
         state.unlink(missing_ok=True)
-        home_bin = fixture / ".agents/bin"
-        home_bin.mkdir(parents=True)
-        (home_bin / "kill-orphan-workers.sh").symlink_to(killer)
         previous_signals = signals.read_text()
-        sweep = ROOT / "hooks/orphan-worker-sweep.sh"
-        check(run(["bash", str(sweep)], env=env).stdout.strip() == "",
-              "The synchronous start hook ran the slow detector instead of printing the cached report")
-        run(["bash", str(sweep), "--refresh"], env=env)  # the async SessionStart hook writes the cache
-        result = run(["bash", str(sweep)], env=env)
-        check(result.returncode == 0 and sentinel not in result.stdout + result.stderr
-              and "71001" in result.stdout and "eligible framework candidate" in result.stdout
-              and "retained; owner not proven ended" in result.stdout
-              and "CLEAR THESE NOW" not in result.stdout and signals.read_text() == previous_signals,
-              "Session-start report must distinguish retained agents, hide arguments and remain read-only")
-        worker = run(["bash", str(sweep)], env={**env, "AGENT_DELEGATED_WORKER": "1"})
-        check(worker.returncode == 0 and worker.stdout.strip() == "",
-              "A delegated worker received the orphan report its supervisor owns")
         rows.write_text("\n".join(line for line in fixture_rows.splitlines()
                                   if line.split()[0] in {"71004", "71007", "71008", "71009", "71010", "71011"}) + "\n")
         result = run(["bash", str(killer)], env=env)
@@ -4123,6 +4110,9 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         got = changed_checks({}, before, new)
         check(got == want, f'{what} changed in the suite file must select {want}, not {got}')
     check(changed_checks({}, None, before) is None, 'an unreadable old suite file must select every criterion')
+    with patch.dict(os.environ, AGENT_CONFIG_SUITE_BEFORE='no-such-commit-here'), patch.object(subprocess, 'run', wraps=subprocess.run) as asked:
+        suite_before()
+    check(asked.call_args_list[0].args[0][-1] == 'no-such-commit-here', 'a landing names the main this file is compared with')
     lists = before.replace('def check_a_one(): helper()', 'def check_a_one(): return CRITERIA')
     got = changed_checks({}, lists, lists.replace(', ("b-two", "two")', '').replace('def check_b_two(): pass\n', ''))
     check(got == {'a-one'}, f'a check that reads the whole list must run when a criterion leaves it: {got}')
@@ -4768,9 +4758,9 @@ SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
 
 def suite_before() -> str | None:
-    """This file as it stands on main where this branch left it, or None when Git can't say."""
+    """This file as it stands on main where this branch left it (or on the commit a landing names), or None when Git can't say."""
     path = Path(__file__).resolve()
-    for main in ("origin/main", "main"):
+    for main in (os.environ.get("AGENT_CONFIG_SUITE_BEFORE") or "origin/main", "main"):
         base = subprocess.run(["git", "-C", str(path.parent), "merge-base", "HEAD", main], capture_output=True, text=True)
         if base.returncode == 0 and base.stdout.strip():
             old = subprocess.run(["git", "-C", str(path.parent), "show", f"{base.stdout.strip()}:./{path.name}"], capture_output=True, text=True)

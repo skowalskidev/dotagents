@@ -228,12 +228,13 @@ automatically anytime it can for any task".
 Improve placement speed only while ask coverage and result quality hold. [KPI priorities](../KPIS.md)
 
 DO read Linux CPU through the shared averaged probe in `references/machine-monitoring.md`.
-DO keep the Mac he works at quick for him (Simon 31 Dec 2026: "keep the MacBook usable and not pinned"): what any server can do never
-starts there (`KEPT_FOR_HIM`), it waits for one, and says so when no server answers. The Mac takes what needs a Mac or a login only it
-has, what he names it for, and number 1 when no server can start it.
-DON'T hold a start for the load or the number of agents on a server: it shares its processor itself (Simon 30 Dec 2026).
-Both only rank it. A machine whose kernel says it chokes on memory (`stall_reason`) takes number 1 only. A big job (a local stack, browser run, emulator or whole suite, read from its brief by `job_size`) goes to
-the weak machine only when no strong one can take it. DO declare execution size with `worker_launch.py --job small|big`
+**Strongest first** (Simon, 31 Dec 2026: "use the machines in order of strongest to weakest", the orchestrator's "the last one to get work", "unless all of
+the other remotes are capped out"): among the machines that can do the job, the one with the highest measured capacity takes it until it is full, then
+the next; the orchestrator's comes last, for ordinary work only when all others are full. The processor is the gauge (his words: "the primary metric"): full is 90 % of what we may use
+there, on the Mac he works at 60 % (`FULL`, `HIS_FULL`); memory brakes only by the system's own word (`stall_reason`, the kernel's edge). `full_reason` alone says it.
+When all are full the queue waits, a direct start goes to the strongest that refuses nothing, and high work passes a full processor. The Mac also takes
+what needs a Mac or a login only it has and what he names it for.
+DO declare execution size with `worker_launch.py --job small|big`
 and retain it with `machine_allocator.py park --job small|big`; the stated size wins. Without it,
 `job_size` keeps its conservative text rule; a suite counts only when the brief assigns it here. A small label never bypasses a heavy-step or stack lease.
 A headroom wait names elapsed seconds without changing admission. DO name the native operation or
@@ -249,8 +250,7 @@ split slice; the local heavy-step gate (`bin/local-capacity.py`, `references/dev
 DO run `machine_allocator.py rebalance --event wake` on session start, resume and every orchestrator
 wake, and `--event dispatch` before re-dispatching work to an existing owner. Read its live load and
 memory-pressure snapshot without waiting for a status request. New work and a PR's next fix round use
-current capability-filtered placement, not the previous owner's machine. Keep the existing CPU-speed
-and headroom score, platform, credential boundary and subscription gates. TEST: allocator and queue
+current capability-filtered placement, not the previous owner's machine. Keep the platform, credential boundary and subscription gates. TEST: allocator and queue
 regressions replay a worker at five times its core count beside a cool capable worker.
 
 - **DO keep one machine registry per person, outside every repo:** `machineRegistry` in
@@ -274,13 +274,13 @@ regressions replay a worker at five times its core count beside a cool capable w
 - **DO run `machine_allocator.py place --boundary work|personal --kind general|ios|android --size
   small|big [--count N] --json`** and start the task where it says. This one call is the entry point
   every orchestrator and skill uses: its JSON names each placement (machine, Herdr machine, login,
-  score, strength) and each refused or busy machine with its reason, so no caller re-implements a
+  score) and each refused or busy machine with its reason, so no caller re-implements a
   filter or score. Workers placed this way still take their own `local-capacity.py` leases there. Exit 3 = refused (no machine may run it;
   each machine's reason is printed); exit 75 = every eligible machine is busy: queue the task under `Not
   started` with `orchestrator_log.py wait`, then run `place ... --wait-min 30` for the HEAD of the queue (the
   highest-priority queued task) in the background: it re-reads live load every 30 s and places the moment a
-  machine has headroom; place the rest in priority order after it. Load, a busy processor and the number of agents refuse no start anywhere:
-  they only rank a machine after the others (`busy_reason`), and one short of memory comes last of all. What refuses (`start_refusal`) is the provider's own
+  machine has headroom; place the rest in priority order after it. A full processor refuses no direct start:
+  a full machine comes after the others (`full_reason`), and only the queue waits for it. What refuses (`start_refusal`) is the provider's own
   no, on Linux available memory under 1 GiB, where the kernel starts to kill work, and for all but number 1 a machine that chokes (`stall_reason`). Exit 75 means every eligible
   machine said that. TEST: a queued head starts without a human message once its machine has room again.
 - **DO record every paused or queued heavy task with `machine_allocator.py park`, and run
@@ -321,11 +321,10 @@ regressions replay a worker at five times its core count beside a cool capable w
   Then `place` maps priority to machine:
   - **live** ranks above high everywhere (`LEVEL_ORDER`: placement, holds, `fill` resume order) and places
     as high does; its agent comes from `route` (the one-priority-model bullet below).
-  - **high** and **live** take the fastest machine at once, a full one too: on Linux their steps get the processor before all others
+  - **high** and **live** take the strongest machine at once, with a full processor too: on Linux their steps get the processor before all others
     (`CPU_WEIGHT`: 10000 beside 100, and 1 for low), and the share goes back by itself when they end. `nice` orders nothing between two
     terminals there (31 Dec 2026: a job took 13.9 s beside 57 busy programs, 2.8 s with the weight, 2.2 s alone).
-  - Lower work ranks a machine last whose processor high work has filled, so its next batch starts elsewhere.
-  - **normal** goes where it finishes first (the bullet "Soonest finish" below).
+  - **normal** and **low** take the strongest machine that is not full.
   - **A need overrides priority:** a task needing a login or capability only one machine holds runs there
     (`--needs login:<cli>`), whatever its priority; a read it needs is brokered (`connector:<cap>.read`) so
     the task itself still goes where its priority says.
@@ -345,7 +344,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   `place --dry-run` returns a placement for them. Run a timing, latency or performance comparison through
   `place --measure` and run its arms interleaved (the one-priority-model bullet below, interleaved A/B); only `--measure
   --quiet`, an absolute number with no second arm, waits for a machine under its busy line.
-  TEST (`PreferPriorityMeasure`, `PriorityPlacement`, `MeasuredCpuPlacement`): number 1 goes to the full fast server, lower work starts elsewhere; a `--quiet` timing run never places on a machine past its line; a low SRE task with the Mac
+  TEST (`PreferPriorityMeasure`, `PriorityPlacement`, `MeasuredCpuPlacement`): number 1 goes to the full strongest machine, lower work starts on the next; a `--quiet` timing run never places on a machine past its line; a low SRE task with the Mac
   free and two high tasks on the loaded server goes to the server and the high tasks get a `move:` to the
   Mac (the fixes for a P0 timing taken on the overloaded box while the Mac idled and 9 tasks held behind a
   load gate, and for an SRE re-check of green PRs placed on the free Mac while a merge-tonight PR and a P0
@@ -452,7 +451,7 @@ regressions replay a worker at five times its core count beside a cool capable w
   machine keeps only Mac-bound steps (Simulator, Xcode, a macOS GUI or Mac-browser login) and work Simon
   drives interactively. Split a mixed task by stage (`--stage code` remote, `--stage native` on the Mac,
   below). NUMBER: the remote runs at its `slots` (`machine_allocator.py status`) whenever remote-eligible
-  work is queued; when it has no memory left the next task goes
+  work is queued; when it is full the next task goes
   wherever `place` says, the Mac included, never into a queue beside an idle machine.
   TEST: `balance-audit` prints no `MISPLACED:` or `MOVE QUEUED:` line while the remote has a free slot.
 - **DO queue remote-eligible work ON the remote machine when it has more than free slots:** one file per
@@ -484,36 +483,24 @@ regressions replay a worker at five times its core count beside a cool capable w
   moment it hits it, not at the end of its PR. TEST: at pause, zero remote items stay blocked only on a
   connector the main machine has; what stays blocked is a Mac-only step (Simulator, device) or a gate
   only Simon clears.
-- **Soonest finish: a job goes to the machine that ends it first, on one machine or on many** (Simon, 2026-12-24: it must be
-  "dynamic" and "optimized towards the KPIs"; servers are "bogged down. Maybe even more than the local machine in which it
-  would make sense to do everything on the local machine"). `bin/finish_time.py` estimates per machine: what a heavy step
-  waited there in the last 2 hours, plus the run time of that kind of step there (its own past runs, else the fleet's median
-  corrected for CPU speed), stretched by load and stolen CPU. `place` drops the machines without room or
-  fit, then takes the shortest estimate. Within a tenth it is a tie: a worker before the orchestrator, a strong machine
-  before a weak one, then the most headroom. Only hard needs are fixed: a simulator needs the Mac, a login or boundary its
-  machine, a quiet order none, and beside a simulator nothing heavy runs.
-  A full processor leaves no machine out: its load, and the share a provider lets a server use now, are in the estimate (31 Dec 2026: "worker full: CPU
-  100%" sent work to a server slowed to half, where it took four to five times as long). A big job counts double on a weak machine.
-  For phone work the time a simulator there is still taken counts too, so urgent phone work goes to his Mac when it is done first there.
-  The machine is read as it is, whoever filled it: on a Mac `cpu_turn`, how much of a processor a program that starts now really gets, since work past
-  the queue does not give way to urgent work (31 Dec 2026, 08:52: five such jobs held the fastest machine). Memory a step takes that is not free makes
-  it as much longer, and a machine that chokes on memory comes after every other. Work only it can run still runs there, in its order.
-  `place` answers from the last look at the fleet when that is under 45 seconds old, and asks all machines at once otherwise.
-  - **The orchestrator** takes such work like any other machine; at or over its core count (`ORCHESTRATOR_LAST_LOAD_PER_CORE`
-    1.0) it comes after every machine with room (Simon 2026-12-08: "my MacBook is getting tapped out", the Mac at load 524 on 8
-    cores). While work only it can run is waiting it comes last for all other work. No launch waits for a server first.
+- **How it fills a machine:** what the work there took of the processor in the last minutes, without our own checks (`cpu_taken_share`; on a Mac what is
+  not idle, and one place stays where a start still gets its turn at once, `cpu_turn`), plus one core for each chat that just started. Only hard needs come
+  first: a simulator needs a Mac, a login or boundary its machine, a quiet order none. Of equally strong machines (within a tenth) the plan with more left decides.
+  Urgent phone work passes a machine whose simulator is taken. `bin/finish_time.py` still tells with each placement when each machine would be done (`finish_s`,
+  `soonest_s`). `place` answers from the last look at the fleet when that is under 45 seconds old, and asks all machines at once otherwise.
+  TEST (`StrongestFirst`): each kind of full sends the work to the next machine, and the orchestrator's takes none while another has room.
   - **A brief that rules the simulator or Xcode out needs no Mac** ("No iPhone simulator" sent a browser job to the Mac at load
     66, 2026-12-24), and `--needs linux` never turns into a Mac.
-  - **Every machine past its line:** the one with the most CPU left takes it (`saturated: true`); one short of memory takes none.
   - **It reads again** before each start, at each finished job and every 30 seconds while a launch waits. A running job
     moves only by `should-move`; a queued one is simply placed again.
   - **It learns and reports itself:** each heavy step writes its kind, the expected and the real time. `noticed.py`
-    counts once a night a start on a machine over 25% slower than another with room, a calm machine beside work that waited
+    counts once a night a start on another machine than the first in the order, a calm machine beside work that waited
     only for room (over 10 minutes a day) and runs over twice their estimate (over 1 in 4); each miss opens one item for
     the config lead, and a day that holds closes it.
-  - Practice: Dask [places a task where it is expected to start first](https://distributed.dask.org/en/latest/scheduling-policies.html)
-    and [moves waiting work to idle workers](https://distributed.dask.org/en/latest/work-stealing.html); Kubernetes
-    [filters, then scores](https://kubernetes.io/docs/concepts/scheduling-eviction/scheduling-framework/).
+  - Practice: Kubernetes prefers nodes [by weight](https://kubernetes.io/docs/concepts/scheduling-eviction/assign-pod-node/), fills one
+    [before the next](https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/) and keeps work off the commanding node
+    [while others can take it](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/); Temporal's worker tuning
+    [aims at 90 % of the processor](https://docs.temporal.io/develop/worker-performance).
   **A machine takes an agent only while its own login has quota:** `place` reads each machine's own meters and
   refuses one at its stop (`subscription_balance.py` `machine_stop`), so the next provider in the order is
   tried. An unreadable meter refuses nothing. Explicit placement and live/high work retain their priority. A provider CPU budget is kept
@@ -943,7 +930,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   its disk may hold the only copy. Kubernetes waits the same 300 seconds
   ([taints](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)).
   A failed PR read
-  holds PR rows only, retries on the next event and logs one line per outage. Act on the `WAITS FOR A LOOK`
+  holds PR rows only, retries on the next event and logs one line per outage. A row whose owner is a worker waits for that worker; one whose
+  owner is a lead starts like any other and reports to that lead. `LEFT OUT` in the check counts, by reason, the queued rows the last pass
+  neither offered nor held. Act on the `WAITS FOR A LOOK`
   line by its reason; none of these rows launches by itself:
   - over 24 h old: triage it in `obligations.py open`; an update there releases it.
   - its ask is not in the open list: look it up there, then update or close it.
@@ -965,8 +954,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
-  lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
-  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker uses
+  lines for what only a live chat goes on with: `send:` for the worker's own follow-up, `resume:` for paused work; the hook keeps its
+  5-second read budget by printing the `next` command that does the probes. A new start is never claimed for a chat: a report, `next` and
+  `check --apply` leave it queued and ask the fleet's watch for a pass, which starts it (31 Dec 2026: a claim printed into a chat that was
+  compacted 49 s later never started). `launch:` stays only where no watch runs, for a row of a project the watch doesn't serve and for a stalled worker's follow-up. A claim
+  nobody started is taken up by the next pass, after 10 minutes also with nothing else queued. A start by hand uses
   `work_queue.py launch --claim <decision-id>`; it rechecks the original constraints, reserves once,
   launches through `worker_launch.py` and binds the actual address. A proven pre-launch failure
   returns its row to queued; an uncertain native start retains its claim until native inventory
@@ -1344,7 +1336,8 @@ TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand
 (`ask_audit.py typed`, started by the prompt hook). A receipt is younger than his message: a merged pull request, a commit on main, the
 link of the sent Slack message or GitHub comment, `reply <session> <HH:MM>` of the chat he asked or of the row's owner, or `his word: "<3
 words or more>"`. Add `--shows "<one sentence: what it shows for this part>"`, one per id; `obligations.py close` refuses anything else.
-The next daily list shows each close beside his words: read it, and reopen a wrong one with `block`.
+The next daily list's file shows each close beside his words and its message names the doubtful ones: read those, and reopen a
+wrong one with `block`.
 **DO read a part marked "not listed by the model" as his ask first.** Each sentence of his has a row, whatever its words. One that asks for
 nothing closes with `--evidence "no ask"`; a listed part never does. Neighbours that read like no ask share one part: take an ask out of it
 with `obligations.py split <id> "<sentence>"`.
@@ -2258,7 +2251,7 @@ expected result (an agent told only what to do cannot tell you it failed), and n
 - **DO carry `references/git-pr-deploy.md` § CI runs on the finished build into every ship or fix worker's brief:**
   the worker merges main once, at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check --pr <N>` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
   A DIRTY/BEHIND PR or a Select work failure proved to be only base drift never creates an assignment or STALLED nudge.
-  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
+  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief, or send a worker back to a PR that rests:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more
   times after briefs said "merge main first if it moved").

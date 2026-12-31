@@ -1,13 +1,14 @@
 ---
 name: ship-update-pr
-description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, join main only after his merge word, re-capture a before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
+description: "Bring an existing open PR fully current in one pass: fast-forward reviewer pushes, join main only after his merge word, keep a current before/after pair for every visible surface the whole diff changes (plus journey clips), remove all old media from the description and workflow-owned evidence comments, rewrite every description section from the current diff and head, handle current feedback, then run the landing gate and the render check. Composes the owning ship skills; restates none of them. Use for \"update the PR\", \"refresh the PR\", \"update the screenshots and description\", \"bring the PR up to date\", \"remove old media from the PR\", \"I want to see all changes on all screens\", or /sk:ship-update-pr."
 argument-hint: "[PR number or URL]"
 ---
 
 # Update a PR: current head, evidence and description
 
 Orders a refresh of one open PR. Each stage runs the skill or section that owns it; this file adds
-only the order, the whole-diff scope and the old-media removal.
+only the order, the whole-diff scope and the old-media removal. It runs on his or a reviewer's ask: a
+finished PR that waits for his word rests.
 
 DO run the stages in order on one head. DON'T start the AFTER capture before stage 1's head and gates are confirmed: `references/screenshot-review.md` § Refresh after the follow-up batch.
 
@@ -30,10 +31,9 @@ the PR's original base); AFTER comes from the head stage 1 produced; add a journ
 the PR shows.
 DO skip this step once Simon ordered the PR merged and every later commit is catch-up only
 (`references/screenshot-review.md` § Evidence carries once Simon ordered the merge).
-DON'T carry forward a capture from an older head as current; this refresh is the full re-shoot
-`/sk:ship-pr` § Rewrite the body when the PR changes requires.
+DO re-shoot only the surfaces changed since their recorded capture; the rest carry with that head.
 TEST: every changed surface in the whole diff has a pair or a reason line, and every AFTER records
-the head sha (the fix for a refresh that re-shot only the last follow-up's screen).
+its head sha (the fix for a refresh that re-shot only the last follow-up's screen).
 
 ## 3 · Remove all old media
 
@@ -42,7 +42,7 @@ workflow-owned evidence, upload-only or older-round media comment only after the
 verification, under `/sk:ship-screenshot-changes` § Post them to the PR. DON'T touch another author's comment.
 DO re-record or remove every verification-run video that shows superseded behaviour
 (`references/screenshot-review.md` § Verification run videos); never leave one beside its replacement.
-TEST: the fetched description holds zero media from an older head, and zero workflow-owned media
+TEST: the fetched description holds zero superseded media, and zero workflow-owned media
 comments remain beside the current evidence section.
 
 ## 4 · Rewrite the description from the current diff

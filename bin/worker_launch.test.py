@@ -600,7 +600,7 @@ def test_platform_placement_and_receipt():
             receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
             check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
             check(launched[-1] == receipt['brief'] and launched[-1].startswith(brief.partition(catalog_separator)[0]), 'the first prompt and its receipt differ, or lost the task')
-            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py catalog' in launched[-1], 'the brief does not name the catalog exactly once')
+            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py resolve' in launched[-1], 'the brief does not name the catalog exactly once')
             check(sum(map(len, launched)) < 2500, f'the launch command holds {sum(map(len, launched))} letters: Herdr sends them at each change of a worker')
             journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
             event = json.loads(journal.read_text().splitlines()[-1])
@@ -892,7 +892,7 @@ for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (f
             mock.patch.object(alloc, 'reserve') as reserved:
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
     if remote_load is None:
-        check(rc and not state['runs'] and 'NO SERVER ANSWERS (server)' in result['error'], f'an offline server: {result}')
+        check(rc and not state['runs'] and 'the others are full, and here' in result['error'], f'an offline server: {result}')
     else:
         check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'no other machine, and the Mac refused: {result}')
 registry.write_text(json.dumps({'machines': fleet}))

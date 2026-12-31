@@ -5,24 +5,21 @@ The config repo's standing authorization (rules/self-healing-config.md) covers l
 repair with no question. This script verifies the reviewed head before pushing:
 
   0. --check           only for a branch that waits for the human: the landing's checks on its own tree. The pass is recorded; the
-                       landing reuses it when the merged tree is that same tree.
+                       landing reuses it and runs again only what main can have changed since.
   1. --diff            prints the full `git diff <remote>/main...HEAD` and its sha256. Read all of it.
   2. --reviewed <hash> confirms that exact diff was reviewed, merges the fresh remote main and runs
-                       the checks below WITHOUT the landing lock; then, holding the lock only to land,
-                       re-checks against main as it is now, records HEAD's sha for queue monitoring
+                       the checks below WITHOUT the landing lock; then, holding the lock only to land
+                       on main as it is now, records HEAD's sha for queue monitoring
                        in <git-common-dir>/agent-config-land.json and pushes it.
 
-This is a merge queue: validate in parallel, serialize only the final merge, as GitHub's merge queue
-and Bors/Mergify do (https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue).
-Several landers run their suites at once; the landing lock (fcntl.flock on
-<git-common-dir>/agent-config-land.lock, shared by every worktree) is held only for the re-check and
-push. Under the lock: main unchanged since validation -> push at once. Main moved -> merge it; when
-main's new commits touch a file this diff touches, the full suite runs again on the merged tree;
-otherwise only the cross-file criteria (CROSS_FILE_CRITERIA: rules budget and index, skill
-frontmatter, README inventory) run, then the push. That re-check waits for no other suite (suite_level). While it waits it prints who holds the lock and since
+This is a merge queue: check side by side, serialize only the push, as Zuul's gate does (https://zuul-ci.org/docs/zuul/latest/gating.html)
+and GitHub's merge queue ("build concurrency"). Each lander joins its branch with main as it is then and checks it without the landing lock
+(fcntl.flock on <git-common-dir>/agent-config-land.lock, shared by every worktree). Under the lock: main is inside this branch -> push.
+Main moved -> the lock is given back, the branch is joined again and only the criteria run that its own files and the moved ones can both
+break (may_differ); every other one read the same files when it passed, and the whole suite after the landing covers the rest. After
+ROUNDS such joins the lander keeps the lock, so that it ends. While it waits it prints who holds the lock and since
 when; after --lock-wait seconds (default 1800) it exits 75 naming the holder. The kernel releases the
-lock when its holder exits, killed included. (Simon, 2026-12-03: "well those can take place in
-parallel", after four landers queued 30+ min each behind one lock on a loaded Mac.)
+lock when its holder exits, killed included.
 
 Where a suite runs: on GitHub's runners first when the commit carries .github/workflows/suite.yml (github_suite: the commit goes
 to the branch suite/<sha> of the public repository after the secret scan and the private-name check, never from a by-hand
@@ -31,12 +28,12 @@ here. A criterion GitHub skips or fails runs on a machine of ours; one that no m
 his sleep order makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
 whole result is reused for a day for the same commit and criteria.
 AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out. Without a
-name the balancer orders our machines by the run's priority (suite_order): AGENT_TASK_PRIORITY=high takes the fastest one at once.
+name the balancer orders our machines by the run's priority (suite_order): AGENT_TASK_PRIORITY=high takes the strongest one at once.
 
 Checks, all on the exact HEAD that will be pushed:
   - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
   - no tracked change is uncommitted, so the suite runs against HEAD itself;
-  - HEAD fast-forwards the freshly fetched remote main (merged inside the lock; a conflict stops);
+  - HEAD fast-forwards the freshly fetched remote main (merged before the lock; a conflict stops);
   - the reviewed hash matches the diff after that merge, so a later edit, or a main change that
     touches the reviewed lines, invalidates the review (the hash covers file headers and +/- lines,
     not context, blob ids or hunk positions, so main work elsewhere in a touched file keeps it);
@@ -81,10 +78,6 @@ import sys
 import tempfile
 import time
 
-# Criteria that read many files at once, so two landings that touch disjoint files can still break them
-# together (two rule edits each under the rules budget, over it combined). Re-run under the lock when main
-# moved without touching this diff's files.
-CROSS_FILE_CRITERIA = ("structure", "skills-frontmatter", "repro-readme")
 LOCK = "agent-config-land.lock"
 MARKER = "agent-config-land.json"  # obligations.py queue-stall history
 KEEP = 20
@@ -107,7 +100,11 @@ class LockTimeout(Exception):
 
 
 def git(root, *args, check=True):
-    r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+    for left in range(9, -1, -1):
+        r = subprocess.run(["git", "-C", root, *args], capture_output=True, text=True)
+        if not (left and r.returncode and args[0] == "fetch" and "cannot lock ref" in r.stderr):
+            break
+        time.sleep(0.3)  # another landing moves the same origin/main at this moment
     if check and r.returncode != 0:
         fail(f"git {' '.join(args)} failed: {r.stderr.strip()}")
     return r.stdout.strip() if r.returncode == 0 else ""
@@ -543,8 +540,7 @@ FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
 def suite_order(root):
-    """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: who finishes it
-    first; one that says no or is short comes last and is still named). One that runs a suite already comes after the free ones,
+    """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: the strongest that is not full). One that runs a suite already comes after the free ones,
     except for a high run. One whose work is on hold is left out."""
     names, level = remote_machines(), suite_level(root)
     if len(names) > 1:
@@ -875,14 +871,20 @@ def wait_for_other_run(root, branch, there, runs, poll_s):
     global _WAITING
     _WAITING += 1  # progress of its own: the landing lock stays
     unread, until = 0, time.monotonic() + GITHUB_BUDGET_S
+    run = None
     try:
         while time.monotonic() < until and unread < 5:  # an ended run whose branch stays: its lander was killed
             heads = git(root, "ls-remote", "origin", "refs/heads/main", f"refs/heads/{branch}", check=False)
             if heads and there not in heads:  # no answer at all is a lost connection: not known, so look again
                 return True
-            unread += (runs(there) or {}).get("status") == "completed"
+            run = runs(there)
+            unread += (run or {}).get("status") == "completed"
             time.sleep(poll_s)
-        return False
+        # Killed: its unread logs go, then its branch, and GitHub gets this commit again. On 31 Dec 2026 a stopped check sent the landing of
+        # its commit to a server for over ten minutes, with eight branches behind it.
+        return unread >= 5 and remove_logs(root, run, poll_s, tries=2) and not subprocess.run(
+            ["git", "-C", root, "push", "--quiet", f"--force-with-lease=refs/heads/{branch}:{there}", "origin", f":refs/heads/{branch}"],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=120).returncode
     finally:
         _WAITING -= 1
 
@@ -980,6 +982,10 @@ def github_suite(root, extra, timeout):
                     continue
                 started = started or bool(run) and run["status"] == "in_progress"
                 now = time.monotonic()
+                if not started and now - asked > start_s and now - began <= budget_s and json.loads(
+                        gh(root, "api", f"{GITHUB_RUNS}?status=in_progress&per_page=1")).get("total_count"):
+                    asked = now  # our own runs hold all its places: the wait there is shorter than a server's run
+                    continue
                 if now - began > budget_s or not started and now - asked > start_s:
                     note(f"remote suite on {GITHUB}: " + ("not through in time" if started else f"no start in {start_s:g} s"))
                     return None
@@ -1255,11 +1261,14 @@ def suite_lock(root, extra, host=None):
         if host:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.suppress(Exception, SystemExit):
                 machine_allocator.main(["priority-job", "--machine", host, "--label", f"config suite {os.getpid()}", *more])
-    job()  # lower work is placed elsewhere while this fills the machine
-    try:
-        yield
-    finally:
-        job("--clear")
+    # Landings are checked side by side at GitHub; what falls back to a machine of ours goes one at a time there, beside other work.
+    with landing_lock(suite_lock_path(root, host) + ".landing", SUITE_LOCK_WAIT_S, {"root": root, "branch": "landing"},
+                      what=f"landings' turn on {host or 'this machine'}") if _LANDING_FIRST else contextlib.nullcontext():
+        job()  # lower work is placed elsewhere while this fills the machine
+        try:
+            yield
+        finally:
+            job("--clear")
 
 
 def run_suite(root, *extra, timeout):
@@ -1455,6 +1464,7 @@ def _suite_under_lock(root, extra, timeout):
     def local(ids, options):
         if asked_github:
             admit_our_machines()
+        note(f"no other machine gave an answer, so this one runs them, one at a time and behind other work: {', '.join(ids)}")
         try:
             result = local_suite(root, *options, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -1764,6 +1774,7 @@ def check_branch(root, remote, base):
 
 
 QUICK_S = 60  # seconds on a runner
+ROUNDS = 3  # joins with a moved main without the landing lock
 
 
 def before_landing(root, selection, on_github=False):
@@ -1787,14 +1798,15 @@ def show_receipts(root, start):
     return problems
 
 
-def contract_suite(root, tree, affected=None):
+def contract_suite(root, tree, affected=None, again=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
     (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
-    records, a clean pass on the same tree; one whose files can break every criterion was a full run and records it too."""
+    records, a clean pass on the same tree; one whose files can break every criterion was a full run and records it too.
+    `again` names the criteria of a branch that passed before main moved (may_differ): only those run."""
     if os.environ.get("AGENT_LAND_PRELAND") == "full":
         affected = None
-    extra = ["--affected", *affected] if affected else []
+    extra = criterion_args(again, True) if again else ["--affected", *affected] if affected else []
     what = "the affected contract criteria" if affected else "the contract suite"
     if not affected:
         seen = recorded_suite_pass(root, tree)
@@ -1826,7 +1838,8 @@ def contract_suite(root, tree, affected=None):
         suite = rerun_failed_once(root, suite, what, budget)
     if suite.returncode:
         sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
-        fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
+        red = [cid for cid, status in getattr(suite, "criterion_verdicts", {}).items() if status != "PASS"] or failed_criteria(suite, root)
+        fail(f"{what} failed: {', '.join(red) or 'no criterion named'}" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
     if affected:
         note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
     if whole:
@@ -1835,9 +1848,8 @@ def contract_suite(root, tree, affected=None):
 
 def merge_base_in(root, remote, base):
     """Merge the fetched remote main into HEAD when HEAD does not already contain it."""
-    head = git(root, "rev-parse", "HEAD")
-    if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", base, head]).returncode:
-        return head
+    if has_main(root, base):
+        return git(root, "rev-parse", "HEAD")
     merged = subprocess.run(["git", "-C", root, "merge", "--no-edit", base], capture_output=True, text=True)
     if merged.returncode:
         conflicts = git(root, "diff", "--name-only", "--diff-filter=U", check=False)
@@ -2006,53 +2018,49 @@ def start_observation(root, head, before, at):
         note('landing confirmed; background observation unavailable, native-history recovery remains pending')
 
 
-def validate(root, remote, reviewed, base):
-    """Every check, outside the lock: merge, review hash, private details, contract suite, secret scan.
-    Returns (head, digest, the main sha it validated against)."""
+def may_differ(root, affected, since, base):
+    """The criteria whose answer main can have changed for this branch since `since`: those that its own files and the moved ones can both
+    break. All others read what they read when they passed. None when this tree cannot say, or when everything can differ."""
+    picked = []
+    for files, before in ((affected, base), (sorted(changed_files(root, since, base)), since)):
+        listed = subprocess.run(["/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), "--affected", *files, "--selection-json"],
+                                cwd=root, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                env={**os.environ, "AGENT_CONFIG_SUITE_BEFORE": git(root, "rev-parse", before)}) if supports_exact_ids(root) and files else None
+        try:
+            picked.append(json.loads(listed.stdout)["selected"])
+        except (AttributeError, ValueError, KeyError, TypeError):
+            return None
+    return [cid for cid in picked[0] if cid in picked[1]]
+
+
+def has_main(root, base):
+    return not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", base, "HEAD"], capture_output=True).returncode
+
+
+def prove(root, remote, reviewed, base):
+    """Every check, on this branch joined with main as it is now: review hash, private details, the criteria it affects, secret scan.
+    Returns (head, digest). A branch that passed on an older main, in its own --check or in an earlier round, runs again only
+    what the move can change (may_differ); the whole suite after the landing covers the rest."""
+    before, since = git(root, "rev-parse", "HEAD"), git(root, "merge-base", "HEAD", base)
+    whole = os.environ.get("AGENT_LAND_PRELAND") == "full"
+    passed = not whole and affected_pass(root, tree_of(root), *scope_of(root, since, before))
     head, digest = merged_and_reviewed(root, remote, reviewed, base)
-    # The main this head contains, read now: refs/remotes/<remote>/main is shared by every worktree, so another
-    # lander's post-push fetch can move it while this suite runs.
-    validated_main = git(root, "merge-base", head, base)
     text_errors = receipt_problems("", root, (), base, head)
     if text_errors:
         fail("config text: " + "; ".join(text_errors))
     affected, = scope_of(root, base, head)
-    if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected):
+    if not whole and affected_pass(root, tree_of(root), affected):
         note(f"affected criteria already passed on this exact tree {tree_of(root)[:12]}; not run again")
     else:
-        contract_suite(root, tree_of(root), affected=affected)
-        record_affected_pass(root, tree_of(root), affected)  # a retry of this landing starts from here
+        again = may_differ(root, affected, since, base) if passed else None
+        if again is not None:
+            note(f"passed on {since[:12]}; main moved since: {len(again)} criteria can differ")
+        if again != []:
+            contract_suite(root, tree_of(root), affected=affected, again=again)
+        record_affected_pass(root, tree_of(root), affected)  # a retry, or the next round, starts from here
     secret_scan(root, base, head)
     if git(root, "rev-parse", "HEAD") != head:
         fail("HEAD moved while the checks ran")
-    return head, digest, validated_main
-
-
-def recheck(root, remote, reviewed, base, validated_main):
-    """Under the lock: main as it is now. Unchanged -> nothing to do. Moved -> merge it; the full suite
-    again when main's new commits touch this diff's files, else only CROSS_FILE_CRITERIA."""
-    now_main = git(root, "rev-parse", base)
-    head = git(root, "rev-parse", "HEAD")
-    if not subprocess.run(["git", "-C", root, "merge-base", "--is-ancestor", now_main, head]).returncode:
-        return head, review_digest(root, base)  # HEAD already contains main as it is now
-    overlap = changed_files(root, validated_main, now_main) & changed_files(root, now_main, head)
-    head, digest = merged_and_reviewed(root, remote, reviewed, base)
-    text_errors = receipt_problems("", root, (), base, head)
-    if text_errors:
-        fail("config text: " + "; ".join(text_errors))
-    if overlap:
-        note(f"main moved and touched {len(overlap)} file(s) this diff touches ({', '.join(sorted(overlap)[:3])}); "
-             f"running the full suite on the merged tree")
-        contract_suite(root, tree_of(root), affected=sorted(changed_files(root, base, head) | overlap))
-    else:
-        note(f"main moved ({validated_main[:12]} -> {now_main[:12]}) in other files; re-running the cross-file "
-             f"criteria only")
-        extra = [arg for c in sorted(CROSS_FILE_CRITERIA) for arg in ("--only", c)]
-        suite = run_suite(root, *extra, timeout=suite_timeout(*host_load()))
-        if suite.returncode:
-            sys.stderr.write(suite.stdout[-4000:] + suite.stderr[-2000:])
-            fail("the cross-file criteria failed on the merged tree")
-    secret_scan(root, base, head)
     return head, digest
 
 
@@ -2128,10 +2136,11 @@ def _write_pending(root, rows):
     os.replace(tmp, path)
 
 
-def record_pending(root, sha, before, branch=""):
+def record_pending(root, sha, before, branch="", left_of=None):
     with _pending_locked(root):
         rows = [r for r in read_pending(root) if r["sha"] != sha]
-        rows.append({"sha": sha, "before": before, "branch": branch, "at": now_iso(), "epoch": time.time()})
+        rows.append({"sha": sha, "before": before, "branch": branch, "at": now_iso(), "epoch": time.time(),
+                     **({"left_of": left_of} if left_of else {})})
         _write_pending(root, rows)
 
 
@@ -2287,13 +2296,16 @@ def attribute(root, batch, failing):
     landings were reverted one after another for a criterion that was red before all of them). The same for one that fails on the
     landing's own parent: a landing outside this range, undone since, had broken it."""
     blame = {c: None for c in failing_at(root, batch[0]["before"], failing)}
-    remaining = [c for c in failing if c not in blame]
-    judged = batch[0]["before"]
+    return {**blame, **first_to_fail(root, batch, [c for c in failing if c not in blame], batch[-1]["sha"])}
+
+
+def first_to_fail(root, batch, remaining, red_at):
+    """attribute() for criteria that pass before the first of `batch`: a list of landings, or the steps of one. All are red at `red_at`."""
+    blame, judged = {}, batch[0]["before"]
     for entry in batch:
         if not remaining:
             break
-        # The newest sha failed twice in the full run itself.
-        red = remaining if entry is batch[-1] else failing_at(root, entry["sha"], remaining)
+        red = remaining if entry["sha"] == red_at else failing_at(root, entry["sha"], remaining)
         inherited = failing_at(root, entry["before"], red) if red and entry["before"] != judged else []
         blame.update((c, None if c in inherited else entry) for c in red)
         remaining, judged = [c for c in remaining if c not in blame], entry["sha"]
@@ -2311,6 +2323,96 @@ def red_on_main_now(root, remote, criteria, judged):
         note(f"main has moved to {now[:12]}: {', '.join(criteria)} runs there before anything is undone")
         criteria, judged = failing_at(root, now, criteria), now
     return criteria
+
+
+def steps_of(root, before, sha):
+    """What a landing is made of, oldest first: each commit on its own line, `joined` where one merged a branch. A merge of main is no step."""
+    steps = []
+    for line in git(root, "rev-list", "--first-parent", "--reverse", "--parents", f"{before}..{sha}").splitlines():
+        commit, parent, *others = line.split()
+        if not others or git(root, "rev-list", "-1", others[0], f"^{before}"):
+            steps.append({"sha": commit, "before": parent, "joined": others[0] if others else ""})
+    return steps
+
+
+def in_words(root, steps):
+    """Each step by its newest commit's subject, so that nobody has to look up a hash."""
+    said = []
+    for step in steps:
+        subjects = git(root, "log", "--no-merges", "--format=%s", f"{step['before']}..{step['sha']}").splitlines()
+        said += [subjects[0] + (f" (and {len(subjects) - 1} more)" if len(subjects) > 1 else "")] if subjects else []
+    return said
+
+
+def guards_in(root, steps):
+    """What these steps changed in a guard, in the words of their commits and of the guard's own list (contracts/bash_guards.json)."""
+    try:
+        listed = json.loads(git(root, "show", f"{steps[-1]['sha']}:contracts/bash_guards.json", check=False))["handlers"]
+    except (ValueError, KeyError, TypeError, IndexError):
+        listed = []
+    stops = {h["command"].split()[0].split("/.agents/")[-1]: h["hard_stop"] for h in listed if not h["hard_stop"].startswith("none")}
+    said = []
+    for commit in [c for s in steps for c in git(root, "rev-list", "--no-merges", f"{s['before']}..{s['sha']}").splitlines()]:
+        subject, _, body = git(root, "log", "-1", "--format=%s%n%b", commit).partition("\n")
+        touched = [f for f in git(root, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).splitlines() if f in stops]
+        words = re.search(r"^Safeguard changes:\s*(.+?)(?:\n\s*\n|\Z)", body, re.M | re.S)
+        words = " ".join(words[1].split()) if words and not re.match(r"none\b(?! looser)", words[1], re.I) else ""
+        if touched or words:
+            said.append(f"{subject} ({'; '.join([f'{f} guards {stops[f]}' for f in touched] + ([words[:200]] if words else []))})")
+    return said
+
+
+def tell_lead(root, text):
+    """True when the live config lead has it. Nothing that goes wrong here stops an undo, and no copy of the repo (a test) tells anybody."""
+    import pwd
+    if common_dir(root) != os.path.realpath(os.path.join(pwd.getpwuid(os.getuid()).pw_dir, ".agents", ".git")):
+        return False
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import config_repair
+        why = config_repair.tell_lead(text)
+    except (Exception, SystemExit) as e:  # noqa: BLE001
+        why = f"{type(e).__name__}: {e}"
+    if why:
+        note(f"the config lead was not told: {why}")
+    return not why
+
+
+def undo_commit(root, onto, steps, message):
+    """A commit on `onto` without these steps, taken out in this order; None when one conflicts or nothing is left to take out."""
+    with _worktree_at(root, onto) as work:
+        for step in steps:
+            patch = subprocess.run(["git", "-C", root, "diff", "--binary", step["before"], step["sha"]], capture_output=True)
+            if subprocess.run(["git", "-C", work, "apply", "-R", "--3way", "--index"], input=patch.stdout, capture_output=True).returncode:
+                return None
+        if subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-F", "-"], input=message, text=True,
+                          capture_output=True).returncode:
+            return None
+        return git(work, "rev-parse", "HEAD")
+
+
+def red_part(root, onto, entry, failing):
+    """The branches of a landing that several made whose merge first fails a criterion, taken out of `onto` alone: {commit, gone, stays}. None
+    when the landing has to go whole: it is one piece, its own commits are at fault, the undo conflicts, or it stays red without them. 31 Dec
+    2026: one red branch of six took the other five along, a guard on payments among them."""
+    steps = steps_of(root, entry["before"], entry["sha"])
+    if entry.get("left_of") or len(steps) < 2 or not any(s["joined"] for s in steps):
+        return None
+    try:
+        blame = first_to_fail(root, steps, list(failing), entry["sha"])
+        gone = [s for s in reversed(steps) if s in blame.values()]
+        if set(blame) != set(failing) or None in blame.values() or len(gone) == len(steps) or not all(s["joined"] for s in gone):
+            return None
+        stays, words = [s for s in steps if s not in gone], in_words(root, gone)
+        commit = undo_commit(root, onto, gone, (
+            f"revert(config): auto-revert {gone[0]['joined'][:12]} alone, {len(stays)} of {len(steps)} stay\n\n"
+            f"Gone: {'; '.join(words)}.\nStays: {'; '.join(in_words(root, stays))}.\n"
+            f"Failing criteria: {', '.join(failing)}. They pass on this commit.\n"
+            f"Its commits: {', '.join(s['before'][:12] + '..' + s['sha'][:12] for s in gone)}. Re-land the fix as a new unit.\n"))
+        return {"commit": commit, "gone": gone, "stays": stays} if commit and not failing_at(root, commit, failing) else None
+    except Unattributed as e:
+        note(f"no single branch of {entry['sha'][:12]} could be blamed ({e})")
+        return None
 
 
 def verify_landings(root, remote, batch, lock_wait):
@@ -2415,14 +2517,14 @@ def judge(root, remote, batch, failing, lock_wait):
         return 1
     try:
         blame = attribute(root, batch, failing)
-        broken = sorted(c for c, e in blame.items() if e is not None)
+        broken = sorted(blame)
         repaired = sorted(set(broken) - set(red_on_main_now(root, remote, broken, newest)))
     except Unattributed as e:
         report(root, {"sha": newest, "result": "unknown", "failing": failing, "why": str(e), "range": shas},
                f"post-merge suite FAILED on {newest[:12]} ({', '.join(failing)}) but no landing could be blamed ({e}); "
                f"not reverted. Rerun: {rerun}")
         return 75
-    before_range = sorted(c for c, e in blame.items() if e is None)
+    before_range = sorted(c for c, e in blame.items() if e is None and c not in repaired)
     culprits = {}
     for c, e in blame.items():
         if e is not None and c not in repaired:
@@ -2439,11 +2541,22 @@ def judge(root, remote, batch, failing, lock_wait):
     kept = []
     for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
         entry, crits = culprits[sha]
-        revert_sha = auto_revert(root, remote, sha, entry["before"], sorted(crits), lock_wait)
-        kept += [] if revert_sha else [sha]
-        report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
-               f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
-               f"{(revert_sha or 'NOT REVERTED')[:12]}; re-land the fix as a new unit")
+        undo, names = auto_revert(root, remote, entry, sorted(crits), lock_wait), ", ".join(sorted(crits))
+        if not undo:
+            kept.append(sha)
+            report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": None, "range": shas},
+                   f"post-merge suite FAILED on {sha[:12]} ({names}): NOT REVERTED, all of it stays; the next run judges again")
+            continue
+        gone, stays, guards = in_words(root, undo["gone"]), in_words(root, undo["stays"]), guards_in(root, undo["gone"])
+        if undo["stays"]:  # nobody has seen this mix: it gets its own whole run, and goes whole when that is red
+            record_pending(root, undo["commit"], undo["onto"], f"what stays of {sha[:12]}", {k: entry[k] for k in ("sha", "before")})
+        back = guards and f"A guard is back to what it was before: {'; '.join(guards)}. What it stopped since gets through until it lands again"
+        told = back and tell_lead(root, f"[from config-land] {back}. An undo just now took it out; red was {names}.")
+        report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": undo["commit"], "range": shas, "gone": gone, "stays": stays,
+                      "guards": guards},
+               f"post-merge suite FAILED on {sha[:12]} ({names}): auto-reverted as {undo['commit'][:12]}. Gone: {'; '.join(gone)}. "
+               f"Stays: {'; '.join(stays) + '; the whole suite runs on that now' if stays else 'nothing of it'}. Re-land the fix as a new unit"
+               + (f". {back}" if back and not told else ""))
     clear_pending(root, set(shas) - set(kept))
     return 75 if kept else 1
 
@@ -2478,7 +2591,14 @@ def post_merge_pending(root, remote, lock_wait, from_marshal=False):
         result = verify_landings(root, remote, batch, lock_wait)
         if result == 0:
             start_restarts(root, batch[0]["before"], batch[-1]["sha"])
-        return result
+    return result if from_marshal else then_what_stays(root, remote, lock_wait, result)
+
+
+def then_what_stays(root, remote, lock_wait, result):
+    """An undo of one branch left a mix that nobody has seen: its whole run starts at once. The marshal does this by itself."""
+    if result == 1 and any(p.get("left_of") for p in read_pending(root)):
+        post_merge_pending(root, remote, lock_wait)
+    return result
 
 
 def post_merge(root, remote, sha, before, lock_wait):
@@ -2489,7 +2609,7 @@ def post_merge(root, remote, sha, before, lock_wait):
         result = verify_landings(root, remote, [{"sha": sha, "before": before}], lock_wait)
         if result == 0:
             start_restarts(root, before, sha)
-        return result
+    return then_what_stays(root, remote, lock_wait, result)
 
 
 def start_restarts(root, before, sha):
@@ -2507,39 +2627,33 @@ def start_restarts(root, before, sha):
         print(f"post-merge: the restarts were not started ({e}); the next fill starts them")
 
 
-def auto_revert(root, remote, sha, before, failing, lock_wait):
-    """Undo the landing's own change (before..sha) on top of main as it is now, through the landing lock."""
-    import tempfile
+def auto_revert(root, remote, entry, failing, lock_wait):
+    """Take a landing out of main as it was looked at last, the red branch alone where that is enough: {commit, onto, gone, stays}. None when
+    the undo conflicts, or when main moved while this one waited for its turn: maybe the repair went in, so the next run judges again."""
     base = f"refs/remotes/{remote}/main"
-    seen = git(root, "rev-parse", base)  # the main that red_on_main_now looked at last
-    with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {sha[:12]}"}):
+    onto = git(root, "rev-parse", base)
+    undo = red_part(root, onto, entry, failing)
+    if not undo:
+        whole = [entry] + ([entry["left_of"]] if entry.get("left_of") else [])  # what stayed of a landing goes too: its undo first, then all of it
+        first = whole[-1]
+        undo = {"gone": steps_of(root, first["before"], first["sha"]), "stays": [], "commit": undo_commit(root, onto, whole, (
+            f"revert(config): auto-revert {first['sha'][:12]}, the post-merge suite failed\n\n"
+            f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
+            f"The landing passed its affected criteria but not the full suite on main; this restores\n"
+            f"the tree before it ({first['before'][:12]}). Re-land the fix as a new unit.\n"))}
+    with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {entry['sha'][:12]}"}):
         git(root, "fetch", "--quiet", remote, "main")
-        if git(root, "rev-parse", base) != seen:
-            return None  # a landing went in while this one waited for its turn, maybe the repair: the next run judges again
-        work = tempfile.mkdtemp(prefix="config-revert-")
-        git(root, "worktree", "add", "--quiet", "--detach", work, git(root, "rev-parse", base))
-        try:
-            patch = subprocess.run(["git", "-C", root, "diff", "--binary", before, sha], capture_output=True)
-            applied = subprocess.run(["git", "-C", work, "apply", "-R", "--3way", "--index"], input=patch.stdout,
-                                     capture_output=True)
-            if applied.returncode:
-                return None
-            msg = (f"revert(config): auto-revert {sha[:12]}, the post-merge suite failed\n\n"
-                   f"Failing criteria: {', '.join(failing) or 'see agent-config-postmerge.log'}.\n"
-                   f"The landing passed its affected criteria but not the full suite on main; this restores\n"
-                   f"the tree before it ({before[:12]}). Re-land the fix as a new unit.\n")
-            subprocess.run(["git", "-C", work, "commit", "--quiet", "--no-verify", "-m", msg], check=True)
-            head = git(work, "rev-parse", "HEAD")
+        if not undo["commit"] or git(root, "rev-parse", base) != onto:
+            return None
+        with _worktree_at(root, undo["commit"]) as work:
             try:
-                land(work, remote, head, "auto-revert", base)
+                land(work, remote, undo["commit"], "auto-revert", base)
             except SystemExit:
                 # Pushed but not activated: still a revert on main, so it is reported, never lost.
                 git(root, "fetch", "--quiet", remote, "main", check=False)
-                if git(root, "rev-parse", base, check=False) != head:
+                if git(root, "rev-parse", base, check=False) != undo["commit"]:
                     raise
-            return head
-        finally:
-            subprocess.run(["git", "-C", root, "worktree", "remove", "--force", work], capture_output=True)
+        return {**undo, "onto": onto}
 
 
 def activate_live(root):
@@ -2649,17 +2763,24 @@ def main():
     owner = {"root": root, "branch": git(root, "rev-parse", "--abbrev-ref", "HEAD", check=False)}
     git(root, "fetch", "--quiet", args.remote, "main")
     git(root, "rev-parse", "--verify", base)
-    # The queue lands one at a time, so neither a --check nor a follow-up run keeps it waiting for a machine. Landings by hand take turns.
-    with landing_first(os.environ.get("AGENT_LAND_BY_MARSHAL") == "1"):
-        head, digest, validated_main = validate(root, args.remote, args.reviewed, base)
-    note(f"validated {head[:12]} against {args.remote}/main {validated_main[:12]} without the lock")
-    if not github_first(root) and suite_host() is None:
-        yield_to_priority()  # admission before the landing lock: its re-check never yields under it
+    # The queue's landings go before every --check and follow-up run on a machine of ours. Landings by hand take turns.
+    by_queue = os.environ.get("AGENT_LAND_BY_MARSHAL") == "1"
     try:
-        with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():
-            git(root, "fetch", "--quiet", args.remote, "main")
-            head, digest = recheck(root, args.remote, args.reviewed, base, validated_main)
-            before = land(root, args.remote, head, digest, base)
+        for held in (False,) * ROUNDS + (True,):  # main moved each time: the last round keeps the lock, so that it ends
+            with landing_first(by_queue):
+                head, digest = prove(root, args.remote, args.reviewed, base)
+            note(f"validated {head[:12]} against {args.remote}/main {git(root, 'merge-base', head, base)[:12]} without the lock")
+            if not github_first(root) and suite_host() is None:
+                yield_to_priority()  # admission before the landing lock: nothing under it yields
+            with landing_lock(os.path.join(common_dir(root), LOCK), args.lock_wait, owner), landing_first():
+                git(root, "fetch", "--quiet", args.remote, "main")
+                if not has_main(root, base):
+                    if not held:
+                        note("main moved meanwhile: joined and checked again without the lock")
+                        continue
+                    head, digest = prove(root, args.remote, args.reviewed, base)
+                before = land(root, args.remote, head, digest, base)
+                break
     except LockTimeout as e:
         print(f"config-land-check: TIMEOUT: {e}", file=sys.stderr)
         return EXIT_LOCK_TIMEOUT

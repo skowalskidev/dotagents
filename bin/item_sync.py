@@ -38,6 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
+import host_platform  # noqa: E402
 import orchestrator_log  # noqa: E402
 import record_sync as records  # noqa: E402
 
@@ -315,7 +316,7 @@ def poke(hourly=False):
         if db.of_a_test():
             return False
         if on := on_for():
-            subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "run", *on, "--poked"], stdin=subprocess.DEVNULL,
+            subprocess.Popen(host_platform.apart(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "run", *on, "--poked"]), stdin=subprocess.DEVNULL,
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return bool(on)
     except (OSError, ValueError):

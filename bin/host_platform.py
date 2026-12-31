@@ -528,6 +528,24 @@ def background(pid, on=True):
     except OSError:
         pass  # it ended meanwhile
 
+
+CLAMP = '/usr/sbin/taskpolicy'
+
+
+def apart(argv):
+    """argv for a program that nobody waits for. On a Mac it and all it starts run in the utility class, so what he does goes before them.
+    Not background(): under a load of 90 a loop of 1 s took 6 s in that class (31 Dec 2026), and the config suite starved in it before.
+    Elsewhere: argv as it is."""
+    return [CLAMP, '-c', 'utility', *argv] if sys.platform == 'darwin' and os.path.exists(CLAMP) else list(argv)
+
+
+def lower():
+    """This thread joins the utility class, for what a program still does after it has answered. What it starts is not lowered with it, so a
+    reader of messages that it starts stays as quick as before."""
+    if sys.platform == 'darwin':
+        import ctypes
+        ctypes.CDLL(None).pthread_set_qos_class_self_np(0x11, 0)  # QOS_CLASS_UTILITY, <sys/qos.h>
+
 def _psi_10(resource, line=0):
     """Linux pressure stall information: % of the last 10 s at least one task waited on `resource` (cpu or memory),
     or with line 1 every task at once ("full"). https://docs.kernel.org/accounting/psi.html. None where PSI is absent (macOS)."""
