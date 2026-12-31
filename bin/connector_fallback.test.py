@@ -85,6 +85,7 @@ class Outcomes(unittest.TestCase):
             self.assertEqual(shown['hookEventName'],event)
             self.assertIn('additionalContext',shown)
             self.assertNotIn('permissionDecision',shown)
+            self.assertNotIn('\n',shown['additionalContext'])  # one line, the whole list on demand
         self.assertFalse((self.root/'health.json').exists())
     def test_stop_replays_pretool_refusals_without_a_note(self):
         trace=self.base/'actual-result.jsonl'

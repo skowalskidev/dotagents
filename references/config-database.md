@@ -192,8 +192,13 @@ activity; the nightly job is activity enough.
 
 `bin/record_sync.py` keeps the decisions and the open work of a project in the database, for all machines. `.context/decisions.jsonl` and
 `.context/obligations.jsonl` hold only what did not go out yet: a line leaves them once it can be read from the database. That runs in the
-background after each write and at each message of the human. Every program reads through `load()` or `lines()` and writes through `save()`
+background after each write and at each message of the human, for a worker only where no run came for ten minutes, and once an hour on every
+machine. Every program reads through `load()` or `lines()` and writes through `save()`
 in that file; `bin/record_sync.test.py` fails when a program opens a record file by itself.
+
+- A chat in a git worktree writes to that worktree's own `.context/obligations.jsonl`. The run of the main folder sends those lines too and
+  leaves the file. Orders in a worktree's `decisions.jsonl` stay there, and so do the rows a program wrote while a branch was tried. Before a
+  clean-up removes a worktree, `record_sync.py run <worktree>` sends what is left; exit 1 keeps it.
 
 - A close written on one machine closes the row on every other one. `obligations.py open --all` lists the rows of all.
 - `t17` of another machine reads `t17@<machine>`. Alerts, daily lists and hand-overs leave its rows to that machine. `block <id> "<next>" --owner t3@<machine>` hands a row over.
@@ -278,7 +283,7 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 - `bin/priorities.py` writes through `task_set` and `task_place` and prints the list; `/sk:plan-set-priorities` says when and how.
 - A pull request's row opens and ends by itself: a trigger on `config.pr` does it at the reading that shows the change, on whichever machine that ran.
 - What he types comes in by itself: `bin/ask_audit.py typed` splits his message, `priorities.enlist` writes a row for each piece of plain work and ends it with its
-  obligation. The clock that reads his chats every five minutes brings what didn't get through and the queue's rows, and tells the lead what nobody has (`priorities.remind`).
+  obligation. The clock that reads his chats every five minutes brings what didn't get through and the queue's rows, starts what is free to start in a project (`priorities.judge`) and tells the lead what nobody has (`priorities.remind`).
 - A program asks `priorities.ranks()` for `{project: {ref: n}}`; the queue does so at each start.
 - A lead's own decision is `priorities.py put <name> <before which> --why "<reason>"`: shown as the lead's, beside its neighbour wherever that goes, beaten by any place of his.
 - A pull request no program here reads (a teammate's) ends by `priorities.pulls`, which asks GitHub every ten minutes on the same clock.

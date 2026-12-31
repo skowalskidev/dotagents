@@ -1164,6 +1164,9 @@ ROUTE_PROBE = ['python3','-c', (
 )]
 
 
+ANSWERS_S = 20  # for the machine that is asked to say who it is, by each of its two ways
+
+
 def route_identity(machine, native, run, deadline):
     """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
     import shlex
@@ -1174,8 +1177,8 @@ def route_identity(machine, native, run, deadline):
         if native is None:
             argv = ROUTE_PROBE if machine.get('local') else ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
         else:
-            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
-        result = run_hc(argv,run,capture_output=True,text=True,timeout=min(remaining,6))
+            argv = ['hc','exec','--on',native,'--timeout',str(max(1,int(remaining)-1)),'--',*ROUTE_PROBE]
+        result = run_hc(argv,run,capture_output=True,text=True,timeout=remaining)
         pair = json.loads(result.stdout) if result.returncode==0 else None
         if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
                 and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
@@ -1200,11 +1203,12 @@ def herdr_name(machine, listing, run=None, identities=None):
     # One invocation (or registry sync transaction) owns this cache. A later placement
     # must observe fresh identity, including registered --via transports with opaque labels.
     cache = {} if identities is None else identities
-    deadline = time.monotonic()+7
+    began = time.monotonic()
     asleep = set(left_alone()) - {machine.get('herdr'), machine.get('name')}   # placing work elsewhere asks it nothing
     missing = [n for n in names if n not in cache and n not in asleep]
     with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
-        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        # The one work goes to gets time to answer under load (31 Dec 2026: 5 s and more at a load of 10, and no worker started there); a dead other one holds nobody up.
+        read = lambda native: route_identity(machine,native,run or subprocess.run,began+(ANSWERS_S if native in (None,want) else 6))
         ssh = pool.submit(read,None)
         cache.update(zip(missing,pool.map(read,missing)))
         expected = ssh.result()
@@ -1347,6 +1351,23 @@ def account_reason(load, task, machine=None):
         return subscription_balance.machine_stop(provider, windows, identity)
     except Exception:  # noqa: BLE001 - the session's own soft stop still applies
         return None
+
+
+WEEK_S, AHEAD_PCT = 7 * 86400, 10
+
+
+def plan_ahead(load, agent, now_ts):
+    """How far this machine's plan is ahead of an even week, as words, or None: what is left until our stop, spread to its reset, is less than the days still
+    ask for by AHEAD_PCT points (so a young week starts). An old reading only says too little, and none says nothing, so neither holds. 31 Dec 2026: a
+    shared plan was on its way to its stop days before its reset, and a machine with room would only have emptied it sooner."""
+    import quota_resume
+    for name, w in ((load.get('accounts') or {}).get(agent) or {}).items():
+        left = (w.get('resets_at') or 0) - now_ts if isinstance(w, dict) and (name == 'seven_day' or w.get('window_minutes') == WEEK_S / 60) else 0
+        if 0 < left <= WEEK_S and isinstance(w.get('pct'), (int, float)):
+            share = 1 - left / WEEK_S
+            if w['pct'] > quota_resume.threshold(agent, plan={}) * share + AHEAD_PCT:
+                return '%s plan %d%% used after %d%% of its week' % (agent, round(w['pct']), round(100 * share))
+    return None
 
 
 def dedicated_reserve_gib(ram_gib):
@@ -2242,8 +2263,8 @@ def priority_moves(machines, loads, held):
     moves = []
     for r in held:
         level, here = (r.get('task') or {}).get('priority'), by_name.get(r['name'])
-        if level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
-            continue
+        if r.get('job') or level not in ('live', 'high', 'low') or not here or not here.get('audit') or not loads.get(r['name']):
+            continue  # a priority job (cmd_priority_job) belongs to its machine and names no boundary: place() died on it
         if urgent(level):
             if not busy_reason(here, loads[r['name']]):
                 continue
@@ -2420,7 +2441,8 @@ def fill_decision(machines, loads, parked, held, now_ts):
                 excluded[name] = silent[name]
         task['_not_now'] = excluded
         for agent in [task['agent'], *work_queue.other_agents(pinned, task['agent'])]:
-            result = queued_placement(dict(task, agent=agent), machines, loads, held)
+            fast = {} if work_queue.goes_first(row) else {m['name']: why for m in machines if (why := plan_ahead(loads.get(m['name']) or {}, agent, now_ts))}
+            result = queued_placement(dict(task, agent=agent, _not_now={**fast, **excluded}), machines, loads, held)
             if result['placements']:
                 name = result['placements'][0]['name']
                 used.add(name)
@@ -3370,6 +3392,7 @@ def observation_readings(root, publish=None):
                 stage = 'capacity'
                 full = fill_reason(machines[name], loads[name])
                 values['available'] = full is None
+                values['full'] = full_reason(machines[name], loads[name]) or ''  # what the choice of a machine goes by: orchestrator_log.py room
                 counted = causes.get(name) or []
                 open_here = bool(pending) and values['available'] and quota is False and isinstance(audit.get('capabilities'), dict)
                 if pending is None:
@@ -4032,9 +4055,9 @@ def cmd_park(args):
     typed = getattr(args, 'typed', '')
     if typed:
         import obligations
-        said = obligations.typed_words(typed)
+        said = obligations.typed_words(typed, judged=True) if args.brief else obligations.typed_words(typed)
         if not said:
-            raise SystemExit('park --typed %s: no open ask of his that was read as plain work has this id' % typed)
+            raise SystemExit('park --typed %s: no open ask of his that was read as plain work has this id, or it needs his word' % typed)
         args.brief = args.brief or 'Do this, asked by Simon: "%s" (%s)' % (said, typed)
     given = str(Path(args.cwd or os.getcwd()).expanduser())
     cwd = str(Path(given).resolve())
@@ -4101,7 +4124,7 @@ def cmd_fill(args):
         now_ts = time.time()
         apply_reservations(data, loads, now_ts)
         parked = read_parked()
-        paused = [r for r in parked if r.get('state') == 'paused']
+        paused = [r for r in parked if r.get('state') == 'paused' and not r.get('rested')]   # the queue's pass wakes those itself (work_queue.wake)
         picks, notes = fill_decision(data['machines'], loads, paused, _held(now_ts), now_ts)
         queue_command = None
         if data['machines'] and any(r.get('state', 'queued') == 'queued' for r in parked):
@@ -5139,7 +5162,7 @@ def main(argv=None):
     p.add_argument('--job', choices=('small', 'big'), help='declared execution size, retained by the queue')
     p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
     p.add_argument('--typed', default='', help="the id of the ask he typed that this row does: both are one row on the list (bin/priorities.py), and without --brief his words are the brief")
-    p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
+    p.add_argument('--owner', help='the hc address of the worker whose follow-up it is: the row waits for it. A lead here only gets the reports: the row starts by itself')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
     p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")

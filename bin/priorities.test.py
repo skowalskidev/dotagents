@@ -58,6 +58,70 @@ class Words(unittest.TestCase):
 
 
 
+class Doubles(unittest.TestCase):
+    """Two rows that are the same work: what join writes, and what it refuses. The fake database keeps each write."""
+    def setUp(self):
+        self.rows, self.closed, self.wrote = [], [], []
+        for rule in (mock.patch.object(pr, "read", side_effect=lambda *_: pr.joined([[dict(r) for r in self.rows]])), mock.patch.object(pr.db, "query", side_effect=lambda *_: list(self.closed)),
+                     mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr, "call", side_effect=lambda _, what, said: self.wrote.append((what, said))),
+                     mock.patch.object(pr, "safe", side_effect=lambda text, _: text)):
+            rule.start()
+            self.addCleanup(rule.stop)
+
+    def his(self, ref, place, by="ok", **more):
+        return row(ref, place=place, placed_by=by, placed_words=f"words {place}", spot=place, said=None, **more)
+
+    def places(self):
+        return [(*[(p["id"], p["place"], p["by"]) for p in pr.json.loads(said["rows"])], said["words"]) for what, said in self.wrote if what == "task_place"]
+
+    def ends(self):
+        return [said["ref"] for what, said in self.wrote if what == "task_set" and "status" in said["facts"]]
+
+    def join(self, double="old offer", stays=("#12",)):
+        return pr.join(".", double, list(stays), "one refusal")
+
+    def test_the_better_place_goes_to_the_row_that_stays_with_his_mark_and_the_words_of_both(self):
+        self.rows = [self.his("old offer", 3, "move"), self.his("#12", 9)]
+        said = self.join()
+        self.assertEqual(self.places(), [(("#12", 3, "move"), "words 3 [the place of its double old offer: one refusal] [its own place was 9: words 9]")])
+        self.assertEqual(self.ends(), ["old offer"])
+        self.assertIn("with his place of old offer", said)
+
+    def test_a_row_that_stands_better_or_a_double_without_his_place_moves_nothing(self):
+        for rows in ([self.his("old offer", 9), self.his("#12", 3)], [row("old offer", placed_by="lead", place=1, said=None), self.his("#12", 3)],
+                     [self.his("old offer", 3), self.his("#12", 9, "move")]):
+            self.rows, self.wrote = rows, []
+            self.join()
+            self.assertEqual((self.places(), self.ends()), ([], ["old offer"]))
+
+    def test_a_row_without_his_place_that_stood_by_the_doubles_keeps_it(self):
+        self.rows = [self.his("old offer", 3), row("#12", spot=3, said=None)]
+        self.join()
+        self.assertEqual([p[0] for p in self.places()], [("#12", 3, "ok")])
+
+    def test_one_closed_before_counts_only_for_the_row_its_closing_names_and_not_over_a_newer_place(self):
+        self.rows = [self.his("#12", 9), self.his("#123", 9)]
+        self.closed = [dict(id="old offer", ref="old offer", title="old offer", project="o/r", place=3, placed_by="ok", placed_words="words 3", said=None, outcome="Same work as #123.", newer=[])]
+        with self.assertRaisesRegex(ValueError, "not closed as a double of #12:"):
+            self.join()
+        self.closed[0]["newer"] = ["#123"]
+        with self.assertRaisesRegex(ValueError, "newer place stands"):
+            self.join(stays=["#123"])
+        self.assertEqual(self.wrote, [])
+        self.closed[0]["newer"] = []
+        self.join(stays=["#123"])
+        self.assertEqual(([p[0] for p in self.places()], self.ends()), ([("#123", 3, "ok")], []))
+
+    def test_a_double_is_named_whole_and_is_another_row(self):
+        self.rows = [self.his("old offer", 3), self.his("#12", 9)]
+        for double, why in (("offer", "no open row and no closed double"), ("#12", "another row that stays")):
+            with self.assertRaisesRegex(ValueError, why):
+                self.join(double)
+        with self.assertRaisesRegex(ValueError, "--why"):
+            pr.join(".", "old offer", ["#12"], "")
+        self.assertEqual(self.wrote, [])
+
+
 class WhatHeTypes(unittest.TestCase):
     """The rows as bin/obligations.py writes them; the list and the database are this test's own."""
     def setUp(self):
@@ -68,7 +132,7 @@ class WhatHeTypes(unittest.TestCase):
         self.root.mkdir()
         for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False), mock.patch.object(pr, "READ_SINCE", 0, create=True),
                      mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", return_value=["said"]),
-                     mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]),
+                     mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]), mock.patch.object(obligations, "config_repo", return_value=True),
                      mock.patch.object(pr, "read", side_effect=lambda *_: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
             rule.start()
             self.addCleanup(rule.stop)
@@ -81,6 +145,8 @@ class WhatHeTypes(unittest.TestCase):
             self.list.append(row(said["ref"], title=facts["title"], waits_for=facts.get("waits_for", ""), n=len(self.list) + 1))
         elif "status" in facts:
             self.list = [r for r in self.list if r["ref"] != said["ref"]]
+        elif "waits_for" in facts:
+            next(r for r in self.list if r["ref"] == said["ref"])["waits_for"] = facts["waits_for"]
 
     def types(self, after, text, *does, first=False, read=True, prs=(), kind="do"):
         ident = self.ob.write_message(self.root, "s", self.at + after, text)
@@ -116,6 +182,71 @@ class WhatHeTypes(unittest.TestCase):
         self.assertEqual([r["waits_for"] for r in self.list], [pr.NOBODY, pr.NOBODY, "its lead: a message to people needs your yes"])
         self.assertEqual((["--typed" in line for line in self.lines()], self.ob.typed_words(ident + "-3")), ([True, True, False], None))
         self.assertEqual(pr.shortly(dict(self.list[2], usd_week=0, hours_left=None), NOW), "No sales effect. Waits for its lead: a message to people needs your yes.")
+
+    def looks(self, small, sure=lambda ref: True, room=True, after=0, seen=None):
+        """One look at the list: (what it says, the questions it asked, the queue afterwards)."""
+        import machine_allocator
+        import worker_launch
+        asked = []
+        def model(rules, text, tier):
+            asked.append(tier)
+            refs = pr.re.findall(r"^=== (.+)$", text, pr.re.M)
+            if tier == "verifier":
+                return {"rows": [dict(ref=ref, free=sure(ref), why="a chat has it") for ref in refs]}, {"tokens": 5}
+            return small if small is None or "rows" in small else {"rows": [dict(ref=ref, **small[ref]) for ref in refs if ref in small]}, {"tokens": 7}
+        with mock.patch.dict(os.environ, HOME=str(self.root.parent)), mock.patch.object(pr, "room", return_value=room), mock.patch.object(pr, "around", return_value=({"t7": "the blue menu"}, [])), \
+                mock.patch.object(pr, "a_builder", return_value=False), mock.patch.object(self.ob, "config_repo", return_value=False), mock.patch.object(worker_launch, "choose", return_value=(["anthropic"], "", "")), \
+                mock.patch.object(worker_launch, "repo_boundary", return_value="work"), mock.patch("record_sync.private", side_effect=lambda text, _: "secret" in text), contextlib.redirect_stdout(None):
+            said = pr.judge(self.root, time.time() + after, model)
+            return said, asked, machine_allocator.read_parked()
+
+    def test_a_look_starts_only_what_is_free_and_only_once(self):
+        """31 Dec 2026: 174 open rows, 4 of them free to start, and a machine 82 % idle, because the queue took in pull requests and promises alone."""
+        ids = [self.types(n, text, "work") for n, text in enumerate(("add the export button", "add an export button", "show the prices of Ann", "make the menu blue", "write the page about fees"))]
+        pay = self.types(9, "pay the invoice", "pays")
+        self.types(1500, "just typed", "work")
+        pr.enlist(self.root)
+        self.list.append(row("weekly report", waits_for="after 5 January"))
+        done, twin, word, held, free = refs = ["ob " + i for i in ids]
+        brief = "Write the page about the fees and its test; stop before the merge."
+        says = {done: dict(verdict="done", why="merged in #7"), twin: dict(verdict="double", why=done), word: dict(verdict="word", why="which prices?"), held: dict(verdict="start", why="free", brief=brief),
+                free: dict(verdict="start", why="nobody has it", brief=brief)}
+        self.assertEqual(self.looks(says, room=False), ("", [], []), "no room, no question")
+        self.assertEqual(self.looks(None, after=1000)[1:], (["mechanic"], []), "no usable answer starts nothing")
+        self.assertEqual({r["waits_for"] for r in self.list if r["ref"] in refs}, {pr.NOBODY})
+        said, asked, queue = self.looks(says, lambda ref: ref == free, after=2000)
+        self.assertEqual((said, asked, [(q["typed"], q["state"], q["priority"]) for q in queue]), ("5 judged, 1 handed out", ["mechanic", "verifier"], [(ids[4], "queued", "normal")]))
+        text = Path(pr.re.search(r"Read (\S+) whole", queue[0]["brief"])[1]).read_text()
+        self.assertTrue(brief in text and "write the page about fees" in text and text.startswith(pr.FIRST), text)
+        waits = {r["ref"]: r["waits_for"] for r in self.list}
+        self.assertEqual([waits[ref] for ref in (done, twin, word, held)], ["looks done: merged in #7", f"the same work as another: {done}", "needs a word: which prices?", "needs a word: its lead: a chat has it"])
+        self.assertEqual((waits[free][:10], waits["ob " + pay], waits["weekly report"]), ("handed out", "its lead: a payment needs your yes", "after 5 January"))
+        self.assertEqual(self.looks(says, after=2100)[1], [], "too soon")
+        self.assertEqual(self.looks(says, after=19000)[1:], ([], queue), "a verdict stands until its row changes, and one it said nothing of is its lead's")
+        self.list[0]["title"] = "add the export button, and one for all"
+        self.assertEqual(self.looks(says, after=29000)[1:], (["mechanic"], queue))
+
+    def test_a_full_queue_and_an_old_ask_start_nothing(self):
+        import machine_allocator
+        old = self.types(-8 * 86400, "write the page about fees", "work")
+        pr.enlist(self.root)
+        says = {"ob " + old: dict(verdict="start", why="free", brief="Write the page about the fees and its test; stop there.")}
+        machine_allocator._write_rows(machine_allocator.parked_path(), [dict(label=f"job {n}", state="queued") for n in range(pr.QUEUED_MAX)])
+        self.assertEqual(self.looks(says)[1], [])
+        machine_allocator._write_rows(machine_allocator.parked_path(), [])
+        self.assertEqual(self.looks(says, after=1000)[1:], (["mechanic"], []))
+        self.assertIn("asked over a week ago", self.list[0]["waits_for"])
+
+    def test_the_lead_of_a_project_hears_the_verdict_and_the_command_only_when_no_look_came(self):
+        ident = self.types(0, "add the export button", "work")
+        pr.enlist(self.root)
+        with mock.patch.object(self.ob, "config_repo", return_value=False):
+            self.assertEqual(self.lines(), [], "the look has it")
+            self.assertIn("--typed " + ident, self.lines(time.time() + 7200)[0])
+            pr.note(self.root, "told").unlink()
+            self.list[0]["waits_for"] = "looks done: merged in #7"
+            self.assertEqual([line.split(") ", 1)[1] for line in self.lines()], ["The look at the list says: looks done: merged in #7."])
+            self.assertEqual(self.lines(), [], "once")
 
     def test_what_its_lead_judges_goes_on_top_when_he_says_so_and_is_what_this_means(self):
         ann = self.types(0, "text Ann first", "writes", first=True)

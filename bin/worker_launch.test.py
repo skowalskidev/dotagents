@@ -320,14 +320,15 @@ check(rc == 0 and result['provider'] == 'anthropic' and not result['fallback_fro
 policy = worker_launch.agent_setup.model_policy()['roles']
 cmd = state['runs'][0]
 flags = cmd[next(i for i, part in enumerate(cmd) if part.endswith('claude-launch.py')) + 1:-1]
-check(result['role'] == 'implementer' and flags == ['--model', 'sonnet', '--effort', policy['implementer']['effort']],
+check(result['role'] == 'implementer' and flags == ['--model', 'sonnet', '--effort', policy['implementer']['effort'], '--autocompact', '250k'],
       f'an implementing worker did not start on the mid tier at its effort: {result} {flags}')
 lead_state, lead_run = fake_hc(codex_starts=True)
 lead_args = args()
 lead_args.role = 'lead'
 rc, lead = worker_launch.launch(lead_args, run=lead_run, sleep=lambda s: None)
 check(rc == 0 and '--model' in lead_state['runs'][0]
-      and lead_state['runs'][0][lead_state['runs'][0].index('--model') + 1] == 'opus',
+      and lead_state['runs'][0][lead_state['runs'][0].index('--model') + 1] == 'opus'
+      and '--autocompact' not in lead_state['runs'][0],
       f'--role lead did not start on the top tier: {lead}')
 
 # Money, access and stored-data work leads by itself, from the files of a PR the brief only numbers.
@@ -600,7 +601,7 @@ def test_platform_placement_and_receipt():
             receipt = json.loads(worker_launch.receipt_path(result['address']).read_text())
             check(receipt['needs'] == expected_need, f'expected {expected_need} receipt, got {receipt["needs"]}')
             check(launched[-1] == receipt['brief'] and launched[-1].startswith(brief.partition(catalog_separator)[0]), 'the first prompt and its receipt differ, or lost the task')
-            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py catalog' in launched[-1], 'the brief does not name the catalog exactly once')
+            check(launched[-1].count(catalog_separator) == 1 and 'connector_registry.py resolve' in launched[-1], 'the brief does not name the catalog exactly once')
             check(sum(map(len, launched)) < 2500, f'the launch command holds {sum(map(len, launched))} letters: Herdr sends them at each change of a worker')
             journal = Path(os.environ['AGENT_ORCHESTRATOR_LOG'])
             event = json.loads(journal.read_text().splitlines()[-1])

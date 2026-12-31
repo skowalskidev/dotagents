@@ -9,6 +9,8 @@
         [--usd <revenue a week, 0 = none> (--measured "<where it was read>" | --guess "<what it rests on>")] [--people <a week>] [--hours <left>]
         [--due "2026-12-31 14:00"|none] [--after <name|#n> ...] [--waits "<what no machine speeds up>"] [--done|--drop "<outcome>"]
   priorities.py put "<name|#n>" "<before which one, or a number>" --why "<reason>"    a lead's own decision, shown as the lead's; his places beat it
+  priorities.py join "<double>" "<the row that stays>" [<more, when its parts are several>] --why "<why the same work>"
+                                           closes the double; his place of it goes to each row that stays and stood worse, as his place
   priorities.py fill                       take in this machine's queued jobs that are about no open pull request; ends those that left the queue
 
 A row made from his words points to his message (`--said`), which stands whole and unchanged behind it; our title is only a name for it. One
@@ -18,6 +20,7 @@ place beats all of it and holds until he changes it. Revenue a week over the peo
 moves LTV:CAC alike. In a folder of a work profile the list is that profile's; anywhere else those of all profiles in one.
 """
 import argparse
+import collections
 import concurrent.futures
 import contextlib
 import datetime as dt
@@ -361,6 +364,69 @@ def put(cwd, words, target, why):
     return f"{name(row)} stands at {next(r['n'] for r in read(cwd) if r['id'] == row['id'])}, as the lead's decision: {why}"
 
 
+def dropped(profile, words, keep):
+    """A double that was closed before it was joined, by its ref or whole title: the list no longer shows it, its row still has its place. It counts
+    only for the rows that its closing words name. `newer`: those of them that got a place after it was closed."""
+    said, ids = db.literal(called(words.strip().strip("`\"'\u2026")).lower()), ", ".join(db.literal(r["id"]) for r in keep)
+    found = db.query(profile, db.login_for(profile), "select coalesce(json_agg(x), '[]') from (select d.id, d.project, d.ref, d.title, d.place, d.placed_by, d.placed_words, d.said, d.outcome, "
+                     f"array(select s.id from config.task s where s.id in ({ids}) and s.placed_at > d.finished_at) as newer from config.task d "
+                     f"where d.status = 'dropped' and {said} in (lower(d.ref), lower(d.title))) x;")
+    if len(found) != 1:
+        raise ValueError(f"{words!r} names " + ("several closed rows" if found else "no open row and no closed double (its number or whole name)"))
+    for row in keep:
+        if not any(re.search(rf"(?<![\w#-]){re.escape(x)}(?![\w-])", found[0]["outcome"] or "", re.I) for x in (row["ref"], name(row)) if x):
+            raise ValueError(f"{name(found[0])} was not closed as a double of {name(row)}: its row says {found[0]['outcome']!r}")
+    return found[0]
+
+
+def join(cwd, double, stays, why):
+    """Two rows are the same work: the double is closed, and the place he gave it goes to each row that stays and stands worse, with his mark and
+    his words of both. It gives no other place than the double's own, and none for a double that had none of his."""
+    if not why or len(why) > REASON:
+        raise ValueError(f'--why "<why they are the same work>", at most {REASON} characters: it stays on both rows')
+    rows = read(cwd)
+    keep, hits = [find(rows, words) for words in stays], exact(rows, double)  # never by some of its words: this one gets closed
+    profile = keep[0]["profile"]
+    if len(hits) > 1:
+        raise ValueError(f"{double!r} names several: " + ", ".join(map(name, hits[:8])))
+    gone = hits[0] if hits else dropped(profile, double, keep)
+    if any(r["profile"] != profile for r in [*keep, *hits]):
+        raise ValueError("rows of two profiles are never the same work")
+    if any(r["id"] == gone["id"] for r in keep) or not gone["ref"]:
+        raise ValueError(f"{name(gone)}: a double needs a ref of its own and another row that stays")
+    by_id = {r["id"]: r for r in rows}
+
+    def worse(row):
+        if gone["placed_by"] not in HIS or (row["placed_by"], gone["placed_by"]) == ("move", "ok"):  # his own hand on a row is the stronger word
+            return False
+        if row["placed_by"] in HIS:
+            return gone["place"] < row["place"]
+        spot = by_id.get(row["before"], row)["spot"]  # without a place of his it may stand by the double's: that one ends now
+        return spot is None or gone["place"] <= spot
+    move = [r for r in keep if worse(r)]
+    late = [name(r) for r in move if r["id"] in gone.get("newer", ())]
+    if late:
+        raise ValueError(f"he placed {', '.join(late)} after {name(gone)} was closed: that newer place stands")
+    for row in keep:  # the places first: a write that fails leaves the double open, and the same call does the rest
+        if row in move:
+            words = f"{gone['placed_words']} [the place of its double {name(gone)}: {why}]"
+            if row["placed_by"] in HIS:
+                words += f" [its own place was {row['place']:g}: {row['placed_words']}]"
+            call(profile, "task_place", {"rows": json.dumps([{"id": row["id"], "place": gone["place"], "by": gone["placed_by"]}]), "words": safe(words, profile)})
+        if gone["said"] and not row["said"]:
+            call(profile, "task_set", {"project": row["project"], "ref": row["ref"], "facts": json.dumps({"said": gone["said"]})})
+    if hits:
+        closed = {"status": "dropped", "outcome": f"joined into {', '.join(r['ref'] or name(r) for r in keep)}: {why}"}
+        call(profile, "task_set", {"project": gone["project"], "ref": gone["ref"], "facts": safe(json.dumps(closed, ensure_ascii=False), profile)})
+    after = read(cwd)
+    now = {r["id"]: r["n"] for r in after}
+    out = [f"{name(r)} stands at {now[r['id']]} of {len(after)} (was {r['n']}), " + (f"with his place of {name(gone)}." if r in move else "its own place kept.") for r in keep]
+    out.append(f"{name(gone)} " + ("is closed as the double." if hits else "was closed before."))
+    if hits and by_words(gone):
+        out.append(f"His ask behind it is still open: obligations.py close {gone['ref'][3:]} ...")
+    return "\n".join(out)
+
+
 # ------------------------------------------------------------------ what a lead writes
 def call(profile, function, values):
     """One write that needs its answer: Refused and Away go to the caller, nothing waits on this machine. The next ranks() reads anew."""
@@ -614,10 +680,14 @@ def _enlist(root, done):
 
 def has_it(row, queue, builds):
     """Whether this ask he typed is handed out: its lead queued it or wrote its next step, or he typed it to a chat that builds. No clock hands it out."""
+    import obligations
+    return any(q.get("typed") == row["id"] for q in queue) or not obligations.only_typed(row) or a_builder(row, builds)
+
+
+def a_builder(row, builds):
+    """Whether a live chat that is no lead holds this ask: leads hand work out."""
     import agent_roles
     import obligations
-    if any(q.get("typed") == row["id"] for q in queue) or not obligations.only_typed(row):
-        return True
     owner = str(row.get("owner") or "").lower()
     if owner not in builds:
         builds[owner] = owner not in ("", *obligations.SELF) and obligations.owner_alive(owner, obligations.live_terminals(fresh=True)) is not False \
@@ -627,10 +697,13 @@ def has_it(row, queue, builds):
 
 def remind(root, send, now=None, ask=True):
     """What he typed that nobody has after 15 minutes: a line each to the lead, again after a day or when a hand moved it up. Only plain work comes
-    with its command; for the rest the lead gets his words. Without `ask` no database is asked. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026)."""
+    with its command; for the rest the lead gets his words. Without `ask` no database is asked. No worker starts here: 1,076 typed asks had one closed within 15 minutes (31 Dec 2026).
+    What is free to start in a project is the look's, started beside this one."""
     import machine_allocator
     import obligations
     import shlex
+    if ask:
+        judge_in_background(root)
     now, file, done = now or time.time(), note(root, "told"), note(root, "json")
     moved_it = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
     asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r["state"] in ("open", "blocked")
@@ -649,14 +722,16 @@ def remind(root, send, now=None, ask=True):
         moved = there["place"] if there and there["placed_by"] in ("move", "lead") else None
         if row["id"] in free and now - row["ts"] >= HAND_OUT_S and (now - at >= AGAIN_S or moved is not None and (was is None or moved < was)):
             due.append((there["n"] if there else math.inf, row, moved))
-    due, lines, plain = sorted(due, key=lambda d: (d[0], d[1]["ts"], d[1]["part"]))[:TELL_MAX], [], {}
+    # Plain work of a project is judged and started without a lead (judge): it hears the verdict on what was not, and gets the command when no look came (no room, a plan used too fast). The config's own is its lead's to hand out.
+    verdict = lambda row: "" if obligations.config_repo(root) or not row.get("task") else (listed.get(f"ob {row['id']}") or {}).get("waits_for") or NOBODY  # noqa: E731
+    due, lines, plain = sorted((d for d in due if verdict(d[1]) != NOBODY or now - d[1]["ts"] >= UNJUDGED_S), key=lambda d: (d[0], d[1]["ts"], d[1]["part"]))[:TELL_MAX], [], {}
     for row in sorted(asks, key=lambda r: r["ts"]):
         plain.setdefault(" ".join(str(row.get("task")).lower().split()), row["id"])  # the first of those that say the same
     for n, row, _ in due:
         what = " ".join((its_words(row) or row["item"]).split())
         twin = row.get("task") and plain[what.lower()]
         label = f"{cut(what, 50).rstrip(chr(8230))} ({row['id'][-6:]})"  # two alike must not share a label: the second would take the first one's row
-        lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (
+        lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (f"({row['id']}) The look at the list says: {verdict(row)}." if verdict(row) not in ("", NOBODY) else
             f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}" if twin == row["id"]
             else f"({row['id']}) " + (f"The same words as {twin}: one of them is enough." if twin else "Nobody read it yet: what does he ask?" if obligations.unread(row)
                                       else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "Is it work, and does it need his word?")))
@@ -677,6 +752,220 @@ def remind(root, send, now=None, ask=True):
         if there and there["waits_for"] in ("", not_begun(row)) and there["waits_for"] != says:
             call(profile, "task_set", {"project": there["project"], "ref": there["ref"], "facts": json.dumps({"waits_for": says})})
     return f"{len(due)} not handed out" if due else ""
+
+
+# ------------------------------------------------------------------ what a free machine takes next
+# Simon, 31 Dec 2026: "that should happen automatically". 174 open rows, 4 of them free to start, and a machine 82 % idle: the queue took in pull requests and promises alone.
+LOOK_AT, LOOK_GAP_S, QUEUED_MAX = 10, 900, 12  # rows in one question; time between two; rows that may stand ready to start
+UNJUDGED_S = 2 * 3600  # plain work that no look judged by then goes to its lead with the command
+OLD_ASK_S = 7 * 86400  # asked before that: its lead says first whether it is still open (31 Dec 2026: one was done for a week and looked free)
+NOTED_S, NEAR = 14 * 86400, 12  # how far back the reports and promises go that a question holds; words in common weighed by how rare they are
+VERDICTS = {"done": "looks done", "double": "the same work as another", "word": "needs a word", "held": "somebody has it", "config": "work on the agents themselves, for the config lead"}
+LOOK_RULES = """You sort the open rows of one work list, so that a free machine starts only what is really free to start. You see facts and have no tools. Judge each row under ROWS TO JUDGE by itself, from the facts alone.
+Verdicts, the first that fits:
+- done: a fact shows that all of it was built, answered or delivered (a merged pull request of the same ticket or subject, a next step that says so).
+- double: another row, an open pull request or a queued job is the same work. Name it. The same subject counts, the same area does not.
+- config: it is about the agents themselves: their rules, load balancer, queue, tokens, machines, models or how they work. A feature of the product that checks or repairs itself is no config.
+- word: its first step needs a person or a date: an answer, a choice, a merge, money, a message to people, access, production, a deletion, a real device, a paid test, a pull request that must merge first, a day still to come.
+- held: somebody works on it or built a part that is saved and waits: a next step or a note that says "mine" or names a worker or a saved ref, a worker or a chat with that subject or ticket, a colleague's pull request. A lead's name as owner alone is not held: leads hand work out and build nothing.
+- start: none of these, and the words say what to do. An agent can do it, or a first part that is worth having alone (a check, a reading, a proposal, the code and its tests), with code, tests and reading; the brief then stops before what needs a person.
+In doubt it is never start: say word, and what is unclear.
+Answer with one JSON object: {"rows": [{"ref": "<as given>", "verdict": "<one word>", "why": "<at most 15 words, with the number, name or date that shows it>", "brief": "<only for start: two to five sentences: what to do, where it stops, what shows that it works>"}]}. One entry for each row, in the same order."""
+SURE_RULES = """Each row under ROWS TO JUDGE is about to be given to a new worker. That costs a lot when the work is done already, is somebody's, or needs a person first. You see facts and have no tools. For each row look for the fact that speaks
+against it: a merged or open pull request, a queued job, another row, a note or a live worker with the same subject or ticket, a next step that says it is done, saved, somebody's or for a later day, a first step that needs an answer, a merge, money, a message, access,
+production, a deletion or a real device. A lead's name as owner alone speaks not against it: leads hand work out and build nothing.
+Answer with one JSON object: {"rows": [{"ref": "<as given>", "free": true or false, "why": "<at most 15 words, the fact>"}]}. true only when no fact speaks against it."""
+FIRST = """Its place on the one list came and a machine was free, so the queue started you; no lead wrote this. Do this first, before you change anything: check with your own tools that it is still open and that nobody has it (merged and open pull requests,
+the reports in ~/.local/state/agents/worker-reports, the live chats in `hc ls`). Is it done or somebody's, then end with that and its proof.
+Stop before a payment, a message to people, access, a deletion, a merge or production, and say in your report what it needs.
+"""
+
+
+def about(row, ask):
+    """What a verdict on this row was given for: with other words, another next step or an end of what it waited for, it is due again."""
+    import hashlib
+    return hashlib.sha256(json.dumps([row["title"], row["over"], *(ask.get(k) for k in ("item", "next", "owner", "state"))]).encode()).hexdigest()[:16]
+
+
+def to_judge(listed, asks, queue, seen, now, builds=None):
+    """The rows nobody judged in this version, in order. Left out: pull requests (the queue reads GitHub), the config's own faults, what is queued, what stands behind another row, what waits by somebody else's word,
+    and what he typed less than 15 minutes ago, needs his word by the reading, or belongs to a chat that builds."""
+    import obligations
+    taken, out, builds = {q["label"] for q in queue} | {f"ob {q.get('typed')}" for q in queue}, [], {} if builds is None else builds
+    for row in listed:
+        ask, was = asks.get(row["ref"][3:]) if by_words(row) else {}, seen.get(row["ref"]) or ["", ""]
+        if (row["area"] == FAULTS or re.match(r"#\d+$", row["ref"]) or row["ref"] in taken or row["after"] or row["waits_for"] not in ("", NOBODY, was[1]) or ask is None or was[0] == about(row, ask)
+                or ask and (ask["state"] not in ("open", "blocked") or ask.get("brings") or ask.get("merge_order") or now - ask["ts"] < HAND_OUT_S or obligations.waits_on_simon(ask) or a_builder(ask, builds))):
+            continue
+        out.append(row)
+    return out
+
+
+def facts_for(rows, listed, asks, queue, chats, prs, now):
+    """What the model reads about these rows, and all it could be the same as. `chats`: {address: what it was started for}; `prs`: the open and the freshly merged ones."""
+    import agent_roles
+    import obligations
+    said, mine = lambda text, room: cut(str(text or ""), room), {r["ref"] for r in rows}  # noqa: E731
+    lead = lambda who: f"{who}, a lead" if agent_roles.role_of(str(who).lower()) in ("orchestrator", "sub-orchestrator", "reviewer") else who  # noqa: E731
+    out = [f"Now: {dt.datetime.fromtimestamp(now):%A %d %B %Y %H:%M}", "ROWS TO JUDGE"]
+    for r in rows:
+        ask = asks.get(r["ref"][3:]) or {} if by_words(r) else {}
+        out += [f"=== {r['ref']}", f"title: {said(r['title'], 200)}"] + [f"{what}: {text}" for what, text in (
+            ("his words", said(ask.get("item") or r["said_words"], 600)), ("asked", ask and f"{dt.datetime.fromtimestamp(ask['ts']):%d %B}"),
+            ("next step", ask and not obligations.only_typed(ask) and f"{said(ask.get('next'), 400)} (owner {lead(ask.get('owner'))})"),
+            ("note", said(r["body"], 400)), ("why it counts", said(r["worth_why"], 150)), ("part of", r["parent"])) if text]
+    out += ["THE OTHER OPEN ROWS (what each waits for)"] + [f"{r['ref']}: {said(r['title'], 110)}; {said(r['waits_for'], 70)}".rstrip("; ") for r in listed if r["area"] != FAULTS and r["ref"] not in mine]
+    known = {r["ref"] for r in listed}
+    out += ["OTHER OPEN PULL REQUESTS"] + [f"#{p['number']}: {said(p['title'], 110)}" for p in prs if p["state"] == "OPEN" and f"#{p['number']}" not in known]
+    texts = {("noted", i): f"{a.get('item', '')} {a.get('next', '')}" for i, a in asks.items() if a.get("ts", 0) > now - NOTED_S}
+    texts.update({("merged", p["number"]): p["title"] for p in prs if p["state"] == "MERGED"})
+    words = {k: set(re.findall(r"[a-z]{3,}-\d+|[a-z]{4,}", text.lower())) for k, text in texts.items()}
+    rare = {w: math.log(len(words) / n) for w, n in collections.Counter(w for some in words.values() for w in some).items()}
+    out += ["WHAT IS NOTED ABOUT EACH, AND PULL REQUESTS MERGED LATELY, the nearest by their words"]
+    for r in rows:
+        mine_too = set(re.findall(r"[a-z]{3,}-\d+|[a-z]{4,}", f"{r['ref']} {r['title']} {r['body']} {texts.get(('noted', r['ref'][3:]), '')}".lower()))
+        near = {k: sum(rare[w] + 9 * ("-" in w) for w in some & mine_too) / max(1, len(some) / 20) ** .5 for k, some in words.items() if k != ("noted", r["ref"][3:])}  # a ticket says more than words, a long text holds many
+        for kind, most in (("noted", 4), ("merged", 5)):
+            for score, (_, key) in sorted(((v, k) for k, v in near.items() if k[0] == kind and v > NEAR), key=lambda x: -x[0])[:most]:
+                a = asks[key] if kind == "noted" else next(p for p in prs if p["number"] == key)
+                out.append(f"{r['ref']} <- " + (f"{a['mergedAt'][:10]} merged #{key}: {said(a['title'], 110)}" if kind == "merged" else f"{dt.datetime.fromtimestamp(a['ts']):%d %B}, {a.get('state')}: {said(a.get('item'), 170)}"
+                           + "".join(f"; {what}: {said(a.get(k), 200)}" for what, k in (("next", "next"), ("proof", "evidence")) if a.get(k))))
+    out += ["LIVE CHATS"] + [f"{address}: {said(what, 110)}" for address, what in chats.items()]
+    return "\n".join(out + ["QUEUED JOBS"] + [f"{q.get('state')}: {said(q['label'], 110)}" for q in queue if q["label"] not in mine | known and q.get("kind") != "resume"])
+
+
+def judged(rows, text, asks, now, model):
+    """({ref: (verdict, why, brief)}, tokens) of the smallest model, {} for an answer nobody can use. What it would start a second, stronger one has to find free as well; anything else than a clear yes of both waits."""
+    got, meta = model(LOOK_RULES, text(rows), "mechanic")
+    asked, out, tokens = {r["ref"]: r for r in rows}, {}, meta.get("tokens", 0)
+    for one in (got or {}).get("rows") or []:
+        if isinstance(one, dict) and one.get("ref") in asked and one.get("verdict") in (*VERDICTS, "start"):
+            out[one["ref"]] = one["verdict"], cut(str(one.get("why") or ""), LINE), str(one.get("brief") or "").strip()
+    old = lambda ref: by_words(asked[ref]) and now - asks[ref[3:]]["ts"] > OLD_ASK_S  # noqa: E731
+    free = [ref for ref, (verdict, _, brief) in out.items() if verdict == "start" and len(brief) >= 40 and not old(ref)]
+    sure = {}
+    if free:
+        got, meta = model(SURE_RULES, text([asked[ref] for ref in free]), "verifier")
+        sure, tokens = {one.get("ref"): one for one in (got or {}).get("rows") or [] if isinstance(one, dict)}, tokens + meta.get("tokens", 0)
+    for ref, (verdict, why, brief) in out.items():
+        if verdict == "start" and (sure.get(ref) or {}).get("free") is not True:
+            out[ref] = "word", cut("its lead: " + (str(sure[ref].get("why") or "") if ref in sure else "asked over a week ago, is it still open?" if old(ref) else "what exactly is to be done?"), LINE), ""
+    return out, tokens
+
+
+def room(root, now):
+    """Whether a machine would start a normal job of this folder's project at this moment: the queue's own pick is asked, the plans' pace included."""
+    import machine_allocator
+    import subprocess
+    import worker_launch
+    import work_queue
+    if work_queue.paused():
+        return False
+    data = machine_allocator.read_registry()
+    boundary = worker_launch.repo_boundary(str(root), None, worker_launch.identity(), subprocess.run, strict=True)
+    job = dict(label="the next row of the list", state="queued", priority="normal", boundary=boundary, cwd=str(root), where="any", brief="The next row of the list.", at=now)
+    return bool(work_queue.select([job], work_queue.machines_by_name(), machine_allocator.live_loads(data)[0], now, require_headroom=True)[0])
+
+
+def judge(root, now=None, model=None):
+    """Judge the next rows that nobody judged in this version, and queue the ones that are free to start; the queue starts them in the list's order. Nothing is asked while no machine would start one, while QUEUED_MAX stand
+    ready, or within LOOK_GAP_S of the last question. The verdict and its reason go into the row's wait; no row is closed or moved. Without a usable answer no row is touched and the next look asks again."""
+    import auditor
+    import machine_allocator
+    import obligations
+    import orchestrator_log
+    import record_sync
+    now, file = now or time.time(), note(root, "judged")
+    with db.one_sender(file.parent, file.stem + "-look") as alone:
+        kept = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {"at": 0, "rows": {}}
+        queue = machine_allocator.read_parked()
+        places = QUEUED_MAX - sum(map(machine_allocator.startable, queue))
+        if not alone or now - kept["at"] < LOOK_GAP_S or places <= 0 or obligations.config_repo(root):
+            return ""
+        profile, project = db.profile_here(root), record_sync.project(root)
+        listed, out, started, tokens = [], {}, [], 0
+        try:
+            listed, asks = [r for r in read(root, OLD_S) if (r["profile"], r["project"]) == (profile, project)], obligations.store_state(root)[0]
+            rows = to_judge(listed, asks, queue, kept["rows"], now)[:LOOK_AT]
+            if not rows or not room(root, now):
+                return ""
+            chats, prs = around(root)
+            out, tokens = judged(rows, lambda some: facts_for(some, listed, asks, queue, chats, prs, now), asks, now, model or auditor.model)
+            for row in rows if out else ():
+                verdict, why, brief = out.get(row["ref"], ("", "", ""))
+                version = about(row, asks.get(row["ref"][3:]) or {} if by_words(row) else {})
+                if verdict == "start" and len(started) < places:
+                    try:
+                        hand_out(root, row, brief, asks)
+                        started.append(row["ref"])
+                    except SystemExit:  # the queue's own check says no: that is its lead's
+                        verdict, why = "word", "its lead: the queue refused it"
+                if row["ref"] in started:
+                    clock = dt.datetime.fromtimestamp(now, dt.timezone.utc)
+                    says = f"handed out {overview.clock(clock, clock)}: its lead closes it with the worker's proof"
+                elif verdict in VERDICTS:
+                    says = f"{VERDICTS[verdict]}: {why}".rstrip(": ")
+                else:
+                    if not verdict:  # it said nothing of this one: its lead hears of it, no second question
+                        kept["rows"][row["ref"]] = [version, row["waits_for"]]
+                    continue
+                try:
+                    safe(says, profile)
+                except ValueError:  # the reason names what may not stand there; the verdict alone may
+                    says = VERDICTS[verdict]
+                kept["rows"][row["ref"]] = [version, says]
+                if row["ref"] in started:
+                    atomic_file.write_text(file, json.dumps(kept), mode=0o600)  # before the database, which may be away: what was handed out is never judged again
+                call(profile, "task_set", {"project": project, "ref": row["ref"], "facts": json.dumps({"waits_for": says}, ensure_ascii=False)})
+            orchestrator_log.signal("list-look", asked=len(rows), answered=len(out), started=started, tokens=tokens, verdicts=dict(collections.Counter(v for v, _, _ in out.values())))
+        except Exception as why:
+            orchestrator_log.signal("list-look", failed=type(why).__name__, started=started, tokens=tokens)
+            raise
+        finally:  # whatever happened, the next question waits its time
+            still = {r["ref"] for r in listed}
+            atomic_file.write_text(file, json.dumps({"at": now, "rows": {ref: was for ref, was in kept["rows"].items() if not still or ref in still}}), mode=0o600)
+    return f"{len(out)} judged, {len(started)} handed out"
+
+
+def around(root):
+    """({live chat: what it was started for}, the open and lately merged pull requests), read for one question."""
+    import lost_machine
+    import subprocess
+    import worker_liveness
+    chats = {t["address"]: f"{t.get('name') or ''} {re.sub(r'[^ ]*/briefs/', '', lost_machine.receipt(t['address']).get('brief') or '')[:110]}".strip()
+             for t in worker_liveness.hc_json(["ls"], timeout=30).get("terminals") or [] if t.get("agent") and t.get("state", "live") == "live"}
+    prs = []
+    for state, many in (("open", 200), ("merged", 400)):
+        prs += json.loads(subprocess.run(["gh", "pr", "list", "--state", state, "--limit", str(many), "--json", "number,title,state,mergedAt"], cwd=root, capture_output=True, text=True, timeout=60, check=True).stdout)
+    return chats, prs
+
+
+def hand_out(root, row, brief, asks):
+    """Queue this row as itself: an ask of his by its id, any other by its name, so that both stay one row of the list and it starts at its place."""
+    import hashlib
+    import machine_allocator
+    folder = db.private(Path.home() / ".local" / "state" / "agents" / "briefs", "from-the-list")
+    file = folder / f"{hashlib.sha256((row['ref'] + brief).encode()).hexdigest()[:12]}.txt"
+    ask = asks.get(row["ref"][3:]) if by_words(row) else None
+    words = f'\nSimon\'s words: "{ask["item"]}"\nIts next step on record: {ask["next"]}\n' if ask else "\n"
+    atomic_file.write_text(file, f"{FIRST}\nThe task: {row['title']}{words}\nWhat to do: {brief}\n", mode=0o600)
+    label = f"{cut(row['title'], 60)} ({row['ref'][-6:]})" if ask else row["ref"]
+    machine_allocator.main(["park", "--state", "queued", "--label", label, "--cwd", str(root), "--priority", "normal", "--where", "any", "--brief", f"Read {file} whole: it is your task."] + (["--typed", row["ref"][3:]] if ask else []))
+
+
+def judge_in_background(root):
+    """Start judge() when there is something to judge; the pass waits for no model. Only the installed config does it, never for a test."""
+    import host_platform
+    import obligations
+    import quota_resume
+    import subprocess
+    file = note(root, "judged")
+    if db.of_a_test() or not obligations.config_repo(Path(__file__).resolve().parent.parent) or obligations.config_repo(root) or quota_resume.soft_stop("claude"):
+        return ""
+    if file.exists() and time.time() - json.loads(file.read_text(encoding="utf-8")).get("at", 0) < LOOK_GAP_S:
+        return ""
+    subprocess.Popen(host_platform.apart(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), "--root", str(root), "judge"]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    return ""
 
 
 def pulls(root):
@@ -715,10 +1004,15 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="verb")
     sub.add_parser("order").add_argument("words", nargs="+")
     sub.add_parser("fill")
+    sub.add_parser("judge", help="judge the next rows nobody judged, and queue those that are free to start")
     led = sub.add_parser("put")
     led.add_argument("ref")
     led.add_argument("before", help="the row it goes before, or its number")
     led.add_argument("--why", default="")
+    same = sub.add_parser("join")
+    same.add_argument("double")
+    same.add_argument("stays", nargs="+")
+    same.add_argument("--why", default="")
     one = sub.add_parser("set")
     one.add_argument("ref")
     for flag in ("--title", "--said", "--parent", "--member", "--measured", "--guess", "--due", "--waits", "--done", "--drop"):
@@ -729,8 +1023,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     root = Path(args.root).resolve()
     try:
-        said = (show(root, args.top) if args.verb is None else order(root, " ".join(args.words)) if args.verb == "order" else fill(root) if args.verb == "fill"
-                else put(root, args.ref, args.before, args.why) if args.verb == "put"
+        said = (show(root, args.top) if args.verb is None else order(root, " ".join(args.words)) if args.verb == "order" else fill(root) if args.verb == "fill" else judge(root) if args.verb == "judge"
+                else put(root, args.ref, args.before, args.why) if args.verb == "put" else join(root, args.double, args.stays, args.why) if args.verb == "join"
                 else set_facts(root, args.ref, facts(args), args.said))
     except (ValueError, db.Wrong, db.Refused) as why:
         print(f"priorities: {why}", file=sys.stderr)

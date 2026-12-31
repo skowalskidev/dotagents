@@ -122,7 +122,8 @@ def login_env(profile, account=None):
     env = {key: value for key, value in os.environ.items() if key not in ('HC_TERMINAL_ID', *boundaries.KEY_ENV['claude'])}
     # The last one: a run that answers at once starts before its connectors are there and says it has no tool. Tried 30 Dec 2026:
     # without it 0 of 3 runs saw Slack, with it 6 of 6, in 5 to 7 s and without his settings.
-    env.update(AGENT_ALLOW_CROSS_PROVIDER='1', AGENT_DELEGATED_WORKER='1', MCP_CONNECTION_NONBLOCKING='false')
+    env.update(AGENT_ALLOW_CROSS_PROVIDER='1', AGENT_DELEGATED_WORKER='1', MCP_CONNECTION_NONBLOCKING='false',
+               AGENT_ALL_CONNECTORS='1')  # a fresh start reads any connector, also one agents' chats leave out
     profiles = _profiles()
     own = profiles.get(profile)
     if not own:

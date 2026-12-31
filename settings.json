@@ -249,6 +249,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -258,17 +259,8 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/orphan-worker-sweep.sh",
-            "timeout": 10
-          },
-          {
-            "type": "command",
-            "command": "$HOME/.agents/hooks/orphan-worker-sweep.sh --refresh",
-            "async": true
-          },
           {
             "type": "command",
             "command": "$HOME/.agents/bin/tab_resume.py",
@@ -277,6 +269,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -295,6 +288,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -304,6 +298,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -313,6 +308,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -340,6 +336,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
@@ -349,6 +346,7 @@
         ]
       },
       {
+        "matcher": "startup|resume|clear|fork",
         "hooks": [
           {
             "type": "command",
