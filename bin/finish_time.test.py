@@ -216,6 +216,12 @@ class Timetable(unittest.TestCase):
             self.assertIn(why, left[0][1], text)
         self.assertEqual(len(ft.through_the_gate('npx vitest run a.test.ts b.test.ts c.test.ts d.test.ts', 'me')[1]), 0, 'four files are a run of their own')
 
+    def test_a_chat_that_has_a_slot_here_never_waits_for_itself(self):
+        why = 'its chat has a step running'
+        self.assertEqual(ft.through_the_gate('npx tsc && npx eslint a.ts', 'me', held=True), ('npx tsc && npx eslint a.ts', [('types', why), ('lint', 'few files')]))
+        self.assertEqual(ft.through_the_gate("npx tsc; ssh box 'npx tsc'", 'me', ['box'], held=True),
+                         ("npx tsc; ssh box '%snpx tsc'" % (ft.GATE % 'me'), [('types', why)]), "another machine's gate knows nothing of this slot")
+
     def test_a_taken_simulator_counts_once_and_only_for_phone_work(self):
         folder = Path(self.tmp.name)
         log = folder / 'telemetry.jsonl'
