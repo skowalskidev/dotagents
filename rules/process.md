@@ -142,8 +142,8 @@ disturb my uncommitted WIP** in the main repo. **DON'T write repository config f
   you bind, build or boot, or other sessions stall (same file, § Machine-wide capacity).
 - Hard stop, what keeps running on his machine: **Never install a persistent background process** (login item, LaunchAgent/LaunchDaemon, cron,
   always-on watcher) without asking first — and if you add one for a task, remove it AND its
-  registration when done. Only the nightly job, its Linux cleanup timer and the self-removing quota resume
-  timer are allowed.
+  registration when done. Only the nightly job, its Linux cleanup timer, the self-removing quota resume
+  timer and, on a machine given to agents, Herdr's start at boot or login (`dotfiles/herdr-startup.sh`) are allowed.
 
 ## Agent-written shell
 

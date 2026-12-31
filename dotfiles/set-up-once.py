@@ -34,6 +34,7 @@ import config_db_setup as database  # noqa: E402
 import config_land_queue as queue  # noqa: E402
 import login_ends  # noqa: E402
 import machine_allocator  # noqa: E402
+import machine_onboard  # noqa: E402
 import nightly_landing  # noqa: E402
 
 KEYS_PAGE = "https://login.tailscale.com/admin/settings/keys"
@@ -46,17 +47,10 @@ RULES = """{
   "ssh": [{"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot", "root"]}],
   "nodeAttrs": [{"target": ["autogroup:member"], "attr": ["funnel"]}]
 }"""
-# The file counts only once visudo has read it; a wrong one is taken away again, so sudo never breaks.
-RIGHTS = r"""set -eu
-sudo -v || { echo 'nothing changed: that was not the password of this machine'; exit 1; }
-if ! sudo visudo -cq; then echo 'nothing changed: another file of sudo is broken there, tell your agents'; exit 1; fi
-me=$(id -un); file=/etc/sudoers.d/90-agent-all; new=/etc/sudoers.d/.90-agent-all.new
-sudo sh -c "umask 227; printf '%s ALL=(ALL) NOPASSWD: ALL\n' '$me' > $new"
-if ! sudo visudo -cf $new; then sudo rm -f $new; echo 'not changed: the rule was not valid'; exit 1; fi
-sudo mv $new $file
-if ! sudo visudo -cq; then sudo rm -f $file; echo 'taken back: sudo did not accept it'; exit 1; fi
-sudo -k; sudo -n true"""
-TRY = r"""for a in %s; do ( t=$(LC_ALL=C timeout 5 bash -c "</dev/tcp/$a/${PORT:-22}" 2>&1); case "$?:$t" in 0:*|*refused*) echo OPEN $a;; 124:*) echo SHUT $a;; *) echo UNCLEAR $a;; esac ) & done; wait"""
+RIGHTS = ("set -eu\nsudo -v || { echo 'nothing changed: that was not the password of this machine'; exit 1; }\nsudo bash -c 'set -eu; u=$1\n"
+          + machine_onboard.RIGHTS + "' - \"$(id -un)\"\nsudo -k; sudo -n true")
+# perl stops the try, and not `timeout`, which a Mac does not have: a program that its alarm ends answers 142.
+TRY = r"""for a in %s; do ( t=$(LC_ALL=C perl -e 'alarm 5; exec @ARGV' bash -c "</dev/tcp/$a/${PORT:-22}" 2>&1); case "$?:$t" in 0:*|*refused*) echo OPEN $a;; 142:*) echo SHUT $a;; *) echo UNCLEAR $a;; esac ) & done; wait"""
 
 
 def ssh(machine, command, tty=False, send=None):
@@ -190,14 +184,20 @@ def devices():
             for p in [status["Self"], *(status.get("Peer") or {}).values()] if p.get("Online") or p is status["Self"]}
 
 
+def network():
+    """The name of this computer's tailnet, as it ends every device's name there."""
+    return login_ends.answer([login_ends.tailscale(), "status", "--json"])["Self"]["DNSName"].partition(".")[2]
+
+
 def reaches_others(machine):
     """Why this machine may still start a connection to another of the human's devices, or ''. A refused connection reached the device;
-    one that the rules stop gets no answer at all."""
+    one that the rules stop gets no answer at all. A machine that somebody shares from a tailnet of their own takes no mark of ours: Tailscale
+    lets it start no connection here (https://tailscale.com/kb/1084/sharing), and the try below shows it."""
     done = ssh(machine, "tailscale status --json")
     if done.returncode:
         raise ValueError("tailscale does not answer")
     own = json.loads(done.stdout)["Self"]
-    if TAG not in (own.get("Tags") or []):
+    if TAG not in (own.get("Tags") or []) and own.get("DNSName", "").partition(".")[2] in ("", network()):
         return f"it is not marked {TAG}, so it has the rights of your own devices"
     others = {a: name for a, name in devices().items() if a not in own["TailscaleIPs"]}
     said = ssh(machine, TRY % " ".join(others)).stdout

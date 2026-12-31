@@ -10,6 +10,7 @@
 # uv, ripgrep and gitleaks, Claude Code via Anthropic's native installer, the PATH block above the .bashrc interactive guard, and,
 # for a repo with an android/ app (or REMOTE_BOX_ANDROID=1), the JDK, Android SDK and an `agent` emulator.
 set -euo pipefail
+[ "$(uname -s)" != Darwin ] || exec bash "$(cd "$(dirname "$0")" && pwd)/mac-worker-userspace.sh" "$@"
 repo="${1:-}"
 mkdir -p "$HOME/.local/bin" "$HOME/.cache/remote-box" && cd "$HOME/.cache/remote-box"
 unz() { python3 -c 'import sys,zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"; }
@@ -58,10 +59,10 @@ if [ "$(deno --version 2>/dev/null | head -1 | awk '{print $2}')" != "$deno_pin"
   mkdir -p "$HOME/.deno/bin" && unz deno.zip "$HOME/.deno/bin" && chmod +x "$HOME/.deno/bin/deno"
 fi
 
-# Codex, Playwright and Bun (gstack needs Bun; npm avoids the curl|bash installer)
-npm install -g @openai/codex@latest playwright@latest bun@latest >/dev/null
+# Codex, Playwright, Bun (gstack needs it), pnpm, and Stripe's CLI for test payments on a local stack; npm avoids the curl|bash installers
+npm install -g @openai/codex@latest playwright@latest bun@latest pnpm@latest @stripe/cli@latest >/dev/null
 npm_bin="$(npm prefix -g)/bin"
-for b in bun bunx; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
+for b in bun bunx pnpm stripe; do ln -sf "$npm_bin/$b" "$HOME/.local/bin/$b"; done
 [ -x /usr/local/bin/codex ] || ln -sf "$npm_bin/codex" "$HOME/.local/bin/codex"  # found without a login shell; remote-box-sudo.sh brings the launcher
 npx -y playwright install chromium webkit >/dev/null
 

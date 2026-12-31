@@ -468,7 +468,7 @@ def far_reads(argv=None):
         if m.get("local") or ma.is_ruled_out(m) or ma.quiet_active(m.get("_quiet_order")):
             continue
         try:
-            got = subprocess.run([*(argv or ma.ssh_argv)(m), "cd ~/.agents/state/checks 2>/dev/null && stat -c %Y last.json 2>/dev/null && cat last.json || echo none"],
+            got = subprocess.run([*(argv or ma.ssh_argv)(m), "cd ~/.agents/state/checks 2>/dev/null && { stat -c %Y last.json || stat -f %m last.json; } 2>/dev/null && cat last.json || echo none"],
                                  capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             continue
