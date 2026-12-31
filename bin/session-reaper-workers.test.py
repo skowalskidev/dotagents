@@ -1133,14 +1133,19 @@ patch.object(r, "arrived", return_value=False), patch("config_home.is_home", ret
                 self.assertIn("`hc send box/t2`", sent[0][1])
                 self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", foreground=dict(name="zsh"))
                 writes("two", 1100)
-                self.assertEqual((look(1101)["again_s"], len(sent)), (10, 1), "nothing is typed into a shell whose agent ended")
+                with patch("ended_sessions.etimes", return_value={7: 5}):
+                    self.assertEqual((look(1101)["again_s"], len(sent)), (10, 1), "nothing is typed into a shell whose agent ended")
+                    rows["t11"]["foreground"] = dict(name="claude", pid=7)
+                    self.assertEqual((look(1102)["again_s"], len(sent)), (10, 1), "nor into a chat that started five seconds ago")
                 self.area_lead = ""
                 writes("three", 1150)
                 look(1160)
                 self.stored, there = None, self.stored
                 self.assertEqual((look(1200)["again_s"], len(sent)), (10, 1), "read once, it needs no second question while it waits")
-                self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", status=dict(state="idle"))
-                look(1210)
+                # 31 Dec 2026: a living Orchestrator, idle for three hours since its restart, had no status, and its texts would have waited for ever
+                self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", status=None, foreground=dict(name="Python", pid=7))
+                with patch("ended_sessions.etimes", return_value={7: r.START_S}):
+                    look(1210)
                 self.assertEqual(words()[1:], [("t11", "two"), ("t11", "three")], "whoever holds the role now, in their order")
                 self.stored = there
                 for now in (1220, 5000, 9000):
@@ -1152,6 +1157,33 @@ patch.object(r, "arrived", return_value=False), patch("config_home.is_home", ret
                 look(10001)
                 look(10000 + r.LEAD_AWAY_S + 1)
                 self.assertEqual(words()[3:], [("t17y", "four")], "nobody for ten minutes: the Orchestrator of its profile")
+                self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", foreground=dict(name="zsh", pid=7))
+                writes("five", 20000)
+                look(20001)
+                self.assertEqual(len(sent), 4)
+                look(20000 + r.LEAD_AWAY_S + 1)
+                self.assertEqual(words()[4:], [("t17y", "five")], "a shell that stays under a lead's name holds nothing for ever")
+
+    def test_a_fault_of_the_hand_over_is_written_down_and_loses_nothing(self):
+        """31 Dec 2026: an argument too many was swallowed here, and only the suite after the landing showed that nothing went out."""
+        import config_health
+        import worker_liveness as wl
+        with tempfile.TemporaryDirectory() as folder:
+            sent = self.fleet_of(folder, {"t2": dict(address="t2", state="live", name="a"), "t17y": dict(address="t17y", state="live")})
+            row = dict(id="r1", role="orchestrator", sender="t9 on box", body="from the database", at=1000)
+            self.stored = {"r1": row}
+            wl.keep_texts("t2", [dict(to="orchestrator", role="orchestrator", profile="p", text="from a file", at=time.time())])
+            with patch.object(r, "lead", side_effect=TypeError("5 were given")):
+                now = time.time()
+                for at in (now, now + 60):
+                    r.relay_lost(at)
+            log = Path(folder) / "reaper" / "relay-lost.log"
+            self.assertEqual((sent, len(log.read_text().splitlines())), ([], 1), "one line a day for one fault")
+            spec = next(dict(s, log=log) for s in config_health.LOG_OUTCOMES if s["part"].endswith("relay-lost"))
+            with patch.object(config_health, "LOG_OUTCOMES", [spec]):
+                self.assertIn(spec["part"], [f["part"] for f in config_health.outcome_findings(now + 60)])
+            r.relay_lost(now + 120)
+            self.assertEqual(sorted(text.rsplit("\n\n", 1)[1] for _, text in sent), ["from a file", "from the database"])
 
     def test_a_message_read_before_its_senders_mark_still_names_the_sender(self):
         """31 Dec 2026, two workers wrote within a second: the read at the first mark found both, and the second had no address to answer to."""

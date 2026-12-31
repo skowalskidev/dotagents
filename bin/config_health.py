@@ -105,6 +105,8 @@ LOG_OUTCOMES = [  # part, log, failure text, failures allowed in 24 h, the outco
     {"part": "bin/work_queue.py PR read", "log": QUEUE / "work-queue-hook.log", "max": 200,  # about one read in seven
      "fail": re.compile(r"open_prs .*(?:timed out|holding cached|last good list)"),
      "outcome": "the queue reads the open PRs, so a finished row can leave it"},
+    {"part": "bin/session-reaper.py relay-lost", "log": REPO / "state/session-reaper/relay-lost.log", "max": 0, "fail": re.compile(r"Error: "),
+     "outcome": "a message between agents that waits is handed over"},
 ]
 COMMANDS = [("bin/kpi.py", ["units", "--days", "1"]), ("bin/outcome_verification.py", ["status"]),
             ("bin/config_land_queue.py", ["status"])]

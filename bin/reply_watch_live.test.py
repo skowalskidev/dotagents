@@ -1074,7 +1074,7 @@ class Live(unittest.TestCase):
         with patch.object(reaper, "STATE", self.base / "reaper"), patch.object(reaper, "hc", side_effect=hc), patch.object(reaper, "labelled", return_value=[]), \
                 patch.object(reaper, "arrived", return_value=False), patch.object(config_home, "others", return_value={"box": "", "asleep": "quiet"}), \
                 patch.object(config_home, "is_home", return_value=(True, "")), \
-                patch.object(reaper, "lead", side_effect=lambda cwd, profile="", role="", scope="": "t1" if (profile, role) == ("firm", "orchestrator") else ""), \
+                patch.object(reaper, "lead", side_effect=lambda cwd, profile="", role="", scope="", area="": "t1" if (profile, role) == ("firm", "orchestrator") else ""), \
                 patch.dict(os.environ, WORKER_LIVENESS_STATE=str(self.base / "home-liveness")):
             reaper.relay_lost(now)
         return sent
