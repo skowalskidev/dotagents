@@ -1626,11 +1626,13 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   TEST: every dispatched worker appears in `hc ls` with `parent` set to its dispatcher (2026-12-03: the
   Orchestrator's `space.new` workers had no parent, so none nested under it, while the Reviewer's `hc run`
   workers did).
-- **DO move a file to another machine with `hc file write --on <machine> <absolute path>`, or pipe it
-  into `hc exec -i`**: without `-i`/`--stdin` hc exec hands the program an empty stdin, so a piped or
-  redirected file lands empty with exit 0.
-  TEST: a staged file's byte count on the remote matches the local one (the fix for a base64 stage
-  through `hc exec` that left an empty file, 2026-12-11).
+- **DO copy files between machines with `bin/machine_copy.py <machine>:<path>... <here>`, or the other way round** (rsync over the machine's own
+  ssh route; the same command goes on after a break): films, pictures, bundles, chat files, folders. DON'T send or fetch over 400 kB through `hc exec`,
+  `hc file` or `hc put`: Herdr has one connection per machine and sends everything on it one after the other, so messages and commands to all
+  workers there wait behind the file (400 kB took 0.8 to 2.4 s from our farthest machine). Those stay for small texts, and `hc exec` needs `-i` for a
+  piped one, else it lands empty with exit 0. TEST: `hc exec --on <machine> -- date` answers under 2 s while a copy runs.
+  A machine can answer ssh while Herdr's line to it doesn't ("didn't answer within N s", and `hc machine ls` still says connected): wait, start nothing twice.
+  A machine far away gets a speed limit for these copies, measured with the TEST: `machine_allocator.py profile --name <machine> --copy-kb <kB/s>`.
 - **DO close a space with `space.close {id, confirmed:true}` only once its task is finished**: its PR
   merged or closed, its post-deploy observation done (`references/git-pr-deploy.md` § Shipping is not
   done until the deploy is verified), no agent working, no question to Simon open, and its learning
