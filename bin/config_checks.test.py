@@ -773,6 +773,10 @@ class Turns(unittest.TestCase):
         done = self.run_sql("\\set VERBOSITY sqlstate\n" + sql, "-At", user=user)
         self.assertIn(code, done.stderr, f"{user}: {sql}")
 
+    def pass_by(self, change, name):
+        """The time is over: the turn's own stamp moves back, so no test counts on how fast this machine asks."""
+        self.must(f"update config.turn set {change} where name = '{name}'", "postgres")
+
     def test_machines_that_ask_at_the_same_moment_get_one_turn(self):
         for n in range(3):
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -780,8 +784,8 @@ class Turns(unittest.TestCase):
             self.assertEqual(sorted(got), [""] * 7 + ["1"])
 
     def test_who_wakes_up_late_is_refused_everywhere(self):
-        self.assertEqual(self.must("select config.turn_take('late', 'mac', '1 second')"), "1")
-        time.sleep(1.3)
+        self.assertEqual(self.must("select config.turn_take('late', 'mac')"), "1")
+        self.pass_by("lease_until = lease_until - interval '5 minutes'", "late")
         self.refused("select config.turn_end('late', 1, 'too late')", "CF001")   # nobody took over yet; still too late
         self.assertEqual(self.must("select config.turn_take('late', 'server')"), "2")  # the same login on another machine
         for call in ("turn_end('late', 1, 'old')", "turn_renew('late', 1)", "turn_end('late', 3, 'guess')"):
@@ -791,9 +795,9 @@ class Turns(unittest.TestCase):
         self.assertEqual(self.must("select result, holder is null from config.turn where name = 'late'"), "fine|t")
 
     def test_a_finished_turn_is_due_again_later_and_not_before(self):
-        self.must("select config.turn_end('due', config.turn_take('due', 'mac'), 'done', '1 second')")
+        self.must("select config.turn_end('due', config.turn_take('due', 'mac'), 'done', '1 hour')")
         self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "")
-        time.sleep(1.2)
+        self.pass_by("next_at = next_at - interval '1 hour'", "due")
         self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "2")
 
     def test_nobody_writes_the_table_and_wrong_words_are_refused(self):
