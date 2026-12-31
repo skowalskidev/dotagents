@@ -194,6 +194,7 @@ _HELD = 0
 _WAITING = 0
 _LOST = []
 _REMOTE_LOG = None  # what a suite on another machine writes, while it runs
+REMOTE_TICK_S = 30
 REMOTE_TICK = re.compile(rb'^\x1ecpu (\d+)$', re.M)
 
 
@@ -1131,11 +1132,15 @@ def server_suite(root, host, extra, timeout):
                   + transfer + f'w=$(mktemp -d) && git worktree add -q --detach "$w" {target} '
                   '|| exit "$?"; '
                   # Its own group carries its share of a busy processor; a machine without a user manager runs it as it is.
-                  f'g="systemd-run --user --scope -q --collect -p CPUWeight={weight} --"; $g true 2>/dev/null || g=; '
-                  # Its processor time goes back once a minute, so the lock here is kept only while the suite really works.
+                  f'u="config-suite-$$.scope"; g="systemd-run --user --scope -q --collect --unit=$u -p CPUWeight={weight} --"; '
+                  'systemd-run --user --scope -q --collect true 2>/dev/null || g=; '
+                  # Its processor time goes back twice a minute, so the lock here is kept only while the suite really works. When that
+                  # cannot be written, the lander is gone and nobody reads the result: on 31 Dec 2026 34 processes ran on for minutes.
                   f"$g /usr/bin/python3 \"$w/hooks/config-contract.test.py\" {args} & s=$!; "
-                  '( while [ -r "/proc/$s/stat" ]; do awk \'{printf "\\036cpu %d\\n", $14+$15+$16+$17}\' "/proc/$s/stat" >&2; '
-                  'sleep 60 >/dev/null 2>&1; done ) & k=$!; '
+                  '( while [ -r "/proc/$s/stat" ]; do '
+                  'awk \'{printf "\\036cpu %d\\n", $14+$15+$16+$17}\' "/proc/$s/stat" >&2 || { '
+                  '[ -n "$g" ] && systemctl --user stop "$u" 2>/dev/null || kill "$s"; break; }; '
+                  f'sleep {REMOTE_TICK_S} >/dev/null 2>&1; done ) & k=$!; '
                   'wait "$s"; rc=$?; kill "$k" 2>/dev/null; wait "$k" 2>/dev/null; '
                   'exit "$rc"')
         with tempfile.NamedTemporaryFile(prefix="config-remote-suite-") as log:
