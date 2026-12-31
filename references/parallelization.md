@@ -1108,15 +1108,23 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
 | Orchestrator | `Orchestrator` | `/sk:orchestrator-status` | owns load balancing, machines, PR work, Herdr and every task no other role owns; talks to Simon, the Sub-orchestrators and the Reviewer only, hands tasks to areas and tracks their proof; never implements; routes review-belt topics down to the Reviewer |
 | Reviewer | `Reviewer` | `/sk:meta-reviewer-conveyor-belt-review-priority-queue` | owns only the review belt; forwards everything else up to the Orchestrator; its prep and fix workers report to it |
 | Sub-orchestrator | none (a child terminal) | `/sk:work-sub-orchestrator` | coordinates one named area, checks worker proof and reports to its Orchestrator; project or config scope |
-| Worker | none (a child terminal) | `work-worker` | owns its one task; reports up to its parent with `hc send`; never addresses Simon |
+| Worker | none (a child terminal) | `work-worker` | owns its one task; reports up to the role that leads it; never addresses Simon |
+
+- **DO write to a role, never to a terminal,** from every machine with the same command: `agent_roles.py send orchestrator`, `reviewer`,
+  `sub-orchestrator --area pr-checks` or `--scope config`. An address goes when its lead does; a name stays: workers of the common queues
+  read one by its name ([Temporal, task queues](https://docs.temporal.io/task-queue)), and Kubernetes gives each member a name that outlives it
+  ([StatefulSet](https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/)). The launcher puts the command into each brief.
+  A holder this machine reaches gets it at once. Else it says `KEPT`: the message stands in the profile's shared database, and the home
+  machine hands it to whoever holds the role, once. With the database away, a secret or another profile's work in it, it waits in a file beside
+  its sender instead. Nobody holds the role for ten minutes: that profile's Orchestrator gets it. `NOT SENT`: put it in the final message.
+  Measured 31 Dec 2026 from two servers to a replaced lead: 3 to 7 seconds; after two minutes without a lead: each line once.
+  TEST: `bin/agent_roles.test.py`, `bin/session-reaper-workers.test.py` test_a_message_to_a_role.
 
 - **DO send everything that changes or doubts the config to the config Sub-orchestrator,** from any session, profile or
   nightly run: a fault, a wish, a lesson, a rule that contradicts another, "no rule fits my case".
   `agent_roles.py send sub-orchestrator --scope config "<message>"`, or `forward sub-orchestrator --scope config --quote` for Simon's own words.
   It is the Sub-orchestrator role with scope `config`: the same text, skill and code, one on the home machine for all
   profiles, started by the first message when none is live. It plans, reviews and lands; Config Workers build for it.
-  From a server it goes the way of `send orchestrator` (exit codes in `agent_roles.py --help`): straight there, or kept until the home
-  machine hands it over, or NOT SENT. With no config lead live, the sender's own Orchestrator gets it. It becomes a row in no database.
   It answers and puts the answer into the files. The session Simon typed in answers him and keeps his ask open until
   the config Sub-orchestrator sends proof. **DO read the config files yourself, as always; never ask it for a rule first:**
   with it stopped, all other work goes on. **DON'T put work data in that message** (PR texts, member data, logs): the
@@ -2620,5 +2628,3 @@ waited for three windows a day, and one correction reached the Orchestrator 15 h
 Say what you saw yourself and which check still runs that could change it. Several small results in one message cost the reader one turn.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
-On a server, which has no Herdr app, `agent_roles.py send orchestrator` reaches the Orchestrator above the caller. Else it prints `KEPT`
-(the home machine hands it to that role only) or `NOT SENT` (then put it in the final message). TEST: `bin/agent_roles.test.py`.
