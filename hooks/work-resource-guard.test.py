@@ -152,6 +152,21 @@ MUST_NOT_FIRE = [
      "work", "yarn lint"),
 ]
 
+# A call that a shell, a loop, a runner or a pipe starts is the same call, and each one names its own account.
+MUST_FIRE += [("started from inside: " + c, "personal", c) for c in (
+    "bash -c 'stripe charges list'", "bash -c \"sh -c 'stripe charges list'\"", "eval stripe charges list",
+    "git status && timeout 5 stripe charges list", "sudo -u me nice -n 5 stripe charges list", "npx @stripe/cli charges list",
+    "echo charges list | xargs stripe", "find . -exec stripe charges list \\;", "echo 'stripe charges list' | sh",
+    "bash <<< 'stripe charges list'", "cat <<'E' | sh -s\nif true; then\n  timeout 5 stripe charges list\nfi\nE",
+    "for i in 1 2; do stripe charges list; done", "/opt/homebrew/bin/stripe charges list", "ssh host 'nice stripe charges list'",
+    f"bash -c 'stripe {PERSP} listen' && bash -c 'stripe charges list'", f"nice stripe {PERSP} listen; nice stripe charges list",
+    f"bash -c 'stripe {WORKP} charges list'")]
+MUST_NOT_FIRE += [("named, not started, or its account is named: " + c, "personal", c) for c in (
+    f"bash -c 'stripe {PERSP} charges list'", f"for i in 1; do stripe {PERSP} listen; done", "timeout 5s stripe version",
+    "STRIPE_API_KEY=$K nice stripe charges list", "bash -c 'command -v stripe'", "echo 'stripe charges list' | grep x",
+    "find . -name x | xargs grep -l stripe", "npm run test -- stripe", "case $x in\n  stripe) echo a;;\nesac",
+    "cat > a.sh <<'E'\nif true; then nice stripe charges list; fi\nE", "git commit -m 'timeout 5 stripe charges list'")]
+
 
 def _init_repo(path: Path, origin: str) -> None:
     path.mkdir(parents=True, exist_ok=True)

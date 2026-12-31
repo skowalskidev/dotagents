@@ -166,6 +166,14 @@ class Sitting(unittest.TestCase):
             on.drive([sys.executable, "-c", say], "you@work.example")
         self.assertEqual(opened, [("https://claude.ai/oauth/authorize?code=true&state=" + "x" * 600, "you@work.example")])
 
+    def test_a_sign_in_that_ended_ends_here_too(self):
+        """The pty.spawn of Python 3.9, macOS' own, reads the other end empty and then waits for the keyboard for ever; an error ends it on each version."""
+        closed, other = os.pipe()
+        os.close(other)
+        self.addCleanup(os.close, closed)
+        with mock.patch.object(on.pty, "spawn", side_effect=lambda argv, read: read(closed)), self.assertRaises(OSError):
+            on.drive(["ssh", "box"], "you@work.example")
+
     def key(self, answers, typed=(KEY,), saved=0):
         said, sent = io.StringIO(), []
 
