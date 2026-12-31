@@ -112,6 +112,26 @@ a "check the vendor setting yourself" step the vendor's docs made unnecessary, a
 then reversed three times, before its trial ran).
 
 
+## Act only on what is shown
+
+Simon's words, 2026-12-31: "I mean in general, make sure that you do not make haste decisions and that you do not act on false positive
+conclusions and instead make sure that things are correct and your conclusions are correct before you act on them".
+
+`guess:` covers what you say; this covers what you do. The method is the one of
+[Google's SRE book](https://sre.google/sre-book/effective-troubleshooting/): a possible cause is a hypothesis, tested until it is ruled in or out, and
+"correlation is not causation".
+**DO name, before you change anything because of a cause, what you would see if it were wrong, and look at exactly that:** run the same thing again,
+read the log of that minute, take the suspect away and see whether the fault stays. A shown cause has a reading that fits it and no other cause you know of.
+**DO keep going as before while the cause is open,** say "cause open" and measure at the next chance. A cause another agent hands you is open until you
+have seen its reading.
+**DO end a harm that grows while you look** (money, data, access) with the smallest step that can be taken back, and say that it answers the harm, not a
+cause. A confirmed drop after a deploy is such a harm (`references/git-pr-deploy.md`
+§ Guarded rollback authority).
+**DON'T let a careful-sounding step in by the back door:** a limit, a pause, a slower start or an extra check "to be safe" is acting on the guess too.
+EXAMPLE: a shared machine restarted while our tests ran on it, and its log named no cause. It got limits at once and he was told that we had very
+likely caused it. The same tests ran there an hour later without any limit and nothing happened. The right first step was that second run.
+TEST: limits, stops, reverts and messages whose reason is a cause nobody has shown = 0.
+
 ## How much checking a question gets
 
 Simon's words, 2026-12-26: "make the config use this skill by default when needed i.e. it cannot be used too often otherwise everything is
