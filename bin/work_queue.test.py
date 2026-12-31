@@ -2,6 +2,7 @@
 """work_queue.py: a finishing worker gets the next fitting item at once; Mac-only items never go to the server; an
 idle slot beside a fitting item is a finding with the fix applied; ready/blocked waits name a human-only step.
 Replays 2026-12-10: remote workers sat at 'done' for hours while items were queued."""
+import argparse
 import importlib.util
 import io
 import json
@@ -11,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 import github_fake  # noqa: E402
@@ -1604,6 +1606,48 @@ class ProactiveReconciliation(unittest.TestCase):
         self.assertFalse(any(other.is_set() for other in there.values()), 'a round that may start nothing reads nothing')
         self.start_by_itself('together', labels={}, run=run)
         self.assertTrue(all(other.is_set() for other in there.values()))
+
+    def test_a_pass_picks_by_the_last_pull_requests_while_the_next_read_runs(self):
+        """31 Dec 2026: two rows waited ten minutes beside a free machine; every pass was cut while it waited for GitHub."""
+        import threading
+        read, seen = threading.Event(), []
+        def slow(*a, **k):
+            self.assertTrue(read.wait(20), 'the pass waited for the slow read')
+            return [dict(number=2)]
+        def discover(rows, root, project, boundary, prs, *a):
+            seen.append(prs)
+            read.set()
+            return [], []
+        args = argparse.Namespace(root=self.row['cwd'], session='s', event_id=None, pass_facts={}, check_snapshot=[])
+        with patch('worker_launch.repo_boundary', return_value='work'), patch.object(wq, 'quota_hold', return_value=False), patch.object(wq, 'paused', return_value=''), \
+                patch('worker_liveness.hc_json', return_value={'terminals': []}), patch.object(wq, 'terminal_labels', return_value={}), \
+                patch('obligations.collect', return_value=([], 0)), patch('obligations._ledger_text', return_value=''), patch.object(wq, 'read_folders'), \
+                patch.object(wq, 'hold_waiting', return_value={}), patch.object(wq, 'discover_event_work', side_effect=discover), \
+                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', return_value=[dict(number=1)]) as last:
+            wq.prepare_reconcile(args)
+            self.assertEqual((seen, args.check_snapshot), ([[dict(number=1)]], []), 'only a fresh read is evidence for the check')
+            self.assertEqual(args.pass_facts['prs'].result(), [dict(number=2)])
+            wq.prepare_reconcile(args)   # the next claim of the same drain has the new answer
+            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 1))
+
+    def test_the_last_pull_requests_count_for_three_minutes_and_only_when_the_read_was_good(self):
+        with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            for more, want in ((dict(ok=True, at=time.time() - 20), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
+                with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], **more)):
+                    self.assertEqual(wq.last_prs(d), want, more)
+
+    def test_a_cut_pass_says_where_it_stood(self):
+        def cut(args):
+            args.stage('history')
+            args.stage('pull requests')
+            raise wq.ReconcileDeadline()
+        with patch.object(wq, 'reconcile_event', side_effect=cut), patch.object(wq, 'tell_late'), patch.object(wq, 'check_window', return_value=None), \
+                patch.object(wq.alloc, 'log_rows') as log, redirect_out():
+            wq.cmd_reconcile(argparse.Namespace(event_id='e', session='s', json=True))
+        row = log.call_args.args[0][0]
+        self.assertIn('event deadline', row['held'])
+        self.assertEqual([name for name, _, _ in row['stages']], ['begin', 'history', 'pull requests'])
 
     def test_a_row_whose_work_waits_says_for_what(self):
         """31 Dec 2026: 30 rows said that their source was gone; 20 stood in the list of questions and 10 were open asks."""
