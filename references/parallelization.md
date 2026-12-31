@@ -1195,10 +1195,9 @@ that it enforces the hierarchy, and I can control everything from the orchestrat
   profile, 2026-12-14) TEST: `bin/agent_roles.test.py` one-per-profile and handover cases.
 - **DO put a long-idle tab away with Herdr's own `tab.settle`, never close it:** the tab leaves the lists and
   its agent keeps running; Herdr brings it back the moment an agent in it needs Simon, or when he shows it
-  (command palette, or `herdr-app do tab.unsettle --id <tab>`). After a Herdr restart Herdr
-  itself resumes Claude and Codex panes (`resume_agents_on_restore`, on by default,
-  [Herdr session state](https://herdr.dev/docs/session-state/)); an agent that ended resumes with
-  `claude --continue` or `claude --resume` in its folder, after `eval "$(boundaries.py env <profile>)"` for a
+  (command palette, or `herdr-app do tab.unsettle --id <tab>`). After a restart every chat comes back by itself
+  (`references/agent-hosts.md` § After a restart); an agent that ended resumes with
+  `claude --resume` in its folder, after `eval "$(boundaries.py env <profile>)"` for a
   company's or client's login ([CLI reference](https://code.claude.com/docs/en/cli-reference)).
 - **DO route work by the repo it changes, not by the space it was asked in:** a task typed in a client's
   Orchestrator that changes `~/.agents` or the Herdr theme repo belongs to Simon's own profile (those repos
