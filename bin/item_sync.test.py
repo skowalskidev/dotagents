@@ -372,7 +372,9 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
         """31 Dec 2026: 122 passes an hour looked for news in a connection each, and 75 had something to send."""
         with self.on("one") as home, mock.patch.object(items, "poke") as started:
             (home / "parked.json").write_text(json.dumps([self.row(home, "a")]))
-            self.assertEqual(items.run("personal")["queue"], (1, 0, 0))
+            items.look_ahead("personal")
+            started.reset_mock()  # the first look here knows of no list
+            self.assertEqual(items.run("personal", ("queue",))["queue"], (1, 0, 0))
             before = self.mark()
             items.look_ahead("personal")
             self.assertEqual((len(self.read_since(before)), sum(self.read_since(before)) < 300, started.call_count), (1, True, 0), "its own change was read back when it went out")

@@ -400,13 +400,13 @@ def look_ahead(profile):
     asked = time.time()
     named = " union all ".join(f"select {db.literal(s)} as store, (select coalesce(max(n), 0) from config.item where store = {db.literal(s)}) as n" for s in STORES)
     there = {row["store"]: row["n"] for row in records.ask(profile, db.login_for(profile, "hook"), f"({named})")}
-    before = last_look(profile).get("n")
+    before = last_look(profile).get("n") or {}
     atomic_file.write_text(notes(profile, "looked"), json.dumps({"at": asked, "n": there}), mode=0o600)
 
     def followed(store):
         with contextlib.suppress(OSError, ValueError):
             return int(notes(profile, store).with_suffix(".n").read_text()) == there[store]
-    if there != before and not all(map(followed, STORES)):
+    if not all(there[store] == before.get(store) or followed(store) for store in STORES):
         poke(hourly=True, profiles=[profile])
 
 
