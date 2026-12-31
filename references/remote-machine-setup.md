@@ -712,7 +712,14 @@ worktree or change the live checkout to make a fixture pass.
 8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
    test, the local stack, the browser and the iPhone on it, a film and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
    First give the machine the repo's own walks, `rsync -a ~/.config/agents/walks/ <name>:.config/agents/walks/` (no secret in them): with one the row signs in
-   and does the real thing, without one it only opens a page. Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
+   and does the real thing, without one it only opens a page. A walk on a fresh stack meets what nobody's own phone shows any more, so write it for that:
+   - every switch stands at its default, so a feature can be missing for everybody: `prepare` switches on what the walk shows;
+   - a member's first visit brings screens that come once, some seconds after the screen they cover (questions, an update notice, a tip, an offer): answer
+     or close each as a person does, and look once more before the picture;
+   - no payment stands behind a member: say beside the pictures what can't show without one (prices, an upgrade, a purchase). That is no fault of the change.
+   On a Mac make the small phone once, `xcrun simctl create agent-small "iPhone SE (3rd generation)"`, and run `DEVICE=agent-small … --only stack,iphone` too:
+   the two heights of `references/screenshot-review.md` (375x667, 402x874).
+   Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
