@@ -58,6 +58,8 @@ def _cut(text, room):
     """(what fits, the rest), cut between two lines; a line longer than a whole message is cut inside it."""
     if len(text) <= room:
         return text, ''
+    if room <= 0:
+        return '', text
     at = text.rfind('\n', 0, room + 1)
     if at <= 0:
         at = room if room >= CONTEXT_ROOM - AFTER_READY else 0
@@ -118,6 +120,8 @@ def _save(directory, output, notes=()):
         if pending.exists():
             value = json.loads(pending.read_text())
             texts = value if isinstance(value,list) else [value['hookSpecificOutput']['additionalContext']]
+        if notes and sum(map(len, texts)) >= 2 * CONTEXT_ROOM:
+            return False  # two messages' worth waits: these lines stay untold and come later, as they read by then
         given = {line for note in notes for text in note['lines'] for line in text.split('\n') if line.strip()}
         waiting, current = {line for text in texts for line in text.split('\n')}, []
         for line in json.loads(output)['hookSpecificOutput']['additionalContext'].split('\n'):

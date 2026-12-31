@@ -349,6 +349,11 @@ class PromptBudget(unittest.TestCase):
                 del rows[str(n)]
             self.assertEqual(said(), [])
             self.assertEqual(list((self.home / 'quiet').rglob('*.counted')), [])
+            # A sender without such a command: a merge word that lapsed is never a number, it comes with the next message.
+            rows = {str(n): f'{n} ' + 'x' * 50 for n in range(10)}
+            said_all = [obligations.quiet_context(self.home, 'fixture', 'decisions', list(rows.items())).splitlines() for _ in range(4)]
+            self.assertEqual([len(part) for part in said_all], [4, 4, 2, 0])
+            self.assertEqual(sum(said_all, []), list(rows.values()))
 
     def test_one_message_never_outgrows_what_the_host_shows(self):
         """Past 10,000 characters the chat gets a preview of 2,000 and a file nobody is asked to read."""
@@ -364,6 +369,28 @@ class PromptBudget(unittest.TestCase):
         self.assertEqual(sum(came, []), lines)
         self.assertGreater(len(came[0]), 10)
         self.assertEqual(prompt_hook._cut('z' * 20000, prompt_hook.CONTEXT_ROOM)[0], 'z' * prompt_hook.CONTEXT_ROOM)
+
+    def test_a_full_message_takes_nothing_more(self):
+        """A text of exactly the room left less than none, and the next one was cut from its far end: 25,990 characters more."""
+        folder, rest = prompt_hook._directory('advisory-bundle', self.payload), 'a\n' * 13000
+        for size in (99, 100, 101):
+            with self.subTest(size=size):
+                prompt_hook._write_pending(folder, ['b' * 40 + '\n' + 'b' * (size - 41), rest])
+                first = prompt_hook._text(prompt_hook._take(folder, 100))
+                self.assertEqual((len(first), first.count('a')), (40 if size == 101 else size, 0))
+                left = json.loads((folder / 'context').read_text())
+                self.assertEqual([len(text) for text in left], ([60] if size == 101 else []) + [len(rest)])
+        for room in (0, -1, -2):
+            self.assertEqual(prompt_hook._cut(rest, room), ('', rest))
+
+    def test_what_waits_has_a_bound(self):
+        """No message comes for hours and the passes go on: past two messages' worth a line stays untold and comes later."""
+        folder, note = prompt_hook._directory('advisory-bundle', self.payload), [dict(lines=['new'])]
+        prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM, 'v' * (prompt_hook.CONTEXT_ROOM - 1)])
+        self.assertTrue(prompt_hook._save(folder, 'new', note))
+        prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM] * 2)
+        self.assertFalse(prompt_hook._save(folder, 'new', note))
+        self.assertTrue(prompt_hook._save(folder, 'a quota notice nobody can say again'))
 
     def test_a_handler_ended_at_its_limit_gave_nothing_out(self):
         import obligations

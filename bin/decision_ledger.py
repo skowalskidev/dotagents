@@ -4374,7 +4374,12 @@ def main(argv: list) -> int:
                     atomic_file.write_text(directory/"unbound",json.dumps([state_size,awaits_a_number(state)]),mode=0o600)
                 mine = observed_queue(root, prs, sid, state)
                 heads = {str(p["number"]):p.get("head") for p in prs}
-                rows = [(d["id"],surface_text([d],root=root,heads=heads)) for d in mine]
+                ended, noted = lapsed_rows(state, sid), stop_notes(root, sid)
+                refused, unclosed = unproven_rows(signed_rows(root, ("unproven", "unproven-shown"))), replaced_rows(root)
+                # What didn't go as he ordered stands first: one message holds 4,000 characters of these (obligations._what_fits).
+                rows = [*((f"stop:{e['id']}", e["line"]) for e in noted), *((f"lapsed:{d['id']}", line) for d, line in ended),
+                        *((f"unproven:{e['id']}", line) for e, line in refused)]
+                rows.extend((d["id"],surface_text([d],root=root,heads=heads)) for d in mine)
                 if mine_lost := [e for e in lost if e.get("session")==sid]:  # one line, however many the model did not answer
                     rows.append(("-".join(e["id"] for e in mine_lost), "Extraction timed out: no model answered on these words of his. Read them in the chat; if one "
                                  "orders a merge, ask him with one question: " + " | ".join(f'"{e["message"][:120]}"' for e in mine_lost)))
@@ -4386,13 +4391,6 @@ def main(argv: list) -> int:
                     if entry.get("kind") != "native-veto":
                         label = "Standing merge orders" if entry.get("action") == "merge" else "Standing orders updated"
                         rows.append((f"policy:{entry['id']}:{entry.get('event_id','')}", f"{label}: {entry['quote']}"))
-                ended = lapsed_rows(state, sid)
-                rows.extend((f"lapsed:{d['id']}", line) for d, line in ended)
-                noted = stop_notes(root, sid)
-                rows.extend((f"stop:{e['id']}", e["line"]) for e in noted)
-                refused = unproven_rows(signed_rows(root, ("unproven", "unproven-shown")))
-                rows.extend((f"unproven:{e['id']}", line) for e, line in refused)
-                unclosed = replaced_rows(root)
                 rows.extend((f"replaced:{ident}", line) for ident, line in unclosed)
                 out = quiet_context(root,sid,"decisions",rows)
                 if out:

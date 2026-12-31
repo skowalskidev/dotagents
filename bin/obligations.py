@@ -5648,7 +5648,8 @@ def _kept(path):
 
 
 def context_update(root, sid, producer, findings, queue=False, rest=""):
-    """The changed findings as text, each once. `rest`: the command that lists those that only fit in as a number."""
+    """The changed findings as text, each once. `rest`: the command that lists them all, from a sender whose rows may also come as a
+    number; what doesn't fit from any other one comes with the next message."""
     import fcntl
     import hashlib
     import atomic_file
@@ -5675,7 +5676,7 @@ def context_update(root, sid, producer, findings, queue=False, rest=""):
             return "\n".join(delta)
         beside = path.with_suffix(".counted")
         counted = _kept(beside)
-        lines, said, only = _what_fits(previous, counted, current, rest or str(beside), time.time())
+        lines, said, only = _what_fits(previous, counted, current, rest, time.time())
         writes = {str(file): new for file, old, new in ((path, previous, said), (beside, counted, only)) if new != old}
         if lines and _in_pass(sid):
             _offer(path, lines=lines, writes=writes)
@@ -5684,9 +5685,10 @@ def context_update(root, sid, producer, findings, queue=False, rest=""):
         return "\n".join(lines)
 
 
-def _what_fits(previous, counted, current, where, now):
-    """(lines, what is said by now, what is only counted). The sender puts first what matters most. A row that doesn't fit is counted and
-    comes when its text changes, not bit by bit with each message: one chat had 1,233 (31 Dec 2026). The number comes once a day."""
+def _what_fits(previous, counted, current, rest, now):
+    """(lines, what is said by now, what is only counted). The sender puts first what matters most. Without `rest` a row that doesn't fit
+    stays unsaid and comes with the next message. With it, the row is counted and comes when its text changes, not bit by bit with each
+    message: one chat had 1,233 (31 Dec 2026). The number comes once a day."""
     lines, said, only, room, known = [], {}, {}, SAID_AT_ONCE, counted.get("rows", {})
     for key, text in current.items():
         if previous.get(key) == text:
@@ -5698,11 +5700,14 @@ def _what_fits(previous, counted, current, where, now):
                 said[key] = text
                 lines.append(text)
                 continue
-        only[key] = text
+        if rest:
+            only[key] = text
+        elif key in previous:
+            said[key] = previous[key]
     if not only:
         return lines, said, {}
     again = now - counted.get("at", 0) >= 86400
-    return lines + [and_more(len(only), where)] * again, said, dict(at=now if again else counted["at"], rows=only)
+    return lines + [and_more(len(only), rest)] * again, said, dict(at=now if again else counted["at"], rows=only)
 
 
 def _write(files):
