@@ -27,7 +27,7 @@ whole verification passes.
 - Someone else runs the machine: `bin/machine_onboard.py owner` makes the one message, sent with Simon's word before any login
   is tried. `machine_onboard.py check` then says what is still theirs, so nobody is asked twice.
 - A person's part comes first and once: administrator rights by their own hand (the owner's paste block, or `dotfiles/set-up-once.py` on Simon's own
-  machine), then Simon's yes to the shared database's login in `set-up-once.py`. Neither is ever typed by an agent.
+  machine). The other is his typed yes to the machine's login for the shared database, a step of the sitting below. Neither is ever typed by an agent.
 - Our part is one run, `bin/machine_onboard.py setup`, before the logins and once more after them; do none of it by hand.
 - Call Simon last for the logins: `machine_onboard.py signin` in a tab you opened, brought to the front when he is
   ready (reference § Run order).

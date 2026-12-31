@@ -38,6 +38,7 @@ class Sitting(unittest.TestCase):
                  wide_key=lambda p: self.bad["wide"])
         self.use(once.boundaries, profiles=lambda: {"acme": {"class": "work"}, "none": {"class": "work"}, "mine": {"class": "personal"}})
         self.use(once.database, services=lambda: {"acme": {}})
+        self.use(once.machine_onboard, there=lambda m, command, **how: self.ssh(m, command))
         clean = mock.patch.dict(os.environ)
         clean.start()
         self.addCleanup(clean.stop)
@@ -171,7 +172,7 @@ class Sitting(unittest.TestCase):
             with mock.patch("builtins.input", return_value=typed) as asked:
                 code, out = self.run_it()
             self.assertEqual((made, asked.call_count, code), (calls, 1, 0 if calls else 1), typed)
-            self.assertIn("one login, worker_newbox1", out)
+            self.assertIn("one login of its own, worker_newbox1", out)
         self.assertNotIn("database of mine", out)  # work that this machine does not take
         self.assertIn("PASS  new-Box 1: its agents share the database of acme", out)
 

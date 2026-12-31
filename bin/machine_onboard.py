@@ -5,8 +5,9 @@
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
   machine_onboard.py setup <machine> --profile <name> [--repo FOLDER] [--off-limits TEXT]    all of the agents' part in one run: this config, what the machine
                     knows of us, Herdr, programs, skill packs, the project with its packages. Before the sitting and once after it; what is done stays
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, Claude's first start,
-                    and test keys of its own if the human wants them: each page opens by itself in the browser profile of that side, the human only clicks and pastes there
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, the machine's login for the
+                    shared work database after a typed yes, Claude's first start, and test keys of its own if the human wants them: each page opens by itself in the
+                    browser profile of that side, the human only clicks and pastes there
 
 `owner` before anyone can reach the machine, `check` after it, so nobody is asked for what is done. An agent sends `owner` only with the human's
 word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § Run order
@@ -30,8 +31,10 @@ import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries  # noqa: E402
+import config_db_setup as database  # noqa: E402
 import config_home  # noqa: E402
 import machine_allocator  # noqa: E402
+import nightly_landing  # noqa: E402
 
 STORE = "https://itunes.apple.com/lookup?id=497799835&country=us"  # Xcode in the App Store: its version and the macOS it needs
 PAGES = re.compile(r"https://(?:claude\.ai|claude\.com|platform\.claude\.com|auth\.openai\.com|github\.com/login/device)[^\s\x1b]*(?=[\s\x1b])")
@@ -68,6 +71,7 @@ sudo -n true 2>/dev/null && p rights yes; grep -q '"offLimits": *"[^"]' "$HOME/.
 root=$(npm root -g 2>/dev/null); root=$(readlink -f "$root" 2>/dev/null); [ -n "$root" ] && p npm yes; [ ! -d "$root/@openai/codex" ] && old=" codex" || old=""
 for f in "$HOME"/.local/bin/*; do r=$(readlink -f "$f" 2>/dev/null); case "$r" in "$root"/*|*/node_modules/npm/*) ;; */node_modules/*) old="$old ${f##*/}" ;; esac; done
 p old "$(printf '%s\n' $old | sort -u | tr '\n' ' ')"
+sed -n 's/^\[\([a-z0-9_-]*\)\]$/database_\1=yes/p' "$HOME/.config/agents/config-db/pg_service.conf" 2>/dev/null
 codex login status 2>&1 | grep -q ChatGPT && p codex yes; gh auth status -h github.com >/dev/null 2>&1 && p github yes
 if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@ fi
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
@@ -198,6 +202,10 @@ def judge(facts, xcode=False, now=None):
     if facts.get("claude"):
         add("done" if facts.get("first") else "AGENTS", "Claude's first start", "" if facts.get("first") else
             "a new user's first chat stops at the text style and security pages, so no job starts yet: `machine_onboard.py signin`, then the human presses Enter")
+    for profile in facts.get("shares", "").split():
+        has = facts.get(f"database_{profile}")
+        add("done" if has else "AGENTS", f"the shared work database of {profile}", "" if has else
+            "no login of its own yet, so its messages and tasks wait: `machine_onboard.py signin`, then the human types yes. Never typed by an agent")
     if facts.get("beside", "").strip():
         add("NOTE" if facts.get("limits") else "AGENTS", "runs beside us, leave it alone", facts["beside"].strip() + (
             "" if facts.get("limits") else ": say so in `offLimits` of its identity.local.json, which every chat and worker there gets at its start"))
@@ -209,7 +217,14 @@ def facts_of(machine):
     facts = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
     if "os" not in facts:
         raise ConnectionError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else f"exit {done.returncode}")
-    return facts
+    row = next((m for m in machine_allocator.read_registry().get("machines", []) if machine in (m.get("name"), m.get("ssh"))), {})
+    return {**facts, "shares": " ".join(databases(row))}
+
+
+def databases(row):
+    """The profiles whose shared database the agents of a registered machine use: those of the work it takes, as far as one is set up here."""
+    known, kinds = boundaries.profiles(), {s["boundary"] for s in row.get("subscriptions") or []}
+    return [p for p in known if p in database.services() and known[p]["class"] in kinds]
 
 
 # The agents' part on the machine: each part says how long it took or why it failed, and the next one still runs. The project comes when its remote answers there, so after
@@ -419,6 +434,35 @@ def test_payments(argv, machine, file, email):
     return ""
 
 
+def no_database(machine, profile):
+    done = there(machine, f"python3 ~/.agents/bin/config_db_setup.py check {profile}", capture_output=True, timeout=60, input="")
+    if done.returncode == 255:
+        return "the machine does not answer"
+    return "" if f"PASS  {profile}: each login connects" in done.stdout else "its agents can't reach the shared work database"
+
+
+def database_login(name, profile):
+    """The human's yes to one login for one machine, here and in dotfiles/set-up-once.py. The worker's alone: enough for its messages and tasks. The whole
+    set of a machine of the human's own: config_db_setup.py own-logins. Returns '' when it was made, else why not."""
+    if not nightly_landing.person_here():
+        return "only the human says yes to this, in a terminal that no agent started"
+    short = re.sub("[^a-z0-9]", "", name.lower())[:16]
+    print(f"This gives {name} one login of its own, worker_{short}, for the shared work database of {profile}: only what a worker needs.\n"
+          "It does not put there: the login for your own typed words, the one that deletes old rows, the owner's password, the account's key.")
+    if input("Your part: type yes. Enter alone leaves it for later: ").strip().lower() != "yes":
+        return "skipped"
+    database.own_logins(profile, short, name, ["worker"])
+    return ""
+
+
+def database_step(machine, profile):
+    """database_login as one step of the sitting: what goes wrong there never ends the sitting."""
+    try:
+        return database_login(machine, profile)
+    except (database.Stop, OSError, ValueError, subprocess.SubprocessError) as why:
+        return f"{str(why)[:300]}. Your agents look at it"
+
+
 def signin(machine, profile, repo=None, payments=None):
     side = boundaries.profiles().get(profile)
     if side is None:
@@ -431,6 +475,7 @@ def signin(machine, profile, repo=None, payments=None):
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
              ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),
+             *([("Its login for the shared work database", f"database_{profile}", lambda: database_step(machine, profile))] if profile in database.services() else []),
              ("Claude's first start", "first", lambda: first_start(terminal)),
              *([("Test payments", None, lambda: test_payments(argv, machine, payments, email))] if payments else []))
     print(f"Signing {machine} in for {side['label']}. Each page opens by itself.")
@@ -441,7 +486,9 @@ def signin(machine, profile, repo=None, payments=None):
             print("Left out. Run this again if you want them." if do() == LEFT_OUT else "Done.")
             continue
         if facts_of(machine).get(fact):
-            print("Already done.")
+            broken = no_database(machine, profile) if fact.startswith("database_") else ""  # a second login is never made here: it would end the first one
+            left += bool(broken)
+            print(f"It has one, but {broken}. No step for you: your agents repair this." if broken else "Already done.")
             continue
         why = do()
         why = why if isinstance(why, str) else ""

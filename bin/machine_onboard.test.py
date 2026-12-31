@@ -184,6 +184,78 @@ class Sitting(unittest.TestCase):
             self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
         self.assertEqual(said.getvalue().count("Already done."), 4)
 
+    def sit(self, facts, typed=None, person=True, reads="PASS", fails=None):
+        """One sitting at a work machine whose side has a shared database here. Every other side is a stand-in: no database, no machine, no page."""
+        made, said, order = [], io.StringIO(), []
+
+        def own_logins(*given):
+            made.append(given)
+            if fails:
+                raise fails
+            facts["database_acme"] = "yes"
+
+        def first(terminal):
+            order.append("first start, after " + str(len(made)))
+            facts["first"] = "yes"
+        asked = mock.Mock(side_effect=AssertionError("asked") if typed is None else [typed])
+        answer = subprocess.CompletedProcess([], 0, f"{reads}  acme: each login connects\n", "")
+        with mock.patch.object(on, "facts_of", side_effect=lambda m: dict(facts)), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                mock.patch.object(on, "drive", side_effect=AssertionError), mock.patch.object(on, "github_key", side_effect=AssertionError), \
+                mock.patch.object(on, "first_start", side_effect=first), mock.patch.object(on, "there", return_value=answer), mock.patch("builtins.input", asked), \
+                mock.patch.object(on.database, "services", return_value={"acme": {}}), mock.patch.object(on.database, "own_logins", side_effect=own_logins), \
+                mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}), \
+                (mock.patch.object(on.nightly_landing, "person_here", return_value=True) if person is True else person), contextlib.redirect_stdout(said):
+            code = on.signin("new-Box 1", "acme", "Acme/app")
+        return code, made, said.getvalue(), order
+
+    def test_the_machines_database_login_is_one_step_of_the_sitting_and_only_by_a_typed_yes(self):
+        """31 Dec 2026: the shared Mac's login stood outside the sitting, so its human had to come back for one more line."""
+        left = lambda facts: [(who, what) for who, what, _ in on.judge(facts) if who in ("OWNER", "AGENTS")]
+        facts = {**MAC, "shares": "acme"}
+        self.assertEqual(left(facts), [("AGENTS", "the shared work database of acme")], "check names it as the one thing left")
+        for typed in ("", "no", "y"):
+            code, made, said, _ = self.sit(facts, typed)
+            self.assertEqual((code, made, said.count("Already done.")), (1, [], 4), said)
+            self.assertIn("Not done: skipped. Run this again", said)
+        fresh = {**facts, "first": None}
+        code, made, said, order = self.sit(fresh, "yes")
+        self.assertEqual((code, made, order), (0, [("acme", "newbox1", "new-Box 1", ["worker"])], ["first start, after 1"]), said)
+        self.assertIn("one login of its own, worker_newbox1", said)
+        self.assertEqual(left(fresh), [])
+        code, made, said, _ = self.sit(fresh)
+        self.assertEqual((code, made, said.count("Already done.")), (0, [], 5), "a machine that has one is never asked")
+        code, made, said, _ = self.sit(fresh, reads="FAIL")
+        self.assertEqual((code, made), (1, []), "a login that does not connect right now is not replaced")
+        self.assertIn("your agents repair this", said)
+
+    def test_a_database_that_refuses_never_ends_the_sitting(self):
+        facts = {**MAC, "shares": "acme", "first": None}
+        code, made, said, order = self.sit(facts, "yes", fails=on.database.Stop("box did not take its logins: no psql"))
+        self.assertEqual((code, len(made), order), (1, 1, ["first start, after 1"]), said)
+        self.assertIn("Not done: box did not take its logins: no psql", said)
+
+    def test_without_a_person_in_a_terminal_no_login_is_made(self):
+        """The guard of dotfiles/set-up-once.py itself, not a copy: no terminal, or an agent above this process, and nothing is asked or made."""
+        for tty, agent in ((False, False), (True, True), (False, True)):
+            guard = mock.patch.multiple(on.nightly_landing, agent_here=lambda agent=agent: agent)
+            with mock.patch.object(on.sys, "stdin", mock.Mock(isatty=lambda tty=tty: tty)):
+                code, made, said, _ = self.sit({**MAC, "shares": "acme"}, person=guard)
+            self.assertEqual((code, made), (1, []), said)
+            self.assertIn("only the human says yes to this", said)
+        self.assertIn("nightly_landing.person_here()", (ROOT / "dotfiles/set-up-once.py").read_text())
+
+    def test_a_machine_shares_the_databases_of_the_work_it_takes(self):
+        with mock.patch.object(on.database, "services", return_value={"acme": {}, "own": {}}), \
+                mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"class": "work"}, "bare": {"class": "work"}, "own": {"class": "personal"}}):
+            self.assertEqual(on.databases({"subscriptions": [{"agent": "claude", "boundary": "work"}]}), ["acme"])
+            self.assertEqual(on.databases({}), [], "a machine that is not registered yet")
+        with tempfile.TemporaryDirectory() as home:
+            Path(home, ".config/agents/config-db").mkdir(parents=True)
+            Path(home, ".config/agents/config-db/pg_service.conf").write_text("[acme]\nhost=db.example\nuser=worker_box\n")
+            said = subprocess.run(["bash", "-s"], input=on.BOTH, capture_output=True, text=True, env={**os.environ, "HOME": home}, timeout=90).stdout
+        self.assertIn("database_acme=yes\n", said)
+        self.assertNotIn("db.example", said)
+
     def test_test_payments_are_optional_and_no_key_is_read_back(self):
         """31 Dec 2026: a wish of one line in the human's one sitting, never a second round and never a reason for an open step."""
         keys, said, ran = [], io.StringIO(), []

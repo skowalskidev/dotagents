@@ -142,13 +142,14 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
    his own. `--test-payments '~/<checkout>/.env'` adds one optional step: test keys of a Stripe sandbox named after the machine, typed hidden into that machine
    (`bin/set_secret.py --on`). The project's own local start makes its test prices in the empty sandbox; one that has no such script gets it first. Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
-   The last sign-in is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
+   Then one typed yes: the machine gets a login of its own for the shared work database, only what a worker needs. It is asked where the side has a database here and the
+   machine none yet; Enter leaves it, and `check` names it as what is left. An agent never types it (§ 7 row 7e).
+   The last step is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. The line of step 3 once more: what is done stays, and now the project opens there, so it is cloned to the same place as here with its packages, its Git hooks and
    the programs only it needs, and the machine learns which plans are signed in. Then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-7. **The shared work database:** every work machine talks to it directly, with a login of its own (§ 7 row 7e). The human says yes to it in `dotfiles/set-up-once.py`.
-TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
+TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` at every step and asks nothing.
 
 **A Mac for agents.** `machine_onboard.py owner --os macos` is its whole list; what a person gives there comes first and once:
 - **Administrator rights by their own hand:** the paste block writes the same `sudo` rule as `dotfiles/set-up-once.py`, read by `visudo` first. Afterwards we do the rest
@@ -749,7 +750,7 @@ worktree or change the live checkout to make a fixture pass.
    A Mac has no such rule, and its owner's firewall can be off: its virtual machine binds each port to 127.0.0.1 (`dotfiles/mac-worker-userspace.sh`). The same probe there:
    from another machine nothing answers, on the Mac itself it does, and `lsof -nP -iTCP -sTCP:LISTEN -a -u <user>` shows no `*:` from `ssh` or `limactl`.
 7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
-   step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
+   step of the human's one sitting (`machine_onboard.py signin`, and `dotfiles/set-up-once.py` for all machines at once; the way itself: `references/config-database.md` § Logins of its own for each machine).
    A message and a task from the box arrive in seconds.
 7f. **What other pages ask of each machine:** the plans signed in there (`~/.config/agents/subscriptions.local.json`: only those, with no reset time, since
    `subscription_balance.py status` there reads it live; without the list its workers know no 95 % line, `references/usage-limits.md`); `machine_needs.py check` (program
