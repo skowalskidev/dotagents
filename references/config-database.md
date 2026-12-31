@@ -269,6 +269,8 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 - A program asks `priorities.ranks()` for `{project: {ref: n}}`; the queue does so at each start.
 - A lead's own decision is `priorities.py put <name> <before which> --why "<reason>"`: shown as the lead's, beside its neighbour wherever that goes, beaten by any place of his.
 - A pull request no program here reads (a teammate's) ends by `priorities.pulls`, which asks GitHub every ten minutes on the same clock.
+- The line of a pull request says how many of his messages still wait under it: `obligations.still_open` reads "Carried by PR #N" in an ask's next step, and
+  the pass that reads the asks leaves the numbers in a file on this machine, so the list asks the database for nothing more.
 - Without a place of his a row stands before the first one he agreed to that the facts put behind it. A row he moved by hand draws none along.
 - Rows of the areas `start` and `moved` are no work and never show. `config-repair` rows are the config's own faults and stand after all with an effect.
 

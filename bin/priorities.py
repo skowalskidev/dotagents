@@ -55,9 +55,24 @@ def read(cwd):
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
         lists = list(many.map(ranked, profiles))
     rows = joined(lists)
-    names = {r["ref"]: name(r) for r in rows if by_words(r)}
+    names, asks = {r["ref"]: name(r) for r in rows if by_words(r)}, asked()
     said = lambda ref: names.get(ref, "another task of yours" if ref.startswith("ob ") else ref)  # noqa: E731
-    return [{**r, "parent": r["parent"] and said(r["parent"]), "after": [*map(said, r["after"])], "blocks": [*map(said, r["blocks"])]} for r in rows]
+    return [{**r, "parent": r["parent"] and said(r["parent"]), "after": [*map(said, r["after"])], "blocks": [*map(said, r["blocks"])], "asks": asks.get((r["project"], r["ref"]), 0)} for r in rows]
+
+
+def asked():
+    """{(project, "#12"): how many of his messages still wait under that pull request}, as the pass that last read his asks left it (_enlist): the
+    asks are read there and not for each look at the list, and no database is asked for them."""
+    out = {}
+    for file in db.private(db.waiting_room("_all"), "enlisted").glob("*.asks"):
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            kept = json.loads(file.read_text(encoding="utf-8"))
+            out.update({(kept["project"], f"#{n}"): many for n, many in kept["asks"].items()})
+    return out
+
+
+def still(row):
+    return f"{row['asks']} of your messages still open" if row["asks"] else ""
 
 
 def joined(lists):
@@ -173,7 +188,7 @@ def reason(row, now):
     out += [", ".join(filter(None, (f"{row['hours_left']:g} h left" if row["hours_left"] else "", by_when(row, now) or "no time yet")))]
     if waits(row):
         out.append(("your choice: " if row["pick"] == "his" else "waits for ") + waits(row))
-    out += [who_put(row), row["waits_for"] == NOBODY and NOBODY]
+    out += [who_put(row), row["waits_for"] == NOBODY and NOBODY, still(row)]
     return " ".join(overview.stop(part[0].upper() + part[1:]) for part in out if part)
 
 
@@ -194,6 +209,7 @@ def shortly(row, now):
         room = REASON - len(out) - 2
         if len(part) <= room or room >= 25:
             out += ". " + cut(part[0].upper() + part[1:], room).rstrip(".")
+    out += still(row) and ". " + still(row)  # on top of the room: in it, it took the place of "waits for your merge word"
     return overview.stop(out[0].upper() + out[1:]).replace("\u2026.", "\u2026")
 
 
@@ -530,6 +546,9 @@ def _enlist(root, done):
     if sent.pop("", None) == stamp and "no words yet" not in sent.values():
         return ""  # nothing was written since the last pass: its rows need no reading
     asks = obligations.ours(obligations.store_state(root)[0].values())
+    with contextlib.suppress(ValueError):  # a folder without an origin has no pull requests
+        atomic_file.write_text(note(root, "asks"), json.dumps({"project": record_sync.project(root), "asks": {
+            n: len(obligations.typed_times(some)) for n, some in obligations.still_open(asks).items()}}), mode=0o600)
     tasks = [r for r in asks if its_words(r) or r.get("first")]
     is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
     due = [r for r in is_open.values() if sent.get(r["id"]) in (None, "no words yet")]

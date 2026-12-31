@@ -21,7 +21,7 @@ NOW = dt.datetime(2026, 12, 31, 2, 0, tzinfo=dt.timezone.utc)
 def row(ref, **more):
     return dict(dict(id=ref, ref=ref, title=f"the {ref}", profile="own", project="o/r", area="", body="", url=None, member=f"A member gets {ref}.", people=100, usd_week=50, worth="guess",
                      worth_why="made up", hours_left=2, due=None, until=None, waits_for="", after=[], blocks=[], parent=None, place=None, placed_by=None, placed_at=None, spot=None,
-                     pick=None, lane=2, usd_hour=25, usd_freed=0, by_when=None, facts_n=1, said_words=None, said_at=None, before=None, over=[], placed_words=None), **more)
+                     pick=None, lane=2, usd_hour=25, usd_freed=0, by_when=None, facts_n=1, said_words=None, said_at=None, before=None, over=[], placed_words=None, asks=0), **more)
 
 
 def some(*refs, **more):
@@ -193,6 +193,14 @@ class WhatHeTypes(unittest.TestCase):
         lines = self.lines()
         self.assertEqual((self.top, len(lines), [any(ident in line and why in line for line in lines) for ident, why in wanted.items()]), (None, 3, [True] * 3))
 
+    def test_the_pass_that_reads_his_asks_leaves_their_number_by_pull_request(self):
+        for n, prs in enumerate(("#12", "#12 #34")):
+            self.ob.append_locked(str(self.root), dict(t="block", id=self.types(n * 90, f"make the page {n}", "work"), ts=self.at + 200, evidence="", reason=f"Built. Carried by PR {prs}, row p1."))
+        pr.enlist(self.root)
+        self.assertEqual(pr.asked(), {("o/r", "#12"): 2, ("o/r", "#34"): 1})
+        with mock.patch.object(self.ob, "store_state", side_effect=AssertionError("read again")):
+            self.assertEqual((pr.enlist(self.root), pr.asked()[("o/r", "#12")]), ("", 2))
+
     def test_the_same_words_twice_give_one_command_and_name_their_twin(self):
         one, two = self.types(0, "fix the login page", "work"), self.types(90, "Fix the login page", "work")
         first, second = self.lines()
@@ -293,6 +301,13 @@ class Reads(unittest.TestCase):
         self.assertNotIn("You put it here", why)
         self.assertEqual(pr.shortly(row("x", waits_for="his merge word", placed_by="move", hours_left=1.5, usd_week=0), NOW), "No sales effect. You put it here. Waits for your merge word. 1.5 h left.")
         self.assertEqual(pr.shortly(row("x", usd_week=None, hours_left=None), NOW), "Its number is missing.")
+
+    def test_a_pull_request_says_how_many_of_his_messages_hang_on_it(self):
+        long = dict(usd_week=0, member="One clear table.", due="2026-12-31T01:00:00+00:00", placed_by="lead", placed_words="he asked for it tonight, when we get to it, before the other two")
+        self.assertEqual(pr.shortly(row("#12", asks=3, waits_for="his merge word", usd_week=0), NOW), "No sales effect. Waits for your merge word. 2 h left. 3 of your messages still open.")
+        self.assertEqual(pr.shortly(row("#12", asks=20, **long), NOW), pr.shortly(row("#12", **long), NOW) + " 20 of your messages still open.")
+        self.assertIn("1 of your messages still open.", pr.reason(row("#12", asks=1), NOW))
+        self.assertNotIn("still open", pr.shortly(row("#12"), NOW) + pr.reason(row("#12"), NOW))
 
     def test_what_nobody_has_says_so(self):
         free = row("ob w-1", usd_week=None, hours_left=None, waits_for=pr.NOBODY)

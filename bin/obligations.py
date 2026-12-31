@@ -1539,14 +1539,15 @@ def after_merge_tell(root, send, now):
             last=r['ts']
     if now-last<AFTER_MERGE_GAP_S:
         return 0
-    due=[]
-    for row in ours(store_state(root)[0].values()):
+    due,rows=[],ours(store_state(root)[0].values())
+    carried=still_open(rows)
+    for row in rows:
         if row.get('source')==AFTER_MERGE and row['state']=='open' and now>=row['due']:
             due.append((row['id'],f"- {row['id']} | {row['item'][:160]}"))
         elif row.get('source')=='product' and row['state']=='open' and (row.get('delivery') or {}).get('watch'):
             check,_=watch_state(row['delivery'])
             if check and now>=check:
-                due.append((f"{row['id']}@{check}",f"- #{row['pr']} | watch check {watch_label(row['delivery'],check)} on production"))
+                due.append((f"{row['id']}@{check}",f"- #{row['pr']} | watch check {watch_label(row['delivery'],check)} on production{hang_on(carried.get(row['pr'],[]))}"))
     due=[d for d in due if d[0] not in told]
     if not due:
         return 0
@@ -3560,6 +3561,8 @@ def alert_overdue(root, send, now=None, mine=None):
     live = agent_roles.area_seats(me='')  # for every area, whichever session's pass this is
     if own_pass and live and rehome(root, rows, live, now):
         rows = held_rows(root, now)
+    if own_pass and wake_carried(root, rows, now):
+        rows = held_rows(root, now)
     # Results past their date: one list a day for each lead, never a message per row. A row whose lead got no list is told by itself.
     listed, on_list = set(), set()
     if config_repo(root):
@@ -3602,7 +3605,8 @@ def alert_overdue(root, send, now=None, mine=None):
                 late = {r['id'] for r in collect(root, '', '', now, include_old=True, complete=True, facts={})[0]
                         if r.get('source') == 'product' and r['status'] == 'overdue'}
             if row['id'] not in late: continue
-        row['note'] = 'past its deadline' if past else 'what it waited for has happened' if fired else ''
+        ended = WAS_CARRIED.search(row.get('next') or '')
+        row['note'] = ended[0] if ended else 'past its deadline' if past else 'what it waited for has happened' if fired else ''
         version = alert_version(row) + row['note']
         if last.get('version') in (version, row.get('told_as', '') + row['note']):
             told_lead = str(last.get('to','')).startswith(AREA_TARGET) or row.get('source') == 'promise' and last.get('to') == CONFIG_LEAD
@@ -3985,12 +3989,14 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
         else:
             push(d, "overdue" if age_s > OVERDUE_MIN * 60 else "waiting")
 
+    carried = still_open(items.values())
     for o in items.values():
         if o["state"] not in ("open", "blocked"):
             continue
         if o.get("source") not in ("symptom","product") and not complete and o.get("pr") and prs.get(o["pr"]) in ("MERGED", "CLOSED") and merge_ends(o, ends.get(o["pr"])):
             continue
-        d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + merge_commit(o),
+        extra = merge_commit(o) + hang_on(carried.get(o["pr"], []) if o.get("source") == "product" and o.get("landed_at") else [])
+        d = {**o, "id": o["id"], "source": o.get("source", "handoff"), "owner": o.get("owner", "t1"), "item": o["item"].replace(merge_commit(o), "") + extra, "extra": extra,
              "next": o.get("next", ""), "since": o["since"], "pr": o.get("pr", ""), "reason": o.get("reason", "")}
         kind = owner_kind(d["owner"])
         if o.get("after") and o["state"] == "open":
@@ -6317,9 +6323,53 @@ def said_at(group):
     return next((r['source_message']['at'] for r in group if r.get('source_message')), None)
 
 
+TWICE_S = 3  # one message typed into two chats stands in the store twice, this far apart at most
+CARRIED = re.compile(r"\bCarried by PR (#\d+(?: #\d+)*)")  # the fixed words of a next step: no field of an ask holds its pull request
+WAS_CARRIED = re.compile(r"\bWas carried by PR (#\d+(?: #\d+)*) \([^)]*\)")  # and once those ended (wake_carried)
+
+
+def typed_times(rows):
+    """When he typed the messages these rows come from: the one way to count them."""
+    out = []
+    for at in sorted((r.get('source_message') or {}).get('at') or r['ts'] for r in rows):
+        if not out or at - out[-1] > TWICE_S:
+            out.append(at)
+    return out
+
+
+def still_open(rows):
+    """{"12": [row, ...]}: what he asked for and nobody finished, by each pull request that carries it."""
+    out = {}
+    for row in rows:
+        if row['state'] in ('open', 'blocked') and row.get('source') == 'request' and not row.get('worker_request'):
+            carried = ' '.join(CARRIED.findall(row.get('next') or '') + WAS_CARRIED.findall(row.get('next') or ''))
+            for number in {*re.findall(r'\d+', carried), str(row.get('pr') or '')} - {''}:
+                out.setdefault(number, []).append(row)
+    return out
+
+
+def hang_on(rows):
+    """What the row of a merged pull request says about his asks, so that they are looked at together with production."""
+    ids = dict.fromkeys(r['id'].rpartition('-')[0] if r.get('part') else r['id'] for r in rows)
+    return f" | {len(typed_times(rows))} of his messages still hang on it: {', '.join(ids)}" if rows else ''
+
+
+def wake_carried(root, rows, now):
+    """An ask put off to a date while a pull request carried it wakes when the last of them ended: at once after a close, after a merge some hours
+    later, when production was read. Its next step then says so in other words, so each wakes once and a new date stands. How many woke."""
+    asks = {r['id']: (r, set(re.findall(r'\d+', m[1]))) for some in still_open(rows).values() for r in some if (m := CARRIED.search(r.get('next') or ''))}
+    ends = pr_ends(root, set().union(*(prs for _, prs in asks.values()))) if asks else {}
+    over = [(ident, row, any(ends[n][0] == 'MERGED' for n in prs)) for ident, (row, prs) in asks.items() if prs <= ends.keys()]
+    with contextlib.suppress(OSError):  # the next pass writes what this one could not
+        for ident, row, merged in over:
+            step = re.sub(r' Waits for Simon: reply "merge [^.]*\.', '', CARRIED.sub(rf"Was carried by PR \1 ({'merged' if merged else 'closed without a merge'})", row['next']))
+            store_add(root, dict(t='block', id=ident, ts=now, evidence=step, reason=step, by_step=True, due=now + 86400 * merged), blocking=False)
+    return len(over)
+
+
 def messages_line(groups):
     """[how many messages of his hold open work, and the oldest one] as one line, or [] with none."""
-    said = [at for at in map(said_at, groups) if at is not None]
+    said = typed_times(r for g in groups for r in g if r.get('source_message'))
     return [f"Messages of his with open work: {len(said)}, the oldest of {time.strftime('%d %b %H:%M', time.localtime(min(said)))}."] if said else []
 
 
@@ -8348,7 +8398,8 @@ def main(argv):
     for name in ("close", "block"):
         c = sub.add_parser(name, description=None if name == "close" else "Say what a row waits for and its next step. It is overdue again after "
                            f"{DEFAULT_WITHIN_H} hours, or with --until at that time. A new next step on a row whose deadline is over sets a "
-                           "new one: the time it names, else a day.")
+                           "new one: the time it names, else a day. \"Carried by PR #12.\" in the reason ties an ask of his to that pull request: "
+                           "its line on the one list counts it, and the ask wakes when the pull request ends.")
         c.add_argument("ids", nargs="+", help="ids or #N threads; for block, the last word is the reason")
         c.add_argument("--evidence", default="")
         if name == "block":
