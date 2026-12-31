@@ -931,7 +931,10 @@ def github_suite(root, extra, timeout):
         parts = [json.loads(line) for text in logs for line in PART_LINE.findall(text)]
         result = github_result(parts, target, only, run["conclusion"])
         if result is None:
-            note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
+            given = [cid for part in parts for cid in part["verdicts"]]
+            twice = ", ".join(sorted({cid for cid in given if given.count(cid) > 1}))
+            note(f"remote suite on {GITHUB}: run {run['id']} ended {run['conclusion']}, but gave no whole result for {target[:12]}, so it is "
+                 f"thrown away and the whole list runs elsewhere" + (f": two verdicts for {twice}" if twice else ""))
         else:
             result.said = {}
             for cid, text in SAID_LINE.findall("\n".join(logs)):
@@ -1526,8 +1529,8 @@ def local_suite(root, *extra, timeout):
     priority, a held heavy lease and swap paging before taking the suite lock (run_suite)."""
     cmd = [*qos_prefix(), "/usr/bin/python3", os.path.join(root, "hooks", "config-contract.test.py"), *extra]
     with contextlib.nullcontext() if "--selection-json" in extra else suite_lock(root, extra):
-        child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, text=True, start_new_session=True)
+        child = subprocess.Popen(cmd, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                 start_new_session=True, env={**os.environ, "AGENT_CONFIG_SUITE_HERE": "1"})  # by hand it goes to GitHub
         try:
             out, err = child.communicate(timeout=timeout)
         except BaseException:  # a timeout, or the lander itself stopped (SIGTERM/SIGINT): never orphan the suite
@@ -1655,7 +1658,7 @@ def check_branch(root, remote, base):
         fail("a private detail, a picture or another binary file would become public (above)")
     secret_scan(root, start, head)
     affected, = scope_of(root, start, head)
-    if affected_pass(root, tree_of(root), affected):
+    if os.environ.get("AGENT_LAND_PRELAND") != "full" and affected_pass(root, tree_of(root), affected):
         note(f"affected criteria already passed on {head[:12]}; not run again")
         return 0
     contract_suite(root, tree_of(root), affected=affected)

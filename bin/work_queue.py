@@ -1350,7 +1350,7 @@ def waits_for(machines, loads, ts):
 
 
 def select(rows, machines, loads, ts, record=False, require_headroom=False, *, holds=None, provider_check=None):
-    """The first row by value that can start now."""
+    """The first row by value that can start now. `provider_check`: a pass that asks for several rows gives its one answer per provider."""
     import worker_launch
     reasons, held, first = [], [], None
     provider_check = provider_check or lru_cache(maxsize=None)(provider_hold)   # about a second each, the same for every row
@@ -1421,9 +1421,9 @@ def session_agent(address):
 
 
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
-              agent=None):
+              agent=None, provider_check=None):
     """Claim the first row that can start.
-    `hold`: None asks quota_hold(), a text is the reason itself. `agent`: what Herdr says `worker` runs on."""
+    `hold`: None asks quota_hold(), a text is the reason itself. `agent`: what Herdr says `worker` runs on. `provider_check`: see select()."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
     if worker:
@@ -1441,7 +1441,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         with open(str(path) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return take_next(rows, workers, machine_name, worker, ts, machines,
-                             fleet_loads(machines, rows, ts), False, reserve, candidates, agent)
+                             fleet_loads(machines, rows, ts), False, reserve, candidates, agent, provider_check)
     if loads is None:
         loads = fleet_loads(machines, rows, ts)
     offered = rows if candidates is None else candidates
@@ -1449,7 +1449,7 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
         if kind := who and (who == worker and agent or session_agent(who)):
             r['session_agent'] = kind
-    row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None)
+    row, placement, reason = select(offered, machines, loads, ts, record=reserve, require_headroom=candidates is not None, provider_check=provider_check)
     import worker_launch
     pinned, why = worker_launch.row_pin(row) if row else (None, '')   # while the session mark is still on it
     for r in offered:
@@ -2678,7 +2678,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
     on the spot: the item is handed out (take_next) and its action line is part of the finding."""
     ts = now_ts() if ts is None else ts
     machines = machines_by_name() if machines is None else machines
-    out = []
+    out, spent = [], lru_cache(maxsize=None)(provider_hold)
     if work and needs_refill([r for r in rows if not r.get('stalled_followup')]):
         retained = {r.get('label') for r in rows if not refreshable_repair(r)}
         fresh = [offer for offer in work if offer[0] not in retained]
@@ -2704,7 +2704,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if hold or not any(r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r) for r in offered):
             break
         if apply:
-            row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold)
+            row, line, rows, workers = take_next(rows, workers, name, addr, ts, machines, loads, hold, provider_check=spent)
             if row is None:
                 out.append('HELD: ' + line.removeprefix('held: '))
                 break
@@ -2713,7 +2713,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         else:
             if loads is None:
                 loads = fleet_loads(machines, rows, ts)
-            row, result, why = select(offered, machines, loads, ts)
+            row, result, why = select(offered, machines, loads, ts, provider_check=spent)
             if row is None:
                 out.append('HELD: ' + why.removeprefix('held: '))
                 break
@@ -2727,7 +2727,7 @@ def findings(rows, workers, ts=None, machines=None, apply=False, work=None, load
         if hold or r.get('state', 'queued') not in alloc.FILLABLE:
             continue
         if apply:
-            taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r])
+            taken, line, rows, workers = take_next(rows, workers, None, None, ts, machines, loads, hold, candidates=[r], provider_check=spent)
             out.append(f'MERGE LANE: "{r["label"]}" ' + (f'handed out, act on it now: {line}' if taken else
                                                          'held: ' + line.removeprefix('held: ')))
         elif r.get('discovery_hold'):  # normalize_task refuses it, so the command would start nothing
