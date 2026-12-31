@@ -95,6 +95,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import record_sync  # noqa: E402
+from data_broker import SIGN_IN, only_sign_in_code, without_sign_in_codes  # noqa: E402
 
 LOG = Path(os.environ.get("AGENT_OBLIGATION_EVENTS",
                           Path(__file__).resolve().parent.parent / "state" / "obligation-events.jsonl"))
@@ -2878,6 +2879,8 @@ def state_of(rows, kept=()):
             elif delivered(item):
                 item['state']='closed'
     for item in items.values():
+        if isinstance(item.get('item'), str):
+            item['item'] = without_sign_in_codes(item['item'])  # a row written before the rule shows none either
         item.setdefault('evidence', None)  # Missing old metadata is unknown, not a completed result.
         item.setdefault('next_check_at', None)
         say_put_off(item)
@@ -6679,9 +6682,9 @@ def dictated(text):
     if text.startswith(DICTATED):
         return text
     whole = ONE_PASTE.fullmatch(re.sub(r"\A(?:\s*\[Image #\d+\])+", "", text or ""))
-    if not whole or CHAT_TURN.search(whole[1]) or not own_words(whole[1]) or _sibling("intent_intake", "intent_intake.py").peer_transport_only(text):
+    if not whole or CHAT_TURN.search(whole[1]) or only_sign_in_code(whole[1]) or not own_words(whole[1]) or _sibling("intent_intake", "intent_intake.py").peer_transport_only(text):
         return ""
-    return DICTATED + " ".join(whole[1].split())[:1200]
+    return DICTATED + " ".join(without_sign_in_codes(whole[1]).split())[:1200]
 
 
 LATE_S = 600  # a prompt is written down within seconds; one this much later comes from a recovered line
@@ -6708,9 +6711,12 @@ LIST_MAX = 1200  # a longer prompt with a list is a pasted document (a handoff, 
 
 
 def split_asks(text):
-    """One row per ask: each list item of a bundled prompt, else the prompt."""
+    """One row per ask: each list item of a bundled prompt, else the prompt. A sign-in code is no ask, and none shows in one."""
+    text = without_sign_in_codes(text)
+    if only_sign_in_code(text):
+        return []
     items = [m.group(1).strip() for m in LIST_ITEM.finditer(text)] if len(text) <= LIST_MAX else []
-    return items if len(items) >= 2 else [text]
+    return [a for a in (items if len(items) >= 2 else [text]) if a != SIGN_IN]
 
 
 def ledger_asks(ledger_text, session="", follow_up=False):

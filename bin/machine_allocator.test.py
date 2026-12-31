@@ -3308,6 +3308,9 @@ class FullCpuBudget(unittest.TestCase):
             updated = json.loads(reg.read_text())
             self.assertEqual(updated['machines'][0], dict(original['machines'][0], cpu_budget=1.0))
             self.assertEqual(updated['machines'][1:], original['machines'][1:])
+            for value, kept in (('800', {'copy_kb_s': 800}), ('0', {})):
+                subprocess.run([sys.executable, str(SOURCE), 'profile', '--name', 'box', '--copy-kb', value], check=True, capture_output=True, env=env)
+                self.assertEqual(json.loads(reg.read_text())['machines'], [dict(updated['machines'][0], **kept), *updated['machines'][1:]])
             for value in ('0', '1.01', 'nan'):
                 run = subprocess.run([sys.executable, str(SOURCE), 'profile', '--name', 'box', '--cpu-budget', value],
                                      capture_output=True, text=True, env=env)

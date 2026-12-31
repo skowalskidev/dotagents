@@ -429,6 +429,22 @@ def restarts(label: str, t: float) -> int:
                and e.get("target") == label and t - float(e.get("ts", 0)) < RESTART_PERIOD_H * 3600)
 
 
+def change_row(label: str, worker: str, change) -> str:
+    """change(row) on the queue's list as it stands now, under the lock that every writer of it takes: a list read earlier would take back
+    what a round of the queue wrote since. Returns why nothing was written, or ""."""
+    import work_queue as queue
+    try:
+        with queue.queue_lock(timeout=queue.LOCK_WAIT_S):
+            rows = queue.alloc.read_parked()
+            row = next((r for r in rows if r.get("label") == label and r.get("worker") == worker), None)
+            why = "changed" if row is None else change(row)
+            if not why:
+                queue.write(rows)
+            return why or ""
+    except BlockingIOError:
+        return "the queue is busy"
+
+
 def stalled_workers(t: float, dry: bool, beacons: dict, procs: dict, session: str = "", terminal: str = "", hc_get=hc,
                     is_open=pr_open) -> list:
     """Propose a re-queue for each stalled queue worker of this session's terminal with an open PR; past the restart
@@ -440,7 +456,7 @@ def stalled_workers(t: float, dry: bool, beacons: dict, procs: dict, session: st
         rows = alloc.read_parked()
     except Exception:  # noqa: BLE001 - no queue on this machine
         return []
-    out, changed = [], False
+    out = []
     for r in rows:
         addr = str(r.get("worker") or "")
         if r.get("state") != "running" or not addr or "/" in addr:
@@ -467,22 +483,17 @@ def stalled_workers(t: float, dry: bool, beacons: dict, procs: dict, session: st
                  "stalled_min": round(age), "proof": {"worker": addr, "parent": terminal, "pid": pid, "cwd": cwd}}
         if restarts(label, t) >= RESTART_MAX:
             entry.update(action="dead", reason=f"re-queued {RESTART_MAX} times in {RESTART_PERIOD_H:g} h")
-            if not dry:
-                r["state"] = "dead"
-                changed = True
+            if not dry and not change_row(label, addr, lambda row: row.update(state="dead")):
                 append(state_dir() / "dead.jsonl", dict(entry, ts=t))
         else:
             entry.update(action="proposed",
                          reason=f"no transcript line for {round(age)} min with PR #{open_prs[0]} open")
         out.append(entry)
-    if changed:
-        alloc._write_rows(alloc.parked_path(), rows)
     return out
 
 
 def requeue_worker(prop: dict, t: float, kill_term=None) -> str:
     """apply for a worker proposal: end the terminal, put its row back to queued with a continue-brief."""
-    import machine_allocator as alloc
     proof = prop["proof"]
     rc, info = hc("get", proof["worker"], "--json")
     if rc or not isinstance(info, dict) or str(info.get("status")) != "working" or \
@@ -491,18 +502,15 @@ def requeue_worker(prop: dict, t: float, kill_term=None) -> str:
     age = transcript_age_min(proof.get("pid"), t)
     if age is None or age < STALL_MIN:
         return "changed"
-    rows = alloc.read_parked()
-    row = next((r for r in rows if r.get("label") == prop["target"] and r.get("worker") == proof["worker"]), None)
-    if row is None:
-        return "changed"
-    if (kill_term or (lambda a: hc("kill", a)[0]))(proof["worker"]) not in (0, None):
-        return "hc kill failed"
-    row.update(state="queued", worker=None, at=t,
-               brief=f"Continue PR #{prop['pr']}: the previous worker {proof['worker']} stalled {prop['stalled_min']} "
-                     f"min in {proof.get('cwd') or 'its checkout'}; pick up its checkout and branch. "
-                     + str(row.get("brief") or ""))
-    alloc._write_rows(alloc.parked_path(), rows)
-    return "requeued"
+
+    def again(row):
+        if (kill_term or (lambda a: hc("kill", a)[0]))(proof["worker"]) not in (0, None):
+            return "hc kill failed"
+        row.update(state="queued", worker=None, at=t,
+                   brief=f"Continue PR #{prop['pr']}: the previous worker {proof['worker']} stalled {prop['stalled_min']} "
+                         f"min in {proof.get('cwd') or 'its checkout'}; pick up its checkout and branch. "
+                         + str(row.get("brief") or ""))
+    return change_row(prop["target"], proof["worker"], again) or "requeued"
 
 
 # ------------------------------------------------------------------------------------------ (f) config landers

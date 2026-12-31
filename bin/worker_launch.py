@@ -1221,7 +1221,7 @@ def report_step(run, to=None):
 
 def connector_brief(args):
     """The task, and where its connector catalog stands: each host's start hook gives a chat the catalog itself. 31 Dec 2026: its 13 kB stood in every launch
-    command, Herdr holds that twice per worker and sends its whole list at each change, so eight workers kept the line to their machine a third full."""
+    command, Herdr holds that twice per worker and sends its whole list at each change: 250 kB a time from eight workers."""
     return task_brief(args.brief) + CATALOG_MARKER + ('\nThe connector catalog came with the start of this chat. If it is not there, '
                                                       '`python3 ~/.agents/bin/connector_registry.py catalog` prints it in the project folder.')
 

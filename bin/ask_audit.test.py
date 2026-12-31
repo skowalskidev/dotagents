@@ -98,6 +98,13 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         self.assertEqual((seen_first, calls), ([[text]], ["mechanic"]), "one call of the smallest tier, after the row")
         self.assertEqual(self.open_rows(), ["add the calendar export button and", "is the page live?"])
 
+    def test_a_sign_in_code_makes_no_row_and_shows_in_none(self):
+        code, silent = "Ab3_" * 12 + "#" + "Cd4-" * 11, mock.Mock(side_effect=AssertionError("a code is never sent to a model"))
+        for message in (code, "123456", "code: 4421-90"):
+            self.assertEqual((self.type(message, silent), self.open_rows()), ("", []))
+        self.type(f"please sign in with {code} and open the page", lambda *_: (None, {}))
+        self.assertEqual(self.open_rows(), [f"please sign in with {aa.obligations.SIGN_IN} and open the page"])
+
     def test_a_listing_that_fails_leaves_the_whole_message(self):
         text = "please add the calendar export button"
         for answer in (None, {"asks": [ask("words he never wrote")]}, {"asks": []}):
@@ -2175,6 +2182,13 @@ class AfterALanding(unittest.TestCase):
         self.assertEqual([rows[i].get("barred") for i in ("A1", "A3", "B9", "C43", "A4")], [["aaaa1111-build"]] * 4 + [None])
         self.land(at=T + 50)  # the same landing activated again
         self.assertEqual(aa.clause_rows()["C43"]["live_at"], T)
+
+    def test_two_second_looks_are_open_at_a_time_and_a_reading_makes_room(self):
+        self.assertEqual(list(self.land(plan={"clauses": {}})["kept"]), ["A1", "A3"])
+        self.assertEqual(list(self.land(plan={"clauses": {}})["kept"]), ["A1", "A3"], "the same landing activated again")
+        self.assertEqual(self.land(sha="e" * 40, at=T + 50, plan={"clauses": {}})["kept"], {}, "both still wait for a reader")
+        self.mark("A1", "pass", "--at", self.iso(T + 60))
+        self.assertEqual(list(self.land(sha="d" * 40, at=T + 200, plan={"clauses": {}})["kept"]), ["A4"])
 
     def test_an_older_landing_recovered_late_takes_nothing_back(self):
         self.land(at=T)

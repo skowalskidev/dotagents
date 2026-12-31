@@ -26,6 +26,7 @@ import subprocess
 import sys
 from pathlib import Path
 import machine_allocator
+import machine_copy
 
 AGENT_HOME = Path(os.environ.get("AGENT_HOME", str(Path.home() / ".agents")))
 REFUSAL = "config lands only on the home machine"
@@ -138,8 +139,7 @@ def pull(host: str, days: float = 7, remote_agents: str = "~/.agents", remote_cl
         dest = dest_root / sub
         dest.mkdir(parents=True, exist_ok=True)
         src = (os.path.expanduser(root) if transport is None else f"{transport[-1]}:{root}") + "/"
-        options = [] if transport is None else ['-e', shlex.join(transport[:-1])]
-        listing = subprocess.run(["rsync", "-a", "--files-from=-"] + options + [src, str(dest) + "/"],
+        listing = subprocess.run(machine_copy.command([src], str(dest) + "/", host if transport else None, ["--files-from=-"], transport),
                                  input="\n".join(files) + "\n", capture_output=True, text=True, timeout=600)
         if listing.returncode:
             raise SystemExit(f"rsync from {host} failed: {listing.stderr.strip()[:200]}")

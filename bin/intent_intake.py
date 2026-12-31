@@ -37,7 +37,7 @@ def git(root, *args):
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=.35 if foreground else 3)
 
 
-def location(payload, sid, state):
+def location(cwd, sid, state):
     home = Path.home().resolve()
     config = Path(os.environ.get("AGENT_HOME") or home / ".agents").resolve()
     anchors = Path(os.environ.get("AGENT_SESSION_ROOT_DIR") or home / ".agents/.session-root")
@@ -45,7 +45,7 @@ def location(payload, sid, state):
     try:
         start = Path(memo.read_text().strip())
     except FileNotFoundError:
-        start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or payload.get("cwd") or os.getcwd())
+        start = Path(os.environ.get("CLAUDE_PROJECT_DIR") or cwd or os.getcwd())
     found = git(start, "rev-parse", "--show-toplevel")
     if found.returncode:
         return None
@@ -108,11 +108,6 @@ GIVE_UP_S = 600   # the transcript holds a prompt seconds after it is typed; one
 TRIES = 20       # passes that find the words but cannot write them: the ledger is locked, or the folder has none
 PASS_S = 5        # one recovery pass: its caller stops it after 8 s
 OLD_PEER_S = 86400
-
-
-def native_prompt(record):
-    """Recover matching human text from the background reconciliation pass."""
-    return native_match(record) or None
 
 
 def native_match(record):
@@ -295,7 +290,7 @@ def archive_peer_spill(payload):
     if sid == "unknown" or not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", sid):
         return
     try:
-        where = location(payload, sid, Path.home() / ".agents/.intent-ledger")
+        where = location(payload.get("cwd"), sid, Path.home() / ".agents/.intent-ledger")
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return
     if not where:
@@ -360,7 +355,7 @@ def recover(payload):
 
 
 def copy_waiting(sid):
-    until = time.monotonic() + PASS_S
+    until, locate = time.monotonic() + PASS_S, lru_cache(maxsize=None)(location)
     for path in sorted(pending_dir(sid).glob("*.json")):
         if time.monotonic() > until:
             break  # the next prompt's pass goes on from here
@@ -376,12 +371,10 @@ def copy_waiting(sid):
             if text is not None:
                 retry = dict(session_id=sid, cwd=record["cwd"], prompt=text, transcript_path=record["trace"],
                              hook_event_name="UserPromptSubmit", _intent_pointer=path.name)
-                if record.get("legacy"):
+                if fast_submit(retry, pending=path, record=record, locate=locate) is None and path.exists():
                     subprocess.run([str(SCRIPT), "submit"], input=json.dumps(retry), text=True, cwd=record["cwd"],
                                    env=dict(os.environ, AGENT_PROMPT_DISPATCH="1"),
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                else:
-                    fast_submit(retry, pending=path, record=record)
             if path.exists():
                 if text is not None:  # known words: a locked ledger is tried again, a folder with no ledger is not for good
                     record = json.loads(path.read_text())
@@ -396,7 +389,7 @@ def copy_waiting(sid):
             continue
 
 
-def fast_submit(payload, *, pending=None, record=None):
+def fast_submit(payload, *, pending=None, record=None, locate=None):
     """Return native context text, or None to dispatch the original command unchanged."""
     if os.environ.get("AGENT_INTENT_LEDGER") == "off" or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_SESSION_RESUMED") == "1":
         return ""
@@ -410,10 +403,12 @@ def fast_submit(payload, *, pending=None, record=None):
     if not prompt.strip() or prompt.startswith("SESSION WAKE ["):
         return ""
     import typed_messages
-    if pending is None and typed_messages.headless():
+    waited = pending is not None
+    if not waited and typed_messages.headless():
         return None  # the shell records a headless chat's prompt as an agent's, never as his ask
     legacy = prompt.lstrip().startswith(("/", ">", "Another Claude session", "From ", "Relayed from ", "Forwarded from ", "Message from ")) or "<" in prompt
-    if "\x00" in prompt or not re.sub(r"<(task-notification|system-reminder)>.*?</\1>", "", prompt, flags=re.S).strip():
+    words = re.sub(r"<(task-notification|system-reminder)>.*?</\1>", "", prompt, flags=re.S).strip()
+    if "\x00" in prompt or not words:
         return None  # the shell handles unreadable and pure infrastructure events
     state = Path.home() / ".agents/.intent-ledger"
     if pending is None and payload.get("transcript_path"):
@@ -431,15 +426,16 @@ def fast_submit(payload, *, pending=None, record=None):
             return None
     if pending is not None and any(other.name < pending.name for other in pending.parent.glob("*.json")):
         return ""  # the reconciliation worker must commit this session's older accepted inputs first
-    if legacy:
+    # A waiting entry needs no start of its own, but for the receipt of a typed command and the split of a pasted chat.
+    if legacy and (not waited or words[0] == "/" or "<pasted_content" in prompt and re.search("[❯›] | said:", prompt)):
         if pending is not None:
             payload["_intent_pointer"] = pending.name
         return None
     try:
         pattern, header = ledger_format()
-        where = location(payload, sid, state)
+        where = (locate or location)(payload.get("cwd"), sid, state)
         if where is None:
-            if pending is not None:
+            if pending is not None and not legacy:
                 (state / (sid + ".unrecorded")).touch()
                 pending.unlink(missing_ok=True)
             return None
@@ -447,6 +443,8 @@ def fast_submit(payload, *, pending=None, record=None):
         state.mkdir(parents=True, exist_ok=True)
         target.parent.mkdir(parents=True, exist_ok=True)
         lock = target.with_name(target.name + ".lock")
+        if lock.is_dir() and time.time() - lock.stat().st_mtime > 120:
+            lock.rmdir()  # its writer died with it, as in the shell's acquire()
         try:
             lock.mkdir()
             held = True
@@ -462,7 +460,8 @@ def fast_submit(payload, *, pending=None, record=None):
             fence = "`" * max(3, max((len(m[0]) + 1 for m in re.finditer(r"`+", clean)), default=3))
             stamp = datetime.fromtimestamp(record["at"] if record else time.time(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
             mark = REDACTION_NOTICE + "\n\n" if redactions else ""
-            body = f"\n## {stamp} · ask · session {sid}\n\n{mark}{fence}\n{clean}\n{fence}\n"
+            kind = "peer" if legacy and (peer_transport_only(words) or typed_messages.headless()) else "ask"
+            body = f"\n## {stamp} · {kind} · session {sid}\n\n{mark}{fence}\n{clean}\n{fence}\n"
             with contextlib.nullcontext() if held else spill_lock(target, wait=True):
                 append_once(target, body.encode(), header=header.encode(), pending=pending, record=record)
         finally:
@@ -514,7 +513,7 @@ if __name__ == "__main__":
                 raise SystemExit(2)
         target = Path(target)
         if mode == "spill":
-            where = location({}, sid, Path.home() / ".agents/.intent-ledger")
+            where = location(None, sid, Path.home() / ".agents/.intent-ledger")
             if not where:
                 raise SystemExit(2)
             root, canonical, redirected = where
