@@ -256,8 +256,8 @@ class Reads(unittest.TestCase):
             with self.assertRaises(ValueError) as several:
                 pr.find(rows, "ob")
             with mock.patch.object(pr, "call") as wrote:
-                pr.set_facts(".", pr.name(rows[0]), {"parent": pr.name(rows[1]), "blocked_by": ["#7", pr.name(rows[1])]})
-            self.assertEqual((wrote.call_args[0][2]["ref"], pr.json.loads(wrote.call_args[0][2]["facts"])), (rows[0]["ref"], {"parent": rows[1]["ref"], "blocked_by": ["#7", rows[1]["ref"]]}), "the printed name is enough")
+                pr.set_facts(".", pr.name(rows[0]), {"parent": pr.name(rows[1]), "blocked_by": ["#12", pr.name(rows[1])]})
+            self.assertEqual((wrote.call_args[0][2]["ref"], pr.json.loads(wrote.call_args[0][2]["facts"])), (rows[0]["ref"], {"parent": rows[1]["ref"], "blocked_by": ["#12", rows[1]["ref"]]}), "the printed name is enough")
         for text in (*said, str(several.exception)):
             self.assertNotIn("ob w-", text)
         one = {r["ref"]: r for r in rows}["ob w-1"]
@@ -399,6 +399,29 @@ class Writes(unittest.TestCase):
             self.assertEqual(pr.set_facts(".", "menu", {"title": "a menu"}), "menu goes in as number 3, r3 moves behind. That pushes r10, which he agreed to, out of the first ten: ask him.")
             self.assertEqual(pr.set_facts(".", "menu", {"people": 4}), "menu stands at 3 of 12.")
         self.assertEqual(sent.call_args[0][2]["facts"], '{"people": 4}')
+
+    def test_a_lead_sets_a_row_by_the_start_of_its_name(self):
+        """31 Dec 2026: six rows were named by the start of their names, and each time the answer was that there is no such task."""
+        names = {"Sales of the year in short": "Sales of the year in short (like the music apps)", "All offers from all data": "All offers from all data free rooms",
+                 "ABC-12 data on the server": "ABC-12 data on the server, audit", "Search over Live": "Search over Live: each result named once (ABC-9 follow-up)",
+                 "Old words out, group W": "Old words out, group W: first steps and web (ABC-10)", "Colours nobody chose": "Colours nobody chose: rows 1 and 2 side by side"}
+        rows = [row(f"ob w-{n}", title=title, member="", n=n) for n, title in enumerate(names.values(), 1)] + [row("#7", n=7), row("menu", title="the menu", n=8), row("ob w-9", title="Colours", member="", n=9)]
+        with mock.patch.object(pr, "read", return_value=rows), mock.patch.object(pr, "call") as sent, mock.patch.object(pr, "safe", side_effect=lambda t, _: t), \
+             mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"):
+            def sets(words, **said):
+                pr.set_facts(".", words, said)
+                return sent.call_args[0][2]["ref"], pr.json.loads(sent.call_args[0][2]["facts"])
+            self.assertEqual([sets(start, people=4)[0] for start in names], [f"ob w-{n}" for n in range(1, 7)])
+            self.assertEqual(sets("7", parent="Search over Live", blocked_by=["#7", "Old words out"]), ("#7", {"parent": "ob w-4", "blocked_by": ["#7", "ob w-5"]}))
+            self.assertEqual((sets("Colours", people=4)[0], sets("Colours", title="Colours of ours")[0]), ("ob w-9", "ob w-9"), "the whole name goes before one that only begins so")
+            sent.reset_mock()
+            for words, why in (("data", "several"), ("a plan nobody wrote", "no open row")):
+                with self.assertRaisesRegex(ValueError, why):
+                    pr.set_facts(".", words, {"people": 4})
+            self.assertFalse(sent.called, "a guess was written")
+        with mock.patch.object(pr, "read", side_effect=[rows, [*rows, row("Search", title="a search", n=10)]]), mock.patch.object(pr, "call") as sent, mock.patch.object(pr, "safe", side_effect=lambda t, _: t), \
+             mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch("record_sync.project", return_value="o/r"):
+            self.assertIn("goes in as number 10", pr.set_facts(".", "Search", {"title": "a search"}), "a new row was taken for one whose name begins so")
 
     def test_a_queued_job_about_a_pull_request_is_no_second_row(self):
         parked = [dict(label="#12 again", brief=""), dict(label="ob p1", brief="Open obligation p1: Walk the sign-up once. Next: by t1"), dict(label="menu", brief="Read x"), dict(label="resume t1 menu", brief="")]

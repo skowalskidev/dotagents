@@ -218,7 +218,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("refused-work-stays-visible-until-it-ends",
      "bin/blocked_work.py names a refused call that never ran, tells one done by another tool apart, asks a silent worker once and accepts four ends (bin/blocked_work.test.py)."),
     ("every-script-reads-under-the-macs-own-python",
-     "Every script in bin/, hooks/ and contracts/ parses as Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks."),
+     "Every Python file in the repo needs no more than Python 3.9, the version of /usr/bin/python3 on macOS that runs the hooks: "
+     "no newer syntax, module, function or argument, and no annotation that 3.9 can't read. A line that asks first says `# novm`."),
     ("a-fresh-clone-sets-itself-up-and-stays-clean",
      "The README quickstart in an empty home puts every link in place, changes no tracked file (a changed clone takes no updates) and the config works without a database."),
     ("online-evaluation-never-passes-an-unread-night",
@@ -568,6 +569,7 @@ REQUIRES: dict[str, str] = {
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
+    "every-script-reads-under-the-macs-own-python": "uv",              # uvx brings vermin and ruff
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
     "herdr-gateway-matches-the-real-hc": "herdr",
 }
@@ -686,21 +688,40 @@ def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
                      AGENT_TEST_TIME_SCALE=f"{scale:.2f}")
     began = time.monotonic()
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, **kw)
+        return heard(subprocess.run(cmd, capture_output=True, text=True, **kw))
     except subprocess.TimeoutExpired:
         first = kw["timeout"]
     finally:
         note_slow(cmd, time.monotonic() - began, kw["timeout"])
     kw["timeout"] = 2 * first
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, **kw)
+        return heard(subprocess.run(cmd, capture_output=True, text=True, **kw))
     except subprocess.TimeoutExpired as e:
         raise LoadTimeout(e.cmd, first, e.timeout, e.output, e.stderr) from None
 
 
+FAILED_CASE = re.compile(r"^[ \t]*((?:FAIL|ERROR|not ok)\b.*)$", re.M)
+SAID = [""]  # all that the last child printed
+
+
+def heard(result: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    SAID[0] = f"{result.stdout}\n{result.stderr}"
+    return result
+
+
+def named(msg: str) -> str:
+    """A failure text that shows the end of what a test printed, with the cases that failed before that end in its first line, which every
+    reader keeps. On 31 Dec 2026 a test was red twice and no log said in which case."""
+    if msg.rstrip().rpartition("\n")[2] not in map(str.rstrip, SAID[0].splitlines()):
+        return msg  # it shows nothing of that child
+    missing = [case for case in FAILED_CASE.findall(SAID[0]) if case not in msg]
+    first, *rest = msg.split("\n")
+    return "\n".join([f"{first} {'; '.join(missing)[:240]}", *rest]) if missing else msg
+
+
 def check(cond: bool, msg: str) -> None:
     if not cond:
-        FAILURES.append(msg)
+        FAILURES.append(named(msg))
 
 
 def settings() -> dict:
@@ -3310,14 +3331,44 @@ def check_refused_work_stays_visible_until_it_ends() -> None:
     check(result.returncode == 0, "bin/blocked_work.test.py failed:\n" + result.stderr[-3000:])
 
 
+def python_floor_tools() -> list[str]:
+    """The two that know what each Python brought, fetched before the checks by .github/workflows/suite.yml."""
+    vermin_version="1.9.3"  # deps: github netromdk/vermin
+    ruff_version="0.17.8"  # deps: github astral-sh/ruff
+    return [f"vermin=={vermin_version}", f"ruff=={ruff_version}"]
+
+
+def newer_than_the_macs_python(files: list[str]) -> str:
+    """What in these files Python 3.9 can't run, "" for nothing. vermin finds syntax, modules, functions and arguments; ruff the annotations
+    that are read at the start. vermin itself needs a newer Python: started with 3.9 it passes over what it can't read there."""
+    vermin, ruff = python_floor_tools()
+    said = ""
+    for command in (["--python", ">=3.12", vermin, "-t=3.9-", "--violations", "--no-tips"],
+                    [ruff, "check", "--isolated", "--quiet", "--select", "FA102", "--target-version", "py39", "--output-format", "concise"]):
+        got = run([shutil.which("uvx") or "uvx", *command, *files])
+        if got.returncode or "  error: " in got.stdout:
+            said += got.stdout + got.stderr or f"{command} ended with {got.returncode}"
+    return said
+
+
 def check_every_script_reads_under_the_macs_own_python() -> None:
-    """Hooks run under /usr/bin/python3, 3.9 on macOS: newer syntax there stops a hook with no word (23 Dec 2026)."""
-    read = ("import ast,sys\nfor f in sys.argv[1:]:\n try: ast.parse(open(f,encoding='utf-8').read(),f,feature_version=(3,9))\n"
-            " except SyntaxError as e: print(f'{f}:{e.lineno} {e.msg}')")
-    files = sorted(str(p) for d in ("bin", "hooks", "contracts") for p in (ROOT / d).glob("*.py"))
-    check(len(files) > 100, "the scripts were not found")
-    said = run(["/usr/bin/python3", "-c", read, *files])
-    check(said.returncode == 0 and not said.stdout.strip(), "not readable by Python 3.9: " + (said.stdout + said.stderr)[:800])
+    """Hooks run under /usr/bin/python3, 3.9 on macOS. Newer syntax stopped a hook with no word (23 Dec 2026), then an argument of zip a command
+    of the task list (31 Dec 2026)."""
+    files = [str(ROOT / name) for name in run(["git", "-C", str(ROOT), "ls-files", "*.py"]).stdout.splitlines()]
+    check(len(files) > 300, "the scripts were not found")
+    said = newer_than_the_macs_python(files)
+    check(not said, "Python 3.9 can't run this:\n" + said.replace(str(ROOT) + "/", "")[:1500])
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, text, wrong in (("argument", "print(list(zip([1], [2], strict=True)))", True), ("module", "import tomllib", True),
+                                  ("syntax", "match 1:\n    case 1: print(1)", True), ("quotes", 'print(f"{"b"}")', True),
+                                  ("annotation", "def f(x: str | None): return x", True),
+                                  ("fine", "from __future__ import annotations\ndef f(x: str | None): return x", False),
+                                  ("asked first", "import tomllib  # novm: only on a newer one", False)):
+            one = Path(tmp) / "one.py"
+            one.write_text(text + "\n")
+            check(bool(newer_than_the_macs_python([str(one)])) == wrong, f"{name}: read the wrong way")
+
+
 def check_a_fresh_clone_sets_itself_up_and_stays_clean() -> None:
     """README's quickstart in an empty home: every link in place, nothing in the clone changed (a changed clone takes no updates),
     the database check says SKIP and a second run repeats nothing."""

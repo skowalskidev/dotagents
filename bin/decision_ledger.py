@@ -1333,9 +1333,20 @@ def receive(token: dict) -> dict:
     return token
 
 
-def relay_wants(state: dict) -> dict:
+def auto_merge(pr, head="<head sha>") -> str:
+    return f"gh pr merge {pr} --auto --match-head-commit {head}"
+
+
+def merge_step(pr) -> str:
+    """How an ordered pull request goes in: the one text for every place that tells an agent. A merge started once the checks are green waits
+    for an agent who looks again: on 30 Dec 2026 four stood green for 70 to 80 minutes and one for five hours."""
+    return (f"merge main in once, bring it to its bar and out of draft, push the last time and turn on auto-merge in that same step, before the checks are through (`{auto_merge(pr)}`). "
+            "GitHub queues it when they are green. Stay with it: a red check or a drop from the queue is yours to repair, and after a drop turn it on again")
+
+
+def relay_wants(state: dict, stands=("pending",)) -> dict:
     """{pr: his newest pending order} for each worker machine to know."""
-    return {str(d["pr"]): d for d in state.values() if d.get("pr") and d["action"] == "merge" and d["status"] == "pending"
+    return {str(d["pr"]): d for d in state.values() if d.get("pr") and d["action"] == "merge" and d["status"] in stands
             and d.get("kind") != "standing" and worker_merge_named(d)}
 
 
@@ -1376,22 +1387,37 @@ def _owner(root: Path, pr: str) -> str:
     return held if held and held != os.environ.get("HC_TERMINAL_ID") else ""
 
 
-def _lead(root: Path, pr: str) -> str:
-    """The live lead of the area that holds this PR, else of the standing area; "" when a worker holds it, this session leads it, or none is live."""
+def _lead(root: Path, pr: str, anyway=False) -> str:
+    """The live lead of the area that holds this PR, else of the standing area; "" when none is live or, unless `anyway`, a worker holds it or
+    this session leads it."""
     import agent_roles
     import work_queue
     import worker_liveness
     live, terms = agent_roles.area_seats(me=""), worker_liveness.hc_json(["ls"], timeout=5)
-    if not live or work_queue.pr_worker(pr, terms if isinstance(terms, list) else (terms or {}).get("terminals", []), root):
+    if not live or not anyway and work_queue.pr_worker(pr, terms if isinstance(terms, list) else (terms or {}).get("terminals", []), root):
         return ""
     lead = agent_roles.home(dict(source="product", pr=pr, item="", next=""), live, agent_roles.profile_here(str(root))[0],
                             agent_roles.pr_areas([], live))[0]
-    return lead if lead != os.environ.get("HC_TERMINAL_ID") else ""
+    return lead if anyway or lead != os.environ.get("HC_TERMINAL_ID") else ""
+
+
+STANDS_S, AGAIN_S = 240, 1800  # one look of the five-minute watch, and how often the lead hears of it after that
+
+
+def left_outside(root: Path, state: dict, now_s: float) -> list:
+    """[(pr, order, head)] of each order that counts now while its pull request is green, yet neither in GitHub's queue nor on auto-merge. A drop
+    from the queue ends auto-merge, and only the chat that ran the merge learns of it, so an order called queued is looked at too."""
+    import work_queue
+    stand = {pr: d for pr, d in relay_wants(state, ("pending", "queued")).items() if not conditional(d, state)
+             and (at := _instant(str(d.get("ts") or ""))) and now_s - at.timestamp() >= STANDS_S}
+    return [(n, stand[n], p.get("headRefOid")) for p in (work_queue.open_prs(root) if stand else ()) if (n := str(p.get("number"))) in stand
+            and p.get("checkRollupState") == "SUCCESS" and not p.get("isDraft") and not p.get("landing") and queue_state(root, n) in ("OPEN", "NEVER")]
 
 
 def sync(root: Path, dry: bool = False) -> list:
     """Carry each order to where it acts, once per change: every worker machine gets the signed token (an unreachable one is
-    retried on the next run), and the live worker of the PR is told. Returns the lines of what it did."""
+    retried on the next run), and the live worker of the PR is told. One that stands green outside the queue is told again: its worker, at the
+    next look its lead, then the lead every half hour. Returns the lines of what it did."""
     import monitoring_only
     repo = monitoring_only.origin_slug(root)
     if not repo or not (root / STORE).exists():
@@ -1406,12 +1432,12 @@ def sync(root: Path, dry: bool = False) -> list:
             old = json.loads(path.read_text())
         except (OSError, ValueError):
             old = {}
-        saved = {**{k: old.get(k) or {} for k in ("sent", "told", "leads")}, "bare": old.get("bare") or []}
+        saved = {**{k: old.get(k) or {} for k in ("sent", "told", "leads", "stands")}, "bare": old.get("bare") or []}
         sent, told, leads = saved["sent"], saved["told"], saved["leads"]
         for pr, was in (old.get("withdrawn") or {}).items():  # an owner once told "do not merge it" hears that the order stands
             if told.get(pr) == was:
                 told.pop(pr)
-        state, now_s, machines = replay(root), time.time(), relay_machines(root)
+        state, now_s, machines, just_told = replay(root), time.time(), relay_machines(root), set()
         for pr, d in relay_wants(state).items():
             told_as = d["id"] + ("@" if his_time(d) else "")  # told once with its time, and once more when that is there
             due = [m for m in machines if (was := sent.get(m, {}).get(pr) or ["", "", 0])[:2] != ["merge", d["id"]]
@@ -1431,12 +1457,12 @@ def sync(root: Path, dry: bool = False) -> list:
             import lost_machine
             waits = conditional(d, state)
             if owner := _owner(root, pr):
-                message = (f"[from decision ledger] Simon's word on #{pr} is {waits}. {'You are told again then. ' if his_time(d) else 'Prove it there, then merge it yourself, with no further ask.'}" if waits else
-                           f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your "
-                           "machine: merge it yourself once GitHub's checks are green, with no further ask.")
+                message = (f"[from decision ledger] Simon's word on #{pr} is {waits}. {'You are told again then. ' if his_time(d) else f'Prove it there. Then, with no further ask, {merge_step(pr)}.'}" if waits else
+                           f"[from decision ledger] Simon ordered #{pr} merged. His signed order is on your machine. With no further ask, {merge_step(pr)}.")
                 if dry or lost_machine.tell(owner, message):
                     out.append(f"told {owner} merge #{pr}")
                     told[pr] = told_as
+                    just_told.add(pr)
                     if not dry:  # read apart from `waits`: a word that holds an if and went out as a plain order
                         import orchestrator_log
                         orchestrator_log.signal("merge-word-told", conditional=int(bool(waits)), as_plain=int(not order_waits(d, state) and bool(SAYS_IF.search(without_idioms(d, order_words(d))[0]))))
@@ -1448,9 +1474,25 @@ def sync(root: Path, dry: bool = False) -> list:
                 if lead and (dry or lost_machine.tell(lead, "[from decision ledger] "
                              + (f"Simon's word on #{pr} is {waits}. No" if waits else f"Simon ordered the merge of #{pr}, and no")
                              + " live worker of it is found to be told. "
-                             f"His signed word is in the ledger: hand it{' with its condition' if waits else ''} to whoever holds #{pr}.")):
+                             f"His signed word is in the ledger: hand it{' with its condition' if waits else ''} to whoever holds #{pr}. Its worker's part: {merge_step(pr)}.")):
                     out.append(f"told the lead {lead} merge #{pr}")
                     leads[pr] = told_as
+                    just_told.add(pr)
+        for pr, d, head in left_outside(root, state, now_s):
+            of, times, at = saved["stands"].get(pr) or ["", 0, 0]
+            times, at = (times, at) if of == f"{d['id']} {head}" else (0, 0)
+            if pr in just_told or now_s - at < (STANDS_S if times < 2 else AGAIN_S):
+                continue
+            worker = "" if times else _owner(root, pr)
+            import lost_machine
+            if (hears := worker or _lead(root, pr, anyway=True)) and (dry or lost_machine.tell(hears, "[from decision ledger] "
+                    f"Simon ordered #{pr} merged. It is green, but neither in GitHub's merge queue nor on auto-merge. {'T' if worker else 'Its worker did not act or is gone: have it t'}"
+                    f"urn that on now, with main merged in first if it conflicts: `{auto_merge(pr, head)}`. If something holds it, say what.")):
+                out.append(f"told {hears} that #{pr} is green outside the queue")
+                saved["stands"][pr] = [f"{d['id']} {head}", 1 if worker else 2, now_s]
+                if not dry:
+                    import orchestrator_log
+                    orchestrator_log.signal("merge-left-outside", pr=pr, to="worker" if worker else "lead")
         for r in signed_rows(root, ("bare-number",)):
             at, seen = _instant(str(r.get("ts") or "")), saved["bare"]
             if r["id"] in seen or not at or now_s - at.timestamp() > 86400:
@@ -1484,7 +1526,7 @@ def words_waiting(root: Path) -> bool:
 def retry_sync(root: Path) -> None:
     """From the five-minute watch: an order that reached nobody and words no pass has read to the end go on without his next message."""
     root = Path(root)
-    if words_waiting(root) or unextracted(root)[0] or relay_wants(replay(root)):
+    if words_waiting(root) or unextracted(root)[0] or relay_wants(replay(root), ("pending", "queued")):
         sync_in_background(root)
 
 
@@ -3713,6 +3755,8 @@ def pickup_orders(root, payload):
 
 
 ANSWER_FIRST = "once his question is answered in favour"
+OBEY_STOP = ("His later stop or hold is obeyed by whoever reads it: `gh pr merge {pr} --disable-auto`, or out of the queue when it is in, then "
+             "`decision_ledger.py cancel {id}`.")
 
 
 def surface_text(decisions: list, root=None, heads=None) -> str:
@@ -3730,8 +3774,8 @@ def surface_text(decisions: list, root=None, heads=None) -> str:
              "without asking Simon. Skip a PR another live session owns." for d in decisions if d.get('standard_change')]
     return "\n".join(classes+[
         (f"Logged decision {d['id']}: #{d['pr']} left the merge queue without merging; Simon's order "
-         f"(\"{d['quote'][:80]}\") stands. {waits.get(d['id'], '')}Re-queue it {'then' if d['id'] in waits else 'now'} without asking: merge the base in if it conflicts, wait for "
-         f"CI on the new head, then run `gh pr merge {d['pr']} --match-head-commit <new head sha>`. His later stop or hold is obeyed." if d.get("ejected") else
+         f"(\"{d['quote'][:80]}\") stands. {waits.get(d['id'], '')}Re-queue it {'then' if d['id'] in waits else 'now'} without asking: "
+         f"{merge_step(d['pr'])}. {OBEY_STOP.format(**d)}" if d.get("ejected") else
          f"Logged decision {d['id']}: Simon ordered #{d['pr']} merged ({d['condition']}; \"{d['quote'][:80]}\""
          + (f"; carried from #{', #'.join(d['carried_from'])}, which #{d['pr']} replaces" if d.get("carried_from") else "")
          + "). "
@@ -3739,8 +3783,7 @@ def surface_text(decisions: list, root=None, heads=None) -> str:
             "out, merge at once and say both in one message; when it goes against him or shows a risk or cost he has not heard, "
             "say that and ask. " if d["condition"] == ANSWER_FIRST else "") +
          waits.get(d["id"], "") +
-         f"Carry it out {'then, ' if d['id'] in waits else ''}without being told again: once GitHub's checks are green on its head, run "
-         f"`gh pr merge {d['pr']} --match-head-commit <head sha>`. His later stop or hold is obeyed: then `decision_ledger.py cancel {d['id']}`.") for d in decisions if not d.get('standard_change') and not d.get("consolidation_head")] + [
+         f"Carry it out {'then, ' if d['id'] in waits else ''}without being told again: {merge_step(d['pr'])}. {OBEY_STOP.format(**d)}") for d in decisions if not d.get('standard_change') and not d.get("consolidation_head")] + [
             f"Standing merge order for #{d['pr']} applies only to {d['consolidation_head']}. {waits.get(d['id'], '')}Once GitHub's checks are green, "
             f"run `gh pr merge {d['pr']} --match-head-commit {d['consolidation_head']}`."
             for d in decisions if d.get("consolidation_head")])
@@ -3799,8 +3842,8 @@ def prompt_text(root: Path, decisions: list, now_s: float | None = None, open_nu
     if rest:
         prs = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest))
         waits = ", ".join(dict.fromkeys(f"#{d['pr']}" for d in rest if not d.get("standard_change") and unproven(d)))
-        lines.append(f"Standing merge orders, unchanged since last shown ({prs}): carry each out once GitHub's "
-                     f"checks are green{f' (conditional, prove first: {waits})' if waits else ''}; `decision_ledger.py list` shows the quotes.")
+        lines.append(f"Standing merge orders, unchanged since last shown ({prs}): carry each out, auto-merge on with "
+                     f"its last push{f' (conditional, prove first: {waits})' if waits else ''}; `decision_ledger.py list` shows the quotes.")
     return "\n".join(x for x in lines if x)
 
 

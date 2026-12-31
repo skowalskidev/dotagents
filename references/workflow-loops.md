@@ -149,8 +149,7 @@ about work in progress: a preview or build he is walking, screenshots, a branch,
 in it until he says "done", "implement", "ship it", names implementation mode or says he is leaving
 ("going to bed", "back tomorrow"); `bin/draft_mode.py` prints `DRAFT MODE ENDED` for each, and the
 queued checks, review, gate and push run at once. **A merge order ends draft mode for the PRs it names:
-drive each to merged (merge main, fix every gate, CI green on the exact head, `gh pr merge
---match-head-commit`) and never ask again; DON'T put `type implement` in an Action needed line for a
+drive each to merged (`references/git-pr-deploy.md` § After Simon's merge order: the merge lane) and never ask again; DON'T put `type implement` in an Action needed line for a
 merge-ordered PR.** **His words count in every session:** the UserPromptSubmit hook, on Claude and on
 Codex, writes each typed exit, merge order and draft entry to `bin/human_record.py`, and every other
 session in draft mode gets `DRAFT MODE ENDED ELSEWHERE` on its next prompt; the heartbeat drops released

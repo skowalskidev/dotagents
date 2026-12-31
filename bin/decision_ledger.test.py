@@ -1948,7 +1948,7 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                 patch("lost_machine.tell") as tell, patch("orchestrator_log.signal") as signal:
             dl.sync(root)
             check([c.kwargs for c in signal.call_args_list] == [{"conditional": 0, "as_plain": 0}], f"a next step was counted as an if told as plain: {signal.call_args_list}")
-            check("merge it yourself once GitHub's checks are green" in tell.call_args.args[1] and "conditional" not in tell.call_args.args[1], f"{text!r} was told as {tell.call_args}")
+            check("With no further ask, " + dl.merge_step("12") in tell.call_args.args[1] and "conditional" not in tell.call_args.args[1], f"{text!r} was told as {tell.call_args}")
     with ledger("merge #12 and #13 if nothing regresses") as root, patch.object(dl, "_replay", side_effect=dl._replay) as reads:
         both = list(dl.replay(root).values())
         reads.reset_mock()
@@ -2047,7 +2047,7 @@ def test_each_order_reaches_the_worker_machines_once(dl):
         deliver.reset_mock(); deliver.side_effect = None; deliver.return_value = True
         dl.sync(root)
         check([c.args[0] for c in deliver.call_args_list] == ["two"], "the unreachable machine was not retried alone")
-        check(tell.call_count == 1 and "GitHub's checks are green" in tell.call_args.args[1], f"the owner was not told once: {tell.call_args_list}")
+        check(tell.call_count == 1 and dl.merge_step("7") in tell.call_args.args[1], f"the owner was not told once: {tell.call_args_list}")
         add("h1", "hold", "7")  # a row of the time before 30 Dec 2026
         deliver.reset_mock(); dl.sync(root)
         check(not deliver.called and tell.call_count == 1, "a hold row was carried to a worker")
@@ -2063,6 +2063,56 @@ def test_each_order_reaches_the_worker_machines_once(dl):
             dl.forward(root, "m1", "owner/repo"); check(False, "an ended order was forwarded as a merge")
         except SystemExit:
             pass
+
+
+def test_a_green_order_outside_the_queue_is_told_again(dl):
+    """30 Dec 2026: five ordered pull requests stood green outside the merge queue, one for five hours: an order was told once and never again."""
+    import monitoring_only
+    clock, landed = [time.time()], ["OPEN"]
+    pr = dict(number=7, headRefOid="a" * 40, isDraft=False, landing=None, checkRollupState="PENDING")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5") as owner, \
+            patch.object(dl, "_lead", side_effect=lambda root, n, anyway=False: "t2" if anyway else ""), patch("lost_machine.tell", return_value=True) as tell, \
+            patch.object(dl, "queue_state", side_effect=lambda *a: landed[0]), patch("work_queue.open_prs", side_effect=lambda root: [pr]), \
+            patch.object(dl.time, "time", side_effect=lambda: clock[0]), patch("orchestrator_log.signal") as signal:
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        order = lambda ident, n, **more: dl.append(root, dict(t="decision", id=ident, action="merge", target=n, quote=f"merge #{n}", ts=dl.now(), session="s", **more))
+
+        def looks(minutes, **now):
+            pr.update(now)
+            tell.reset_mock()
+            for _ in range(0, minutes, 5):
+                clock[0] += 300
+                dl.sync(root)
+            return [c.args[0] for c in tell.call_args_list]
+        order("m1", "7")
+        dl.sync(root)
+        check(tell.call_count == 1 and dl.merge_step("7") in tell.call_args.args[1] and "--auto" in dl.merge_step("7"), f"the first telling: {tell.call_args_list}")
+        check(looks(30) == [], "told again while its checks run")
+        check(looks(5, checkRollupState="SUCCESS") == ["box/t5"] and "gh pr merge 7 --auto --match-head-commit " + "a" * 40 in tell.call_args.args[1],
+              f"its worker was not told again at the first look after green: {tell.call_args_list}")
+        check(looks(5) == ["t2"] and "Its worker did not act" in tell.call_args.args[1], f"the next look did not reach the lead: {tell.call_args_list}")
+        check((looks(25), looks(5), looks(60)) == ([], ["t2"], ["t2", "t2"]), "the lead does not hear it every half hour")
+        check([c.kwargs["to"] for c in signal.call_args_list if c.args == ("merge-left-outside",)] == ["worker"] + ["lead"] * 4, f"no count of it: {signal.call_args_list}")
+        for why in (dict(landing="queued"), dict(landing="armed"), dict(isDraft=True), dict(checkRollupState="FAILURE")):
+            check(looks(60, **why) == [], f"told though {why}")
+            pr.update(landing=None, isDraft=False, checkRollupState="SUCCESS")
+        landed[0] = "QUEUED"
+        check(looks(60) == [], "told from an old list though GitHub has it in the queue")
+        landed[0] = "OPEN"
+        dl.append(root, dict(t="queued", pr="7"))  # and dropped again: only the chat that ran the merge would learn of it
+        check(looks(5, headRefOid="b" * 40) == ["box/t5"], "a drop from the queue stayed unsaid")
+        owner.return_value = ""
+        check(looks(5, headRefOid="c" * 40) == ["t2"], "with no worker the lead was not told at once")
+        with patch.object(dl, "sync_in_background") as start:
+            dl.retry_sync(root)
+            check(start.called, "the watch does not look at an order called queued")
+        dl.append(root, dict(t="cancel", id="m1", reason="hold 7"))
+        check(looks(60) == [], "an order he took back was told again")
+        order("m2", "7", condition="once the login works", condition_text="the login works")
+        looks(5)
+        check(looks(60) == [], "one that waits for his own condition was called ready")
 
 
 def test_a_relay_uses_the_name_hc_knows(dl):
@@ -3090,6 +3140,7 @@ def main() -> int:
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_reaches_the_worker_machines_once(dl)
+    test_a_green_order_outside_the_queue_is_told_again(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
     test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl)

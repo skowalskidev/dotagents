@@ -120,8 +120,8 @@ DO relay Simon's merge or hold to the Sub-orchestrator whose area holds the PR a
 The receiving journal verifies the token and retains later holds. Relay a later hold the same
 way. Run `decision_ledger.py relay-key-sync` once per new machine. Evidence (2026-12-03): Simon repeated a
 merge order 4 times because a server worker's guard refused the relayed quote.
-DO record Simon's merge order as the waiver of evidence-only rows, walked by him or not, unasked, and merge with one plain `gh pr merge <N> ... --match-head-commit <sha>` in its own
-Bash call (`references/testing-strategy.md` § A merge order waives evidence-only rows). DON'T ask him to type a
+DO record Simon's merge order as the waiver of evidence-only rows, walked by him or not, unasked, and turn on auto-merge with its last push
+(`references/testing-strategy.md` § A merge order waives evidence-only rows). DON'T ask him to type a
 waiver (2026-12-09: "if i told you to merge then you should have waived").
 DO carry out every order of his by each other allowed route, in the same turn, when a guard or tool blocks it,
 and ask him again only after all failed, naming each (`references/git-pr-deploy.md` § Simon's merge order

@@ -178,15 +178,15 @@ def interval(item):
 
 
 def merge_brief(item):
+    from decision_ledger import merge_step
     pr = item['pr']
     return ('Simon\'s merge order for #%s (%s): %s\n%sDo: fetch the branch (fast-forward first), merge origin/main in '
-            '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent; push, '
-            'out of draft, and once GitHub\'s checks are green, with no other check of ours before it, '
-            '`gh pr merge %s --auto --match-head-commit <sha>`; after deploy verify the run and its Deploy TLDR.\n'
+            '(never rebase/force), resolve conflicts keeping main\'s newer code and the PR\'s intent. '
+            'No other check of ours comes before the merge: %s. After the deploy verify the run and its Deploy TLDR.\n'
             'Rules: prod read-only except the PR\'s own Deploy TLDR; no paid calls.\n'
             'Report to your lead: merge sha, deploy run, smoke. A finding that changes the plan, a risk, or no '
             'answer in 10 minutes also goes to the Orchestrator (`agent_roles.py send orchestrator`). Never address Simon.'
-            % (pr, item['id'], item.get('item', ''), 'It is %s. Prove it before the merge.\n' % item['conditional'] if item.get('conditional') else '', pr))
+            % (pr, item['id'], item.get('item', ''), 'It is %s. Prove it before the merge.\n' % item['conditional'] if item.get('conditional') else '', merge_step(pr)))
 
 
 def ask_brief(item):

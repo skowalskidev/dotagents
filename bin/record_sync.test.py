@@ -698,22 +698,30 @@ class Sync(base.Real):
             self.assertEqual({k: r["state"] for k, r in ob.store_state(root)[0].items()}, {"stays": "open"})
 
     def test_old_orders_leave_the_buffer_and_a_waiting_one_stays(self):
-        home = self.tmp / f"{self.id()}-key"
-        home.mkdir()
         old = "2026-01-05T10:00:00+00:00"
-        with mock.patch.dict(os.environ, DECISION_LEDGER_HOME=str(home)), self.reading("one"):
+        with self.keyed(), self.reading("one"):
             root = self.sides["one"]
             self.assertEqual(rs.fetch(root), "")
-            for ident, more in (("d1", {}), ("d2", {})):
-                dl.append(root, dict(t="decision", id=ident, action="merge", target="", quote="merge it", session="s", ts=old, **more))
+            for ident, number in (("d1", ""), ("waits", "7"), ("lapsed", "")):
+                dl.append(root, dict(t="decision", id=ident, action="merge", target=number, quote="merge it", session="s", ts=old))
             dl.append(root, dict(t="cancel", id="d1", ts=old))
-            before = {k: d["status"] for k, d in dl.replay(root).items()}
             rs.run(root, "personal")
-            self.assertEqual({k: d["status"] for k, d in dl.replay(root).items()}, before)
-            trimmed = keep.compact_decisions(root)["trimmed"]
-            left = {k: d["status"] for k, d in dl.replay(root).items()}
-            self.assertEqual(left, {k: s for k, s in before.items() if s in ("pending", "queued")})
-            self.assertEqual(trimmed > 0, len(left) < len(before))
+            self.assertEqual(self.states(root), {"d1": "cancelled", "waits": "pending", "lapsed": "cancelled"})
+            self.assertEqual((keep.compact_decisions(root), keep.compact_decisions(root)), ({"trimmed": 2}, {"trimmed": 0}))
+            self.assertEqual(self.states(root), {"waits": "pending", "lapsed": "cancelled"}, "no line ended the lapsed one, so its line stays")
+
+    def test_an_order_reads_the_same_on_both_sides_when_the_rule_that_ended_it_goes(self):
+        """31 Dec 2026: later words had ended three old orders by a rule and no line. Their lines left the buffer, the rule left the code, and
+        only the database called them open."""
+        root, old, out = self.sides["one"], "2026-01-05T10:00:00+00:00", io.StringIO()
+        self.opened("one", "p1", owner="t1")
+        with self.keyed(), self.reading("one"), mock.patch.object(rs, "GATHER_S", 0):
+            self.assertEqual(rs.fetch(root), "")
+            dl.append(root, dict(t="decision", id="d1", action="merge", target="", quote="merge it", session="s", ts=old))
+            rs.run(root, "personal")
+            keep.compact_decisions(root)
+            with mock.patch.object(dl, "UNNAMED_TTL_S", 10 ** 12), contextlib.redirect_stdout(out):
+                self.assertEqual((rs.main(["compare", str(root)]), self.states(root)), (0, {"d1": "pending"}), out.getvalue())
 
     def test_a_torn_line_takes_no_other_with_it_and_archives_nothing_open(self):
         old = time.time() - 20 * 86400

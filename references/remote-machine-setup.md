@@ -707,7 +707,7 @@ worktree or change the live checkout to make a fixture pass.
 4b. **What only this machine can show of the config:** GitHub runs the whole suite with every landing, but not with this machine's own shell, Python, paths and hooks. So here run
    the criteria that start what a chat uses there, chosen by the words of their names, so that a new one of these kinds comes along by itself:
    `python3 hooks/config-contract.test.py $(for w in guard hooks- prompt- parts-pass worker-reports unwatched native-codex native-slot port-registry own-python fresh-clone host-platform; do echo --only $w; done)`
-   through `local-capacity.py`, at most ten minutes. It ends with 0 fail; every SKIP names a capability from § Host platform. The whole suite is no setup step: beside other work the Mac mini got through 12 of its 151 criteria in an hour (31 Dec 2026).
+   through `local-capacity.py`; 25 criteria in 10 min 21 s on the busy Mac mini, longer is a finding. It ends with 0 fail; every SKIP names a capability from § Host platform. The whole suite is no setup step: beside other work the Mac mini got through 12 of its 151 criteria in an hour (31 Dec 2026).
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
 6. **CPU speed:** `machine_allocator.py audit --name <machine>` prints what it packs on one core and on all, and `status` names no machine
    without a speed (`references/parallelization.md` § Place tasks across machines). Verify physical cores versus SMT threads and guest vCPUs.

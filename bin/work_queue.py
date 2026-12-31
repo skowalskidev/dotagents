@@ -1868,7 +1868,8 @@ YOUNG_PULL = 'opened less than a day ago, and nobody here can see whether its ag
 LIVE_BRANCH = 'an agent may still be on its branch'
 HELD_PULL = 'a live worker holds it: '
 AFTER_PULL = 'its brief starts it after a merge that is open: '
-START_WAITS = (HIS_ANSWER, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
+MERGE_WORD = 'ready, waits for his merge word'
+START_WAITS = (HIS_ANSWER, MERGE_WORD, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
 # Only the sentence that says when the work starts; a wait in the middle of the work is the worker's own.
 BRIEF_WAITS = re.compile(r"\bstart(?:s|ed)?(?: it| this| work)?(?: only)? (?:after|once|when)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b"
                          r"|\b(?:do not|don't|never) start(?: it| this| work)? (?:before|until)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b", re.I)
@@ -1939,6 +1940,17 @@ def pr_waits(root, numbers, own=(), strict=False):
     out.update({n: f'{OTHER_AUTHOR}: {by[n]}' if n in by else f'{OTHER_AUTHOR}, or its author cannot be read'
                 for n in asked if by.get(n) or strict and n not in by})
     return out
+
+
+def wants_word(root, prs):
+    """The pull requests that only wait for his merge word: a landing gate passed at this very head, which his overview reads too, and no
+    merge order of his is live. A new commit, his order or a failed merge queue makes one work again; a row somebody asked for never waits here.
+    31 Dec 2026: 20 of 38 rows said to be next were ready."""
+    import monitoring_only
+    import pr_status
+    passed = pr_status.gate_passes(monitoring_only.origin_slug(root) or '')
+    ready = {str(p['number']) for p in prs if pr_status.ready_at_head(passed, p['number'], p.get('headRefOid')) and not merge_wait_repair(p)}
+    return ready and ready - alloc.merge_order_prs(root)
 
 
 def own_pick(row):
@@ -2037,11 +2049,12 @@ def hold_waiting(rows, root, prs, waits=None):
     own = [p['number'] for p in prs]
     waits = pr_waits(root, {*own, *filter(None, map(row_about, rows))}, own) if waits is None else waits
     held = holders(now_ts(), known_prs(), str(root))
+    ready = wants_word(root, prs)
     unseen = {n for p in prs if young(p) and not owner_gone(n := str(p['number']), known_prs(), str(root))}
     for r in rows:
         if str(r.get('discovery_hold')).startswith(START_WAITS) and (own or not r['discovery_hold'].startswith(AFTER_PULL)):   # an empty list may be a failed read
             r.pop('discovery_hold')
-        why = waits.get(str(row_about(r)))
+        why = waits.get(str(row_about(r))) or own_pick(r) and str(row_about(r)) in ready and MERGE_WORD
         after = waits_after(r, own)
         if after and not r.get('discovery_hold'):
             r['discovery_hold'] = AFTER_PULL + ', '.join(f'#{n}' for n in after)
@@ -2062,7 +2075,9 @@ def finish_line_holds(root,prs,items,waits=None):
     holds=human_pr_actions(items)
     holds.update(dict.fromkeys(waits or {}, 'hold'))
     repo=monitoring_only.origin_slug(root)
+    ready=wants_word(root,prs)
     for pr in prs:
+        pr['wantsWord']=str(pr['number']) in ready
         status=finish_line_ledger.merge_status(root,repo,str(pr['number']),pr.get('headRefOid') or '')
         pr['finishLineSafety']=status
         if status['state']=='hold':
@@ -2075,7 +2090,7 @@ def finish_line_holds(root,prs,items,waits=None):
 def pr_assignment(pr, holds):
     number = str(pr['number'])
     action = holds.get(number)
-    if action == 'hold' or pr.get('state', 'OPEN') != 'OPEN':
+    if action == 'hold' or pr.get('wantsWord') or pr.get('state', 'OPEN') != 'OPEN':
         return None
     safety=pr.get('finishLineSafety') or {}
     why = (JUDGE_HEAD + '; ' + safety['reason'] if safety.get('state')=='review' else
@@ -2247,7 +2262,8 @@ def agent_terminals(timeout=30, inventory=None, verify_bindings=False, every_lab
     candidates = [t for t in terms if (verify_bindings or every_label or t.get('status') in ('done', 'idle')) and not isinstance(t.get('labels'), dict)]
     deadline = time.monotonic() + (RECONCILE_LABEL_BUDGET_S if verify_bindings or every_label else LABEL_READ_BUDGET_S)
     with ThreadPoolExecutor(max_workers=8 if verify_bindings or every_label else 4) as pool:
-        for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline, strict=True) if verify_bindings else terminal_labels(t, deadline), candidates)):
+        read = (lambda t: terminal_labels(t, deadline, strict=True)) if verify_bindings else (lambda t: terminal_labels(t, deadline))
+        for terminal, labels in zip(candidates, pool.map(read, candidates)):
             terminal['labels'] = labels
     return terms
 
@@ -2819,11 +2835,10 @@ def uses_queue(payload):
 
 def queue_reminder(rows):
     """Keep priority-paused work visible without probing or dispatching inside a prompt hook."""
-    # A row held for a look is not next: `check` refuses to launch it and names it on its WAITS FOR A LOOK line.
+    # A held row is not next: `check` refuses to launch it and names it with what it waits for.
     if paused():
         return ''
-    pending = sorted(by_value([r for r in rows if r.get('state', 'queued') in alloc.FILLABLE and not obsolete_refresh(r)
-                               and r.get('discovery_hold') not in LOOK_HOLDS], now_ts()), key=lambda item: bool(item[0].get('discovery_hold')))
+    pending = by_value([r for r in rows if alloc.startable(r) and not obsolete_refresh(r)], now_ts())
     if not pending:
         return ''
     labels = '; '.join('%s (%s, %s%s): %s' % (r['label'], r.get('priority', 'normal'), r.get('state', 'queued'),
@@ -3254,6 +3269,18 @@ def logged(kinds, strict=False, picks_since=None):
                     yield row
 
 
+def no_start(since):
+    """Why the queue started nothing since then, as it logged it: the three most frequent reasons with their counts. '' when it started something."""
+    why = Counter()
+    for r in logged(('"queue-started"', '"queue-requeued"', '"queue-reconcile-result"')):
+        if (log_epoch(r) or 0) >= since:
+            if r['t'] == 'queue-started':
+                return ''
+            if (text := r.get('reason') or r.get('held')) not in (None, 'queue busy'):   # that one says only that another pass ran
+                why[f"{str(r.get('label') or '')[:30]} {text[:110]}".strip()] += 1
+    return '; '.join(f'{n} x {text}' for text, n in why.most_common(3)) or 'no pass gave a reason'
+
+
 def automatic_starts():
     """Each worker the queue started without an agent's own command, oldest first, from the event log. A launch that was
     given back to the queue before any worker ran is none."""
@@ -3348,7 +3375,7 @@ def prepare_launch(args):
         wait = pr_waits(near, [number], [p['number'] for p in prs], strict=True).get(str(number))
         if not wait and own_pick(row):
             pr = next((p for p in prs if str(p['number']) == str(number)), {})
-            wait = YOUNG_PULL if young(pr) and not owner_gone(number, known_prs(), str(near)) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
+            wait = MERGE_WORD if pr and wants_word(near, [pr]) else YOUNG_PULL if young(pr) and not owner_gone(number, known_prs(), str(near)) else branch_in_use(near, pr.get('headRefName'), getattr(args, 'terms', None), machines)
         if wait:
             return release_claim(rows, row, wait)
     root = near
@@ -3534,7 +3561,7 @@ def clear_claim_reservation(row):
         alloc._write_rows(alloc.reservations_path(), kept)
 
 
-def release_claim(rows, row, reason):
+def release_claim(rows, row, reason, aside=True):
     decision_id = row['decision_id']
     drop_reservation(row)
     with alloc.migration_log(history=False) as (_, append):
@@ -3542,8 +3569,8 @@ def release_claim(rows, row, reason):
     clear_claim(row)
     if asked_by_name(row):
         row['not_started'] = str(reason)[:300]
-    if brief_guard(reason):
-        # The branch has a live writer: let other rows use the free slot until the next owner check.
+    if aside:
+        # Whatever refused it: other rows use the free slot until it is asked again.
         prior = row.get('brief_refused') or {}
         same = prior.get('brief') == brief_digest(row)
         row['brief_refused'] = {'at': now_ts(), 'reason': str(reason)[:300], 'brief': brief_digest(row),
@@ -3565,22 +3592,12 @@ def brief_digest(row):
 
 
 BRANCH_RETRY_S = 5 * 60  # a branch frees the moment its worker ends: never doubled
-BRIEF_GUARDS = ('Branch held:',)
-
-
-def brief_guard(reason):
-    """True for a launch refusal caused by the brief itself (a guard that refuses it on every machine)."""
-    return str(reason or '').lstrip().startswith(BRIEF_GUARDS)
 
 
 def brief_hold(row, ts):
-    """The short retry window for an existing branch writer; retired connector refusals never hold work."""
+    """The short time a refused start steps aside for the rows behind it."""
     refused = row.get('brief_refused') or {}
-    if not str(refused.get('reason') or '').startswith('Branch held:'):
-        return None
-    if refused.get('brief') and refused['brief'] != brief_digest(row):
-        return None
-    if ts - refused.get('at', 0) < BRANCH_RETRY_S:
+    if refused and refused.get('brief') in (None, '', brief_digest(row)) and ts - refused['at'] < BRANCH_RETRY_S:
         return refused['reason'][:160]
     return None
 
@@ -4118,7 +4135,7 @@ def cmd_reclaim(args):
     if claim_present(row, args.claim, terms):
         print(f'{worker_name(row["label"], args.claim)} is present; verify its address and bind it with work_queue.py started')
         return 1
-    release_claim(rows, row, 'confirmed absent in native target inventory')
+    release_claim(rows, row, 'confirmed absent in native target inventory', aside=False)
     return 0
 
 
@@ -4142,7 +4159,7 @@ def reclaim_all_absent():
             else:
                 try:
                     with launch_lock(row['decision_id']), redirect_stdout(io.StringIO()):
-                        release_claim(rows, row, 'confirmed absent in native target inventory (bulk)')
+                        release_claim(rows, row, 'confirmed absent in native target inventory (bulk)', aside=False)
                 except BlockingIOError:   # a launch of this claim is running right now
                     counts['present'] += 1
                     continue
@@ -4568,6 +4585,8 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         number = str(pr['number'])
         assignment = pr_assignment(pr, holds)
         if not assignment:
+            if pr.get('wantsWord'):
+                waiting[project + '/pr/' + number] = MERGE_WORD
             continue
         label, brief, why = assignment
         repair = holds.get(number) == 'repair' or bool(merge_wait_notice(pr))
@@ -4650,6 +4669,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             r['discovery_hold'] = (waiting.get(source) or
                                    (PR_UNREAD if unread and '/ob/' not in source else
                                     'source no longer confirmed actionable in this project'))
+    hold_waiting(rows, root, prs, waits)   # last: offer() took off what this pass had just held, and the launch refused that row 208 times in 30 h (31 Dec 2026)
     return eligible, added
 
 
@@ -4681,14 +4701,14 @@ def prepare_reconcile(args):
                                and not r.get('worker') for r in alloc.read_parked())
     if quota_hold(asked):
         return {'held': paused() or 'subscription quota'}
-    hc_state = worker_liveness.hc_json(['ls'], timeout=3)
+    hc_state = worker_liveness.hc_json(['ls'], timeout=10)   # it waits 3 s for a machine that needs its login, so 3 s failed all of 31 Dec's noon
     inventory = hc_state.get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
         return {'held': 'native ownership inventory unavailable', 'retryable': True}
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
     shared = getattr(args, 'pass_facts', None)
-    shared = {} if shared is None else shared   # one read serves every claim of a drain, which ends within 55 s
+    shared = {} if shared is None else shared   # one read serves every claim of a drain; the launch reads its own pull request again
     if not unknown and 'prs' not in shared:
         shared['prs'] = open_prs(root, timeout=PR_READ_S, fresh=True)
     prs = None if unknown else shared['prs']
@@ -4804,14 +4824,19 @@ def reconcile_event(args):
     if not claim:
         return decision
     asked = now_ts()
+    getattr(args, 'renew', lambda seconds: None)(START_S)
     with redirect_stdout(io.StringIO()) as output:
         path = ('clock' if os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1' else
                 'worker event' if getattr(args, 'drain_capacity', False) else None)
         rc = cmd_launch(argparse.Namespace(claim=claim, wait=5, path=path))
     actual = next((r for r in alloc.read_parked() if r.get('decision_id') == claim), {})
     bound = bool(actual.get('bound_by')) and actual.get('bound_at', 0) >= asked
-    return {**decision, 'launched': rc == 0 and not bound, 'bound': bound, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
+    return {**decision, 'launched': rc == 0 and not bound, 'bound': bound, 'given_back': rc != 0 and not actual, 'retryable': rc != 0 and not actual.get('launch_attempted'), 'result': output.getvalue().strip(),
             'worker': actual.get('worker'), 'machine': actual.get('to')}
+
+
+PASS_S, START_S = 55, 90   # for one row's reads, and then for its start: a pass took 33 to 45 s before it claimed a row and a start 44 to 51 s,
+GO_ON_S = 180              # so one limit of 55 s cut the starts (31 Dec 2026). No further row after this; machine_allocator.PASS_LIMIT_S ends a hang
 
 
 class ReconcileDeadline(BaseException):
@@ -4827,8 +4852,9 @@ def cmd_reconcile(args):
     args.pass_facts = {}
     sleep_pending = False
     previous = signal.signal(signal.SIGALRM, deadline)
+    args.renew = lambda seconds: signal.setitimer(signal.ITIMER_REAL, seconds)
     try:
-        signal.setitimer(signal.ITIMER_REAL, 55)
+        args.renew(PASS_S)
         if getattr(args, 'drain_capacity', False):
             alloc.recover_sleep_references()
             data = alloc.read_registry()
@@ -4845,12 +4871,15 @@ def cmd_reconcile(args):
                 hardware = (machine.get('audit') or {}).get('hardware') or {}
                 if machine.get('state') == 'ready' and hardware.get('cores'):
                     capacity += alloc.slots(hardware, machine)  # the starts of one wake; the next wake goes on
-            for index in range(capacity):
-                event_id = hashlib.sha256(f'capacity/{index}/{args.event_id}'.encode()).hexdigest()
+            starts = 0
+            while starts < capacity and time.monotonic() - started_at < GO_ON_S:
+                args.renew(PASS_S)
+                event_id = hashlib.sha256(f'capacity/{starts}/{args.event_id}'.encode()).hexdigest()
                 result = reconcile_event(argparse.Namespace(**dict(vars(args), event_id=event_id)))
                 passes.append(dict(result, event_id=event_id))
-                if not (result.get('launched') or result.get('duplicate') or result.get('bound')):
+                if not (result.get('launched') or result.get('duplicate') or result.get('bound') or result.get('given_back')):
                     break
+                starts += not result.get('given_back')   # that row stepped aside: the next one gets its turn, as long as the pass has time
         else:
             result = reconcile_event(args)
         tell_late()   # after this pass's starts: only what still has no worker is told

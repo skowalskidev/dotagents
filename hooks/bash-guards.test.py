@@ -110,7 +110,7 @@ class Runner(unittest.TestCase):
 
     def test_a_guard_with_words_of_its_own_is_started_for_them_and_judges_the_same(self):
         """30 Dec 2026: in a forked copy on a Mac each reading of the local time took 1 ms and more, so every merge was "too slow"."""
-        body = ("own = os.path.realpath(sys.orig_argv[1]) == os.path.realpath(__file__)\nassert __name__ == '__main__' and sys.argv[1:] == ['one', 'two words']\n"
+        body = ("own = 'unittest' not in sys.modules  # a copy keeps what this test loaded\nassert __name__ == '__main__' and sys.argv[1:] == ['one', 'two words']\n"
                 "print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny', 'permissionDecisionReason': "
                 "f\"{'own' if own else 'copy'} {json.load(sys.stdin)['tool_input']['command']}\"}}))")
         guard = {**self.guard("m.py", body, args="one 'two words'"), "own_start": "merge|graphql"}

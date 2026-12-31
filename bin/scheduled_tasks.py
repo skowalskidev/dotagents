@@ -357,10 +357,10 @@ def fleet_tick(root, sid, state, due, event=None):
         before = previous.get(part, {})
         incidents, note = fleet_incident(reading, before, observed)
         previous[part] = incidents
-        calm, said = calm_alarm(reading, before.get('calm') or {}, observed)
+        calm, said = (stuck_alarm if part == 'fleet' else calm_alarm)(reading, before.get('calm') or {}, observed)
         if said and not (event and calm.get('tried')):   # who is not live is tried again on the five-minute reading, never on an event
             calm['tried'] = observed
-            calm['told'] = calm.get('told', []) + tell_calm(root, said, calm.get('told', []))
+            calm['told'] = calm.get('told', []) + tell_calm(root, said, calm.get('told', []), STUCK_TOLD if part == 'fleet' else CALM_TOLD)
             record_fleet(dict(t='calm-server',part=part,watch=state['watch'],epoch=observed,told=calm['told'],message=said,
                               at=dt.datetime.now(dt.timezone.utc).isoformat()))
         if calm:
@@ -537,18 +537,35 @@ def calm_alarm(row, previous, now):
                    % (row['part'].split('/', 1)[1], mean, waiting, 's'*(waiting != 1), 's'*(waiting == 1), held))
 
 
-def tell_calm(root, text, told):
-    """Send it to each of CALM_TOLD not told yet; the ones it reached. Who is not live now is tried again at the next reading."""
+STUCK_S, STUCK_TOLD = 3600, ('orchestrator', 'config')
+
+
+def stuck_alarm(row, previous, now):
+    """(state, message or None): once an hour, when for half of its readings work waited beside a machine with room and the queue started nothing.
+    31 Dec 2026: one start in 3.2 hours without a word, because the machine that had room was over CALM_CPU_PERCENT."""
+    import work_queue
+    free = (row.get('values') or {}).get('room_beside_work')
+    seen = [*(pair for pair in previous.get('seen', ()) if pair[0] > now-STUCK_S), [now, bool(free)]]
+    if now-seen[0][0] < STUCK_S-2*(FLEET_PERIOD+FLEET_GRACE) or not free or 2*sum(had for _, had in seen) < len(seen):
+        return dict(seen=seen), None
+    why = work_queue.no_start(now-STUCK_S)
+    return {}, why and ('[from fleet] QUEUE STARTS NOTHING: no start in the last hour, while work waits that %s could take now. The queue says: %s. '
+                        'More: `work_queue.py starts --counts`.' % (', '.join(free), why))
+
+
+def tell_calm(root, text, told, whom=CALM_TOLD):
+    """Send it to each of `whom` not told yet; the ones it reached. Who is not live now is tried again at the next reading."""
     import agent_roles
     import lost_machine
     reached = []
     try:
         roles = agent_roles.load()
         profile, owner = agent_roles.profile_here(root)
-        for who in CALM_TOLD:
+        for who in whom:
             if who not in told:
                 role, area = (agent_roles.SUB, roles[agent_roles.SUB].get('standing_area', '')) if who == 'lead' else (who, '')
-                target = agent_roles.find(roles, role, profile=profile, owner=owner, cwd=root, area=area)
+                at = dict(cwd=str(Path.home()/'.agents'), scope='config') if who == 'config' else dict(profile=profile, owner=owner, cwd=root, area=area)
+                target = agent_roles.find(roles, agent_roles.SUB if who == 'config' else role, **at)
                 if target and lost_machine.tell(target['address'], text):
                     reached.append(who)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

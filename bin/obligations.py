@@ -4099,8 +4099,7 @@ def collect(root, ledger_text="", session="", now=None, include_old=False, compl
             d["next"] = "bind the order to the PR its work became"
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
         else:
-            d["next"] = (f"queue #{dcs['pr']}: once CI is green on its head, gh pr merge {dcs['pr']} "
-                         f"--match-head-commit <head sha>")
+            d["next"] = f"carry out #{dcs['pr']}: {decision_ledger.auto_merge(dcs['pr'])} with its last push"
             if waits := waiting.get(dcs["id"]):
                 d.update(conditional=waits, next=f"{waits}. Then {d['next']}")
             push(d, "overdue" if now - since > OVERDUE_MIN * 60 else "waiting")
@@ -4904,9 +4903,10 @@ def heartbeat(root, sid, terminal="", transcript="", now=None, snapshot=None):
         merged = sorted({n for r in rows for n in re.findall(r"#(\d+)", r) if n in ordered}, key=int)
         held = [r for r in rows if not set(re.findall(r"#(\d+)", r)) & set(merged)]
         if merged:
+            import decision_ledger
             f.append("MERGE ORDERED: " + ", ".join("#" + n for n in merged) + " have Simon's logged merge order, so "
-                     "their draft rows are released: drive each to merged now (merge main; once GitHub's checks are green "
-                     "on the exact head, gh pr merge --match-head-commit <head>); never ask him again" + _merge_conditions(root, merged))
+                     "their draft rows are released: drive each to merged now: "
+                     + decision_ledger.merge_step("<N>") + "; never ask him again" + _merge_conditions(root, merged))
         release = _draft_release(sid) if held else None
         if release:
             f.append(f"DRAFT RELEASED: Simon typed \"{release['quote'][:60]}\" in {release.get('host') or 'another'} "
@@ -5106,7 +5106,8 @@ def next_for(text, sender, orders, request_mode=True, pr=...):
         head = head_of(text, n)
         at = f" at {head}" if head else ""
         if n in orders:
-            return f"queue #{n}{at}: gh pr merge {n} --match-head-commit {head or '<head sha>'}"
+            import decision_ledger
+            return f"queue #{n}{at}: {decision_ledger.auto_merge(n, head or '<head sha>')}"
         return f"hand #{n}{at} to the Reviewer for Simon's look, or queue it on his logged word"
     return f"act on {sender}'s report: {text.splitlines()[0][:100]}"
 
