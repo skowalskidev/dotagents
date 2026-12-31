@@ -44,11 +44,25 @@ jobs:
           image=$(python3 -c "import sys; sys.path.insert(0, 'bin'); import config_schema; print(config_schema.IMAGE)")
           again() {  # one download hung for 11 minutes and cost a whole run (29 Dec 2026): each try has an end, and there are three
             for try in 1 2 3; do
-              timeout -k 5 100 "$@" && return
-              echo "try $try of '$1 ${2:-}' gave nothing" >&2
-              sudo timeout -k 5 60 dpkg --configure -a > /dev/null 2>&1 || true  # an install that was cut off makes apt refuse the next one
+              timeout -k 5 "${end:-100}" "$@" > "$RUNNER_TEMP/said" 2>&1 && { grep -a '^Fetched' "$RUNNER_TEMP/said" || true; return 0; }
+              echo "try $try of '$*' gave nothing. The end of what it said:" && tail -n 15 "$RUNNER_TEMP/said"
+              sudo timeout -k 5 60 dpkg --configure -a || true  # an install that was cut off makes apt refuse the next one
+              fastest_first
             done
             return 1
+          }
+          fastest_first() {  # Azure's package server hung on 29 Dec 2026, Ubuntu's own were slow on 31 Dec: apt asks first the one that is fast now
+            local list=/etc/apt/apt-mirrors.txt index
+            index="dists/$(. /etc/os-release && echo "$VERSION_CODENAME")/main/binary-amd64/Packages.gz"
+            [ ! -s "$list" ] || for url in $(cut -f1 "$list"); do
+              echo "$(curl -sL -m 5 -o /dev/null -w '%{speed_download}' "$url$index") $url" &
+            done | sort -rn | awk '{print $2 "\tpriority:" NR; print "package server " $2 ": " int($1 / 1000) " kB/s" > "/dev/stderr"}' > "$RUNNER_TEMP/mirrors"
+            [ ! -s "$RUNNER_TEMP/mirrors" ] || sudo cp "$RUNNER_TEMP/mirrors" "$list"
+          }
+          packages() {  # fetched first, where a cut-off costs only time; then installed, with time enough
+            echo 'APT::Get::Download-Only "true";' > "$RUNNER_TEMP/fetch-only"
+            again sudo env APT_CONFIG="$RUNNER_TEMP/fetch-only" "PATH=$PATH" stdbuf -oL timeout -k 5 90 "$@" &&  # as root, so that the end reaches apt
+              end=250 again sudo env "PATH=$PATH" stdbuf -oL timeout -k 5 240 "$@"
           }
           pull() {  # the first store limits downloads per address, and runners share theirs
             for store in ghcr.io docker.io public.ecr.aws; do
@@ -60,10 +74,9 @@ jobs:
           # There on every machine in use; the guard on the live folder calls the first writer's new folder a write.
           mkdir -p state/quota state/prompt-hooks ~/.local/state/agents/config-db/personal
           openssl rand -hex 32 > state/decision-ledger.key && chmod 600 state/decision-ledger.key
-          # Azure's mirror, first in the image's list, hung in two of eight parts on 29 Dec 2026; Ubuntu's own servers are in it too.
-          [ ! -f /etc/apt/apt-mirrors.txt ] || sudo sed -i '/azure/d' /etc/apt/apt-mirrors.txt
+          fastest_first
           printf 'Acquire::%s::Timeout "10";\n' http https | sudo tee /etc/apt/apt.conf.d/99suite > /dev/null
-          again sudo timeout -k 5 90 apt-get -o DPkg::Lock::Timeout=60 install -y -qq zsh python3-pil ffmpeg ripgrep > /dev/null
+          packages apt-get -o DPkg::Lock::Timeout=60 install -y zsh python3-pil ffmpeg ripgrep
           again bash -o pipefail -c 'curl -LsSf https://astral.sh/uv/0.14.0/install.sh | sh'
           leaks=gitleaks_8.30.1_linux_x64.tar.gz
           again gh release download v8.30.1 -R gitleaks/gitleaks -p "$leaks" -D "$RUNNER_TEMP" --clobber
@@ -71,14 +84,13 @@ jobs:
           tar xzf "$RUNNER_TEMP/$leaks" -C "$HOME/.local/bin" gitleaks
           again npm install -g --silent playwright@1.66.1
           echo "NODE_PATH=$(npm root -g)" >> "$GITHUB_ENV"
-          # As root, so that its end reaches apt: a timeout of this user cannot signal a program of root's.
-          again sudo env "PATH=$PATH" timeout -k 5 90 npx playwright install-deps chromium webkit > /dev/null
-          again npx playwright install chromium webkit > /dev/null  # webkit: the phone checks
+          packages npx playwright install-deps chromium webkit
+          again npx playwright install chromium webkit  # webkit: the phone checks
           spec=$(python3 -c "
           import importlib.util as u
           s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
           print(m.python_playwright_spec())")
-          again uv run --no-project --with "$spec" playwright install chromium > /dev/null
+          again uv run --no-project --with "$spec" playwright install chromium
           wait "$pulled"
       - name: The checks of this part, in a copy beside the live folder as on our own machines
         run: |
