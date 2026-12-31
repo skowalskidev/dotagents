@@ -137,6 +137,18 @@ def rows(path):
     return out
 
 
+def waited(path, since):
+    """[[kind, from, to]] of the steps that stood in this machine's line after `since`, for the machine or for those before them; a wait for the
+    chat's own earlier step is no wait for room. Those that have not started yet are no record: bin/local-capacity.py adds them."""
+    out = []
+    for row in rows(path):
+        why = row.get('wait_breakdown') or {}
+        stood, until = (why.get('slot_seconds') or 0) + (why.get('host_seconds') or 0), row['time'] - (row.get('hold_seconds') or 0)
+        if stood >= 5 and until > since:
+            out.append([row.get('kind') or 'other', round(until - stood), round(until)])
+    return out
+
+
 def summary(path=None, now=None):
     """{wait_s, run_s, runs, steps, kinds: {kind: [runs, median s]}, slow: [misjudged, judged], sim_s} of this machine; {} when
     nothing is recorded. A failed step ends early, so it teaches no run time."""

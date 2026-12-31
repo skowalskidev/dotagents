@@ -191,6 +191,15 @@ class Timetable(unittest.TestCase):
         log.write_text(json.dumps(rows[2]) + '\n')
         self.assertNotIn('first', ft.summary(log, NOW))
 
+    def test_what_stood_in_the_line_and_when(self):
+        log = Path(self.tmp.name) / 't.jsonl'
+        rows = [dict(kind='build', wait_seconds=100, hold_seconds=50, wait_breakdown=dict(slot_seconds=60, own_step_seconds=40)),
+                dict(kind='other', wait_seconds=9, hold_seconds=5, wait_breakdown=dict(own_step_seconds=9)),
+                dict(event='deferred', wait_seconds=30, wait_breakdown=dict(host_seconds=30))]
+        log.write_text(''.join(json.dumps({**dict(time=NOW - 60, event='result', result=0), **r}) + '\n' for r in rows))
+        self.assertEqual(ft.waited(log, NOW - 600), [['build', NOW - 170, NOW - 110], ['other', NOW - 90, NOW - 60]], 'a wait for its own step is none for room')
+        self.assertEqual(ft.waited(log, NOW - 100), [['other', NOW - 90, NOW - 60]])
+
     def test_a_taken_simulator_counts_once_and_only_for_phone_work(self):
         folder = Path(self.tmp.name)
         log = folder / 'telemetry.jsonl'

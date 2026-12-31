@@ -20,6 +20,9 @@
                                           priority 1 is the highest; a fixed item logs `ready` again at its original priority
   orchestrator_log.py asked               the Notification hook for a permission dialog: one row `permission-asked` with the
                                           chat, the tool and whether it was a worker; never the command itself
+  orchestrator_log.py room [--minutes 60] [--json]
+                                          minute by minute: which machine had room, and whether queued work or a heavy step that fits stood
+                                          waiting beside it (room_minutes); read only
   orchestrator_log.py summary [--hours 24]
                                           per machine: share of agent terminals working vs idle, waits and their median;
                                           the load-balancing misses (lb_metrics) over the same window
@@ -286,6 +289,95 @@ def lb_metrics(rows: list, start: str = "", end: str = "~") -> dict:
     return out
 
 
+ROOM_FRESH_S = 180                      # an older reading says nothing about a machine
+STAYS, TRAVELS = ("simulator",), ("unit-test", "browser-test")  # a step's kinds: never on another machine, and surely; of the rest nobody knows
+
+
+def room_minutes(reads: dict, steps: dict, order: list, until: float, minutes: int) -> list:
+    """What the balancer left undone, one dict a minute. `reads`: {machine: [(epoch, "room"|"full"|"asleep"|None, [ids of queued work that fits
+    there])]}, by time. `steps`: {machine: [[kind, from, to]] of its line, or None unread}. `order`: the workers, strongest first.
+    - `row`: one of the first two had room while a row that fits stood there from one reading to the next;
+    - `step`: [from, kind, to] of a step in one machine's line while another had room and no line of its own;
+    - `unread`: one of the first two had no reading younger than ROOM_FRESH_S, which counts as a miss: nobody knows."""
+    out = []
+    for back in range(minutes, 0, -1):
+        now = until - 60 * back
+        state, stood = {}, {}
+        for machine, rows in reads.items():
+            at = max((i for i, r in enumerate(rows) if r[0] <= now), default=None)
+            fresh = at is not None and now - rows[at][0] <= ROOM_FRESH_S
+            state[machine] = rows[at][1] if fresh else None
+            stood[machine] = set(rows[at][2]) & set(rows[at + 1][2]) if fresh and at + 1 < len(rows) else set()
+        line = {m: [kind for kind, began, end in rows or () if began <= now < end] for m, rows in steps.items()}
+        first = order[:2]
+        out.append({"at": now, "state": state, "line": line, "unread": [m for m in first if state.get(m) is None],
+                    "row": sorted(set().union(*(stood[m] for m in first if state.get(m) == "room"))),
+                    "step": [[m, kind, other] for m, kinds in line.items() for kind in sorted(set(kinds)) if kind not in STAYS
+                             for other in order if other != m and state.get(other) == "room" and not line.get(other)]})
+    return out
+
+
+def missed(minute: dict) -> bool:
+    return bool(minute["row"] or minute["unread"] or any(kind in TRAVELS for _, kind, _ in minute["step"]))
+
+
+def _newest(path: str, cutoff: str, kinds: tuple) -> list:
+    """_rows from `cutoff` on, out of the end of the log alone, taken twice as long until it reaches back that far: the file is a third of a GB."""
+    import tempfile
+    size, part = os.path.getsize(path), 16 << 20
+    while True:
+        with open(path, "rb") as log, tempfile.NamedTemporaryFile() as piece:
+            log.seek(max(0, size - part))
+            if part < size:
+                log.readline()
+            piece.write(log.read())
+            piece.flush()
+            rows = _rows(piece.name, "", kinds)
+        if part >= size or rows and rows[0]["at"] < cutoff:
+            return [r for r in rows if r["at"] >= cutoff]
+        part *= 2
+
+
+def room_report(minutes: int = 60) -> dict:
+    """room_minutes from what the machines recorded: the clock's readings here (`full`: machine_allocator.full_reason), and each machine's own
+    list of its line."""
+    from concurrent.futures import ThreadPoolExecutor
+    import machine_allocator as alloc
+    until = time.time()
+    machines = alloc.read_registry()["machines"]
+    order = [m["name"] for m in sorted(machines, key=alloc.capacity_of, reverse=True) if not alloc.is_orchestrator(m, machines)]
+    cutoff = dt.datetime.fromtimestamp(until - 60 * minutes - ROOM_FRESH_S, dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    log = _newest(log_path(), cutoff, ("observation-sample", "observation-event", "placement"))
+    reads = {m["name"]: [] for m in machines}
+    for row in log:
+        part, values = str(row.get("part") or ""), row.get("values") or {}
+        if part.startswith("balancer/") and part[9:] in reads and row.get("epoch"):
+            state = "asleep" if values.get("admission") == "quiet" else None if "full" not in values else "full" if values["full"] else "room"
+            reads[part[9:]].append((row["epoch"], state, values.get("eligible_ids") or []))
+
+    def line(machine):
+        ask = f"cd ~/.agents && python3 bin/local-capacity.py waited --minutes {int(minutes)}"
+        try:
+            argv = ["bash", "-c", ask] if machine.get("local") else [*alloc.ssh_argv(machine), ask]
+            return json.loads(subprocess.run(argv, capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL).stdout)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    with ThreadPoolExecutor(8) as pool:
+        steps = dict(zip([m["name"] for m in machines], pool.map(line, machines)))
+    every = room_minutes({m: sorted(r, key=lambda one: one[0]) for m, r in reads.items()}, steps, order, until, minutes)
+    here = [r["epoch"] for r in log if r.get("t") == "placement" and r.get("phase") == "started" and r.get("machine") not in order
+            and (r.get("placement_needs") or "any") == "any"]
+    beside = sum(any(0 <= at - minute["at"] < 60 and "room" in [minute["state"].get(m) for m in order] for minute in every) for at in here)
+    run = longest = 0
+    for minute in every:
+        run = run + 1 if missed(minute) else 0
+        longest = max(longest, run)
+    return {"minutes": len(every), "missed": sum(map(missed, every)), "longest": longest, "rows": sum(bool(m["row"]) for m in every),
+            "steps": sum(any(k in TRAVELS for _, k, _ in m["step"]) for m in every), "steps_of_any_kind": sum(bool(m["step"]) for m in every),
+            "unread": sum(bool(m["unread"]) for m in every), "started_here_beside_room": beside, "started_here": len(here),
+            "line_unread": sorted(m for m, rows in steps.items() if rows is None), "order": order, "each": every}
+
+
 THRESHOLDS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "state", "allocator-thresholds.json")
 
 
@@ -417,6 +509,9 @@ def main(argv: list) -> int:
     b.add_argument("--event", required=True)
     b.add_argument("--priority", type=int, required=True)
     sub.add_parser("asked")
+    r = sub.add_parser("room")
+    r.add_argument("--minutes", type=int, default=60)
+    r.add_argument("--json", action="store_true")
     s = sub.add_parser("summary")
     s.add_argument("--hours", type=float, default=24)
     a = ap.parse_args(argv)
@@ -442,6 +537,16 @@ def main(argv: list) -> int:
         print(json.dumps(belt(a.item, a.event, a.priority)))
     elif a.cmd == "wait":
         print(json.dumps(wait(a.machine, a.space, a.seconds, a.reason)))
+    elif a.cmd == "room":
+        got = room_report(a.minutes)
+        each = got["each"] if a.json else got.pop("each")
+        for minute in () if a.json else each:
+            why = [*("no reading of " + m for m in minute["unread"]), *([f"{len(minute['row'])} queued"] if minute["row"] else []),
+                   *(f"{kind} in the line of {m} beside {other}" for m, kind, other in minute["step"])]
+            print(time.strftime("%H:%M", time.localtime(minute["at"])), "MISS" if missed(minute) else "    ",
+                  ", ".join(f"{m} {state or 'unread'}{' +%d' % len(minute['line'][m]) if minute['line'].get(m) else ''}" for m, state in minute["state"].items()),
+                  "| " + "; ".join(why) if why else "")
+        print(json.dumps(got))
     else:
         result = summary(a.hours)
         moves = result.pop("moves")
