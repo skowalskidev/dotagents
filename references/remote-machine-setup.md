@@ -723,6 +723,8 @@ worktree or change the live checkout to make a fixture pass.
    Only on a machine of the human's own, with an encrypted disk: the role that reads production (`references/connectors-setup.md`), the key of forwarded words
    (`decision_ledger.py relay-key-sync`), and the shared record and queue (`references/config-database.md`), which need the whole set of logins.
    A shared machine has none of the three: it asks the home machine with a `DATA REQUEST:`. The table names each as absent on purpose.
+7g. **The hourly check finished once:** `python3 ~/.agents/bin/config_checks.py status` on the box shows a run, and `far` on the home machine names no such box.
+   A server's timer starts it. A Mac's chats do, and once an hour the home machine's own check (`session-reaper.py fleet --no-timer`), so a Mac needs no second start entry.
 8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
    test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
    Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
