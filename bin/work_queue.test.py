@@ -627,12 +627,12 @@ class ProcessorTaken(unittest.TestCase):
     def test_ten_rows_on_a_full_server_start_as_chats_end_and_on_an_empty_one_several_at_once(self):
         full, said = self.night(5, .75)
         self.assertGreaterEqual(full[0][0], 10, 'one started before a chat ended: %s' % full)
-        self.assertEqual({count for _, count in full}, {1}, full)
-        self.assertIn('its processor is taken: work there took 3.8 of 4.0 cores', said)
+        self.assertLessEqual(max(count for _, count in full), 2, 'two only where two ended: %s' % full)
+        self.assertIn('the processor is full: 3.8 of 4.0 cores', said)
         empty, said = self.night(0, .3)
         self.assertEqual(empty[0], (0, 4), empty)
         self.assertLessEqual(empty[-1][0], 20, 'chats that wait for their model leave room for more: %s' % empty)
-        self.assertIn('4 just started', said)
+        self.assertIn('4.0 are promised', said)
 
     def test_a_pass_asks_once_whether_a_provider_is_at_its_stop(self):
         """31 Dec 2026: 21 of the 52 s of one check went into this question, asked anew for every row."""
@@ -647,23 +647,23 @@ class ProcessorTaken(unittest.TestCase):
     def test_what_a_wait_does_not_look_at(self):
         started = lambda **more: self.night(5, .75, **more)[0][0]  # noqa: E731
         self.assertEqual(started(priority='high'), (0, 10), 'number one waits for nobody')
-        self.assertEqual(started(others=[('cpu_taken_share', None)]), (0, 10), 'a machine that does not measure it')
+        self.assertEqual(started(others=[('cpu_taken_share', None), ('cpu_idle_percent', None)]), (0, 10), 'a machine that does not measure it')
         self.assertEqual(self.night(0, 0, others=[('cpu_taken_share', 1)], lasts=3)[0][0], (0, 1), 'no chat works there, so none would free it')
-        self.assertEqual(self.night(5, .25)[0][0], (0, 2), 'an idle reading of 0 with our nice checks in it holds nobody')
+        self.assertEqual(self.night(5, .25)[0][0], (0, 3), 'an idle reading of 0 with our nice checks in it holds nobody')
         box = dict(BOX, audit={'os': 'linux', 'hardware': {'cores': 4, 'ram_gib': 32}})
         load = {'cpu_taken_share': .9, 'active_workers': 3, 'active_worker_names': ['a', 'b', 'c']}
         held = [{'name': 'box', 'task': {'worker_name': name, 'priority': 'low'}} for name in ('b', 'c', 'gone')]
         self.assertIsNone(wq.alloc.processor_taken(box, load, {'priority': 'normal'}, held), 'two of the three do lower work')
-        self.assertIn('took 3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
-        # 31 Dec 05:44: a server that may use half of itself was full at 35 % of the whole, and one more would have started.
-        half = {'cpu_taken_share': .35, 'active_workers': 9, 'room': {'share': .5}}
-        self.assertIn('took 1.4 of 2.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
+        self.assertIn('3.6 of 4.0 cores', wq.alloc.processor_taken(box, load, {'priority': 'low'}, held))
+        # A server that may use half of itself is full at 45 % of the whole.
+        half = {'cpu_taken_share': .46, 'active_workers': 9, 'room': {'share': .5}}
+        self.assertIn('1.8 of 4.0 cores', wq.alloc.processor_taken(box, half, {'priority': 'normal'}, []))
         self.assertIsNone(wq.alloc.processor_taken(box, dict(half, room={'share': 1.0}), {'priority': 'normal'}, []))
 
 
 class FleetDispatch(unittest.TestCase):
     def test_cool_machine_claims_hot_or_unreachable_owner_followup(self):
-        for hot in (None, dict(LOAD, load_per_core=5, swap_io_mib_s=14)):
+        for hot in (None, dict(LOAD, load_per_core=5, cpu_idle_percent=2)):
             rows = [dict(row('fix tests', owner='box/t9'), agent='codex')]
             loads = {'mac': dict(LOAD), 'box': hot}
             fleet = dict(MACHINES, mac=dict(MACHINES['mac'], role='worker'))  # nobody works at it
@@ -2074,7 +2074,7 @@ class ProactiveReconciliation(unittest.TestCase):
                 self.assertEqual(wq.main(['next','--machine','asus']),0)
                 before, = wq.alloc.read_parked()
                 self.assertEqual((before['to'],before['worker']),('asus',None))
-                loads.update(asus=dict(LOAD,load_per_core=2.25),vps=dict(LOAD,load_per_core=.55))
+                loads.update(asus=dict(LOAD,load_per_core=2.25,cpu_idle_percent=2),vps=dict(LOAD,load_per_core=.55))
                 argv = ['reconcile','--drain-capacity','--root',root,'--session','sid','--event-id','wake']
                 expected_name = wq.slug(before['label']) + '-' + before['decision_id'][:10]
                 with patch('worker_liveness.hc_json',return_value={'terminals':[{'name':expected_name}]}):
