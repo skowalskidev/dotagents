@@ -5,7 +5,8 @@
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
   machine_onboard.py setup <machine> --profile <name> [--repo FOLDER] [--off-limits TEXT]    all of the agents' part in one run: this config, what the machine
                     knows of us, Herdr, programs, skill packs, the project with its packages. Before the sitting and once after it; what is done stays
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, the machine's login for the
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    the passphrase of our key for it when the
+                    keychain here does not hold it yet, GitHub, Claude, Codex, the machine's login for the
                     shared work database after a typed yes, Claude's first start, and test keys of its own if the human wants them: each page opens by itself in the
                     browser profile of that side, the human only clicks and pastes there
 
@@ -202,6 +203,11 @@ def judge(facts, xcode=False, now=None):
     if facts.get("claude"):
         add("done" if facts.get("first") else "AGENTS", "Claude's first start", "" if facts.get("first") else
             "a new user's first chat stops at the text style and security pages, so no job starts yet: `machine_onboard.py signin`, then the human presses Enter")
+    if facts.get("key"):  # the only fact of this machine here: what stands between it and the new one after a restart
+        add(*{"opens": ("done", OUR_KEY), "shut": ("AGENTS", OUR_KEY, "the keychain was read and holds no passphrase for it: `machine_onboard.py signin`, then the human "
+             "types it once into ssh-add's own question. Never typed by an agent"),
+             "unseen": ("NOTE", OUR_KEY, "not checked yet: the keychain can't be read now, as behind a locked screen. Nothing is missing by that. The two-hour look reads "
+                        "it once the screen is open, and so does this check")}[facts["key"]])
     for profile in facts.get("shares", "").split():
         has = facts.get(f"database_{profile}")
         add("done" if has else "AGENTS", f"the shared work database of {profile}", "" if has else
@@ -212,13 +218,36 @@ def judge(facts, xcode=False, now=None):
     return rows
 
 
+OUR_KEY = "this Mac opens its key by itself after a restart"
+
+
+def our_key(row):
+    """(what stands for the key of this machine's line after a restart of the Mac here, the key): bin/tab_resume.py tries it in an agent that holds
+    nothing. ("", None) elsewhere, and where neither its row nor ~/.ssh/config names a key."""
+    import tab_resume
+    files = machine_allocator.ssh_keys(row) if row and tab_resume.his_mac() else []
+    return (tab_resume.verdict(files, ahead=True), files[0]) if files else ("", None)
+
+
+def save_key(row):
+    """The person types the passphrase into ssh-add itself, and macOS keeps it in their keychain. No program of ours reads or stores it."""
+    import tab_resume
+    print("Type the passphrase of this key once. The question comes from macOS' own ssh-add, and your keychain keeps the answer.")
+    subprocess.run([*tab_resume.ADD, str(our_key(row)[1])])
+    return "" if our_key(row)[0] == tab_resume.OPENS else "the keychain does not give it out yet"
+
+
+def row_of(machine):
+    return next((m for m in machine_allocator.read_registry().get("machines", []) if machine in (m.get("name"), m.get("ssh"))), {})
+
+
 def facts_of(machine):
     done = subprocess.run([*machine_allocator.ssh_argv(machine, timeout=10), "bash -s"], input=BOTH, capture_output=True, text=True, timeout=90)
     facts = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
     if "os" not in facts:
         raise ConnectionError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else f"exit {done.returncode}")
-    row = next((m for m in machine_allocator.read_registry().get("machines", []) if machine in (m.get("name"), m.get("ssh"))), {})
-    return {**facts, "shares": " ".join(databases(row))}
+    row = row_of(machine)
+    return {**facts, "shares": " ".join(databases(row)), "key": (state := our_key(row)[0]), "key_opens": "yes" if state == "opens" else ""}
 
 
 def databases(row):
@@ -325,7 +354,7 @@ def setup(machine, profile, folder=None, off_limits=""):
               stdin=subprocess.DEVNULL).returncode or int(missed)
     print(f"\nWhat is left (`machine_onboard.py check {machine}`):" if not code else f"\nNot whole yet (exit {code}). Run it again: what is done stays.", flush=True)
     for who, what, detail in judge(facts_of(machine)):
-        if who in ("OWNER", "AGENTS"):
+        if who in ("OWNER", "AGENTS") or what == OUR_KEY:
             print(f"{who:<7} {what}{': ' if detail else ''}{detail}")
     return code
 
@@ -344,6 +373,8 @@ def drive(argv, email):
 
     def read(fd):
         data = os.read(fd, 4096)
+        if not data:
+            raise OSError("the sign-in ended")  # after an empty read the pty.spawn of macOS' own Python 3.9 waits for the keyboard for ever
         seen["text"] = (seen["text"] + data.decode("utf-8", "replace"))[-8000:]
         page = PAGES.search(seen["text"])
         if page and not seen["page"]:
@@ -472,7 +503,10 @@ def signin(machine, profile, repo=None, payments=None):
     email = mail if mail.lower() in side["emails"] else next(iter(side["emails"]), "")
     argv = machine_allocator.ssh_argv(machine, timeout=10)
     terminal = [a.replace("BatchMode=yes", "BatchMode=no") for a in argv[:-1]] + ["-tt", argv[-1]]
-    steps = (("GitHub", "github", (lambda: github_key(argv, machine, repo, email)) if repo
+    row = row_of(machine)
+    key = our_key(row)[0]
+    steps = (*([("The key of this Mac for it", "key_opens", lambda: save_key(row))] if key in ("opens", "shut") else []),  # never asked because nobody could look
+             ("GitHub", "github", (lambda: github_key(argv, machine, repo, email)) if repo
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
              ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),

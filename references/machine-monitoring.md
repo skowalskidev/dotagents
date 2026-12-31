@@ -106,6 +106,7 @@ Do not add an agent daemon, LaunchAgent or package as an incidental repair.
 DO distinguish an empty `journalctl --grep` result (exit 1) from an unreadable journal by probing
 the same scope without grep. Keep a denied scope unknown. Query Mac unified logs with explicit
 start/end only; retain sandbox denial, permission failure and timeout as separate gaps.
+A timeout of the Mac error count alone is no finding, since nothing acts on that count: it stays in the reading and the status table.
 TEST: an empty readable user journal creates no unknown finding; sandbox denial never becomes zero.
 
 DO use Jetsam victim/reason metadata, not the largest process, to name the killed process. A recovered

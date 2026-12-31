@@ -524,7 +524,7 @@ def cmd_order(args):
 
 def nearly_merged(pr):
     """In the merge queue, armed to merge, or green with at most one check still open."""
-    if pr.get('landing'):
+    if pr_status.github_wait(pr):
         return True
     checks = pr_status.latest_checks(pr.get('statusCheckRollup') or [], pr.get('headRefOid'))
     waiting = [c for c in checks if c.get('status', 'COMPLETED') != 'COMPLETED' or c.get('state') in ('PENDING', 'EXPECTED')]
@@ -1700,7 +1700,7 @@ def observe_merge_waits(route, prs, repo, deadline):
         data = route.graphql(query, timeout=max(.001, deadline-time.monotonic()))['data']['repository']
         for pr in batch:
             pr['mergeQueueEvents'] = data['p%d' % pr['number']]['timelineItems']['nodes']
-    if not any(p.get('mergeQueueEntry') or p.get('mergeQueueEvents') for p in prs):
+    if not any(pr_status.github_wait(p) == 'queued' or p.get('mergeQueueEvents') for p in prs):
         return
     left=deadline-time.monotonic()
     if left<1:
@@ -1719,7 +1719,7 @@ def observe_merge_waits(route, prs, repo, deadline):
 def latest_queue_removal(pr):
     events = sorted((e for e in pr.get('mergeQueueEvents') or [] if isinstance(e, dict)),
                     key=lambda e:e.get('createdAt') or '')
-    if pr.get('mergeQueueEntry') or not events or events[-1].get('__typename') != 'RemovedFromMergeQueueEvent':
+    if pr_status.github_wait(pr) == 'queued' or not events or events[-1].get('__typename') != 'RemovedFromMergeQueueEvent':
         return None
     event = events[-1]
     before = (event.get('beforeCommit') or {}).get('oid')
@@ -1749,10 +1749,10 @@ def merge_wait_repair(pr):
         if automatic_queue_failure(removed):
             return 'removed from merge queue (%s): inspect the failed merge attempt, repair, rerun existing gates and follow the merge_group run' % removed['reason']
         return None
-    queued = bool(pr.get('mergeQueueEntry'))
-    if (queued or pr.get('autoMergeRequest')) and pr.get('mergeStateStatus') == 'DIRTY':
+    waits = pr_status.github_wait(pr)
+    if waits and pr.get('mergeStateStatus') == 'DIRTY':
         return 'merge-queue conflict: merge the base once at merge prep, resolve and rerun the existing gates'
-    if queued:
+    if waits == 'queued':
         latest = {}
         for run in pr.get('mergeGroupRuns') or []:
             key = run.get('workflow_id') or run.get('name') or run.get('id')
@@ -2224,6 +2224,11 @@ def item_hold(o, terms, ts):
     return starts_nobody(o, terms) or (TRIAGE_HOLD if needs_triage(o, ts) else None)
 
 
+def at_github(prs):
+    """The pull requests GitHub merges by itself. No worker is started on his order of one: what stops it there is offered as the pull request."""
+    return {str(p['number']) for p in prs if pr_status.github_wait(p)}
+
+
 def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
     """[(label, brief)] an agent can do now, rebuilt from open work when the queue ran empty: open PRs with work
     left (pr_work) and open obligations whose owner is not Simon (bin/obligations.py collect)."""
@@ -2240,8 +2245,9 @@ def open_work(root, sid='', prs=None, obligation_rows=None, waits=None):
         assignment = pr_assignment(pr, holds)
         if assignment:
             out.append(assignment[:2])
+    theirs = at_github(prs)
     for r in obligation_rows:
-        if (r.get('kind') != 'simon' and str(r.get('pr')) not in holds
+        if (r.get('kind') != 'simon' and str(r.get('pr')) not in holds and not (r.get('merge_order') and str(r.get('pr')) in theirs)
                 and r.get('status') in ('overdue', 'worker') and not needs_triage(r, now_ts())):
             if not chat_reply(r) and not starts_nobody(r):
                 out.append(('ob %s' % r['id'], ask_watch.ask_brief(r)))
@@ -2354,6 +2360,7 @@ def stalled_prs(terminal):
 
 WATCH_ROW = re.compile(r'ob product-(?:missing|watch)-(\d+)-')   # the production check of a merged PR
 WATCH_HOLD = 'a live worker already watches this PR on production'
+GITHUB_HOLD = 'GitHub merges it by itself; what stops it there is offered as the pull request'
 WATCH_UNREAD = 'who watches this PR on production is unreadable'
 SMOKE_FAILED = 'its smoke is recorded as failed, so the Orchestrator decides the next step'
 
@@ -4228,7 +4235,7 @@ ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 # A row that keeps failing, is old or already has an owner goes to the lead with why; the lead decides and starts it by name.
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
-REDONE_HOLDS = (*ITEM_HOLDS, SOURCE_GONE, OPEN_ASK, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
+REDONE_HOLDS = (*ITEM_HOLDS, SOURCE_GONE, OPEN_ASK, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD, GITHUB_HOLD)   # each pass sets these anew where they still hold
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
 HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)
@@ -4660,7 +4667,11 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         offer(source, label, brief, str(pr.get('headRefOid') or '') + '/' + why, constraints, owner)
     # A merged PR's due watch check waits only for a terminal still working on it, never for its idle merge worker.
     watched = {n for n, held in sources.items() if any(t.get('status') not in ('idle', 'done') for t in held)}
+    theirs = at_github(prs)
     for o in obligations_rows:
+        if o.get('merge_order') and str(o.get('pr')) in theirs:
+            waiting[project + '/ob/' + str(o['id'])] = GITHUB_HOLD
+            continue
         watcher = o.get('source') == 'product' and o.get('pr') and (given_to(o, terms) or pr_watcher(o['pr'], terms, root))
         if watcher or o.get('smoke_failed'):
             waiting[project + '/ob/' + str(o['id'])] = f'{WATCH_HOLD} ({watcher})' if watcher else SMOKE_FAILED

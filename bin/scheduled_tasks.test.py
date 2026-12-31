@@ -264,9 +264,10 @@ def test_a_new_mark_hands_over_at_once():
     mark = lambda at, **more: json.dumps(dict(method='event',params=dict(type='labels',terminal='box/t5',data=dict(labels={'report.lost':'1','report.at':at,**more}))))
     now = [0.0]
     reader, writer = os.pipe()
+    events = mock.Mock(stdout=open(reader,'rb',buffering=0))
     def popen(argv, **_):
         lines.append(argv)
-        return mock.Mock(stdout=open(reader,'rb',buffering=0))
+        return events
     def run(argv, **_):
         runs.append((now[0],argv[-1]))
         return mock.Mock(stdout=next(answers))
@@ -283,6 +284,7 @@ def test_a_new_mark_hands_over_at_once():
     os.close(writer)
     check([at for at,_ in runs]==[10,30,40,50] and {what for _,what in runs}=={'relay-lost'} and len(lines)==1,
           f'a mark that stood at the start, its next look, a new mark and a pass that was busy each run once, a known mark none: {runs}')
+    check([name for name,_,_ in events.method_calls]==['kill','wait'],f'the listening program is collected, with a limit: {events.method_calls}')
 
 
 def test_a_watch_goes_on_with_the_code_that_landed():
@@ -315,9 +317,10 @@ def test_a_watch_goes_on_with_the_code_that_landed():
         with mock.patch.object(machine_allocator,'event_leader',return_value=True), mock.patch.object(wake_engine,'observer_parent',return_value='t1'), \
              mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick',side_effect=lambda *_:ticks.append(1)), \
              mock.patch.object(wake_engine,'keep_relaying',relaying), mock.patch.object(wake_engine,'newer_code',side_effect=lambda since:len(ticks)>2), \
+             mock.patch.object(wake_engine,'PLACEMENTS',[mock.Mock(wait=lambda limit: done.append(f'collected within {limit}'))]), \
              mock.patch.object(os,'execv',side_effect=lambda *a:done.append(a)):
             wake_engine.fleet_command('fleet-watch',root,'sid')
-        check(done==['handed over',(sys.executable,[sys.executable,*sys.argv])],f'it starts itself again in place, once nothing is in its hand: {done}')
+        check(done==['handed over','collected within 60',(sys.executable,[sys.executable,*sys.argv])],f'it starts itself again in place, once nothing is in its hand: {done}')
         check(json.loads((directory/'observation.json').read_text()).get('ended') is None,'the same watch goes on')
 
 
@@ -620,8 +623,48 @@ def test_each_repository_is_read_first_in_turn():
                 wake_engine.deployed_reading()
         with mock.patch.object(obligations,'registered_product_roots',return_value=[]):
             check(wake_engine.deployed_reading()['result']=='pass','no repository at all is no error')
-    check(''.join(read).replace('/','')=='abcabcbcabca',f'every repository each time, another one first: {read}')
+    check(''.join(read).replace('/','')=='abcbcacababc',f'every repository each time, another one first: {read}')
     check(shares[0]>9 and 4<shares[1]<shares[0] and abs(shares[2])<1,f'each repository may start readings for its share of the time left: {shares[:3]}')
+
+
+def test_a_merge_gets_its_row_after_a_look_that_was_cut_off():
+    # 31 Dec 2026: the merges were asked for in every second look, behind ten reads of the whole record, so rows came up to 23 hours late.
+    import subprocess
+    from unittest import mock
+    import obligations
+    import outcome_verification
+    import pr_status
+    import record_sync
+    merge=dict(number=8,headRefOid='a'*40,mergeCommit={'oid':'b'*40},url='https://github.com/o/r/pull/8',mergedAt='2026-12-30T10:00:00Z')
+    with tempfile.TemporaryDirectory() as d:
+        root=Path(d).resolve()/'r'
+        for cmd in (['init','-q',str(root)],['-C',str(root),'remote','add','origin','https://github.com/o/r.git']):
+            subprocess.run(['git',*cmd],check=True,capture_output=True)
+        (root/'.context').mkdir()
+        obligations.store_add(root,dict(t='open',id='product-missing-7-'+'c'*40,source='product',repo='o/r',pr='7',head='c'*40,session='',
+                                        owner='t1',item='x',next='y',criteria=[],checks=[],landed_at=1,merge_sha='d'*40,watch=True))
+        with (root/'.context/obligations.jsonl').open('a') as ledger:
+            ledger.write(''.join(json.dumps(dict(ts=n+1,t='open',id=f'request-{n}',source='request',item='z',session='',owner='t1'))+'\n' for n in range(300)))
+        parsed,real=[],record_sync.row_of
+        asked=iter([KeyboardInterrupt(),[merge]])   # the first look is ended while it asks
+        def merged(*_):
+            said=next(asked)
+            if isinstance(said,BaseException):
+                raise said
+            return said
+        with mock.patch.object(outcome_verification,'state_path',return_value=Path(d)/'o.json'), mock.patch.object(obligations,'register'), \
+             mock.patch.object(obligations,'registered',return_value=[]), mock.patch.object(obligations,'registered_product_roots',return_value=[root]), \
+             mock.patch.object(obligations,'merge_orders',return_value={}), mock.patch.object(pr_status,'refresh_merged',side_effect=merged), \
+             mock.patch.object(obligations,'red_deploys',return_value=[]), mock.patch.object(obligations,'deploy_rows'), \
+             mock.patch.object(obligations,'observe_due_products',return_value=dict(result='pass',values={})), \
+             mock.patch.object(record_sync,'row_of',side_effect=lambda line: parsed.append(line) or real(line)), \
+             mock.patch('decision_ledger.merge_waits_for_closing'), mock.patch('decision_ledger.close_replaced_in_background'):
+            for tick in (0,1):
+                with mock.patch.object(wake_engine.time,'time',return_value=1900000200+tick*wake_engine.FLEET_PERIOD+7.0), contextlib.suppress(KeyboardInterrupt):
+                    wake_engine.deployed_reading()
+        rows=[r['pr'] for r in obligations.store_state(root)[0].values() if r.get('source')=='product']
+        check(rows==['7','8'],f'the next look writes the row of the merge: {rows}')
+        check(parsed and not any('request-' in line for line in parsed),f'a look reads the lines about merges alone: {len(parsed)} parsed')
 
 
 def test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads():
@@ -784,6 +827,7 @@ test_what_a_failing_pass_says_is_kept_for_the_health_check()
 test_a_calm_server_beside_waiting_work_is_told_once()
 test_a_queue_that_starts_nothing_for_an_hour_says_so_once_an_hour()
 test_each_repository_is_read_first_in_turn()
+test_a_merge_gets_its_row_after_a_look_that_was_cut_off()
 test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads()
 test_reader_health_and_native_lifecycle()
 
@@ -898,7 +942,9 @@ def test_the_watch_starts_a_due_health_pass():
     import machine_allocator as alloc
     import machine_health
     import outcome_verification
-    with tempfile.TemporaryDirectory() as d:
+    import tab_resume
+    looks = []
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(tab_resume,'start_look',side_effect=lambda:looks.append(1)):
         (Path(d)/'subscription').write_text('/repo')
         def sample(cmd, **health):
             out=io.StringIO()
@@ -914,7 +960,8 @@ def test_the_watch_starts_a_due_health_pass():
         started, parts = sample('fleet-sample')
         check(started==[mock.call('/repo','t7',cleanup=False)],f'one read-only pass is offered each look, for the project and lead of the watch: {started}')
         check(parts==['hooks','deploys','config-outcomes'],f'the pass writes no reading of its own: {parts}')
-        check(sample('fleet-event-sample')[0]==[],'an event look starts none')
+        check(looks==[1],f'each look brings a machine back that is away: {looks}')
+        check(sample('fleet-event-sample')[0]==[] and looks==[1],'an event look starts none')
         check(sample('fleet-sample',side_effect=OSError)[1][:3]==['hooks','deploys','config-outcomes'],'a pass that cannot start costs no other reading')
 
 test_the_watch_starts_a_due_health_pass()
