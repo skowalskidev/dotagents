@@ -291,7 +291,7 @@ class Sync(base.Real):
 
         def query(profile, login, sql, *more):
             got = real(profile, login, sql, *more)
-            if "json_build_object" in sql and "'rows'" in sql and not once:  # another program's older answer is written first
+            if "json_build_object" in str(sql) and "'rows'" in "".join(sql) and not once:  # another program's older answer is written first
                 once.append(1)
                 with rs._cache_lock(*rs.known(str(root))) as seen:
                     seen["obligations"] = dict(seen["obligations"], touched=1)
@@ -300,6 +300,94 @@ class Sync(base.Real):
         with self.reading("one"), mock.patch.object(rs.db, "query", query):
             rs.run(root, "personal")
         self.assertEqual((once, self.lines("one", "obligations"), set(self.state("one"))), ([1], [], {"p1"}))
+
+    def traffic(self, machine):
+        with self.on(machine):
+            return [size for size, _, _ in rs.db.reads("personal", 0)]
+
+    def begun(self):
+        """Both files hold a line in the database already, and machine one has read them."""
+        self.write("two", "decisions", json.dumps(dict(t="decision", quote="first")))
+        self.opened("two", "p0", owner="t2")
+        self.run_on("two")
+        self.filled("one")
+
+    def test_what_goes_and_what_comes_back_share_one_connection(self):
+        """30 Dec 2026: each sent line took a connection of its own and one more to see it there: 1,900 a day, at 4.5 kB each."""
+        self.begun()
+        self.opened("two", "far", owner="t2")
+        self.run_on("two")
+        self.write("one", "decisions", json.dumps(dict(t="decision", quote="yes")))
+        self.opened("one", "p1")
+        before = len(self.traffic("one"))
+        self.assertEqual(self.run_on("one"), {"decisions": 1, "obligations": 1})
+        self.assertEqual(len(self.traffic("one")) - before, 1)
+        self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations"), set(self.state("one"))), ([], [], {"p0", "p1", "far"}), "the other machine's line came with it")
+
+    def test_a_stop_between_the_sending_and_the_emptying_loses_and_doubles_nothing(self):
+        self.filled("one")
+        self.opened("one", "p1")
+        with self.reading("one"), mock.patch.object(rs, "fetch", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            rs.run(self.sides["one"], "personal")
+        self.assertEqual((len(self.lines("one", "obligations")), set(self.state("one"))), (1, {"p1"}))
+        self.assertEqual(self.run_on("one")["obligations"], 0, "it was there already")
+        self.assertEqual((self.lines("one", "obligations"), set(self.state("one"))), ([], {"p1"}))
+
+    def test_a_whole_reading_comes_once_and_the_database_vouches_for_the_copy(self):
+        """The comparison of each night read all 18,000 lines again, 13 MB (30 Dec 2026)."""
+        text, now = "x" * 200, time.time()
+        line = lambda n, at: json.dumps(dict(t="open", id=n, item=f'{n} "ü" \\ {text}', ts=at))  # noqa: E731
+        name = self.repo()
+        def read():
+            before = len(self.traffic("two"))
+            with self.reading("two"):
+                got = rs.whole("personal", rs.db.login_for("personal", "hook"), name, "obligations")
+                size = sum(self.traffic("two")[before:])
+                self.assertEqual(got, list(rs.after("personal", rs.db.login_for("personal", "hook"), name, "obligations", rs.FIRST)), "as the database holds it")
+            return [json.loads(row["line"])["id"] for row in got], size
+        with mock.patch.object(rs, "PAGE", 20):
+            self.write("one", "obligations", *(line(f"a{n}", now) for n in range(30)))
+            self.run_on("one")
+            self.assertGreater(read()[1], 6_000)
+            self.assertEqual(read()[1] < 300, True, "nothing new: a count and a digest")
+            self.write("one", "obligations", line("late", now - 5 * 86400))  # that machine's clock is five days behind
+            self.run_on("one")
+            ids, size = read()
+            self.assertEqual((ids[-1], len(ids), size < 900), ("late", 31, True))
+            self.write("one", "obligations", *(line(f"b{n}", now) for n in range(45)))  # more than two pages behind the copy
+            self.run_on("one")
+            self.assertEqual(len(read()[0]), 76)
+            self.assertLess(read()[1], 300)
+            for change in ("update config.record set line = replace(line, 'a7', 'a8') where line like '%\"a7 %'", "delete from config.record where line like '%\"a9 %'"):
+                done = self.owner(change, "-At")  # at the same place, with the same id
+                self.assertEqual(done.returncode, 0, done.stderr)
+                read()  # compares it with a reading of all lines
+            with self.on("two"):
+                place = rs.notes("personal", name).with_suffix(".whole-obligations")
+            for broken in (place.read_bytes()[:200], b"", rs.gzip.compress(b"half a li")):
+                place.write_bytes(broken)
+                self.assertEqual(len(read()[0]), 75)
+
+    def test_an_answer_that_another_one_overtook_is_asked_again_only_when_it_saw_more(self):
+        root, real = self.sides["one"], rs.db.query
+        self.begun()
+        for name, overtaken, asks in (("saw", True, 1), ("older", False, 2)):
+            self.opened("two", name, owner="t2")
+            self.run_on("two")
+            calls = []
+
+            def query(profile, login, sql, *more):
+                got, _ = real(profile, login, sql, *more), calls.append(1)
+                if len(calls) == 1 and overtaken:
+                    with mock.patch.object(rs.db, "query", real):
+                        self.assertEqual(rs.fetch(root), "")  # another program asked later and wrote first
+                elif len(calls) == 1:
+                    with rs._cache_lock(*rs.known(str(root))) as seen:
+                        seen["obligations"] = dict(seen["obligations"], touched=1)  # what it wrote is from before this answer
+                return got
+            with self.reading("one"), mock.patch.object(rs.db, "query", query):
+                self.assertEqual(rs.fetch(root), "")
+            self.assertEqual((len(calls), name in self.state("one")), (asks, True), name)
 
     def test_while_a_folder_is_switched_on_its_orders_are_read(self):
         root, real, seen = self.sides["one"], rs.run, []
@@ -676,7 +764,7 @@ class Sync(base.Real):
         real = rs.db.query
 
         def query(profile, login, sql, *more):
-            if "record_add" in sql and '"bad' in sql.replace("\\", ""):
+            if "record_add" in str(sql) and '"bad' in str(sql).replace("\\", ""):
                 raise rs.db.Refused("not this one")
             return real(profile, login, sql, *more)
         with self.reading("one"), mock.patch.object(rs.db, "query", query):

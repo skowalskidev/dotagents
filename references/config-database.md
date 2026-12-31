@@ -24,10 +24,14 @@ Supabase counts [5 GB of traffic a month](https://supabase.com/docs/guides/platf
 pooler's too. Its month starts on the day the organization was made; the dashboard names the end under "Upcoming Invoice".
 - Every answer is one line, `bytes time asker`, in `state/config-db/<profile>/traffic/<month>`; 4.5 kB more counts for each connection.
   Each machine reports what its month reaches once a day, as `kpi_reading` `traffic.<machine>`.
-- A read brings what is new: a row of an item that this machine holds at the same revision comes without its body, and a pass with
-  nothing new asks one question for all four lists. A list that is asked for often and seldom changes comes through `if_changed` in
-  `bin/config_db.py`: the database makes it at each call and sends it only when its fingerprint is not that of this machine's copy, as
+- Most of it is connections, not rows, so what belongs together shares one: `config_db.query` takes a list of statements. Lines go out and are
+  read back in one, a pass over the items reads all four lists in one and sends in a second, and ten kept writes go together.
+- A read brings what is new: a row of an item that this machine holds at the same revision comes without its body.
+- A list that is asked for often and seldom changes comes through `if_changed` in `bin/config_db.py`: the database makes it at each call and
+  sends it only when its fingerprint is not that of this machine's copy, as
   [HTTP does with ETag and If-None-Match](https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2).
+- A whole reading (the nightly comparison, a lost read buffer) starts from a copy of the last one, and the database vouches for it by a count and
+  a digest of the lines it holds now; what differs is read whole.
 - The comparison of files and database sends the bodies up and lets the database compare them, so a copy is never compared with a copy.
 - Over the month's limit Supabase may [answer 402, make the database read-only or pause the project](https://supabase.com/docs/guides/platform/billing-faq)
   until the next month starts. The config then works as with a database that is away: work goes on from the local files, writes wait and

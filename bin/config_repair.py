@@ -59,6 +59,7 @@ import atomic_file  # noqa: E402
 import machine_allocator  # noqa: E402
 
 AREA = "config-repair"
+ASK_ROWS = 500
 SPACE = uuid.UUID("c0a1f0c8-9d9b-4b0e-8a3e-6f1f4f5b2d10")
 WATCH_LEAST_D, WATCH_FAULTS = 1, 3
 DAY, WATCH_D, WEEK_ROOM, TRIES, RUN_S, AGAIN = 86400, 7, 5.0, 2, 2700, "2 hours"
@@ -152,7 +153,7 @@ def ask(verb, what, **values):
     """(exit code, answer) of the database of the profile this config belongs to."""
     import config_db as db
     try:
-        return db.run(verb, what, values, limit=500, cwd=str(BIN.parent))
+        return db.run(verb, what, values, limit=ASK_ROWS, cwd=str(BIN.parent))
     except (db.Away, db.Wrong, db.Refused, KeyError, OSError) as why:
         return 75, {"away": str(why)}
 
@@ -167,10 +168,21 @@ def rows(**where):
     return got["rows"] if not code else None
 
 
-def fault(key, text, known=False, priority=3):
-    """The id of the row of this fault, new or old; None while there is no database (bin/config_checks.py keeps its own row then)."""
+def known_rows(keys):
+    """{key: its rows, without their long texts} of many faults, in one question: the hourly check asked once for each of a hundred, and that
+    was the most this database was read for (30 Dec 2026). {} when it cannot say all, and then each is asked for itself."""
+    titles = sorted({slug(key) for key in keys})
+    code, got = ask("read", "task_known", area=AREA, title=titles) if titles else (75, {})
+    if code or len(got["rows"]) >= ASK_ROWS:
+        return {}
+    return {title: [row for row in got["rows"] if row["title"] == title] for title in titles}
+
+
+def fault(key, text, known=False, priority=3, there=None):
+    """The id of the row of this fault, new or old; None while there is no database (bin/config_checks.py keeps its own row then).
+    `there`: what known_rows() said a moment ago."""
     key = slug(key)
-    had = rows(title=key)
+    had = rows(title=key) if there is None or key not in there else there[key]
     if had is None:
         return None
     for row in had:
@@ -193,10 +205,10 @@ def end(row, outcome, status="done"):
     return not ask("do", "task_finish", id=row["id"], attempt=str(got["rows"][0]["attempt"]), outcome=outcome[:600], status=status)[0]
 
 
-def gone(key, shown, seen_by=""):
+def gone(key, shown, seen_by="", there=None):
     """The reading is good again: the fault's row ends, whoever repaired it. A row of another machine ends by that machine's reading.
     True when it could not end now (it rests after a try, an agent holds it, the database is away): the caller asks again."""
-    had = rows(title=slug(key))
+    had = rows(title=slug(key)) if there is None or slug(key) not in there else there[slug(key)]
     left = had is None
     for row in had or []:
         if row["status"] not in ("open", "claimed") or not row["body"].startswith(seen_by):

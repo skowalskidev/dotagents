@@ -216,8 +216,8 @@ class FarMachines(Case):
         reads, put, ended = {"one": (NOW - 1800, last), "own": (NOW, {**last, "database": True}), "stale": (NOW, {**last, "at": NOW - 90000}), "never": (None, {})}, [], []
         with mock.patch.object(cc, "far_reads", return_value=reads), mock.patch.object(boundaries, "folder_profile", return_value="mine"), \
                 mock.patch.object(boundaries, "without_other", side_effect=lambda text, _: text.replace("acme", "[other work]")), \
-                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append((key, text)) or "id"), \
-                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append((key, seen))), \
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text, there: put.append((key, text)) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen, there: ended.append((key, seen))), \
                 mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=str(self.tmp)):
             import obligations
             rows = {}
@@ -839,8 +839,8 @@ class HandOver(Case):
         row = lambda text, since: {"text": text, "since": since}  # noqa: E731
         at = 2_000_000_000
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp), \
-                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append(key) or "id"), \
-                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append(key)):
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text, there: put.append(key) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen, there: ended.append(key)):
             after = {"parts": {"state": "red", "found": {"hook a": row("broken", at - 9000), "hook b": row("just now", at)}},
                      "refused": {"state": "red", "found": {"chat": row("x", 0)}}, "keys": {"state": "unknown", "found": {"k": row("x", 0)}}}
             cc.hand_over(after, at)
