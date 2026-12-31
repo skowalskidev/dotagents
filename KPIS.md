@@ -217,6 +217,11 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - "tokens should be spent on... um, building efficiently, correctly the first time, without follow-up fixes, as a result of broken or buggy code. And... we want to... reduce to zero any wasteful token spend." (27 Dec)
    - "this should be the default behavior anyway" and "The config, you know, should work for itself and for coding tasks the same way" (27 Dec)
 
+   - "make sure you don't ... run wastefully and redundant stuff on the actual work as in the PRs ... forever work, which never finishes ... when I want to merge something, I will tell you" (31 Dec)
+   - "we run lean and efficiently in terms of token usage. And I think the token usage can be the number one primary heuristic because everything will follow on from there" (31 Dec)
+
+   FIRST MEASURE: tokens per FINISHED piece (a merged PR, a landed fix, a closed ask), read beside quality and never as raw tokens, or doing nothing would win. Read by hand from the transcripts, weighted by the price list; no program reads it per piece yet.
+
    Added 27 Dec 2026:
    - DO put the parts in order before the first edit, for config and code alike: what each part needs, what holds everything up, what runs side by side.
    - DO run a test only when it can fail because of this change and nothing else already proves the same. Remove one that proves nothing.
@@ -224,6 +229,21 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - EXAMPLE: four small fixes in the same files get four commits, one test run and one reader.
    - TEST: tool calls that repeat a check on unchanged files or ask a running job again, at most 1 in 100.
    - TEST: tests removed as redundant without naming the test that still covers the case = 0.
+
+   Simon's words, 31 Dec 2026:
+   - "maybe our Config needs a cleanup of the redundant junk that's just wasting resources in terms of compute cost and tokens."
+   - "these automatic garbage scripts. They probably were created by automatic optimizations to optimize the KPI as a whole, but ended up backfiring and actually regressing us. So fix it so that it doesn't happen in the future and maybe even put it in the KPI."
+
+   Added 31 Dec 2026, the config's own cost:
+   - DO count what a repair costs while it runs, not only what it repairs. A repair first changes or removes what is there. Something new that runs by itself says in its commit what it costs per hour (processor seconds, text put into chats) and what goes for it, and the reader of the landing looks at that first.
+   - DO let what runs by itself run once for all chats, and only when something changed.
+   - DO weigh cost against use: a part is a candidate to go when it ran often, cost a lot and changed nothing, or when another part does the same.
+   - DON'T take a part out because time passed. One that didn't run costs next to nothing, and its case may be rare (a restart, a new machine, a lost login, a quota end, a restore) or he was away. Count the chances it really had. Unknown stays.
+   - DO have somebody read what a part is for before it goes. The nightly run only names candidates with their numbers. The commit says what still catches the fault, and git brings the part back. What protects money, access, secrets, messages, deleting and others' work stays, and gets cheaper.
+   - EXAMPLE: in December the scripts and hooks grew from 52,000 to 244,000 lines with their tests. Of 149 new scripts 69 name his words in their commit, 80 don't, and 35 mention the nightly or after-session learning. Of 2,032 KPI lines in the commits about 1,600 claimed a gain, 14 a loss and 16 named the processor. On 31 December they used about half of the Mac he works at and the chats a twentieth.
+   - EXAMPLE: he is on holiday for 30 days and only small things run. Nothing is taken out for that. "So that cannibalize itself as a result." (his words, 31 Dec)
+   - TEST: our own programs' share of each machine's processor, day average, under 10 in 100; text our hooks add per message, going down.
+   - TEST: a landing after which that share rose, not looked at the same day = 0.
 
    Full rules: `references/parallelization.md` § Order the work; `references/testing-strategy.md` § Verify once; `references/session-performance.md` § Adherence to the ten.
 
@@ -314,7 +334,7 @@ Simon, 30 Dec 2026: guards are "almost always bad".
 - DO give the goal and its reason, and let the agent judge the case.
 - DO add a guard only when the harm really happened, can't be undone, and an agent holding the reason still got it wrong. Otherwise repair the cause or write the goal down.
 - DO treat "repair" or "remove" as the full lesson; taking a guard or a rule text out needs one line of reason.
-- A guard leaves by itself in the nightly run: no right stop in 90 days, or more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it.
+- A guard leaves by itself in the nightly run: more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it. Only stops it had count, never quiet days.
 - Hard stops never leave: lost data, money, access and secrets, production, messages to people, his merge word.
 - The number is good work stopped by our own guards, goal 0, and per guard the share of its judged stops that were right (`bin/guard_precision.py report`). It is shown and refuses nothing.
 
@@ -332,6 +352,7 @@ never trades one unit's SLI for another's.
 | Placement | Machines mostly idle while another machine's task waited | = 0 | `state/orchestrator-log.jsonl` |
 | Rebalancing | Accepted moves whose end-to-end completion exceeds the stay estimate | ≤ 0.2 | `state/orchestrator-log.jsonl`, joined by decision ID; `machine_allocator.py rebalance-finish` |
 | Rebalancing | Further running moves while an accepted move lacks its outcome, or last five completions took more total seconds than staying | = 0 | `machine_allocator.py` migration admission; queued placement remains available |
+| Own cost | Our own hooks, timers and background programs: share of each machine's processor, day average | ≤ 0.1 | the fleet reading, shown in `kpi.py day line`; until that carries it, measured by hand |
 | Admission | Hours heavy steps waited for a slot, per week | down | `state/local-capacity/telemetry.jsonl` |
 | Split or whole | Default chosen from at least 3 clean runs of each mode | measured | `machine_allocator.py recommend` |
 | Role settings | Worker runs whose recorded model tier or effort differs from their role's setting at launch | = 0 | `kpi.py models` → `settingDrift`; recorded nightly as `t=model-kpi` |
@@ -358,14 +379,13 @@ lead time for changes, commit to production, rises when "code waits in review qu
 ([GitLab DORA metrics](https://docs.gitlab.com/user/analytics/dora_metrics), [dora.dev](https://dora.dev/guides/dora-metrics/)).
 Kanban's flow metrics (lead time, throughput, WIP) are tied together by Little's law
 ([Businessmap](https://businessmap.io/continuous-flow/littles-law)), and cost of delay orders the queue,
-as in WSJF ([SAFe](https://framework.scaledagile.com/wsjf/)). Machine utilization is a guardrail and
-never a target: Kingman's formula shows queue wait growing without bound as utilization nears 100%
-([Kingman's formula](https://en.wikipedia.org/wiki/Kingman%27s_formula)), so the placement rows
-above keep headroom instead of maximising busy time.
+as in WSJF ([SAFe](https://framework.scaledagile.com/wsjf/)). Kingman's formula shows queue wait growing without bound as utilization nears 100%
+([Kingman's formula](https://en.wikipedia.org/wiki/Kingman%27s_formula)), so a worker machine is filled to about 90% of its processor
+and the Mac he works at stays well under that (his order, 31 Dec 2026).
 
 ## How the config steers toward them
 
-- **Every landing says which goal it serves and what it makes worse,** in plain words in its commit text. Its reader judges it
+- **Every landing says which goal it serves and what it makes worse, its own running cost included,** in plain words in its commit text. Its reader judges it
   against the whole list.
 - **The end-of-session learning measures, then repairs.** `bin/kpi.py session <sid> --record` appends
   the session to `state/kpi-history.jsonl`; `bin/kpi.py trend` shows each SLI against its SLO.
