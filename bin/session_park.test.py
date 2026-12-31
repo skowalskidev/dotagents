@@ -91,6 +91,49 @@ class Candidates(unittest.TestCase):
                 park.gather()
 
 
+class RestTests(unittest.TestCase):
+    """31 Dec 2026: four unfinished jobs rested by a message alone; no row knew of them when their machine stood idle."""
+
+    def rest(self, rows, receipt, sent=0, origin='https://example.test/o/r.git'):
+        import lost_machine
+        import work_queue
+        alloc, kept, said = park.machine_allocator, {'rows': rows}, []
+
+        def parks(args):
+            kept['rows'].append({'label': args.label, 'state': args.state, 'worker': args.worker, 'machine': args.machine, 'agent': args.agent, 'cwd': args.cwd})
+
+        def hc(argv, **kw):
+            said.append((argv[2], [r.get('state') for r in kept['rows']]))
+            return mock.Mock(returncode=sent)
+        with mock.patch.object(park, 'hc_json', return_value={'name': 'export', 'created_ms': 5}), mock.patch.object(lost_machine, 'receipt', return_value=receipt), \
+                mock.patch.multiple(alloc, read_parked=lambda: [dict(r) for r in kept['rows']], cmd_park=parks, run_hc=hc, read_registry=lambda: {'machines': []}, park_origin=lambda *a: origin), \
+                mock.patch.multiple(work_queue, queue_lock=contextlib.nullcontext, write=lambda new: kept.update(rows=new), machine_of=lambda *a: 'box', machines_by_name=dict), \
+                contextlib.redirect_stdout(io.StringIO()):
+            try:
+                park.main(['rest', 'box/t4'])
+            except SystemExit as why:
+                return kept['rows'], said, str(why)
+        return kept['rows'], said, ''
+
+    def test_its_row_stands_before_it_is_told_and_is_as_it_was_when_it_can_not_be(self):
+        brief = {'brief': 'Add the export button.', 'created_ms': 5, 'provider': 'anthropic', 'project_cwd': '/far/shop', 'boundary': 'work'}
+        rows, said, _ = self.rest([], brief)
+        self.assertEqual([(r['label'], r['state'], r['machine'], r['agent'], bool(r['rested'])) for r in rows], [('export', 'paused', 'box', 'claude', True)])
+        self.assertEqual(said, [('box/t4', ['paused'])])
+        self.assertTrue('Add the export button.' in rows[0]['brief'] and 'refs/keep/export' in rows[0]['brief'], rows)
+        mine = {'label': 'the export', 'state': 'running', 'worker': 'box/t4', 'priority': 'high', 'brief': 'x'}
+        other = {'label': 'other', 'state': 'queued'}
+        rows, _, _ = self.rest([dict(mine), other], brief)
+        self.assertEqual([(r['label'], r['state'], r.get('priority')) for r in rows], [('the export', 'paused', 'high'), ('other', 'queued', None)])
+        rows, _, why = self.rest([dict(mine), other], brief, sent=1)
+        self.assertEqual((sorted(rows, key=str), 'works on' in why), (sorted([mine, other], key=str), True))
+
+    def test_what_nothing_could_wake_is_not_put_to_rest(self):
+        for receipt, origin, words in (({}, 'x', 'no brief'), ({'brief': 'a', 'created_ms': 4}, 'x', 'no brief'), ({'brief': 'a', 'created_ms': 5, 'project_cwd': '/far/shop'}, '', 'give --cwd')):
+            rows, said, why = self.rest([], receipt, origin=origin)
+            self.assertEqual((rows, said, words in why), ([], [], True), why)
+
+
 class GiveWayTests(unittest.TestCase):
     """His order, 31 Dec 2026: "pause other tasks or move the tasks around to different machines to make room". No work is lost: the chat saves its place itself."""
 

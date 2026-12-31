@@ -2395,15 +2395,14 @@ def needs_you_contract():
         evt = dict(hook_event_name='PostToolUse', session_id=sid, cwd=str(root), tool_name='Bash',
                    tool_input={'command':'git -C /tmp/project push origin test'})
         import prompt_hook
+        went_old = ob.context_directory('/',sid)/'needs-you-invalidated'
+        went_old.unlink(missing_ok=True)
         with patch.dict(os.environ, {'AGENT_ROLE':'orchestrator', 'AGENT_DELEGATED_WORKER':'0'}), patch.object(
-                prompt_hook,'deferred_context',return_value='') as defer, patch.object(prompt_hook,'take_ready',return_value='') as drain:
-            advice = json.loads(ob.hook(evt))['hookSpecificOutput']
-            check(advice['hookEventName']=='PostToolUse' and '--refresh' not in advice['additionalContext']
-                  and defer.call_args.kwargs['budget'] <= 30, 'native tool defers refresh and suggests only a local final read')
-            check(ob.hook(dict(evt,tool_input={'command':'pwd'})) == '' and drain.call_count==1 and
-                  ob.hook(dict(evt,agent_id='worker')) == '' and defer.call_count==1, 'ordinary tool only drains and delegated tools stay quiet')
-            check(ob.hook(dict(evt,tool_input={'command':'obligations.py needs-you --changed'})) == '' and
-                  drain.call_count==1, 'local final footer read does not recurse')
+                prompt_hook,'deferred_context',return_value='') as defer:
+            check(ob.hook(dict(evt,tool_input={'command':'pwd'})) == '' and ob.hook(dict(evt,agent_id='worker')) == ''
+                  and not went_old.exists(), 'an ordinary or a delegated tool leaves the kept view')
+            check(ob.hook(evt) == '' and went_old.exists() and defer.call_count == 0,
+                  'a push marks the kept view old, says nothing and starts no read')
         from unittest.mock import Mock
         import monitoring_only, decision_ledger
         obs = Mock()
@@ -4714,6 +4713,7 @@ def forward_list_contract():
     check([(rows[f'{whole}-{n}'].get('task'), rows[f'{whole}-{n}'].get('unsure')) for n in (1, 2, 3)] == [('add the export button', None), (None, None), (None, None)], 'only the thing to do is a task')
     with patch.object(ob, 'store_roots', return_value=[root]):
         check([ob.typed_words(i) for i in (f'{whole}-1', f'{whole}-2', f'{whole}-3', whole, 'nothing')] == ['add the export button', None, None, None, None], 'only his words of the plain work, no merge order beside it')
+        check([ob.typed_words(f'{whole}-{n}', judged=True) for n in (1, 2, 3)] == ['add the export button', None, 'is the page live?'], 'read since by somebody: all but what needs his word')
     check(ob.write_parts(root, whole, [part('again')]) == 0 and len(stored(root)) == 4, 'a second listing adds nothing')
     check(ob.listed_when_typed(rows, 's1', at + 60, 'add the export button,') and not ob.listed_when_typed(rows, 's1', at + ob.LATE_S + 1, 'add the export button,')
           and not ob.listed_when_typed(rows, 's2', at, 'add the export button,'), 'a reply writes no second row for it')

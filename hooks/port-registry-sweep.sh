@@ -13,12 +13,11 @@
 # into a sentence.
 #
 # The same report covers the other resource sessions share without seeing each other: the machine-wide
-# heavy lease and simulator claims (bin/local-capacity.py, surfaced through bin/native-slot.sh). It
-# prints them when a lease or claim is held, a simulator is booted, or this workspace holds a native project, so a session learns the
-# protocol before its first build and never after the machine has stalled.
+# heavy lease and simulator claims (bin/local-capacity.py, surfaced through bin/native-slot.sh). A workspace
+# with a native project gets them, so it learns the protocol before its first build; every other one only a
+# runaway process or a stopped stack (31 Dec 2026: the slots stood in every chat's context).
 #
-# Output convention matches hooks/config-status.sh, hooks/session-connectors.sh and
-# hooks/orphan-worker-sweep.sh: silent (exit 0, no output) when there is nothing to report; a
+# Output convention matches hooks/config-status.sh and hooks/session-connectors.sh: silent (exit 0, no output) when there is nothing to report; a
 # hookSpecificOutput/additionalContext blob when there is. Wrapped so a slow or erroring registry can
 # never block session start.
 SECONDS=0  # the budget below is counted from here
@@ -104,13 +103,14 @@ Protocol: ~/.agents/references/remote-machine-setup.md § Host platform"
                 out="$(printf '%s
 ' "$out" | tail -n +2)" ;;
   esac
-  if [ -z "$out" ]; then
-    has_native_project || return 0
-    out="Capacity status unavailable; inspect before native work."
-  elif ! printf '%s\n' "$out" | grep -qvE '^(heavy slot [0-9]+: free.*|booted simulators: none|simulators in use: 0 of [0-9]+|watchdog: clear|dev stacks: .*|memory: .*: GO)$'; then
-    has_native_project || return 0
+  # Build slots concern a project that builds a native app; a runaway process or a stopped stack concerns every chat.
+  if ! has_native_project; then
+    out="$(printf '%s\n' "$out" | grep -E '^(watchdog: HOT|stopped idle stack|idle stack)')" && printf '%s\n' "NOTE: on this machine${stale}:
+${out}
+Protocol: ~/.agents/references/dev-server-hygiene.md § Machine-wide capacity"
+    return 0
   fi
-
+  [ -n "$out" ] || out="Capacity status unavailable; inspect before native work."
   printf '%s\n' "NOTE: heavy builds and simulators are shared by every local session on this machine${stale}.
 ${out}
 

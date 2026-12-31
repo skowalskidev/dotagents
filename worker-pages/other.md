@@ -19,7 +19,7 @@ or fixes a proven problem.
 Delegated work runs on this chat's provider or `workerProviderOrder`, on his subscriptions: the top tier orchestrates, Fable designs and judges looks, the
 mid tier or below implements, screens included. GPT design uses Fable with no
 OpenAI or API fallback. Do not re-ask a known provider or switch on a model/auth failure. Verify every delegated result on disk.
-`references/agent-hosts.md`, `references/parallelization.md`.
+`references/agent-hosts.md`, `references/parallelization.md`. A new task gets a new chat and the fewest steps that prove it, several reads to a step: each step sends the whole chat again.
 
 ### Tell the live session your change affects
 

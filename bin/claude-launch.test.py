@@ -287,6 +287,17 @@ class LauncherTests(unittest.TestCase):
         self.probes = asked.read_text().splitlines() if asked.exists() else []
         return seen[0]
 
+    def test_agents_chats_leave_unused_connectors_out_and_his_own_keep_them(self):
+        denied = [{'serverName': name} for name in launcher.UNUSED_CONNECTORS]
+        self.assertEqual(launcher.without_unused({'deniedMcpServers': [{'serverName': 'x'}]})['deniedMcpServers'],
+                         [{'serverName': 'x'}, *denied])
+        for env, lean in (({}, False), ({'AGENT_DELEGATED_WORKER': '1'}, True), ({'AGENT_DELEGATED_WORKER': '0'}, True),
+                          ({'AGENT_DELEGATED_WORKER': '1', 'AGENT_ALL_CONNECTORS': '1'}, False)):
+            self.assertEqual(launcher.agents_chat(env), lean, env)
+        args, settings, _ = self.paged_launch(['task text'], switch=False, AGENT_DELEGATED_WORKER='0')
+        settings = settings or json.loads(args[args.index('--settings') + 1])
+        self.assertEqual(settings['deniedMcpServers'], denied)
+
     def test_the_switch_gives_a_worker_the_start_page_and_keeps_everything_else(self):
         mine = json.dumps({'permissions': {'allow': ['Read'], 'deny': ['Edit(/x)']}, 'claudeMdExcludes': ['/mine'], 'hooks': {'Stop': []}})
         args, settings, env = self.paged_launch(['--settings', mine, '--model', 'm', 'task text'])
@@ -388,7 +399,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
             if files:
                 self.assertEqual(settings, {**baseline, 'skillOverrides': {
-                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
+                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'},
+                    'deniedMcpServers': [{'serverName': name} for name in launcher.UNUSED_CONNECTORS]})
         self.assertEqual(json.loads(machine.read_text()), baseline)
 
     def test_a_launcher_asks_the_databases_for_all_as_long_as_it_lives_and_no_longer(self):

@@ -1754,9 +1754,11 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 return {r['part']:r for r in alloc.observation_readings(root, publish=publish)}
             measured = sample()['balancer/box']['values']
             self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']), (150,4,0))
-            self.assertEqual(measured['assigned_tasks'], 1)
+            self.assertEqual((measured['assigned_tasks'], measured['full']), (1, ''))
             self.assertEqual(len(measured['eligible_ids']),150)
             self.assertEqual(checkout.call_count, 2)
+            with mock.patch.object(alloc, 'full_reason', return_value='the processor is full'):
+                self.assertEqual(sample()['balancer/box']['values']['full'], 'the processor is full')
             # 24 Dec 2026: behind a queue pause only what an agent asked for by name stays eligible, so the clock
             # still starts it.
             whole = parked.read_text()
@@ -4334,6 +4336,16 @@ class AgentCap(unittest.TestCase):
         with mock.patch.object(subscription_balance, 'machine_stop', side_effect=OSError):
             self.assertEqual(self.names(alloc.place(self.fleet, loads, dict(task(), priority='high'))), ['mac'], 'an unreadable meter refuses nothing')
 
+    def test_a_plan_is_ahead_when_less_is_left_than_its_days_ask_for(self):
+        """31 Dec 2026: a shared plan was on its way to its stop days before its reset; a free machine would have emptied it sooner."""
+        now, day = 1_800_000_000, 86400
+        def says(pct, left, agent='claude', **window):
+            name, more = ('seven_day', {}) if agent == 'claude' else ('primary', dict(window_minutes=10080))
+            return alloc.plan_ahead({'accounts': {agent: {name: dict(dict(pct=pct, resets_at=now + left, **more), **window)}}}, agent, now)
+        self.assertIn('60% used after 21% of its week', says(60, 5.5 * day))
+        self.assertEqual([bool(says(pct, left, agent=agent)) for pct, left, agent in ((92, 1.3 * day, 'claude'), (70, 5.7 * day, 'codex'), (40, 4 * day, 'claude'), (6, 7 * day, 'claude'))], [True, True, False, False])
+        self.assertEqual([says(99, -5), says(None, day), says(99, 3600, agent='codex', window_minutes=300), alloc.plan_ahead({}, 'claude', now)], [None] * 4, 'an old, unread or short window says nothing')
+
     def test_job_size(self):
         for brief in ('run the Playwright e2e', '/sk:ship-finish-line-merge-or-close 12', 'record screenshots', 'npm run local'):
             self.assertEqual(alloc.job_size(brief), 'big', brief)
@@ -4363,17 +4375,19 @@ class AgentCap(unittest.TestCase):
         import obligations
         import worker_launch
         with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json')), \
-                mock.patch.object(obligations, 'typed_words', side_effect=lambda ident: 'blue menu' if ident == 'w-1' else None), \
+                mock.patch.object(obligations, 'typed_words', side_effect=lambda ident, judged=False: 'blue menu' if ident == 'w-1' or judged and ident == 'w-3' else None), \
                 mock.patch.object(worker_launch, 'choose', return_value=(['anthropic'], '', '')), contextlib.redirect_stdout(io.StringIO()):
             park = lambda ident, *more: alloc.main(['park', '--state', 'queued', '--label', 'menu', '--boundary', 'work', '--cwd', temp, '--typed', ident, *more])
             park('w-1')
             self.assertEqual([(r['typed'], r['brief']) for r in alloc.read_parked()], [('w-1', 'Do this, asked by Simon: "blue menu" (w-1)')])
             park('w-1', '--brief', 'mine')
             self.assertEqual([r['brief'] for r in alloc.read_parked()], ['mine'])
-            for ident, more, why in (('w-2', (), 'read as plain work'), ('w-1', ('--label', 'other'), 'queued already, as "menu"')):
+            for ident, more, why in (('w-2', (), 'read as plain work'), ('w-3', (), 'read as plain work'), ('w-2', ('--brief', 'mine'), 'needs his word'), ('w-1', ('--label', 'other'), 'queued already, as "menu"')):
                 with self.assertRaisesRegex(SystemExit, why):
                     park(ident, *more)
             self.assertEqual(len(alloc.read_parked()), 1)
+            park('w-3', '--label', 'judged', '--brief', 'mine')
+            self.assertEqual([r['typed'] for r in alloc.read_parked()], ['w-1', 'w-3'], 'somebody read it and wrote the brief')
 
     def test_park_stores_the_origin_of_a_folder_another_machine_holds(self):
         """29 Dec 2026: a parked server folder carried no origin, so only a same-named folder here could say whose it is."""
@@ -4636,13 +4650,14 @@ class FleetEventHooks(unittest.TestCase):
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round), \
              mock.patch.object(alloc, 'ROUND_GAP_S', .6):
             self.enable()
+            began = time.monotonic()  # the gap counts from the first round's mark, and on a slow machine that round itself starts later
             self.drain()
             for n in range(5):
                 alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
             self.drain()
             self.assertEqual(len(rounds), 2, 'five small events, one round')
             self.assertEqual(rounds[1][1], alloc.event_key(dict(self.payload, tool_use_id='4')), 'the last one is not lost')
-            self.assertGreaterEqual(rounds[1][0] - rounds[0][0], .55)
+            self.assertGreaterEqual(rounds[1][0] - began, .55)
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round):
             alloc.trigger_event(dict(self.payload, tool_use_id='small'))  # the gap is three minutes here
             waiting = threading.Thread(target=self.drain)

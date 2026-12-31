@@ -13,6 +13,8 @@ swap used 13.3 -> 11.1 GB and claude processes 32 -> 20 within 20 s. So parking 
                                         lower work that needs no Mac to go on on a server (ask_to_move)
   session_park.py give-way --note FILE  what such a chat runs when its step is done and all of it is pushed: it is parked when its turn
                                         has ended, and its queue row starts it again on a server, from its branch and this note
+  session_park.py rest <worker>         a lead makes room on a full machine: the worker saves its place, and its queue row wakes it when there is room
+                                        again, or starts its task from its note once the chat has ended. A message alone leaves nothing that does
   session_park.py list                  parked sessions with their resume command
   session_park.py resume <terminal>     print the resume command (cd <cwd> && claude --resume <id>) and mark it
 
@@ -763,6 +765,63 @@ def moved(args):
     return ''
 
 
+REST = (
+    "[from capacity] This machine is full, so your task rests; it goes on by itself when there is room again. Finish your current step and start nothing "
+    "more. Commit all you changed (unfinished work as a commit that starts with wip) and keep it: git update-ref refs/keep/{name} HEAD. Write the note "
+    "{note}: the commit, what is done, what was never run, what is next. Then end your turn.")
+REST_NOTE = '~/.local/state/agents/worker-reports/rest-%s.md'
+
+
+def cmd_rest(args):
+    """Its row first, then the words: a chat that was told and has no row is what this ends. 31 Dec 2026: four unfinished jobs rested by a message
+    alone, and nothing knew of them when their machine stood 82 % idle."""
+    import lost_machine
+    import work_queue
+    import worker_launch
+    info, saved = hc_json('get', args.worker), lost_machine.receipt(args.worker)
+    if not saved.get('brief') or str(saved.get('created_ms')) != str(info.get('created_ms')):
+        raise SystemExit('rest: this machine has no brief of %s, so nothing could start its task again; let it work, or park its task with a brief of yours' % args.worker)
+    name, now = info.get('name') or args.worker.rpartition('/')[2], time.time()
+    note = REST_NOTE % name
+    brief = ('Go on with this task. The one before you had to rest because the machine was full. Read its note first: %s on this machine. Its work is kept there '
+             'as refs/keep/%s; take it into a checkout of your own.\n\nThe task:\n%s' % (note, name, worker_launch.task_brief(saved['brief'])))
+    machine = work_queue.machine_of(args.worker, work_queue.machines_by_name())
+    machine = (machine_allocator.machine_alias(machine_allocator.read_registry(), machine) or {}).get('name', machine)
+    home = args.cwd or saved.get('project_cwd') or ''
+    try:
+        known = Path(home).is_dir() or machine_allocator.park_origin(home, machine)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, SystemExit):
+        known = ''
+    if not known:  # a row of no known project is never started
+        raise SystemExit('rest: no git origin read for %s on %s, so nothing would wake it; give --cwd <your own checkout of that project>' % (home or 'its folder', machine))
+    rest = {'state': 'paused', 'machine': machine, 'brief': brief, 'rested': now}
+    with work_queue.queue_lock():
+        rows = machine_allocator.read_parked()
+        before = json.loads(json.dumps(rows))
+        row = own_row(rows, args.worker)
+        if row:  # the lead's own word now, no longer a pick of the queue
+            for key in work_queue.GENERATED_ROW:
+                row.pop(key, None)
+            row.update(rest)
+            work_queue.write(rows)
+    if not row:
+        machine_allocator.cmd_park(argparse.Namespace(
+            state='paused', label=args.label or name, priority=args.priority, machine=machine, worker=args.worker, boundary=saved.get('boundary'), kind=None,
+            agent=worker_launch.AGENT_KIND.get(saved.get('provider')), his_words='', brief=brief, owner=None, where='mac' if saved.get('needs') == 'macos' else 'any',
+            job=saved.get('job'), cwd=home))
+        with work_queue.queue_lock():
+            rows = machine_allocator.read_parked()
+            next(r for r in rows if r.get('worker') == args.worker and r.get('state') == 'paused').update(rest)
+            work_queue.write(rows)
+    if machine_allocator.run_hc(['hc', 'send', args.worker, REST.format(name=name, note=note)], capture_output=True, text=True, timeout=20, check=False).returncode:
+        with work_queue.queue_lock():  # only its own row goes back: others wrote theirs meanwhile
+            rows = [r for r in machine_allocator.read_parked() if not (r.get('worker') == args.worker and r.get('rested') == now)]
+            work_queue.write(rows + [r for r in before if r.get('worker') == args.worker])
+        raise SystemExit('rest: %s was not reached, so it works on and its row is as it was' % args.worker)
+    print('%s saves its place and rests. It goes on by itself before any new row, on %s.' % (args.worker, machine))
+    return 0
+
+
 def parked_rows(path=None):
     rows = {}
     try:
@@ -876,6 +935,12 @@ def main(argv=None):
     p.add_argument('--turn', required=True, type=int)
     p.add_argument('--note', required=True)
     p.set_defaults(fn=cmd_moved)
+    p = sub.add_parser('rest', help='make room: this worker saves its place and goes on by itself when there is room')
+    p.add_argument('worker')
+    p.add_argument('--label', help="its row's name, when the queue has none for it yet; one that names its pull request or list row gives it that place")
+    p.add_argument('--priority', choices=('high', 'normal', 'low'), default='normal')
+    p.add_argument('--cwd', help='a checkout of its project on this machine (default: the one it was started for)')
+    p.set_defaults(fn=cmd_rest)
     sub.add_parser('list').set_defaults(fn=cmd_list)
     p = sub.add_parser('resume')
     p.add_argument('terminal')

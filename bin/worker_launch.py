@@ -49,6 +49,10 @@ import connector_fallback  # noqa: E402
 LAUNCHER = {'openai': 'codex-launch.py', 'anthropic': 'claude-launch.py'}
 AGENT_KIND = {'openai': 'codex', 'anthropic': 'claude'}  # hc ls `agent` begins with this
 LOG = 'agent-worker-provider.jsonl'
+# A worker's chat, and its helpers', compacts before the default near 400k: each step sends the whole chat again.
+# The flag wins over every settings file (https://code.claude.com/docs/en/model-config). Leads keep the default.
+WORKER_COMPACT = ['--autocompact', '250k']
+LEAD_ROLES = ('orchestrator', 'lead', 'reviewer')
 
 MACOS_JOB = re.compile(r'\b(?:simulator|simctl|xcode|xcodebuild)\b|\bios[ -]build\b|'
                        r'\bhome[ -]machine config landing\b|\bagent-config-sync\b', re.I)
@@ -1220,10 +1224,10 @@ def report_step(run, to=None):
 
 
 def connector_brief(args):
-    """The task, and where its connector catalog stands: each host's start hook gives a chat the catalog itself. 31 Dec 2026: its 13 kB stood in every launch
+    """The task, and the way to a service for a worker whose start gave none. 31 Dec 2026: the catalog's 13 kB stood in every launch
     command, Herdr holds that twice per worker and sends its whole list at each change: 250 kB a time from eight workers."""
-    return task_brief(args.brief) + CATALOG_MARKER + ('\nThe connector catalog came with the start of this chat. If it is not there, '
-                                                      '`python3 ~/.agents/bin/connector_registry.py catalog` prints it in the project folder.')
+    return task_brief(args.brief) + CATALOG_MARKER + ('\nBefore you reach a service: `python3 ~/.agents/bin/connector_registry.py '
+                                                      'resolve <capability>` in the project folder.')
 
 
 @contextlib.contextmanager
@@ -1621,6 +1625,7 @@ def launch_worker(args, run, sleep, placement, before_start):
                 'AGENT_WORKER_BRIEF_SHA256=' + hashlib.sha256(' '.join(args.brief.lower().split()).encode()).hexdigest(),
                 *(['AGENT_TASK_PRIORITY=' + level] if (level := worker_level(args)) else []),
                 *environment, launcher, *agent_setup.launch_flags(provider, args.role),
+                *(WORKER_COMPACT if provider == 'anthropic' and args.role not in LEAD_ROLES else []),
                 args.brief]
         with machine_allocator.start_order_guard(pick['name']) as allowed, update_admission(ssh_on, launcher) as admitted:
             if not allowed:

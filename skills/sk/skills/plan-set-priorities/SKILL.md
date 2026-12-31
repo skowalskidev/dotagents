@@ -46,13 +46,13 @@ row. Words it can't read: work out which row he means and give it as `<name> <pl
 ## 3 · A new wish during the day
 
 It stands on the list seconds after he typed it, oldest first among those without a number, on top when he said "this first" (the newest one wins), marked
-"not handed out yet". What isn't plain work stands there too, as "waits for its lead", with the yes it needs. It starts when you release it, no clock does:
+"not handed out yet". What isn't plain work stands there too, as "waits for its lead", with the yes it needs. In a project the look (`priorities.py judge`) starts what is free to start and writes its verdict on the rest as the row's wait, so you act on that. Before it, or for the config, it starts when you release it:
 
 1. Give it its number, and a short name with `--title` when his words make a poor one (`priorities.py set "<name>" ...`). The answer is its place, so say that line to him ("stands at 3 of 60").
 2. Release it: `machine_allocator.py park --state queued --typed <id> --label "<name>"`, and the queue starts it when its place comes. Or a worker has it:
    `obligations.py block <id> "<its step>" --owner <worker>`. It belongs to running work: `--parent <name>`, tell that worker, then close its row
    (`obligations.py close <id> --evidence ... --shows ...`), which takes it off the list.
-3. After 15 minutes without one of these you get a line with the ready command, again after a day or when a hand moved it up. A line without a command is yours to judge: it isn't
+3. The config's lead gets a line with the ready command after 15 minutes without one of these, a project's lead the look's verdict (or the command, when no look came within two hours), again after a day or when a hand moved it up. A line without a command is yours to judge: it isn't
    plain work (a payment, a message, access, a deletion, a merge, production), it is an idea, a question that may hold work or someone else's words, nobody read it, or his "this first" fits no row or two.
 
 Ask him only when a new row pushes out one he agreed to.

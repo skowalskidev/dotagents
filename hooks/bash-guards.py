@@ -18,6 +18,8 @@ guard that is too late lets the command through. Here Python starts once and eac
 - a guard with `own_start` in the catalog is started as a program of its own for a call that holds one of these words. On a Mac one
   reading of the local time takes 1 ms and more in a forked copy, a thousand times as long as in a started program, and a merge
   is judged by thousands of them: every merge was "too slow" (30 Dec 2026);
+- a heavy step inside the command (a test run, a type check, a lint, a build) gets the machine's gate in front of it, and nothing else in
+  the command changes (through_the_gate, 31 Dec 2026);
 - `bash-guards.py after` runs the checks after a command the same way, from contracts/bash_after.json. The command has
   run, so there is nothing to decide: combine_after() passes on every text as it was given;
 - Codex stops a command when any guard fails. bin/agent_runtime.py sets AGENT_BASH_GUARDS_STRICT, and then a failed
@@ -44,6 +46,7 @@ ORDER = ("deny", "defer", "ask", "allow")
 OUT = ROOT / "state/guards-out.json"  # what the nightly run took out on this machine (bin/guard_precision.py)
 EVENT = "PreToolUse"
 RECENT = 1 << 20  # bytes of the chat's end that `recent` reads
+HEAVY_NAMES = re.compile(r"[jt]est|play|tsc|lint|fallow|deno|gradle|turbo|npm|yarn|bun|next|vite|pg_prove")  # a rough first look; finish_time.HEAVY decides
 ENDS_AFTER = 70  # seconds; the hook has 90, so bash-guards.sh can still ask each guard itself
 
 
@@ -426,6 +429,52 @@ def note_failures(runs: list[dict], session: str, state: Path | None = None, eve
             fh.write("\n".join(rows) + "\n")
 
 
+def holds_a_slot(owner: str) -> bool:
+    """True when a running step of this chat has a slot of this machine's gate. What can't be read holds none: the gate then answers itself."""
+    for path in (ROOT / "state/local-capacity").glob("*lease*.json"):
+        try:
+            lease = json.loads(path.read_text() or "{}")
+            if lease and lease["owner"] == owner:
+                os.kill(lease["pid"], 0)
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
+def through_the_gate(answer: dict, payload: dict) -> dict:
+    """The same answer, with the machine's gate (bin/local-capacity.py run) in front of each heavy step of the command. On 31 Dec 2026 seven of
+    ten heavy steps on the strongest machine never asked it. It gives no decision: a refused or asked command stays as typed, so does one
+    that another guard changed, and the host's own rules read the changed text. What stays outside is counted in the gate's record. The time
+    limit of the call grows by the gate's usual wait, or a step would end while it stands in the line."""
+    given, said = payload.get("tool_input"), answer.get("hookSpecificOutput") or {}
+    text = given.get("command") if isinstance(given, dict) else None
+    if (payload.get("tool_name") != "Bash" or not isinstance(text, str) or not HEAVY_NAMES.search(text) or said.get("permissionDecision") or answer.get("continue") is False
+            or said.get("updatedInput", given).get("command") != text or os.environ.get("LOCAL_CAPACITY_RUN_ROOT")):
+        return answer
+    sys.path.insert(0, str(ROOT / "bin"))
+    import finish_time
+    hosts = []
+    if "ssh" in text:
+        try:
+            rows = json.loads(Path(os.environ.get("AGENT_MACHINE_REGISTRY") or "~/.config/agents/machines.json").expanduser().read_text())["machines"]
+            hosts = [row[key] for row in rows for key in ("name", "ssh") if row.get(key)]
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    owner = re.sub(r"[^\w-]", "", str(payload.get("session_id") or "")) or "chat"
+    new, left = finish_time.through_the_gate(text, owner, hosts, holds_a_slot(owner))
+    if left:
+        with open(ROOT / "state/local-capacity/telemetry.jsonl", "a") as record:
+            record.write("".join(json.dumps(dict(event="ungated", time=time.time(), owner=owner, kind=kind, why=why)) + "\n" for kind, why in left))
+    if new == text:
+        return answer
+    changed = {**given, **said.get("updatedInput", {}), "command": new}
+    if not given.get("run_in_background") and os.environ.get("AGENT_HOOK_HOST") != "codex":
+        own = given.get("timeout") if isinstance(given.get("timeout"), (int, float)) else 120_000
+        changed["timeout"] = max(own, min(600_000, own + 300_000))
+    return {**answer, "hookSpecificOutput": {"hookEventName": EVENT, **said, "updatedInput": changed}}
+
+
 def main() -> int:
     signal.alarm(ENDS_AFTER)
     after = sys.argv[1:] == ["after"]
@@ -446,6 +495,11 @@ def main() -> int:
     payload = payload if isinstance(payload, dict) else {}
     given = payload.get("tool_input")
     answer = combine_after(runs) if after else combine(runs, given if isinstance(given, dict) else {})
+    if not after:
+        try:
+            answer = through_the_gate(answer, payload)
+        except Exception as exc:  # noqa: BLE001 - the command runs as typed, as it did before
+            print(f"bash-guards: the gate was not asked: {type(exc).__name__}", file=sys.stderr)
     if answer:
         print(json.dumps(answer))
         sys.stdout.flush()

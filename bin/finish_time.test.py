@@ -191,6 +191,51 @@ class Timetable(unittest.TestCase):
         log.write_text(json.dumps(rows[2]) + '\n')
         self.assertNotIn('first', ft.summary(log, NOW))
 
+    def test_what_stood_in_the_line_and_when(self):
+        log = Path(self.tmp.name) / 't.jsonl'
+        rows = [dict(kind='build', wait_seconds=100, hold_seconds=50, wait_breakdown=dict(slot_seconds=60, own_step_seconds=40)),
+                dict(kind='other', wait_seconds=9, hold_seconds=5, wait_breakdown=dict(own_step_seconds=9)),
+                dict(event='deferred', wait_seconds=30, wait_breakdown=dict(host_seconds=30))]
+        log.write_text(''.join(json.dumps({**dict(time=NOW - 60, event='result', result=0), **r}) + '\n' for r in rows))
+        self.assertEqual(ft.waited(log, NOW - 600), [['build', NOW - 170, NOW - 110], ['other', NOW - 90, NOW - 60]], 'a wait for its own step is none for room')
+        self.assertEqual(ft.waited(log, NOW - 100), [['other', NOW - 90, NOW - 60]])
+
+    def test_the_gate_goes_in_front_of_each_heavy_step_and_nothing_else_changes(self):
+        """31 Dec 2026: 1395 of 1973 heavy steps on the strongest machine never asked the gate; nearly all stood inside a longer line."""
+        gate = ft.GATE % 'me'
+        for text in ('cd x && @npx vitest run 2>&1 | tail -5', 'A=1 @timeout 300 npm run typecheck; echo $?', '@npx tsc --noEmit & @npx eslint . &>out',
+                     'for d in a b; do (cd $d && @npm test -- --run); done', "ssh box 'cd y && @deno task check' > l 2>&1 &", 'bash -lc "cd y && @npx tsc -p ."',
+                     'time @npx playwright test e2e/a.spec.ts', 'if ! @npx tsc; then echo bad; fi', '@env A=b nohup npx jest > x &', 'npm ci && @npm run build',
+                     '@deno test -A --group=functions', '@pnpm --filter web test', 'x \\\n && @yarn lint', "echo 'a  b' # it's\n@npx fallow audit",
+                     "cat > f <<'EOF' && cat <<-X\nnpx tsc 'open\nEOF\nnpx tsc\n\tX\n@npx tsc", 'cat <<< x; @npx tsc', '@./gradlew assembleDebug',
+                     'out=$(@npx vitest run); echo $out', 'echo "types: $(cd x && @npx tsc | wc -l) of $((1 + 2))"', 'bash -c "n=$(@npx tsc)"',
+                     'a="$(echo "$(@npx tsc)")" @npm test', 'if [ "$(@npx tsc 2>/dev/null)" ]; then ls; fi'):
+            self.assertEqual(ft.through_the_gate(text.replace('@', ''), 'me', ['box']), (text.replace('@', gate), []), text)
+        for text in ('ls', 'git commit -m "npx vitest run"', 'grep -rn playwright . | head', 'npx vitest --version; npx playwright test --list', 'npx vitest --watch',
+                     'python3 ~/.agents/bin/local-capacity.py run --owner a -- npx vitest run', '~/.agents/bin/native-slot.sh run --for x -- npm test',
+                     '# npx vitest run\nls', 'npm view vitest version', 'yarn why jest', 'npm install vitest', 'npx supabase start', 'xcodebuild test',
+                     'CHROME=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome | head -1)', 'f=$(git diff --name-only -- "*.test.ts")', "echo '$(npx tsc)' \\$(npx",
+                     "git commit -m \"$(cat <<'X'\nnpx vitest run\nX\n)\"", 'echo "say $(echo \'npx tsc\')"', 'echo $((1 + $(date +%s))) vitest'):
+            self.assertEqual(ft.through_the_gate(text, 'me'), (text, []), text)
+
+    def test_a_heavy_step_that_stays_as_typed_is_counted_with_its_reason(self):
+        for text, kind, why in (("npx vitest run a.test.ts 'b c.test.ts'", 'unit-test', 'few files'), ('python3 bin/a.test.py', 'unit-test', 'few files'),
+                                ('npx eslint src/a.ts', 'lint', 'few files'), ("cat <<'X' > f\nnpx vitest run", 'unit-test', 'for sure'),
+                                ("npx tsc && echo 'open", 'build', 'for sure'), ("ssh elsewhere 'deno test'", 'unit-test', 'its machine'),
+                                ('bash -c "echo \\"a\\" && npx tsc"', 'types', 'its quotes'), ('out=$(npx vitest run 2>&1 | tail -3); echo $out', 'unit-test', "the gate's words"),
+                                ('out=`npx vitest run`; echo $out', 'unit-test', 'inside `'), ('echo "$(npx vitest run a.test.ts)"', 'unit-test', 'few files'),
+                                ("hc exec --on box --timeout 50 -- bash -lc 'npx vitest run'", 'unit-test', 'hc')):
+            same, left = ft.through_the_gate(text, 'me', ['box'])
+            self.assertEqual((same, [k for k, _ in left]), (text, [kind]), text)
+            self.assertIn(why, left[0][1], text)
+        self.assertEqual(len(ft.through_the_gate('npx vitest run a.test.ts b.test.ts c.test.ts d.test.ts', 'me')[1]), 0, 'four files are a run of their own')
+
+    def test_a_chat_that_has_a_slot_here_never_waits_for_itself(self):
+        why = 'its chat has a step running'
+        self.assertEqual(ft.through_the_gate('npx tsc && npx eslint a.ts', 'me', held=True), ('npx tsc && npx eslint a.ts', [('types', why), ('lint', 'few files')]))
+        self.assertEqual(ft.through_the_gate("npx tsc; ssh box 'npx tsc'", 'me', ['box'], held=True),
+                         ("npx tsc; ssh box '%snpx tsc'" % (ft.GATE % 'me'), [('types', why)]), "another machine's gate knows nothing of this slot")
+
     def test_a_taken_simulator_counts_once_and_only_for_phone_work(self):
         folder = Path(self.tmp.name)
         log = folder / 'telemetry.jsonl'

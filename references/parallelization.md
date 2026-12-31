@@ -289,7 +289,9 @@ regressions replay a worker at five times its core count beside a cool capable w
   free capacity at any moment ... within reason ... don't overoptimise"). `park --label <task> --state
   paused --machine <m> --worker <hc address> --agent <claude|codex> --priority high|normal|low` goes with every "pause heavy"
   sent; `park --state queued --priority <p> --label <task> [--boundary b --kind k]` with every exit 75;
-  `unpark --label <task>` when one ends another way. `fill` reads live load once and names at most ONE
+  `unpark --label <task>` when one ends another way. **A worker that must stop because its machine is full gets `session_park.py rest <worker>` in place of a
+  message:** it writes the row first, then tells the chat to save its place. That chat goes on by itself, before any new row, when there is room (its task starts again from
+  its note when the chat has ended). A rest for another reason (his word, a question, a hold) stays one: `park` it. `fill` reads live load once and names at most ONE
   parked task per machine, by value (§ Keep every machine fed from one queue): `resume: ... hc send <worker> "resume heavy"` or
   `place: ... place --prefer <m> ...`. A machine qualifies when it would refuse no start (`start_refusal`) with the
   resumed task on it; one read is enough, and each machine gets one task per `fill`. It never
@@ -831,6 +833,8 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `orchestrator_log.py summary` against `KPIS.md` speed: a machine whose agents sit idle over half the
   samples while another machine's tasks wait is a placement defect; repair the allocator's busy line,
   slot size or score in `bin/machine_allocator.py`, never by hand-placing.
+- **Whether the balancer does its job** says `orchestrator_log.py room --minutes 60`: minute by minute which machine had room and what stood waiting
+  beside it, queued work and heavy steps. A minute without a reading counts as missed. Read it before you call a machine idle or a queue stuck.
 
 TEST: an orchestrator session shows zero Edit or Write calls on product code; every dispatched task has a
 plan row naming its space and machine and a `place` answer; every status answer follows a fresh
@@ -858,14 +862,19 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
-- **Plain work he typed stands on the list at once and starts when its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
+- **What is free to start on a project's list starts without a lead.** `priorities.py judge` judges the next rows that nobody has judged: a small model reads each beside the
+  pull requests, the queue, the live chats and the notes on the same subject, and what it would start a stronger one has to find free as well. A row that is free goes into the queue with its
+  brief; the others get their verdict as their wait (looks done, the same as another, needs a word, somebody has it), and it stands until the row changes. Doubt is never a start. It closes nothing,
+  and it decides nothing on money, access, production, a deletion, a message to people or a merge. It runs beside the five-minute pass, only when a machine would start a normal job, at most every 15 minutes
+  and with fewer than twelve rows ready. TEST: `bin/priorities.test.py test_a_look_starts_only_what_is_free_and_only_once`.
+- **Plain work he typed stands on the list at once and starts when the look or its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
   access, deletes, merges and puts live nothing, in his own words and not in a paste or quotation. Release it with `machine_allocator.py park --state queued --typed <id>
   --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
-  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
-  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". What else he asked for
+  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. The config's lead gets a line with the ready command
+  after 15 minutes without any of these; a project's lead hears the look's verdict on a row that didn't start, or gets the command when no look came within two hours. Again after a day or when a hand moved it up; until then the list says "not handed out yet". What else he asked for
   stands on the list too, as "waits for its lead", with the yes it needs (a message to people, a payment) and never with a command. It comes in the same message, as do a question that
-  may hold work, what nobody read and a "this first" that fits nothing. No clock starts a worker on his words: a task that a lead already
-  works on would get a second one. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
+  may hold work, what nobody read and a "this first" that fits nothing. No clock starts a worker on his words alone: a task that a lead already
+  works on would get a second one, so the look asks first who has it. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
   A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more
@@ -930,7 +939,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   its disk may hold the only copy. Kubernetes waits the same 300 seconds
   ([taints](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)).
   A failed PR read
-  holds PR rows only, retries on the next event and logs one line per outage. Act on the `WAITS FOR A LOOK`
+  holds PR rows only, retries on the next event and logs one line per outage. A row whose owner is a worker waits for that worker; one whose
+  owner is a lead starts like any other and reports to that lead. `LEFT OUT` in the check counts, by reason, the queued rows the last pass
+  neither offered nor held. Act on the `WAITS FOR A LOOK`
   line by its reason; none of these rows launches by itself:
   - over 24 h old: triage it in `obligations.py open`; an update there releases it.
   - its ask is not in the open list: look it up there, then update or close it.
@@ -952,8 +963,11 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   2026-12-22 while it re-read a 169 MB log per held row, and 78 launch lines of which none was runnable).
 - **DO place the next item across the fleet when a worker reports done, ready or blocked.** The
   `work_queue.py hook` (UserPromptSubmit) reads every `<hc>` report, records it and injects `QUEUE NEXT`
-  lines. The hook preserves its 5-second read budget by emitting the explicit next command; fleet
-  probes run in that command, before `send:`, `resume:` or `launch:`. A fresh worker uses
+  lines for what only a live chat goes on with: `send:` for the worker's own follow-up, `resume:` for paused work; the hook keeps its
+  5-second read budget by printing the `next` command that does the probes. A new start is never claimed for a chat: a report, `next` and
+  `check --apply` leave it queued and ask the fleet's watch for a pass, which starts it (31 Dec 2026: a claim printed into a chat that was
+  compacted 49 s later never started). `launch:` stays only where no watch runs, for a row of a project the watch doesn't serve and for a stalled worker's follow-up. A claim
+  nobody started is taken up by the next pass, after 10 minutes also with nothing else queued. A start by hand uses
   `work_queue.py launch --claim <decision-id>`; it rechecks the original constraints, reserves once,
   launches through `worker_launch.py` and binds the actual address. A proven pre-launch failure
   returns its row to queued; an uncertain native start retains its claim until native inventory
@@ -1478,11 +1492,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   independent; a later job on the same PR (merge-main, gate, restamp, screenshots, a fix round) goes to
   that PR's worker or a fresh one by § One isolated worker per deliverable's resume table. Name each
   worker for its PR or branch (`pr1931-gate`).
-  DON'T name a worker for a kind of work (`main-merges`, `gates`), and DON'T `hc send` a job for a
-  second PR into a worker holding another: it runs them one after another and carries every earlier
-  job's history into each request. WHY: one job per ephemeral worker is the Kubernetes Job and GitHub
-  ephemeral-runner model (below), and a fresh context per independent task is what Claude Code and
-  Codex subagents give (§ One isolated worker per deliverable).
+  DON'T name a worker for a kind of work (`main-merges`, `gates`). WHY: one job per ephemeral worker is the
+  Kubernetes Job and GitHub ephemeral-runner model (below).
   DON'T keep a standing coordinator worker on a remote machine to spawn the per-PR children: launch each
   PR's worker through `worker_launch.py` with `--on` omitted, and let the remote queue's
   self-claim cover the time the main machine is away (§ Place tasks across machines). WHY: a coordinator
@@ -2246,7 +2257,7 @@ expected result (an agent told only what to do cannot tell you it failed), and n
 - **DO carry `references/git-pr-deploy.md` § CI runs on the finished build into every ship or fix worker's brief:**
   the worker merges main once, at final merge prep on the merge order or finish-line flow, or integrates a named required stack dependency, after `refresh_merges.py check --pr <N>` (`references/git-pr-deploy.md` § Refresh a PR branch only for a reason).
   A DIRTY/BEHIND PR or a Select work failure proved to be only base drift never creates an assignment or STALLED nudge.
-  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief:** a
+  **DON'T write "if main moved, merge it first", "fetch and merge if behind" or "merge the updated parent" into a brief, or send a worker back to a PR that rests:** a
   mid-review merge is a new head that resets every stage receipt and CI. TEST: no brief tells a worker to
   merge the base on its own judgement (the fix for two Deep PRs rerun through all nine stages five more
   times after briefs said "merge main first if it moved").
@@ -2473,22 +2484,21 @@ are never named. TEST: no queue row sits `running` behind a worker silent for ov
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 
 DO give each independent deliverable (one PR each) its own worker in its own isolated worktree,
-dispatched in parallel on the mid tier. The orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
+dispatched in parallel on the mid tier. A worker or helper does one job, fix rounds
+included, and ends: anything else goes to a fresh one with the report and the brief, though a question about
+its finished job may go to it. Claude workers compact at 250k (`bin/worker_launch.py`), leads don't. The
+orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
 it checks on disk: the branch head equals the reported sha, `git status` is clean, and
 `git diff <base>...<head>` touches only the owned files. Then it builds and captures the real screen
 itself with the committed harness. It removes each worker's worktree and merged ref once that PR lands or is dropped
 (`references/dev-server-hygiene.md` § Track what you started).
 DO send fixes as one numbered round to the SAME worker, resumed with its context (Claude Code:
 `SendMessage` to its agent id). Each item cites `file:line` and states the expected result.
-DON'T start a fresh worker for a fix round the resume table below sends to the same worker: it re-reads
-everything and drops the decisions already made.
 
-**Resume or start fresh: decide each follow-up by this table, top row first.** Simon interleaves
-follow-ups on old tasks with new work, so this runs on every follow-up, mid-run ones too.
+**Resume or start fresh: decide each follow-up on the same job by this table, top row first**, mid-run ones too.
 
 | Follow-up | Do | Why it wins on `KPIS.md` |
 |---|---|---|
-| Another deliverable (another PR, ticket or job) | fresh worker, its own brief | quality: no earlier job's history in its context; speed: runs beside the others instead of after them |
 | Same deliverable; worker at 200k tokens or over, compacted, or a report already lost | fresh worker + handoff file | quality: recall falls as context grows, and a compaction summary already dropped detail |
 | Same deliverable; worker idle past its prompt-cache lifetime and at 100k tokens or over | fresh worker + handoff file | speed: a cold resume re-sends the whole history uncached; the handoff file is a few thousand tokens |
 | Same deliverable, any other case | resume the same worker | quality: keeps the decisions it made; speed: no re-discovery, warm cache |
@@ -2523,7 +2533,7 @@ the new follow-up; it reads the file and the branch, never the old transcript. W
 <path>` for a remote worker) instead of resuming the worker to ask. WHY: subagents "store their work in
 external systems, then pass lightweight references back" (same research post); the file survives a
 resume, a compaction and the worktree's removal.
-TEST: no resumed worker is at 200k tokens or over or receives a second deliverable; every fresh
+TEST: no resumed worker is at 200k tokens or over or receives a second job; every fresh
 worker for an existing deliverable was briefed with its handoff file; every report the orchestrator acts
 on traces to a delivered message or the file (the fix for a resumed attribution subagent past 900k
 tokens and 600 tool calls whose reports stopped arriving).
@@ -2609,8 +2619,9 @@ the verification half if it was the part that died.
 
 ### What goes up
 
-A message to whoever is above goes at once and whole: no window, no label, no length limit. WHY: from 25 to 30 Dec 2026 routine reports
-waited for three windows a day, and one correction reached the Orchestrator 15 hours late.
-Say what you saw yourself and which check still runs that could change it. Several small results in one message cost the reader one turn.
+A message to whoever is above goes whole: no label, no length limit. When it goes: `rules/process.md` § Tell the
+live session your change affects; a correction goes at once, and the rest waits because each message wakes the
+reader's whole chat. No program holds any back: report windows once delayed a correction 15 hours.
+Say what you saw yourself and which check still runs that could change it.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
