@@ -20,6 +20,20 @@ ROOT = Path(__file__).resolve().parent.parent
 TERMINATION_GRACE_SECONDS = 10
 MAX_SETTINGS_BYTES = 2 * 1024 * 1024
 WORKER_SKILL_OVERRIDES = {'auto-mode-setup': 'off'}
+# Connectors that agents' chats didn't call, yet whose texts and tool names every step carried. Not loaded in a chat an agent
+# started; they stay in the account and in his own chats. AGENT_ALL_CONNECTORS=1 brings them back (bin/connector_fresh.py).
+# --settings denies count: https://code.claude.com/docs/en/managed-mcp#how-a-server-is-evaluated
+UNUSED_CONNECTORS = ('claude.ai Gmail', 'claude.ai HubSpot', 'claude.ai Google Drive', 'claude.ai Claude Docs')
+
+
+def agents_chat(environment):
+    """A worker (1) or a lead a program started (0); his own chats carry no mark."""
+    return environment.get('AGENT_DELEGATED_WORKER') in ('0', '1') and environment.get('AGENT_ALL_CONNECTORS') != '1'
+
+
+def without_unused(settings):
+    settings['deniedMcpServers'] = [*(settings.get('deniedMcpServers') or []), *({'serverName': name} for name in UNUSED_CONNECTORS)]
+    return settings
 
 
 def launch_cwd():
@@ -337,17 +351,21 @@ def launch():
         if delegated:
             agent_setup.worker_context(os.environ, ROOT)
         excludes = exclusion_patterns(cwd) if manifest.get('ignoreProjectInstructions', False) else []
+        lean = agents_chat(os.environ) and not informational
         paged = start_with_page(binary, args, cwd, excludes) if delegated else None
         if paged:
-            status = run_with_settings(binary, paged[1], paged[0], cwd)
+            status = run_with_settings(binary, paged[1], without_unused(paged[0]) if lean else paged[0], cwd)
             raise SystemExit(128 - status if status < 0 else status)
-        if excludes or caller_settings > 1 or (delegated and caller_settings):
+        if excludes or caller_settings > 1 or ((delegated or lean) and caller_settings):
             native_single = binary if delegated and caller_settings == 1 and not excludes else None
             settings, args = merged_settings(args, cwd, excludes, delegated, native_single)
-            status = run_with_settings(binary, args, settings, cwd)
+            status = run_with_settings(binary, args, without_unused(settings) if lean else settings, cwd)
             raise SystemExit(128 - status if status < 0 else status)
-        if delegated:
-            args = ['--settings', json.dumps({'skillOverrides': WORKER_SKILL_OVERRIDES}), *args]
+        own = {'skillOverrides': WORKER_SKILL_OVERRIDES} if delegated else {}
+        if lean:
+            without_unused(own)
+        if own:
+            args = ['--settings', json.dumps(own), *args]
         os.chdir(cwd)
         when_the_terminal_answers(args)
         os.execve(binary, [binary, *args], dict(os.environ))

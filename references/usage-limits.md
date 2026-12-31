@@ -98,6 +98,10 @@ Simon's words, 2026-12-11: "so maybe it monitors and stops before it ends so tha
 
 NUMBER: 95 percent of any limit that holds for the session's model, for every plan, on every machine, to start work and to stop
 it (`STOP_PCT`), until that window's reset. The last points pay for saving the work. The weekly window and a "Heads up" pace warning count the same.
+**A plan that is ahead of its week starts only what goes first by itself** (`work_queue.py goes_first`): live and high work, a fault on money or access or whatever else was put past the queue
+with its reason, and what he ordered. Ahead means that less is left until the stop than an even week would have left, with ten points of room (`machine_allocator.py plan_ahead`), read from the same
+meter as the stop, per plan. The rest waits and starts again when the pace fits; the queue says so in one line. No reading holds nothing, and a start by name asks nobody. Source: 31 Dec 2026,
+machines with room would have emptied a shared plan days before its reset. TEST: `bin/work_queue.test.py test_a_plan_used_too_fast_holds_normal_work_and_lets_high_work_start`.
 DO set a limit he types for a while at once: `quota_resume.py stop-at 98 --words "<what he typed>"`. It holds for the one plan he
 means (`--runtime`, `--account`; default the one signed in) and ends when its week resets, or at `--hours`.
 A plan that also carries a service (a bot that runs by itself) comes last for new work, up to the same stop. Ten points before it the

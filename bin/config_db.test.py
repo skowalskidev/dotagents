@@ -537,7 +537,10 @@ class Real(unittest.TestCase):
                 return ask_audit.typed(dict(at=now + n, session_id=chat, cwd=str(root), prompt=text), lambda *_: ({"asks": [ask] if heard else [], "nothing": [] if heard else ["m1"]}, {}))
         typed = lambda: [r for r in priorities.read(root) if r["area"] == "typed"]  # noqa: E731
         listed = lambda: [r["title"].lower() for r in typed()]  # noqa: E731
-        hears = lambda at: priorities.remind(root, lambda _root, text: told.append(text), now + at)  # noqa: E731
+
+        def hears(at):  # as the lead of the config hears it: a project's own plain work is judged first (bin/priorities.py judge)
+            with mock.patch.object(obligations, "config_repo", return_value=True):
+                return priorities.remind(root, lambda _root, text: told.append(text), now + at)
 
         def queues(lines):
             for line in lines:

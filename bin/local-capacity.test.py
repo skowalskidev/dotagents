@@ -4420,6 +4420,14 @@ class RoomTests(unittest.TestCase):
         self.assertEqual([round(n, 3) for n in use[4067917]], [.099, .202], "the step with what it started")
         self.assertEqual(round(use[gate.BEHIND][1], 3), .024, "nice 19 gives way, a heavy step's 8 to 10 don't")
 
+    def test_who_stands_in_the_line_is_said_without_a_change(self):
+        for name, more in (("waits", {}), ("runs", {"runs": True}), ("own", {"waits": "its own step"}), ("young", {"asked": time.time()}), ("ended", {"pid": 2 ** 30})):
+            row = dict(dict(asked=time.time() - 90, runs=False, pid=os.getpid(), what="%s by me" % name, waits=""), **more)
+            (self.root / (gate.ROOM_PREFIX + name)).write_text(json.dumps(row))
+        before = sorted(os.listdir(self.root))
+        self.assertEqual([(kind, end - began) for kind, began, end in gate.waited(self.root, 60)], [("waits", 90)])
+        self.assertEqual(sorted(os.listdir(self.root)), before)
+
     def test_a_long_step_nobody_could_read_teaches_nothing(self):
         for took, samples, known in ((5, 0, True), (60, 0, False), (60, 3, True)):
             metrics = dict(start=time.monotonic() - took, **({"samples": samples, "gib": 1.0} if samples else {}))

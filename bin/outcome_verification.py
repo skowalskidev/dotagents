@@ -1181,14 +1181,26 @@ def ended_by(row):
 
 
 def written_signals(root, rev, kinds):
-    """Which of these signals the programs and hooks of this commit name. A test that names one writes nothing."""
+    """Which of these signals the programs and hooks of this commit name. A test that names one writes nothing. The answer is kept by
+    commit and name beside the store: the search took 5 s of processor for 108 names and ran twice in every pass (31 Dec 2026)."""
     if not kinds:
         return set()
-    names = [part for kind in sorted(kinds) for quote in '"\'' for part in ('-e', quote+kind+quote)]
-    found = subprocess.run(['git', '-C', str(root), 'grep', '-ohF', *names, rev, '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
-    if found.returncode > 1:
-        raise ValueError(found.stderr.strip()[:200])
-    return {line.strip('"\'') for line in found.stdout.splitlines()}
+    commit = subprocess.run(['git', '-C', str(root), 'rev-parse', '--verify', rev+'^{commit}'], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+    kept, known = state_path().with_name('outcome-signals.json'), {}
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        said = json.loads(kept.read_text())
+        known = dict(said['names']) if said['commit'] == commit else {}
+    asked = sorted(set(kinds) - set(known))
+    if asked:
+        names = [part for kind in asked for quote in '"\'' for part in ('-e', quote+kind+quote)]
+        found = subprocess.run(['git', '-C', str(root), 'grep', '-ohF', *names, commit, '--', 'bin', 'hooks', ':(exclude)*.test.*'], capture_output=True, text=True, timeout=20)
+        if found.returncode > 1:
+            raise ValueError(found.stderr.strip()[:200])
+        there = {line.strip('"\'') for line in found.stdout.splitlines()}
+        known.update({kind: kind in there for kind in asked})
+        with contextlib.suppress(OSError):  # not kept: the next pass searches again
+            atomic_file.write_text(kept, json.dumps(dict(commit=commit, names=known)), mode=0o600)
+    return {kind for kind in kinds if known[kind]}
 
 
 def signal_of(criterion):

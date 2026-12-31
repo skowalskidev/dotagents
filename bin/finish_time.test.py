@@ -191,6 +191,15 @@ class Timetable(unittest.TestCase):
         log.write_text(json.dumps(rows[2]) + '\n')
         self.assertNotIn('first', ft.summary(log, NOW))
 
+    def test_what_stood_in_the_line_and_when(self):
+        log = Path(self.tmp.name) / 't.jsonl'
+        rows = [dict(kind='build', wait_seconds=100, hold_seconds=50, wait_breakdown=dict(slot_seconds=60, own_step_seconds=40)),
+                dict(kind='other', wait_seconds=9, hold_seconds=5, wait_breakdown=dict(own_step_seconds=9)),
+                dict(event='deferred', wait_seconds=30, wait_breakdown=dict(host_seconds=30))]
+        log.write_text(''.join(json.dumps({**dict(time=NOW - 60, event='result', result=0), **r}) + '\n' for r in rows))
+        self.assertEqual(ft.waited(log, NOW - 600), [['build', NOW - 170, NOW - 110], ['other', NOW - 90, NOW - 60]], 'a wait for its own step is none for room')
+        self.assertEqual(ft.waited(log, NOW - 100), [['other', NOW - 90, NOW - 60]])
+
     def test_the_gate_goes_in_front_of_each_heavy_step_and_nothing_else_changes(self):
         """31 Dec 2026: 1395 of 1973 heavy steps on the strongest machine never asked the gate; nearly all stood inside a longer line."""
         gate = ft.GATE % 'me'
@@ -220,6 +229,12 @@ class Timetable(unittest.TestCase):
             self.assertEqual((same, [k for k, _ in left]), (text, [kind]), text)
             self.assertIn(why, left[0][1], text)
         self.assertEqual(len(ft.through_the_gate('npx vitest run a.test.ts b.test.ts c.test.ts d.test.ts', 'me')[1]), 0, 'four files are a run of their own')
+
+    def test_a_chat_that_has_a_slot_here_never_waits_for_itself(self):
+        why = 'its chat has a step running'
+        self.assertEqual(ft.through_the_gate('npx tsc && npx eslint a.ts', 'me', held=True), ('npx tsc && npx eslint a.ts', [('types', why), ('lint', 'few files')]))
+        self.assertEqual(ft.through_the_gate("npx tsc; ssh box 'npx tsc'", 'me', ['box'], held=True),
+                         ("npx tsc; ssh box '%snpx tsc'" % (ft.GATE % 'me'), [('types', why)]), "another machine's gate knows nothing of this slot")
 
     def test_a_taken_simulator_counts_once_and_only_for_phone_work(self):
         folder = Path(self.tmp.name)

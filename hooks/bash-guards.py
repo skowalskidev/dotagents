@@ -429,6 +429,19 @@ def note_failures(runs: list[dict], session: str, state: Path | None = None, eve
             fh.write("\n".join(rows) + "\n")
 
 
+def holds_a_slot(owner: str) -> bool:
+    """True when a running step of this chat has a slot of this machine's gate. What can't be read holds none: the gate then answers itself."""
+    for path in (ROOT / "state/local-capacity").glob("*lease*.json"):
+        try:
+            lease = json.loads(path.read_text() or "{}")
+            if lease and lease["owner"] == owner:
+                os.kill(lease["pid"], 0)
+                return True
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+    return False
+
+
 def through_the_gate(answer: dict, payload: dict) -> dict:
     """The same answer, with the machine's gate (bin/local-capacity.py run) in front of each heavy step of the command. On 31 Dec 2026 seven of
     ten heavy steps on the strongest machine never asked it. It gives no decision: a refused or asked command stays as typed, so does one
@@ -449,7 +462,7 @@ def through_the_gate(answer: dict, payload: dict) -> dict:
         except (OSError, ValueError, KeyError, TypeError):
             pass
     owner = re.sub(r"[^\w-]", "", str(payload.get("session_id") or "")) or "chat"
-    new, left = finish_time.through_the_gate(text, owner, hosts)
+    new, left = finish_time.through_the_gate(text, owner, hosts, holds_a_slot(owner))
     if left:
         with open(ROOT / "state/local-capacity/telemetry.jsonl", "a") as record:
             record.write("".join(json.dumps(dict(event="ungated", time=time.time(), owner=owner, kind=kind, why=why)) + "\n" for kind, why in left))

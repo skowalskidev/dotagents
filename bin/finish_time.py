@@ -269,19 +269,35 @@ def heavy_steps(text, hosts=()):
     return out
 
 
-def through_the_gate(text, owner, hosts=()):
+def through_the_gate(text, owner, hosts=(), held=False):
     """(the same text with the gate in front of each heavy step, [(kind, why it stays)] of the steps left as typed). Every other letter stays,
-    so pipes, exit codes and the permission rules see what was typed; a text that can't be read for sure stays whole."""
+    so pipes, exit codes and the permission rules see what was typed; a text that can't be read for sure stays whole. With `held` the chat has
+    a slot of this machine already: the gate gives it no second one, so a step for this machine would only wait for the chat itself and stays."""
     if not MAY_BE_HEAVY.search(text):
         return text, []
     try:
         steps = heavy_steps(text, hosts)
+        if held:
+            here = {where for where, _, _ in heavy_steps(text)}   # with no hosts named, a step sent to another machine has no place
+            steps = [(None, kind, why or 'its chat has a step running') if where in here else (where, kind, why) for where, kind, why in steps]
     except (ValueError, IndexError, RecursionError):
         kind = kind_of([text])
         return text, [] if kind == 'other' or any(gate in text for gate in GATES) else [(kind, 'a text it does not read for sure')]
     for where in sorted({s[0] for s in steps if s[0] is not None}, reverse=True):
         text = text[:where] + GATE % owner + text[where:]
     return text, [(kind, why) for where, kind, why in steps if where is None]
+
+
+def waited(path, since):
+    """[[kind, from, to]] of the steps that stood in this machine's line after `since`, for the machine or for those before them; a wait for the
+    chat's own earlier step is no wait for room. Those that have not started yet are no record: bin/local-capacity.py adds them."""
+    out = []
+    for row in rows(path):
+        why = row.get('wait_breakdown') or {}
+        stood, until = (why.get('slot_seconds') or 0) + (why.get('host_seconds') or 0), row['time'] - (row.get('hold_seconds') or 0)
+        if stood >= 5 and until > since:
+            out.append([row.get('kind') or 'other', round(until - stood), round(until)])
+    return out
 
 
 def summary(path=None, now=None):
