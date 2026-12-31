@@ -931,7 +931,10 @@ def github_suite(root, extra, timeout):
         parts = [json.loads(line) for text in logs for line in PART_LINE.findall(text)]
         result = github_result(parts, target, only, run["conclusion"])
         if result is None:
-            note(f"remote suite on {GITHUB}: run {run['id']} gave no whole result for {target[:12]}")
+            given = [cid for part in parts for cid in part["verdicts"]]
+            twice = ", ".join(sorted({cid for cid in given if given.count(cid) > 1}))
+            note(f"remote suite on {GITHUB}: run {run['id']} ended {run['conclusion']}, but gave no whole result for {target[:12]}, so it is "
+                 f"thrown away and the whole list runs elsewhere" + (f": two verdicts for {twice}" if twice else ""))
         else:
             result.said = {}
             for cid, text in SAID_LINE.findall("\n".join(logs)):

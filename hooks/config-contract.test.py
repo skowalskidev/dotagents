@@ -49,6 +49,7 @@ import ast
 import concurrent.futures
 import contextlib
 import inspect
+import io
 import json
 import os
 import re
@@ -3473,7 +3474,7 @@ def check_contract_suite_runs_criteria_in_parallel() -> None:
 import importlib.util, json, sys, time
 spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
 m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
-def ok(): time.sleep(0.2)
+def ok(): time.sleep(0.2); print("SKIP  b-bad: said by a check\nPASS  b-bad"); print("FAIL  a-ok", file=sys.stderr)
 def bad(): m.check(False, "expected failure")
 def boom(): raise ValueError("boom")
 def slow(): raise m.LoadTimeout(["x"], 1, 2)
@@ -3495,6 +3496,8 @@ print(json.dumps([verdicts(1), verdicts(2)]))
     want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
     check(one == want, f"one worker gave the wrong verdicts: {one}")
     check(two == one, f"two workers disagree with one: {two} vs {one}")
+    verdicts = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(("PASS  ", "FAIL  ", "SKIP  "))]
+    check(not verdicts and result.stdout.count("  SKIP  b-bad: said by a check") == 2, f"a check's own words count as a verdict: {verdicts}")
     for cid in SERIAL_CRITERIA:
         check(cid in CRITERION_IDS, f"SERIAL_CRITERIA names {cid}, which is no criterion")
     check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
@@ -4183,13 +4186,27 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
+@contextlib.contextmanager
+def no_verdicts():
+    """What a check prints itself is set in by two blanks where it reads like a verdict, so a run gives one for each criterion. On 31 Dec
+    2026 a check ran main() and doubled two: whole results of GitHub were thrown away, and a server ran everything again."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            yield
+    finally:
+        for said, stream in ((out, sys.stdout), (err, sys.stderr)):
+            stream.write(re.sub(r"^(?=(?:PASS|FAIL|SKIP|LOAD-TIMEOUT)  )", "  ", said.getvalue(), flags=re.M))
+            stream.flush()
+
+
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
     load = False
     started = time.monotonic()
     try:
-        fn()
+        with no_verdicts():
+            fn()
     except LoadTimeout as e:
         FAILURES.append(f"check for {cid} {e}")
         load = True
