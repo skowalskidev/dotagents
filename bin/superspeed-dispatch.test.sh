@@ -22,6 +22,7 @@
 #
 # Usage: bash ~/.agents/bin/superspeed-dispatch.test.sh
 set -uo pipefail
+exec < /dev/null  # the stand-in agents read their input: a shell that keeps its own open made this test wait for ever
 # These fixtures emulate Claude, independent of the host running the test suite.
 unset CODEX_THREAD_ID CODEX_SESSION_ID CLAUDECODE AGENT_MODEL_PROVIDER AGENT_SETUP CLAUDE_CONFIG_DIR AGENT_ALLOW_CROSS_PROVIDER
 
@@ -185,11 +186,12 @@ cat > "$TMP/repo/.claude/settings.local.json" <<'ALLOW'
 { "permissions": { "allow": ["Bash(npm run *)"] } }
 ALLOW
 
+cases=0  # names each case's files: a number drawn by chance came twice, and an earlier case's calls failed this one (31 Dec 2026)
 check_stop() {  # $1 = label, $2 = the slices[] JSON
   cat > "$TMP/spec-bad.json" <<EOF
 { "task": "t", "agent_setup": "full-claude", "orchestrator_model": "claude-opus-5-5", "repo": "$TMP/repo", "setup": "none", "slices": [ $2 ] }
 EOF
-  OUT_BAD="$TMP/repo/.superspeed/bad-$RANDOM"
+  OUT_BAD="$TMP/repo/.superspeed/bad-$((cases += 1))"
   PATH="$TMP/bin:$PATH" bash "$DISPATCH" "$TMP/spec-bad.json" "$OUT_BAD" > "$TMP/bad.log" 2>&1
   RC=$?
   # The assertion is that nothing was DISPATCHED, not that no directory exists: the run dir is
@@ -273,7 +275,7 @@ fi
 permission_case() { # label, setup, route, verify, user, project, local, expected, optional diagnostic
   local label="$1" setup="$2" route="$3" verify="$4" user="$5" project="$6" local_settings="$7" expected="$8"
   local diagnostic="${9:-}"
-  local spec="$TMP/permission-spec.json" out="$TMP/repo/.superspeed/permission-$RANDOM" rc spent calls
+  local spec="$TMP/permission-spec.json" out="$TMP/repo/.superspeed/permission-$((cases += 1))" rc spent calls
   mkdir -p "$HOME/.claude" "$TMP/repo/.claude"
   rm -f "$HOME/.claude/settings.json" "$TMP/repo/.claude/settings.json" "$TMP/repo/.claude/settings.local.json"
   [ "$user" = absent ] || printf '%s\n' "$user" > "$HOME/.claude/settings.json"
@@ -286,7 +288,7 @@ permission_case() { # label, setup, route, verify, user, project, local, expecte
     jq -n --arg repo "$TMP/repo" --arg route "$route" --arg verify "$verify" \
       '{task:"permission test",agent_setup:"full-openai",orchestrator_model:"gpt-5.6-sol",repo:$repo,setup:"none",slices:[{name:"x",model_route:$route,owns:["a.txt"],accept:"exists",verify:$verify,prompt:"stub"}]}' > "$spec"
   fi
-  calls="$TMP/permission-calls-$RANDOM"
+  calls="$TMP/permission-calls-$cases"
   FIXTURE_CLAUDE_CALLS="$calls" PATH="$TMP/bin:$PATH" bash "$DISPATCH" "$spec" "$out" > "$TMP/permission.log" 2>&1
   rc=$?
   spent="$(find "$out" -name result.json 2>/dev/null | wc -l | tr -d ' ')"
