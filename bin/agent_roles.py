@@ -659,17 +659,19 @@ def _one_at_a_time():
     return lock
 
 
-def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False):
-    """Read native identity; direct creation belongs to the Top, config service wake resolves its home Top."""
+def sub_parent(roles, cwd, profile, owner, ident=None, *, automatic=False, scope="project"):
+    """(address, profile) of the Top it is started for. Read native identity; direct creation belongs to the Top, config service
+    wake resolves its home Top. The config folder names a profile of its own, but its one service serves every Top."""
     caller = os.environ.get("HC_TERMINAL_ID", "")
     p = _run(["hc","get",caller,"--json"]) if caller else None
     native = json.loads(p.stdout) if p and not p.returncode else {}
     labels = native.get("labels") or {}
-    if labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project" and labels.get("profile") == profile:
-        return native["address"]
+    if (labels.get("role") == "orchestrator" and (labels.get("scope") or "project") == "project"
+            and (labels.get("profile") == profile or scope == "config" and labels.get("profile"))):
+        return native["address"], labels["profile"]
     if automatic:
         top = find(roles,"orchestrator",profile=profile,owner=owner,ident=ident,cwd=cwd)
-        if top: return top["address"]
+        if top: return top["address"], profile
     raise SystemExit("agent_roles: only the native Orchestrator starts a Sub-orchestrator; send config work to its service with --scope config")
 
 
@@ -701,7 +703,7 @@ def own_login(profile, argv, ident=None):
 
 def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
     profile,owner=profile_here(cwd,ident)
-    parent=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config")
+    parent,profile=sub_parent(roles,cwd,profile,owner,ident,automatic=automatic and scope == "config",scope=scope)
     area="config" if scope == "config" else area
     if not area: raise SystemExit("agent_roles: a project Sub-orchestrator needs --area <slug>")
     if argv is None:
@@ -712,7 +714,7 @@ def start_sub(roles,cwd,brief,argv,ident,scope,area,*,automatic=False):
         if provider == "openai": flags=["--model",agent_setup.resolve_tier(provider,"top"),"-c",'model_reasoning_effort="high"']
         argv=[str(ROLES_FILE.parent.parent/'bin'/launcher),*flags]
     argv=own_login(profile,argv,ident)
-    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent",
+    command=["hc","run","--bg","--name",f"sub-orchestrator-{area}","--cwd",str(cwd),"--parent",parent,"--outlive-parent","--keep",
              "--label","role="+SUB,"--label","scope="+scope,"--label","area="+area,"--label","profile="+profile,
              "env","AGENT_DELEGATED_WORKER=0",*argv,f"/sk:{roles[SUB]['skill']} "+brief]
     result=_run(command)

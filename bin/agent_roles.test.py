@@ -259,7 +259,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
             patch.object(ar, "_terminals", return_value=[]), patch.object(ar, "_spaces", return_value=[]), \
             patch.object(ar, "_herdr") as _opened, patch.object(ar, "_run") as _ran, \
             patch.object(ar, "profile_here", return_value=("personal", True)), \
-            patch("machine_allocator.quiet_active", return_value=False), patch.object(ar, "sub_parent", return_value="t1"):
+            patch("machine_allocator.quiet_active", return_value=False), patch.object(ar, "sub_parent", return_value=("t1", "personal")):
         for _role, _more in (("orchestrator", {}), ("sub-orchestrator", {"area": "billing"})):
             try:
                 ar.start(roles, _role, "/tmp", "brief", argv=["/x/bin/claude-launch.py"], ident=_LOGINS, terminals=[], **_more)
@@ -507,6 +507,15 @@ def test_sub_orchestrator_native_parent_and_single_layer():
             started=ar.start(roles,'sub-orchestrator','/repo','x',argv=['fixture-agent'],area='billing')
         check(started=='t-child' and 'repoint' in said.getvalue(),
                   'a take-over that fails names its command and never undoes the start')
+        check('--keep' in made[0],'a lead comes back in its place after a restart of the machine')
+        live[:]=[dict(top,labels=dict(role='orchestrator',scope='project',profile='work'))];made.clear()
+        try:ar.start(roles,'sub-orchestrator','/repo','config fixture',argv=['fixture-agent'],scope='config')
+        except SystemExit:pass
+        check(made and live[-1]['labels']['profile']=='work','the Top of another profile starts the config service, on its own login')
+        try:
+            ar.start(roles,'sub-orchestrator','/repo','fixture',argv=['fixture-agent'],area='other')
+            check(False,'a Top started a project area of another profile')
+        except SystemExit as e:check('only the native Orchestrator' in str(e),'a project area stays with the Top of its profile')
         with patch.object(config_home,'is_home',return_value=(False,'fixture')):
             live[:]=[top]
             try:
