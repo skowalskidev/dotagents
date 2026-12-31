@@ -4544,7 +4544,9 @@ def forward_list_contract():
     second = ob.write_message(root, 's1', at + 90, 'maybe a blue menu, then send it to the team and merge #4100 #4101, send the pictures of #4100 to the client, fix #4100 then merge it', 't7', str(chat))
     ob.write_parts(root, second, [part('maybe a blue menu'), dict(part('send it to the team'), does=['writes']), dict(part('merge #4100 #4101', prs=[4100, 4101]), does=['merges', 'work']), dict(part('send the pictures of #4100 to the client', prs=[4100]), does=['writes']),
                                    dict(part('fix #4100 then merge it', prs=[4100]), does=['merges', 'work'])])
-    check([(stored(root)[f'{second}-{n}'].get('task'), stored(root)[f'{second}-{n}'].get('unsure')) for n in range(1, 6)] == [(None, True), (None, True), (None, None), (None, True), (None, True)], 'the lead hears of all but the merge, which has its own list')
+    check([(stored(root)[f'{second}-{n}'].get('task'), stored(root)[f'{second}-{n}'].get('judge'), stored(root)[f'{second}-{n}'].get('brings')) for n in range(1, 6)] == [
+        (None, 'maybe a blue menu', []), (None, 'send it to the team', ['writes']), (None, None, None), (None, 'send the pictures of #4100 to the client', ['writes']), (None, 'fix #4100 then merge it', ['merges'])],
+        'its lead judges all but the merge, which has its own list')
     check(ob.only_typed(stored(root)[f'{second}-1']) and ob.main(['block', f'{second}-1', 'builds the menu', '--owner', 'box/t9', '--root', str(root)]) in (0, None)
           and not ob.only_typed(stored(root)[f'{second}-1']), 'a next step hands it out')
 

@@ -305,6 +305,34 @@ def test_an_ended_watch_leaves_and_an_outage_is_told_once():
             check(len(said.call_args[0][3])==want,f'nothing read at all is one line, a missing part is its own: {said.call_args}')
 
 
+def test_what_a_failing_pass_says_is_kept_for_the_health_check():
+    # 31 Dec 2026: the pass that lists what he types threw its errors away, so a broken one showed nowhere.
+    import time
+    from unittest import mock
+    import machine_allocator
+    import scheduled_tasks as wake_engine
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root,log=Path(d).resolve(),Path(d)/'pass.log'
+        machine_allocator.event_session(root,'sid')[1].mkdir(parents=True)
+        for text in ('','Traceback (most recent call last):\n  File "x"\nValueError: no such place\n','priorities: Away: down\n'):
+            def begins(cmd,stderr=None,**_):
+                stderr.write(text.encode())
+                return mock.Mock(communicate=mock.Mock(return_value=(b'',b'')))
+            with mock.patch.object(wake_engine.subprocess,'Popen',side_effect=begins), mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'PASS_LOG',log), \
+                 mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context'):
+                wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['fleet'],epoch=0,interval_s=300),300)
+        kept=[line.split(' ',1) for line in log.read_text().splitlines()]
+        check([k[1] for k in kept]==['ValueError: no such place','priorities: Away: down'],f'the last line of each pass that said something: {kept}')
+        import config_health
+        check(all(abs(config_health._epoch(k[0])-time.time())<60 for k in kept),'with a time the health check reads')
+        spec=dict(next(s for s in config_health.LOG_OUTCOMES if 'ask_audit' in s['part']),log=log)
+        with mock.patch.object(config_health,'LOG_OUTCOMES',[spec]):
+            named=lambda: [f['why'] for f in config_health.outcome_findings() if f['part']==spec['part']]
+            check(named()==[],'two failures are none to tell')
+            log.write_text(log.read_text()*11)
+            check(len(named())==1 and '22 failures in 1 h' in named()[0],f'a pass that keeps failing is a broken part: {named()}')
+
+
 def test_a_calm_server_beside_waiting_work_is_told_once():
     # 28 Dec 2026: two servers stood at 7 and 1 percent for half an hour beside named work and nothing said so.
     import time
@@ -572,6 +600,7 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
 
 test_shared_clock_routes_eligible_work_to_verified_secondary()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
+test_what_a_failing_pass_says_is_kept_for_the_health_check()
 test_a_calm_server_beside_waiting_work_is_told_once()
 test_each_repository_is_read_first_in_turn()
 test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads()

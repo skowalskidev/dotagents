@@ -7181,7 +7181,8 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
             append_locked(root, dict(kept, t='open', ts=whole['ts'], id=f'{ident}-{n}', part=n, item=scrub(said, limit=len(said)), kind_of=p['type'],
                                      tells=p['type'] == 'question' or bool(p.get('tells')), pr=str(p['prs'][0]) if bare else '',
                                      **({'unlisted': True} if p.get('unlisted') else {}), **({'first': True} if p.get('first') else {}), **({'names': p['prs'][:5]} if task or p.get('first') else {}),
-                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'unsure': True} if hears else {})))
+                                     **({'task': scrub(p.get('ask') or said, limit=200)} if task else {'judge': scrub(p.get('ask') or said, limit=200), 'brings': [b for b in brings if b != 'work']} if hears and does
+                                        else {'unsure': True} if hears else {})))
         why = {'read': True} if read else {'unread': 'longer than the model reads at once' if len(whole['item']) > BATCH_CHARS else NO_ANSWER}
         append_locked(root, dict(t='parts', id=ident, parts=len(parts), ts=_now(now), **({'stays': True} if stays else {}), **({} if parts else why),
                                  **({'again': again} if again else {})))
