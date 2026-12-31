@@ -765,6 +765,8 @@ had no change for `STACK_HELD_QUIET_MIN` (120 min) and no keep marker, so a done
 Docker VM memory and CPU. Stop the stack and run `stack-release`. The watchdog only names it; the sweep
 never stops a live owner's stack (the fix for a done session's android stack left running beside two
 live ones while the watchdog said clear, 2026-12-03).
+DON'T quit Docker Desktop to tidy up: take your own containers down and leave the app running. It takes a quit from a script for a crash and leaves
+an error window whose "Reset to factory defaults" deletes every image and volume (one press did, 2026-12-31).
 
 DO stop a stack the machine's lease file holds only as its holder (`stack-release`) or through the
 machine's own engine once it proves the holder ended. Ownership comes from the lease record, never from a
@@ -863,7 +865,8 @@ copies beside worker reports whose commit's work is finished (`src-<commit>`; th
 refs at a MERGED or CLOSED PR head, PR evidence media whose PR merged or closed, or that the open PR's body already carries, a lock whose recorded owner pid is gone, empty `session-env` dirs, per-session config state, simulators a session left unused for 6 hours (`references/ios-simulator.md`
 § One warmed agent device) and idle rebuildable Docker data. Its `docker_sweep` docstring is the one
 Docker cleanup policy: unused anonymous volumes, build cache unused 7 days, images no sweep saw in
-use for 7 days (never the newest tag per Supabase stack repository), and in every sweep the stack volumes whose folder is gone; never
+use for 7 days (never the newest tag per Supabase stack repository), and in every sweep the stack volumes whose folder is gone; `touch -t` a later time on
+`state/session-reaper/docker.stamp` holds all of it until then; never
 `system prune -a --volumes`, so the next stack start downloads nothing. A session's own
 leftovers wait for `bin/session_learning.py covered <sid>` (`references/session-performance.md` § End-of-session learning); a worktree
 does not, its ledger is copied out first. `sweep --repo <root> --dry-run` prints
