@@ -281,6 +281,134 @@ class PromptBudget(unittest.TestCase):
         self.assertEqual(prompt_hook._take(folder), "")
         self.assertFalse(any(b"Synthetic prompt" in p.read_bytes() for p in folder.iterdir() if p.is_file()))
 
+    def test_a_line_counts_as_told_only_once_it_is_saved(self):
+        """Marked before that, 17 of 63 lines never reached their chat (31 Dec 2026)."""
+        import obligations
+        chat, folder = self.payload['session_id'], prompt_hook._directory('lines', self.payload)
+        gives = ("import sys, time; sys.path.insert(0, %r); import obligations as o\n"
+                 "print(o.quiet_context(%r, %r, 'ledger', ['gate open']), o.pending_context(%r, %r), sep='\\n', flush=True)\n"
+                 % (str(Path(__file__).parent), str(self.home), chat, str(self.home), chat))
+
+        def one_pass(then='', budget=10, **patched):
+            with patch.multiple(prompt_hook, **(patched or dict(SAVE_PATIENCE=0))):
+                prompt_hook.deferred_context('lines', self.payload, [sys.executable, '-c', gives + then], budget=budget)
+            deadline, lock = time.monotonic() + 15, None
+            while lock is None and time.monotonic() < deadline:  # the pass holds it until it has ended
+                time.sleep(.02)
+                lock = prompt_hook._locked(folder / 'worker.lock')
+            self.assertIsNotNone(lock, 'the pass did not end')
+            os.close(lock)
+            self.assertEqual(list(folder.glob('offered-*')), [])
+
+        def shown():
+            return prompt_hook._text(prompt_hook._take(folder)).splitlines()
+
+        with patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=str(self.home / 'quiet')):
+            obligations.queue_context(self.home, chat, 'fleet', ['a machine is full'])
+            one_pass('time.sleep(60)', budget=1)
+            self.assertEqual(shown(), [], 'ended at its time limit')
+            held = prompt_hook._locked(folder / 'context.lock')
+            one_pass()
+            os.close(held)
+            self.assertEqual(shown(), [], 'its file was taken')
+            with patch.object(obligations, 'mark_told', side_effect=SystemExit):
+                one_pass()  # ended between the save and the mark
+                one_pass()
+            self.assertEqual(shown(), ['gate open', 'a machine is full'], 'each line once in one message')
+            one_pass()
+            self.assertEqual(shown(), ['gate open', 'a machine is full'], 'not marked, so it comes again')
+            one_pass()
+            self.assertEqual(shown(), [], 'told')
+            # The count that shows a loss in real use: one line stands in the chat, one waits for its next message, one never came.
+            transcript = self.home / '.claude/projects/fixture' / (chat + '.jsonl')
+            transcript.parent.mkdir(parents=True)
+            transcript.write_text(json.dumps(dict(cwd=str(self.home), attachment=dict(
+                type='hook_additional_context', content=['gate open'])), separators=(',', ':')) + '\n')
+            with patch.object(obligations, '_root', return_value=self.home):
+                obligations.queue_context(self.home, chat, 'fleet', ['a second machine is full'])
+                obligations.quiet_context(self.home, chat, 'landing', ['never came'])
+                self.assertEqual(obligations.told_lines(1), (3, 1, 1, 0, {chat[:8]: 1}))
+
+    def test_a_list_too_long_for_one_message_is_counted(self):
+        """381 KB for one chat were dropped whole and marked as told (31 Dec 2026)."""
+        import obligations
+        rows = {str(n): f'{n} ' + 'x' * 50 for n in range(10)}
+
+        def said():
+            return obligations.quiet_context(self.home, 'fixture', 'rows', list(rows.items()), rest='the list').splitlines()
+
+        with patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=str(self.home / 'quiet')), patch.object(obligations, 'SAID_AT_ONCE', 220):
+            self.assertEqual(said(), [rows[str(n)] for n in range(4)] + ['and 6 more rows, `the list` lists them'])
+            self.assertEqual(said(), [], 'neither the rows bit by bit nor the number again')
+            rows['7'] = 'its date moved'
+            self.assertEqual(said(), ['its date moved'], 'a counted row whose text changes')
+            now = time.time()
+            with patch('time.time', return_value=now + 86401):
+                self.assertEqual(said(), ['and 5 more rows, `the list` lists them'], 'the number once a day')
+            for n in (4, 5, 6, 8, 9):
+                del rows[str(n)]
+            self.assertEqual(said(), [])
+            self.assertEqual(list((self.home / 'quiet').rglob('*.counted')), [])
+            # A sender without such a command: a merge word that lapsed is never a number, it comes with the next message.
+            rows = {str(n): f'{n} ' + 'x' * 50 for n in range(10)}
+            said_all = [obligations.quiet_context(self.home, 'fixture', 'decisions', list(rows.items())).splitlines() for _ in range(4)]
+            self.assertEqual([len(part) for part in said_all], [4, 4, 2, 0])
+            self.assertEqual(sum(said_all, []), list(rows.values()))
+
+    def test_one_message_never_outgrows_what_the_host_shows(self):
+        """Past 10,000 characters the chat gets a preview of 2,000 and a file nobody is asked to read."""
+        folder, lines = prompt_hook._directory('advisory-bundle', self.payload), [f'{n} ' + 'y' * 480 for n in range(40)]
+        prompt_hook._save(folder, '\n'.join(lines[:30]))
+        prompt_hook._save(folder, '\n'.join(lines[30:]))
+        came = []
+        with patch.object(prompt_hook, 'catalog', return_value=[]), patch.object(prompt_hook, 'deferred_context', lambda *a, **k: ''):
+            for _ in range(5):
+                text = prompt_hook._text(prompt_hook.dispatch(self.payload))
+                self.assertLessEqual(len(text), prompt_hook.CONTEXT_ROOM)
+                came.append([line for line in text.split('\n') if line in lines])
+        self.assertEqual(sum(came, []), lines)
+        self.assertGreater(len(came[0]), 10)
+        self.assertEqual(prompt_hook._cut('z' * 20000, prompt_hook.CONTEXT_ROOM)[0], 'z' * prompt_hook.CONTEXT_ROOM)
+
+    def test_a_full_message_takes_nothing_more(self):
+        """A text of exactly the room left less than none, and the next one was cut from its far end: 25,990 characters more."""
+        folder, rest = prompt_hook._directory('advisory-bundle', self.payload), 'a\n' * 13000
+        for size in (99, 100, 101):
+            with self.subTest(size=size):
+                prompt_hook._write_pending(folder, ['b' * 40 + '\n' + 'b' * (size - 41), rest])
+                first = prompt_hook._text(prompt_hook._take(folder, 100))
+                self.assertEqual((len(first), first.count('a')), (40 if size == 101 else size, 0))
+                left = json.loads((folder / 'context').read_text())
+                self.assertEqual([len(text) for text in left], ([60] if size == 101 else []) + [len(rest)])
+        for room in (0, -1, -2):
+            self.assertEqual(prompt_hook._cut(rest, room), ('', rest))
+
+    def test_what_waits_has_a_bound(self):
+        """No message comes for hours and the passes go on: past two messages' worth a line stays untold and comes later."""
+        folder, note = prompt_hook._directory('advisory-bundle', self.payload), [dict(lines=['new'])]
+        prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM, 'v' * (prompt_hook.CONTEXT_ROOM - 1)])
+        self.assertTrue(prompt_hook._save(folder, 'new', note))
+        prompt_hook._write_pending(folder, ['w' * prompt_hook.CONTEXT_ROOM] * 2)
+        self.assertFalse(prompt_hook._save(folder, 'new\na notice nobody says again', note))
+        self.assertTrue(prompt_hook._save(folder, 'another one'))
+        self.assertTrue(prompt_hook._save(folder, 'another one\n'))
+        self.assertEqual(json.loads((folder / 'context').read_text())[2:], ['a notice nobody says again', 'another one'])
+
+    def test_a_handler_ended_at_its_limit_gave_nothing_out(self):
+        import obligations
+        chat, offered = self.payload['session_id'], self.home / 'offered'
+        offered.mkdir()
+        said = 'cd %s && %s -c "import obligations as o; print(o.quiet_context(%r, %r, \'{0}\', [\'{0}\']), flush=True)"{1}' % (
+            Path(__file__).parent, sys.executable, str(self.home), chat)
+        env = dict(AGENT_QUIET_CONTEXT_STATE=str(self.home / 'quiet'), AGENT_PROMPT_OFFERED=str(offered), AGENT_PROMPT_CHAT=chat)
+        with patch.dict(os.environ, env):
+            self.assertEqual(prompt_hook._invoke(dict(command=said.format('spoke', '')), self.payload, 10), 'spoke')
+            self.assertEqual(prompt_hook._invoke(dict(command=said.format('slow', '; sleep 60')), self.payload, 1.5), '')
+            self.assertEqual([note['lines'] for note in obligations.offered(offered)], [['spoke']])
+            # A chat that such a pass started keeps the variables, and hands its own lines over itself.
+            self.assertEqual(obligations.quiet_context(self.home, 'another chat', 'ledger', ['x']), 'x')
+            self.assertEqual(obligations.quiet_context(self.home, 'another chat', 'ledger', ['x']), '')
+
     def test_quota_notice_does_not_consume_other_prompt_context(self):
         bundle = prompt_hook._directory('advisory-bundle',self.payload)
         quota = prompt_hook._directory('quota-post',self.payload)
