@@ -2076,7 +2076,7 @@ with tempfile.TemporaryDirectory() as tmp:
               "a future native frame crossing the right edge is read to its end")
         trace.write_bytes(frame(user) + prefix + frame(dict(user, origin={"kind":"peer"}))
                           + frame(dict(user, message={"content":[{"type":"tool_result","content":caption}]})))
-        check(intake.native_match(dict(record, offset=trace.stat().st_size)) is None,
+        check(not intake.native_match(dict(record, offset=trace.stat().st_size)),
               "older matching text and nearby peer or tool records cannot recover a human input")
         # Simulate termination after the durable write but before acknowledging its pointer.
         ask = "Do not duplicate the committed input"

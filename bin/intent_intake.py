@@ -389,7 +389,7 @@ def copy_waiting(sid):
             continue
 
 
-def fast_submit(payload, *, pending=None, record=None, locate=location):
+def fast_submit(payload, *, pending=None, record=None, locate=None):
     """Return native context text, or None to dispatch the original command unchanged."""
     if os.environ.get("AGENT_INTENT_LEDGER") == "off" or os.environ.get("AGENT_DELEGATED_WORKER") == "1" or os.environ.get("AGENT_SESSION_RESUMED") == "1":
         return ""
@@ -433,7 +433,7 @@ def fast_submit(payload, *, pending=None, record=None, locate=location):
         return None
     try:
         pattern, header = ledger_format()
-        where = locate(payload.get("cwd"), sid, state)
+        where = (locate or location)(payload.get("cwd"), sid, state)
         if where is None:
             if pending is not None and not legacy:
                 (state / (sid + ".unrecorded")).touch()
