@@ -4567,13 +4567,14 @@ class FleetEventHooks(unittest.TestCase):
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round), \
              mock.patch.object(alloc, 'ROUND_GAP_S', .6):
             self.enable()
+            began = time.monotonic()  # the gap counts from the first round's mark, and on a slow machine that round itself starts later
             self.drain()
             for n in range(5):
                 alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
             self.drain()
             self.assertEqual(len(rounds), 2, 'five small events, one round')
             self.assertEqual(rounds[1][1], alloc.event_key(dict(self.payload, tool_use_id='4')), 'the last one is not lost')
-            self.assertGreaterEqual(rounds[1][0] - rounds[0][0], .55)
+            self.assertGreaterEqual(rounds[1][0] - began, .55)
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round):
             alloc.trigger_event(dict(self.payload, tool_use_id='small'))  # the gap is three minutes here
             waiting = threading.Thread(target=self.drain)
