@@ -715,6 +715,8 @@ worktree or change the live checkout to make a fixture pass.
    the home machine (IPv4, and IPv6 when the box has a global address) times out; a container still
    reaches the internet; `docker rm -f fwprobe` after. SSH over the public address, Tailscale, Herdr
    (`hc exec`) and any running stack still answer.
+   A Mac has no such rule, and its owner's firewall can be off: its virtual machine binds each port to 127.0.0.1 (`dotfiles/mac-worker-userspace.sh`). The same probe there:
+   from another machine nothing answers, on the Mac itself it does, and `lsof -nP -iTCP -sTCP:LISTEN -a -u <user>` shows no `*:` from `ssh` or `limactl`.
 7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
    step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
    A message and a task from the box arrive in seconds.
