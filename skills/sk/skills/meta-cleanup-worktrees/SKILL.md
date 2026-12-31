@@ -263,6 +263,7 @@ its inventory; an earlier yes never covers a different path or newly created wor
 
 For each confirmed-removable worktree or proven abandoned filesystem residue:
 
+- For a registered worktree, first run `python3 ~/.agents/bin/record_sync.py run <path>`: it sends the work rows written there to the database. Exit 1 keeps the worktree.
 - For a registered worktree, use `git worktree remove <path>` without `--force`.
   Allow minutes for `node_modules` deletion; monitor completion rather than impose a short timeout.
   If interrupted, retain the saved inventory and recheck the gate. A `prunable` entry is not permission
