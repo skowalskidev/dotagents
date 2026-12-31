@@ -6,6 +6,7 @@ https://docs.python.org/3/library/getpass.html
 GitHub CLI uses an interactive secret prompt: https://cli.github.com/manual/gh_secret_set
 
 Usage: python3 /absolute/path/to/set_secret.py [--on machine] /absolute/secret.env KEY prefix [KEY2 prefix2 ...]
+       python3 ~/.agents/bin/set_secret.py --missing    every key this project's routes name and this machine lacks, in one sitting
 The file is absolute or starts with ~/. A value is accepted only at the hidden terminal prompt, never as an argument or clipboard read.
 --on starts this same program there in a terminal of its own, so the value is typed into that machine and touches no file and no argument here.
 """
@@ -35,6 +36,8 @@ class Arguments(argparse.ArgumentParser):
 
 def target_path(text):
     path=Path(text).expanduser()
+    if path.is_relative_to(Path.home()/'.config'):
+        path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
     if not path.is_absolute() or not path.parent.is_dir():
         raise Invalid('Use an absolute target file in an existing directory.')
     path=path.parent.resolve()/path.name
@@ -47,6 +50,10 @@ def target_path(text):
     repo=subprocess.run(['git','-C',str(path.parent),'rev-parse','--show-toplevel'],capture_output=True,text=True,env=env,timeout=5)
     if repo.returncode==0:
         root=repo.stdout.strip()
+        own,shared=subprocess.run(['git','-C',root,'rev-parse','--path-format=absolute','--git-dir','--git-common-dir'],
+                                  capture_output=True,text=True,env=env,timeout=5).stdout.split('\n')[:2]
+        if own!=shared:  # 29 Dec 2026: his test key stood in one and went with it, and he had to make another
+            raise Invalid('A worktree ends with its work, and the key with it. Save it as ~/.config/<project>/<name>.env.')
         tracked=subprocess.run(['git','--literal-pathspecs','-C',root,'ls-files','--error-unmatch','--',str(path)],capture_output=True,env=env,timeout=5)
         ignored=subprocess.run(['git','-C',root,'check-ignore','-q','--',str(path)],capture_output=True,env=env,timeout=5)
         if tracked.returncode != 1 or ignored.returncode != 0:
@@ -60,6 +67,64 @@ def read_secret(key='value'):
     with warnings.catch_warnings():
         warnings.simplefilter('error',getpass.GetPassWarning)
         return getpass.getpass(f'Paste {key} (hidden): ')
+
+
+def once(value,prefix):
+    """The value itself when it was pasted two or three times over: 328 characters stood where 164 belong (31 Dec 2026)."""
+    parts=[value[:len(value)//n] for n in (2,3) if value and value==value[:len(value)//n]*n]
+    return next((part for part in parts if part.startswith(prefix) and len(part)>len(prefix)),value)
+
+
+def take(path,key,prefix):
+    """Ask for one value until it fits, and save it; a key that a route names gets its end too."""
+    for last in (False,False,True):  # a wrong paste costs one more paste, not another run
+        value=read_secret(key)
+        one=once(value,prefix)
+        try:
+            save(path,key,prefix,one)
+            break
+        except Invalid as error:
+            if last or not value:
+                raise
+            print(f'{error} {key} starts with {prefix}',file=sys.stderr)
+    print(f'saved {key} ({len(one)} chars)'+(', once: it was pasted more than once' if one!=value else ''))
+
+
+def note_ends(path,keys):
+    """Ask once when the new keys end, for the daily look that asks for the next one a week ahead (login_ends.py)."""
+    import connector_registry as registry
+    try:
+        routes=[row for row in registry.local_keys() if row['path'].resolve()==path and set(row['var'])&set(keys)]
+        if not routes:
+            return
+        said=input('It ends on (YYYY-MM-DD, empty when it never does): ').strip()
+        stamp=registry.now_utc().replace(microsecond=0)
+        ends=registry.expiry_stamp(stamp,said)
+        for row in routes:
+            registry.write_note(row['root'],row['name'],'ok',{'at':stamp.isoformat().replace('+00:00','Z'),'by':'human','project':'','note':'new key saved',
+                                                             **({'expiresAt':ends} if ends else {})},new_key=True)
+    except (OSError,registry.RegistryError) as why:
+        print(f'The key is saved; its end is not on record ({type(why).__name__}).',file=sys.stderr)
+
+
+def missing():
+    """One sitting: every key of this folder's routes that this machine lacks. One without a known start is named with its steps."""
+    import connector_registry as registry
+    lacks=[row for row in registry.local_keys(Path.cwd()) if not row['here']]
+    asked=set()
+    for row in lacks:
+        if len(row['prefix'])!=len(row['var']) or not row['var']:
+            print(f"{row['name']}: "+' '.join(row['steps']))
+            continue
+        path=target_path(str(row['path']))
+        new=[(key,start) for key,start in zip(row['var'],row['prefix']) if (path,key) not in asked]
+        for key,start in new:
+            print(f"{row['name']}: "+' '.join(row['steps'][:1]))
+            take(path,key,start)
+            asked.add((path,key))
+        if new:
+            note_ends(path,[key for key,_ in new])
+    print(f'{len(asked)} saved' if lacks else 'Nothing is missing here.')
 
 
 def save(path,key,prefix,value):
@@ -114,29 +179,24 @@ def there(machine,words):
 def main(argv=None):
     ap=Arguments(description=__doc__.splitlines()[0])
     ap.add_argument('--on',help='a machine of the register; the value is typed into it')
-    ap.add_argument('file',help='absolute existing secret home or ignored local env file, or one that starts with ~/')
-    ap.add_argument('pairs',nargs='+',metavar='KEY prefix',help='environment variable name and expected public prefix, never the secret value')
+    ap.add_argument('--missing',action='store_true',help="every key this project's routes name and this machine lacks")
+    ap.add_argument('file',nargs='?',help='absolute existing secret home or ignored local env file, or one that starts with ~/')
+    ap.add_argument('pairs',nargs='*',metavar='KEY prefix',help='environment variable name and expected public prefix, never the secret value')
     args=ap.parse_args(argv)
     pairs=list(zip(args.pairs[::2],args.pairs[1::2]))
-    value=None
     try:
-        if len(args.pairs)%2 or any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',key) or not re.fullmatch(r'[A-Za-z0-9._-]{1,24}',prefix) for key,prefix in pairs):
+        if bool(args.file and args.pairs)==args.missing or args.missing and args.on or len(args.pairs)%2 or any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',key) or not re.fullmatch(r'[A-Za-z0-9._-]{1,24}',prefix) for key,prefix in pairs):
             raise Invalid('Use a valid variable name and a nonempty public prefix for each value.')
         if args.on:
             home=str(Path.home())+'/'  # his shell already wrote ~/ out as this machine's home
             return there(args.on,['~/'+args.file.removeprefix(home) if args.file.startswith(home) else args.file,*args.pairs])
+        if args.missing:
+            missing()
+            return 0
         path=target_path(args.file)
         for key,prefix in pairs:
-            for last in (False,False,True):  # a wrong paste costs one more paste, not another run
-                value=read_secret(key)
-                try:
-                    save(path,key,prefix,value)
-                    break
-                except Invalid as error:
-                    if last or not value:
-                        raise
-                    print(f'{error} {key} starts with {prefix}',file=sys.stderr)
-            print(f'saved {key} ({len(value)} chars)')
+            take(path,key,prefix)
+        note_ends(path,[key for key,_ in pairs])
         return 0
     except Invalid as error:
         print(str(error),file=sys.stderr)
@@ -145,8 +205,6 @@ def main(argv=None):
     except Exception:
         # Exception text can contain an old or new value (e.g. a codec error); never print it.
         print('Not saved: hidden input or the target file is unavailable.',file=sys.stderr)
-    finally:
-        value=None  # No exported shell variable or persistent value survives this helper process.
     return 1
 
 

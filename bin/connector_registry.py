@@ -296,6 +296,9 @@ def validate_secret(route):
     names = [names] if isinstance(names, str) else names
     if not isinstance(names, list) or not all(isinstance(n, str) and VAR_NAME.match(n) for n in names):
         raise RegistryError(where + '.var must be variable names, never a value')
+    starts = as_list(secret.get('prefix'))
+    if starts and (len(starts) != len(names) or not all(isinstance(start, str) and start for start in starts)):
+        raise RegistryError(where + '.prefix needs the public start of the value, one for each var')
 
 
 def as_list(value):
@@ -1434,16 +1437,46 @@ def record(provider, route_id, outcome, cwd, reason='', by='', remote=None, iden
         note['note'] = clean_note(reason)
     if stop:
         note['expiresAt'] = stop
+    return write_note(root, provider + '/' + route_id, outcome, note)
+
+
+def write_note(root, name, outcome, note, new_key=False):
+    """Keep a route's outcome. A known end outlives the next success, which knows none: 0 of 16 keys had one on record (31 Dec 2026)."""
     path = root['path'] / HEALTH
     with locked(path):
         try:
             health = json.loads(path.read_text())
         except (OSError, ValueError):
             health = {}
-        entry = health.setdefault(provider + '/' + route_id, {})
+        entry = health.setdefault(name, {})
+        known = (entry.get('lastSuccess') or {}).get('expiresAt', '')
+        if outcome == 'ok' and not new_key and known > note['at'] and 'expiresAt' not in note:
+            note = {**note, 'expiresAt': known}
         entry['lastSuccess' if outcome == 'ok' else 'lastFailure'] = note
         write_json(path, health)
     return note
+
+
+def local_keys(cwd=None):
+    """Every key that a route keeps in a file of this machine, as {name, root, path, var, prefix, here, worked, ends, steps}; CWD: of its boundary
+    alone. No value leaves this function. A write key that is made for one write and removed after it is none of them."""
+    identity = read_identity()
+    boundary = session_boundary(origin(cwd), identity, cwd) if cwd else ''
+    for root in load_all(identity):
+        if boundary and not in_session(root, boundary):
+            continue
+        for route in flat_routes(root):
+            secret = secret_location(route)
+            if not secret or secret['store'] != 'local' or route.get('enabledOnDemand'):
+                continue
+            try:
+                here = bool(read_env_file(secret['path'], secret['var'])) if secret['var'] else expand(secret['path']).exists()
+            except (OSError, ValueError, RegistryError):
+                here = False
+            name = route['provider'] + '/' + route['route']
+            worked = (root['health'].get(name) or {}).get('lastSuccess') or {}
+            yield {'name': name, 'root': root, 'path': expand(secret['path']), 'var': secret['var'], 'here': here, 'worked': worked.get('at', ''),
+                   'prefix': as_list(route['secret'].get('prefix')), 'ends': worked.get('expiresAt', ''), 'steps': (route.get('auth') or {}).get('steps') or []}
 
 
 @contextlib.contextmanager
