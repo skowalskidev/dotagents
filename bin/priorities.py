@@ -82,6 +82,23 @@ def asked():
     return out
 
 
+def in_work(rows):
+    """The rows as he sees them: one of his asks whose lead wrote its next step, or whose pull request has ended, has somebody. For the eye alone: the
+    look that hands out work reads the rows as they are. 31 Dec 2026: the load balancer, in work all day, stood there as if nobody had it."""
+    steps, open_ones = {}, {(r["project"], r["ref"]) for r in rows}
+    for file in (db.waiting_room("_all") / "enlisted").glob("*.asks"):
+        with contextlib.suppress(OSError, ValueError, KeyError):
+            kept = json.loads(file.read_text(encoding="utf-8"))
+            steps.update({(kept["project"], ref): step for ref, step in kept["steps"].items()})
+    def seen(row):
+        if not by_words(row) or row["waits_for"] not in ("", NOBODY):
+            return row
+        ended = re.fullmatch(r"#\d+", row["parent"] or "") and (row["project"], row["parent"]) not in open_ones
+        step = steps.get((row["project"], row["ref"])) or (f"{row['parent']} is merged or closed, its lead looks whether this is live" if ended else "")
+        return {**row, "waits_for": "", "step": f"in work: {step}"} if step else row
+    return [*map(seen, rows)]
+
+
 def still(row):
     return f"{row['asks']} of your messages still open" if row["asks"] else ""
 
@@ -205,7 +222,7 @@ def reason(row, now):
     out += [", ".join(filter(None, (f"{row['hours_left']:g} h left" if row["hours_left"] else "", by_when(row, now) or "no time yet")))]
     if waits(row):
         out.append(("your choice: " if row["pick"] == "his" else "waits for ") + waits(row))
-    out += [who_put(row), row["waits_for"] == NOBODY and NOBODY, still(row)]
+    out += [who_put(row), row["waits_for"] == NOBODY and NOBODY, row.get("step"), still(row)]
     return " ".join(overview.stop(part[0].upper() + part[1:]) for part in out if part)
 
 
@@ -221,7 +238,7 @@ def shortly(row, now):
     money = f"${row['usd_week']:,.0f} a week{each}" + (" (guess)" if row["worth"] == "guess" else "") if row["usd_week"] else "no sales effect" if row["usd_week"] == 0 else worth(row).strip("*")
     after = [ref for ref in row["after"] if ref not in row["waits_for"]]
     out = money
-    for part in filter(None, (by_when(row, now), who_put(row), row["waits_for"] == NOBODY and NOBODY, waits(row) and ("your choice: " if row["pick"] == "his" else "waits for ") + waits(row), after and "after " + ", ".join(after),
+    for part in filter(None, (by_when(row, now), row.get("step"), who_put(row), row["waits_for"] == NOBODY and NOBODY, waits(row) and ("your choice: " if row["pick"] == "his" else "waits for ") + waits(row), after and "after " + ", ".join(after),
                               row["hours_left"] and f"{row['hours_left']:g} h left")):
         room = REASON - len(out) - 2
         if len(part) <= room or room >= 25:
@@ -271,7 +288,7 @@ def page(rows, now):
 
 def show(cwd, top=10, now=None):
     now = now or dt.datetime.now(dt.timezone.utc)
-    rows = read(cwd)
+    rows = in_work(read(cwd))
     path = overview.page_file(["priorities", *overview.profiles_for(cwd)])
     atomic_file.write_text(path, page(rows, now), mode=0o600)
     return reply(rows, now, top, str(path))
@@ -655,7 +672,8 @@ def _enlist(root, done):
     asks = obligations.ours(obligations.store_state(root)[0].values())
     with contextlib.suppress(ValueError):  # a folder without an origin has no pull requests
         atomic_file.write_text(note(root, "asks"), json.dumps({"project": record_sync.project(root), "asks": {
-            n: len(obligations.typed_times(some)) for n, some in obligations.still_open(asks).items()}}), mode=0o600)
+            n: len(obligations.typed_times(some)) for n, some in obligations.still_open(asks).items()}, "steps": {
+            f"ob {r['id']}": overview_live.kept(str(r["reason"]), db.profile_here(root), record_sync.me()) for r in asks if its_words(r) and r["state"] == "blocked" and r.get("reason")}}), mode=0o600)
     tasks = [r for r in asks if its_words(r) or r.get("first")]
     is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
     due = [r for r in is_open.values() if sent.get(r["id"]) is None or again and sent[r["id"]] == "no words yet"]

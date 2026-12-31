@@ -342,12 +342,21 @@ class WhatHeTypes(unittest.TestCase):
         self.assertEqual((len(asked), state()), (2, ["listed"] * 3))
 
     def test_the_pass_that_reads_his_asks_leaves_their_number_by_pull_request(self):
-        for n, prs in enumerate(("#12", "#12 #34")):
-            self.ob.append_locked(str(self.root), dict(t="block", id=self.types(n * 90, f"make the page {n}", "work"), ts=self.at + 200, evidence="", reason=f"Built. Carried by PR {prs}, row p1."))
+        pages = [self.types(n * 90, f"make the page {n}", "work") for n in range(2)]
+        for ident, prs in zip(pages, ("#12", "#12 #34")):
+            self.ob.append_locked(str(self.root), dict(t="block", id=ident, ts=self.at + 200, evidence="", reason=f"Built. Carried by PR {prs}, row p1."))
         pr.enlist(self.root)
         self.assertEqual(pr.asked(), {("o/r", "#12"): 2, ("o/r", "#34"): 1})
         with mock.patch.object(self.ob, "store_state", side_effect=AssertionError("read again")):
             self.assertEqual((pr.enlist(self.root), pr.asked()[("o/r", "#12")]), ("", 2))
+        # What he sees of a row: its lead wrote a step, or its pull request has ended, so somebody has it.
+        mine = self.types(300, "make page 3 about #77", "work")
+        built = {"project": "o/r", "ref": f"ob {pages[0]}", "parent": None, "waits_for": pr.NOBODY}
+        other, merged = {**built, "ref": f"ob {mine}"}, {**built, "ref": f"ob {mine}", "parent": "#77"}
+        has, none, ended, opened = (pr.in_work([one, *more])[0] for one, more in ((built, []), (other, []), (merged, []), (merged, [{**built, "ref": "#77", "waits_for": "x"}])))
+        self.assertEqual((has["step"], has["waits_for"]), ("in work: Built. Carried by PR #12, row p1.", ""))
+        self.assertEqual((none, opened), (other, merged), "nobody has it")
+        self.assertIn("#77 is merged or closed", ended["step"])
 
     def test_the_same_words_twice_give_one_command_and_name_their_twin(self):
         one, two = self.types(0, "fix the login page", "work"), self.types(90, "Fix the login page", "work")

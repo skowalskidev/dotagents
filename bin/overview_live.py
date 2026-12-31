@@ -30,6 +30,9 @@ import typed_messages  # noqa: E402
 
 ROW_S = 30  # Claude Code writes the chat's row some seconds after the hooks end
 BACK_S, GIVE_UP_S = 2 * 86400, 3600  # a saved prompt whose chat never held it as his is no message of his
+# One reply he can give: `merge 12`, bold when it is our pick, with what it does behind it as "= ..." or "(...)". No command and no path.
+REPLY = re.compile(r"(\*\*)?`((?=[^`]*[a-z])[a-z0-9#' ,-]{2,60})`(?:\*\*)?(?:\s*=\s*([^;|.\n]+)|\s*\(([^)|\n]+)\))?", re.I)
+PICTURE = re.compile(r"\[([^\]\n]*)\]\(((?:/|~/|https://)[^)\s]+\.(?:png|jpe?g|webp|gif|mp4|mov|webm)|https://github\.com/user-attachments/assets/[^)\s]+)\)", re.I)
 LINKED = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d", re.I)
 
 
@@ -134,6 +137,41 @@ def read(path, since):
             {overview.when(stamp) for stamp, _ in blocks})
 
 
+def asks(text):
+    """{pull request: (the question, its data)} of each row, step or paragraph of a reply that asks him about one pull request and gives him the
+    reply words in code marks, as in "Merge it? `merge 12` or `close 12`"; of the whole reply when it is about one alone. The bold one, the one under
+    or behind "my pick", or the only one is ours, and a picture linked beside it is what he decides from. The print of the status is made of these, so
+    it is not read."""
+    out, header, text = {}, [], re.sub(r"```.*?(?:```|\Z)", "", text, flags=re.S)
+    if "/overview/" in text:
+        return out
+    for part in re.split(r"\n\s*\n|\n(?=\s*(?:\||[-*\u2022]\s|\d+[.)]\s))", text):
+        cells = [c.strip() for c in part.strip().strip("|").split("|")] if part.lstrip().startswith("|") else []
+        header = cells and (header or cells)
+        out.update(ask_of(part, cells, header))
+    return out or ask_of(text)
+
+
+def ask_of(part, cells=(), header=()):
+    said = [m for n, m in enumerate(REPLY.finditer(part)) if n < 12]
+    named = {int(n) for m in said for n in re.findall(r"(?<!\d)\d{3,6}(?!\d)", m[2])}
+    looks = [{"name": m[1].strip("* ") or "the picture", "url": m[2]} for m in PICTURE.finditer(part)]
+    bare = lambda some: re.sub(r"\[([^\]\n]*)\]\([^)\s]*\)", r"\1", PICTURE.sub("", REPLY.sub("", some))).replace("*", "")  # noqa: E731
+    questions = re.findall(r"[^|?.!\n]*\?", bare(part))
+    if len(named) != 1 or not questions:
+        return {}
+    column = next((cells[n] for n, title in enumerate(header) if "pick" in title.lower() and n < len(cells)), "")
+    under = [m for m in REPLY.finditer(column)]
+    ours = next((m for m in said if m[1]), None) or next((m for m in said if re.search(r"\bpick\W{0,5}(?:is\W{0,3})?$", part[:m.start()], re.I)), None) or next(
+        (some[0] for some in (under, said) if len({m[2] for m in some}) == 1), None)
+    asked_in = bare(next((c for c in cells if "?" in bare(c)), ""))
+    why = cells[-1] if len(cells) > 3 and "`" not in cells[-1] else asked_in.rpartition("?")[2].strip(" ,;")
+    options = {m[2]: (m[3] or m[4] or "").strip() for m in reversed(said)}  # said twice: what the first one says it does
+    return {named.pop(): (" ".join(questions[-1].split()).lstrip("#-0123456789.) "), {
+        "options": [{"reply": reply, "effect": options[reply]} for reply in dict.fromkeys(m[2] for m in said)], "pick": ours[2] if ours else "",
+        **({"why": why} if why else {}), **({"look": looks} if looks else {})})}
+
+
 def facts(path, root, profile, project, said, ends, whole, sent, dictated=frozenset()):
     """[(profile, row)] of what is not in SENT: each message, and its answer once that is there."""
     import obligations
@@ -154,6 +192,13 @@ def facts(path, root, profile, project, said, ends, whole, sent, dictated=frozen
         if told and answer_of(own) not in sent:
             out.append((where, {"id": answer_of(own), "kind": "replied", "at": told[0].isoformat(), "prs": "{}", "reply_to": own,
                                 "words": kept(told[1], where, machine), **base}))
+    # What we asked him in a chat he types in is a question on the status until he answers or its lead looks again (the view shows open ones alone).
+    for at, text in ends if said and project else ():
+        for number, (question, data) in (asks(text) if at.timestamp() >= time.time() - BACK_S else {}).items():
+            own = ident(session, at, f"asked {number}")
+            if own not in sent and not record_sync.private(json.dumps(data, ensure_ascii=False), profile):
+                out.append((profile, {"id": own, "kind": "asked", "at": at.isoformat(), "project": project, "prs": "{" + str(number) + "}", "reply_to": ident(session, at, "reply"),
+                                      "words": kept(question, profile, machine), "session": session, "machine": machine, "data": json.dumps(data, ensure_ascii=False)}))
     return out
 
 

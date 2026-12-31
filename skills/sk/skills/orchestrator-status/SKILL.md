@@ -8,15 +8,22 @@ description: Hold the orchestrator role over all of Simon's Herdr sessions, loca
 Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Simon, a status or a question about his open PRs:
 
 1. Run `python3 ~/.agents/bin/overview.py` in the project's folder. It takes about a second and opens no chat.
-2. Make its print your reply, whole and unchanged: every open PR once, under merge, wait, your choice or close, the line to paste, the page.
-   Above it the first rows of `priorities.py --top 5` (done, in work with a time, blocked by what), then only what he asked besides, in a line or two. Below it each open question to him that has no PR, with its reply words
+2. Make its print your reply, whole, unchanged and first: each PR he can answer now as one question with our pick and its reply words, one line with
+   all our picks, what he answered already, then the rest. Simon, 2026-12-31: "questions and answers from for ones still need merging ...
+   /sk:orchestrator-status should display those and it still doesnt". Below it each open question to him that has no PR, with its reply words
    (the rows of `python3 ~/.agents/bin/obligations.py open` that `simon` owns; Simon, 2026-12-28: "the needs you section should not only
-   have things which have PRs"). DON'T rebuild, shorten or regroup it, and never write a PR list by hand.
+   have things which have PRs"), then the first rows of `priorities.py --top 5`, then what he asked besides, in a line or two. DON'T rebuild, shorten or
+   regroup it, and never write a PR list by hand.
 3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
-   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--rank money|member|inside]`
-   (`his` takes `--ask` and one `--option "<reply words> = <effect>"` each; `overview.py -h`). A new commit makes a pick old: pick again.
+   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--look <picture>] [--rank money|member|inside]`
+   (`his` takes `--ask`, one `--option "<reply words> = <effect>"` each and `--ours`; `overview.py -h`). While only the last tests or a reader run, it is a
+   `merge` with `--holds "<what is left>" --until`: he can answer already, and it goes in when that is done. A new commit makes a pick old: pick again.
+   A question about a look needs `--look`: one picture you opened, with today's screen and every option side by side (Simon, 2026-12-31: "Where is the
+   design? ... this skill should give me everything I need to do to decide"); without it the PR stands under what we owe, not under his questions.
+   A question you put to him in a reply (one row or paragraph per PR, a question mark, `merge 12` or `close 12` in code marks, our pick bold or in a "My pick"
+   column, the picture linked beside it) comes onto the status by itself.
 
-TEST: the reply of a status turn is the print of that turn's run, and each open PR of his stands in it once.
+TEST: the reply of a status turn opens with the print of that turn's run, and each open PR of his stands in it once.
 
 # Be the orchestrator
 

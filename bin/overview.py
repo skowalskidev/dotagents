@@ -5,13 +5,16 @@ which choice is his, which to close. No chat is opened and nobody writes a state
   overview.py                                    print the answer for the chat and write the page behind it
   overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>"] [--until 21:15]
               [--rank money|member|inside]
-              [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--head <sha>]
+              [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--look <picture>] [--head <sha>]
                                                  the recommendation of the lead who owns the pull request, for its newest commit
   overview.py about <id of his message> <n> ...  his message was about these, though he named no number (ids: the page, behind each message)
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
 
+First what he can answer now: a pick to merge, to close or `his`, and what a reply of ours asked him in a chat (bin/overview_live.py), newest first of the
+two. A merge pick with `--holds` asks him while the last tests still run. A question about a look
+stands there only with its picture (`--look`): one file that shows today's screen and every option side by side; without it the lead owes the picture. Then what he answered already, then the rest.
 Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
-One that changes a screen says whether its pictures and video show the newest version of that screen, and stands under Merge only when
+One that changes a screen says whether its pictures and video show the newest version of that screen, and is asked as a merge only when
 both do. When main changed one of its screens since, they are called older than today's app: that is told and holds nothing up, new ones come
 once, after his merge word. An order of his stands either way. Which files are screens: SCREEN, or `screens` (one pattern) in the project's registry entry.
 
@@ -43,7 +46,12 @@ OLD_READ_S = 20 * 60
 ZONE = dt.timezone(dt.timedelta(hours=7))  # his, as in bin/reply_watch.py: a server runs on UTC
 FACTS = uuid.uuid5(uuid.NAMESPACE_URL, "config.fact")
 RANKS = ("money", "member", "inside")  # the order inside a group
-GROUPS = (("merge", "Merge"), ("wait", "Wait for one thing"), ("his", "Your choice"), ("close", "Close"))
+GROUPS = (("merge", "Merge"), ("his", "Your choice"), ("close", "Close"), ("wait", "Wait for one thing"))
+QUESTIONS = ("merge", "his", "close")  # what he can answer now
+# A question about a look: he answers it from one picture that shows today's screen and every option side by side, never from words.
+A_LOOK = re.compile(r"\b(?:re)?designs?\b|\blayouts?\b|\bmock-?ups?\b|\bvariants?\b|\blooks? (?:right|good|better|best|like)\b|\bwhich (?:look|screen|picture|version)\b", re.I)
+IMAGE = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF", b"GIF8")  # how the file of a picture begins; a film names its kind at byte 4
+NO_PICTURE = "its picture: today's screen and every option side by side"
 READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p;"
 PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"', re.I)
 VIDEO = re.compile(r"^\s*https://github\.com/user-attachments/assets/\S+\s*$|https://[^\s)\"'>]+\.(?:mp4|mov|webm)\b|<video\b", re.I | re.M)
@@ -263,7 +271,8 @@ def stop(text):
 def his_words(answer, number):
     """[(message, its answer or None)] about this pull request, oldest first: he named it, a lead tied it to it, or it answers our question on it."""
     tied = {a["said"] for a in answer.get("about") or [] if number in a["prs"]}
-    replies = {q["reply"] for q in answer.get("asked") or [] if q["reply"] and number in q["prs"]}
+    questions = answer.get("asked") or []
+    replies = {q["reply"] for q in questions if q["reply"] and number in q["prs"] and not any(o["reply"] == q["reply"] and set(o["prs"]) - {number} for o in questions)}
     told = {r["to"]: r for r in answer.get("replied") or []}
     out = {}
     for s in answer.get("said") or []:
@@ -290,6 +299,39 @@ def ordered(words, number):
         elif at and typed_messages.holds(said["words"], str(number)):
             at = None
     return at
+
+
+def opens(look):
+    """Whether the picture behind a link is there: a file on this machine is opened, and what stands in the text of a pull request GitHub showed us."""
+    if look.startswith("https://"):
+        return True
+    try:
+        with open(Path(look).expanduser(), "rb") as file:
+            start = file.read(12)
+    except OSError:
+        return False
+    return start.startswith(IMAGE) or start[4:8] == b"ftyp"
+
+
+def chosen(one, words, since):
+    """(his message, the reply words in it) when he answered this question after SINCE: it holds the words of one reply and of no other. A paste
+    counts when it is reply words and nothing else, as our line for all picks is. For the list alone: no order comes from here."""
+    import obligations
+    import typed_messages
+    for said, _ in reversed(words):
+        if when(said["at"]) <= since:
+            return None
+        whole = said["words"].removeprefix(obligations.DICTATED)
+        parts = [part for part in re.split(r"(?<=[?!;\n])|\.(?=\s|$)", whole) if part.strip(" ;\n")]
+        text, got = "\n".join(typed_messages._flat(part) for part in parts if "?" not in part), []  # what he asks us answers nothing
+        for reply in (o["reply"] for o in one["options"]):
+            verb = re.fullmatch(r"(merge|close) #?(\d+)", reply.lower())
+            if re.search(rf"(?<!\bnot )(?<!n't )\b{verb[1]}\b(?:[\s,&#\d]|\band\b)*\b{verb[2]}\b" if verb else rf"(?<!\w){re.escape(typed_messages._flat(reply))}(?!\w)", text):
+                got.append(reply)
+        bare = all(re.search(r"\d", part) and len(re.findall(r"[a-z']+", part.lower())) <= 4 for part in parts)
+        if len(got) == 1 and (bare or not dictated(said)) and (not got[0].startswith("merge ") or typed_messages.explicit_order(whole, got[0].split()[1].lstrip("#"))):
+            return said, got[0]
+    return None
 
 
 def trouble(pr, ordered=False):
@@ -342,11 +384,11 @@ def item(answer, pr, now):
     pick = next((p for p in answer.get("picks") or [] if p["pr"] == number), None)
     words = his_words(answer, number)
     out = {"number": number, "url": data["url"], "title": re.sub(r"^\s*\[[^\]]+\]\s*", "", data["title"]), "data": data, "words": words, "holds": "", "until": None,
-           "old": False, "by": "", "options": [], "ours": "", "ask": "", "at": "", "alone": False, "ordered": False, "effect": data.get("effect") or 0}
+           "old": False, "by": "", "options": [], "ours": "", "ask": "", "at": "", "alone": False, "ordered": False, "look": [], "effect": data.get("effect") or 0}
     out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
     out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
-    asked = [q for q in last if not any(when(s["at"]) > when(q["at"]) and not dictated(s) for s, _ in words) and (not pick or when(q["at"]) > when(pick["at"]))]
+    asked = [q for q in last if not pick or when(q["at"]) > when(pick["at"])]
     if not pick:
         row = next(iter(data["before_after"]), {})
         out.update(member=stop(out["title"]), why=stop(row.get("why") or "its text gives no reason"), alone=True, group="wait")
@@ -363,14 +405,14 @@ def item(answer, pr, now):
     else:
         said = pick["data"]
         out.update(member=stop(said["member"]), why=stop(said["why"]), at=pick["at"], by=pick["by"], old=said["head"] != pr["head"], holds=said.get("holds") or "",
-                   until=when(said["until"]) if said.get("until") else None, ask=said.get("ask") or "", options=said.get("options") or [], ours=said.get("ours") or "",
+                   until=when(said["until"]) if said.get("until") else None, ask=said.get("ask") or "", look=said.get("look") or [], options=said.get("options") or [], ours=said.get("ours") or "",
                    group={"merge": "merge", "close": "close", "his": "his"}.get(said["pick"], "wait"))
         if out["group"] == "merge":
-            unread = [s for s, told in words if when(s["at"]) > when(pick["at"]) and not told]
-            bad = "our second look: a newer commit came after we said merge" if out["old"] else trouble(pr) or (
-                f"our answer to what you wrote at {clock(when(unread[-1]['at']), now)}" if unread else stale)
+            # A lead that names what is left (`--holds`) asks him ahead of it: the last tests run while he answers.
+            bad = "" if out["holds"] else "our second look: a newer commit came after we said merge" if out["old"] else trouble(pr) or stale
             if bad:
-                out.update(group="wait", holds=bad, until=None, old=False)
+                out.update(group="wait", holds=bad, until=None)
+            out["old"] = False
         elif out["group"] == "wait":
             out["holds"] = out["holds"] or trouble(pr) or "our next look"
     github = by_itself(pr)
@@ -379,8 +421,29 @@ def item(answer, pr, now):
     elif data.get("landing") and out["group"] in ("merge", "wait"):
         out.update(group="wait", holds=f"us, GitHub can't merge it yet. Left: {trouble(pr, True)}", alone=False)
     if asked:
-        q = asked[0]
-        out.update(group="his", ask=q["words"], options=q["data"].get("options") or [], ours=q["data"].get("pick") or "")
+        q, does = asked[0], {o["reply"]: o["effect"] for o in out["options"]}
+        options = [{"reply": o["reply"], "effect": o["effect"] or does.get(o["reply"]) or ""} for o in q["data"].get("options") or []]
+        out.update(group="his", ask=q["words"], options=options, ours=q["data"].get("pick") or next((o["reply"] for o in options if o["reply"] == out["ours"]), ""), why=stop(q["data"].get("why") or out["why"]), old=False, at=q["at"], look=q["data"].get("look") or out["look"],
+                   holds=out["holds"] if pick and out["group"] in ("merge", "wait") else "")
+    if out["group"] in ("merge", "close"):
+        out.update(ask="Merge it?" if out["group"] == "merge" else "Close it?", ours=f"{out['group']} {number}", options=[{"reply": f"{out['group']} {number}", "effect": ""}])
+    if out["group"] in QUESTIONS and out["at"]:
+        merges, closes = (out["ours"].startswith(verb) for verb in ("merge ", "close "))
+        if out["look"]:
+            missing = "" if all(opens(one["url"]) for one in out["look"]) else NO_PICTURE
+        elif merges:
+            missing = stale
+        else:
+            missing = NO_PICTURE if A_LOOK.search(" ".join([out["ask"], *(o["effect"] for o in out["options"])])) and not closes else "" if closes or not data.get("screens") or data["pictures"] else "its pictures"
+        if missing:
+            out.update(group="wait", holds=missing, until=None, old=False)
+    if out["group"] in QUESTIONS and out["at"]:
+        answered = chosen(out, words, when(out["at"]))
+        unread = [s for s, told in words if when(s["at"]) > when(out["at"]) and not told]
+        if answered:
+            out.update(group="wait", ordered=True, alone=True, until=None, holds=f"us, you {'pasted' if dictated(answered[0]) else 'said'} `{answered[1]}` at {clock(when(answered[0]['at']), now)}")
+        elif unread:
+            out.update(group="wait", holds=f"our answer to what you wrote at {clock(when(unread[-1]['at']), now)}", until=None, old=False)
     order = ordered(words, number)
     if order:
         left = trouble(pr, True) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
@@ -404,50 +467,64 @@ def groups(answer, now):
 
 
 # ------------------------------------------------------------------ the answer for the chat
-def choice(one):
-    ways = "; ".join(f"`{o['reply']}` = {o['effect']}" for o in one["options"])
-    return (stop(one["ask"]) if one["ask"] else "") + (f" Say {ways}." if ways else "") + (f" We'd pick `{one['ours']}`." if one["ours"] else "")
+def about_time(one, now, mark=", a guess"):
+    return f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}{mark}" if one["until"] else ""
+
+
+def question(one, now):
+    """All he needs to answer: the question and what a member gets, our pick and the other replies, then the reason and the picture."""
+    does = {o["reply"]: o["effect"].rstrip(".") for o in one["options"]}
+    say = lambda reply: f"`{reply}`" + (f" = {does[reply]}" if does.get(reply) else "")  # noqa: E731
+    others = [f" {'Or' if n or one['ours'] else 'Say'} {say(reply)}." for n, reply in enumerate(r for r in does if r != one["ours"])]
+    merge = one["ours"].startswith("merge ")
+    left = f" Before it goes in: {one['holds'].rstrip('.')}{about_time(one, now)}." if one["holds"] and merge else "" if one["group"] != "merge" else \
+        " It takes in main on your word." if one["data"]["conflict"] else "" if one["data"]["checks"]["state"] == "green" else " Its checks run after your word."
+    own = one["data"]["pictures"]
+    seen = one["look"] or [{"name": f"picture {n}", "url": p["url"]} for n, p in enumerate(own[:3], 1)]
+    look = " See it: " + ", ".join(f"[{p['name']}]({p['url']})" for p in seen) + (f" and {len(own) - 3} more in it" if own[3:] and not one["look"] else "") + "." if seen else ""
+    return (f"**{stop(one['ask']) if one['ask'] else 'Which one?'}** {one['member']}\n  " + (f"Our pick: {say(one['ours'])}." if one["ours"] else "We have no pick yet.") + "".join(others)
+            + f"\n  Why: {one['why']}{look}{left}")
 
 
 def line(one, now):
-    text = f"- [#{one['number']}]({one['url']}) {one['member']} Why: {one['why']}"
-    if one["group"] == "wait":
-        due = f", was due {clock(one['until'], now)} and is late" if one["late"] else f", ~{clock(one['until'], now)}, a guess" if one["until"] else ", no time yet"
-        text += f" **Waits for** {one['holds'].rstrip('.')}{'' if one['alone'] else due}."
-    elif one["group"] == "his":
-        text += f" **You choose:** {choice(one)}" if one["ask"] or one["options"] else ""
-    elif one["group"] == "close":
-        text += f" Say `close #{one['number']}`."
-    elif one["data"]["conflict"]:
-        text += " Ready, tested here, joins on your word."
-    elif one["data"]["checks"]["state"] != "green":
-        text += " Its checks run after your word."
-    return text + (f" {one['shown']}" if one["shown"] else "") + (" (Said before its newest commit.)" if one["old"] else "")
+    """One pull request whole, for the page."""
+    asks = one["group"] in QUESTIONS
+    text = question(one, now) if asks else f"{one['member']} Why: {one['why']} **Waits for** {one['holds'].rstrip('.')}{'' if one['alone'] else about_time(one, now) or ', no time yet'}."
+    # Beside a question only what is wrong with the pictures he shall decide from.
+    quiet = asks and (one["look"] or one["ours"].startswith("close ") or re.fullmatch(r"[^,]* of the newest version\.", one["shown"]))
+    return f"- [#{one['number']}]({one['url']}) {text}" + (f" {one['shown']}" if one["shown"] and not quiet else "") + (" (Said before its newest commit.)" if one["old"] else "")
 
 
 def reply(answers, now, page="", away=""):
-    """What stands in the chat: every open pull request once, one line each, then one line to paste."""
+    """What stands in the chat: what he can answer now, a line that gives all our picks, what he ordered, then the rest, each open one once."""
     out = []
     for answer in answers:
         got = groups(answer, now)
+        asks = sorted((one for key in QUESTIONS for one in got[key]), key=lambda one: (not one["ours"].startswith("merge "), one["ours"].startswith("close ")))
+        told, rest = [i for i in got["wait"] if i["ordered"]], [i for i in got["wait"] if not i["ordered"]]
         seen = min((when(p["seen_at"]) for p in answer.get("prs") or []), default=now)
         old = (now - seen).total_seconds() > OLD_READ_S
-        count = sum(map(len, got.values()))
-        out.append(f"**{count} open pull request{'s' * (count != 1)}" + (f" in {answer['project']}" if len(answers) > 1 else "") + ": "
-                   + ", ".join(f"{len(got[k])} {w}" for k, w in (("merge", "to merge"), ("wait", "wait"), ("his", "your choice"), ("close", "to close"))) + ".** "
-                   + f"GitHub was read at {clock(seen, now)}" + (", so newer changes are missing." if old else "."))
-        for key, title in GROUPS:
-            if got[key]:
-                out += ["", f"**{title} ({len(got[key])})**", *(line(one, now) for one in got[key])]
-        paste = ", ".join(f"#{one['number']}" for one in got["merge"])
-        told = sum(one["ordered"] for one in got["wait"])
-        out += ["", "To merge all that we recommend, paste:", "```", f"merge {paste}", "```", ""] if paste else ["", "Nothing new is ready to merge right now." + (f" The {told} you ordered stand first under wait." if told else ""), ""]
+        link = lambda one: f"[#{one['number']}]({one['url']})"  # noqa: E731
+        out += [f"**{len(asks) or 'No'} pull request{'s' * (len(asks) != 1)} for you to answer" + (f" in {answer['project']}" if len(answers) > 1 else "") + ".** "
+                + f"{len(told)} you answered already, {len(rest)} wait for us. GitHub was read at {clock(seen, now)}" + (", so newer changes are missing." if old else "."), "",
+                *(line(one, now) for one in asks)]
+        picks = [one["ours"] for one in asks if one["ours"]]
+        if picks:
+            merges, closes = ([p.split()[1].lstrip("#") for p in picks if re.fullmatch(rf"{verb} #?\d+", p)] for verb in ("merge", "close"))
+            rest_of = [p for p in picks if not re.fullmatch(r"(?:merge|close) #?\d+", p)]
+            # "say" stands before it because bin/typed_messages.py takes a long line of ours for his only when we asked him to say it.
+            out += ["", "For all our picks at once, say:", "```", "; ".join([f"{verb} {', '.join(some)}" for verb, some in (("merge", merges), ("close", closes)) if some] + rest_of), "```"]
+        if told:
+            out += ["", "**You answered, nothing needed:** " + ", ".join(link(i) + (f" ~{clock(i['until'], now)}" if i["until"] and not i["late"] else "") for i in told) + "."]
+        if rest:
+            out += ["", "**Not for you yet** (times are guesses)", *(f"- {link(i)} {i['member'].rstrip('.')}: {i['holds'].rstrip('.')}{'' if i['alone'] else about_time(i, now, '')}." for i in rest)]
+        out.append("")
     if away:
         at = min((when(a["at"]) for a in answers), default=now)
         out.append(f"The database did not answer in time, so this is how it stood at {clock(at, now)}. A new read runs now: ask again in a minute.")
     if page:
-        out.append(f"Before and after, pictures, your words and the answers: [the page]({page})")
-    return "\n".join(out).strip() + "\n"
+        out.append(f"Before and after, pictures, reasons, your words and the answers: [the page]({page})")
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip() + "\n"
 
 
 # ------------------------------------------------------------------ the page behind it
@@ -471,6 +548,7 @@ def article(one, now):
     else:
         out.append("<p><small>Its text has no before and after table.</small></p>")
     pictures = one["data"]["pictures"]
+    out += [f"<p><a href='{e(p['url'], True)}'><img src='{e(p['url'], True)}' alt='{e(p['name'], True)}' style='max-width:100%'></a></p>" for p in one["look"] if not p["url"].startswith("https://")]
     out.append("<p>" + (" ".join(f"<a href='{e(p['url'], True)}'>{e(p['name'] or f'Picture {n}')}</a> " for n, p in enumerate(pictures, 1))
                         if pictures else "<small>No picture in its text.</small>") + "</p>")
     for said, told in one["words"]:
@@ -540,9 +618,9 @@ def until(text, now=None):
     return at.astimezone(dt.timezone.utc).isoformat()
 
 
-def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank=""):
+def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank="", look=(), pictures=()):
     """The body of a pick, or ValueError with what is missing or too long."""
-    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank}
+    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank, "look": [{"name": "today and every option" if pick == "his" else "the picture", "url": path} for path in look]}
     long = [k for k in ("member", "why", "holds", "ask") if len(said[k]) > LINE]
     if long:
         raise ValueError(f"{', '.join(long)}: at most {LINE} characters, it is one line on a phone")
@@ -550,6 +628,12 @@ def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=()
         raise ValueError("wait needs --holds: the one thing it waits for")
     if pick == "his" and not (ask and options):
         raise ValueError("his needs --ask with the question and an --option for each reply")
+    if pick == "his" and not ours:
+        raise ValueError("his needs --ours: the reply words we would pick, for he answers with a yes to it")
+    if not all(path in pictures if path.startswith("https://") else Path(path).is_absolute() and opens(path) for path in look):
+        raise ValueError("--look: no picture opens there. The full path of a picture on this machine, or the link of one that stands in the pull request's text")
+    if pick == "his" and not look and A_LOOK.search(" ".join([ask, *options])):
+        raise ValueError("a question about a look needs --look: one picture that shows today's screen and every option side by side")
     ways = []
     for option in options:
         words, eq, effect = option.partition(" = ")
@@ -582,6 +666,13 @@ def newest_head(root, number):
     return rows[0]
 
 
+def pictures_of(root, number):
+    import record_sync
+    profile = db.profile_here(root)
+    return db.query(profile, db.login_for(profile), "select coalesce(json_agg(p ->> 'url'), '[]') from config.pr, jsonb_array_elements(data -> 'pictures') p "
+                    f"where project = {db.literal(record_sync.project(root))} and number = {int(number)};")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")
@@ -596,7 +687,8 @@ def main(argv=None):
         pick.add_argument(name, required=True)
     for name in ("--holds", "--until", "--ask", "--ours", "--head"):
         pick.add_argument(name, default="")
-    pick.add_argument("--option", action="append", default=[])
+    for name in ("--option", "--look"):
+        pick.add_argument(name, action="append", default=[])
     pick.add_argument("--rank", choices=RANKS, default="", help="its place in the group; without it: money with an Effect line in its text, else member")
     about = sub.add_parser("about")
     about.add_argument("said", type=uuid.UUID)
@@ -622,7 +714,8 @@ def main(argv=None):
             return 0
         if args.verb == "pick":
             code, said = add(root, "pick", [args.number], pick_data(args.pick, args.member, args.why, args.head or newest_head(root, args.number), args.holds,
-                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank))
+                                                                  until(args.until) if args.until else "", args.ask, args.option, args.ours, args.rank, args.look,
+                                                                  pictures_of(root, args.number) if any(path.startswith("https://") for path in args.look) else ()))
         else:
             code, said = add(root, "about", args.numbers, reply_to=str(args.said))
         said.pop("rows", None)

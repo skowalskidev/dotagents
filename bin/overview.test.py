@@ -65,8 +65,8 @@ class Groups(unittest.TestCase):
     def test_a_conflict_before_his_word_stays_to_merge_and_says_it_joins_on_it(self):
         key, one = self.one(pr(1, conflict=True), picks=[pick(1)])
         self.assertEqual((key, one["holds"]), ("merge", ""))
-        self.assertIn("Ready, tested here, joins on your word.", ov.line(one, NOW))
-        self.assertIn("merge #1", ov.reply([answer([pr(1, conflict=True)], picks=[pick(1)])], NOW))
+        self.assertIn("It takes in main on your word.", ov.line(one, NOW))
+        self.assertIn("```\nmerge 1\n```", ov.reply([answer([pr(1, conflict=True)], picks=[pick(1)])], NOW))
 
     def test_his_newer_words_without_an_answer_take_it_out_of_the_line_to_paste(self):
         key, one = self.one(pr(1), picks=[pick(1)], said=[said("a", -5, prs=[1])])
@@ -82,7 +82,8 @@ class Groups(unittest.TestCase):
             key, one = self.one(row, picks=picks, said=order)
             self.assertEqual((key, ov.line(one, NOW).rpartition("**Waits for** ")[2]), ("wait", f"us, you said merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}{words}."))
         text = ov.reply([answer([pr(1), pr(3, conflict=True)], picks=[pick(1), pick(3, "wait", holds="x", until=at(5))], said=order)], NOW)
-        self.assertIn("The 1 you ordered stand first under wait.", text)
+        self.assertIn("**You answered, nothing needed:** [#1]", text)
+        self.assertNotIn("```", text)
         self.assertLess(text.index("[#1]"), text.index("[#3]"))
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[*order, said("c", -2, f"don't merge {link}1", prs=[1])])[1], NOW), "he took it back")
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=[said("a", -5, f"should we merge {link}1?", prs=[1])])[1], NOW), "a question is no order")
@@ -95,9 +96,76 @@ class Groups(unittest.TestCase):
         held = [said("a", -9, order, prs=[1]), said("b", -5, paste + "don't merge https://github.com/o/r/pull/1", prs=[1])]
         self.assertNotIn("you said merge", ov.line(self.one(pr(1), picks=[pick(1)], said=held)[1], NOW))
         question = [{"id": "q", "at": at(-10), "prs": [1], "reply": None, "words": "which?", "data": {}}]
-        for words, group in (("the first", "wait"), (paste + "the first", "his")):
-            key = self.one(pr(1), picks=[pick(1, "wait")], asked=question, said=[said("a", -5, words, prs=[1])])[0]
-            self.assertEqual(key, group, words)
+        for words in ("the first", paste + "the first"):  # no reply words of ours: we owe an answer, then the question stands again
+            facts = dict(picks=[pick(1, "wait", holds="x")], asked=question, said=[said("a", -5, words, prs=[1])])
+            key, one = self.one(pr(1), **facts)
+            self.assertEqual((key, "our answer to what you wrote" in one["holds"]), ("wait", True), words)
+            self.assertEqual(self.one(pr(1), **facts, replied=[{"to": "a", "at": at(-4), "words": "ok"}])[0], "his")
+
+    def test_our_line_for_all_picks_sent_back_answers_every_question_in_it_and_nothing_else_does(self):
+        import obligations
+        two = {n: [{"reply": f"close {n}", "effect": ""}, {"reply": f"merge {n}", "effect": ""}] for n in (1200, 1300)}
+        picks = [pick(1100), *(pick(n, "his", ask="which?", ours=f"close {n}", options=some) for n, some in two.items()), pick(1400, "his", ask="which?", ours="1400 b", options=[
+            {"reply": "1400 b", "effect": ""}, {"reply": "1400 again", "effect": ""}])]
+        prs, names = [pr(n) for n in (1100, 1200, 1300, 1400)], [1100, 1200, 1300, 1400]
+        text = ov.reply([answer(prs, picks=picks)], NOW)
+        paste = text.split("```\n")[1].strip()
+        self.assertEqual(paste, "merge 1100; close 1200, 1300; 1400 b")
+        import typed_messages
+        self.assertEqual(typed_messages.strip_echoes(paste, [text]), paste, "our own line counts as his when he says it")
+        state = lambda words: {i["number"]: (key, i["ordered"]) for key, some in ov.groups(answer(prs, picks=picks, said=[said("a", -5, words, prs=names)]), NOW).items() for i in some}  # noqa: E731
+        for words in (paste, obligations.DICTATED + paste, "merge 1100. close 1200 1300. 1400 b"):
+            self.assertEqual(state(words), {n: ("wait", True) for n in names}, words)
+        for words in ("don't close 1200, and why 1300 or 1400?", obligations.DICTATED + "They wrote to me: we would like to close 1200 and 1300 soon, and merge 1100 after that", "1200: close 1200 or merge 1200?"):
+            self.assertEqual({n for n, (_, ordered) in state(words).items() if ordered}, set(), words)
+
+    def test_a_question_of_the_chat_beats_an_older_pick_and_a_newer_pick_beats_it(self):
+        asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "Warn them?", "data": {"options": [{"reply": "close 1", "effect": ""}, {"reply": "merge 1", "effect": ""}], "pick": "close 1", "why": "one member"}}]
+        for kind, more in (("merge", {}), ("wait", {"holds": "last tests"})):
+            key, one = self.one(pr(1, head="h2"), picks=[pick(1, kind, **more)], asked=asked)
+            self.assertEqual((key, one["ours"], one["why"]), ("his", "close 1", "one member."))
+            self.assertTrue(ov.line(one, NOW).endswith("**Warn them?** Gets 1.\n  Our pick: `close 1`. Or `merge 1`.\n  Why: one member."), ov.line(one, NOW))
+        self.assertEqual(self.one(pr(1), picks=[pick(1, minutes=-10)], asked=asked)[1]["ours"], "merge 1")
+        both = [{**asked[0], "prs": [n], "id": str(n)} for n in (1, 2)]
+        self.assertEqual(self.one(pr(1), picks=[pick(1)], asked=both, said=[said("a", -5, "fix the list first", reply_to="r")])[0], "his", "his next words are about no one of the two")
+
+    def test_a_question_about_a_look_stands_there_only_with_its_picture(self):
+        with tempfile.TemporaryDirectory() as home:
+            sheet, empty = Path(home) / "sheet.png", Path(home) / "empty.png"
+            sheet.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 9)
+            empty.write_bytes(b"")
+            ways = ["1 b = we build it", "1 again = another design"]
+            ask = lambda **more: ov.pick_data("his", "Gets 1", "it helps", "h1", ask="Is design B right?", options=ways, ours="1 b", **more)  # noqa: E731
+            for look, why in (((), "needs --look"), ((str(empty),), "no picture opens there"), ((home + "/gone.png",), "no picture opens there"), (("sheet.png",), "no picture opens there"),
+                              (("https://github.com/user-attachments/assets/9",), "no picture opens there")):
+                with self.assertRaisesRegex(ValueError, why):
+                    ask(look=look)
+            self.assertEqual(ask(look=["https://x/1"], pictures=["https://x/1"])["look"][0]["url"], "https://x/1", "it stands in the text of the pull request")
+            data = ask(look=[str(sheet)])
+            row = lambda **more: {**pick(1, "his"), "data": {**data, **more}}  # noqa: E731
+            key, one = self.one(pr(1), picks=[row()])
+            self.assertEqual(key, "his")
+            self.assertIn(f"See it: [today and every option]({sheet}).", ov.line(one, NOW))
+            self.assertIn(f"<img src='{sheet}'", ov.page([answer([pr(1)], picks=[row()])], NOW))
+            for gone in (row(look=[{"name": "x", "url": str(empty)}]), row(look=[])):
+                key, one = self.one(pr(1), picks=[gone])
+                self.assertEqual((key, one["holds"]), ("wait", ov.NO_PICTURE))
+
+    def test_what_changes_a_screen_shows_its_pictures_and_without_any_it_is_no_question(self):
+        half = {"found": 1, "commits": {"a": 0}}
+        screens = {"files": ["web/a.tsx"], "count": 1, "newest": None, "pictures": half, "video": half}
+        shots = [{"url": f"https://github.com/user-attachments/assets/{n}", "name": ""} for n in range(5)]
+        his = pick(1, "his", ask="Shall it go in behind #2?", ours="1 yes", options=[{"reply": "1 yes", "effect": ""}, {"reply": "close 1", "effect": ""}])
+        key, one = self.one(pr(1, screens=screens, pictures=shots), picks=[his])
+        self.assertEqual((key, ov.line(one, NOW).count("[picture "), "and 2 more in it." in ov.line(one, NOW)), ("his", 3, True))
+        self.assertEqual([self.one(pr(1, **more), picks=[his])[0] for more in ({"screens": screens}, {})], ["wait", "his"])
+        self.assertEqual(self.one(pr(1, screens=screens), picks=[pick(1, "close")])[0], "close", "nothing goes in, so nothing is missing")
+
+    def test_a_merge_can_be_asked_while_the_last_tests_run(self):
+        for row in (pr(1, head="h2"), pr(1, state="running"), pr(1, red=["unit"])):
+            key, one = self.one(row, picks=[pick(1, holds="the last tests", until=at(20))])
+            self.assertEqual(key, "merge")
+            self.assertIn(f"Before it goes in: the last tests, ~{ov.clock(NOW + dt.timedelta(minutes=20), NOW)}, a guess.", ov.line(one, NOW))
 
     def test_old_pictures_or_video_keep_it_out_of_merge_unless_he_ordered_it(self):
         half = lambda found=0, **commits: {"found": found, "commits": commits}  # noqa: E731
@@ -117,7 +185,7 @@ class Groups(unittest.TestCase):
             row = pr(1, screens={"files": ["web/a.tsx"], "count": 1, "newest": last, "pictures": pictures, "video": video})
             got, one = self.one(row, picks=[pick(1)])
             self.assertEqual((got, one["shown"], one["holds"]), ("wait" if left else "merge", words, left and f"{left} of the newest version"))
-            self.assertIn(f" {words}", ov.line(one, NOW))
+            self.assertEqual(f" {words}" in ov.line(one, NOW), words != "Pictures and video of the newest version.", "beside a question only what is wrong")
             ordered = self.one(row, picks=[pick(1)], said=[said("b", -5, "merge https://github.com/o/r/pull/1", prs=[1])])[1]
             self.assertTrue(ordered["ordered"])
             self.assertNotRegex(ordered["holds"], "pictures|video", "his order stands")
@@ -128,8 +196,9 @@ class Groups(unittest.TestCase):
         asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "A or B?", "data": {"options": [{"reply": "one a", "effect": "it stays"}], "pick": "one a"}}]
         key, one = self.one(pr(1), picks=[pick(1)], asked=asked)
         self.assertEqual(key, "his")
-        self.assertIn("A or B? Say `one a` = it stays. We'd pick `one a`.", ov.line(one, NOW))
-        self.assertEqual(self.one(pr(1), picks=[pick(1)], asked=asked, said=[said("a", -5, "one a", reply_to="r")], replied=[{"to": "a", "at": at(-4), "words": "ok"}])[0], "merge")
+        self.assertIn("**A or B?** Gets 1.\n  Our pick: `one a` = it stays.", ov.line(one, NOW))
+        key, one = self.one(pr(1), picks=[pick(1)], asked=asked, said=[said("a", -5, "one a", reply_to="r")], replied=[{"to": "a", "at": at(-4), "words": "ok"}])
+        self.assertEqual((key, one["holds"]), ("wait", f"us, you said `one a` at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}"))
         self.assertEqual(self.one(pr(1), picks=[pick(1, minutes=-10)], asked=asked)[0], "merge", "the lead picked after the question")
 
     def test_without_a_pick_we_say_our_own_guess_and_its_reason(self):
@@ -177,15 +246,16 @@ class Reply(unittest.TestCase):
         facts = answer(prs, picks=[pick(1, minutes=-60), pick(2, minutes=-59), pick(3, "wait", holds="x"), pick(4, "close"), pick(5, head="h0")])
         text = ov.reply([facts], NOW, "/a/page.html")
         self.assertEqual(sorted(re.findall(r"^- \[#(\d)\]", text, re.M)), list("12345"))
-        self.assertIn("```\nmerge #1, #2\n```", text)
-        self.assertIn("**5 open pull requests: 2 to merge, 2 wait, 0 your choice, 1 to close.**", text)
+        self.assertIn("```\nmerge 1, 2; close 4\n```", text)
+        self.assertIn("**3 pull requests for you to answer.** 0 you answered already, 2 wait for us.", text)
+        self.assertLess(text.index("[#4]"), text.index("[#3]"), "what he can answer stands first")
         self.assertNotIn("|", text, "a phone shows no table")
         self.assertNotIn("not read yet", text)
         self.assertNotIn("AB-", text, "no ticket beside the link")
 
     def test_nothing_to_merge_and_a_database_that_is_away_are_said(self):
         text = ov.reply([answer([pr(1, conflict=True)])], NOW, away="no answer in 2.5 s")
-        self.assertIn("Nothing new is ready to merge right now.", text)
+        self.assertIn("**No pull requests for you to answer.** 0 you answered already, 1 wait for us.", text)
         self.assertNotIn("```", text)
         self.assertIn("The database did not answer in time, so this is how it stood at", text)
 
@@ -321,6 +391,40 @@ class Reading(unittest.TestCase):
         for part in ('"conflict": true', '"red": ["unit"]', '"files": ["[other work]/a.tsx"]', '"commits": {"' + "a" * 40 + '": 0}', "'o/r'", "true)"):
             self.assertIn(part, first)
         self.assertIn('"state": "MERGED"', second)
+
+
+class Asked(unittest.TestCase):
+    TABLE = ("Three for you:\n\n| PR | Question | Your answers (**my pick**) | Why |\n|---|---|---|---|\n| [#311](https://github.com/o/r/pull/311) | Merge it: account first? | **`merge 311`** or `photo back` (her photo again) | Tests run. |\n"
+             "| [#312](https://github.com/o/r/pull/312) | Close the old one? | **`close 312`** or `312 recap` | It is live. |\n\n**Already ordered:** #313.\n\nWarn them in #314? Say `merge 314` = they are told; `close 314` = as today. We'd pick `close 314`.\n\n"
+             "Paste:\n```\nmerge 311. close 312\n```\n\nI ran `git log 315` and you typed `merge 316` at noon. Fine? `yes`\n\nShould both go? `merge 317` or `merge 318`")
+
+    def test_a_reply_that_asks_about_a_pull_request_with_reply_words_is_a_question_on_the_status(self):
+        import overview_live as live
+        got = live.asks(self.TABLE)
+        self.assertEqual({n: (q, d["pick"], d["options"], d.get("why")) for n, (q, d) in got.items()}, {
+            311: ("Merge it: account first?", "merge 311", [{"reply": "merge 311", "effect": ""}, {"reply": "photo back", "effect": "her photo again"}], "Tests run."),
+            312: ("Close the old one?", "close 312", [{"reply": "close 312", "effect": ""}, {"reply": "312 recap", "effect": ""}], "It is live."),
+            314: ("Warn them in #314?", "close 314", [{"reply": "merge 314", "effect": "they are told"}, {"reply": "close 314", "effect": "as today"}], None)})
+        table = ("| PR | Question | My pick | Or say |\n|---|---|---|---|\n| [#321](https://github.com/o/r/pull/321) | Merge it? [Light](/a/call.png), [dark](/a/dark.png) | `merge 321` | `photo back` |\n"
+                 "| [#322](https://github.com/o/r/pull/322) | Close the notice? At most 1 member has this. | `close 322` | `merge 322` |")
+        got = live.asks(table)
+        self.assertEqual({n: (q, d["pick"], d.get("why"), d.get("look")) for n, (q, d) in got.items()}, {
+            321: ("Merge it?", "merge 321", None, [{"name": "Light", "url": "/a/call.png"}, {"name": "dark", "url": "/a/dark.png"}]), 322: ("Close the notice?", "close 322", "At most 1 member has this.", None)})
+        one = live.asks("**One more: [#323](https://github.com/o/r/pull/323).** [Both](/a/both.png).\n\n**My pick is `merge 323`.** It ends the test.\n\nTo keep it, say `keep 323`.\n\nShould we merge #323?")
+        self.assertEqual((one[323][0], one[323][1]["pick"], [o["reply"] for o in one[323][1]["options"]], one[323][1]["look"][0]["name"]), ("Should we merge #323?", "merge 323", ["merge 323", "keep 323"], "Both"))
+        self.assertEqual(live.asks(self.TABLE + "\n[the page](/x/overview/one.html)"), {}, "the print of the status is made of these")
+
+    def test_it_is_written_once_and_only_from_a_chat_he_types_in(self):
+        import overview_live as live
+        now = dt.datetime.now(dt.timezone.utc)
+        ends = [(now - dt.timedelta(days=5), self.TABLE), (now - dt.timedelta(minutes=4), self.TABLE)]
+        mine = [(now - dt.timedelta(minutes=9), "and now?")]
+        with mock.patch.object(live.record_sync, "me", return_value="mac"), mock.patch.object(live.record_sync, "private", return_value=False), mock.patch.object(live, "home", return_value=("own", "o/r")), \
+             mock.patch.object(live, "numbers", return_value=[]), mock.patch.object(live.boundaries, "names_other", return_value=False):
+            read = lambda said, sent: [r for _, r in live.facts("/x/chat.jsonl", ".", "own", "o/r", said, ends, None, sent) if r["kind"] == "asked"]  # noqa: E731
+            rows = read(mine, set())
+            self.assertEqual([(r["prs"], r["words"], r["reply_to"]) for r in rows], [(f"{{{n}}}", q, live.ident("chat", ends[1][0], "reply")) for n, q in ((311, "Merge it: account first?"), (312, "Close the old one?"), (314, "Warn them in #314?"))])
+            self.assertEqual((read(mine, {r["id"] for r in rows}), read([], set())), ([], []))
 
 
 class Fill(unittest.TestCase):

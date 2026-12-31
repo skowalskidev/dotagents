@@ -1003,8 +1003,10 @@ recommendations which to merge ... it should have all of the questions and answe
 quickly make decisions on which ones to merge", and "it should be able to fetch this near instantaneously".
 
 **DO answer a status, and "what are the questions and answers", with the print of `python3 ~/.agents/bin/overview.py`, whole and unchanged.** It reads the
-raw facts from the database and works the rest out: every open PR of his once, one line each, under merge (the verdict, in merge order), wait for
-one thing, your choice (what needs tending to) or close, then the line to paste. Behind it a page has before and after, pictures, every message he
+raw facts from the database and works the rest out: first each PR he can answer now, as one question with our pick, the other reply words and one
+reason, then one line that gives all our picks, then what he answered already in one line, then the rest, each open PR of his once. He can answer as
+soon as its lead has a pick or a reply of ours asked him, also while the last tests run. Each question carries all he decides from: the PR, what a member
+gets, our pick and why, and the picture itself, for a look one sheet with today's screen and every option side by side. Behind it a page has before and after, pictures, every message he
 typed about each PR, whole and oldest first, with the answer he got ("I want the verbatim questions and answers"), and the open question with its options.
 **DO say what a lead has not judged as our own guess with its reason,** never a blank. A recommendation older than the PR's newest commit stays out of
 the line to paste until its lead looks again (`overview.py pick`). A conflict with main is ours to end before we recommend the merge, never a step of his.
