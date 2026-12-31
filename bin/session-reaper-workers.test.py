@@ -853,7 +853,7 @@ class Fleet(unittest.TestCase):
         with patch.object(r, "labelled", return_value=[("t9", info, labels)]), patch.object(r, "hc", side_effect=hc), \
                 patch.object(r, "arrived", return_value=True):
             self.assertEqual(r.relay_lost(at)["sent"], ["t9 -> sent before"])
-        self.assertEqual(kept, ["file", "label", "label"], "it was sent a second time")
+        self.assertEqual(kept, ["file", "label", "label", "get"], "it was sent a second time")
 
     def test_a_lost_report_reaches_whoever_leads_now(self):
         kept = "/h/.agents/state/worker-liveness/lost-reports/t9.json"
@@ -877,7 +877,7 @@ class Fleet(unittest.TestCase):
             if not code["label"]:
                 labels.update(x.split("=", 1) for x in a[2:])
             return code["label"], {}
-        passed = lambda now: {k: v for k, v in r.relay_lost(now).items() if k != "late"}  # noqa: E731
+        passed = lambda now: {k: v for k, v in r.relay_lost(now).items() if k in ("sent", "failed")}  # noqa: E731
         import machine_allocator
         out_of_bounds = {"box"}
         with patch.object(r, "hc", side_effect=hc), patch.object(r, "lead", return_value="t17y"), \
@@ -913,7 +913,8 @@ class Fleet(unittest.TestCase):
         self.assertTrue(sent[1][1].startswith("[from lost-report] box/t9 (pr-1757) could not deliver this to t17y at "), sent)
         self.assertIn("#1757 done, PASS", sent[1][1])
 
-    config_lead = ""
+    config_lead = area_lead = ""
+    stored = {}  # the shared database's messages to a role; None: it is away
 
     def fleet_of(self, folder, rows, codes=None):
         """relay_lost on stand-in terminals {address: record} and folders of this test alone. Returns what was sent."""
@@ -929,8 +930,11 @@ class Fleet(unittest.TestCase):
             return 0, {}
         for wrap in (patch.dict(os.environ, WORKER_LIVENESS_STATE=folder + "/live", AGENT_DOOR_STATE=folder + "/door"),
                      patch.object(r, "STATE", Path(folder) / "reaper"), patch.object(r, "hc", side_effect=hc), patch.object(r, "labelled", return_value=[]),
-                     patch.object(r, "arrived", return_value=False), patch.object(r, "lead", side_effect=lambda cwd, profile="", role="orchestrator", scope="project":
-                                                                                                   self.config_lead if scope == "config" else "t17y" if profile == "p" else "")):
+patch.object(r, "arrived", return_value=False), patch("config_home.is_home", return_value=(True, "")), patch("config_home.others", return_value={}),
+                     patch("config_feed.role_messages", side_effect=lambda: None if self.stored is None else [("p", dict(x)) for x in self.stored.values() if not x.get("read_at")]),
+                     patch("config_feed.role_message", side_effect=lambda _, row, read_at=None: self.stored is not None and self.stored.setdefault(row["id"], dict(row)).update(read_at=read_at)),
+                     patch.object(r, "lead", side_effect=lambda cwd, profile="", role="orchestrator", scope="project", area="":
+                                  self.area_lead if area else self.config_lead if scope == "config" else "t17y" if profile == "p" else "")):
             wrap.start()
             self.addCleanup(wrap.stop)
         return sent
@@ -1077,16 +1081,70 @@ class Fleet(unittest.TestCase):
             report((1000, "other"))
             r.relay_lost(1100)
             self.assertEqual([to for to, _ in sent], ["t8"], "one config lead for every profile")
-            self.assertIn("could not deliver this to config Sub-orchestrator", sent[0][1])
+            self.assertTrue(sent[0][1].startswith("[from role-mail] t2 (worker-a) to config at "), sent[0][1])
             rows["t8"]["status"] = dict(state="blocked")
             report((1200, "p"), (1201, "other"))
             r.relay_lost(1300)
             self.assertEqual(len(sent), 1, "an open dialog there is waited for")
             self.config_lead = ""
             r.relay_lost(1400)
-            r.relay_lost(1500)
+            self.assertEqual(len(sent), 1, "a lead that restarts gets ten minutes")
+            r.relay_lost(1200 + r.LEAD_AWAY_S + 60)
+            r.relay_lost(1200 + r.LEAD_AWAY_S + 120)
             self.assertEqual([to for to, _ in sent[1:]], ["t17y"], "with none live: the Orchestrator of the sender's profile, never one of another")
             self.assertIn("the check lies 1200", sent[1][1])
+
+    def test_a_message_to_a_role_waits_in_the_database_for_whoever_holds_it(self):
+        """31 Dec 2026: workers wrote to their lead's terminal, and a replaced lead has another one."""
+        import config_feed
+        with tempfile.TemporaryDirectory() as folder:
+            rows = {"box/t2": dict(address="box/t2", state="live", name="worker-a", parent="t3", labels={}), "t17y": dict(address="t17y", state="live")}
+            sent, self.stored = self.fleet_of(folder, rows), {}
+            words = lambda: [(to, text.rsplit("\n\n", 1)[1]) for to, text in sent]  # noqa: E731
+
+            def writes(text, at):
+                row = dict(config_feed.role_row(dict(role="sub-orchestrator", area="checks", text=text, at=at), "t2"), sender="t2 on box")
+                self.stored[row["id"]] = row
+                rows["box/t2"]["labels"].update({"report.lost": "1", "report.stored": "1", "report.at": str(at)})
+            look = lambda now: r.relay_lost(now)  # noqa: E731
+            with patch.object(r, "labelled", side_effect=lambda *_: [(a, i, i["labels"]) for a, i in rows.items() if (i.get("labels") or {}).get("report.lost") == "1"]):
+                self.area_lead, rows["t10"] = "t10", dict(address="t10", state="live", status=dict(state="idle"))
+                writes("one", 1000)
+                self.assertNotIn("again_s", look(1001))
+                self.assertEqual(words(), [("t10", "one")])
+                self.assertIn("box/t2 (worker-a) to checks at ", sent[0][1])
+                self.assertIn("`hc send box/t2`", sent[0][1])
+                self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", foreground=dict(name="zsh"))
+                writes("two", 1100)
+                self.assertEqual((look(1101)["again_s"], len(sent)), (10, 1), "nothing is typed into a shell whose agent ended")
+                self.area_lead = ""
+                writes("three", 1150)
+                look(1160)
+                self.stored, there = None, self.stored
+                self.assertEqual((look(1200)["again_s"], len(sent)), (10, 1), "read once, it needs no second question while it waits")
+                self.area_lead, rows["t11"] = "t11", dict(address="t11", state="live", status=dict(state="idle"))
+                look(1210)
+                self.assertEqual(words()[1:], [("t11", "two"), ("t11", "three")], "whoever holds the role now, in their order")
+                self.stored = there
+                for now in (1220, 5000, 9000):
+                    look(now)
+                self.assertEqual(len(sent), 3, "the note that it arrived was refused; it is not told twice")
+                self.assertEqual([bool(row["read_at"]) for row in self.stored.values()], [True] * 3, "and is noted later")
+                self.area_lead = ""
+                writes("four", 10000)
+                look(10001)
+                look(10000 + r.LEAD_AWAY_S + 1)
+                self.assertEqual(words()[3:], [("t17y", "four")], "nobody for ten minutes: the Orchestrator of its profile")
+
+    def test_a_message_the_database_did_not_answer_for_keeps_its_mark(self):
+        with tempfile.TemporaryDirectory() as folder:
+            info = dict(address="box/t2", state="live", labels={"report.lost": "1", "report.stored": "1", "report.at": "1"})
+            self.fleet_of(folder, {"box/t2": info})
+            self.stored = None
+            with patch.object(r, "labelled", return_value=[("box/t2", info, info["labels"])]):
+                self.assertEqual(r.relay_lost(1000)["failed"], ["box/t2"])
+                self.stored = {}
+                self.assertEqual(r.relay_lost(1100)["failed"], [])
 
     def test_the_config_lead_is_found_by_its_labels(self):
         import agent_roles

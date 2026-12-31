@@ -3088,8 +3088,8 @@ def relay_handoffs(now: float) -> dict:
 
 
 def live_parent(info: dict) -> str:
-    """The first live terminal up the chain of who started this one, or ""."""
-    parent = info.get("parent")
+    """The first live terminal up the chain of who leads this one (its label `lead`, set when its lead was replaced) or started it, or ""."""
+    parent = (info.get("labels") or {}).get("lead") or info.get("parent")
     for _ in range(5):
         if not parent:
             break
@@ -3100,16 +3100,16 @@ def live_parent(info: dict) -> str:
     return ""
 
 
-def lead(cwd: str, profile: str = "", role: str = "orchestrator", scope: str = "project") -> str:
+def lead(cwd: str, profile: str = "", role: str = "orchestrator", scope: str = "project", area: str = "") -> str:
     """The live Orchestrator (or other role) of the project a worker ran in, or of this profile when one is named, or "". The one of scope
-    config is every profile's."""
+    config is every profile's; a project lead is named by its area."""
     try:
         import agent_roles
         roles = agent_roles.load()
         here, owner = agent_roles.profile_here(cwd)
         if profile and profile != here:
             here, owner = profile, bool((agent_roles.boundaries.profiles().get(profile) or {}).get("owner"))
-        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd, scope=scope) or {}).get("address") or "")
+        return str((agent_roles.find(roles, role, profile=here, owner=owner, cwd=cwd, scope=scope, area=area) or {}).get("address") or "")
     except (Exception, SystemExit):  # noqa: BLE001 - no Orchestrator found: the report stays marked for the next pass
         return ""
 
@@ -3207,24 +3207,29 @@ def claim(addr: str, entries: list, now: float) -> list:
 
 LOST_LOOK_S = 20    # a look starts no further send after this; the next one goes on
 LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears of it
+LEAD_AWAY_S = 600   # a text for a lead waits this long for the next holder of that role, then the Orchestrator gets it
+MAIL_S = 3600       # what waits in the database for a role is read there once an hour; between two reads this machine remembers it
 
 
-def receiver(entry: dict, addr: str, info: dict) -> str:
+def receiver(entry: dict, addr: str, info: dict, now: float) -> str:
     """Who gets a kept text now, "" for nobody yet. One written to a role goes to who holds it, and waits while nobody does: its starter
-    did not ask for it. One for the config lead goes to the Orchestrator of the sender's profile when no config lead is live. A sender of this machine reaches the terminal it wrote to when that one lives; while
-    a dialog is open there the text waits. Else its live starter gets it, else the Orchestrator of its project."""
+    did not ask for it. For a lead who stays away the Orchestrator of the sender's profile gets it. A sender of this machine reaches the
+    terminal it wrote to when that one lives. Else its live lead gets it, else the Orchestrator of its project. A text waits while a dialog
+    is open there, and while only a shell runs there or its agent still starts."""
     def closed(there):
-        state = there.get("status")
-        return (state.get("state") if isinstance(state, dict) else state) == "blocked"
+        state = there.get("status") or {}
+        return (state.get("state") if isinstance(state, dict) else state) == "blocked" or bool(there.get("foreground")) and not state
     if "/" not in addr and not entry.get("role"):
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
             return "" if closed(there) else str(entry["to"])
     cwd, profile = str(info.get("cwd") or ""), str(entry.get("profile") or "")
-    if entry.get("scope") == "config":
-        given = lead(cwd, profile, str(entry["role"]), "config") or lead(cwd, profile)
+    if entry.get("role"):
+        given = lead(cwd, profile, entry["role"], entry.get("scope") or "project", entry.get("area") or "")
+        if not given and entry["role"] == "sub-orchestrator" and now - entry["at"] > LEAD_AWAY_S:
+            given = lead(cwd, profile)
     else:
-        given = lead(cwd, profile, str(entry["role"])) if entry.get("role") else live_parent(info) or lead(cwd, profile)
+        given = live_parent(info) or lead(cwd, profile)
     rc, there = hc("get", given, "--json") if given else (1, None)
     return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
 
@@ -3232,7 +3237,10 @@ def receiver(entry: dict, addr: str, info: dict) -> str:
 def relay_lost(now: float) -> dict:
     """Hand over each message that did not get through (bin/worker_liveness.py keep_texts): marked on a terminal of any machine, or kept
     on this one. Unread or unsent, it stays and the next pass tries again. What was sent is remembered here, so a label that could not
-    be changed never sends the same text twice. `late`: one line for each sender whose texts wait over LOST_LATE_S."""
+    be changed never sends the same text twice. `late`: one line for each sender whose texts wait over LOST_LATE_S. `again_s`: a text
+    waits for its reader, and when a next look is worth it.
+    A text for a role is the home machine's to hand over: it waits in the shared database until somebody holds the role, one queue by name
+    whoever reads it (https://docs.temporal.io/task-queue)."""
     import worker_liveness as wl
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / "relay-lost.lock", "a") as lock:
@@ -3251,7 +3259,15 @@ def relay_lost(now: float) -> dict:
     return out
 
 
+def role_of_row(name: str) -> dict:
+    """The role a message in the database is for: `config`, a role's own name, else a project lead's area."""
+    import agent_roles
+    return (dict(role=name) if name in agent_roles.ROLE_NAMES else dict(role=agent_roles.SUB, scope="config") if name == "config"
+            else dict(role=agent_roles.SUB, area=name))
+
+
 def _relay_lost(now: float, wl, late: list) -> dict:
+    import config_feed
     rows = labelled(wl.LOST, "1")
     if rows is None:
         return {"skipped": "hc or the registry unavailable", "late": late}
@@ -3274,7 +3290,7 @@ def _relay_lost(now: float, wl, late: list) -> dict:
     for addr, info, labels in rows:
         machine, path = addr.rpartition("/")[0], str(labels.get(wl.LOST_FILE) or "")
         rc, data = (hc("file", "read", *(["--on", machine] if machine else []), path) if wl.is_lost_file(path) else (1, None))
-        work.append((addr, info, wl.lost_rows(data) if rc == 0 else None, path))
+        work.append((addr, info, wl.lost_rows(data) if rc == 0 else None if path or labels.get(wl.IN_DATABASE) != "1" else [], path))
     marked, nobody = {addr for addr, *_ in work}, []
     import config_home
     home = config_home.is_home()[0]
@@ -3303,6 +3319,45 @@ def _relay_lost(now: float, wl, late: list) -> dict:
                 work.append((entries[0]["from"], info if rc == 0 and isinstance(info, dict) else {}, entries, str(path)))
     with contextlib.suppress(OSError):  # a count never costs a hand-over
         wl.note_nobody(nobody)
+    box, mail, waiting, stored, unread = STATE / "role-mail.json", dict(at=0, rows=[]), [], {}, False
+
+    def hand(profile, row, by):
+        """True once whoever holds the role has the text. `by`: its sender as this machine names it, or "" when that is not known."""
+        if row["id"] in told:
+            return True
+        given = time.monotonic() - began < LOST_LOOK_S and receiver(dict(role_of_row(row["role"]), profile=profile, at=row["at"]), "", {}, now)
+        if not given:
+            return False
+        if not arrived(given, row["body"], row["at"] - ARRIVED_EARLY_S) and hc("send", given, "[from role-mail] %s to %s at %s.%s\n\n%s" % (
+                by or row["sender"], row["role"], time.strftime("%H:%M %Z", time.localtime(row["at"])),
+                " Answer it there with `hc send %s`:" % by.split()[0] if by else "", row["body"]))[0]:
+            return False
+        remember(row["id"])
+        return True
+
+    def called(addr, info):
+        return "%s (%s)" % (addr, info.get("name") or "unnamed") if info else ""
+    if home:
+        with contextlib.suppress(OSError, ValueError):
+            mail = json.loads(box.read_text())
+        stored = {addr: called(addr, info) for addr, info, labels in rows if labels.get(wl.IN_DATABASE) == "1"}
+        if stored or now - mail["at"] > MAIL_S:
+            found = config_feed.role_messages()
+            unread = found is None
+            known = {row["id"]: by for _, row, by in mail["rows"] if by}  # one read before its sender's mark came is looked up again
+            for _, row in found or ():
+                senders = [by for addr, by in stored.items() if addr.rpartition("/")[2] == row["sender"].split()[0]]
+                known.setdefault(row["id"], senders[0] if len(senders) == 1 else "")
+            mail = dict(mail, at=now - MAIL_S + 300) if unread else dict(at=now, rows=[[profile, row, known[row["id"]]] for profile, row in found])
+        left = []
+        for profile, row, by in mail["rows"]:
+            if hand(profile, row, by):
+                config_feed.role_message(profile, row, read_at=now)  # refused now: the next read shows the row again, and it is only noted then
+            else:
+                left.append([profile, row, by])
+                waiting.append((row["at"], by or row["sender"], "the database, for whoever holds the role " + row["role"]))
+        import atomic_file
+        atomic_file.write_text(box, json.dumps(dict(mail, rows=left)), mode=0o600)
     for addr, info, entries, path in work:
         to, left, ready, marks = "sent before", [], [], info.get("labels") or {}
 
@@ -3315,14 +3370,14 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             try:
                 if marks.get(text_mark(entry)) == "sent" or key(addr, entry) in told:
                     continue
-                in_time, by_role = time.monotonic() - began < LOST_LOOK_S, entry.get("role")
-                given = receiver(entry, addr, info) if by_role and in_time else ""  # its address is the sender's machine's name for it
-                there = given if by_role else str(entry["to"])
-                if there and arrived(there, str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
+                if entry.get("role"):
+                    row, to = config_feed.role_row(entry, addr.rpartition("/")[2]), "the role it names"
+                    over(entry) if home and hand(entry["profile"], row, called(addr, info)) else left.append(entry["at"])
+                    continue
+                if arrived(str(entry["to"]), str(entry["text"]), float(entry["at"]) - ARRIVED_EARLY_S):
                     over(entry)  # it got there after all: only the label is left to put right
                     continue
-                if not by_role:
-                    given = receiver(entry, addr, info) if time.monotonic() - began < LOST_LOOK_S else ""
+                given = receiver(entry, addr, info, now) if time.monotonic() - began < LOST_LOOK_S else ""
                 if given and given != addr:
                     ready.append((entry, given))
                 else:
@@ -3344,13 +3399,19 @@ def _relay_lost(now: float, wl, late: list) -> dict:
                 left.append(entry["at"])
                 if entry in mine and addr in marked:
                     hc("label", addr, text_mark(entry) + "=")  # not sent: free for the next look
-        done = entries is not None and not left
+        done = entries is not None and not left and not (unread and addr in stored)
         if done and addr in marked:
-            done = hc("label", addr, "%s=%d" % (wl.LOST, int(now)))[0] == 0
+            done = hc("label", addr, "%s=%d" % (wl.LOST, int(now)), wl.IN_DATABASE + "=0")[0] == 0
+            since = (hc("get", addr, "--json")[1] or {}).get("labels") or {}
+            if since.get(wl.LOST_AT) != marks.get(wl.LOST_AT):  # it kept another text meanwhile, and its mark was just cleared
+                hc("label", addr, wl.LOST + "=1", wl.IN_DATABASE + "=1")
         out["sent" if done else "failed"].append(addr + (" -> " + to if done else ""))
-        if left and now - min(left) > LOST_LATE_S:
-            out["late"].append("messages of %s, the first of %s, have not reached anyone; they stay in %s"
-                               % (addr, time.strftime("%d %b %H:%M", time.localtime(min(left))), path))
+        waiting += [(at, addr, path) for at in left]
+    for addr, path in dict.fromkeys((addr, path) for at, addr, path in waiting if now - at > LOST_LATE_S):
+        out["late"].append("messages of %s, the first of %s, have not reached anyone; they stay in %s"
+                           % (addr, time.strftime("%d %b %H:%M", time.localtime(min(at for at, *of in waiting if of == [addr, path]))), path))
+    if waiting:
+        out["again_s"] = min(60, max(10, (now - max(at for at, *_ in waiting)) / 10))
     return out
 
 

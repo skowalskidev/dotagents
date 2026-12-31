@@ -40,7 +40,7 @@ AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader
 HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)"
                        r"|(?:^|[>\]])[ \t]*FORWARD from [^\n(]{1,80}\(Simon typed\b", re.M)
 # Programs whose notes run over several lines: under these heads no line is his.
-PROGRAM_NOTE = re.compile(r"\[from (?:lost-report|obligation safety net|supervisor queue audit|the plan check)\]")
+PROGRAM_NOTE = re.compile(r"\[from (?:lost-report|role-mail|obligation safety net|supervisor queue audit|the plan check)\]")
 ROLE_OPENER = re.compile(r"\A\W*(?:orchestrator|reviewer)\s*[,:](?![^\n]*\bfrom\b[^\n]*\bt\d)", re.I)
 AGENT_OPENER = re.compile(r"\A\s*(?:<(?:hc|task-notification|agent-message|cross-session-message)\b|\[from [^\]\n]{1,40}\]|"
                           r"another claude session sent a message\b|this came from another claude session\b)", re.I)
