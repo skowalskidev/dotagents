@@ -232,8 +232,11 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    Added 31 Dec 2026, the config's own cost:
    - DO count what a repair costs while it runs, not only what it repairs. A repair first changes or removes what is there. Something new that runs by itself says in its commit what it costs per hour (processor seconds, text put into chats) and what goes for it, and the reader of the landing looks at that first.
    - DO let what runs by itself run once for all chats, and only when something changed.
-   - DON'T keep a hook, timer or background program that showed no use in 30 days. The nightly run takes it out with its tests and texts and names what still catches its fault. What protects money, access, secrets, messages, deleting and others' work stays, and gets cheaper.
+   - DO weigh cost against use: a part is a candidate to go when it ran often, cost a lot and changed nothing, or when another part does the same.
+   - DON'T take a part out because time passed. One that didn't run costs next to nothing, and its case may be rare (a restart, a new machine, a lost login, a quota end, a restore) or he was away. Count the chances it really had. Unknown stays.
+   - DO have somebody read what a part is for before it goes. The nightly run only names candidates with their numbers. The commit says what still catches the fault, and git brings the part back. What protects money, access, secrets, messages, deleting and others' work stays, and gets cheaper.
    - EXAMPLE: in December the scripts and hooks grew from 52,000 to 244,000 lines with their tests. Of 149 new scripts 69 name his words in their commit, 80 don't, and 35 mention the nightly or after-session learning. Of 2,032 KPI lines in the commits about 1,600 claimed a gain, 14 a loss and 16 named the processor. On 31 December they used about half of the Mac he works at and the chats a twentieth.
+   - EXAMPLE: he is on holiday for 30 days and only small things run. Nothing is taken out for that. "So that cannibalize itself as a result." (his words, 31 Dec)
    - TEST: our own programs' share of each machine's processor, day average, under 10 in 100; text our hooks add per message, going down.
    - TEST: a landing after which that share rose, not looked at the same day = 0.
 
@@ -326,7 +329,7 @@ Simon, 30 Dec 2026: guards are "almost always bad".
 - DO give the goal and its reason, and let the agent judge the case.
 - DO add a guard only when the harm really happened, can't be undone, and an agent holding the reason still got it wrong. Otherwise repair the cause or write the goal down.
 - DO treat "repair" or "remove" as the full lesson; taking a guard or a rule text out needs one line of reason.
-- A guard leaves by itself in the nightly run: no right stop in 90 days, or more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it. What else runs by itself leaves after 30 days without use (KPI 11).
+- A guard leaves by itself in the nightly run: more than 1 in 10 judged stops wrong (under 10 judged: more wrong than right), read by the night or by two sessions. The morning line names it. Only stops it had count, never quiet days.
 - Hard stops never leave: lost data, money, access and secrets, production, messages to people, his merge word.
 - The number is good work stopped by our own guards, goal 0, and per guard the share of its judged stops that were right (`bin/guard_precision.py report`). It is shown and refuses nothing.
 
