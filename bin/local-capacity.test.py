@@ -4638,7 +4638,7 @@ class MakingRoomTests(unittest.TestCase):
         for patched in (mock.patch.object(gate, "RETRY_SECONDS", .2), mock.patch.object(gate, "SCOPE_PROBE", False),  # low work has weight 1 on a full server
                         mock.patch.object(gate, "observe_booted", return_value=[]),
                         mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "require_simulator_host"),
-                        mock.patch.object(gate, "room_reading", return_value=({}, None)), mock.patch.object(gate, "log_refusal"), mock.patch.object(gate, "reclaim_under_pressure", return_value=[])):
+                        mock.patch.object(gate, "room_reading", return_value=({}, None)), mock.patch.object(gate, "used_by", return_value={}), mock.patch.object(gate, "log_refusal"), mock.patch.object(gate, "reclaim_under_pressure", return_value=[])):
             patched.start()
             self.addCleanup(patched.stop)
 
