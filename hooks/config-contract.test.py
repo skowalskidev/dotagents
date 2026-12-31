@@ -25,7 +25,7 @@ them; a renumber silently orphans the mapping the coverage test relies on.
 
 HOW TO RUN
 
-    /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion
+    /usr/bin/python3 <checkout>/hooks/config-contract.test.py                 # every criterion; the home Mac names the command for GitHub
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --only <text>   # ids containing <text>
     /usr/bin/python3 <checkout>/hooks/config-contract.test.py --last-failed   # last run's failures
     AGENT_CONFIG_SUITE_JOBS=4 /usr/bin/python3 <checkout>/hooks/config-contract.test.py  # 4 forked workers
@@ -49,6 +49,7 @@ import ast
 import concurrent.futures
 import contextlib
 import inspect
+import io
 import json
 import os
 import re
@@ -568,6 +569,7 @@ REQUIRES: dict[str, str] = {
     "design-board-passes-its-own-test": "node-playwright",             # skips its browser half without it
     "visual-check-passes-its-own-test": "node-playwright",
     "mockup-shell-passes-its-own-test": "uv",                          # Python Playwright through uv
+    "every-script-reads-under-the-macs-own-python": "uv",              # uvx brings vermin and ruff
     "agent-setups-preserve-provider-choice": "zsh-login",              # dispatch fixtures run under zsh
     "herdr-gateway-matches-the-real-hc": "herdr",
 }
@@ -1469,7 +1471,7 @@ def check_native_slot_serializes_native_work_across_sessions() -> None:
         fake = config / "bin" / "native-slot.sh"
         fake.write_text("#!/bin/sh\n"
                         "if [ \"$FAKE_NATIVE_STATE\" = held ]; then printf 'holder=other pid=42 live\\nbooted simulators: none\\n'; "
-                        "else printf 'heavy slot 1: free\\nbooted simulators: none\\n"
+                        "else printf 'heavy slot 1: free: 9.0 GiB and 8.0 cores\\nbooted simulators: none\\n"
                         "simulators in use: 0 of 1\\nwatchdog: clear\\ndev stacks: 1 of 2 (Docker VM 7.8 GiB): /w/a (a running)\\n'; "
                         "[ \"$FAKE_NATIVE_STATE\" = hot ] && printf 'watchdog: HOT pid=501 SpringBoard cpu=400%% age=300s\\n'; fi\n")
         fake.chmod(0o700)
@@ -3523,7 +3525,7 @@ def check_contract_suite_runs_criteria_in_parallel() -> None:
 import importlib.util, json, sys, time
 spec = importlib.util.spec_from_file_location("suite", sys.argv[1])
 m = importlib.util.module_from_spec(spec); sys.modules["suite"] = m; spec.loader.exec_module(m)
-def ok(): time.sleep(0.2)
+def ok(): time.sleep(0.2); print("SKIP  b-bad: said by a check\nPASS  b-bad"); print("FAIL  a-ok", file=sys.stderr)
 def bad(): m.check(False, "expected failure")
 def boom(): raise ValueError("boom")
 def slow(): raise m.LoadTimeout(["x"], 1, 2)
@@ -3545,6 +3547,8 @@ print(json.dumps([verdicts(1), verdicts(2)]))
     want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
     check(one == want, f"one worker gave the wrong verdicts: {one}")
     check(two == one, f"two workers disagree with one: {two} vs {one}")
+    verdicts = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(("PASS  ", "FAIL  ", "SKIP  "))]
+    check(not verdicts and result.stdout.count("  SKIP  b-bad: said by a check") == 2, f"a check's own words count as a verdict: {verdicts}")
     for cid in SERIAL_CRITERIA:
         check(cid in CRITERION_IDS, f"SERIAL_CRITERIA names {cid}, which is no criterion")
     check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
@@ -4140,6 +4144,21 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         check(none.returncode == 2, f"an --only matching nothing must exit 2, got {none.returncode}")
         chosen, _ = select_criteria([], True, Path(tmp) / "absent.json")
         check(len(chosen) == len(CRITERIA), "--last-failed with no cache file must select every criterion")
+        sys.path.insert(0, str(ROOT / "bin"))
+        import config_home
+        def started(argv, platform="darwin", home=True, **env):
+            """Whether main() came as far as running the criteria; none runs here."""
+            with patch.dict(globals(), run_criteria=lambda *a: 1 / 0), patch.object(sys, "argv", ["suite", *argv]), patch.object(
+                    sys, "platform", platform), patch.object(config_home, "is_home", return_value=(home, "")), patch.dict(
+                    os.environ, {"AGENT_CONTRACT_CACHE": str(Path(tmp) / "none.json"), "AGENT_CONFIG_SUITE_HERE": "", **env}):
+                try:
+                    return main() != 2
+                except ZeroDivisionError:
+                    return True
+        got = [started([]), started(["--last-failed"]), started(["--only", cheap]), started([], platform="linux"), started([], home=False),
+               started([], AGENT_CONFIG_SUITE_HERE="1")]
+        check(got == [False, False, True, True, True, True],
+              f"by hand on the home Mac a whole run names GitHub's command, and nothing else is held back: {got}")
 
 
 EXIT_LOAD_TIMEOUT = 75  # every failed criterion only timed out under load; bin/config-land-check.py retries
@@ -4218,13 +4237,27 @@ def suite_jobs(count: int) -> int:
     return max(1, min(jobs, count))
 
 
+@contextlib.contextmanager
+def no_verdicts():
+    """What a check prints itself is set in by two blanks where it reads like a verdict, so a run gives one for each criterion. On 31 Dec
+    2026 a check ran main() and doubled two: whole results of GitHub were thrown away, and a server ran everything again."""
+    try:
+        with contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO()) as err:
+            yield
+    finally:
+        for said, stream in ((out, sys.stdout), (err, sys.stderr)):
+            stream.write(re.sub(r"^(?=(?:PASS|FAIL|SKIP|LOAD-TIMEOUT)  )", "  ", said.getvalue(), flags=re.M))
+            stream.flush()
+
+
 def run_criterion(cid: str, fn) -> tuple:
     """(cid, failure messages, timed out under load, seconds) for one criterion."""
     del FAILURES[:]
     load = False
     started = time.monotonic()
     try:
-        fn()
+        with no_verdicts():
+            fn()
     except LoadTimeout as e:
         FAILURES.append(f"check for {cid} {e}")
         load = True
@@ -4834,6 +4867,18 @@ def is_full_selection(selected, only):
     return {cid for cid, _ in CRITERIA} - WITH_THEIR_PART <= {cid for cid, _ in selected} and not only
 
 
+def whole_run_elsewhere() -> str:
+    """What a whole run started by hand on the home Mac hears instead. On 31 Dec 2026 one ran there twice at once, 57 and 43 minutes at
+    load 84; GitHub's runners need about 5. The lander's own fallback, and a person who means it, set AGENT_CONFIG_SUITE_HERE=1."""
+    if sys.platform != "darwin" or os.environ.get("AGENT_CONFIG_SUITE_HERE"):
+        return ""
+    sys.path.insert(0, str(ROOT / "bin"))
+    import config_home
+    return "" if not config_home.is_home()[0] else (
+        f"not started: the whole suite runs at GitHub, not on this Mac. Commit, then: AGENT_LAND_PRELAND=full python3 "
+        f"{ROOT}/bin/config-land-check.py --root {ROOT} --check   (here: --only <criterion>)")
+
+
 def main() -> int:
     import argparse
     ap = argparse.ArgumentParser(description="Config acceptance criteria.")
@@ -4888,6 +4933,10 @@ def main() -> int:
         print(f"no criterion matches ({why})", file=sys.stderr)
         return 2
     full = is_full_selection(selected, args.only or args.only_id)
+    elsewhere = whole_run_elsewhere() if full else ""
+    if elsewhere:
+        print(elsewhere, file=sys.stderr)
+        return 2
     tree_before = clean_tree() if full else ""
     if why:
         print(f"{why}: {len(selected)} of {len(CRITERIA)} criteria")

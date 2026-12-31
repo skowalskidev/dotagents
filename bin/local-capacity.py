@@ -29,9 +29,11 @@ import wait_beacon
 
 import argparse
 import calendar
+import contextlib
 import datetime
 import fcntl
 import hashlib
+import io
 import json
 import math
 import os
@@ -836,7 +838,8 @@ def start_status_reads():
     if SIMCTL_FIXTURE is not None or HOST_FIXTURE is not None:
         return
     from concurrent.futures import ThreadPoolExecutor
-    pool = ThreadPoolExecutor(4)
+    pool = ThreadPoolExecutor(8)
+    EARLY["idle"] = pool.submit(sample_host)  # it measures for a second
     wanted = [(PROCESS_LIST, capacity_probe, 5)]
     if host_platform.has("ios-simulator"):
         wanted.append((SIMCTL_LIST, subprocess.run, 5))
@@ -3011,6 +3014,46 @@ def place(row, now):
     return (row["rank"] if row["rank"] < 2 else max(2, row["rank"] - int((now - row["asked"]) // AGE_S)), row["asked"])
 
 
+def room_left(reading, running, before, share, aside=()):
+    """[GiB, cores] one more step finds, None for what was not read: free now, less his share, what everyone before it in the line needs and
+    what the others that run still have to take."""
+    use, (memory, idle) = used_now(running), reading
+    idle = None if idle is None else idle + sum(use.get(pid, (0, 0))[1] for pid in aside)
+    return [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
+        max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running if not (n and r["pid"] in aside))
+        for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
+
+
+def room_text(free):
+    return " and ".join("%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores")))
+
+
+def his_share():
+    import machine_allocator
+    return machine_allocator.HIS_SHARE if machine_allocator.his_mac(load_counts_io()) else (0, 0)
+
+
+def room_now(root):
+    """What a step of no known kind would find if it started now, for `status`: "free" beside a number said nothing about room, and on 31 Dec
+    2026 it stood there at a load of 381."""
+    import machine_allocator
+    with locked(root):
+        others = rooms(root)
+    waiting, memory = [r for r in others if not r["runs"] and not r.get("waits")], memory_now()
+    try:
+        early = EARLY.pop("idle", None)
+        idle = (early.result() if early else sample_host())[0] / 100 * (os.cpu_count() or 1)
+    except ProbeFailed:
+        idle = None
+    share, need = his_share(), ask_room(root, "other", "status")["row"]
+    free = room_left((memory, idle), [r for r in others if r["runs"]], waiting, share)
+    stalled = machine_allocator.stall_reason(memory)
+    fits = not stalled and all(have is None or have >= need[key] for key, have in zip(("gib", "cores"), free))
+    said = room_text(free) + (" beside Simon's share" if any(share) else "")
+    said = "free: " + said if fits else "no room now: %s; `run` waits for its turn by itself" % (stalled or "only " + said)
+    return said + (", %d waiting" % len(waiting) if waiting else "")
+
+
 def take_room(root, room, reading):
     """Start this run or raise Busy: as Kubernetes, Slurm and Nomad do, it keeps what it needs free from the moment it starts, because
     the load of a start shows only later (31 Dec 2026: three heavy starts within seconds, load 718). It starts when its need fits
@@ -3021,25 +3064,20 @@ def take_room(root, room, reading):
     took the load from 130 to 576 while he sat there): room is made (run_command), and its lead is told. After those 15 minutes the ones
     behind it no longer wait for it there: what fits beside his share goes on. Call under `locked`."""
     import machine_allocator
-    row, (memory, idle), now = room["row"], reading, time.time()
+    row, memory, now = room["row"], reading[0], time.time()
     others = rooms(root, room["path"])
-    why, memory_short, share = None, True, machine_allocator.HIS_SHARE if machine_allocator.his_mac(load_counts_io()) else (0, 0)
+    why, memory_short, share = None, True, his_share()
     before = [r for r in others if not r["runs"] and not r.get("waits") and place(r, now) < place(row, now)
               and not (any(share) and now - r["asked"] >= FIRST_STARTS_S)]
     running = [r for r in others if r["runs"]]
     if row["rank"] >= 2 and (running or before or any(share) or now - row["asked"] < FIRST_STARTS_S):
         why = machine_allocator.stall_reason(memory)
         if not why and (running or before or any(share)):
-            use = used_now(running)
             aside = [r["pid"] for r in running if r.get("yields") and r["rank"] > row["rank"]]  # in the background class (GivesWay): its cores are free for this one
-            idle = None if idle is None else idle + sum(use.get(pid, (0, 0))[1] for pid in aside)
-            free = [None if have is None else have - share[n] - sum(r[key] for r in before) - sum(
-                max(0, r[key] - use.get(r["pid"], (0, 0))[n]) for r in running if not (n and r["pid"] in aside))
-                for n, (key, have) in enumerate((("gib", memory.get("mem_available_gib")), ("cores", idle)))]
+            free = room_left(reading, running, before, share, aside)
             memory_short = free[0] is not None and free[0] < row["gib"]
             if memory_short or free[1] is not None and free[1] < row["cores"]:
-                why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", " and ".join(
-                    "%s %s" % ("?" if have is None else "%.1f" % max(0, have), unit) for have, unit in zip(free, ("GiB", "cores"))))
+                why = "it needs %.1f GiB and %.1f cores, free%s are %s" % (row["gib"], row["cores"], " beside Simon's share" if any(share) else "", room_text(free))
     row.update(runs=not why, waits="")
     write_room(room)
     if why:
@@ -4132,13 +4170,15 @@ def main(argv=None):
             snapshot = report_snapshot(root)
             states, priority = snapshot["states"], snapshot["priority"]
             booted = observe_booted()
+            with contextlib.redirect_stdout(io.StringIO()) as stacks:  # the longest read goes first: the measured second runs beside it
+                print_stacks(snapshot["stacks"])
             owned = {lease["simulator"] for lease in states if lease and lease["simulator"]}
-            free_text = "free (a simulator booted without a lease holds back only another simulator)" if set(booted) - owned else "free"
+            stray = " (a simulator booted without a lease holds back only another simulator)" if set(booted) - owned else ""
             for number, (name, lease) in enumerate(zip(snapshot["names"], states), 1):
                 if lease:
                     hint = orphan_release_hint(root, name, lease)
                     print("heavy slot %d: %s%s" % (number, holder_text(root, lease), "; " + hint if hint else ""))
-            print("heavy slot %d: %s" % (states.index(None) + 1, free_text))  # always one: no count holds a step back
+            print("heavy slot %d: %s%s" % (states.index(None) + 1, room_now(root), stray))  # always one: no count holds a step back
             if priority:
                 print("priority: " + priority_text(priority))
             with locked(root):
@@ -4167,7 +4207,7 @@ def main(argv=None):
                                                      (": " + "; ".join(sorted(in_use.values()))) if in_use else ""))
             for line in watchdog_lines(root, snapshot):
                 print(line)
-            print_stacks(snapshot["stacks"])
+            print(stacks.getvalue(), end="")
         elif args.action == "cpu":
             try:
                 numbers = "idle=%.0f%% load=%.1f on %d cores" % sample_host()[:3]

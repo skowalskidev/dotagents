@@ -1440,6 +1440,53 @@ def test_a_number_he_leaves_out_gets_no_order(dl):
         check(got == want, f"{text!r} orders {got!r}, not {want!r}")
 
 
+def test_a_number_takes_the_merge_of_its_own_clause_only(dl):
+    """31 Dec 2026: "101 is broken, don't merge it, merge 102" ordered both, because every number of the sentence took the one verb.
+    Each sentence goes through the reader of the words and through the whole intake: what it orders, and which number is told instead."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/o/shop/pull/"
+    cases = (  # words, ordered, told to the lead as unclear
+        # what he says against a number, or does with it, is no order for it
+        ("101 is broken, don't merge it, merge 102", "102", ""), ("don't deploy 101, merge 102", "102", ""), ("don't ship 101, merge 102", "102", ""),
+        ("102 is not ready, merge 101", "101", ""), ("101 is broken, merge 102", "102", ""), ("#101 is broken, don't merge it, merge #102", "102", ""),
+        (f"{link}101 isn't ready, merge {link}102", "102", ""), ("merge 102, 101 is broken", "102", ""), ("101 is broken, 102 merge", "", ""),
+        ("101 is broken, 102 is fine, merge it", "102", ""), ("101 is not ready, 102 and 103 are, merge both", "102 103", ""),
+        ("merge 102 instead of 101", "102", ""), ("merge 102 into 101", "102", ""), ("merge #102, the fix for #101", "102", ""), ("merge 102 after 101", "102", ""),
+        # as before: one verb and its list, the numbers in front of it, one verb behind the other
+        ("merge 101 and 102", "101 102", ""), ("merge #1001 #1003 #1002", "1001 1003 1002", ""), (f"merge if ready {link}101", "101", ""),
+        (f"merge when ready {link}101 {link}102", "101 102", ""), (f"merge [#101]({link}101), [#102]({link}102) and [#103]({link}103)", "101 102 103", ""),
+        ("don't merge 101 yet, merge 102", "102", ""), ("hold 101 and merge 102", "102", ""), ("merge 102, 101 too", "102 101", ""),
+        ("merge both 101 and 102", "101 102", ""), ("101 102 merge both", "101 102", ""), ("101 and 102 are ready, merge both", "101 102", ""),
+        ("#101 #102 merge when ready", "101 102", ""), ("merge #101 merge #102 merge both", "101 102", ""), ("merge both merge #101 and merge #102", "101 102", ""),
+        ("merge 101, then 102, then 103", "101 102 103", ""), ("merge the settings pr 101 and the picker 102", "101 102", ""),
+        ("merge these 2 \u00b7 #101 the consent box \u00b7 #102 the steadier screen and make one of them", "101 102", ""),
+        ("#101 merge, 300 members wait for it", "101", ""), ("merge #101, the 300 limit matters", "101", ""), ("merge #101 and 102 when ready", "101 102", ""),
+        ("merge and deploy 101 and 102", "101 102", ""), ("merge and deploy 102, hold 101", "102", ""), ("merge and deploy 102 hold 101", "102", ""), ("ok merge 102 don't deploy 101", "102", ""), ("merge 101 first and 102 once green", "101 102", ""), ("merge 101 102 and close 103", "101 102", ""),
+        # nobody can tell: no order, and the lead reads it
+        ("merge 101 or 102", "", "101 102"), ("merge 101, no wait, 102", "", "101 102"), ("101 and 102 are green, merge it", "", "101 102"),
+        ("merge 102 and ship 101", "102", "101"), ("merge 102 and deploy 101", "102", "101"), ("merge 102, 101 is ready", "102", "101"),
+        ("102 is fine, 101 is broken, merge it", "", "102"), ("101 is broken, merge the other one", "", "101"), ("101, merge 102", "102", "101"),
+        ("merge #102, it replaces #101", "102", "101"))
+    heads = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102", "103", "1001", "1002", "1003")]
+    for text, ordered, unclear in cases:
+        got = " ".join(n for n, *_ in dl.explicit_orders(text))
+        check(got == ordered, f"{text!r} orders {got!r}, not {ordered!r}")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""):
+            root = Path(tmp)
+            # the model says that both go: it adds no number to a sentence the reader has judged
+            said = [dict(action="merge", target=n, target_text="", quote=text, condition="now", exclude=[]) for n in ("101", "102")]
+            with patch.object(dl, "_extract", return_value=({"data": {"decisions": said}}, False)):
+                dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=text))
+                dl.drain_intakes(root, heads)
+            rows = [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge" and d["status"] == "pending" and d["pr"]]
+            check(rows == ordered.split(), f"{text!r} wrote order rows for {rows}, not {ordered!r}")
+            notes = [r for r in dl.signed_rows(root, ("bare-number",))]
+            check([r["pr"] for r in notes] == unclear.split() and all(r["words"] == text for r in notes), f"{text!r} told {notes}, not {unclear!r}")
+            lines = [r["line"] for r in dl.stop_notes(root, "s1")]
+            check(len(lines) == len(notes) and all("NOT ORDERED" in line and text in line for line in lines), f"{text!r}: the chat hears {lines}")
+
+
 def test_no_receipt_is_left_without_a_reader(dl):
     """30 Dec 2026: of 8 orders typed on a slow machine two waited for the five-minute watch. The reader listed the receipts once, and one
     that met it at work left at once."""
@@ -1477,7 +1524,6 @@ def test_no_receipt_is_left_without_a_reader(dl):
             check(got == want and len(list(folder.glob("*.json"))) == 2 - len(want), f"{case}: {got} were read")
 
 
-@contextlib.contextmanager
 def test_a_bare_number_is_told_to_be_no_order(dl):
     """30 Dec 2026: "no, 102" was no order for 102, and nobody heard it."""
     from unittest.mock import patch
@@ -1902,7 +1948,7 @@ def test_a_merge_word_with_a_condition_is_stored_with_it_and_told_as_conditional
                 patch("lost_machine.tell") as tell, patch("orchestrator_log.signal") as signal:
             dl.sync(root)
             check([c.kwargs for c in signal.call_args_list] == [{"conditional": 0, "as_plain": 0}], f"a next step was counted as an if told as plain: {signal.call_args_list}")
-            check("merge it yourself once GitHub's checks are green" in tell.call_args.args[1] and "conditional" not in tell.call_args.args[1], f"{text!r} was told as {tell.call_args}")
+            check("With no further ask, " + dl.merge_step("12") in tell.call_args.args[1] and "conditional" not in tell.call_args.args[1], f"{text!r} was told as {tell.call_args}")
     with ledger("merge #12 and #13 if nothing regresses") as root, patch.object(dl, "_replay", side_effect=dl._replay) as reads:
         both = list(dl.replay(root).values())
         reads.reset_mock()
@@ -2001,7 +2047,7 @@ def test_each_order_reaches_the_worker_machines_once(dl):
         deliver.reset_mock(); deliver.side_effect = None; deliver.return_value = True
         dl.sync(root)
         check([c.args[0] for c in deliver.call_args_list] == ["two"], "the unreachable machine was not retried alone")
-        check(tell.call_count == 1 and "GitHub's checks are green" in tell.call_args.args[1], f"the owner was not told once: {tell.call_args_list}")
+        check(tell.call_count == 1 and dl.merge_step("7") in tell.call_args.args[1], f"the owner was not told once: {tell.call_args_list}")
         add("h1", "hold", "7")  # a row of the time before 30 Dec 2026
         deliver.reset_mock(); dl.sync(root)
         check(not deliver.called and tell.call_count == 1, "a hold row was carried to a worker")
@@ -2017,6 +2063,56 @@ def test_each_order_reaches_the_worker_machines_once(dl):
             dl.forward(root, "m1", "owner/repo"); check(False, "an ended order was forwarded as a merge")
         except SystemExit:
             pass
+
+
+def test_a_green_order_outside_the_queue_is_told_again(dl):
+    """30 Dec 2026: five ordered pull requests stood green outside the merge queue, one for five hours: an order was told once and never again."""
+    import monitoring_only
+    clock, landed = [time.time()], ["OPEN"]
+    pr = dict(number=7, headRefOid="a" * 40, isDraft=False, landing=None, checkRollupState="PENDING")
+    with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="owner/repo"), \
+            patch.object(dl, "relay_machines", return_value=[]), patch.object(dl, "_owner", return_value="box/t5") as owner, \
+            patch.object(dl, "_lead", side_effect=lambda root, n, anyway=False: "t2" if anyway else ""), patch("lost_machine.tell", return_value=True) as tell, \
+            patch.object(dl, "queue_state", side_effect=lambda *a: landed[0]), patch("work_queue.open_prs", side_effect=lambda root: [pr]), \
+            patch.object(dl.time, "time", side_effect=lambda: clock[0]), patch("orchestrator_log.signal") as signal:
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        order = lambda ident, n, **more: dl.append(root, dict(t="decision", id=ident, action="merge", target=n, quote=f"merge #{n}", ts=dl.now(), session="s", **more))
+
+        def looks(minutes, **now):
+            pr.update(now)
+            tell.reset_mock()
+            for _ in range(0, minutes, 5):
+                clock[0] += 300
+                dl.sync(root)
+            return [c.args[0] for c in tell.call_args_list]
+        order("m1", "7")
+        dl.sync(root)
+        check(tell.call_count == 1 and dl.merge_step("7") in tell.call_args.args[1] and "--auto" in dl.merge_step("7"), f"the first telling: {tell.call_args_list}")
+        check(looks(30) == [], "told again while its checks run")
+        check(looks(5, checkRollupState="SUCCESS") == ["box/t5"] and "gh pr merge 7 --auto --match-head-commit " + "a" * 40 in tell.call_args.args[1],
+              f"its worker was not told again at the first look after green: {tell.call_args_list}")
+        check(looks(5) == ["t2"] and "Its worker did not act" in tell.call_args.args[1], f"the next look did not reach the lead: {tell.call_args_list}")
+        check((looks(25), looks(5), looks(60)) == ([], ["t2"], ["t2", "t2"]), "the lead does not hear it every half hour")
+        check([c.kwargs["to"] for c in signal.call_args_list if c.args == ("merge-left-outside",)] == ["worker"] + ["lead"] * 4, f"no count of it: {signal.call_args_list}")
+        for why in (dict(landing="queued"), dict(landing="armed"), dict(isDraft=True), dict(checkRollupState="FAILURE")):
+            check(looks(60, **why) == [], f"told though {why}")
+            pr.update(landing=None, isDraft=False, checkRollupState="SUCCESS")
+        landed[0] = "QUEUED"
+        check(looks(60) == [], "told from an old list though GitHub has it in the queue")
+        landed[0] = "OPEN"
+        dl.append(root, dict(t="queued", pr="7"))  # and dropped again: only the chat that ran the merge would learn of it
+        check(looks(5, headRefOid="b" * 40) == ["box/t5"], "a drop from the queue stayed unsaid")
+        owner.return_value = ""
+        check(looks(5, headRefOid="c" * 40) == ["t2"], "with no worker the lead was not told at once")
+        with patch.object(dl, "sync_in_background") as start:
+            dl.retry_sync(root)
+            check(start.called, "the watch does not look at an order called queued")
+        dl.append(root, dict(t="cancel", id="m1", reason="hold 7"))
+        check(looks(60) == [], "an order he took back was told again")
+        order("m2", "7", condition="once the login works", condition_text="the login works")
+        looks(5)
+        check(looks(60) == [], "one that waits for his own condition was called ready")
 
 
 def test_a_relay_uses_the_name_hc_knows(dl):
@@ -2728,7 +2824,6 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
     check(logged("merge it", ask, legacy=True)[0]["pr"] == "731", "the later bind lost the merge that was asked")
 
 
-@contextlib.contextmanager
 def test_his_verb_is_never_the_name_of_the_work(dl):
     """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
     order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
@@ -2780,6 +2875,7 @@ def main() -> int:
     test_an_unpinned_class_lookup_does_no_login_or_journal_read(dl)
     test_an_empty_git_folder_is_no_checkout(dl)
     test_a_number_he_leaves_out_gets_no_order(dl)
+    test_a_number_takes_the_merge_of_its_own_clause_only(dl)
     test_no_receipt_is_left_without_a_reader(dl)
     test_a_bare_number_is_told_to_be_no_order(dl)
     test_a_headless_chat_orders_nothing(dl)
@@ -3044,6 +3140,7 @@ def main() -> int:
     test_an_order_and_its_link_in_two_messages_are_one_order(dl)
     test_the_order_numbers_count_what_he_typed(dl)
     test_each_order_reaches_the_worker_machines_once(dl)
+    test_a_green_order_outside_the_queue_is_told_again(dl)
     test_a_relay_uses_the_name_hc_knows(dl)
     test_a_failed_sync_never_reaches_the_prompt(dl)
     test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl)

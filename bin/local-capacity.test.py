@@ -1164,7 +1164,7 @@ sys.exit(result.returncode)
              mock.patch.object(gate, "print_stacks", side_effect=probe("stacks", None)), \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gate.main(["--root", str(self.root), "status"]), 0)
-        self.assertEqual(checked, ["simctl", "holder", "processes", "stacks"])
+        self.assertEqual(checked, ["simctl", "stacks", "holder", "processes"])
 
     def test_stale_report_cannot_reclaim_a_replaced_live_owner(self):
         gate.secure_root(self.root)
@@ -2316,16 +2316,33 @@ class PriorityTests(unittest.TestCase):
 
     def test_status_prints_every_slot_free_and_held(self):
         free = self.cli("status").stdout.splitlines()
-        self.assertEqual(free[0], "heavy slot 1: free")
+        self.assertEqual(free[0], "heavy slot 1: free: ? GiB and %.1f cores" % os.cpu_count())
         gate.acquire(self.root, "alpha", os.getpid(), None)
         lines = self.cli("status").stdout.splitlines()
         self.assertTrue(lines[0].startswith("heavy slot 1: holder=alpha "), lines)
-        self.assertEqual(lines[1], "heavy slot 2: free")
+        self.assertTrue(lines[1].startswith("heavy slot 2: free: "), lines)
         gate.acquire(self.root, "beta", os.getpid(), None)
         gate.acquire(self.root, "gamma", os.getpid(), None)
         lines = self.cli("status").stdout.splitlines()
         self.assertTrue(lines[1].startswith("heavy slot 2: holder=beta "), lines)
         self.assertTrue(lines[2].startswith("heavy slot 3: holder=gamma "), lines)
+
+    def test_status_says_the_measured_room_and_never_free_on_a_full_machine(self):
+        """31 Dec 2026, 09:49: "heavy slot 2: free" at a load of 381, and three workers started their browser suites past the counter."""
+        run = dict(asked=1, gib=2.5, cores=2.0, rank=2, pid=1, what="unit-test by other", sim=False, waits="")
+        def line(idle, memory, *others):
+            with mock.patch.object(gate, "rooms", return_value=list(others)), mock.patch.object(gate, "sample_host", return_value=(idle, 0, 8, 0)), \
+                    mock.patch.object(gate, "memory_now", return_value=memory), mock.patch.object(gate, "used_now", return_value={1: (.5, .5)}), \
+                    mock.patch.object(gate, "his_share", return_value=(0, 0)), mock.patch.object(gate.os, "cpu_count", return_value=10):
+                return gate.room_now(self.root)
+        roomy = {"mem_available_gib": 9.0}
+        self.assertEqual(line(80, roomy), "free: 9.0 GiB and 8.0 cores")
+        self.assertEqual(line(0, {"mem_available_gib": 3.0}), "no room now: only 3.0 GiB and 0.0 cores; `run` waits for its turn by itself")
+        self.assertEqual(line(80, roomy, dict(run, runs=True)), "free: 7.0 GiB and 6.5 cores", "what a run has still to take is not free")
+        self.assertEqual(line(35, roomy, dict(run, runs=False)),
+                         "no room now: only 6.5 GiB and 1.5 cores; `run` waits for its turn by itself, 1 waiting", "those before it go first")
+        with mock.patch("machine_allocator.stall_reason", return_value="it swaps 40% of the time"):
+            self.assertEqual(line(80, roomy), "no room now: it swaps 40% of the time; `run` waits for its turn by itself")
 
     def test_status_prints_the_record_only_while_it_is_live(self):
         self.assertNotIn("priority", self.cli("status").stdout)

@@ -620,7 +620,7 @@ def native_hooks():
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
     command = shlex.join([sys.executable, str(ROOT / 'bin/agent_runtime.py'), 'hook'])
-    # The prompt hook has 1.7 s and never holds a prompt back; the credit stop stands beside it.
+    # The prompt hook saves his words first and gives the answer's part two seconds; the rest runs on behind it. The credit stop stands beside it.
     prompt = [shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]), shlex.join([sys.executable, str(ROOT / 'bin/quota_resume.py'), 'credit-hook'])]
     return {event: [{'hooks': [{'type': 'command', 'command': line,
                                 'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
