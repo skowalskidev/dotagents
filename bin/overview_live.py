@@ -32,6 +32,7 @@ ROW_S = 30  # Claude Code writes the chat's row some seconds after the hooks end
 BACK_S, GIVE_UP_S = 2 * 86400, 3600  # a saved prompt whose chat never held it as his is no message of his
 # One reply he can give: `merge 12`, bold when it is our pick, with what it does behind it as "= ..." or "(...)". No command and no path.
 REPLY = re.compile(r"(\*\*)?`((?=[^`]*[a-z])[a-z0-9#' ,-]{2,60})`(?:\*\*)?(?:\s*=\s*([^;|.\n]+)|\s*\(([^)|\n]+)\))?", re.I)
+TAIL_BYTES = 32 * 1024 * 1024  # a picture a chat opens is a line of about 1 MB: with 4 MB his message was gone before its answer came (0.08 s)
 PICTURE = re.compile(r"\[([^\]\n]*)\]\(((?:/|~/|https://)[^)\s]+\.(?:png|jpe?g|webp|gif|mp4|mov|webm)|https://github\.com/user-attachments/assets/[^)\s]+)\)", re.I)
 LINKED = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/\d", re.I)
 
@@ -127,7 +128,7 @@ def read(path, since):
     worker = Path(path).stem in ask_audit.worker_chats()  # a launcher's chat opens with an agent's brief
     said = [m for m in said[worker:] if not m[1].startswith(ask_audit.sub_brief())]
     said += [(stamp, text) for stamp, _, text in typed_messages.subagent_typed(path, since) if stamp]
-    lines = [line.decode("utf-8", "replace") for line in obligations.native_tail(path)]
+    lines = [line.decode("utf-8", "replace") for line in obligations.native_tail(path, TAIL_BYTES)]
     first = next((m[1] for line in reversed(lines) if (m := re.search(r'"timestamp":\s*"([^"]+)"', line))), None)
     blocks = []
     with contextlib.suppress(OSError, RuntimeError):  # a fold another program holds: the typed ones still go, and these with the next start

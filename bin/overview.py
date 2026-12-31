@@ -5,14 +5,16 @@ which choice is his, which to close. No chat is opened and nobody writes a state
   overview.py                                    print the answer for the chat and write the page behind it
   overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>"] [--until 21:15]
               [--rank money|member|inside]
-              [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--look <picture>] [--head <sha>]
+              [--ask "<question>" --option "<reply words> = <what it does>" ... --ours "<reply words>"] [--look "<name> = <picture>" ...] [--head <sha>]
                                                  the recommendation of the lead who owns the pull request, for its newest commit
   overview.py about <id of his message> <n> ...  his message was about these, though he named no number (ids: the page, behind each message)
   overview.py github                             read the open ones from GitHub now (the queue does it after each of its own reads)
 
-First what he can answer now: a pick to merge, to close or `his`, and what a reply of ours asked him in a chat (bin/overview_live.py), newest first of the
-two. A merge pick with `--holds` asks him while the last tests still run. A question about a look
-stands there only with its picture (`--look`): one file that shows today's screen and every option side by side; without it the lead owes the picture. Then what he answered already, then the rest.
+First what he can answer now: a pick to merge, to close or `his`, and what a reply of ours asked him in a chat (bin/overview_live.py). What a chat asked
+stands until he writes about it or its lead picks `wait`. A merge pick with `--holds` asks him while tests, a second look or the join of main are left,
+never while a build, a change of his or new pictures are. A question about a look stands there only with its picture (`--look "<name> = <picture>"`, two at
+most): one file that shows today's screen and every option side by side; without it the lead owes the picture. The texts of a pick speak to him: "you".
+Then what he answered already, then the rest.
 Inside a group: what buyers pay for, then what members see, then our own tools (`--rank`). A time in it is a lead's guess, and says so.
 One that changes a screen says whether its pictures and video show the newest version of that screen, and is asked as a merge only when
 both do. When main changed one of its screens since, they are called older than today's app: that is told and holds nothing up, new ones come
@@ -32,6 +34,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import textwrap
 import uuid
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -52,8 +55,13 @@ QUESTIONS = ("merge", "his", "close")  # what he can answer now
 A_LOOK = re.compile(r"\b(?:re)?designs?\b|\blayouts?\b|\bmock-?ups?\b|\bvariants?\b|\blooks? (?:right|good|better|best|like)\b|\bwhich (?:look|screen|picture|version)\b", re.I)
 IMAGE = (b"\x89PNG", b"\xff\xd8\xff", b"RIFF", b"GIF8")  # how the file of a picture begins; a film names its kind at byte 4
 NO_PICTURE = "its picture: today's screen and every option side by side"
+COMPARES = re.compile(r"\b(?:before|after|today|side by side|compar\w+|main and|options?|designs?)\b", re.I)
+OTHER_SIZE = re.compile(r"\b320\b|\bsmall|\bdesktop\b|\bdark\b|\bwebkit\b", re.I)
+# A merge can be asked while tests, a second look or the join of main are left. While one of these is left he would answer about another version.
+UNBUILT = re.compile(r"\b(?:pictures?|videos?|screenshots?|sizes?|(?:re)?buil[dt]\w*|chang\w+|fix\w*|repairs?|designs?|copy|texts?)\b", re.I)
+NOT_TO_HIM = re.compile(r"\b(?:Simon|[Hh]e|[Hh]im|[Hh]is|Orchestrator|SHIP|gate PASS)\b")
 READ = "select coalesce(json_agg(config.overview(p.project)), '[]') from (select distinct project from config.pr where state = 'OPEN') p;"
-PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"', re.I)
+PICTURE = re.compile(r'!\[([^\]]*)\]\((https://[^)\s]+)\)|<img\b[^>]*?\bsrc="(https://[^"]+)"[^>]*', re.I)
 VIDEO = re.compile(r"^\s*https://github\.com/user-attachments/assets/\S+\s*$|https://[^\s)\"'>]+\.(?:mp4|mov|webm)\b|<video\b", re.I | re.M)
 SCREEN = r"\.(?:tsx|jsx|vue|svelte|css|scss|html|swift|kt|xib|storyboard|strings|xcstrings)$|(?:^|/)(?:locales?|i18n|ui-text)/"  # a project's own: `screens` in its registry entry
 NO_SCREEN = re.compile(r"(?:^|/)design/|Tests?(?:/|\.\w+$)")  # beside native_reach.NO_SCREEN
@@ -84,7 +92,8 @@ def of_body(body):
             got = cells(row)
             rows.append({"what": plain(got[0])[:600], **{k: plain(got[i])[:600] for k, i in place.items() if i < len(got)}})
         break
-    pictures = [{"url": u, "name": plain(m[1] or "")[:80]} for m in PICTURE.finditer(body or "") if OURS.match(u := m[2] or m[3])]
+    alt = lambda m: m[1] or html.unescape(next(iter(re.findall(r'\balt="([^"]*)"', m[0])), ""))  # noqa: E731
+    pictures = [{"url": u, "name": textwrap.shorten(plain(alt(m)), 90, placeholder=" …")} for m in PICTURE.finditer(body or "") if OURS.match(u := m[2] or m[3])]
     return {"before_after": rows, "pictures": pictures[:8]}
 
 
@@ -194,7 +203,7 @@ def put(profile, project, rows, whole=False):
 
 
 def send_prs(root, held):
-    """Writes one good read of the open list (the queue's own cache). One that left the list is read once more: merged or closed."""
+    """Writes one good read of the open list (the queue's own cache). One the list lacks is read by its number: merged, closed or another's."""
     import guarded_rollback
     if not held.get("ok") or not held.get("repo"):
         raise ValueError("GitHub gave no complete list")
@@ -205,13 +214,13 @@ def send_prs(root, held):
     said = put(profile, project, rows_of(held["prs"], stamp(held["read_at"]), profile, screens), whole=True)
     gone = []
     if said["left"]:
-        for number in said["left"]:
-            pull = route(["api", f"repos/{held['repo']}/pulls/{int(number)}"])
-            if pull.get("state") == "closed":
-                gone.append({"number": number, "state": "MERGED" if pull.get("merged") else "CLOSED", "head": pull["head"]["sha"],
-                             "seen_at": stamp(held["read_at"]), "data": {"url": pull["html_url"], "title": ""}})
-        if gone:
-            put(profile, project, gone)
+        import pr_status
+        pulls = pr_status.by_number(route, held["repo"], said["left"])
+        gone = [{"number": p["number"], "state": p["state"], "head": p["headRefOid"], "seen_at": stamp(held["read_at"]), "data": {"url": p["url"], "title": ""}} for p in pulls if p["state"] != "OPEN"]
+        others = [p for p in pulls if p["state"] == "OPEN"]  # opened by a bot of ours or a teammate: `pick` took it in
+        rows = gone + (rows_of(others, stamp(held["read_at"]), profile, screens_of(route, held["repo"], others, root)) if others else [])
+        if rows:
+            put(profile, project, rows)
     return {"open": len(held["prs"]), "changed": said["changed"], "left": len(gone)}
 
 
@@ -288,13 +297,14 @@ def dictated(said):
     return said["words"].startswith(obligations.DICTATED)
 
 
-def ordered(words, number):
+def ordered(words, number, pasted=False):
     """When he last ordered this merge in his own words, or None: a later hold of his takes it back. Read from what he typed, each time: a
-    pasted message orders nothing, and can still hold."""
+    pasted message orders nothing, and can still hold. With PASTED one counts too: only to say on the list that he answered."""
+    import obligations
     import typed_messages
     at = None
     for said, _ in words:
-        if not dictated(said) and typed_messages.explicit_order(said["words"], str(number)):
+        if (pasted or not dictated(said)) and typed_messages.explicit_order(said["words"].removeprefix(obligations.DICTATED), str(number)):
             at = when(said["at"])
         elif at and typed_messages.holds(said["words"], str(number)):
             at = None
@@ -313,6 +323,23 @@ def opens(look):
     return start.startswith(IMAGE) or start[4:8] == b"ftyp"
 
 
+def meant(reply, number, whole):
+    """Whether he gave these reply words in his own order: `B for 3454`, `3454, silent please`, or `B` alone under the question."""
+    rest = re.sub(rf"#?\b{number}\b", "", reply).strip().lower()
+    if not rest or rest == reply.lower() or re.fullmatch(r"merge|close", rest):
+        return False
+    parts = [part for part in re.split(r"(?<=\?)|[,;!\n]|\.(?=\s|$)", whole) if "?" not in part]
+    named = [part for part in parts if re.search(rf"\b{number}\b", part)] or (parts if len(whole.split()) <= 4 else [])
+    for part in named:
+        flat = " ".join(re.sub(rf"#?\b{number}\b|[:\"'`]", " ", part).lower().split())
+        if len(rest) == 1 and rest in "ai":  # words of their own
+            if re.search(rf"\b(?:option|design|version|variant) {rest}\b|^{rest}(?: for| please)?$", flat):
+                return True
+        elif re.search(rf"(?<!\bnot )(?<!n't )(?<!\w){re.escape(rest)}(?!\w)", flat):
+            return True
+    return False
+
+
 def chosen(one, words, since):
     """(his message, the reply words in it) when he answered this question after SINCE: it holds the words of one reply and of no other. A paste
     counts when it is reply words and nothing else, as our line for all picks is. For the list alone: no order comes from here."""
@@ -326,8 +353,9 @@ def chosen(one, words, since):
         text, got = "\n".join(typed_messages._flat(part) for part in parts if "?" not in part), []  # what he asks us answers nothing
         for reply in (o["reply"] for o in one["options"]):
             verb = re.fullmatch(r"(merge|close) #?(\d+)", reply.lower())
-            if re.search(rf"(?<!\bnot )(?<!n't )\b{verb[1]}\b(?:[\s,&#\d]|\band\b)*\b{verb[2]}\b" if verb else rf"(?<!\w){re.escape(typed_messages._flat(reply))}(?!\w)", text):
+            if re.search(rf"(?<!\bnot )(?<!n't )\b{verb[1]}\b(?:[\s,&#\d]|\band\b)*\b{verb[2]}\b" if verb else rf"(?<!\w){re.escape(typed_messages._flat(reply))}(?!\w)" + (r"(?=\s*(?:$|[,;.!\n]|please|and\b))" if re.search(r" [ai]$", reply.lower()) else ""), text):
                 got.append(reply)
+        got = got or [o["reply"] for o in one["options"] if meant(o["reply"], one["number"], whole)]
         bare = all(re.search(r"\d", part) and len(re.findall(r"[a-z']+", part.lower())) <= 4 for part in parts)
         if len(got) == 1 and (bare or not dictated(said)) and (not got[0].startswith("merge ") or typed_messages.explicit_order(whole, got[0].split()[1].lstrip("#"))):
             return said, got[0]
@@ -388,7 +416,8 @@ def item(answer, pr, now):
     out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
     out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
-    asked = [q for q in last if not pick or when(q["at"]) > when(pick["at"])]
+    # What a chat asked him stands until he writes about it or its lead says it waits: that text is what he answers. The lead's pick adds to it.
+    asked = [q for q in last if not pick or when(q["at"]) > when(pick["at"]) or pick["data"]["pick"] != "wait" and not any(when(s["at"]) > when(q["at"]) for s, _ in words)]
     if not pick:
         row = next(iter(data["before_after"]), {})
         out.update(member=stop(out["title"]), why=stop(row.get("why") or "its text gives no reason"), alone=True, group="wait")
@@ -423,7 +452,11 @@ def item(answer, pr, now):
     if asked:
         q, does = asked[0], {o["reply"]: o["effect"] for o in out["options"]}
         options = [{"reply": o["reply"], "effect": o["effect"] or does.get(o["reply"]) or ""} for o in q["data"].get("options") or []]
-        out.update(group="his", ask=q["words"], options=options, ours=q["data"].get("pick") or next((o["reply"] for o in options if o["reply"] == out["ours"]), ""), why=stop(q["data"].get("why") or out["why"]), old=False, at=q["at"], look=q["data"].get("look") or out["look"],
+        if len(out["options"]) > len(options) and out["ours"] == q["data"].get("pick"):
+            options = out["options"]
+        if q["data"].get("look") and out["holds"] == stale:  # the chat linked the picture he decides from
+            out["holds"] = ""
+        out.update(group="his", ask=q["words"], options=options, ours=q["data"].get("pick") or next((o["reply"] for o in options if o["reply"] == out["ours"]), ""), why=stop(q["data"].get("why") or out["why"]), old=False, at=q["at"], look=pick and when(pick["at"]) > when(q["at"]) and out["look"] or q["data"].get("look") or out["look"],
                    holds=out["holds"] if pick and out["group"] in ("merge", "wait") else "")
     if out["group"] in ("merge", "close"):
         out.update(ask="Merge it?" if out["group"] == "merge" else "Close it?", ours=f"{out['group']} {number}", options=[{"reply": f"{out['group']} {number}", "effect": ""}])
@@ -433,9 +466,13 @@ def item(answer, pr, now):
             missing = "" if all(opens(one["url"]) for one in out["look"]) else NO_PICTURE
         elif merges:
             missing = stale
+        elif not closes and re.search(r"\bold pictures\b", out["shown"], re.I):
+            missing = "pictures of the newest version"
         else:
             missing = NO_PICTURE if A_LOOK.search(" ".join([out["ask"], *(o["effect"] for o in out["options"])])) and not closes else "" if closes or not data.get("screens") or data["pictures"] else "its pictures"
-        if missing:
+        if merges and UNBUILT.search(out["holds"]):
+            out.update(group="wait", old=False)
+        elif missing:
             out.update(group="wait", holds=missing, until=None, old=False)
     if out["group"] in QUESTIONS and out["at"]:
         answered = chosen(out, words, when(out["at"]))
@@ -450,6 +487,8 @@ def item(answer, pr, now):
         said_at = f"you said merge at {clock(order, now)}"
         out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
                    holds=f"GitHub alone, {said_at}: {github}" if github else f"us, {said_at}" + (f". Left: {left}" if left else ""))
+    elif pick and pick["data"]["pick"] == "wait" and not out["ordered"] and (at := ordered(words, number, pasted=True)) and at < when(pick["at"]):  # its lead has read the paste
+        out.update(ordered=True, holds=f"us, you pasted merge at {clock(at, now)}. Left: {out['holds']}")
     out["late"] = bool(out["until"] and out["until"] < now)
     return out
 
@@ -479,9 +518,9 @@ def question(one, now):
     merge = one["ours"].startswith("merge ")
     left = f" Before it goes in: {one['holds'].rstrip('.')}{about_time(one, now)}." if one["holds"] and merge else "" if one["group"] != "merge" else \
         " It takes in main on your word." if one["data"]["conflict"] else "" if one["data"]["checks"]["state"] == "green" else " Its checks run after your word."
-    own = one["data"]["pictures"]
-    seen = one["look"] or [{"name": f"picture {n}", "url": p["url"]} for n, p in enumerate(own[:3], 1)]
-    look = " See it: " + ", ".join(f"[{p['name']}]({p['url']})" for p in seen) + (f" and {len(own) - 3} more in it" if own[3:] and not one["look"] else "") + "." if seen else ""
+    # Two at most, the comparison first; the rest are in the pull request.
+    seen = (one["look"] or sorted(one["data"]["pictures"], key=lambda p: (not COMPARES.search(p["name"]), bool(OTHER_SIZE.search(p["name"])))))[:2]
+    look = " See it: " + ", ".join(f"[{re.sub(r'[][]', '', p['name']).rstrip('.') or 'a picture without a name'}]({p['url']})" for p in seen) + "." if seen else ""
     return (f"**{stop(one['ask']) if one['ask'] else 'Which one?'}** {one['member']}\n  " + (f"Our pick: {say(one['ours'])}." if one["ours"] else "We have no pick yet.") + "".join(others)
             + f"\n  Why: {one['why']}{look}{left}")
 
@@ -491,7 +530,7 @@ def line(one, now):
     asks = one["group"] in QUESTIONS
     text = question(one, now) if asks else f"{one['member']} Why: {one['why']} **Waits for** {one['holds'].rstrip('.')}{'' if one['alone'] else about_time(one, now) or ', no time yet'}."
     # Beside a question only what is wrong with the pictures he shall decide from.
-    quiet = asks and (one["look"] or one["ours"].startswith("close ") or re.fullmatch(r"[^,]* of the newest version\.", one["shown"]))
+    quiet = asks and (one["look"] or not one["ours"].startswith("merge ") or re.fullmatch(r"[^,]* of the newest version\.", one["shown"]))
     return f"- [#{one['number']}]({one['url']}) {text}" + (f" {one['shown']}" if one["shown"] and not quiet else "") + (" (Said before its newest commit.)" if one["old"] else "")
 
 
@@ -620,10 +659,20 @@ def until(text, now=None):
 
 def pick_data(pick, member, why, head, holds="", until_at="", ask="", options=(), ours="", rank="", look=(), pictures=()):
     """The body of a pick, or ValueError with what is missing or too long."""
-    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank, "look": [{"name": "today and every option" if pick == "his" else "the picture", "url": path} for path in look]}
+    said = {"pick": pick, "member": member, "why": why, "head": head, "holds": holds, "until": until_at, "ask": ask, "ours": ours, "rank": rank, "look": look}
+    named = [(name.strip(), path.strip()) if path else ("", name.strip()) for name, _, path in (one.partition(" = ") for one in look)]
+    look = [path for _, path in named]
+    said["look"] = [{"name": name or ("today and every option" if pick == "his" else "before and after"), "url": path} for name, path in named]
     long = [k for k in ("member", "why", "holds", "ask") if len(said[k]) > LINE]
     if long:
         raise ValueError(f"{', '.join(long)}: at most {LINE} characters, it is one line on a phone")
+    wrong = NOT_TO_HIM.search(" ".join([member, why, holds, ask, *options]))
+    if wrong:
+        raise ValueError(f"{wrong[0]!r}: he reads this himself. Write 'you', and a reason that means something to him")
+    if pick == "merge" and UNBUILT.search(holds):
+        raise ValueError(f"{UNBUILT.search(holds)[0]!r} is still left, so he would answer about another version: pick wait. merge --holds is for tests, a second look and the join of main")
+    if len(named) > 1 and not all(name for name, _ in named):
+        raise ValueError("--look: with two pictures each needs its name: '<name> = <picture>'")
     if pick == "wait" and not holds:
         raise ValueError("wait needs --holds: the one thing it waits for")
     if pick == "his" and not (ask and options):
@@ -661,9 +710,21 @@ def newest_head(root, number):
     import record_sync
     profile = db.profile_here(root)
     rows = db.query(profile, db.login_for(profile), f"select coalesce(json_agg(head), '[]') from config.pr where project = {db.literal(record_sync.project(root))} and number = {int(number)};")
-    if not rows:
-        raise ValueError(f"#{number} is not in the database yet: overview.py github, or name its commit with --head")
-    return rows[0]
+    return rows[0] if rows else take_in(root, number)
+
+
+def take_in(root, number):
+    """A pull request the list by author lacks (a bot of ours opened it) comes onto it with its first pick; each read of the list renews it."""
+    import guarded_rollback
+    import monitoring_only
+    import pr_status
+    repo, route = monitoring_only.origin_slug(root), guarded_rollback.github(root, "github.read")
+    pulls = [p for p in pr_status.by_number(route, repo, [number]) if p["state"] == "OPEN"]
+    if not pulls:
+        raise ValueError(f"#{number} is not open")
+    profile = db.profile_here(root)
+    put(profile, repo.lower(), rows_of(pulls, dt.datetime.now(dt.timezone.utc).isoformat(), profile, screens_of(route, repo, pulls, root)))
+    return pulls[0]["headRefOid"]
 
 
 def pictures_of(root, number):

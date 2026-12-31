@@ -15,11 +15,14 @@ Any chat, any machine, no role needed. For `/sk:orchestrator-status` typed by Si
    have things which have PRs"), then the first rows of `priorities.py --top 5`, then what he asked besides, in a line or two. DON'T rebuild, shorten or
    regroup it, and never write a PR list by hand.
 3. A line is wrong or has no recommendation: say so in one line, and the lead who owns that PR writes the fact it lacks, never a state:
-   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--look <picture>] [--rank money|member|inside]`
-   (`his` takes `--ask`, one `--option "<reply words> = <effect>"` each and `--ours`; `overview.py -h`). While only the last tests or a reader run, it is a
-   `merge` with `--holds "<what is left>" --until`: he can answer already, and it goes in when that is done. A new commit makes a pick old: pick again.
+   `overview.py pick <n> merge|wait|close|his --member "<what a member gets>" --why "<why>" [--holds "<the one thing>" --until 21:15] [--look "<name> = <picture>"] [--rank money|member|inside]`
+   (`his` takes `--ask`, one `--option "<reply words> = <effect>"` each and `--ours`; `overview.py -h`). While only tests, a second look or the join of main are
+   left, it is a `merge` with `--holds "<what is left>" --until`: he can answer already, and it goes in when that is done. While a build, a change of his or
+   new pictures are left it is `wait`, or he answers about an old version. The texts speak to him: "you", and a reason that means something to him. A new commit makes a pick old: pick again.
    A question about a look needs `--look`: one picture you opened, with today's screen and every option side by side (Simon, 2026-12-31: "Where is the
    design? ... this skill should give me everything I need to do to decide"); without it the PR stands under what we owe, not under his questions.
+   Two at most, the comparison first. What a chat asked him stands until he writes about it or its lead picks `wait`; the first `pick` of a PR that a bot
+   of ours opened puts it on the list.
    A question you put to him in a reply (one row or paragraph per PR, a question mark, `merge 12` or `close 12` in code marks, our pick bold or in a "My pick"
    column, the picture linked beside it) comes onto the status by itself.
 

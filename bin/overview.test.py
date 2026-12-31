@@ -119,13 +119,12 @@ class Groups(unittest.TestCase):
         for words in ("don't close 1200, and why 1300 or 1400?", obligations.DICTATED + "They wrote to me: we would like to close 1200 and 1300 soon, and merge 1100 after that", "1200: close 1200 or merge 1200?"):
             self.assertEqual({n for n, (_, ordered) in state(words).items() if ordered}, set(), words)
 
-    def test_a_question_of_the_chat_beats_an_older_pick_and_a_newer_pick_beats_it(self):
+    def test_a_question_of_the_chat_beats_an_older_pick(self):
         asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "Warn them?", "data": {"options": [{"reply": "close 1", "effect": ""}, {"reply": "merge 1", "effect": ""}], "pick": "close 1", "why": "one member"}}]
         for kind, more in (("merge", {}), ("wait", {"holds": "last tests"})):
             key, one = self.one(pr(1, head="h2"), picks=[pick(1, kind, **more)], asked=asked)
             self.assertEqual((key, one["ours"], one["why"]), ("his", "close 1", "one member."))
             self.assertTrue(ov.line(one, NOW).endswith("**Warn them?** Gets 1.\n  Our pick: `close 1`. Or `merge 1`.\n  Why: one member."), ov.line(one, NOW))
-        self.assertEqual(self.one(pr(1), picks=[pick(1, minutes=-10)], asked=asked)[1]["ours"], "merge 1")
         both = [{**asked[0], "prs": [n], "id": str(n)} for n in (1, 2)]
         self.assertEqual(self.one(pr(1), picks=[pick(1)], asked=both, said=[said("a", -5, "fix the list first", reply_to="r")])[0], "his", "his next words are about no one of the two")
 
@@ -154,18 +153,22 @@ class Groups(unittest.TestCase):
     def test_what_changes_a_screen_shows_its_pictures_and_without_any_it_is_no_question(self):
         half = {"found": 1, "commits": {"a": 0}}
         screens = {"files": ["web/a.tsx"], "count": 1, "newest": None, "pictures": half, "video": half}
-        shots = [{"url": f"https://github.com/user-attachments/assets/{n}", "name": ""} for n in range(5)]
+        shots = [{"url": f"https://github.com/user-attachments/assets/{n}", "name": name} for n, name in enumerate(("Dark", "The same at 320 by 568, before and after", "The whole, before and after"))]
         his = pick(1, "his", ask="Shall it go in behind #2?", ours="1 yes", options=[{"reply": "1 yes", "effect": ""}, {"reply": "close 1", "effect": ""}])
         key, one = self.one(pr(1, screens=screens, pictures=shots), picks=[his])
-        self.assertEqual((key, ov.line(one, NOW).count("[picture "), "and 2 more in it." in ov.line(one, NOW)), ("his", 3, True))
+        self.assertEqual((key, ov.line(one, NOW).split("See it: ")[1]), ("his", "[The whole, before and after](https://github.com/user-attachments/assets/2), [The same at 320 by 568, before and after](https://github.com/user-attachments/assets/1)."))
         self.assertEqual([self.one(pr(1, **more), picks=[his])[0] for more in ({"screens": screens}, {})], ["wait", "his"])
         self.assertEqual(self.one(pr(1, screens=screens), picks=[pick(1, "close")])[0], "close", "nothing goes in, so nothing is missing")
+        old = {**screens, "newest": {"file": "web/a.tsx", "at": at(-60), "behind": 0}, "pictures": {"found": 1, "commits": {"b": 3}}}
+        self.assertEqual([self.one(pr(1, screens=old, pictures=shots), picks=[p])[1]["holds"] for p in (his, pick(1, "close"))], ["pictures of the newest version", ""])
 
     def test_a_merge_can_be_asked_while_the_last_tests_run(self):
         for row in (pr(1, head="h2"), pr(1, state="running"), pr(1, red=["unit"])):
             key, one = self.one(row, picks=[pick(1, holds="the last tests", until=at(20))])
             self.assertEqual(key, "merge")
             self.assertIn(f"Before it goes in: the last tests, ~{ov.clock(NOW + dt.timedelta(minutes=20), NOW)}, a guess.", ov.line(one, NOW))
+        key, one = self.one(pr(1), picks=[pick(1, holds="his change of 22:04, then new pictures", until=at(20))])
+        self.assertEqual((key, bool(one["until"])), ("wait", True), "he would answer about another version")
 
     def test_old_pictures_or_video_keep_it_out_of_merge_unless_he_ordered_it(self):
         half = lambda found=0, **commits: {"found": found, "commits": commits}  # noqa: E731
@@ -199,7 +202,33 @@ class Groups(unittest.TestCase):
         self.assertIn("**A or B?** Gets 1.\n  Our pick: `one a` = it stays.", ov.line(one, NOW))
         key, one = self.one(pr(1), picks=[pick(1)], asked=asked, said=[said("a", -5, "one a", reply_to="r")], replied=[{"to": "a", "at": at(-4), "words": "ok"}])
         self.assertEqual((key, one["holds"]), ("wait", f"us, you said `one a` at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}"))
-        self.assertEqual(self.one(pr(1), picks=[pick(1, minutes=-10)], asked=asked)[0], "merge", "the lead picked after the question")
+        waits = pick(1, "wait", minutes=-10, holds="x")
+        self.assertEqual(self.one(pr(1), picks=[waits], asked=asked)[0], "wait", "its lead took it off")
+
+    def test_what_a_chat_asked_him_stands_when_its_lead_picks_again_until_he_writes(self):
+        ways = lambda *some: [{"reply": r, "effect": ""} for r in some]  # noqa: E731
+        asked = [{"id": "q", "at": at(-30), "prs": [1], "reply": "r", "words": "Close the old field?", "data": {"options": ways("close 1", "keep 1"), "pick": "close 1"}}]
+        lead = pick(1, "his", minutes=-10, ask="Later?", options=ways("1 later", "close 1", "start 1"), ours="1 later")
+        for again, wanted in ((lead, ["close 1", "keep 1"]), ({**lead, "data": {**lead["data"], "ours": "close 1"}}, ["1 later", "close 1", "start 1"])):
+            key, one = self.one(pr(1), picks=[again], asked=asked)
+            self.assertEqual((key, one["ask"], one["ours"], [o["reply"] for o in one["options"]]), ("his", "Close the old field?", "close 1", wanted))
+        seen = lambda name: [{"name": name, "url": "https://x/" + name}]  # noqa: E731
+        linked = [{**asked[0], "data": {**asked[0]["data"], "look": seen("chat")}}]
+        self.assertEqual([self.one(pr(1), picks=[{**lead, "at": at(when), "data": {**lead["data"], "look": seen("lead")}}], asked=linked)[1]["look"][0]["name"] for when in (-10, -40)], ["lead", "chat"], "the newer picture")
+        wrote = dict(said=[said("a", -20, "not that one, later", prs=[1])], replied=[{"to": "a", "at": at(-19), "words": "ok"}])
+        self.assertEqual(self.one(pr(1), picks=[lead], asked=asked, **wrote)[1]["ask"], "Later?")
+
+    def test_a_design_he_picks_in_his_own_order_takes_the_question_off(self):
+        ways = [{"reply": r, "effect": ""} for r in ("1400 a", "1400 b", "1400 silent")]
+        self.assertEqual({w: bool(self.one(pr(1400), picks=[pick(1400, "his", ask="which?", ours="1400 b", options=ways)], said=[said("a", -5, w, prs=[1400])])[1]["ordered"]) for w in (
+            "1400 b", "B for #1400 please", "#1400: option a", "for 1400 I want B, and 77 a", "b", "silent for 1400", "give 1400 a better look", "1400: a or b?", "not silent for 1400", "1400 looks wrong")}, {
+            "1400 b": True, "B for #1400 please": True, "#1400: option a": True, "for 1400 I want B, and 77 a": True, "b": True, "silent for 1400": True, "give 1400 a better look": False,
+            "1400: a or b?": False, "not silent for 1400": False, "1400 looks wrong": False})
+
+    def test_a_merge_he_pasted_is_told_as_answered_and_orders_nothing(self):
+        import obligations
+        key, one = self.one(pr(1), picks=[pick(1, "wait", minutes=-2, holds="two repairs")], said=[said("a", -5, obligations.DICTATED + "merge if ready https://github.com/o/r/pull/1", prs=[1])])
+        self.assertEqual((key, one["ordered"], one["holds"]), ("wait", True, f"us, you pasted merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}. Left: two repairs"))
 
     def test_without_a_pick_we_say_our_own_guess_and_its_reason(self):
         for row, words in ((pr(1), "a lead's look. Our guess: merge, because nothing conflicts and its checks are green"), (pr(1, state="none"), "no check is red"),
@@ -291,6 +320,9 @@ class Texts(unittest.TestCase):
                     dict(pick="his", ask="q", options=["a = b"], ours="c")):
             with self.assertRaises(ValueError):
                 ov.pick_data(**{**dict(member="m", why="w", head="h"), **bad})
+        for bad, why in ((dict(why="Simon liked it"), "write 'you'"), (dict(member="Good. He gets one"), "write 'you'"), (dict(holds="new pictures"), "pick wait"), (dict(look=["/a.png", "/b.png"]), "opens|name")):
+            with self.assertRaisesRegex(ValueError, "(?i)" + why):
+                ov.pick_data(**{**dict(pick="merge", member="m", why="w", head="h"), **bad})
         self.assertEqual(ov.pick_data("his", "m", "w", "h", ask="q", options=["a = b = c"], ours="a")["options"], [{"reply": "a", "effect": "b = c"}])
 
     def test_a_time_without_a_day_is_the_next_one(self):
@@ -379,18 +411,35 @@ class Reading(unittest.TestCase):
         row = dict(number=7, url="https://github.com/o/r/pull/7", headRefOid="h", title="for acme", state="OPEN", mergeStateStatus="DIRTY", isDraft=False,
                    before_after=[{"what": "acme"}], pictures=[], shots=ov.shots_of("![a](https://github.com/user-attachments/assets/1)\n## Screenshots\n" + "a" * 40), statusCheckRollup=[{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-12-30T10:00:00Z"}])
         files = {"p7": {"files": {"nodes": [{"path": "acme/a.tsx"}], "pageInfo": {"hasNextPage": False, "endCursor": None}}, "commits": {"nodes": [{"commit": {"oid": "a" * 40}}]}}}
-        route = mock.Mock(side_effect=lambda _: {"state": "closed", "merged": True, "html_url": "u", "head": {"sha": "h9"}}, graphql=lambda *_, **__: {"data": {"repository": files}})
+        lacks = {f"p{n}": {"number": n, "url": "u", "headRefOid": f"h{n}", "title": "by a bot", "state": state, "mergeStateStatus": "CLEAN", "isDraft": False, "body": ""} for n, state in ((6, "MERGED"), (8, "OPEN"))}
+        files["p8"] = {"files": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}, "commits": {"nodes": []}}
+        route = mock.Mock(graphql=lambda query, **__: {"data": {"repository": lacks if "mergeStateStatus" in query else files}})
         with mock.patch.object(ov.boundaries, "without_other", side_effect=lambda t, _: t.replace("acme", "[other work]")), \
              mock.patch("record_sync.private", return_value=False), mock.patch("record_sync.me", return_value="mac"), \
              mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch.object(ov.db, "login_for", return_value="x"), \
              mock.patch("guarded_rollback.github", return_value=route), mock.patch("monitoring_only.project_manifest", return_value=(None, "")), \
-             mock.patch.object(ov.db, "query", side_effect=[{"changed": 1, "left": [6]}, {"changed": 1, "left": []}]) as sent:
+             mock.patch.object(ov.db, "query", side_effect=[{"changed": 1, "left": [6, 8]}, {"changed": 1, "left": []}]) as sent:
             self.assertEqual(ov.send_prs(".", {"ok": True, "repo": "O/r", "read_at": NOW.timestamp(), "prs": [row]}), {"open": 1, "changed": 1, "left": 1})
         first, second = (c[0][2] for c in sent.call_args_list)
         self.assertNotIn("acme", first)
         for part in ('"conflict": true', '"red": ["unit"]', '"files": ["[other work]/a.tsx"]', '"commits": {"' + "a" * 40 + '": 0}', "'o/r'", "true)"):
             self.assertIn(part, first)
         self.assertIn('"state": "MERGED"', second)
+        self.assertIn('"title": "by a bot"', second, "a bot opened it, so the list by author never holds it")
+
+
+class Taken(unittest.TestCase):
+    def test_a_pull_request_the_list_lacks_comes_onto_it_with_its_first_pick(self):
+        pull = {"number": 8, "url": "u", "headRefOid": "h8", "title": "by a bot", "state": "OPEN", "body": '<img src="https://github.com/user-attachments/assets/1" width="9" alt="Before &amp; after">'}
+        route = mock.Mock(graphql=lambda query, **__: {"data": {"repository": {"p8": dict(pull)} if "mergeStateStatus" in query else {
+            "p8": {"files": {"nodes": [], "pageInfo": {"hasNextPage": False, "endCursor": None}}, "commits": {"nodes": []}}}}})
+        with mock.patch.object(ov.db, "profile_here", return_value="own"), mock.patch.object(ov.db, "login_for", return_value="x"), mock.patch("record_sync.project", return_value="o/r"), \
+             mock.patch("record_sync.me", return_value="mac"), mock.patch("record_sync.private", return_value=False), mock.patch("guarded_rollback.github", return_value=route), \
+             mock.patch("monitoring_only.origin_slug", return_value="O/r"), mock.patch("monitoring_only.project_manifest", return_value=(None, "")), \
+             mock.patch.object(ov.boundaries, "without_other", side_effect=lambda t, _: t), mock.patch.object(ov.db, "query", side_effect=[[], {"changed": 1, "left": []}]) as sent:
+            self.assertEqual(ov.newest_head(".", 8), "h8")
+        self.assertIn('"name": "Before & after"', sent.call_args[0][2])
+        self.assertIn("'o/r'", sent.call_args[0][2])
 
 
 class Asked(unittest.TestCase):
@@ -425,6 +474,20 @@ class Asked(unittest.TestCase):
             rows = read(mine, set())
             self.assertEqual([(r["prs"], r["words"], r["reply_to"]) for r in rows], [(f"{{{n}}}", q, live.ident("chat", ends[1][0], "reply")) for n, q in ((311, "Merge it: account first?"), (312, "Close the old one?"), (314, "Warn them in #314?"))])
             self.assertEqual((read(mine, {r["id"] for r in rows}), read([], set())), ([], []))
+
+
+class Answers(unittest.TestCase):
+    def test_pictures_a_chat_opened_before_its_answer_do_not_hide_his_message(self):
+        import overview_live as live
+        row = lambda kind, minute, **more: json.dumps({"type": kind, "timestamp": f"2026-12-30T10:{minute:02d}:00.000Z", "message": {"role": kind, **more}})  # noqa: E731
+        with tempfile.TemporaryDirectory() as home:
+            path = Path(home) / "chat.jsonl"
+            path.write_text("\n".join([row("user", 1, content="where is it?"), *(row("user", 2, content=[{"type": "tool_result", "content": "x" * 1_200_000}]) for _ in range(5)),
+                                       row("assistant", 3, content=[{"type": "text", "text": "Here."}], stop_reason="end_turn")]) + "\n")
+            with mock.patch("human_record._typed_stamped", return_value=[("where is it?", "2026-12-30T10:01:00.000Z")]), mock.patch("ask_audit.worker_chats", return_value=set()), \
+                 mock.patch.object(live.typed_messages, "subagent_typed", return_value=[]), mock.patch.object(live, "pasted", return_value=[]):
+                said, ends, whole, _ = live.read(str(path), 0)
+        self.assertEqual((len(said), [t for _, t in ends], whole <= said[0][0]), (1, ["Here."], True))
 
 
 class Fill(unittest.TestCase):

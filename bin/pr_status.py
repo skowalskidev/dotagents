@@ -47,6 +47,14 @@ def effect_of(body):
     return (number if found[1] == '+' else -number) if number else None
 
 
+def without_body(pr):
+    """The row with what the list needs of its text in place of the text."""
+    if 'body' in pr:
+        body = pr.pop('body')
+        pr.update(overview.of_body(body), effect=effect_of(body), shots=overview.shots_of(body))
+    return pr
+
+
 def search(route, query, *, document=QUERY, timeout=120, expected_repo=None, aside=None):
     expected_viewer = route.login
     pages = route.graphql(document, search=query, timeout=timeout, verify_viewer=True)
@@ -67,11 +75,7 @@ def search(route, query, *, document=QUERY, timeout=120, expected_repo=None, asi
         if aside is not None:
             aside.update({k: v for k, v in page['data'].items() if k == 'others' and v})
         for pr in found["nodes"]:
-            if 'body' in pr:
-                body = pr.pop('body')
-                pr['effect'] = effect_of(body)
-                pr.update(overview.of_body(body), shots=overview.shots_of(body))
-            rows[pr["number"]] = pr
+            rows[pr["number"]] = without_body(pr)
     if expected is None or len(rows) != expected:
         raise RuntimeError(f"Incomplete PR inventory: fetched {len(rows)} of {expected}; narrow the repo/date query")
     return list(rows.values())
@@ -132,18 +136,29 @@ def authored_check_rollups(route, repo):
     """Get GitHub's aggregate and individual attempts from the same authenticated head read."""
     prs = authored_open(search(route, f"repo:{repo} is:pr is:open author:{route.login}",
                                document=SEARCH % QUEUE_FIELDS), repo, route.login)
-    for pr in prs:
-        observed = head_check_rollup(pr)
-        pr.pop("commits", None)
-        # The queue ranks by the effect number (search kept it from the body) and by who has the merge in hand.
-        pr["landing"] = github_wait(pr)
-        for field in ("mergeQueueEntry", "autoMergeRequest"):
-            pr.pop(field, None)
-        pr["statusCheckRollup"] = []
-        if observed is not None:
-            state, checks = observed
-            pr.update(statusCheckRollup=checks, checkRollupHead=pr["headRefOid"], checkRollupState=state)
-    return prs
+    return [with_checks(pr) for pr in prs]
+
+
+def with_checks(pr):
+    observed = head_check_rollup(pr)
+    pr.pop("commits", None)
+    # The queue ranks by the effect number (search kept it from the body) and by who has the merge in hand.
+    pr["landing"] = github_wait(pr)
+    for field in ("mergeQueueEntry", "autoMergeRequest"):
+        pr.pop(field, None)
+    pr["statusCheckRollup"] = []
+    if observed is not None:
+        state, checks = observed
+        pr.update(statusCheckRollup=checks, checkRollupHead=pr["headRefOid"], checkRollupState=state)
+    return pr
+
+
+def by_number(route, repo, numbers):
+    """The same rows for pull requests named by number, whoever opened them and in any state, in one read."""
+    owner, name = repo.split("/")
+    got = route.graphql("query {repository(owner:%s,name:%s){%s}}" % (json.dumps(owner), json.dumps(name), " ".join(
+        f"p{int(n)}:pullRequest(number:{int(n)}){{{QUEUE_FIELDS}}}" for n in numbers)), timeout=60)["data"]["repository"]
+    return [with_checks(without_body(pr)) for pr in got.values() if pr]
 
 
 def failed_checks(pr):
