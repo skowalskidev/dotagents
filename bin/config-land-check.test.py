@@ -1343,18 +1343,36 @@ def test_an_undo_reads_main_as_it_stands_now_first():
                       f"a landing that main still fails for was kept: {rows} {files}")
 
 
+def _whole_passes(wt):
+    return mod._read_passes(os.path.join(mod.common_dir(str(wt)), mod.SUITE_PASS))
+
+
 def test_a_main_that_has_passed_whole_settles_every_landing_in_it():
     """31 Dec 2026: a follow-up run took a server for 16 minutes while main's head had passed whole nine minutes before."""
     with tempfile.TemporaryDirectory() as tmp:
         repo, calls = Repo(tmp), Path(tmp) / "calls"
         shas = _land_three(repo, tmp, calls, ("one", "two"), ("one.txt", "breaks.txt"), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
         git(repo.config, "fetch", "-q", "origin", "main")
-        git(repo.config, "merge", "-q", "--ff-only", "origin/main")
-        git(repo.config, "rm", "-q", "breaks.txt")
-        git(repo.config, "commit", "-q", "-m", "fix: the repair", "-m", FIXTURE_BODY)
-        git(repo.config, "push", "-q", "origin", "HEAD:main")
+        repair = repo.worktree("repair", "repair.txt")
+        git(repair, "rm", "-q", "breaks.txt")
+        git(repair, "commit", "-q", "-m", "fix: the repair", "-m", FIXTURE_BODY)
+        catalog = ["one", "two", "slow"]
+        for chosen in (catalog[:2], catalog):  # what --check leaves behind: a whole pass only when its files can break every criterion
+            def suite(root, *args, timeout):
+                if "--selection-json" in args:
+                    return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": chosen, "own": ["one", "one"]}), "")
+                ran.extend(args[1::2])
+                return subprocess.CompletedProcess([], 0, "".join(f"PASS  {cid}\n" for cid in args[1::2]), "")
+            ran = []
+            Path(mod.common_dir(str(repair)), mod.AFFECTED_PASS).unlink(missing_ok=True)
+            with patch.object(mod, "local_suite", suite), patch.object(mod, "suite_host", return_value=None), \
+                    patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "github_seconds", return_value={}), \
+                    patch.object(mod, "secret_scan"), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                mod.check_branch(str(repair), "origin", "refs/remotes/origin/main")
+            check(ran == chosen and bool(mod.recorded_suite_pass(str(repair), mod.tree_of(str(repair)))) == (chosen == catalog),
+                  f"settled: a check of {chosen} ran {ran} and left {_whole_passes(repair)}")
+        git(repair, "push", "-q", "origin", "HEAD:main")
         tip, before = repo.origin_main(), calls.read_text()
-        mod.record_suite_pass(str(repo.config), mod.tree_of(str(repo.config)), "config-land-check")
         r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
         rows = _rows(repo)
         check(r.returncode == 0 and calls.read_text() == before and repo.origin_main() == tip,

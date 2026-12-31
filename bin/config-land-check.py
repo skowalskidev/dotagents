@@ -1494,6 +1494,7 @@ def _suite_under_lock(root, extra, timeout):
     statuses = set(verdicts.values())
     code = EXIT_LOAD_TIMEOUT if statuses & {"EXPIRED", "TIMEOUT"} else int(statuses != {"PASS"})
     result = suite_result(diagnostics, verdicts, code)
+    result.whole = set(selected) == catalog
     result.failed_twice = asked_github and bool(said) and all(
         status == "PASS" or status == "FAIL" and cid in said for cid, status in verdicts.items())
     return result
@@ -1753,7 +1754,7 @@ def contract_suite(root, tree, affected=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
     (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
-    records, a clean pass on the same tree."""
+    records, a clean pass on the same tree; one whose files can break every criterion was a full run and records it too."""
     if os.environ.get("AGENT_LAND_PRELAND") == "full":
         affected = None
     extra = ["--affected", *affected] if affected else []
@@ -1777,6 +1778,7 @@ def contract_suite(root, tree, affected=None):
         except subprocess.TimeoutExpired:
             fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
+    whole = not affected or getattr(suite, "whole", False)  # read here: a rerun below holds only what failed
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         note(f"{what} has unresolved load timeouts; retrying the outstanding criteria once")
         try:
@@ -1790,7 +1792,7 @@ def contract_suite(root, tree, affected=None):
         fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
     if affected:
         note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
-    else:
+    if whole:
         record_suite_pass(root, tree, "config-land-check")
 
 
