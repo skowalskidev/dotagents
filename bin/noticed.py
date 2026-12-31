@@ -236,9 +236,11 @@ def long_answers(days, now):
     Beside them, never judged: the replies and words he finds from turns he did not start, in the chats he types in."""
     import reply_shape
     rows = reply_shape.recent_closings(days, now, his_chats=True)[1]
-    words = sorted(w for _, kind, w in rows if kind == "answer")
-    unasked = [w for _, kind, w in rows if kind in ("agent or job", "other") and w]
-    return 0, len(words), {"median": words[len(words) // 2] if words else 0, "unasked": len(unasked), "unasked_words": sum(unasked)}
+    words = sorted(w for _, kind, w, _ in rows if kind == "answer")
+    unasked = [w for _, kind, w, _ in rows if kind in ("agent or job", "other") and w]
+    back = [sum(b for _, kind, w, b in rows if w and (kind == "answer") == his) for his in (True, False)]
+    return 0, len(words), {"median": words[len(words) // 2] if words else 0, "unasked": len(unasked), "unasked_words": sum(unasked),
+                           "taken_back": back}
 
 
 def open_records(days, now):
@@ -323,6 +325,7 @@ def text(row):
         return f"{LIMITS[row['result']][0]}: not readable ({row['unread']})"
     if "median" in row:
         unasked = f"; turns he did not start: {row['unasked']} replies, {row['unasked_words']} words" if "unasked" in row else ""
+        unasked += "; {} and {} take an earlier answer back".format(*row["taken_back"]) if "taken_back" in row else ""
         return f"{LIMITS[row['result']][0]}: {row['total']}, median {row['median']} words{unasked}"
     parts = "".join(f", {n} {k}" for k, n in row.get("parts", {}).items() if n and k != 'dropped')
     if row['result'] == 'open-records':

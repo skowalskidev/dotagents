@@ -18,6 +18,10 @@ library choice".
 
 ## Source order, most trusted first
 
+0. For a way we may already have (a tool, a connection, a setup, a process): the page of this config or project that owns it, found by a search
+   over `references/` and `docs/`. Name it in the answer. A better way changes that page on evidence, with the old way and the reason in the
+   commit; it is never decided beside it in a chat. (On 31 Dec 2026 two leads and two judges weighed how a new machine should reach the shared
+   database, asked Simon twice and picked a detour; its page had held the answer since 27 Dec, and no step of the machine setup named it.)
 1. The vendor's own docs and changelog for the thing being used.
 2. The project's own issue tracker — where "documented but broken" lives, and the single highest-value
    source when behaviour contradicts the docs.
@@ -88,8 +92,9 @@ asked of Simon on a read made THIS turn at the claim's primary source,** or pref
 | how a vendor behaves, what it needs from a human | the vendor's own docs (§ Claims about third parties) |
 | which package or approach is best | `/sk:meta-verify-best-most-popular-approaches-online` |
 
-**DO check a claim that drives Simon's call a second, independent way** (a second query, the code path
-that writes the number, the owner's docs) before it reaches him, and name both reads in one line.
+**DO check a claim that drives Simon's call a second, independent way** (one that could show it wrong:
+who is counted and from which day, not the total again; what people saw, not the code or the PR text; for a cause, the case without
+it) before it reaches him, and name both reads in one line. The state of code, a PR or a switch needs only its own source.
 Absence, timing and count claims also follow `references/code-best-practices.md` § Claims from complete reads.
 **DO treat a worker's or teammate's report as a candidate, never a read:** before relaying its inference
 as fact or recommending an irreversible step on it ("lock in", "delete", "merge"), re-read the claim at
@@ -111,6 +116,26 @@ relayed with a "lock in" pick while the test ran at 50/50, a lock-in that would 
 a "check the vendor setting yourself" step the vendor's docs made unnecessary, and a package recommended,
 then reversed three times, before its trial ran).
 
+
+## Act only on what is shown
+
+Simon's words, 2026-12-31: "I mean in general, make sure that you do not make haste decisions and that you do not act on false positive
+conclusions and instead make sure that things are correct and your conclusions are correct before you act on them".
+
+`guess:` covers what you say; this covers what you do. The method is the one of
+[Google's SRE book](https://sre.google/sre-book/effective-troubleshooting/): a possible cause is a hypothesis, tested until it is ruled in or out, and
+"correlation is not causation".
+**DO name, before you change anything because of a cause, what you would see if it were wrong, and look at exactly that:** run the same thing again,
+read the log of that minute, take the suspect away and see whether the fault stays. A shown cause has a reading that fits it and no other cause you know of.
+**DO keep going as before while the cause is open,** say "cause open" and measure at the next chance. A cause another agent hands you is open until you
+have seen its reading.
+**DO end a harm that grows while you look** (money, data, access) with the smallest step that can be taken back, and say that it answers the harm, not a
+cause. A confirmed drop after a deploy is such a harm (`references/git-pr-deploy.md`
+§ Guarded rollback authority).
+**DON'T let a careful-sounding step in by the back door:** a limit, a pause, a slower start or an extra check "to be safe" is acting on the guess too.
+EXAMPLE: a shared machine restarted while our tests ran on it, and its log named no cause. It got limits at once and he was told that we had very
+likely caused it. The same tests ran there an hour later without any limit and nothing happened. The right first step was that second run.
+TEST: limits, stops, reverts and messages whose reason is a cause nobody has shown = 0.
 
 ## How much checking a question gets
 
@@ -154,8 +179,8 @@ flag, a file path) needs none, and neither does a Light change's build, review o
 (`references/testing-strategy.md` § Size the checks to the change): it moves no money, access or data.
 A Hotfix diff's ship verdict takes one judge, from the provider that did not write it
 (`references/testing-strategy.md` § Hotfix tier).
-DO give each judge the raw evidence: the question, the query output, the source rows or files, and
-the primary-source links. DON'T give a judge the author's conclusion or another judge's answer before
+DO give each judge the raw evidence: the question, the query output, the source rows or files, the
+primary-source links, and the written way of this config on it (§ Source order). DON'T give a judge the author's conclusion or another judge's answer before
 it has written its own.
 DO brief a design-fidelity judge with the inputs and pass bar in `references/workflow-loops.md` § Build
 from a supplied design source; restate none of them here.

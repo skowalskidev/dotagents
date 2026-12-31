@@ -3763,6 +3763,19 @@ class NoDuplicateLaunch(unittest.TestCase):
         self.assertEqual(wq.bind_live_owners(rows, terms, 1000), [])
         self.assertTrue(all(r.get('worker') is None for r in rows))
 
+    def test_one_pass_reads_each_launch_brief_once_and_the_next_pass_reads_it_afresh(self):
+        import worker_launch
+        rows = [dict(self.parked, label='other-%d' % i, brief='Something else entirely, long enough to be told apart, number %d' % i)
+                for i in range(6)]
+        for name in ('t7', 't8', 't9'):
+            self.receipts[name] = 'Do the work of ' + name
+        terms = [self.term(name, 'chat-' + name) for name in ('t7', 't8', 't9')]
+        with patch.object(worker_launch, 'brief_files', wraps=worker_launch.brief_files) as read:
+            wq.bind_live_owners(rows, terms, 1000)
+            self.assertEqual(read.call_count, 3)   # 3 chats, not 3 chats times 6 rows
+            wq.bind_live_owners(rows, terms, 1000)
+            self.assertEqual(read.call_count, 6)
+
     def test_hand_launch_refuses_a_claimed_or_running_row_and_releases_on_failure(self):
         wq.write([dict(self.parked, state='running', decision_id='abc123', to='mac', started_at=900)])
         with self.assertRaisesRegex(ValueError, 'already queued as "team-testers-split"; use work_queue.py launch --claim abc123'):

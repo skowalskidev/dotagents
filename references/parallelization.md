@@ -2611,7 +2611,7 @@ the verification half if it was the part that died.
 
 A message to whoever is above goes at once and whole: no window, no label, no length limit. WHY: from 25 to 30 Dec 2026 routine reports
 waited for three windows a day, and one correction reached the Orchestrator 15 hours late.
-A label from `messages.kinds` helps the count and proves nothing. Several small results in one message cost the reader one turn.
+Say what you saw yourself and which check still runs that could change it. Several small results in one message cost the reader one turn.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
 On a server, which has no Herdr app, `agent_roles.py send orchestrator` reaches the Orchestrator above the caller. Else it prints `KEPT`
