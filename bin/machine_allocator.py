@@ -1750,9 +1750,6 @@ def processor_full(cores, taken, coming=0, mine=1.0, his=False):
         taken, cores, ' and %.1f are promised' % coming if coming else '', line)
 
 
-HIS_SHARE = (4.0, 2.0)  # GiB and cores of the Mac he works at that lower work leaves free (Kubernetes' system-reserved)
-
-
 def his_mac(mac=None):
     """Whether this is the Mac he works at: the orchestrator's. Any other, one without a role too, has no share to keep for him."""
     try:
