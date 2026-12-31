@@ -657,12 +657,14 @@ class Runs(Case):
     def test_a_real_run_sends_the_notes_and_the_queue_and_a_test_run_does_not(self):
         """A worker on a server starts no pass of its own, so what it wrote stayed there until 28 Dec 2026."""
         import item_sync
-        with mock.patch.object(item_sync, "poke") as sent, mock.patch.object(cc, "hand_over"), mock.patch.object(cc, "bring_in"), mock.patch.object(cc.subprocess, "Popen"):
+        import record_sync
+        with mock.patch.object(record_sync, "shared", return_value=["/a", "/b"]), mock.patch.object(record_sync, "poke") as record, mock.patch.object(item_sync, "poke") as sent, mock.patch.object(cc, "hand_over"), mock.patch.object(cc, "bring_in"), mock.patch.object(cc.subprocess, "Popen"):
             self.answers()
             sent.assert_not_called()
             os.environ.pop("AGENT_CHECKS_NOW")
             self.answers()
             sent.assert_called_once_with(hourly=True)
+            self.assertEqual(record.call_args_list, [mock.call("/a"), mock.call("/b")])
 
     def test_a_slow_check_ends_as_unknown_and_the_others_still_count(self):
         def look(name):

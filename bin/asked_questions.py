@@ -25,6 +25,7 @@ a reply word of their own and the subject agree (same()), and only listen() says
 it stands in its row as "not read as an answer", for the Orchestrator to close with his words or to ask again.
 """
 import argparse
+import contextlib
 import hashlib
 import re
 import subprocess
@@ -328,6 +329,64 @@ def same(a, b):
     return p == q or any(short.endswith("?") and f" {short} " in f" {long} " for short, long in ((p, q), (q, p)))
 
 
+SUM = re.compile(r"(?i)[$€£฿]\s?\d(?:[\d.,]*\d)?|\b\d(?:[\d.,]*\d)?\s?(?:[$€£฿]|(?:usd|eur|thb|gbp|euros?|dollars?|baht|pounds?)\b)"
+                 r"|(?<=\brefund )\d(?:[\d.,]*\d)?\b")
+MERGE_LINE = re.compile(r"merge((?: #?\d+)+)")
+NOT_YET = re.compile(r"(?:changes?|hold|leave|wait|wait for me|later|not yet|no)(?: #?\d+)*")  # beside a merge line it asks nothing else
+
+
+def replaces(old, new):
+    """Does the newer row's question take the place of the older one's? 1 yes, 0 perhaps, -1 they are two. A yes needs what can be
+    compared by itself: a longer merge line that holds every pull request of the older one, or the same words with another sum of money.
+    The same reply words alone are a perhaps: order 4411 and order 4412, or the export page and the login page, share them."""
+    a, b = of_row(old), of_row(new)
+    x, y = set(map(plain, a["words"])), set(map(plain, b["words"]))
+    line = lambda words: [set(re.findall(r"\d+", m[1])) for w in words if (m := MERGE_LINE.fullmatch(w))]  # noqa: E731
+    if mine := line(x):
+        numbers = set().union(*mine, map(str, a["prs"]))
+        if any(numbers <= longer for longer in line(y)):
+            return 1 if all(MERGE_LINE.fullmatch(w) or NOT_YET.fullmatch(w) for w in x) else 0
+    said = lambda row, q: " ".join([*(row.get("replies") or row.get("reply_words") or []), "|", q["text"]])  # noqa: E731
+    one, two = said(old, a), said(new, b)
+    sums = lambda text: sorted(m.replace(" ", "").lower() for m in SUM.findall(text))  # noqa: E731
+    if set(a["prs"]) == set(b["prs"]) and sums(one) and sums(two) and sums(one) != sums(two):
+        if plain(SUM.sub(" SUM ", one)) == plain(SUM.sub(" SUM ", two)) and len(subject(a, x)) >= 2:
+            return 1
+        if len(subject(a, x) & subject(b, y)) > min(len(subject(a, x)), len(subject(b, y))) / 2:
+            return 0
+    return 0 if x and x == y and set(a["prs"]) == set(b["prs"]) and subject(a, x) & subject(b, x) else -1
+
+
+def replacements(rows):
+    """({older id: the newer row that takes its place}, {older id: the id of one that perhaps does}) among the open questions put to him.
+    Only those: never an ask he typed, never a step only he can do, and one he wrote something about stays."""
+    asks = sorted((r for r in rows if r.get("source") == SOURCE and not r.get("act") and r["state"] in ("open", "blocked")),
+                  key=lambda r: r.get("ts") or 0)
+    sure, maybe = {}, {}
+    for k, old in enumerate(asks):
+        for new in reversed(asks[k + 1:]):
+            got = replaces(old, new) if (new.get("ts") or 0) > (old.get("ts") or 0) else -1
+            if got == 1 and not old.get("perhaps"):
+                sure[old["id"]] = new
+                break
+            if got >= 0:
+                maybe.setdefault(old["id"], new["id"])
+    return sure, {i: n for i, n in maybe.items() if i not in sure}
+
+
+def close_replaced(root, now, store=None):
+    """Close each question that a newer one replaced, with that one's id as the proof. How many."""
+    import obligations
+    store = store or Store(root)
+    sure, _ = replacements(store.rows.values())
+    for ident, new in sure.items():
+        row = dict(t="close", ts=now, id=ident, replaced_by=new["id"],
+                   evidence=f"withdrawn: replaced by {new['id']} ({' / '.join(new.get('reply_words') or [])[:120]})")
+        obligations.store_add(root, row, blocking=False)
+        store.shut[ident], store.rows[ident] = row, {**store.rows[ident], "state": "closed"}
+    return len(sure)
+
+
 def adds_nothing(ask, row):
     """The ask is about nothing that the row does not name. Its reply words are no subject."""
     return bool(ask.get("act")) or subject(ask, ask["words"]) <= subject(row)
@@ -539,12 +598,16 @@ def answer(question, said, others=(), before=None):
 
 
 def ended(question, states):
-    """The end of the pull request this question wanted merged, closed or held, else ''."""
+    """The end of the pull requests this question wanted merged, closed or held, else ''. Every one it names has ended: a merge line
+    of three is still open while one of them is."""
+    found = ""
     for n in question["prs"]:
-        its = [w for w in question["words"] if ON_THE_PR.match(w) and (n in w.split() or len(question["prs"]) == 1 and not re.search(r"\d{3}", w))]
-        if its and states.get(n) in ("MERGED", "CLOSED"):
-            return f"#{n} {states[n].lower()}"
-    return ""
+        if not any(ON_THE_PR.match(w) and (n in w.split() or len(question["prs"]) == 1 and not re.search(r"\d{3}", w)) for w in question["words"]):
+            continue
+        if states.get(n) not in ("MERGED", "CLOSED"):
+            return ""
+        found = found or f"#{n} {states[n].lower()}"
+    return found
 
 
 def read(root, days, now):
@@ -688,6 +751,9 @@ def note(root, sid, text, at, listed_prs=None, store=None):
                 obligations.append_locked(root, row)
                 store.keep(row)
                 out.append(row["id"])
+    if out:
+        with contextlib.suppress(OSError):  # a busy store: the daily list closes it
+            close_replaced(root, max(at, time.time()), store)
     return out
 
 
@@ -898,14 +964,24 @@ def daily(root, now=None):
             last = last or {}
         else:
             obligations.store_add(root, last)
-    text = newest_list()
-    missing = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("source") == SOURCE and r["state"] == "open"
-               and not listed(of_row(r), text)]
+    with contextlib.suppress(OSError):  # a busy store: tried again on the next list
+        close_replaced(root, now)
+    missing = unlisted(root)
+    _, maybe = replacements(missing)
     return ([f"- {r['id']} | asked {time.strftime('%d %b', time.localtime(r['ts']))}, "
              + (f"not done, not on your newest list | {r['item'][:120]}" if r.get("act") else
                 f"no answer, not on your newest list | {' / '.join(r.get('reply_words') or [])[:100] or r['item'][:100]}")
+             + (f" | maybe replaced by {maybe[r['id']]}" if r["id"] in maybe else "")
              for r in sorted(missing, key=lambda r: -r["ts"])]
             + [f"- asked together with others in one step, put it alone | {b[:100]}" for b in last.get("bundled") or ()])
+
+
+def unlisted(root):
+    """The open questions to him that the newest list of questions does not name."""
+    import obligations
+    text = newest_list()
+    return [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r.get("source") == SOURCE and r["state"] == "open"
+            and not listed(of_row(r), text)]
 
 
 def main(argv=None):
