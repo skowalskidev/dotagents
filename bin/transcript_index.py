@@ -26,14 +26,16 @@ archive once the session idles, so Simon's typed words outlive Claude Code's cle
 
 API: fold(path, name, version, init, step) -> (state, Streams); fold_memory(path, init, step); mark(f, offset) and
 read_before(f, mark) for a caller that keeps its own offset; tail_lines(path, n); reverse_lines(path);
-last_assistant_text(path, joiner); key_dir(path).  CLI: stat <transcript> | rebuild <transcript>.
+lines_since(path, when); last_assistant_text(path, joiner); key_dir(path).  CLI: stat <transcript> | rebuild <transcript>.
 """
 from __future__ import annotations
 
+import datetime
 import fcntl
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -292,6 +294,29 @@ def reverse_lines(path: str, *, max_bytes=None):
                     yield line
         if floor == 0 and rest.strip():
             yield rest
+
+
+_STAMP = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
+OLDER_BYTES = 8 << 20  # so much older text in a row ends the look back: a few lines can stand out of order
+
+
+def lines_since(path: str, since: float, older_bytes=OLDER_BYTES):
+    """The transcript's lines (bytes) from `since` (epoch seconds) on, newest first, those without a time included. It reads from the end back
+    and stops at older text, so a transcript of months costs its last day."""
+    older = 0
+    for line in reverse_lines(path):
+        stamp = _STAMP.search(line)
+        try:
+            at = datetime.datetime.fromisoformat(stamp[1].decode("ascii", "replace").replace("Z", "+00:00")) if stamp else None
+        except ValueError:
+            at = None
+        if at and (at if at.tzinfo else at.replace(tzinfo=datetime.timezone.utc)).timestamp() < since:
+            older += len(line)
+            if older > older_bytes:
+                return
+            continue
+        older = 0 if stamp else older
+        yield line
 
 
 def tail_lines(path: str, n: int) -> list:

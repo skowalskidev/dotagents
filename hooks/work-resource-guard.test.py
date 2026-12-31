@@ -167,6 +167,24 @@ MUST_NOT_FIRE += [("named, not started, or its account is named: " + c, "persona
     "find . -name x | xargs grep -l stripe", "npm run test -- stripe", "case $x in\n  stripe) echo a;;\nesac",
     "cat > a.sh <<'E'\nif true; then nice stripe charges list; fi\nE", "git commit -m 'timeout 5 stripe charges list'")]
 
+# In a work repo a change in the live account waits for the human's yes, whatever the change is called and whatever starts it.
+MUST_FIRE += [("a live write: " + c, "work", c) for c in (
+    "stripe refunds create --charge ch_1 --live", "stripe --live subscriptions cancel sub_1", "stripe payment_intents capture pi_1 --live",
+    "stripe issuing cards update ic_1 --live", "stripe a_new_thing do_it --live", "stripe customers create --name list --live",
+    "timeout 60 stripe post /v1/refunds --live", "bash -c 'stripe payouts create --live'", "git pull && nice stripe refunds create --live",
+    "cat ids | xargs -n1 stripe subscriptions cancel --live", "bash <<< 'stripe refunds create --live'",
+    "stripe refunds create --api-key \"$STRIPE_LIVE_KEY\"", "export STRIPE_API_KEY=$(grep STRIPE_LIVE .env); stripe refunds create",
+    f"stripe refunds create {WORKP}", "connector_registry.py run stripe stripe-vault -- stripe refunds create", "stripe pay @x 10.00 usd",
+    "stripe disputes retrieve dp_1 --live; stripe refunds create --live")]
+MUST_NOT_FIRE += [("a read, a test call or a text: " + c, "work", c) for c in (
+    "stripe disputes retrieve $id --live | head", "stripe radar early_fraud_warnings list --live", "stripe get /v1/charges --live",
+    "stripe invoices create_preview --customer cus_1 --live", "stripe listen --live --forward-to localhost:3000/hook",
+    "for i in a b; do stripe charges retrieve $i --live; done", "stripe refunds create --charge ch_1", "stripe trigger invoice.paid",
+    "timeout 60 stripe post /v1/refunds", "STRIPE_API_KEY=$TEST_KEY stripe refunds create", "stripe refunds create --live --dry-run",
+    "stripe balance retrieve --live; stripe refunds create", "stripe pay @x 10.00 usd --dry-run",
+    "connector_registry.py run stripe stripe-vault -- python3 read.py", "git commit -m 'refuse stripe refunds create --live'",
+    "cat > a.md <<'E'\nnice stripe refunds create --live\nE")]
+
 
 def _init_repo(path: Path, origin: str) -> None:
     path.mkdir(parents=True, exist_ok=True)

@@ -1315,6 +1315,8 @@ CALLED_DONE_S = 3*86400     # the daily check looks at merges of the last three 
 AFTER_MERGE_GAP_S = 600     # steps and checks fall due one by one: at most one message in ten minutes
 STEP_ITEM = re.compile(r'(?m)^ {0,2}\d{1,2}[.)][ \t]+')
 STEP_PROOF = re.compile(r'^[\s*+>`\-]*(?:\[[ xX]\][\s*`]*)?(check|smoke|rollback)\b', re.I)
+# A numbered item that only says how to undo the release, however it begins (31 Dec 2026: 3 of 101 step rows were made from one).
+STEP_UNDO = re.compile(r'^[\s*_`]*(?:to (?:roll (?:it |this )?back|undo|revert)\b|if\b[^.]*\b(?:revert|roll (?:it |this )?back)\b)', re.I)
 MISSING_KEY = re.compile(r'(?i)^missing key:\s*([^|]+)\|([^|]+)\|([^|]+)\|(.+)$')  # references/git-pr-deploy.md § Merge before the key is there
 STEP_TICKED = re.compile(r'^[\s*]*(?:\[[xX]\]|✅|~~)')
 STEP_VERB = re.compile(r'(?i)^(?:tell|reply|respond|answer|send|message|dm|email|notify|announce|post|publish|submit|paste|update|set|'
@@ -1336,8 +1338,9 @@ def tldr_steps(body):
     out=[]
     for block in STEP_ITEM.split(re.sub(r'```.*?(?:```|\Z)','',section,flags=re.S))[1:]:
         text,check=[],''
-        if STEP_PROOF.match(block.split('\n',1)[0]):
-            continue  # "Smoke ...", "Rollback ..." as a numbered item of its own
+        first=block.split('\n',1)[0]
+        if STEP_PROOF.match(first) or STEP_UNDO.match(first):
+            continue  # "Smoke ...", "Rollback ...", "To roll back ..." as a numbered item of its own
         for n,line in enumerate(block.splitlines()):
             if n and line and not line[0].isspace():
                 break  # prose after the list
@@ -2068,7 +2071,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         deploy=(item.get('delivery') or {}).get('deploy') or {}
         if result=='pass' and deploy.get('state')!='success':
             raise ValueError(f'#{number} has no successful deploy on record, so a smoke cannot pass yet'+(f' (it could not be read now: {unread})' if unread else ''))
-        if result=='pass' and not item['delivery'].get('smokes'):
+        nothing=item['delivery'].get('no_smoke')   # nothing of it is in production: what was read, a green run for one, is its proof
+        if result=='pass' and not item['delivery'].get('smokes') and not nothing:
             raise ValueError(f'#{number} has no Smoke line on record and its text could not be read now ({unread}): run this again' if unread
                              else f'#{number} has no Smoke line in its Deploy TLDR (its text was read now): add one, then run this again')
         smokes=(item.get('delivery') or {}).get('smokes') or []
@@ -2080,7 +2084,8 @@ def product_smoke(root,number,result,evidence,now=None,lines=()):
         append_locked(common,dict(t='product-smoke',id=item['id'],result=result,evidence=evidence[:1000],at=now,
                                   **({'lines':[smokes[n-1] for n in lines]} if lines else {})))
         rest=unread_smokes(store_state(common)[0][item['id']].get('delivery') or {}) if lines else []
-    return f"#{number} smoke {result} recorded"+('; still to read: line '+', '.join(rest) if rest else '')
+    return (f"#{number} smoke {result} recorded"+(f"; {nothing}: nothing had to be read" if nothing and result=='pass' else '')
+            +('; still to read: line '+', '.join(rest) if rest else ''))
 
 
 def merge_commit(row):
@@ -8985,6 +8990,9 @@ def main(argv):
         for o in {o['id']: o for i in ids for o in named(i) if o.get('state') in ('open', 'blocked')}.values() if a.cmd == 'block' else ():
             if a.words or a.until or a.due or a.owner and a.owner != o.get('owner') and owner_kind(a.owner) != 'simon':  # put off, or handed over
                 behind[o['id']] = (o, raw_words.needed(o, items, said))
+        for i in ids if a.cmd == 'block' else ():
+            if items.get(i, {}).get('source') == 'product' and items[i].get('state') == 'closed':  # its state follows its release: a note changes nothing
+                print(f'block: saved, but {i} is closed already: nothing waits on it', file=sys.stderr)
         for i in ids + [p for p in shows if p not in ids]:  # "#N" closes its other rows, and each part of his by its own id
             row = {"t": a.cmd, "id": i, "evidence": why, "reason": why, "session": a.session}
             if a.cmd == "block" and items.get(i, {}).get("source") == "symptom":  # the list names who put a fault off
