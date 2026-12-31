@@ -78,7 +78,7 @@ def search(route, query, *, document=QUERY, timeout=120, expected_repo=None, asi
 
 
 FAILURES = {'FAILURE', 'ERROR', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'CANCELLED', 'STALE'}
-BASE_NOTE = 'needs main merge at merge time'
+BASE_NOTE = 'joins on your word'  # a branch behind or in conflict takes main in after his merge word, never before
 BASE_ERROR = re.compile(r'(?:error:\s*)?(?:origin/)?main is not an ancestor(?: of (?:HEAD|the PR head|this (?:branch|commit)|[0-9a-f]{7,40}))?[.!]?', re.I)
 
 
@@ -383,7 +383,7 @@ def status(pr, evidence, now):
     proof = evidence if evidence.get("head") == pr.get("headRefOid") else {}
     ci = ci_state(pr)
     conflict = {"CONFLICTING": "yes", "MERGEABLE": "no"}.get(pr.get("mergeable"), "unknown")
-    routine_reason = bool(re.fullmatch(r'(?:needs? main brought in|behind (?:main|base)|conflicts? with (?:main|base)|merge conflicts|dirty|behind|main merge needed)',
+    routine_reason = bool(re.fullmatch(r'(?:needs? main brought in|behind (?:main|base)|conflicts? with (?:main|base)|merge conflicts|dirty|behind|main merge needed|joins on your word)',
                                       str(proof.get('blocked_reason') or '').strip(), re.I))
     refresh = bool(pr.get('baseFailureChecks')) or routine_reason or pr.get('mergeStateStatus') in ('DIRTY', 'BEHIND') or conflict == 'yes'
     state = pr.get("state")
@@ -419,7 +419,7 @@ def status(pr, evidence, now):
     updated = datetime.fromisoformat(pr["updatedAt"].replace("Z", "+00:00"))
     if state == "OPEN" and now - updated > timedelta(days=7):
         label += "; stale >7 days"
-    if state == 'OPEN' and refresh:
+    if state == 'OPEN' and refresh and not label.startswith('merging'):
         label += f" ({BASE_NOTE})"
     return label, ci, conflict, owner
 
@@ -445,7 +445,7 @@ def render(snapshot, evidence=None, projection=None):
             n = str(pr['number'])
             action = projection.get('actions',{}).get(n) or {}
             verified = ((current_merge_handback(pr,action) and n not in projection.get('owners',{}) or
-                         live_merge_clean(pr) and ready_at_head(projection.get('ready',{}),n,pr.get('headRefOid')))
+                         (live_merge_clean(pr) or waits_only_on_main(pr)) and ready_at_head(projection.get('ready',{}),n,pr.get('headRefOid')))
                         and n not in projection.get('orders',set()))
             context = projection.get('history',{}).get(n,{})
             blockers = pending_findings(context,pr.get('headRefOid'),action)
@@ -2013,6 +2013,15 @@ def pending_findings(context, head, action=None):
     return pending
 
 
+def waits_only_on_main(pr):
+    """Nothing but main stands against it: a conflict (GitHub runs no check then), or behind with green checks. It is
+    asked about as it stands, tested on its own base, and joined after his word."""
+    conflict = pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') == 'DIRTY'
+    return (pr.get('state') == 'OPEN' and not pr.get('isDraft') and
+            pr.get('reviewDecision') not in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED') and
+            (conflict and ci_state(pr) != 'fail' or pr.get('mergeStateStatus') == 'BEHIND' and ci_state(pr) == 'pass'))
+
+
 def current_merge_handback(pr, action):
     return (action.get('kind') == 'merge' and action.get('head') == pr.get('headRefOid') and
             pr.get('state') == 'OPEN' and not pr.get('isDraft') and ci_state(pr) == 'pass' and
@@ -2330,10 +2339,9 @@ MERGE_WORD = re.compile(r'merge\b', re.I)
 ONLY_MERGE = re.compile(r'(?:merge|changes?|hold|leave|wait|later|not yet|no)(?: #?\d+)?', re.I)
 
 
-def merge_gap(pr, history, asked_at=0):
-    """What is missing before he can be asked for a merge word, or ''. An ask newer than the answer replaces that answer."""
-    if pr.get('mergeable') == 'CONFLICTING' or pr.get('mergeStateStatus') == 'DIRTY':
-        return 'merge conflicts'
+def merge_gap(history, asked_at=0):
+    """What is missing before he can be asked for a merge word, or ''. An ask newer than the answer replaces that answer.
+    A conflict with main is nothing missing: it is joined after his word."""
     return 'the last answer says not to merge yet' if not_yet(history, asked_at) else ''
 
 
@@ -2561,7 +2569,7 @@ def glance_ready(pr, facts, history, wait):
               'review required' if pr.get('reviewDecision') == 'REVIEW_REQUIRED' else
               'open review finding' if pending_findings(history, pr['headRefOid'], action) else
               'last answer says wait' if wait else
-              'no checks seen' if ci != 'pass' else
+              'no checks seen' if ci != 'pass' and not waits_only_on_main(pr) else
               '' if (ready_at_head(facts.get('proven') or facts.get('ready', {}), n, pr['headRefOid']) or
                      action and action.get('kind') == 'merge' and action.get('head') == pr['headRefOid']) else
               'newest version not proven yet')
@@ -2829,7 +2837,7 @@ def render_orchestrator(snapshot, facts, details=True):
         if pr['state'] != 'OPEN':
             raise ValueError('Authored open inventory changed during collection')
         reported = (not unfinished and n not in facts.get('refreshing', set()) and
-                    live_merge_clean(pr) and not pr.get('autoMergeRequest') and
+                    (live_merge_clean(pr) or waits_only_on_main(pr)) and not pr.get('autoMergeRequest') and
                     not pr.get('mergeQueueEntry') and ready_at_head(facts.get('ready', {}), n, pr['headRefOid']))
         ordered_at = 0 if words else merge_word_at(history, n)
         if ordered_at:  # he gave the word: asking for it again is the repeat he complained about
@@ -2840,10 +2848,10 @@ def render_orchestrator(snapshot, facts, details=True):
         note = gap = ''
         since = (listed or action or {}).get('since') or (action or {}).get('at') or 0
         if any(MERGE_WORD.match(w) for w in offered):
-            gap = merge_gap(pr, history, since)
+            gap = merge_gap(history, since)
             if gap and not all(ONLY_MERGE.fullmatch(w) for w in offered):
                 if MERGE_WORD.match(offered[0]) or not any(re.match(r'close\b', w, re.I) for w in offered):  # the pick stands first
-                    note = ', takes effect once ' + ('the conflicts are gone' if gap == 'merge conflicts' else 'it can merge')
+                    note = ', takes effect once it can merge'
             elif gap:
                 still = [w for w in offered if not MERGE_WORD.match(w)]
                 gap += f" ({reply_links(still, urls)} is still open)" if still else ''
@@ -2864,7 +2872,8 @@ def render_orchestrator(snapshot, facts, details=True):
             owner = owner or 'Orchestrator'
         elif reported and not (action and action.get('kind') == 'decision'):
             group = 'Actionable'
-            detail = (f"Ready at {pr['headRefOid'][:9]}: READY report or gate PASS at this head, live checks pass"
+            tested = 'tested at this head' if waits_only_on_main(pr) else 'live checks pass'
+            detail = (f"Ready at {pr['headRefOid'][:9]}: READY report or gate PASS at this head, {tested}"
                       ' · Reply ' + reply_links([f"merge #{n}"], urls))
             action = dict(kind='merge', head=pr['headRefOid'], at=0)
             owner = 'Simon'
@@ -2883,13 +2892,13 @@ def render_orchestrator(snapshot, facts, details=True):
             group, detail = 'In progress', 'Outstanding finding: '+', '.join(unfinished)
         elif stale or refresh:
             group = 'Stale or conflicting'
-            detail = 'Stale over 7 days' if stale else 'Base refresh pending'
+            detail = 'Stale over 7 days' if stale else 'Behind or in conflict with main'
         else:
             group = 'In progress'
             detail = ('Draft' if pr['isDraft'] else 'Fix failing checks' if ci == 'fail' else
                       'Waiting for checks' if ci == 'pending' else 'Current readiness unverified')
-        if refresh:
-            detail += ' · Needs main merge at merge time'
+        if refresh and group != 'Merging' and not ordered_at:
+            detail += ' · Joins on your word'
         merge_ready = group == 'Actionable' and not words and (current_merge_handback(pr,action) or reported)
         if merge_ready:
             reason = 'Current-head handback and required checks pass'
@@ -2899,7 +2908,7 @@ def render_orchestrator(snapshot, facts, details=True):
             reason = detail
         verdict = glance_ready(pr, facts, history, bool(offered) and not_yet(history, since))
         if verdict == 'Yes' and not merge_ready:  # the table and the details never disagree
-            merge_ready, reason = True, 'Checks and proof hold at this head' + (', main is merged in at merge time' if refresh else '')
+            merge_ready, reason = True, 'Checks and proof hold at this head' + (', joins on your word' if refresh else '')
         host = facts.get('folded', {}).get(n)
         first = (listed['pick'] if words and listed['pick'] in words else (words or (action or {}).get('replies') or [''])[0]) if group == 'Actionable' else ''
         closing = bool(re.match(r'close\b', first, re.I))
@@ -2960,7 +2969,7 @@ def render_orchestrator(snapshot, facts, details=True):
             held = any(d.get('action') == 'hold' and d.get('status') in ('pending', 'waiting') for d in history.get('decisions', []))
             parts = [f'closes with {link_pr_mentions("#"+host, urls)}' if host else '', plain_line(gap or (listed or {}).get('left') or '', 2000),
                      'on hold on your word' if held else '', waits, '' if host else 'an open finding' if unfinished else reason, state]
-            left = '; '.join(dict.fromkeys(cell(p) for p in parts if p)) or ('merging main in, then it comes to you' if refresh else 'its last check, then it comes to you')
+            left = '; '.join(dict.fromkeys(cell(p) for p in parts if p)) or 'its last check, then it comes to you'
             glance['work'].append(((bool(host), effect_rank(pr), pr['number']), f"| {glance_heading(pr)} | {said} | {left} | {ready_about(pr, facts)} |"))
     waiting = facts.get('waiting', [])
     for row in waiting or []:  # after the pull requests of the same effect, the oldest first
