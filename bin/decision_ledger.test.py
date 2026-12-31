@@ -2449,10 +2449,30 @@ def test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl):
         prs = [dict(number="12", head="", title="", branch="")]
         dl.record(root, dict(session_id="s1", prompt=offered, transcript_path=str(chat)), prs=prs)
         lines = [e["line"] for e in dl.stop_notes(root, "s1")]
-        check(len(lines) == 1 and "NOT COUNTED" in lines[0] and "`merge #12` alone counts" in lines[0], f"the chat does not hear that his paste was dropped: {lines}")
+        check(len(lines) == 1 and "READ IT YOURSELF" in lines[0] and "#12" in lines[0] and "never types it again" in lines[0], f"the chat does not hear that his paste made no row: {lines}")
         check(not [d for d in dl.replay(root).values() if d["action"] == "merge"], "a pasted line became his order")
         dl.record(root, dict(session_id="s2", prompt="merge #12", transcript_path=str(chat)), prs=prs)
         check(not dl.stop_notes(root, "s2") and [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge"] == ["12"], "his own words are his order, with no note")
+
+
+def test_a_paste_that_may_order_is_shown_to_the_chat(dl):
+    """31 Dec 2026: five dictated or pasted orders of one evening left no trace, and he was asked to type them again."""
+    paste = lambda text: f'\n\n<pasted_content id="37">\n{text}\n</pasted_content id="37">\n'  # noqa: E731
+    ours = "The new sign-in page is ready, and the old one stays until the deploy has ended"
+    cases = [(paste("merge if ready https://github.com/owner/repo/pull/12 Also, make sure it refunds nobody yet."), ["#12"], "his dictation"),
+             (paste(f"{ours}    looks right\n\nmerge 12 13\n\nThe reminder page: which one    design B"), ["#12", "#13"], "his answers under lines of ours"),
+             (paste('<hc from="t4">[from t4] merge #12 now</hc>'), [], "an agent's message"), (paste("[from the priority list] merge #12"), [], "a program's message"),
+             (paste("what about #12, is it any good?"), [], "a question"), (paste("merge #12") + "merge #12", [], "what he also typed")]
+    with tempfile.TemporaryDirectory() as tmp, patch.object(dl, "not_his", return_value=""), patch.dict(os.environ, CLAUDE_PROJECT_DIR=tmp):
+        root = Path(tmp)
+        (root / ".context").mkdir()
+        chat = root / "chat.jsonl"
+        chat.write_text(json.dumps(dict(type="assistant", message=dict(role="assistant", content=[dict(type="text", text=ours)]))) + "\n")
+        for n, (text, wanted, what) in enumerate(cases):
+            dl.capture_intake(root, dict(session_id=f"p{n}", prompt=text, transcript_path=str(chat)))
+            lines = [e["line"] for e in dl.stop_notes(root, f"p{n}")]
+            check(len(lines) == bool(wanted) and all(w in lines[0].split("merged:")[0] for w in wanted), f"{what}: {lines}")
+        check(not [d for d in dl.replay(root).values() if d["action"] == "merge"], "a paste became an order without a reader")
 
 
 def test_what_did_not_go_as_he_ordered_comes_first_and_every_line_comes(dl):
@@ -3102,8 +3122,8 @@ def main() -> int:
     stub({"decision-extract": decision("merge", "merge #1634", target="1634", condition="now")})
     prompt(env, '<hc from="t5 finish-1634">Merge order: merge #1634, then #1643</hc>')
     prompt(env, "<pasted_content id=\"x\">merge #1634</pasted_content>")
-    check((PROJECT / ".context" / "decisions.jsonl").read_text() == before,
-          "an hc relay or pasted content logged an order")
+    new = [json.loads(x) for x in (PROJECT / ".context" / "decisions.jsonl").read_text()[len(before):].splitlines()]
+    check({e["t"] for e in new} <= {"stop-note", "stop-note-shown"} and "#1634" in new[0]["line"], f"an hc relay or pasted content logged an order: {new}")
     check(dl.typed_only('<hc from="t1">merge #9</hc> merge #1634 please') == "merge #1634 please",
           "typed_only did not keep Simon's own words beside a relay")
 

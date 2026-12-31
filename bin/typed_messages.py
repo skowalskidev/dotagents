@@ -149,6 +149,12 @@ def own_text(text: str) -> str:
     return "" if PEER_OPENER_RE.match(text) or WORKER_REPORT_RE.match(text) or AGENT_NAME_RE.match(text) else text
 
 
+def pasted_text(text: str) -> str:
+    """What stands in his pastes, without what an agent or a program sent. Who wrote the rest no program can tell, so it orders nothing
+    by itself: the agent that reads the message decides (references/git-pr-deploy.md, Native typed orders)."""
+    return own_text("\n".join(m[1] for m in re.finditer(r"<pasted_content\b[^>]*>([\s\S]*?)</pasted_content\b[^>]*>", text or "", re.I)))
+
+
 ECHO_MIN_CHARS = 20  # a shorter line ("merge #1830") is his own even when a reply once said the same words
 
 

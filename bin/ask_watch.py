@@ -288,6 +288,8 @@ def watch(items, rows, prs, ts, alive, state, apply=False, ctx=None, terms=()):
             action = 'answer it in your next reply, then close it with its evidence'
         elif obligations.only_typed(item):
             action = 'answer it, name its owner and next step, or close it with its proof; no worker is started on it'
+        elif item.get('merge_order') and not item.get('pr'):   # 31 Dec 2026: "so merge if ready" of an hour before stood in line as a new worker's merge job
+            action = 'its words name no pull request: the chat he wrote them in reads which one he meant and carries it out; no worker is started on it'
         elif spent:
             action = ('%d workers ended without closing it; read the last one (%s), then answer it or give it a new next step'
                       % (spent['attempts'], (spent.get('last_claim') or {}).get('worker') or 'never bound'))

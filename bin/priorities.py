@@ -146,8 +146,9 @@ def name(row):
 
 def message(profile, words):
     """The id of the one message of his that holds these words: he said it, so it is never typed again here."""
+    import obligations
     rows = db.query(profile, db.login_for(profile), "select coalesce(json_agg(x), '[]') from (select id, at, left(words, 90) as words from config.fact where kind = 'said' and "
-                    f"(id::text = {db.literal(words)} or position(lower({db.literal(words)}) in lower(words)) > 0) order by at desc limit 9) x;")
+                    f"not starts_with(words, {db.literal(obligations.DICTATED)}) and (id::text = {db.literal(words)} or position(lower({db.literal(words)}) in lower(words)) > 0) order by at desc limit 9) x;")
     if len(rows) != 1:
         raise ValueError(f"--said {words!r}: " + ("no message of his holds these words" if not rows else "several do, name the id: " + "; ".join(f"{r['id']} ({r['words']})" for r in rows)))
     return rows[0]["id"]
@@ -332,6 +333,9 @@ def placed(rows, words):
 
 
 def order(cwd, words, now=None):
+    import obligations
+    if obligations.DICTATED.strip() in words:
+        raise ValueError("a dictated or pasted message moves no place: he types the move")
     now = now or dt.datetime.now(dt.timezone.utc)
     rows, changed = placed(read(cwd), words)
     for profile in dict.fromkeys(r["profile"] for r in changed):
@@ -570,6 +574,8 @@ NEEDS = {"writes": "a message to people", "pays": "a payment", "access": "access
 READ_S = 600  # the reading of a message has ended by then, with or without an answer
 READ_SINCE = 1798680600  # 31 Dec 2026 08:30 in Bangkok: what nobody read before this went live isn't told, there were 76 of them
 SAID_WAITS_S = 3600  # his message gets to the database some seconds after its task; without it after this long the task stands without the link
+SENT_S = 60  # a fact is on its way this long after its chat wrote it down
+SAID_AGAIN_S = 600  # one another machine wrote changes no file here: still asked for, this seldom
 
 
 def its_words(row):
@@ -615,6 +621,26 @@ def enlist(root):
         return _enlist(root, done) if alone else ""
 
 
+def said_due(asked):
+    """Whether a message that was not there at the last question (`asked`, a file) can be in the database now: a chat here wrote facts around or
+    after it (bin/overview_live.py), or it is long ago. A question at every pass was most of the database traffic of a day (31 Dec 2026)."""
+    if not asked.exists():
+        return True
+    at, wrote = asked.stat().st_mtime, 0
+    with contextlib.suppress(OSError):
+        wrote = (db.waiting_room("_all").parent / "facts").stat().st_mtime
+    ago = time.time() - at
+    return ago >= SAID_AGAIN_S or ago >= SENT_S and at < wrote + SENT_S
+
+
+def said_of(profile, rows):
+    """{our row: the fact of the message it came from} for those the database has, in one question."""
+    wanted = ", ".join(f"({db.literal(r['id'])}, {db.literal(r['session'])}, {db.literal(dt.datetime.fromtimestamp(r['ts'], dt.timezone.utc).isoformat())}::timestamptz)" for r in rows)
+    return db.query(profile, db.login_for(profile), f"select coalesce(json_object_agg(w.ours, f.id), '{{}}') from (values {wanted}) as w(ours, session, at) cross join lateral "
+                    "(select id from config.fact x where x.kind = 'said' and x.session = w.session and abs(extract(epoch from x.at - w.at)) < 60 "
+                    "order by abs(extract(epoch from x.at - w.at)) limit 1) f;")
+
+
 def _enlist(root, done):
     import obligations
     import overview_live
@@ -622,15 +648,17 @@ def _enlist(root, done):
     sent, stamp = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}, ""
     with contextlib.suppress(OSError, ValueError):
         stamp = str(record_sync.mark(root, "obligations"))  # what another machine closed counts too
-    if sent.pop("", None) == stamp and "no words yet" not in sent.values():
-        return ""  # nothing was written since the last pass: its rows need no reading
+    last = note(root, "said")
+    again = "no words yet" in sent.values() and said_due(last)
+    if sent.pop("", None) == stamp and not again:
+        return ""  # nothing was written since the last pass and no message can have come: its rows need no reading
     asks = obligations.ours(obligations.store_state(root)[0].values())
     with contextlib.suppress(ValueError):  # a folder without an origin has no pull requests
         atomic_file.write_text(note(root, "asks"), json.dumps({"project": record_sync.project(root), "asks": {
             n: len(obligations.typed_times(some)) for n, some in obligations.still_open(asks).items()}}), mode=0o600)
     tasks = [r for r in asks if its_words(r) or r.get("first")]
     is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
-    due = [r for r in is_open.values() if sent.get(r["id"]) in (None, "no words yet")]
+    due = [r for r in is_open.values() if sent.get(r["id"]) is None or again and sent[r["id"]] == "no words yet"]
     ended = [i for i, was in sent.items() if i not in is_open]
     if not due and not ended:
         atomic_file.write_text(done, json.dumps({**sent, "": stamp}), mode=0o600)
@@ -639,7 +667,7 @@ def _enlist(root, done):
     rows = lambda: [r for r in read(root, OLD_S) if r["profile"] == profile]  # noqa: E731
     kept = lambda text: overview_live.kept(text, profile, record_sync.me())  # noqa: E731
     write = lambda ref, said: call(profile, "task_set", {"project": project, "ref": ref, "facts": json.dumps(said, ensure_ascii=False)})  # noqa: E731
-    listed = rows()
+    listed, waiting = rows() if ended or any(r["id"] not in sent for r in due) else [], []
     try:
         for row in sorted(due, key=lambda r: (r["ts"], r["part"])):
             if not its_words(row) and not row["names"] and any(not_read(r) and r["session"] == row["session"] and r["ts"] <= row["ts"] and time.time() - r["ts"] < READ_S for r in asks):
@@ -661,12 +689,16 @@ def _enlist(root, done):
                 if one:
                     sent[row["id"]] = "moved another"
                 continue  # else it stays due, and its lead hears of it (remind)
-            at = f"{db.literal(dt.datetime.fromtimestamp(row['ts'], dt.timezone.utc).isoformat())}::timestamptz"
-            said = db.query(profile, db.login_for(profile), "select coalesce(json_agg(id), '[]') from (select id from config.fact where kind = 'said' and "
-                            f"session = {db.literal(row['session'])} and abs(extract(epoch from at - {at})) < 60 order by abs(extract(epoch from at - {at})) limit 1) x;")
-            if said:
-                write(ref, {"said": said[0]})
-            sent[row["id"]] = "listed" if said or time.time() - row["ts"] > SAID_WAITS_S else "no words yet"
+            sent[row["id"]] = "no words yet"
+            waiting.append(row)
+        if waiting:
+            atomic_file.write_text(last, "", mode=0o600)  # before the question: a database that is away is not asked at every pass either
+            found = said_of(profile, waiting)
+            for row in waiting:
+                if row["id"] in found:
+                    write(f"ob {row['id']}", {"said": found[row["id"]]})
+                if row["id"] in found or time.time() - row["ts"] > SAID_WAITS_S:
+                    sent[row["id"]] = "listed"
         for ident in ended:
             if any(r["ref"] == f"ob {ident}" and r["project"] == project for r in listed):
                 state = next((r for r in tasks if r["id"] == ident), {})
@@ -734,7 +766,8 @@ def remind(root, send, now=None, ask=True):
         lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (f"({row['id']}) The look at the list says: {verdict(row)}." if verdict(row) not in ("", NOBODY) else
             f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}" if twin == row["id"]
             else f"({row['id']}) " + (f"The same words as {twin}: one of them is enough." if twin else "Nobody read it yet: what does he ask?" if obligations.unread(row)
-                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "Is it work, and does it need his word?")))
+                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "He pasted or dictated it. His own words are his merge word: read the message, then hand it to the pull request's lead." if row.get("dictated") and re.search(r"\bmerge\b", what, re.I)
+                                      else "Is it work, and does it need his word?")))
     if due:
         try:
             gone = send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue one with its command (it starts when its place comes; --brief for a better one). One without a command "
