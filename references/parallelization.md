@@ -566,6 +566,12 @@ regressions replay a worker at five times its core count beside a cool capable w
   `session_park.py resume <terminal>` and run what it prints. It measures memory after `park_settle_s`: kept
   when it freed `park_min_gain_gib` per session or halved paging, else it doubles `park_idle_min`.
   TEST: no parked row lacks a resume command; every park batch has an experiment row with its verdict.
+- **A lower chat goes on on a server when the Mac needs the room:** `auto --room --for <level>` asks, once each and two at a time, the
+  running queue workers of lower priority and the same profile whose task needs no Mac and that a server would take now; never a lead or a pinned one.
+  The chat ends its step, commits (`wip` for unfinished work), pushes, writes a note under `.context` and runs `session_park.py give-way --note <file>`.
+  That checks that all of it is pushed, parks the chat when its turn has ended, and gives its row back to the queue with branch, head and note, so
+  the dispatcher starts it by itself. A chat that can't, or that works on, stays, keeps its row and is told so. Its note is 6,000 characters at most.
+  With `--for`, idle chats are parked unless their work goes before that level. TEST: `session_park.test.py GiveWayTests`.
 - **Act, measure, then keep or go back (the self-tuning loop):** for a balancing action whose effect is
   measurable (park, move, split, a threshold), take the best option now, measure the same signal after,
   and record before, after and verdict (`orchestrator_log.py` rows, `state/parked-sessions.jsonl`). Better:
@@ -871,6 +877,13 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
+- **Plain work he typed stands on the list at once and starts when its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
+  access, deletes, merges and puts live nothing, in his own words and not in a paste or quotation. Release it with `machine_allocator.py park --state queued --typed <id>
+  --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
+  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
+  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". All else he asked for, what nobody read
+  and a "this first" that fits nothing come in the same message, with his words and no command. No clock starts a worker on his words: a task that a lead already
+  works on would get a second one. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
   A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more

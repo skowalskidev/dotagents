@@ -3270,7 +3270,8 @@ def check_config_schema_survives_faults() -> None:
     def group(name: str) -> subprocess.CompletedProcess:
         return run(["/usr/bin/python3", str(ROOT / "bin/config_schema_faults.test.py"), name], **on_a_database())
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        for result in pool.map(group, ("Rights", "Rooms", "Workers")):
+        # Every class of the file: three of the six were named here, so the list's order had never run in a full check (31 Dec 2026).
+        for result in pool.map(group, re.findall(r"^class (\w+)\(unittest", (ROOT / "bin/config_schema_faults.test.py").read_text(), re.M)):
             check(result.returncode == 0, "bin/config_schema_faults.test.py failed:\n" + result.stderr[-3000:])
 
 

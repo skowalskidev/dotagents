@@ -2648,6 +2648,10 @@ class HardFilters(unittest.TestCase):
         self.assertEqual(alloc.this_role(one), 'orchestrator')
         none = {'machines': [dict(MAC, role='worker'), dict(LINUX, role='worker')]}
         self.assertIn('found 0', alloc.validate_roles(none))
+        for data, mac, his in ((one, True, True), (one, False, False), (none, True, False),
+                               ({'machines': [dict(MAC, role='worker', local=True)]}, True, False), ({'machines': []}, True, False)):
+            with mock.patch.object(alloc, 'read_registry', return_value=data):
+                self.assertEqual(alloc.his_mac(mac), his, 'a worker Mac that is not registered on itself kept his share free')
         two = {'machines': [dict(MAC, role='orchestrator'), dict(LINUX, role='orchestrator')]}
         self.assertIn('found 2', alloc.validate_roles(two))
         self.assertIn('no role', alloc.validate_roles({'machines': [dict(MAC)]}))
@@ -4143,6 +4147,22 @@ class AgentCap(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             with mock.patch.dict(os.environ, env):
                 self.assertEqual(alloc.read_parked()[0]['size'], 'small')
+
+    def test_a_parked_row_takes_the_words_of_the_ask_it_does(self):
+        import obligations
+        import worker_launch
+        with tempfile.TemporaryDirectory() as temp, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json')), \
+                mock.patch.object(obligations, 'typed_words', side_effect=lambda ident: 'blue menu' if ident == 'w-1' else None), \
+                mock.patch.object(worker_launch, 'choose', return_value=(['anthropic'], '', '')), contextlib.redirect_stdout(io.StringIO()):
+            park = lambda ident, *more: alloc.main(['park', '--state', 'queued', '--label', 'menu', '--boundary', 'work', '--cwd', temp, '--typed', ident, *more])
+            park('w-1')
+            self.assertEqual([(r['typed'], r['brief']) for r in alloc.read_parked()], [('w-1', 'Do this, asked by Simon: "blue menu" (w-1)')])
+            park('w-1', '--brief', 'mine')
+            self.assertEqual([r['brief'] for r in alloc.read_parked()], ['mine'])
+            for ident, more, why in (('w-2', (), 'read as plain work'), ('w-1', ('--label', 'other'), 'queued already, as "menu"')):
+                with self.assertRaisesRegex(SystemExit, why):
+                    park(ident, *more)
+            self.assertEqual(len(alloc.read_parked()), 1)
 
     def test_park_stores_the_origin_of_a_folder_another_machine_holds(self):
         """29 Dec 2026: a parked server folder carried no origin, so only a same-named folder here could say whose it is."""

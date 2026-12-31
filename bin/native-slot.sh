@@ -21,13 +21,13 @@ engine() { python3 "$ENGINE" ${ROOT[@]+"${ROOT[@]}"} "$@"; }
 case "${1:-}" in
   run)
     shift
-    what=""; udid=""; max_min=60; wait_min=5
+    what=""; udid=""; max_min=60; PASS=()  # PASS: options the engine reads itself
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --for) [ "$#" -ge 2 ] || die '--for needs a label'; what="$2"; shift 2 ;;
         --udid) [ "$#" -ge 2 ] || die '--udid needs a UUID'; udid="$2"; shift 2 ;;
         --max-min) [ "$#" -ge 2 ] || die '--max-min needs minutes'; max_min="$2"; shift 2 ;;
-        --wait-min) [ "$#" -ge 2 ] || die '--wait-min needs minutes'; wait_min="$2"; shift 2 ;;
+        --wait-min|--priority) [ "$#" -ge 2 ] || die "$1 needs a value"; PASS+=("$1" "$2"); shift 2 ;;
         --) shift; break ;;
         *) die "unknown run option $1" ;;
       esac
@@ -35,20 +35,25 @@ case "${1:-}" in
     [ -n "$what" ] || die 'run needs --for LABEL'
     [ "$#" -gt 0 ] || die 'run needs a foreground command after --'
     if [ -n "$udid" ]; then
-      engine run --owner "$(session)" --simulator "$udid" --max-min "$max_min" --wait-min "$wait_min" -- "$@"
+      engine run --owner "$(session)" --simulator "$udid" --max-min "$max_min" ${PASS[@]+"${PASS[@]}"} -- "$@"
     else
-      engine run --owner "$(session)" --max-min "$max_min" --wait-min "$wait_min" -- "$@"
+      engine run --owner "$(session)" --max-min "$max_min" ${PASS[@]+"${PASS[@]}"} -- "$@"
     fi
     ;;
   list|status) engine status ;;
   claim-sim)
     shift
     [ "$#" -gt 0 ] || die 'claim-sim needs a UUID'
-    udid="$1"; shift
-    if [ "$#" -gt 0 ]; then
-      [ "$#" -eq 2 ] && [ "$1" = --for ] || die 'claim-sim accepts only --for LABEL'
-    fi
-    engine claim-sim --udid "$udid" --owner "$(session)"
+    udid="$1"; shift; PASS=()
+    while [ "$#" -gt 0 ]; do
+      case "$1:$#" in
+        --for:1|--wait-min:1|--priority:1) die "$1 needs a value" ;;
+        --for:*) shift 2 ;;
+        --wait-min:*|--priority:*) PASS+=("$1" "$2"); shift 2 ;;
+        *) die 'claim-sim accepts only --for LABEL, --wait-min MINUTES and --priority LEVEL' ;;
+      esac
+    done
+    engine claim-sim --udid "$udid" --owner "$(session)" ${PASS[@]+"${PASS[@]}"}
     ;;
   release-sim)
     shift

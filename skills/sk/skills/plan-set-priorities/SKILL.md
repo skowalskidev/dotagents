@@ -16,8 +16,9 @@ then revenue a week for each hour of work left. His own place beats all of it.
 
 ## 1 · Fill it (yours, before he sees anything)
 
-1. `python3 ~/.agents/bin/priorities.py fill` in a folder outside the work repositories takes in this machine's queued jobs. Open pull requests are in it by themselves.
-2. Add what is open and stands nowhere else, his asks first: `priorities.py set "<short name>" --title "<plain words>" --said "<some of his words>"`,
+1. Open pull requests, the queue's rows and each piece of plain work that he typed are on it by themselves (`ob <id>`, tied to his message). `priorities.py fill` in
+   a folder outside the work repositories takes this machine's queue in at once.
+2. Add what is open and stands nowhere else: `priorities.py set "<short name>" --title "<plain words>" --said "<some of his words>"`,
    in a folder of the project it belongs to. `--said` ties the row to his message, which stays whole and unchanged; the title is only our name for
    it. One message with five asks gives five rows. An open step of a plan is a row with `--parent <name>`.
 3. `priorities.py` names at its end each row that lacks a fact. Fill every one, or have the lead who owns it do it:
@@ -29,11 +30,14 @@ then revenue a week for each hour of work left. His own place beats all of it.
      holding up a product's merges), count what it frees as its own money and say so in the guess.
    - A pull request's sentence, wait and time come from its pick (`overview.py pick`), so they are written there.
 
+4. A row you want elsewhere by your own judgement: `priorities.py put "<name>" "<before which one>" --why "<your reason>"`. He reads "the lead put it here" with
+   that reason, so DON'T give it a made-up date and don't store it as his order. It moves nothing he placed.
+
 TEST: `priorities.py` ends without "rows lack a fact", and no name in the first ten needs an explanation.
 
 ## 2 · Ask him, once
 
-Make the print of `priorities.py` the reply, whole: the first ten, how to answer, the page with all rows. Leave out the part for the lead (it is
+Make the print of `priorities.py` the reply, whole: the first ten in two short lines each, how to answer, the page with all rows. Leave out the part for the lead (it is
 gone when step 1 is done). He says `ok` or moves rows. The order runs before and without his answer, and you don't ask again that day.
 
 Store what he said in his own words: `priorities.py order "<his words>"`. Any answer agrees to the list as shown; a move then changes that one
@@ -41,8 +45,17 @@ row. Words it can't read: work out which row he means and give it as `<name> <pl
 
 ## 3 · A new wish during the day
 
-`priorities.py set` with its title and facts answers with its place: say that line to him ("goes in as number 3, #12 moves behind"). Ask him only
-when the line says it pushes out one he agreed to. A merge he ordered goes in at any time and needs no place.
+It stands on the list seconds after he typed it, oldest first among those without a number, on top when he said "this first" (the newest one wins), marked
+"not handed out yet". It starts when you release it, no clock does:
+
+1. Give it its number (`priorities.py set "ob <id>" ...`). The answer is its place, so say that line to him ("stands at 3 of 60").
+2. Release it: `machine_allocator.py park --state queued --typed <id> --label "<name>"`, and the queue starts it when its place comes. Or a worker has it:
+   `obligations.py block <id> "<its step>" --owner <worker>`. It belongs to running work: `--parent <name>`, tell that worker, then close its row
+   (`obligations.py close <id> --evidence ... --shows ...`), which takes it off the list.
+3. After 15 minutes without one of these you get a line with the ready command, again after a day or when a hand moved it up. A line without a command is yours to judge: it isn't
+   plain work (a payment, a message, access, a deletion, a merge, production), it is an idea, a question that may hold work or someone else's words, nobody read it, or his "this first" fits no row or two.
+
+Ask him only when a new row pushes out one he agreed to.
 
 ## 4 · Work in this order
 

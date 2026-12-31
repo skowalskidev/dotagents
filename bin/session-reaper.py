@@ -1813,6 +1813,9 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
             (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
         owed = event in PR_EVENTS or bool(ended)  # this pass has no later event to do its work
         swept = turned_away = seen = False
+        lagging = pr and pr_still_open(real, pr)
+        if pr and not lagging:  # the merging machine reaches the machines holding worktrees, before it waits for its own turn
+            report["remotes"] = trigger_remotes(real)
         if not fresh or owed:
             with machine_turn(MACHINE_WAIT_S if owed else 0) as mine:
                 turned_away = not mine
@@ -1854,16 +1857,15 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
         elif low and not fresh and not seen and (owed or not turned_away):
             import state_retention
             state_retention.record_sweep(False)
-        if pr:  # the merging machine: wait once for a merge queue, then reach the machines holding worktrees
-            if pr_still_open(real, pr):
-                time.sleep(MERGE_LAG_S)
-                (STATE / f"{key}.prs.json").unlink(missing_ok=True)
-                with machine_turn(MACHINE_WAIT_S) as mine:
-                    fh = lock(real)[0] if mine else None
-                    if fh is not None:
-                        report["after_merge_lag"] = sweep(repo, exclude, False, ended)["removed"]
-                        fh.close()
+        if lagging:  # wait once for a merge queue
+            time.sleep(MERGE_LAG_S)
+            (STATE / f"{key}.prs.json").unlink(missing_ok=True)
             report["remotes"] = trigger_remotes(real)
+            with machine_turn(MACHINE_WAIT_S) as mine:
+                fh = lock(real)[0] if mine else None
+                if fh is not None:
+                    report["after_merge_lag"] = sweep(repo, exclude, False, ended)["removed"]
+                    fh.close()
     log(report)
 
 
@@ -2898,15 +2900,17 @@ def tick(event: str = "Timer") -> list:
         log({"event": event, "docker_firewall": {"error": type(e).__name__}})
     reports = []
     STATE.mkdir(parents=True, exist_ok=True)
+    stamp = STATE / "tick.pressure-stamp"
+    if age_s(stamp) >= PRESSURE_AGAIN_S:  # every tick, also beside one that waits for its turn: it gives a full machine its memory back
+        stamp.touch()
+        if parked := pressure_park(event):
+            log({"event": event, "repo": "", "pressure_park": parked})
     with open(STATE / "tick.lock", "a") as one:
         try:
             fcntl.flock(one, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             log({"event": event, "repo": "", "skipped": "a tick is already at work or waiting for its turn"})
             return reports
-        parked = pressure_park(event)  # first: it gives a full machine its memory back, and the passes may wait for that
-        if parked:
-            log({"event": event, "repo": "", "pressure_park": parked})
         with machine_turn(TICK_WAIT_S.get(event, MACHINE_WAIT_S)) as mine:
             if mine:
                 reports = tick_passes(event)
