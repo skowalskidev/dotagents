@@ -59,6 +59,70 @@ class Words(unittest.TestCase):
 
 
 
+class Doubles(unittest.TestCase):
+    """Two rows that are the same work: what join writes, and what it refuses. The fake database keeps each write."""
+    def setUp(self):
+        self.rows, self.closed, self.wrote = [], [], []
+        for rule in (mock.patch.object(pr, "read", side_effect=lambda *_: pr.joined([[dict(r) for r in self.rows]])), mock.patch.object(pr.db, "query", side_effect=lambda *_: list(self.closed)),
+                     mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr, "call", side_effect=lambda _, what, said: self.wrote.append((what, said))),
+                     mock.patch.object(pr, "safe", side_effect=lambda text, _: text)):
+            rule.start()
+            self.addCleanup(rule.stop)
+
+    def his(self, ref, place, by="ok", **more):
+        return row(ref, place=place, placed_by=by, placed_words=f"words {place}", spot=place, said=None, **more)
+
+    def places(self):
+        return [(*[(p["id"], p["place"], p["by"]) for p in pr.json.loads(said["rows"])], said["words"]) for what, said in self.wrote if what == "task_place"]
+
+    def ends(self):
+        return [said["ref"] for what, said in self.wrote if what == "task_set" and "status" in said["facts"]]
+
+    def join(self, double="old offer", stays=("#12",)):
+        return pr.join(".", double, list(stays), "one refusal")
+
+    def test_the_better_place_goes_to_the_row_that_stays_with_his_mark_and_the_words_of_both(self):
+        self.rows = [self.his("old offer", 3, "move"), self.his("#12", 9)]
+        said = self.join()
+        self.assertEqual(self.places(), [(("#12", 3, "move"), "words 3 [the place of its double old offer: one refusal] [its own place was 9: words 9]")])
+        self.assertEqual(self.ends(), ["old offer"])
+        self.assertIn("with his place of old offer", said)
+
+    def test_a_row_that_stands_better_or_a_double_without_his_place_moves_nothing(self):
+        for rows in ([self.his("old offer", 9), self.his("#12", 3)], [row("old offer", placed_by="lead", place=1, said=None), self.his("#12", 3)],
+                     [self.his("old offer", 3), self.his("#12", 9, "move")]):
+            self.rows, self.wrote = rows, []
+            self.join()
+            self.assertEqual((self.places(), self.ends()), ([], ["old offer"]))
+
+    def test_a_row_without_his_place_that_stood_by_the_doubles_keeps_it(self):
+        self.rows = [self.his("old offer", 3), row("#12", spot=3, said=None)]
+        self.join()
+        self.assertEqual([p[0] for p in self.places()], [("#12", 3, "ok")])
+
+    def test_one_closed_before_counts_only_for_the_row_its_closing_names_and_not_over_a_newer_place(self):
+        self.rows = [self.his("#12", 9), self.his("#123", 9)]
+        self.closed = [dict(id="old offer", ref="old offer", title="old offer", project="o/r", place=3, placed_by="ok", placed_words="words 3", said=None, outcome="Same work as #123.", newer=[])]
+        with self.assertRaisesRegex(ValueError, "not closed as a double of #12:"):
+            self.join()
+        self.closed[0]["newer"] = ["#123"]
+        with self.assertRaisesRegex(ValueError, "newer place stands"):
+            self.join(stays=["#123"])
+        self.assertEqual(self.wrote, [])
+        self.closed[0]["newer"] = []
+        self.join(stays=["#123"])
+        self.assertEqual(([p[0] for p in self.places()], self.ends()), ([("#123", 3, "ok")], []))
+
+    def test_a_double_is_named_whole_and_is_another_row(self):
+        self.rows = [self.his("old offer", 3), self.his("#12", 9)]
+        for double, why in (("offer", "no open row and no closed double"), ("#12", "another row that stays")):
+            with self.assertRaisesRegex(ValueError, why):
+                self.join(double)
+        with self.assertRaisesRegex(ValueError, "--why"):
+            pr.join(".", "old offer", ["#12"], "")
+        self.assertEqual(self.wrote, [])
+
+
 class WhatHeTypes(unittest.TestCase):
     """The rows as bin/obligations.py writes them; the list and the database are this test's own."""
     def setUp(self):
