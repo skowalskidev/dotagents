@@ -57,6 +57,7 @@ class Base(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="sup-")).resolve()
         self.env = mock.patch.dict(os.environ, {
             "AGENT_SUPERVISOR_STATE": str(self.tmp / "state"),
+            "DECISION_LEDGER_HOME": str(self.tmp / "ledger"),
             "CONFIG_REPAIR_STATE": str(self.tmp / "repair"),
             "AGENT_ORCHESTRATOR_LOG": str(self.tmp / "pass-events.jsonl"),
             "AGENT_QUIET_CONTEXT_STATE": str(self.tmp / "quiet"),
@@ -212,7 +213,7 @@ class OverdueRowsAcrossRoots(Base):
         self.assertIn('1 rows new or changed, and 1 older ones never confirmed as told before; 1 of the 2 are asks he typed',text)
         self.assertNotIn('old-words',text,'the daily list has it')
 
-    def test_his_words_without_a_next_step_are_named_every_day_until_they_get_one(self):
+    def test_his_words_without_a_next_step_are_named_when_new_and_once_more_after_three_days(self):
         day,ob=86400,self.ob
         ask=lambda i,at,**more:{**dict(t='open',id=i,source='request',owner='orchestrator',ts=at,item='ok and '+i,next=ob.TYPED_NEXT,evidence='x',next_check_at=10**9),**more}
         for row in (ask('first',10000),ask('second',11000),ask('young',2*day),ask('planned',10000,next='ask the vendor'),ask('done',10000)): ob.store_add(self.root,row)
@@ -227,8 +228,8 @@ class OverdueRowsAcrossRoots(Base):
         self.assertEqual(len(set(typed)),1,'an unconfirmed list is only looked up again')
         self.passing(12000+day); self.assertEqual(lists(),[],'once a day')
         ob.store_add(self.root,dict(t='block',id='first',ts=12001+day,evidence='waits for the vendor',reason='waits for the vendor',owner='t4'))
-        self.passing(12000+2*day); self.passing(12000+3*day+1000)
-        self.assertEqual(lists(),[['second'],['young','second']])
+        self.passing(12000+2*day); self.passing(12000+3*day+1000); self.passing(12000+4*day+2000)
+        self.assertEqual(lists(),[[],['young'],['second']],'told and unchanged is only counted; after three days once more')
 
     def test_a_closing_report_that_leaves_nothing_ends_with_its_worker(self):
         git=lambda *a:subprocess.run(['git','-C',str(self.root),'-c','user.name=t','-c','user.email=t@t',*a],check=True,capture_output=True,text=True).stdout.strip()
