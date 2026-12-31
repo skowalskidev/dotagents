@@ -495,8 +495,10 @@ class GateTests(unittest.TestCase):
              mock.patch.object(gate.time, 'sleep', side_effect=lambda n: clock.__setitem__(0, clock[0]+n)), \
              mock.patch.object(gate, 'admission_guard') as probe, \
              mock.patch.object(gate, '_run_command', side_effect=run), \
-             mock.patch.object(gate, 'run_estimate', return_value={'place': 0}) as estimate:
+             mock.patch.object(gate, 'run_estimate', return_value={'place': 0}) as estimate, \
+             contextlib.redirect_stdout(io.StringIO()) as answer:
             self.assertEqual(gate.run_command(self.root, 'first', None, ['unused']), 0)
+        self.assertEqual(answer.getvalue(), '', 'out=$(gate run -- step) reads only what the step says')
         rows = [json.loads(line) for line in (self.root/'telemetry.jsonl').read_text().splitlines()]
         self.assertEqual(len(rows), 1, 'the existing result row is the only telemetry write')
         self.assertEqual(probe.call_count, attempts[0], 'one question to the machine per attempt')

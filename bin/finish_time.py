@@ -154,17 +154,20 @@ FEW = 3   # named test files; so few run in seconds and would stand in the line 
 BEFORE = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', 'time', '-p', 'exec', 'command', 'builtin'}
 
 
-def simple_commands(text):
+def simple_commands(text, inside=None):
     """The simple commands of a shell text, each as [(word without its quotes, where it starts, as typed)]. ValueError for a text this
-    does not read for sure, where a quote, a bracket or a here-document stays open. What stands in $(...) or `...` belongs to its word."""
+    does not read for sure, where a quote, a bracket or a here-document stays open. What stands in $(...) or `...` belongs to its word;
+    the list `inside` gets the (first, last) place of each $(...) that the shell runs."""
     out, words, at, end, texts = [], [], 0, len(text), []   # texts: the ends of the here-documents that begin after this line
     def closes(i):   # the end of $( ... ) or ( ... ), from its first inner letter
-        deep = 1
+        deep, first = 1, i
         while deep:
             i = quoted(i) if text[i:i + 1] in ('"', "'") else i + 2 if text[i:i + 1] == '\\' else i + 1
             if i > end:
                 raise ValueError('open bracket')
             deep += {'(': 1, ')': -1}.get(text[i - 1:i], 0) if text[i - 2:i - 1] != '\\' else 0
+        if inside is not None:
+            inside.append((first, i - 1))
         return i
     def quoted(i):   # the place after the quote that opens at i
         mark, i = text[i], i + 1
@@ -218,9 +221,10 @@ def simple_commands(text):
 
 def heavy_steps(text, hosts=()):
     """[(where the gate's words go in, or None when it stays as typed, kind, why it stays)] for each heavy step of a shell text."""
-    out = []
-    for words in simple_commands(text):
-        out += [(None, kind_of([typed]), 'inside $(...)') for _, _, typed in words if re.search(r'\$\(|`', typed) and typed[:1] != "'" and kind_of([typed]) != 'other']
+    out, inside = [], []
+    for words in simple_commands(text, inside):
+        out += [(None, step[1], 'inside `...`') for _, _, typed in words if typed[:1] != "'" for body in re.findall(r'`([^`]*)`', typed)
+                if MAY_BE_HEAVY.search(body) for step in heavy_steps(body, hosts)]
         while words and (words[0][0] in BEFORE or re.match(r'\w+\+?=', words[0][0])):
             words = words[1:]
         if not words or any(Path(w).name in GATES for w, _, _ in words[:6]):
@@ -252,6 +256,16 @@ def heavy_steps(text, hosts=()):
         files = [w for w in said[1:] if re.search(r'\.(?:[mc]?[jt]sx?|py)$', w) and not re.search(r'config|^-', w)]
         few = kind in ('unit-test', 'lint') and 0 < len(files) <= FEW
         out.append((None if few else place, kind, 'few files' if few else ''))
+    for first, last in inside:   # the shell runs these as commands of their own, and the gate's words go to stderr, so the answer stays what it was
+        body = text[first:last]
+        if body[:1] == '(' or not MAY_BE_HEAVY.search(body) or any(a < first and last < b for a, b in inside):
+            continue   # a sum, nothing heavy, or a part of a longer one that is read with it
+        try:
+            steps = heavy_steps(body, hosts)
+        except ValueError:
+            steps = [(None, kind_of([body]), 'a text it does not read for sure')] if kind_of([body]) != 'other' else []
+        mixed = "its answer would hold the gate's words" if re.search(r'2>&1|\|&', body) else ''
+        out += [(None if where is None or mixed else first + where, kind, why or mixed) for where, kind, why in steps]
     return out
 
 
@@ -265,7 +279,7 @@ def through_the_gate(text, owner, hosts=()):
     except (ValueError, IndexError, RecursionError):
         kind = kind_of([text])
         return text, [] if kind == 'other' or any(gate in text for gate in GATES) else [(kind, 'a text it does not read for sure')]
-    for where, _, _ in sorted((s for s in steps if s[0] is not None), reverse=True):
+    for where in sorted({s[0] for s in steps if s[0] is not None}, reverse=True):
         text = text[:where] + GATE % owner + text[where:]
     return text, [(kind, why) for where, kind, why in steps if where is None]
 

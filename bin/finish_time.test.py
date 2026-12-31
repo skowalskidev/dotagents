@@ -198,18 +198,23 @@ class Timetable(unittest.TestCase):
                      'for d in a b; do (cd $d && @npm test -- --run); done', "ssh box 'cd y && @deno task check' > l 2>&1 &", 'bash -lc "cd y && @npx tsc -p ."',
                      'time @npx playwright test e2e/a.spec.ts', 'if ! @npx tsc; then echo bad; fi', '@env A=b nohup npx jest > x &', 'npm ci && @npm run build',
                      '@deno test -A --group=functions', '@pnpm --filter web test', 'x \\\n && @yarn lint', "echo 'a  b' # it's\n@npx fallow audit",
-                     "cat > f <<'EOF' && cat <<-X\nnpx tsc 'open\nEOF\nnpx tsc\n\tX\n@npx tsc", 'cat <<< x; @npx tsc', '@./gradlew assembleDebug'):
+                     "cat > f <<'EOF' && cat <<-X\nnpx tsc 'open\nEOF\nnpx tsc\n\tX\n@npx tsc", 'cat <<< x; @npx tsc', '@./gradlew assembleDebug',
+                     'out=$(@npx vitest run); echo $out', 'echo "types: $(cd x && @npx tsc | wc -l) of $((1 + 2))"', 'bash -c "n=$(@npx tsc)"',
+                     'a="$(echo "$(@npx tsc)")" @npm test', 'if [ "$(@npx tsc 2>/dev/null)" ]; then ls; fi'):
             self.assertEqual(ft.through_the_gate(text.replace('@', ''), 'me', ['box']), (text.replace('@', gate), []), text)
         for text in ('ls', 'git commit -m "npx vitest run"', 'grep -rn playwright . | head', 'npx vitest --version; npx playwright test --list', 'npx vitest --watch',
                      'python3 ~/.agents/bin/local-capacity.py run --owner a -- npx vitest run', '~/.agents/bin/native-slot.sh run --for x -- npm test',
-                     '# npx vitest run\nls', 'npm view vitest version', 'yarn why jest', 'npm install vitest', 'npx supabase start', 'xcodebuild test'):
+                     '# npx vitest run\nls', 'npm view vitest version', 'yarn why jest', 'npm install vitest', 'npx supabase start', 'xcodebuild test',
+                     'CHROME=$(ls -d ~/.cache/ms-playwright/chromium-*/chrome | head -1)', 'f=$(git diff --name-only -- "*.test.ts")', "echo '$(npx tsc)' \\$(npx",
+                     "git commit -m \"$(cat <<'X'\nnpx vitest run\nX\n)\"", 'echo "say $(echo \'npx tsc\')"', 'echo $((1 + $(date +%s))) vitest'):
             self.assertEqual(ft.through_the_gate(text, 'me'), (text, []), text)
 
     def test_a_heavy_step_that_stays_as_typed_is_counted_with_its_reason(self):
         for text, kind, why in (("npx vitest run a.test.ts 'b c.test.ts'", 'unit-test', 'few files'), ('python3 bin/a.test.py', 'unit-test', 'few files'),
                                 ('npx eslint src/a.ts', 'lint', 'few files'), ("cat <<'X' > f\nnpx vitest run", 'unit-test', 'for sure'),
                                 ("npx tsc && echo 'open", 'build', 'for sure'), ("ssh elsewhere 'deno test'", 'unit-test', 'its machine'),
-                                ('bash -c "echo \\"a\\" && npx tsc"', 'types', 'its quotes'), ('out=$(npx vitest run); echo $out', 'unit-test', 'inside'),
+                                ('bash -c "echo \\"a\\" && npx tsc"', 'types', 'its quotes'), ('out=$(npx vitest run 2>&1 | tail -3); echo $out', 'unit-test', "the gate's words"),
+                                ('out=`npx vitest run`; echo $out', 'unit-test', 'inside `'), ('echo "$(npx vitest run a.test.ts)"', 'unit-test', 'few files'),
                                 ("hc exec --on box --timeout 50 -- bash -lc 'npx vitest run'", 'unit-test', 'hc')):
             same, left = ft.through_the_gate(text, 'me', ['box'])
             self.assertEqual((same, [k for k, _ in left]), (text, [kind]), text)
