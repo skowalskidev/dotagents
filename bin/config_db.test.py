@@ -350,9 +350,11 @@ class Real(unittest.TestCase):
         mixed[2:2] = [("is the page live?", "question", "unclear"), ("merge the changes of #7", "do", "merges"), ("maybe we should have a blue menu", "do", "unclear")]
         for n, (text, kind, does) in enumerate(mixed):
             types(100 + n, text, kind, does)
-        self.assertEqual(sorted(set(listed()) - set(before)), sorted(text for text, *_ in mixed if text.startswith("add")))
+        self.assertEqual(sorted(set(listed()) - set(before)), sorted(text for text, *_ in mixed if text.startswith(("add", "maybe"))))
+        self.assertEqual({r["title"].lower(): r["waits_for"] for r in typed()}["maybe we should have a blue menu"], "its lead to say if it is work")
         self.assertEqual(hears(1200), "8 not handed out")
-        self.assertEqual([line[2:].split(". ")[0] for line in told[0].split("\n") if line.startswith("- ") and "--typed" not in line], ["maybe we should have a blue menu"])
+        self.assertEqual([line[2:].split(". ")[0] for line in told[0].split("\n") if line.startswith("- ") and "--typed" not in line],
+                         [f"{next(r['n'] for r in typed() if r['title'].lower().startswith('maybe'))} of the list: Maybe we should have a blue menu"], "with its place, no command")
         self.assertNotIn("merge the changes", told[0])
 
     def test_what_he_types_and_the_answer_become_facts_once_on_the_right_side(self):
