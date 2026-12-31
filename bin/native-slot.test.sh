@@ -23,10 +23,10 @@ check() {
 SIM=AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE
 SIM2=11111111-2222-3333-4444-555555555555
 
-check 'empty status uses the shared gate' 'heavy slot 1: free' "$("$NS" list | head -1)"
+check 'empty status uses the shared gate' 'heavy slot 1: free:' "$("$NS" list | head -1 | cut -c1-19)"
 AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'unit tests' -- sh -c 'exit 7' >/dev/null
 check 'run passes child status' 7 "$?"
-check 'run releases completed command' 'heavy slot 1: free' "$("$NS" list | head -1)"
+check 'run releases completed command' 'heavy slot 1: free:' "$("$NS" list | head -1 | cut -c1-19)"
 
 AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --priority high --for 'first' -- true >/dev/null
 check 'run takes its priority' 0 "$?"
@@ -130,7 +130,7 @@ mkdir -p "$TMP/home"
 printf '{"os":"macos","capabilities":{"ios-simulator":false}}\n' > "$TMP/platform.json"
 OUT="$(HOME="$TMP/home" AGENT_HOST_PLATFORM_FIXTURE="$TMP/platform.json" env -u LOCAL_CAPACITY_ROOT /bin/bash "$NS" list 2>&1)"
 check 'empty root array works under /bin/bash' 0 "$?"
-check 'empty root array reaches the engine' 'heavy slot 1: f' "$(printf '%s' "$OUT" | head -1 | cut -c1-15)"
+check 'empty root array reaches the engine' 'heavy slot 1: ' "$(printf '%s' "$OUT" | head -1 | cut -c1-14)"
 case "$OUT" in *unbound*) check 'no unbound variable error' none unbound ;; esac
 
 [ "$FAILS" -eq 0 ] && { echo 'ALL PASSED'; exit 0; }

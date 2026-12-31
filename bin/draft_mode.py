@@ -30,7 +30,7 @@ import re
 import sys
 from pathlib import Path
 
-from decision_ledger import conditions, explicit_orders, typed_only
+from decision_ledger import conditions, explicit_orders, merge_step, typed_only
 from typed_messages import headless
 
 WORK = re.compile(
@@ -82,8 +82,7 @@ EXIT_LINE = ("DRAFT MODE ENDED (Simon's exit word or leaving; references/workflo
              "run every queued check, review, gate and push now, in implementation mode, and keep shipping while he "
              "is away; re-enter draft mode only on his next own typed design feedback.")
 MERGE_LINE = ("DRAFT MODE ENDED FOR {prs} (Simon's merge order; references/workflow-loops.md § Draft mode): drive each "
-              "to merged now: merge main, and once GitHub's checks are green on the exact head, gh pr merge "
-              "--match-head-commit <head>; never ask him again, and never put `type implement` in an Action needed "
+              "to merged now: " + merge_step("<N>") + "; never ask him again, and never put `type implement` in an Action needed "
               "line for these PRs.")
 RELEASE_LINE = ("DRAFT MODE ENDED ELSEWHERE (Simon typed \"{quote}\" in {host} session {session} at {ts}; "
                 "bin/human_record.py, the shared record every host reads): his words count in every session. {rest}")

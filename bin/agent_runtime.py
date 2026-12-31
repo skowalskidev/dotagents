@@ -153,7 +153,7 @@ def subscription_policy(args):
 # settings: auto mode ("Approve for me": on-request + auto_review + workspace-write), network in the
 # sandbox and high reasoning effort. Flattened to dotted keys for `-c` overrides.
 def base_codex_config():
-    import tomllib
+    import tomllib  # novm: main runs under 3.11 (ensure_native_python)
     data = tomllib.loads((ROOT / 'dotfiles/codex/config.toml').read_text())
     def expand(value):
         if isinstance(value, str) and value.startswith('~/'):
@@ -214,7 +214,7 @@ def codex_defaults(path):
     launching the npm binary directly, the desktop app) gets auto mode, not only launcher starts. A value
     already in the file is Simon's choice and stays. Returns the keys added; the file is validated and
     restored if the result does not parse."""
-    import tomllib
+    import tomllib  # novm: main runs under 3.11 (ensure_native_python)
     path = Path(path)
     text = path.read_text() if path.exists() else ''
     current = tomllib.loads(text)
@@ -297,7 +297,7 @@ def trust_own_project(cwd, manifest_path, path=None):
     """Mark Simon's own repository trusted in the Codex config, so a fresh space never stops on Codex's
     folder-trust screen (Simon 2026-12-02: "if you can trust all, yes"). Any other folder keeps Codex's own
     trust question (own_root). Returns the root written, or None."""
-    import tomllib
+    import tomllib  # novm: main runs under 3.11 (ensure_native_python)
     root = own_root(cwd, manifest_path)
     if root is None:
         return None
@@ -620,7 +620,7 @@ def native_hooks():
     if unsupported:
         raise ValueError('Unsupported Codex hook events: ' + ', '.join(sorted(unsupported)))
     command = shlex.join([sys.executable, str(ROOT / 'bin/agent_runtime.py'), 'hook'])
-    # The prompt hook has 1.7 s and never holds a prompt back; the credit stop stands beside it.
+    # The prompt hook saves his words first and gives the answer's part two seconds; the rest runs on behind it. The credit stop stands beside it.
     prompt = [shlex.join([str(ROOT / 'hooks/prompt-intake.sh')]), shlex.join([sys.executable, str(ROOT / 'bin/quota_resume.py'), 'credit-hook'])]
     return {event: [{'hooks': [{'type': 'command', 'command': line,
                                 'timeout': 3 if event in ('SessionEnd', 'Interrupt') else 60,
@@ -726,7 +726,7 @@ def feature_overrides(binary, home, env):
     and, only when it rejects the table form, override each table-valued key for this launch. A newer
     Codex that reads the table is left untouched. Never blocks a launch.
     """
-    import tomllib
+    import tomllib  # novm: main runs under 3.11 (ensure_native_python)
     try:
         features = tomllib.loads((home / 'config.toml').read_text()).get('features')
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):

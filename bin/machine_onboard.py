@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""A new machine for agents: one list for its owner, one sitting for the human, and a check that names what is still missing.
+"""A new machine for agents: one list for its owner, one run for us, one sitting for the human, and a check that names what is still missing.
 
   machine_onboard.py owner --os macos|linux [--xcode] [--key FILE.pub] [--user agents] [--own]   the whole list for whoever runs the machine
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, Claude's first start,
-                    and test keys of its own if the human wants them: each page opens by itself in the browser profile of that side, the human only clicks and pastes there
+  machine_onboard.py setup <machine> --profile <name> [--repo FOLDER] [--off-limits TEXT]    all of the agents' part in one run: this config, what the machine
+                    knows of us, Herdr, programs, skill packs, the project with its packages. Before the sitting and once after it; what is done stays
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, the machine's login for the
+                    shared work database after a typed yes, Claude's first start, and test keys of its own if the human wants them: each page opens by itself in the
+                    browser profile of that side, the human only clicks and pastes there
 
 `owner` before anyone can reach the machine, `check` after it, so nobody is asked for what is done. An agent sends `owner` only with the human's
 word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § Run order
@@ -18,6 +21,7 @@ import os
 from pathlib import Path
 import pty
 import re
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -27,7 +31,10 @@ import webbrowser
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries  # noqa: E402
+import config_db_setup as database  # noqa: E402
+import config_home  # noqa: E402
 import machine_allocator  # noqa: E402
+import nightly_landing  # noqa: E402
 
 STORE = "https://itunes.apple.com/lookup?id=497799835&country=us"  # Xcode in the App Store: its version and the macOS it needs
 PAGES = re.compile(r"https://(?:claude\.ai|claude\.com|platform\.claude\.com|auth\.openai\.com|github\.com/login/device)[^\s\x1b]*(?=[\s\x1b])")
@@ -64,6 +71,7 @@ sudo -n true 2>/dev/null && p rights yes; grep -q '"offLimits": *"[^"]' "$HOME/.
 root=$(npm root -g 2>/dev/null); root=$(readlink -f "$root" 2>/dev/null); [ -n "$root" ] && p npm yes; [ ! -d "$root/@openai/codex" ] && old=" codex" || old=""
 for f in "$HOME"/.local/bin/*; do r=$(readlink -f "$f" 2>/dev/null); case "$r" in "$root"/*|*/node_modules/npm/*) ;; */node_modules/*) old="$old ${f##*/}" ;; esac; done
 p old "$(printf '%s\n' $old | sort -u | tr '\n' ' ')"
+sed -n 's/^\[\([a-z0-9_-]*\)\]$/database_\1=yes/p' "$HOME/.config/agents/config-db/pg_service.conf" 2>/dev/null
 codex login status 2>&1 | grep -q ChatGPT && p codex yes; gh auth status -h github.com >/dev/null 2>&1 && p github yes
 if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@ fi
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
@@ -194,6 +202,10 @@ def judge(facts, xcode=False, now=None):
     if facts.get("claude"):
         add("done" if facts.get("first") else "AGENTS", "Claude's first start", "" if facts.get("first") else
             "a new user's first chat stops at the text style and security pages, so no job starts yet: `machine_onboard.py signin`, then the human presses Enter")
+    for profile in facts.get("shares", "").split():
+        has = facts.get(f"database_{profile}")
+        add("done" if has else "AGENTS", f"the shared work database of {profile}", "" if has else
+            "no login of its own yet, so its messages and tasks wait: `machine_onboard.py signin`, then the human types yes. Never typed by an agent")
     if facts.get("beside", "").strip():
         add("NOTE" if facts.get("limits") else "AGENTS", "runs beside us, leave it alone", facts["beside"].strip() + (
             "" if facts.get("limits") else ": say so in `offLimits` of its identity.local.json, which every chat and worker there gets at its start"))
@@ -205,7 +217,116 @@ def facts_of(machine):
     facts = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
     if "os" not in facts:
         raise ConnectionError(done.stderr.strip().splitlines()[-1] if done.stderr.strip() else f"exit {done.returncode}")
-    return facts
+    row = next((m for m in machine_allocator.read_registry().get("machines", []) if machine in (m.get("name"), m.get("ssh"))), {})
+    return {**facts, "shares": " ".join(databases(row))}
+
+
+def databases(row):
+    """The profiles whose shared database the agents of a registered machine use: those of the work it takes, as far as one is set up here."""
+    known, kinds = boundaries.profiles(), {s["boundary"] for s in row.get("subscriptions") or []}
+    return [p for p in known if p in database.services() and known[p]["class"] in kinds]
+
+
+# The agents' part on the machine: each part says how long it took or why it failed, and the next one still runs. The project comes when its remote answers there, so after
+# the sitting; until then its version files alone say which Node and Deno it needs. "$@": its folder, its remote, .nvmrc, .dvmrc, git's name and address.
+SETUP = r"""export PATH="$HOME/.local/launchers:$HOME/.local/bin:$PATH"  # our programs before the ones of somebody else there
+repo=$1 origin=$2 nvm=$3 dvm=$4 name=$5 mail=$6; A="$HOME/.agents" L="$HOME/.local/state/agents/setup"; mkdir -p "$L"; bad=0
+part() { local n=$1 s=$(date +%s) r; shift; "$@" > "$L/$n.log" 2>&1 < /dev/null; r=$?
+  if [ $r = 0 ]; then echo "done    $n, $(( $(date +%s) - s )) s"; else bad=1; echo "FAILED  $n: $(tail -1 "$L/$n.log" | cut -c1-200) (whole: $L/$n.log)"; fi; }
+names() { git -C "$A" config core.fileMode false && python3 "$A/bin/config_home.py" lockdown && { [ -z "$name" ] || git config --global user.name >/dev/null || git config --global user.name "$name"; } &&
+  { [ -z "$mail" ] || git config --global user.email >/dev/null || git config --global user.email "$mail"; }; }
+project() { [ -e "$HOME/$repo/.git" ] || { mkdir -p "$(dirname "$HOME/$repo")" && git clone -q "$origin" "$HOME/$repo"; }; }
+programs() { bash "$A/dotfiles/remote-box-userspace.sh" "$pins"; }
+packages() { (cd "$HOME/$repo" && git ls-files '*package-lock.json' package-lock.json | sort -u | while read -r f; do
+  d=$(dirname "$f"); [ -d "$d/node_modules" ] || (cd "$d" && npm ci --no-audit --no-fund) || exit 1; done); }
+links() { bash "$A/bin/agents-link.sh" install; bash "$A/bin/agents-link.sh" check && python3 "$A/bin/agent_runtime.py" install && { r=$(git -C "$A" status --porcelain); [ -z "$r" ] || { echo "changed files stop the updates:" $r; false; }; }; }
+packs() { bash "$A/bin/install-third-party-skills.sh" --setup-gstack; }
+part names names; pins="$L/pins"; mkdir -p "$pins"; printf %s "$nvm" > "$pins/.nvmrc"; printf %s "$dvm" > "$pins/.dvmrc"; there=""
+if [ -n "$repo" ]; then
+  if [ -e "$HOME/$repo/.git" ] || GIT_TERMINAL_PROMPT=0 git ls-remote -q "$origin" HEAD >/dev/null 2>&1; then part project project; [ -e "$HOME/$repo/.git" ] && there=yes pins="$HOME/$repo"
+  else echo "waits   project: $origin does not open there before the sign-in. Run this again after it"; fi; fi
+part programs programs; hash -r; [ -z "$there" ] || part packages packages; part links links; part packs packs; exit $bad"""
+PUT = r"""umask 077; f="$HOME/$1"; mkdir -p "${f%/*}" && cat > "$f.new" && chmod 600 "$f.new" && mv "$f.new" "$f" """
+
+
+def overlay(name, off_limits=""):
+    """What a machine of one profile knows of us: that side's names alone. Another side's accounts, projects and login folders stay here."""
+    ident, side = boundaries.identity(), boundaries.profiles()[name]
+    keys = ("workOrgMatch", "workEmail", "workClaudeLogins", "workCloudProjects") if side["class"] == "work" else ("personalEmail", "personalCloudProject")
+    out = {k: ident[k] for k in (*keys, "workerProviderOrder") if ident.get(k)}
+    out["profiles"] = {name: {k: side[k] for k in ("label", "class", "match", "emails", "cloudProjects", "owner") if side.get(k)}}
+    if not side["owner"]:
+        mine = boundaries.profiles()[boundaries.owner()]
+        out["profiles"][boundaries.owner()] = {"label": mine["label"], "class": mine["class"], "owner": True}
+    roots = ident.get("connectorRoots") or {}
+    root = roots.get(name) or roots.get(side["class"]) or ""
+    out["connectorRoots"] = {side["class"]: root if root.startswith("~/") else f"~/.config/agents/connectors/{side['class']}"}
+    out["configHomeHost"] = ident.get("configHomeHost") or config_home.short_host()
+    return {**out, "offLimits": off_limits} if off_limits else out
+
+
+def there(machine, script, *args, **how):
+    return subprocess.run([*machine_allocator.ssh_argv(machine, timeout=10), shlex.join(["bash", "-c", script, "setup", *args])], text=True, **how)
+
+
+NOTE = "Only the plans signed in on this machine, by machine_onboard.py setup; the whole list is on the home machine."
+
+
+def plans(machine, side):
+    """The plans signed in there, from the list here: without it, workers there know no limit. Reset times are read live, so none travels.
+    Nothing when nobody is signed in or somebody wrote a list there by hand; our own is made anew, since a second login can come later."""
+    look = PATHS + "cat ~/.config/agents/subscriptions.local.json 2>/dev/null || echo '{}'; echo; echo ====; claude auth status 2>/dev/null || echo '{}'; echo ====; codex login status 2>&1"
+    try:
+        had, said, codex = there(machine, look, capture_output=True, timeout=60).stdout.split("====")
+        had, said = json.loads(had), json.loads(said)
+        rows = json.loads((Path.home() / ".config/agents/subscriptions.local.json").read_text())["subscriptions"]
+    except (OSError, ValueError, KeyError):
+        return ""
+    if had and had.get("note") != NOTE:
+        return ""
+    keep = [{k: v for k, v in r.items() if k not in ("stated", "weekly_reset", "resets_at")} for r in rows
+            if r.get("account", "").lower() == str(said.get("email")).lower() or "ChatGPT" in codex and r.get("provider") == "openai" and r.get("account", "").lower() in ("", *side["emails"])]
+    return json.dumps({"note": NOTE, "subscriptions": keep, "parked": []}, indent=1) if keep else ""
+
+
+def setup(machine, profile, folder=None, off_limits=""):
+    """The agents' part of references/remote-machine-setup.md § Run order. Returns 0 when each part is done; what waits for a person is named by `check`."""
+    side = boundaries.profiles().get(profile)
+    if side is None:
+        raise SystemExit(f"no profile {profile}; there is: {', '.join(boundaries.profiles())}")
+    git = lambda *a: subprocess.run(["git", "-C", str(folder or Path.home()), *a], capture_output=True, text=True).stdout.strip()
+    repo = str(folder.relative_to(Path.home())) if folder else ""
+    pin = lambda name: (folder / name).read_text().strip() if folder and (folder / name).is_file() else ""
+    done = there(machine, "bash -s", input=(Path(__file__).resolve().parents[1] / "dotfiles/cloud-setup.sh").read_text(), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    if done.returncode:
+        print(f"FAILED  config: {done.stdout.strip()[-300:]}")
+        return 1
+    print("done    config", flush=True)
+    was = json.loads(there(machine, "cat ~/.agents/identity.local.json", capture_output=True).stdout or "{}")
+    now = {**overlay(profile, off_limits), **({} if "_comment" in was else {k: v for k, v in was.items() if not (k == "offLimits" and off_limits)})}  # what somebody wrote there stays
+    wrote = [there(machine, PUT, ".agents/identity.local.json", input=json.dumps(now, indent=2) + "\n")] if now != was else []
+    kind, root = next(iter(now["connectorRoots"].items()))
+    wrote += [there(machine, '[ -s "$HOME/$1" ] || { ' + PUT + "; }", root[2:] + "/index.json", input=json.dumps({"boundary": kind, "match": side["match"]}, indent=2) + "\n")]
+    if signed := plans(machine, side):
+        wrote += [there(machine, PUT, ".config/agents/subscriptions.local.json", input=signed)]
+    missed = any(w.returncode for w in wrote)
+    print(f"{'FAILED ' if missed else 'done   '} what it knows of us", flush=True)
+    known = machine_allocator.herdr_machines()
+    if known is None:
+        missed = True
+        print("FAILED  Herdr: it gives no list of machines here", flush=True)
+    elif machine not in {m.get("name") for m in known}:
+        added = machine_allocator.run_hc(["hc", "machine", "add", "--via", shlex.join(machine_allocator.ssh_argv(machine)), "--name", machine, "--install"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        missed = missed or added.returncode != 0
+        print("done    Herdr" if not added.returncode else f"FAILED  Herdr: {(added.stderr or added.stdout).strip()[-300:]}", flush=True)
+    lease = 'python3 ~/.agents/bin/local-capacity.py run --owner machine-setup --wait-min 60 -- bash -c "$@"'
+    code = there(machine, lease, SETUP, "setup", repo, git("remote", "get-url", "origin") if folder else "", pin(".nvmrc"), pin(".dvmrc"), git("config", "user.name"), git("config", "user.email"),
+              stdin=subprocess.DEVNULL).returncode or int(missed)
+    print(f"\nWhat is left (`machine_onboard.py check {machine}`):" if not code else f"\nNot whole yet (exit {code}). Run it again: what is done stays.", flush=True)
+    for who, what, detail in judge(facts_of(machine)):
+        if who in ("OWNER", "AGENTS"):
+            print(f"{who:<7} {what}{': ' if detail else ''}{detail}")
+    return code
 
 
 def open_page(url, email=""):
@@ -313,6 +434,35 @@ def test_payments(argv, machine, file, email):
     return ""
 
 
+def no_database(machine, profile):
+    done = there(machine, f"python3 ~/.agents/bin/config_db_setup.py check {profile}", capture_output=True, timeout=60, input="")
+    if done.returncode == 255:
+        return "the machine does not answer"
+    return "" if f"PASS  {profile}: each login connects" in done.stdout else "its agents can't reach the shared work database"
+
+
+def database_login(name, profile):
+    """The human's yes to one login for one machine, here and in dotfiles/set-up-once.py. The worker's alone: enough for its messages and tasks. The whole
+    set of a machine of the human's own: config_db_setup.py own-logins. Returns '' when it was made, else why not."""
+    if not nightly_landing.person_here():
+        return "only the human says yes to this, in a terminal that no agent started"
+    short = re.sub("[^a-z0-9]", "", name.lower())[:16]
+    print(f"This gives {name} one login of its own, worker_{short}, for the shared work database of {profile}: only what a worker needs.\n"
+          "It does not put there: the login for your own typed words, the one that deletes old rows, the owner's password, the account's key.")
+    if input("Your part: type yes. Enter alone leaves it for later: ").strip().lower() != "yes":
+        return "skipped"
+    database.own_logins(profile, short, name, ["worker"])
+    return ""
+
+
+def database_step(machine, profile):
+    """database_login as one step of the sitting: what goes wrong there never ends the sitting."""
+    try:
+        return database_login(machine, profile)
+    except (database.Stop, OSError, ValueError, subprocess.SubprocessError) as why:
+        return f"{str(why)[:300]}. Your agents look at it"
+
+
 def signin(machine, profile, repo=None, payments=None):
     side = boundaries.profiles().get(profile)
     if side is None:
@@ -325,6 +475,7 @@ def signin(machine, profile, repo=None, payments=None):
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
              ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),
+             *([("Its login for the shared work database", f"database_{profile}", lambda: database_step(machine, profile))] if profile in database.services() else []),
              ("Claude's first start", "first", lambda: first_start(terminal)),
              *([("Test payments", None, lambda: test_payments(argv, machine, payments, email))] if payments else []))
     print(f"Signing {machine} in for {side['label']}. Each page opens by itself.")
@@ -335,7 +486,9 @@ def signin(machine, profile, repo=None, payments=None):
             print("Left out. Run this again if you want them." if do() == LEFT_OUT else "Done.")
             continue
         if facts_of(machine).get(fact):
-            print("Already done.")
+            broken = no_database(machine, profile) if fact.startswith("database_") else ""  # a second login is never made here: it would end the first one
+            left += bool(broken)
+            print(f"It has one, but {broken}. No step for you: your agents repair this." if broken else "Already done.")
             continue
         why = do()
         why = why if isinstance(why, str) else ""
@@ -358,8 +511,12 @@ def main(argv=None):
     one.add_argument("--own", action="store_true", help="the human's own machine: it joins their network and is not shared")
     two = sub.add_parser("check")
     three = sub.add_parser("signin")
-    for part in (two, three):
+    four = sub.add_parser("setup")
+    for part in (two, three, four):
         part.add_argument("machine")
+    four.add_argument("--profile", required=True)
+    four.add_argument("--repo", type=lambda v: Path(v).expanduser().resolve(), metavar="FOLDER", help="the project's folder on this machine: it stands at the same place under the home folder there")
+    four.add_argument("--off-limits", default="", metavar="TEXT", help="one sentence: what others run there that no agent touches")
     for part in (one, two):
         part.add_argument("--xcode", action="store_true")
     three.add_argument("--profile", required=True)
@@ -373,6 +530,8 @@ def main(argv=None):
             parser.error("--key takes the public key, a file that ends in .pub")
         print(owner(args.os, args.user, key, args.xcode, args.own))
         return 0
+    if args.do == "setup":
+        return setup(args.machine, args.profile, args.repo, args.off_limits)
     if args.do == "signin":
         if not sys.stdin.isatty():
             parser.error("a person signs in here, in a terminal")

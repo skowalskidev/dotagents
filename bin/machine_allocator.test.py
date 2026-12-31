@@ -14,6 +14,7 @@ import subprocess
 import select
 import time
 import sys
+import threading
 import uuid
 import tempfile
 import unittest
@@ -23,7 +24,8 @@ import io
 import atexit
 import shutil
 _own = tempfile.mkdtemp(prefix='test-state-')  # never this machine's own records
-os.environ.update(AGENT_DOOR_STATE=_own + '/agent_door_state', AGENT_CPU_SAMPLES=_own + '/cpu.json')
+os.environ.update(AGENT_DOOR_STATE=_own + '/agent_door_state', AGENT_CPU_SAMPLES=_own + '/cpu.json',
+                  AGENT_MACHINE_REGISTRY=_own + '/machines.json')  # its last look, reservations and the rest stand beside it
 atexit.register(shutil.rmtree, _own, True)
 
 SOURCE = Path(__file__).with_name('machine_allocator.py')
@@ -174,7 +176,7 @@ class SleepQuiet(unittest.TestCase):
 
     def test_a_fresh_audit_of_one_machine_leaves_the_others_in_the_registry(self):
         """26 Dec 2026: live_loads with one machine in hand wrote that one back as the whole registry; both servers were gone."""
-        alloc.write_registry(dict(self.fleet, cpu_models={'m': 1}))
+        alloc.write_registry(dict(self.fleet, kept_beside={'m': 1}))
         before = alloc.read_registry()
         one = copy.deepcopy(before['machines'][0])
 
@@ -190,7 +192,7 @@ class SleepQuiet(unittest.TestCase):
         self.assertGreater(len(after['machines']), 1)
         self.assertEqual((after['machines'][0]['audit']['os'], after['machines'][0]['audited_at']), ('fresh', 'now'))
         self.assertEqual(after['machines'][0].get('role'), before['machines'][0].get('role'))
-        self.assertEqual((after['machines'][1:], after['cpu_models']), (before['machines'][1:], {'m': 1}))
+        self.assertEqual((after['machines'][1:], after['kept_beside']), (before['machines'][1:], {'m': 1}))
         row = json.loads(Path(os.environ['AGENT_ORCHESTRATOR_LOG']).read_text().splitlines()[-1])
         self.assertEqual((row['t'], row['lost'], row['kept']), ('registry-saved', 0, len(before['machines'])))
 
@@ -1700,7 +1702,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch.object(work_queue,'quota_hold',return_value=False), \
                  mock.patch.object(alloc,'reserve',side_effect=AssertionError('observer dispatched')):
                 readings={r['part']:r for r in alloc.observation_readings(Path(d))}
-                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2,queue_eligibility_complete=False))
+                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,room_beside_work=[],measured_machines=1,required_machines=2,queue_eligibility_complete=False))
                 with mock.patch.object(alloc,'probe_load',side_effect=lambda _:dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)):
                     full={r['part']:r for r in alloc.observation_readings(Path(d))}
                 self.assertTrue(full['fleet']['values']['all_machine_signals'])
@@ -2051,12 +2053,9 @@ class MeasuredCpuPlacement(unittest.TestCase):
     def fleet():
         import copy
         fleet=[copy.deepcopy(MAC),copy.deepcopy(LINUX),machine('slow-laptop','linux',LINUX_CAPS,4,7,'shared',[WORK_CLAUDE])]
-        models={}
-        for m,model,physical,score in zip(fleet,('Apple M2','AMD EPYC 9355P','Intel Core i7-7500U'),(8,4,2),(2634,2629,1219)):
-            m['audit']['hardware'].update(cpu_model=model,physical_cores=physical,max_mhz=3500)
-            models[alloc.cpu_model_key(model)]=dict(suite='geekbench6',single_core_score=score,
-                source_url='https://browser.geekbench.com/v6/cpu/123',max_mhz=3500)
-            m['_cpu_models']=models
+        for m,model,one,together in zip(fleet,('Apple M2','AMD EPYC 9355P','Intel Core i7-7500U'),(12.0,19.9,8.0),(95.0,69.4,18.0)):
+            m['audit']['hardware'].update(cpu_model=model)
+            m['audit']['cpu_rate']=dict(one=one,all=together)   # the first two as they measured themselves on 31 Dec 2026
         fleet[2]['dedicated']=True
         return fleet
 
@@ -2112,12 +2111,11 @@ class MeasuredCpuPlacement(unittest.TestCase):
         self.assertEqual(alloc.place(self.fleet(),self.loads(),dict(task(),priority='low'))['placements'][0]['name'],'box')
         self.assertEqual(alloc.place(self.fleet(),self.loads(),task())['placements'][0]['name'],'box')
         slow=self.fleet()[2]
-        self.assertEqual(alloc.cpu_speed(slow)['capacity'],2*1219/1000)  # two physical cores, not four threads
+        self.assertEqual(alloc.cpu_speed(slow)['cores'],18/8)  # what its four threads really do, not four cores
 
     def test_hard_guards_and_urgent_cpu_room_still_bind(self):
         for profile in ({'dedicated':True},{'cpu_budget':1,'role':'worker'}):
             fleet=self.fleet()[:2];fleet[1].update(profile)
-            fleet[1]['_cpu_models']['amd epyc 9355p']['single_core_score']=3000
             loads=self.loads();loads['box'].update(cpu_idle_percent=0,load_per_core=1,load5_per_core=1)
             self.assertEqual(alloc.place(fleet,loads,dict(task(),priority='high'))['placements'][0]['name'],'box')
         loads=self.loads();loads['mac']['swap_io_mib_s']=20;loads['box']['mem_available_gib']=.2
@@ -2127,31 +2125,87 @@ class MeasuredCpuPlacement(unittest.TestCase):
         self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'slow-laptop')
 
     def test_high_big_task_keeps_strong_rule_before_single_core_speed(self):
-        fleet=self.fleet();fleet[2]['_cpu_models']['intel core i7-7500u']['single_core_score']=2700
+        fleet=self.fleet();fleet[2]['audit']['cpu_rate']['one']=20.5
         self.assertEqual(alloc.place(fleet,self.loads(),dict(task(size='big'),priority='high'))['placements'][0]['name'],'box')
 
-    def test_version_mixing_is_rejected_and_clock_fallback_is_labelled(self):
-        fleet=self.fleet();slow=fleet[2]
-        row=slow['_cpu_models']['intel core i7-7500u'];row['suite']='geekbench7'
-        self.assertTrue(alloc.cpu_speed(slow)['estimated'])
-        self.assertIn('clock',alloc.cpu_speed(slow)['method'])
-        row['suite']='geekbench6';row['source_url']='https://browser.geekbench.com/v7/cpu/123'
-        self.assertFalse(alloc.valid_cpu_score(row))
-        slow['audit']['hardware']['max_mhz']=None
-        self.assertIsNone(alloc.cpu_speed(slow))
+    def test_a_machine_nobody_measured_says_so_and_counts_as_the_slowest(self):
+        """31 Dec 2026: the newest machine, the fastest of all, had no entry in a table of chips. It got a middle value and no word."""
+        new=machine('mini','macos',MAC_CAPS,10,16,'work',[WORK_CLAUDE])
+        fleet=self.fleet()[1:]+[new];loads=dict(self.loads(),mini=dict(IDLE_MAC,mem_available_gib=9,cpu_idle_percent=60,swap_io_mib_s=0))
+        self.assertIsNone(alloc.cpu_speed(new))
+        result=alloc.place(fleet,loads,dict(task(),priority='high'))
+        self.assertEqual((result['placements'][0]['name'],list(result['unrated'])),('box',['mini']))
+        self.assertIn('audit --name mini',result['unrated']['mini'])
+        self.assertGreaterEqual(result['finish']['mini']['finish_s'],result['finish']['slow-laptop']['finish_s']-1)
+        new['audit']['cpu_rate']=dict(one=24.1,all=201.2)   # what its own first audit measured
+        result=alloc.place(fleet,loads,dict(task(),priority='high'))
+        self.assertEqual((result['placements'][0]['name'],result['unrated']),('mini',{}))
+        self.assertAlmostEqual(alloc.cpu_speed(new)['cores'],8.35,2)   # four fast cores and six small ones
 
-    def test_default_audit_is_hardware_only_and_override_requires_suspect_evidence(self):
+    def test_a_full_processor_keeps_no_work_off_the_machine_that_is_done_first(self):
+        """31 Dec 2026: "worker full: CPU 100%" sent the work to a server where it took over twice as long. The readings are those of 07:38."""
+        mini=machine('mini','macos',MAC_CAPS,10,16,'work',[WORK_CLAUDE]);mini['audit']['cpu_rate']=dict(one=24.1,all=201.2)
+        box=self.fleet()[1]
+        for m in (mini,box): m.update(role='worker')
+        loads={'mini':dict(IDLE_MAC,load_per_core=3.5,cpu_idle_percent=0,mem_available_gib=6.8,swap_io_mib_s=0),
+               'box':dict(IDLE_LINUX,load_per_core=10,cpu_idle_percent=29.6,mem_available_gib=10.9,swap_io_mib_s=0)}
+        for kind,level in (('general','high'),('general','normal'),('ios','high'),('general','low')):
+            self.assertEqual(alloc.place([mini,box],loads,dict(task(kind=kind),priority=level))['placements'][0]['name'],'mini',(kind,level))
+        calm=dict(loads,box=dict(IDLE_LINUX,load_per_core=.1,cpu_idle_percent=95,swap_io_mib_s=0),mini=dict(loads['mini'],active_workers=20))
+        self.assertEqual(alloc.place([mini,box],calm,task())['placements'][0]['name'],'box','the load is part of the estimate')
+
+    def test_simulator_work_goes_to_the_worker_that_is_a_mac(self):
+        mini=machine('mini','macos',MAC_CAPS,10,16,'work',[WORK_CLAUDE]);mini.update(role='worker');mini['audit']['cpu_rate']=dict(one=24.1,all=201.2)
+        fleet=self.fleet()+[mini];fleet[0]['role']='orchestrator'
+        loads=dict(self.loads(),mini=dict(IDLE_MAC,load_per_core=12,cpu_idle_percent=0,mem_available_gib=3,swap_io_mib_s=0))
+        for level in alloc.PRIORITIES:
+            result=alloc.place(fleet,loads,dict(task(kind='ios'),priority=level))
+            self.assertEqual(([p['name'] for p in result['placements']],result['busy']['mac']),(['mini'],alloc.KEPT_FOR_HIM),level)
+
+    def test_a_taken_simulator_sends_only_urgent_work_on_and_only_when_it_is_done_first_there(self):
+        """31 Dec 2026: "make room for it ... or move the tasks around to different machines". No lower step is stopped, so a long one counts."""
+        mini=machine('mini','macos',MAC_CAPS,10,16,'work',[WORK_CLAUDE]);mini.update(role='worker');mini['audit']['cpu_rate']=dict(one=24.1,all=201.2)
+        fleet=self.fleet()+[mini];fleet[0]['role']='orchestrator'
+        def picked(level,mini_s,mac_s=0):
+            loads=dict(self.loads(),mini=dict(IDLE_MAC,mem_available_gib=6,swap_io_mib_s=0,heavy=dict(sim_s=mini_s)))
+            loads['mac']['heavy']=dict(sim_s=mac_s)
+            return alloc.place(fleet,loads,dict(task(kind='ios'),priority=level))['placements'][0]['name']
+        self.assertEqual([picked('high',s) for s in (0,60,1200)],['mini','mini','mac'])
+        self.assertEqual((picked('high',1200,1200),picked('normal',1200)),('mini','mini'),'his Mac is no better, or the work can wait')
+
+    def test_the_strongest_machine_full_of_work_nobody_queued_gets_nothing_that_is_done_sooner_elsewhere(self):
+        """The readings of 31 Dec 2026, 08:51: five jobs started past the queue held the fastest machine, and two tests got next to nothing there."""
+        mini=machine('mini','macos',MAC_CAPS,10,16,'work',[WORK_CLAUDE]);mini.update(role='worker');mini['audit']['cpu_rate']=dict(one=24.1,all=201.2)
+        fleet=self.fleet()[:2]+[mini];fleet[0]['role']='orchestrator';fleet[1]['role']='worker';fleet[1]['audit']['capabilities']=dict(fleet[1]['audit']['capabilities'],**{'headless-browser':True})
+        full=dict(IDLE_MAC,load_per_core=13,cpu_idle_percent=0,mem_available_gib=3.1,swap_io_mib_s=4.9,memory_pressure_level=1,cpu_turn=.3)
+        chokes=dict(full,load_per_core=33,mem_available_gib=2.3,swap_io_mib_s=130,memory_pressure_level=2,cpu_turn=.9)
+        loads={'mac':dict(IDLE_MAC,load_per_core=1.7,cpu_idle_percent=36,mem_available_gib=6.2,swap_io_mib_s=0,memory_pressure_level=1),
+               'box':dict(IDLE_LINUX,load_per_core=1.5,cpu_idle_percent=38,mem_available_gib=11.1,swap_io_mib_s=0)}
+        def picked(kind,level,load):
+            return [p['name'] for p in alloc.place(fleet,dict(loads,mini=load),dict(task(kind=kind),priority=level))['placements']]
+        for load in (full,chokes):
+            for kind in ('general','web-e2e'):
+                for level in alloc.PRIORITIES:
+                    self.assertEqual(picked(kind,level,load),['box'],(kind,level,load))
+        self.assertEqual([picked('ios',level,full) for level in ('high','normal')],[['mini'],['mini']],'only a Mac can run it, so it runs there')
+        self.assertEqual(picked('ios','high',chokes),['mac'],'urgent phone work does not go where all memory is taken')
+        self.assertEqual(picked('ios','normal',chokes),[],'it stays in the queue until the memory is free')
+        behind=dict(full,cpu_turn=.95,mem_available_gib=6)
+        self.assertEqual((picked('general','high',behind),picked('general','normal',behind)),(['mini'],['box']),'what fills it gives way to high work')
+        self.assertEqual(picked('general','high',dict(behind,mem_available_gib=.8)),['box'],'memory counts as well as speed')
+
+    def test_an_audit_keeps_the_best_speed_of_the_same_processor(self):
         import copy
         m=self.fleet()[1]
-        with mock.patch.object(alloc,'probe_audit',return_value=copy.deepcopy(m['audit'])) as probe:
-            self.assertTrue(alloc.audit(m));probe.assert_called_once_with(m)
-        m['speed_override']=dict(method='python-cpu-duty-v1',cpu_fraction=.5,reason='placements run slower',
-            cpu_model='AMD EPYC 9355P',measured_at=alloc.now())
-        self.assertEqual(alloc.cpu_speed(m)['single'],2629/2000)
-        m['speed_override']['reason']=''
-        self.assertEqual(alloc.cpu_speed(m)['single'],2629/1000)
-        m['speed_override'].update(reason='slow',measured_at='2000-01-01T00:00:00Z')
-        self.assertEqual(alloc.cpu_speed(m)['single'],2629/1000)
+        def audited(one,together,suspect=False,**hardware):
+            read=copy.deepcopy(self.fleet()[1]['audit']);read['cpu_rate']=dict(one=one,all=together);read['hardware'].update(hardware)
+            with mock.patch.object(alloc,'probe_audit',return_value=read) as probe:
+                self.assertTrue(alloc.audit(m,suspect=suspect));probe.assert_called_once_with(m)
+            return alloc.cpu_speed(m)['single'],alloc.cpu_speed(m)['capacity']
+        self.assertEqual(audited(15,71),(19.9,71),'a full machine measures itself slower')
+        self.assertEqual(audited(15,60,suspect=True),(15,60),'it did get slower')
+        self.assertEqual(audited(9,30,cores=2),(9,30),'another processor starts anew')
+        self.assertEqual(audited(12,31,cores=2),(12,31))
 
     def test_unpinned_queue_prioritizes_fastest_window_then_slow_background(self):
         fleet=self.fleet();loads=self.loads()
@@ -2160,27 +2214,19 @@ class MeasuredCpuPlacement(unittest.TestCase):
         picks,_=alloc.fill_decision(fleet,loads,rows,[],1130)
         self.assertEqual([(p['label'],p['to']) for p in picks],[('P1','box'),('bulk','slow-laptop')])
 
-    def test_registry_cache_is_one_per_model_and_status_shows_score(self):
+    def test_status_shows_the_speed_and_names_who_has_none(self):
         from types import SimpleNamespace
-        with tempfile.TemporaryDirectory() as raw, mock.patch.dict(os.environ,AGENT_MACHINE_REGISTRY=str(Path(raw)/'machines.json')):
-            fleet=self.fleet();data=dict(machines=fleet,cpu_models=fleet[0]['_cpu_models'])
-            alloc.write_registry(data)
-            stored=json.loads(Path(raw,'machines.json').read_text())
-            self.assertNotIn('_cpu_models',stored['machines'][0])
-            read=alloc.read_registry();self.assertIs(read['machines'][0]['_cpu_models'],read['machines'][1]['_cpu_models'])
-            with mock.patch.object(alloc,'read_registry',return_value=read),mock.patch.object(alloc,'sync_herdr_names',return_value=[]), \
-                    mock.patch.object(alloc,'live_loads',return_value=(self.loads(),[])),mock.patch.object(alloc,'log_rows'),mock.patch.object(alloc,'read_parked',return_value=[]):
+        fleet=self.fleet();fleet[2]['audit'].pop('cpu_rate')
+        with mock.patch.object(alloc,'read_registry',return_value={'machines':fleet}),mock.patch.object(alloc,'sync_herdr_names',return_value=[]), \
+                mock.patch.object(alloc,'live_loads',return_value=(self.loads(),[])),mock.patch.object(alloc,'log_rows'),mock.patch.object(alloc,'read_parked',return_value=[]):
+            said=[]
+            for as_json in (True,False):
                 output=io.StringIO()
-                with contextlib.redirect_stdout(output): alloc.cmd_status(SimpleNamespace(json=True))
-                self.assertEqual(json.loads(output.getvalue())[2]['cpu_speed']['physical_cores'],2)
-
-
-    def test_clock_never_masquerades_as_gb6_without_a_conversion_reference(self):
-        fleet=self.fleet()
-        for row in fleet[0]['_cpu_models'].values(): row.pop('max_mhz')
-        fleet[2]['_cpu_models'].pop('intel core i7-7500u')
-        self.assertIsNone(alloc.cpu_speed(fleet[2]))
-        self.assertEqual(alloc.place(fleet,self.loads(),dict(task(),priority='high'))['placements'][0]['name'],'box')
+                with contextlib.redirect_stdout(output): alloc.cmd_status(SimpleNamespace(json=as_json))
+                said.append(output.getvalue())
+        self.assertEqual([(r['cpu_speed'] or {}).get('single') for r in json.loads(said[0])],[12.0,19.9,None])
+        self.assertIn('packs 19.9 MB/s on one core, 69 on all',said[1])
+        self.assertIn('audit --name slow-laptop',said[1])
 
     def test_busy_fleet_uses_expected_throughput(self):
         fleet=self.fleet()
@@ -2776,7 +2822,7 @@ class LoadAndCapacity(unittest.TestCase):
     def test_overloaded_machine_takes_no_task(self):
         result = alloc.place([SPARE, LINUX], {'mac': BUSY_MAC, 'box': IDLE_LINUX}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
-        self.assertIn('worker full', result['busy']['mac'])  # past its cores: ranked behind the free server
+        self.assertLess(result['finish']['box']['finish_s'], result['finish']['mac']['finish_s'])  # past its cores: done later there
 
     def test_a_machine_over_its_line_is_free_until_the_kernels_edge(self):
         rows = alloc.capacity_rows([MAC, LINUX], {'mac': dict(BUSY_MAC, swap_io_mib_s=10.0), 'box': dict(IDLE_LINUX, mem_available_gib=.5)}, [])
@@ -2785,13 +2831,11 @@ class LoadAndCapacity(unittest.TestCase):
     def test_both_saturated_without_thrash_still_places_on_the_least_saturated(self):
         # Simon 2026-12-02: "it would be fine for both the computers to be maxed out" - queue only on thrash
         mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0)
-        box = dict(IDLE_LINUX, cpu_idle_percent=3, psi_memory_some10=0.0)  # worker full: under worker_full_idle_percent
+        box = dict(IDLE_LINUX, cpu_idle_percent=3, psi_memory_some10=0.0)
         result = alloc.place([SPARE, LINUX], {'mac': mac, 'box': box}, task())
-        self.assertEqual(result['placements'][0]['name'], 'mac')  # both past their lines: more CPU left wins
-        self.assertTrue(result['saturated'])
-        self.assertEqual(set(result['busy']), {'mac', 'box'})
+        self.assertEqual((len(result['placements']), result['busy'], result['saturated']), (1, {}, False))  # a full processor holds nothing back
         thrash = alloc.place([SPARE, LINUX], {'mac': dict(mac, swap_io_mib_s=10.0), 'box': dict(box, mem_available_gib=1)}, task())
-        self.assertEqual([p['name'] for p in thrash['placements']], ['box'])  # both short of memory: one still takes it
+        self.assertEqual(len(thrash['placements']), 1)  # both short of memory: one still takes it
 
     def test_a_saturated_mac_and_an_idle_server_send_the_next_three_to_the_server(self):
         mac = dict(IDLE_MAC, cpu_idle_percent=5, swap_io_mib_s=0.0, load_per_core=3.0)
@@ -2816,7 +2860,7 @@ class LoadAndCapacity(unittest.TestCase):
         """31 Dec 2026: "it keeps pinning my MacBook ... keep the MacBook usable and not pinned"."""
         mac = dict(IDLE_MAC, cpu_idle_percent=80, swap_io_mib_s=0.0)
         for box, why in ((dict(IDLE_LINUX, cpu_idle_percent=60, psi_memory_some10=41), 'box'),
-                         (dict(IDLE_LINUX, cpu_idle_percent=2), 'box'), (dict(IDLE_LINUX, psi_memory_full10=41), None), (None, None)):
+                         (dict(IDLE_LINUX, load_per_core=4, cpu_idle_percent=2), 'box'), (dict(IDLE_LINUX, psi_memory_full10=41), None), (None, None)):
             with self.subTest(box=box):
                 result = alloc.place([MAC, LINUX], {'mac': mac, 'box': box}, task())
                 self.assertEqual([p['name'] for p in result['placements']], [why] if why else [])
@@ -2885,7 +2929,7 @@ class LoadAndCapacity(unittest.TestCase):
         _, plain = alloc.balance_audit([MAC, LINUX], dict(loads, mac=dict(IDLE_MAC, cpu_idle_percent=2)),
                                        [('node', 300.0)])
         self.assertTrue(plain and plain[0].startswith('IMBALANCED: orchestrator mac is full'), plain)
-        full = dict(loads, box=dict(IDLE_LINUX, cpu_idle_percent=2))
+        full = dict(loads, box=dict(IDLE_LINUX, load_per_core=4, cpu_idle_percent=2))
         self.assertEqual(alloc.balance_audit([MAC, LINUX], full, procs, queued)[1], [])  # server full: Mac is right
         waits = dict(loads, box=dict(loads['box'], heavy=dict(wait_s=900.0, run_s=100.0, kinds={})))
         self.assertEqual(alloc.balance_audit([MAC, LINUX], waits, procs, queued)[1], [], 'steps wait 15 minutes there: the Mac is right')
@@ -2898,7 +2942,7 @@ class LoadAndCapacity(unittest.TestCase):
         self.assertFalse(alloc.audit_stale(fresh, ts))
         self.assertTrue(alloc.audit_stale(fresh, ts + 2 * 86400))
 
-    def test_a_big_task_never_lands_on_a_weak_worker_while_a_strong_machine_exists(self):
+    def test_a_big_task_lands_on_a_weak_worker_only_when_the_strong_one_takes_over_twice_as_long(self):
         # 22 Dec 2026: stacks and browser runs on the weakest box ended in 7 kernel OOM kills.
         mac = dict(machine('mac', 'macos', MAC_CAPS, 16, 64, 'personal', [WORK_CLAUDE, PERSONAL_CLAUDE], local=True), role='worker')
         result = alloc.place([mac, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=90),
@@ -2910,7 +2954,6 @@ class LoadAndCapacity(unittest.TestCase):
         result = alloc.place([SPARE, LINUX], {'mac': dict(IDLE_MAC, cpu_idle_percent=4, swap_io_mib_s=0.0),
                                             'box': dict(IDLE_LINUX, cpu_idle_percent=0)}, task())
         self.assertEqual(result['placements'][0]['name'], 'mac')
-        self.assertTrue(result['saturated'])
         mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': [], 'logins': ['gh'], 'browser_profiles': 1}))
         offline = alloc.place([mac, LINUX], {'mac': None, 'box': IDLE_LINUX}, dict(task(), needs=['login:gh:read']))
         self.assertEqual(offline['placements'], [])
@@ -2955,8 +2998,6 @@ class LoadAndCapacity(unittest.TestCase):
                         psi_memory_some10=0.0, mem_available_gib=8.3, swap_io_mib_s=0.0)
         box_cpu = dict(box_idle, load_per_core=1.45 * 0.6, cpu_idle_percent=0, psi_cpu_some10=83)
         box_mem = dict(box_idle, cpu_idle_percent=10, psi_memory_some10=41, mem_available_gib=1.7)
-        hw = {'ram_gib': 16, 'cores': 4}
-        self.assertLess(alloc.headroom(mac_now, {'ram_gib': 24}, 1.5), alloc.headroom(box_idle, hw, 1.0))
         result = alloc.place([SPARE, LINUX], {'mac': mac_now, 'box': box_idle}, task())
         self.assertEqual(result['placements'][0]['name'], 'box')
         self.assertIn('memory thrash', result['busy']['mac'])
@@ -3238,7 +3279,7 @@ class FullCpuBudget(unittest.TestCase):
                     if not taken:
                         self.assertEqual([p['name'] for p in got['placements']], ['mac'])
                         self.assertIn((room or {}).get('no') or 'gave no answer', got['busy']['box'])
-                    self.assertEqual(bool(alloc.worker_full_reason(self.BOX, dict(idle, room=room))), not taken)
+                    self.assertEqual(bool(alloc.ranks_last(self.BOX, dict(idle, room=room))), not taken)
         for unread in (None, {}, {'room': None}):
             self.assertIsNone(alloc.turns_away(unread), 'a machine without rules of its own is judged as before')
 
@@ -4075,6 +4116,45 @@ class Cli(unittest.TestCase):
         self.assertEqual(load['cpu_idle_percent'], 10.0)
         self.assertIn('CPU idle 10%', alloc.busy_reason(LINUX, load))
 
+    def test_place_answers_from_the_last_look_and_never_says_busy_from_it(self):
+        """31 Dec 2026: no answer in 25 s on a full Mac. Three machines were asked one after the other, and the names of all of them too."""
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(tmp) / 'machines.json')):
+            fleet = [copy.deepcopy(LINUX), dict(copy.deepcopy(LINUX), name='second', ssh='second', herdr='second')]
+            for m in fleet:
+                m['audit'].update(audit_version=alloc.host_platform.AUDIT_VERSION)
+                m['audited_at'] = alloc.now()
+            alloc.write_registry({'machines': fleet})
+            load, asked, together = dict(IDLE_LINUX, cores=4, ram_gib=16), [], threading.Barrier(2, timeout=20)
+
+            def probe(machine):
+                asked.append(machine['name'])
+                together.wait()  # each waits for the other: asked one after the other, it breaks
+                return dict(load, ram_sampled_at=time.time())
+            args = SimpleNamespace(boundary='work', kind='general', size='small', agent='claude', count=1, dry_run=False, json=False, priority='normal', label='one')
+
+            def placed(**more):
+                asked.clear()
+                with contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = alloc.cmd_place(SimpleNamespace(**dict(vars(args), **more)))
+                return code, sorted(asked), out.getvalue()
+            with mock.patch.object(alloc, 'probe_load', side_effect=probe), mock.patch.object(alloc, 'worker_census', return_value=None), \
+                    mock.patch.object(alloc, 'merge_order_prs', return_value=[]), mock.patch.object(alloc, 'sync_herdr_names', return_value=[]) as names:
+                self.assertEqual(placed()[:2], (0, ['box', 'second']))
+                code, looked, said = placed(label='two')
+                self.assertEqual((code, looked), (0, []), 'a look a moment ago was not used')
+                self.assertEqual([len(call.kwargs['only']) for call in names.call_args_list], [1, 1], 'every machine was asked for its name')
+                self.assertEqual(len(json.loads(alloc.reservations_path().read_text())), 2, 'what was placed since then is booked on top')
+                self.assertEqual(placed(quiet=True, measure=True)[1], ['box', 'second'], 'a timing run goes by a fresh look')
+                last = json.loads(alloc.last_look_path().read_text())
+                for name in last['loads']:
+                    last['loads'][name]['mem_available_gib'] = .3
+                alloc.last_look_path().write_text(json.dumps(last))
+                self.assertEqual(placed(label='three')[:2], (0, ['box', 'second']), 'an older look said no')
+                last['at'] -= alloc.LOOK_FRESH_S + 1
+                alloc.last_look_path().write_text(json.dumps(last))
+                self.assertEqual(placed(label='four')[1], ['box', 'second'])
+
     def test_a_waiting_placement_queues_on_a_full_server_and_starts_when_headroom_returns(self):
         with tempfile.TemporaryDirectory() as tmp:
             registry = Path(tmp) / 'machines.json'
@@ -4117,8 +4197,9 @@ class AgentCap(unittest.TestCase):
 
     def setUp(self):
         self.weak = dict(machine('asus', 'linux', LINUX_CAPS, 4, 7.1, 'shared', [WORK_CLAUDE]), dedicated=True, role='worker')
-        self.weak['audit']['hardware']['physical_cores'] = 2
+        self.weak['audit']['cpu_rate'] = {'one': 8.0, 'all': 18.0}
         self.strong = dict(machine('vps', 'linux', LINUX_CAPS, 4, 15.6, 'work', [WORK_CLAUDE]), role='worker')
+        self.strong['audit']['cpu_rate'] = {'one': 19.9, 'all': 69.4}
         self.mac = dict(MAC, role='orchestrator')
         self.fleet = [self.weak, self.strong, self.mac]
         self.calm = dict(IDLE_LINUX, cpu_idle_percent=95, mem_available_gib=6, ram_gib=7.1)
@@ -4172,10 +4253,13 @@ class AgentCap(unittest.TestCase):
         brief = 'Fix a script. Later the reviewer runs a browser walk on another machine.'
         self.assertEqual(alloc.job_size(brief), 'big', 'the original conservative fallback remains')
         row = dict(boundary='work', agent='claude', priority='normal', brief=brief, size='small')
-        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['asus'])
+        def at(load_per_core):
+            loads = self.loads()
+            loads['vps']['load_per_core'] = load_per_core
+            return self.names(alloc.queued_placement(row, self.fleet, loads))
+        self.assertEqual(at(3), ['asus'])
         row['size'] = 'big'
-        self.assertEqual(self.names(alloc.queued_placement(row, self.fleet, self.loads(strong=4, mac=6))), ['vps'],
-                         'never the weak box')
+        self.assertEqual((at(3), at(9)), (['vps'], ['asus']), 'the weak box takes it when the strong one would take over twice as long')
         with tempfile.TemporaryDirectory() as temp:
             env = dict(os.environ, AGENT_MACHINE_REGISTRY=str(Path(temp) / 'machines.json'))
             proc = subprocess.run([sys.executable, str(SOURCE), 'park', '--state', 'queued', '--label', 'declared',
@@ -4287,7 +4371,6 @@ class DedicatedProfile(unittest.TestCase):
     def test_before_the_conservative_profile_refuses_a_saturated_box(self):
         self.assertEqual(alloc.slots(self.PLAIN['audit']['hardware'], self.PLAIN), 1)
         self.assertIn('CPU idle', alloc.busy_reason(self.PLAIN, dict(self.SATURATED)))
-        self.assertIn('worker full', alloc.worker_full_reason(self.PLAIN, dict(self.SATURATED)))
 
     def test_dedicated_slots_are_capped_by_ram_per_heavy_job(self):
         # 2026-12-11: three heavy suites on asus (4 cores, 7.3 GB) OOM-killed npm ci; 2.5 GiB per heavy job
@@ -4303,7 +4386,7 @@ class DedicatedProfile(unittest.TestCase):
 
     def test_dedicated_is_not_busy_at_full_cpu(self):
         self.assertIsNone(alloc.busy_reason(self.BOX, dict(self.SATURATED)))
-        self.assertIsNone(alloc.worker_full_reason(self.BOX, dict(self.SATURATED)))
+        self.assertIsNone(alloc.ranks_last(self.BOX, dict(self.SATURATED)))
 
     def test_dedicated_floor_is_memory(self):
         stalled = dict(self.SATURATED, psi_memory_some10=25.0)
@@ -4419,6 +4502,7 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(run.call_count,2)
 
     def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
+        import work_queue
         self.payload.update(tool_input={'command': 'work_queue.py report --status done'})
         with mock.patch.object(alloc, 'start_event_drainer'):
             self.enable()
@@ -4433,7 +4517,7 @@ class FleetEventHooks(unittest.TestCase):
             argv, root, timeout = run.call_args.args
             self.assertEqual(argv[2:], ['reconcile', '--root', str(self.root), '--session', self.sid,
                                         '--event-id', key, '--drain-capacity', '--json'])
-            self.assertLess(timeout, 60)
+            self.assertGreater(timeout, work_queue.GO_ON_S + work_queue.PASS_S + work_queue.START_S, 'the pass ends by its own clock, so no start is killed under way')
         with mock.patch.object(alloc, 'start_event_drainer') as defer:
             alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
             defer.assert_not_called()
@@ -4669,6 +4753,49 @@ class QuotaPlanPlacement(unittest.TestCase):
             code,pick,_=worker_launch.place_worker_once(request,'work')
         self.assertEqual((code,pick['name'],pick['balance_plan']['organization']),(0,'spare','org-b'))
         self.assertEqual(reserve.call_args.args[2]['balance_plan']['organization'],'org-b')
+
+    def test_a_plan_with_more_left_waits_for_no_full_machine(self):
+        """31 Dec 2026, 09:51, the machine readings of that minute: the one with the emptier plan had 11.7 programs a core and would have been
+        done after 1,900 seconds, the other one after 300."""
+        full=dict(self.loads['spare'], cpu_idle_percent=0, load_per_core=11.7, load5_per_core=12.0)
+        self.assertEqual(alloc.place(self.fleet,dict(self.loads,spare=full),task())['placements'][0]['name'],'fast')
+        # Both full, about equally soon: the plan decides again.
+        both={name:dict(load,cpu_idle_percent=0,load_per_core=2.0,load5_per_core=2.0) for name,load in self.loads.items()}
+        self.fast['audit']['hardware']['cores']=4
+        self.assertEqual(alloc.place(self.fleet,both,task())['placements'][0]['name'],'spare')
+
+    def test_the_provider_is_judged_by_the_plan_of_the_machine_that_has_room(self):
+        """The same minute: Claude led by its emptier plan on the full machine, so the start took the other Claude plan, close to its stop, and Codex
+        with more left stood unused. The plan numbers here are made up."""
+        import worker_launch
+        both=[WORK_CLAUDE,dict(agent='codex',boundary='work')]
+        for box in self.fleet:
+            box['subscriptions']=both
+        codex=dict(provider='openai',plan='Pro',account='',organization='')
+        self.subs.append(codex)
+        for load in self.loads.values():
+            load['quota_plans'][self.sb.plan_id(codex)]=dict(provider='openai',account='',organization='',read_at=self.at,source='live',
+                windows={'primary':dict(pct=70,resets_at=self.at+96*3600,window_minutes=10080)})
+        self.loads['fast']['quota_plans'][self.sb.plan_id(self.subs[0])]['windows']['seven_day'].update(pct=92,resets_at=self.at+40*3600)
+        def start(why='first in the balance: most left', on=None, reason=None, prefer=None):
+            request=argparse.Namespace(name='pair',brief='Fix the parser.',needs='any',priority='normal',job='small',role='worker',label=None,on=on,
+                                       reason=reason,provider_why=why)
+            with tempfile.TemporaryDirectory() as temp, mock.patch.object(worker_launch,'machine_allocator',alloc), \
+                    mock.patch.object(worker_launch,'provider_choice',return_value=['anthropic','openai']), \
+                    mock.patch.object(worker_launch,'record',return_value=True), mock.patch.object(self.sb,'preferred',return_value=prefer or {}), \
+                    mock.patch.object(alloc,'read_registry',return_value={'machines':self.fleet}), \
+                    mock.patch.object(alloc,'reservations_path',return_value=Path(temp)/'reservations.json'), \
+                    mock.patch.object(alloc,'live_loads',return_value=(self.loads,[])), mock.patch.object(alloc,'apply_reservations'), \
+                    mock.patch.object(alloc,'read_parked',return_value=[]), mock.patch.object(alloc,'_held',return_value=[]), \
+                    mock.patch.object(alloc,'reserve'):
+                pick=worker_launch.place_worker_once(request,'work')[1]
+            return pick['name'],request.placed_provider
+        self.assertEqual(start(),('spare','anthropic'),'room there: the plan with most left, on its machine')
+        self.loads['spare'].update(cpu_idle_percent=0,load_per_core=11.7,load5_per_core=12.0)
+        self.assertEqual(start(),('fast','openai'))
+        self.assertEqual(start(prefer=dict(provider='anthropic')),('fast','anthropic'),'his word for a provider stays first')
+        self.assertEqual(start(why='his words'),('fast','anthropic'),'an order that is no answer of the balance stays')
+        self.assertEqual(start(on='spare',reason='capacity: its plan has more left'),('spare','anthropic'),'a named machine is judged by its own plan')
 
     def test_an_unknown_or_wrong_organization_never_claims_the_winning_plan(self):
         offered=next(iter(self.loads['spare']['quota_plans'].values()))

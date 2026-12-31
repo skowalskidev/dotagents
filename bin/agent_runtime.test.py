@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
+import tomllib  # novm: the part under test needs 3.11 too
 from unittest import mock
 import unittest
 from unittest.mock import patch
@@ -107,6 +107,7 @@ class RuntimeTests(unittest.TestCase):
         file.parent.mkdir(parents=True, exist_ok=True)
         now = int(time.time())
         file.write_text(json.dumps({'read_at': now, 'windows': {'primary': {'pct': pct, 'resets_at': now + 3600}}}))
+        file.with_name('meters-read-at').touch()
 
     def write(self, name, value):
         file = self.root / name
@@ -1069,6 +1070,8 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.hook('PostToolUse', payload)[1], 2)
 
     def test_installed_attention_notice_on_native_tool_result_is_advisory(self):
+        # The launcher's mark of a Codex session. Without it the hook starts a meter reading that outlives this test's folder.
+        patch.dict(os.environ, {'AGENT_CODEX_BOUNDARY': 'personal'}).start()
         configured = json.loads((Path(__file__).resolve().parents[1] / 'settings.json').read_text())
         groups = [g for g in configured['hooks']['PostToolUse'] if any(
             h.get('command') == '$HOME/.agents/bin/obligations.py hook' for h in g['hooks'])]

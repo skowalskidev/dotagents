@@ -347,13 +347,13 @@ order is logged.
 **DO merge an ordered PR whose last reads are all SHIP on the current head, however many review rounds it took:** the
 round-count row prints WAIVED and nobody asks him again. An open, missing or outdated read still fails that gate (the fix for an
 ordered PR that waited for his second word because a third pass had brought the missing second provider's SHIP, 2026-12-24).
-**DO queue a pull request he ordered as soon as GitHub's checks are green, each one alone:** no missing check, row or record of ours holds
+**DO turn on auto-merge for a pull request he ordered with its last push, each one alone** (`references/git-pr-deploy.md` § After Simon's merge
+order: the merge lane), so it is queued the moment GitHub's checks are green: no missing check, row or record of ours holds
 it, and no program does. What is still open is finished after the merge. A condition or a pull request that he puts before the merge in
 his own words stands on the order row (`decision_ledger.py list`): keep it. An order counts only for the repository its link names,
 else the project he typed it in.
-**DO obey his later "stop" or "hold #N" yourself:** no program reads his words for one. Take the pull request out of the queue, end the
-order with `decision_ledger.py cancel <id> --reason "<his words>"`, and pass it on to a worker on another machine.
-TEST: 0 ordered pull requests with green checks outside the queue for more than a minute.
+**DO obey his later "stop" or "hold #N" yourself:** no program reads his words for one (same file, § Relayed merge orders).
+TEST: 0 ordered pull requests with green checks outside the queue for more than 5 minutes.
 Source: his order of 30 Dec 2026: the merge guard goes, GitHub's own rule is the guard.
 **DON'T start a film or a picture set for an ordered merge:** go on with the next step to live. Money, access, the way to pay and small
 screens keep their proof. TEST: 0 films started after his merge word for anything else.

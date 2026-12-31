@@ -322,8 +322,8 @@ TEST: no `Not run:` list, skip line or N/A reason in a plan, gate record or hand
 resources or other sessions (the fix for a rebuilt PR whose ship stages were skipped to save machine
 capacity).
 
-DO read `status` first: it prints one `heavy slot <n>:` line per holder and one that is free,
-then `simulators in use`, the `watchdog:` lines and `dev stacks`.
+DO read `status` first: it prints one `heavy slot <n>:` line per holder and one with the room measured now (`free: 9.0 GiB and 8.0 cores`,
+or `no room now: only …`, where `run` waits for its turn), then `simulators in use`, the `watchdog:` lines and `dev stacks`.
 DO put EVERY heavy step under a lease, a priority session's included: wrap the command itself, e.g.
 `run --owner <session-id> --simulator <udid> -- xcodebuild test-without-building ...` or
 `run --owner <session-id> -- next build`. `run` takes any single foreground command, so no heavy step
@@ -477,6 +477,9 @@ and command name from `lsof -t`. Wait for it; never signal it. WHY: waiters hold
 one-second CPU probe made each other's attempts read "legacy native lock is held" with no build
 running. TEST: a lock held 0.5 seconds is waited out; one held past the grace names its holder PID.
 
+A run keeps free what its kind takes; after five minutes only the most it has taken so far, and more again when it takes more (31 Dec 2026: one kept 2.5 GiB
+and two cores for 17 minutes and used none, and a test waited for them). A wait whose program file has changed becomes the new program and keeps its place.
+
 DO wrap each separate build/test phase in its own `run`, so admission waits and resumes at that safe boundary. Cancellation
 and timeout send TERM to the verified group, then KILL after 2 seconds if needed.
 
@@ -493,7 +496,7 @@ DO run ONE simulator machine-wide, across every session (`MAX_BOOTED_SIMULATORS 
 `bin/local-capacity.py`); live and high work may boot a second only when its measured memory fits beside what runs and his share
 (`second_simulator_fits`). A device counts while it is claimed, leased or not Shutdown, including a
 booted device nobody leased. `claim-sim` and `run --simulator` that find it taken wait in the line, by priority, then age, until they have it
-(`--wait-min 0`: exit 75 at once, naming the holder). When live or high work waits, the chat of lower work that holds it is asked, once an hour, to end its step,
+(`--wait-min 0`: exit 75 at once, naming the holder). When live or high work waits, the chat of lower work that holds it is asked, every 15 minutes, to end its step,
 shut it down, run `release-sim` and stand in the line again. A holder nobody can name is left alone: it may be his own. For the same owner's second device `claim-sim` hands off instead (§ Close what is finished,
 keep warm only what is queued); `run --simulator` for it says so and exits 75 at once, since it would wait for itself. A before/after on iOS stages ONE device and switches
 its backend between the two runs. WHY: one booted device's SpringBoard ran at 300-480% CPU, and two

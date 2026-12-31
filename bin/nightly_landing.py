@@ -109,6 +109,11 @@ def agent_here(chain="read") -> bool:
     return chain is None or any(os.environ.get(k) for k in AGENT_MARKS) or any(AGENT.search(comm) for _, comm, _ in chain)
 
 
+def person_here() -> bool:
+    """The one guard before a step that only the human takes: a terminal, and no agent started this. Same LIMIT as agent_here()."""
+    return sys.stdin.isatty() and not agent_here()
+
+
 def loosens(root) -> bool:
     """A branch that makes a guard refuse less, by its name or by a commit's own line."""
     return git(root, "rev-parse", "--abbrev-ref", "HEAD").startswith("config-update/by-hand-") or bool(
