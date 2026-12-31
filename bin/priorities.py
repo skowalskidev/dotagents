@@ -734,7 +734,8 @@ def remind(root, send, now=None, ask=True):
         lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (f"({row['id']}) The look at the list says: {verdict(row)}." if verdict(row) not in ("", NOBODY) else
             f"python3 ~/.agents/bin/machine_allocator.py park --state queued --typed {row['id']} --cwd {shlex.quote(str(root))} --label {shlex.quote(label)}" if twin == row["id"]
             else f"({row['id']}) " + (f"The same words as {twin}: one of them is enough." if twin else "Nobody read it yet: what does he ask?" if obligations.unread(row)
-                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "Is it work, and does it need his word?")))
+                                      else "What goes first? Nothing on the list, or more than one, fits." if row.get("first") and row["id"] not in moved_it else "He pasted or dictated it. His own words are his merge word: read the message, then hand it to the pull request's lead." if row.get("dictated") and re.search(r"\bmerge\b", what, re.I)
+                                      else "Is it work, and does it need his word?")))
     if due:
         try:
             gone = send(Path(root), "[from the priority list] Simon typed these and nobody has them. Queue one with its command (it starts when its place comes; --brief for a better one). One without a command "
