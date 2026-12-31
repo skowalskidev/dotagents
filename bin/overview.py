@@ -281,15 +281,6 @@ def trouble(pr):
     return f"a fix for the check {red[0]}" + (f" and {len(red) - 1} more" if red[1:] else "") if red else ""
 
 
-def by_itself(pr):
-    """What GitHub does next with a pull request that merges without us, or "": a red check or a conflict stops that, and then it is ours. One in the
-    queue had every check it needs green before it got there, so a red one beside them stops nothing."""
-    landing = pr["data"].get("landing")
-    if pr["data"]["conflict"] or landing != "queued" and trouble(pr):
-        return ""
-    return {"queued": "it is in the merge queue and goes in by itself", "armed": "it merges by itself when its checks are green"}.get(landing, "")
-
-
 def shown(data, now):
     """(what its pictures and video show, in words, what of them a merge still needs or ""); nothing to say without a changed screen."""
     screens = data.get("screens")
@@ -348,20 +339,16 @@ def item(answer, pr, now):
                 out.update(group="wait", holds=bad, until=None, old=False)
         elif out["group"] == "wait":
             out["holds"] = out["holds"] or trouble(pr) or "our next look"
-    github = by_itself(pr)
-    if github and out["group"] in ("merge", "wait"):
-        out.update(group="wait", holds=f"GitHub alone: {github}", until=None, old=False, alone=True)
-    elif data.get("landing") and out["group"] in ("merge", "wait"):
-        out.update(group="wait", holds=f"us, GitHub can't merge it yet. Left: {trouble(pr)}", alone=False)
+    if data.get("landing") and out["group"] in ("merge", "wait"):
+        out.update(group="wait", holds="GitHub alone: it merges by itself when its checks are green", until=None, old=False, alone=True)
     if asked:
         q = asked[0]
         out.update(group="his", ask=q["words"], options=q["data"].get("options") or [], ours=q["data"].get("pick") or "")
     order = ordered(words, number)
     if order:
         left = trouble(pr) or ("" if out["group"] == "merge" or not pick else pick["data"].get("holds") or "")
-        said_at = f"you said merge at {clock(order, now)}"
-        out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
-                   holds=f"GitHub alone, {said_at}: {github}" if github else f"us, {said_at}" + (f". Left: {left}" if left else ""))
+        out.update(group="wait", ordered=True, ask="", options=[], old=False, alone=not out["until"], holds=f"us, you said merge at {clock(order, now)}" + (
+            f". Left: {left}" if left else ". GitHub merges it when its checks are green" if data.get("landing") else ""))
     out["late"] = bool(out["until"] and out["until"] < now)
     return out
 

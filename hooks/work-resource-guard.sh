@@ -292,20 +292,19 @@ if [ "$tool" = "Bash" ]; then
     # LIVE key. So require a profile to be pinned; the work variants are already denied just above.
     # The expected name comes from this project's manifest, so the guard stays data-driven.
     if is_cmd stripe; then
-      # Each call says it for itself: a pin, "-h" or "version" in a step beside it vouches for nothing.
-      own="stripe([[:space:]]([^;&|()#\"']|\"[^\"]*\"|'[^']*'|\\$\\([^()]*\\))*)?([[:space:]](--project-name=|--help|(--)?version)| -h)"
-      bare="$(printf '%s' "$cmd" | sed -E -e ':a' -e '/\\$/{' -e '$!{' -e 'N' -e 'ba' -e '}' -e '}' -e "s/$own/shown /g")" || bare="$cmd"
-      if cmd="$bare" is_cmd stripe; then
-        # An explicit key is not a fall-through to [default]: it names the account directly. Allow
-        # --api-key / STRIPE_API_KEY= unless the value is a literal live-mode key, which has no
-        # business in a command line (read it from the app's env file instead).
-        if printf '%s' "$cmd" | grep -qE -- '(--api-key[ =]|STRIPE_API_KEY=)' \
-           && ! printf '%s' "$cmd" | grep -qE -- '[rs]k_live_'; then
-          exit 0
-        fi
-        _sp="$(connector_cli_profile stripe)"
-        deny "Blocked by personal-resource policy: a bare 'stripe' command in a personal repo uses the CLI's [default] profile, which on your machine may be your WORK account (live key). Pin the personal profile explicitly: stripe --project-name=${_sp:-<your-personal-profile>} ...${_sp:+  (create it once with: stripe login --project-name=$_sp)}"
-      fi
+      case "$cmd" in
+        *--project-name=*|*--help*|*" -h"*|*version*) : ;;
+        *)
+          # An explicit key is not a fall-through to [default]: it names the account directly. Allow
+          # --api-key / STRIPE_API_KEY= unless the value is a literal live-mode key, which has no
+          # business in a command line (read it from the app's env file instead).
+          if printf '%s' "$cmd" | grep -qE -- '(--api-key[ =]|STRIPE_API_KEY=)' \
+             && ! printf '%s' "$cmd" | grep -qE -- '[rs]k_live_'; then
+            exit 0
+          fi
+          _sp="$(connector_cli_profile stripe)"
+          deny "Blocked by personal-resource policy: a bare 'stripe' command in a personal repo uses the CLI's [default] profile, which on your machine may be your WORK account (live key). Pin the personal profile explicitly: stripe --project-name=${_sp:-<your-personal-profile>} ...${_sp:+  (create it once with: stripe login --project-name=$_sp)}" ;;
+      esac
     fi
 
     # Work Firebase/GCP project ids used with firebase/gcloud.

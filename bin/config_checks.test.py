@@ -211,7 +211,7 @@ class FarMachines(Case):
         import config_repair
         found = lambda text: {"text": text, "since": NOW - 90000}  # noqa: E731
         last = {"at": NOW - 1800, "database": False, "checks": {
-            "refused": {"state": "red", "found": {"ab12": found("chat ab12: stopped at a refusal, and nothing came after it: a guard 1x")}},
+            "refused": {"state": "red", "found": {"ab12": found("chat ab12: refused and not done later: a guard 1x")}},
             "logins": {"state": "red", "found": {"off-x": found("the login of acme is out")}}}}
         reads, put, ended = {"one": (NOW - 1800, last), "own": (NOW, {**last, "database": True}), "stale": (NOW, {**last, "at": NOW - 90000}), "never": (None, {})}, [], []
         with mock.patch.object(cc, "far_reads", return_value=reads), mock.patch.object(boundaries, "folder_profile", return_value="mine"), \
@@ -224,13 +224,10 @@ class FarMachines(Case):
             store = lambda root, row: rows.update({row["id"]: {**row, "state": "open" if row["t"] == "open" else "closed", "since": NOW}})  # noqa: E731
             with mock.patch.object(obligations, "store_add", side_effect=store), mock.patch.object(obligations, "store_state", side_effect=lambda root: (dict(rows), {})):
                 self.assertEqual(cc.bring_in(NOW), (2, 0))
-                self.assertEqual({i: r["item"][:30] for i, r in rows.items()}, {"check-logins-one": "one: the check logins is red: ", "refused-ab12": "one: chat ab12: stopped at a r"})
+                self.assertEqual({i: r["item"][:30] for i, r in rows.items()}, {"check-logins-one": "one: the check logins is red: ", "refused-ab12": "one: chat ab12: refused and no"})
                 self.assertEqual(put, [("logins-off-x", "one: the login of [other work] is out")])
                 last["checks"] = {"refused": {"state": "ok", "found": {}}, "logins": {"state": "ok", "found": {}}}
-                rows["refused-ab12"]["since"] = NOW - cc.REFUSED_D * 86400
-                self.assertEqual(cc.bring_in(NOW), (0, 1), "its look goes no further back, so its silence ends no older row")
-                rows["refused-ab12"]["since"] = NOW
-                self.assertEqual(cc.bring_in(NOW), (0, 1))
+                self.assertEqual(cc.bring_in(NOW), (0, 2))
                 self.assertEqual(ended, [("logins-off-x", "one: ")])
 
 
@@ -446,15 +443,14 @@ class Acts(Case):
 
     def chat(self, name, *some):
         """A transcript of (hours, command, answer) calls and the rows the event log holds of its refusals."""
-        lines, rows, size = [], [], lambda: sum(len(json.dumps(line)) + 1 for line in lines)
+        lines, rows = [], []
         for n, (hours, command, answer) in enumerate(some):
             at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + hours * 3600))
             ident, bad = f"{name}-{n}", answer != "ok"
-            lines.append({"timestamp": at, "type": "assistant", "message": {"content": [{"type": "tool_use", "id": ident, "name": "Bash", "input": {"command": command}}]}})
-            start = size()
+            lines.append({"timestamp": at, "message": {"content": [{"type": "tool_use", "id": ident, "name": "Bash", "input": {"command": command}}]}})
             lines.append({"timestamp": at, "uuid": ident, "message": {"content": [{"type": "tool_result", "tool_use_id": ident, "is_error": bad, "content": answer}]}})
             if bad:
-                rows.append(dict(kind="hook_block", component="Bash", outcome="denied", session_id=name, ts=at, source_ref=dict(file=f"p/{name}.jsonl", uuid=ident, offset=start)))
+                rows.append(dict(kind="hook_block", component="Bash", outcome="denied", session_id=name, ts=at, source_ref=dict(file=f"p/{name}.jsonl", uuid=ident, offset=0)))
         folder = self.tmp / "projects/p"
         folder.mkdir(parents=True, exist_ok=True)
         (folder / f"{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
@@ -467,29 +463,35 @@ class Acts(Case):
                 mock.patch("obligations.store_state", return_value=(items, {})):
             return real_refusals()
 
-    def test_only_a_chat_that_stopped_at_its_refusal_counts(self):
-        """The real cases of 27 and 31 Dec 2026, in neutral words."""
-        no = "Blocked: this prints whole command lines"
-        ran = self.chat("aaaaaaaa", (-5, "watch the run", no), (-4, "ask once", "ok"))
-        never = self.chat("bbbbbbbb", (-6, "make report", no), (-5, "make report", no))
-        stop = [dict(never[1], session_id="dddddddd", outcome=no_guard) for no_guard in ("blocked", "user_rejected")]
+    def test_only_a_refused_action_that_nobody_did_or_closed_counts(self):
+        """The real cases of 27 Dec 2026, in neutral words."""
+        no, pause = "Blocked: this prints whole command lines", ("Permission for this action was denied by the Claude Code auto mode classifier. "
+                                                            "Reason: Auto mode paused this call because it needs a fact to judge it. This is not a denial")
+        ran = self.chat("aaaaaaaa", (-5, "make report", no), (-4, "make report", "ok"))
+        never = self.chat("bbbbbbbb", (-5, "watch the run", no), (-4, "ask once", "ok"))
+        held = self.chat("cccccccc", (-5, "look", pause))
+        stop = [dict(never[0], session_id="dddddddd", outcome="blocked")]
         fresh = self.chat("eeeeeeee", (-0.3, "make report", no))
-        self.assertEqual(self.refusals(ran + never + stop + fresh), ({"bbbbbbbb": {"Bash": 1}}, {"aaaaaaaa"}))
-        self.assertEqual(self.refusals([never[1], dict(never[1], component="bin/x.py")])[0], {"bbbbbbbb": {"Bash": 1}}, "one call under two parts is one")
+        twice = [never[0], dict(never[0], component="bin/x.py")]
+        left, met = self.refusals(ran + never + held + stop + fresh)
+        self.assertEqual((left, met), ({"bbbbbbbb": {"Bash": 1}}, {"aaaaaaaa", "cccccccc"}))
+        self.assertEqual(self.refusals(twice)[0], {"bbbbbbbb": {"Bash": 1}}, "one call under two parts is one")
         self.assertEqual(self.refusals([dict(never[0], source_ref=dict(file="p/gone.jsonl", uuid="x", offset=0))])[0],
                          {"bbbbbbbb": {"Bash": 1}}, "a transcript that cannot be read settles nothing")
         row = "refused-bbbbbbbb"
         self.assertEqual(self.refusals(never, {row: (-2, "right: the search can print a key")}), ({}, {"bbbbbbbb"}))
-        for closed in ((-7, "right: an earlier one"), (-2, f"{cc.RAN_LATER} in chat bbbbbbbb")):
+        for closed in ((-6, "right: an earlier one"), (-2, f"{cc.RAN_LATER} in chat bbbbbbbb")):
             self.assertEqual(self.refusals(never, {row: closed})[0], {"bbbbbbbb": {"Bash": 1}}, closed[1])
-        # Taken up again: the new chat starts with a copy of the old one. What went on in one, or was closed for one, is over in both.
-        copy = [dict(never[1], session_id="ffffffff", source_ref=dict(never[1]["source_ref"], file="p/aaaaaaaa.jsonl", offset=ran[0]["source_ref"]["offset"]))]
-        self.assertEqual(self.refusals([never[1], *copy])[0], {})
-        copy[0]["source_ref"] = never[1]["source_ref"]
-        for rows in ([never[1], *copy], [*copy, never[1]]):
-            self.assertEqual(self.refusals(rows, {row: (-2, "right: it can print a key")})[0], {})
 
-    def test_a_refused_action_stays_open_until_the_chat_goes_on_or_somebody_closed_it(self):
+    def test_chats_that_are_not_read_to_their_end_are_no_reading(self):
+        import blocked_work
+        rows = self.chat("aaaaaaaa", (-5, "make report", "Blocked: no"))
+        with mock.patch.object(blocked_work, "still_open", return_value=({}, 1)), self.assertRaisesRegex(cc.Unknown, "1 of 1 chats"):
+            self.refusals(rows)
+        self.assertEqual(self.refusals(rows)[0], {"aaaaaaaa": {"Bash": 1}})
+        self.assertTrue((cc.state() / "refused-read.json").exists(), "the next look goes on from there")
+
+    def test_a_refused_action_stays_open_until_it_ran_or_somebody_closed_it(self):
         left, met = {"aaaaaaaa": {"Bash": 1}}, set()
         red = ("red", [("aaaaaaaa", "x")], "")
         with mock.patch.object(cc, "refusals", return_value=(left, met)):
@@ -773,10 +775,6 @@ class Turns(unittest.TestCase):
         done = self.run_sql("\\set VERBOSITY sqlstate\n" + sql, "-At", user=user)
         self.assertIn(code, done.stderr, f"{user}: {sql}")
 
-    def pass_by(self, change, name):
-        """The time is over: the turn's own stamp moves back, so no test counts on how fast this machine asks."""
-        self.must(f"update config.turn set {change} where name = '{name}'", "postgres")
-
     def test_machines_that_ask_at_the_same_moment_get_one_turn(self):
         for n in range(3):
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
@@ -784,8 +782,8 @@ class Turns(unittest.TestCase):
             self.assertEqual(sorted(got), [""] * 7 + ["1"])
 
     def test_who_wakes_up_late_is_refused_everywhere(self):
-        self.assertEqual(self.must("select config.turn_take('late', 'mac')"), "1")
-        self.pass_by("lease_until = lease_until - interval '5 minutes'", "late")
+        self.assertEqual(self.must("select config.turn_take('late', 'mac', '1 second')"), "1")
+        time.sleep(1.3)
         self.refused("select config.turn_end('late', 1, 'too late')", "CF001")   # nobody took over yet; still too late
         self.assertEqual(self.must("select config.turn_take('late', 'server')"), "2")  # the same login on another machine
         for call in ("turn_end('late', 1, 'old')", "turn_renew('late', 1)", "turn_end('late', 3, 'guess')"):
@@ -795,9 +793,9 @@ class Turns(unittest.TestCase):
         self.assertEqual(self.must("select result, holder is null from config.turn where name = 'late'"), "fine|t")
 
     def test_a_finished_turn_is_due_again_later_and_not_before(self):
-        self.must("select config.turn_end('due', config.turn_take('due', 'mac'), 'done', '1 hour')")
+        self.must("select config.turn_end('due', config.turn_take('due', 'mac'), 'done', '1 second')")
         self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "")
-        self.pass_by("next_at = next_at - interval '1 hour'", "due")
+        time.sleep(1.2)
         self.assertEqual(self.must("select config.turn_take('due', 'mac')"), "2")
 
     def test_nobody_writes_the_table_and_wrong_words_are_refused(self):

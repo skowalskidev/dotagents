@@ -1068,7 +1068,7 @@ def note_door(name, passed, since):
             log_rows([dict(t='asleep-door', at=now(), machine=name, program=who, passed=passed, since_order_s=round(since))])
 
 
-def ssh_argv(machine, timeout=6, _connects_nowhere=False):
+def ssh_argv(machine, timeout=6):
     """Build strict OpenSSH argv from private registry metadata, never a shell fragment.
 
     A string destination resolves its registry row so every caller shares the same trusted route.
@@ -1086,7 +1086,7 @@ def ssh_argv(machine, timeout=6, _connects_nowhere=False):
             matches = [m for m in read_registry().get('machines', []) if m.get('ssh') and host(m['ssh']) == host(target) and closed(m)][:1]
         machine = matches[0] if matches else {'ssh': target}
         machine = dict(machine, ssh=machine.get('ssh') or target)
-    if not _connects_nowhere and (why := closed(machine)):
+    if why := closed(machine):
         raise RuledOut(why)
     target = machine.get('ssh')
     if not isinstance(target, str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*', target):
@@ -1112,19 +1112,6 @@ def ssh_argv(machine, timeout=6, _connects_nowhere=False):
             raise ValueError('invalid registry SSH option: %s' % key)
         argv += ['-o', key + '=' + value]
     return argv + [target]
-
-
-def ssh_keys(machine):
-    """The key files that this machine's row or its Host block names, as ssh reads it: `-G` prints the settings and ends, so one that rests is
-    asked nothing. Where none is named ssh lists every usual name (`id_rsa`, `id_ed25519` ...), keys of other purposes among them: then []."""
-    def named(line):
-        said = subprocess.run([line[0], '-G', *line[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15).stdout
-        return [x.split(' ', 1)[1] for x in said.splitlines() if x.startswith('identityfile ')]
-    line = ssh_argv(machine, _connects_nowhere=True)
-    files = named(line)
-    if files == named([line[0], '-F', '/dev/null', 'none.invalid']):
-        return []
-    return [f for f in (Path(x).expanduser() for x in files) if f.is_file()]
 
 
 def _remote(machine, flag):

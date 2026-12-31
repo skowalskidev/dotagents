@@ -226,33 +226,37 @@ def stopped_timer(text):
 
 
 def refusals():
-    """({chat: what was refused as it stopped}, {chats that went on or are settled}) of the last days, an hour after the refusal
-    (bin/blocked_work.py went_on). Until 27 Dec 2026 this counted every guard by name: a held reply counted as refused work, and a row its
-    owner had closed stayed red."""
+    """({chat: what was refused there and is nobody's done work}, {chats where nothing is}) of the last days, an hour after the refusal.
+    Until 27 Dec 2026 this counted every guard by name: a held reply counted as refused work, a guard's refusal could never be done,
+    since no record says a guard "ran", and a row its owner had closed stayed red."""
     import blocked_work
     import config_events
     import obligations
-    rows = [r for r in sorted(config_events.query(since=now() - REFUSED_D * 86400), key=lambda r: r["ts"])
-            # "blocked" is a reply held at its end and written again: no action was refused. "user_rejected" is the no of whoever stopped the
-            # call, who knows. A guard that is gone refuses nobody any more.
-            if r["kind"] in ("tool_denied", "hook_block") and r.get("session_id") and r["outcome"] not in ("blocked", "user_rejected")
-            and not (r["component"].startswith("hooks/") and not (BIN.parent / r["component"]).exists())]
+    rows, since = [], {}
+    for r in sorted(config_events.query(since=now() - REFUSED_D * 86400), key=lambda r: r["ts"]):
+        part = r["component"]
+        if r["kind"] not in ("tool_denied", "hook_block") or not r.get("session_id") or r["outcome"] == "blocked":
+            continue  # "blocked" is a reply held at its end and written again: no action was refused
+        if part.startswith("hooks/") and not (BIN.parent / part).exists():
+            continue  # a guard that is gone refuses nobody any more, and no later run could close its row
+        ref = r["source_ref"]
+        rows.append(r)
+        since[ref["file"]] = min(ref["offset"], since.get(ref["file"], ref["offset"]))
+    unrun, waits = blocked_work.still_open(since, state() / "refused-read.json", EACH_S * .6)  # read from the chat's own transcript
+    if waits:
+        raise Unknown(f"{waits} of {len(since)} chats are not read to their end yet; the next look goes on from there")
     items = obligations.store_state(BIN.parent)[0] if rows else {}
-
-    def settled(r):
-        row = items.get(f"refused-{r['session_id'][:8]}") or {}
-        return row.get("state") == "closed" and not str(row.get("evidence")).startswith(RAN_LATER) and iso(r["ts"]) <= float(row.get("since") or 0)
-
-    # One refused call may stand under several parts, and again in each chat that was taken up from an earlier one.
-    over = {r["source_ref"]["uuid"] for r in rows if settled(r) or blocked_work.went_on(r["source_ref"]["file"], r["source_ref"]["offset"])}
-    shown, young, met = {}, set(), set()
+    shown, young, met, seen = {}, set(), set(), set()
     for r in rows:
-        chat, call = r["session_id"][:8], r["source_ref"]["uuid"]
+        chat, ref = r["session_id"][:8], r["source_ref"]
         old = iso(r["ts"]) < now() - 3600  # one of the last hour is too young to report
         met |= {chat} if old else set()
-        if call in over:
+        row = items.get(f"refused-{chat}") or {}
+        settled = row.get("state") == "closed" and not str(row.get("evidence")).startswith(RAN_LATER) and iso(r["ts"]) <= float(row.get("since") or 0)
+        left = unrun[ref["file"]]
+        if settled or left is not None and ref["uuid"] not in left or ref["uuid"] in seen:
             continue
-        over.add(call)
+        seen.add(ref["uuid"])  # one refused call may stand under several parts
         if old:
             parts = shown.setdefault(chat, {})
             parts[r["component"]] = parts.get(r["component"], 0) + 1
@@ -262,7 +266,7 @@ def refusals():
 
 
 def refused_text(chat, parts):
-    return f"chat {chat}: stopped at a refusal, and nothing came after it: " + ", ".join(f"{part} {n}x" for part, n in sorted(parts.items(), key=lambda x: -x[1])[:6])
+    return f"chat {chat}: refused and not done later: " + ", ".join(f"{part} {n}x" for part, n in sorted(parts.items(), key=lambda x: -x[1])[:6])
 
 
 def refused():
@@ -689,7 +693,7 @@ REPAIRS = [
     ("test-programs", r"their test is over", ["session-reaper.py", "orphan-tests"], False),
     ("parts", r"the last scan of the parts is", ["config_health.py", "scan"], False),  # else only a chat's start does it: none on a server
 ]
-RAN_LATER = "the work went on after each refusal"
+RAN_LATER = "each refused part ran later"
 ROWLESS = {"parts", "machines", "refused", "quota-readings"}  # quota questions and daily reports have stable plan identities of their own
 
 
@@ -837,9 +841,7 @@ def rows_of_work(after, at, where=""):
     if after.get("refused", {}).get("state") in ("ok", "red"):
         if far_away:
             texts = {k: x["text"] for k, x in after["refused"]["found"].items()}
-            # Its look goes REFUSED_D days back: a row that is older stays, since no word of it there is no sign that the work went on.
-            met = {i[8:] for i, r in items.items() if i.startswith("refused-") and r.get("state") in ("open", "blocked") and str(r.get("item")).startswith(f"{where}: ")
-                   and float(r.get("since") or 0) > at - (REFUSED_D - 1) * 86400} - set(texts)
+            met = {i[8:] for i, r in items.items() if i.startswith("refused-") and r.get("state") in ("open", "blocked") and str(r.get("item")).startswith(f"{where}: ")} - set(texts)
         else:
             left, met = refusals()
             texts = {chat: refused_text(chat, parts) for chat, parts in left.items()}

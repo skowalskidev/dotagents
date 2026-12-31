@@ -525,7 +525,6 @@ class Real(unittest.TestCase):
         for rule in rules:
             rule.start()
             self.addCleanup(rule.stop)
-        os.environ.pop("CLAUDECODE", None)  # in a Claude chat the rows would ask for a Claude worker, and this machine has none
 
         def types(n, text, kind="do", does="work", first=False, heard=True):
             named = [int(w[1:]) for w in text.split() if w[0] == "#"]

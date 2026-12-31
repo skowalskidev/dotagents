@@ -5176,8 +5176,7 @@ def main(argv=None):
         if args.drain_capacity and not args.event_id:
             ap.error('--drain-capacity requires a stable --event-id')
         return args.fn(args)
-    # what only reads, which a running pass itself asks for, and a stop that must not wait for one
-    if args.cmd in ('starts', 'working-on', 'branch-users', 'pause', 'resume', 'order', 'value'):
+    if args.cmd in ('starts', 'pause', 'resume', 'order', 'value'):    # a read of the log, and a stop that must not wait for a running pass
         return args.fn(args)
     if args.cmd in ('launch', 'reclaim'):
         try:

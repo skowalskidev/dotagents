@@ -1341,8 +1341,7 @@ def merge_step(pr) -> str:
     """How an ordered pull request goes in: the one text for every place that tells an agent. A merge started once the checks are green waits
     for an agent who looks again: on 30 Dec 2026 four stood green for 70 to 80 minutes and one for five hours."""
     return (f"merge main in once, bring it to its bar and out of draft, push the last time and turn on auto-merge in that same step, before the checks are through (`{auto_merge(pr)}`). "
-            "GitHub queues it when they are green. Stay with it: a red check or a drop from the queue is yours to repair. Auto-merge is off while a product change "
-            "made after that waits to be looked at again, and on again after it or after a drop")
+            "GitHub queues it when they are green. Stay with it: a red check or a drop from the queue is yours to repair, and after a drop turn it on again")
 
 
 def relay_wants(state: dict, stands=("pending",)) -> dict:

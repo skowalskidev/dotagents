@@ -429,10 +429,6 @@ starts with the app on his Mac and at boot or login elsewhere (`references/remot
    `Resume this conversation?` never came in three tries (325k to 364k tokens, away 2 to 180 h); a chat that shows it is named, never answered.
 4. **The rest once:** the first chat after a start of Herdr starts a pass of five minutes. It logs in again to each machine whose login Herdr gave
    up on, and starts a lead that ended without `--keep`, from its page. One that somebody closed or ended stays closed.
-5. **The keys of the other machines,** on the Mac he logs in to: that pass first opens each key whose passphrase he stored in his keychain himself
-   ([`ssh-add --apple-use-keychain <key>`](https://developer.apple.com/library/archive/technotes/tn2449/_index.html), typed once), while the screen
-   is still unlocked. In the ssh agent it then works behind a locked screen too. A key he never stored stays locked: the config lead hears it in the
-   same pass, also of a machine that rests on his order, and the two-hour look (`bin/machine_health.py`, `locked-key`) names it before a restart too.
 
 **A lead keeps its address: the default on every machine** (Simon, 2026-12-31). Its workers on other machines have only that address: a machine
 may write to a chat here that started something there, Herdr stores that with the chat, and a kept chat still has it after a restart. Where work
@@ -452,8 +448,8 @@ about 20 kB (what somebody needs to go on today, and the path of the older part)
 
 | Case | What happens by itself | Who does what |
 |---|---|---|
-| Any machine restarted | Points 1 to 5; the other machines connect again by themselves (seen: 21 s after one was back) | The Orchestrator reads `hc ls` and the `tab-back` rows after 5 minutes, and rotates a chat without a status |
-| macOS upgrade | The same, after a longer time away | The machine's owner starts it. Before: its workers' work is committed and pushed, and on his Mac `tab_resume.py ready` names no machine. After: `xcodebuild -version` and one simulator start, before iPhone work goes there |
+| Any machine restarted | Points 1 to 4; the other machines connect again by themselves (seen: 21 s after one was back) | The Orchestrator reads `hc ls` and the `tab-back` rows after 5 minutes, and rotates a chat without a status |
+| macOS upgrade | The same, after a longer time away | The machine's owner starts it. Before: its workers' work is committed and pushed. After: `xcodebuild -version` and one simulator start, before iPhone work goes there |
 | A lead was replaced | Its page and open tasks are read by the new one | The Orchestrator: `agent_roles.py repoint --from <old> --to <new>`; workers write to the role |
 | Listening to teammates | The live conversations are read again once the observer runs | The Orchestrator reads `reply_watch.py list` and answers what came in meanwhile |
 | A step is blocked | Nothing goes round it | Whoever is stopped tells the one above: what, by which check, the exact words. A tool of ours that is wrong: the config lead. Money, access, messages: Simon |

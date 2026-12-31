@@ -118,17 +118,9 @@ class Groups(unittest.TestCase):
             self.assertEqual((key, one["member"], one["why"]), ("wait", "Title 1.", "The reason."))
             self.assertIn(words, ov.line(one, NOW))
 
-    def test_one_github_merges_by_itself_waits_for_github_until_a_red_check_or_a_conflict_makes_it_ours(self):
-        alone, ours, typed = "GitHub alone{}: it merges by itself when its checks are green.", "us, {}. Left: {}", f"you said merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}"
-        queued, red, conflict = "GitHub alone{}: it is in the merge queue and goes in by itself.", "a fix for the check unit", "main to be brought in: they conflict"
-        for facts, github, left in ((dict(landing="armed"), alone, ""), (dict(landing="queued"), queued, ""), (dict(landing="queued", red=["unit"]), queued, ""),
-                                    (dict(landing="armed", red=["unit"]), "", red), (dict(landing="armed", conflict=True), "", conflict), (dict(landing="queued", conflict=True), "", conflict)):
-            for picks in ([pick(1)], [], [pick(1, "wait", holds="the pictures")]):
-                for order in ([], [said("b", -5, "merge https://github.com/o/r/pull/1", prs=[1])]):
-                    with self.subTest(facts=facts, picks=len(picks), ordered=bool(order)):
-                        key, one = self.one(pr(1, head="h1", **facts), picks=picks, said=order)
-                        words = github.format(f", {typed}" if order else "") if github else ours.format(typed if order else "GitHub can't merge it yet", left) + ("." if order else ", no time yet.")
-                        self.assertEqual((key, ov.line(one, NOW).rpartition("**Waits for** ")[2]), ("wait", words))
+    def test_one_that_github_merges_by_itself_asks_nothing(self):
+        key, one = self.one(pr(1, head="h2", landing="armed"), picks=[pick(1)])
+        self.assertEqual((key, ov.line(one, NOW).rpartition("**Waits for** ")[2]), ("wait", "GitHub alone: it merges by itself when its checks are green."))
 
     def test_a_wait_says_its_time_and_when_it_is_late(self):
         line = lambda **data: ov.line(self.one(pr(1), picks=[pick(1, "wait", holds="the pictures", **data)])[1], NOW)  # noqa: E731

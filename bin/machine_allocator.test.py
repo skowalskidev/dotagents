@@ -2457,24 +2457,6 @@ class SSHTransport(unittest.TestCase):
                 self.assertTrue(alloc.push_hold(box, {'priority': 'normal'}, run=run))
                 self.assertEqual(run.call_args.args[0][:-1], alloc.ssh_argv(box))
 
-    def test_the_keys_of_a_machine_that_rests_are_read_without_asking_it(self):
-        with tempfile.TemporaryDirectory() as directory:
-            key = Path(directory) / 'key'
-            key.write_text('no real key')
-            key.chmod(0o600)
-            box = dict(LINUX, ssh='u@box.invalid', ssh_options={'IdentityFile': str(key)}, _quiet_order=dict(quiet=True, until=None, machine='box', ordered_at=1))
-            with self.assertRaises(alloc.RuledOut):
-                alloc.ssh_argv(box)
-            usual = 'identityfile %s\nidentityfile ~/.ssh/id_b\n' % key
-            said = {'u@box.invalid': 'user u\nidentityfile %s\nidentityfile /no/such\n' % key, 'none.invalid': usual}
-            def ran(argv, **_):
-                self.assertEqual(argv[:2], ['ssh', '-G'])
-                return subprocess.CompletedProcess(argv, 0, said[argv[-1]], '')
-            with mock.patch.object(alloc.subprocess, 'run', side_effect=ran):
-                self.assertEqual(alloc.ssh_keys(box), [key])
-                said['u@box.invalid'] = 'user u\n' + usual   # no key is named, so each of them may belong to something else
-                self.assertEqual(alloc.ssh_keys(box), [])
-
     def test_registering_again_keeps_the_way_a_machine_is_reached(self):
         """31 Dec 2026: a second `register` dropped a Mac's pinned host key, and only a hand edit of the file could set one."""
         kept = {'machines': [dict(name='mini', ssh='u@mini', state='ready')]}
