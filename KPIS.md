@@ -217,6 +217,11 @@ dropped, renamed or traded away silently: the second reader of a landing reads e
    - "tokens should be spent on... um, building efficiently, correctly the first time, without follow-up fixes, as a result of broken or buggy code. And... we want to... reduce to zero any wasteful token spend." (27 Dec)
    - "this should be the default behavior anyway" and "The config, you know, should work for itself and for coding tasks the same way" (27 Dec)
 
+   - "make sure you don't ... run wastefully and redundant stuff on the actual work as in the PRs ... forever work, which never finishes ... when I want to merge something, I will tell you" (31 Dec)
+   - "we run lean and efficiently in terms of token usage. And I think the token usage can be the number one primary heuristic because everything will follow on from there" (31 Dec)
+
+   FIRST MEASURE: tokens per FINISHED piece (a merged PR, a landed fix, a closed ask), read beside quality and never as raw tokens, or doing nothing would win. Read by hand from the transcripts, weighted by the price list; no program reads it per piece yet.
+
    Added 27 Dec 2026:
    - DO put the parts in order before the first edit, for config and code alike: what each part needs, what holds everything up, what runs side by side.
    - DO run a test only when it can fail because of this change and nothing else already proves the same. Remove one that proves nothing.
