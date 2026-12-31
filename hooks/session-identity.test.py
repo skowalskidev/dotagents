@@ -45,6 +45,13 @@ def main() -> int:
             if needle not in ctx:
                 failures.append(f"injected context is missing the overlay value {needle!r}: {ctx!r}")
 
+        # (a2) a machine that others use names what no agent there touches; everywhere else nothing is said.
+        if "OFF LIMITS" in ctx:
+            failures.append("a machine without a list shows one")
+        idf.write_text(json.dumps({**json.loads(idf.read_text()), "offLimits": "the shop's service and every other home."}))
+        if "OFF LIMITS on this machine, with sudo too: the shop's service and every other home." not in context(run(str(idf))):
+            failures.append("the machine's off-limits list did not reach the session")
+
         # (b) overlay absent -> a create-it prompt, and NONE of the fixture values leak.
         missing = Path(tmp) / "does-not-exist.json"
         ctx2 = context(run(str(missing)))

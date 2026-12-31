@@ -194,7 +194,8 @@ class TheLedger(Case):
         """bin/session-reaper.py relay_lost: the home machine sends it itself, so hc adds no label of its own."""
         text = ("[from lost-report] box/t9 (pr-2706) could not deliver this to t1 at 11:25 UTC. Answer it there with `hc send box/t9`:"
                 "\n\nSimon typed here: \"merge #2706\"\n\nmerge #2706")
-        for arrived in (text, "<pasted_content id=\"a1\">\n" + text + "\n</pasted_content>"):
+        mail = "[from role-mail] box/t9 (pr-2706) to checks at 11:25 UTC.\n\nSimon typed here: \"merge #2706\"\n\nmerge #2706"
+        for arrived in (text, mail, "<pasted_content id=\"a1\">\n" + text + "\n</pasted_content>"):
             self.assertEqual(self.record(arrived), [], arrived[:20])
             self.assertEqual(tm.own_text(arrived), "", "read as his typing")
         self.assertEqual(list(dl.replay(self.root).values()), [])

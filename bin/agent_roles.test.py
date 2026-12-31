@@ -818,7 +818,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
         sent.append((address, text))
         return dict(answer["send"], address=address, next="look")
 
-    def send(role="orchestrator", me="t5", typed=True, **fleet_now):
+    def send(role="orchestrator", me="t5", typed=True, area="", **fleet_now):
         fleet.clear()
         fleet.update({"t5": {"address": "t5", "state": "live", "parent": "home/t2"}, "home/t2": lead, "home/t1": boss}, **fleet_now)
         sent.clear(), labels.clear()
@@ -828,7 +828,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
                 patch("machine_allocator.run_hc", side_effect=lambda cmd, *_a, **_k: run(cmd)), patch("agent_door._get", side_effect=lambda a: fleet.get(a) or {}), \
                 patch("agent_door.across_profiles", return_value=""), patch.object(wl, "dispatch", side_effect=dispatch), patch.object(wl, "hand_over_now", handed):
             handed.reset_mock()
-            code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed)
+            code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed, area=area)
             kept = [k for f in wl.lost_dir().glob("*.json") for k in json.loads(f.read_text())]
         return code, line, [(k["to"], k.get("role"), k.get("profile"), k["text"]) for k in kept]
 
@@ -843,6 +843,17 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
     check(send(typed=False, **{"home/t2": {}})[2] == [("orchestrator", *row)], "a program's message is dropped")
     code, line, kept = send("reviewer")
     check(code == ar.KEPT and kept == [("reviewer", "reviewer", *row[1:])], f"a message to the Reviewer: {code} {line} {kept}")
+    # 31 Dec 2026: a worker on a server wrote to its lead's address, and the lead had been replaced.
+    checks, area = dict(lead, labels={"role": ar.SUB, "profile": "p", "area": "checks"}), dict(role=ar.SUB, area="checks")
+    check(send(**area, **{"home/t2": checks}) == (0, "home/t2", []) and len(sent) == 1, f"the area's lead above the worker is not reached: {sent}")
+    for name, given in (("the lead above has another area", {"home/t2": lead}), ("the lead has ended", {"home/t2": dict(checks, state="finished")})):
+        code, line, kept = send(**area, **given)
+        check(code == ar.KEPT and "lead of checks" in line and kept == [("lead of checks", ar.SUB, *row[1:])] and not sent, f"{name}: {code} {line} {kept} {sent}")
+    with patch("config_feed.role_message", return_value=True) as stored:
+        code, line, kept = send(**area, **{"home/t2": lead})
+        profile, entry = stored.call_args[0]
+        check(code == ar.KEPT and kept == [] and (profile, entry["role"], entry["body"]) == ("p", "checks", row[2]) and entry["sender"].startswith("t5 on ")
+              and "report.stored=1" in labels[-1] and "report.lost=1" in labels[-1], f"it stands in the database and is kept beside it: {kept} {labels}")
     answer["send"] = {"delivered": False}
     code, line, kept = send()
     check(code == ar.KEPT and line.startswith("KEPT") and kept == [("home/t1", *row)] and len(sent) == 1, f"a send that fails: {code} {line} {kept}")
