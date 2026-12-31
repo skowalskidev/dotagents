@@ -1372,6 +1372,44 @@ class ProactiveReconciliation(unittest.TestCase):
                                                            drain_capacity=True, json=True))
         return result, started
 
+    def test_a_job_that_rested_for_room_goes_on_before_any_new_one(self):
+        """31 Dec 2026: four unfinished jobs rested by a message alone, and nothing woke them when their machine stood 82 % idle."""
+        import lost_machine
+        def rests(**more):
+            return dict(row('half done', state='paused'), worker='box/t4', machine='box', agent='codex', cwd=self.row['cwd'], rested=1, **more)
+        new = dict(row('new work'), agent='codex', cwd=self.row['cwd'], platform='any')
+        chat = dict(address='box/t4', name='half-done', agent='codex', status='idle', labels={})
+        def go(event, rows, told=True, terms=(chat,)):
+            wq.write(rows)
+            with patch.object(lost_machine, 'tell', return_value=told) as tell:
+                result, started = self.start_by_itself(event, terms=terms)
+            return [c.args[0] for c in tell.call_args_list], started, {r['label']: r['state'] for r in wq.alloc.read_parked()}, result
+        said, started, states, result = go('room', [new, rests()])
+        self.assertEqual((said, started, states), (['box/t4'], [], {'half done': 'running', 'new work': 'queued'}), result)
+        for rested, wants in ((1, None), (None, 'half done')):   # a report leaves the one the pass wakes, so nobody wakes it twice
+            kept = dict(rests(), rested=rested)
+            taken = wq.take_next([kept], {}, 'box', ts=100, machines=MACHINES, loads={'box': dict(LOAD), 'mac': dict(LOAD)}, hold=False, reserve=False, to_pass=lambda r: True)[0]
+            self.assertEqual(((taken or {}).get('label'), kept['state']), (wants, 'running' if wants else 'paused'), rested)
+        said, started, states, result = go('deaf', [rests()], told=False)
+        self.assertEqual((said, started, states), (['box/t4'], [], {'half done': 'paused'}), result)
+        for why, rows, terms in (('a rest for another reason', [{k: v for k, v in rests().items() if k != 'rested'}], [chat]), ('it still saves its place', [rests()], [dict(chat, status='working')]),
+                                 ('a hold', [rests(discovery_hold='his word')], [chat])):
+            said, started, states, result = go(why, rows, terms=terms)
+            self.assertEqual((said, started, states), ([], [], {'half done': 'paused'}), (why, result))
+
+    def test_a_plan_used_too_fast_holds_normal_work_and_lets_high_work_start(self):
+        ts = 1_800_000_000
+        fast = {'box': dict(LOAD, accounts={'codex': {'primary': {'pct': 60, 'resets_at': ts + 5.5 * 86400, 'window_minutes': 10080}}})}
+        def picked(*others, **more):
+            return wq.select([dict(row('a job', at=ts), agent='codex', **more), *others], {'box': BOX}, fast, ts, provider_check=lambda agent: None)
+        chosen, _, said = picked(dict(row('another', 'low', at=ts), agent='codex'))
+        self.assertIsNone(chosen)
+        self.assertEqual(said, 'held: 2 wait for the plan (codex plan 60% used after 21% of its week); high priority, money or access, and what he ordered start', 'one line for all')
+        for more in (dict(priority='high'), dict(auto_launch=True), dict(past_queue='money-fault'), dict(merge_lane=True), dict(typed='work-ask-1')):
+            self.assertEqual((picked(**more)[0] or {}).get('label'), 'a job', more)
+        fast['box']['accounts'] = {}
+        self.assertEqual(picked()[0]['label'], 'a job', 'no reading holds nothing')
+
     def test_a_worker_the_clock_starts_reports_to_who_asked_for_its_row(self):
         """30 Dec 2026: a lead's row was started by the clock on a server; the Orchestrator stood as its parent and no line named the lead."""
         import boundaries
