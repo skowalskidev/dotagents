@@ -171,8 +171,8 @@ word and the whole queue is built.
    **DO record a Standard or Deep PASS only with `All stages ran`;** a `Not run:` list means BLOCKED,
    and a stage the tier itself skips goes in the tier's skip line (`skipped: <stages>`), never under
    `Not run:`. The gate refuses a PASS holding `Not run:` or "ran on an earlier head".
-   **DO rerun every remaining required stage on the new head, unprompted, before hand-back, after any
-   new push or merge of the base into the branch,** unless `stages <tier> HEAD` reads `carried from`:
+   **DO rerun every remaining required stage on the new head, unprompted, before hand-back, after a
+   new push,** unless `stages <tier> HEAD` reads `carried from` or a merge-ordered PR's `--rerun-plan` reads `CARRY`:
    a Light-sized follow-up delta on a light or standard head runs only its own checks under
    `references/testing-strategy.md` § Follow-up pushes and waivers, and Simon's waiver is recorded
    there. Otherwise a stage's result counts only for the head it ran on. Reuse proof only where `rules/process.md` § Fan out verification allows it, and invoke each
