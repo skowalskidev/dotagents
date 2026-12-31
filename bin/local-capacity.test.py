@@ -1980,38 +1980,6 @@ class PriorityTests(unittest.TestCase):
         return subprocess.run([sys.executable, str(SCRIPT), "--root", str(self.root), *args],
                               env=env, capture_output=True, text=True, timeout=wait_s(20))
 
-    def test_a_wait_becomes_the_new_program_and_keeps_its_place(self):
-        """31 Dec 2026: the line was repaired at 07:59, and the two who stood in it went on by the old rule."""
-        self.cli("cpu")
-        (self.root / "pressure.json").write_text(json.dumps({"load": 0, "cores": 8}))
-        folder = self.root / "bin"
-        folder.mkdir()
-        for path in SCRIPT.parent.iterdir():
-            if path.name != SCRIPT.name:
-                (folder / path.name).symlink_to(path)
-        program = folder / SCRIPT.name
-        old = SCRIPT.read_text().replace("RETRY_SECONDS = 10\n", "RETRY_SECONDS = .3\n")
-        program.write_text(old.replace("def take_room(root, room, reading):\n", "def take_room(root, room, reading):\n    write_room(room)\n    raise cap_busy('room', 'the old rule').waiting('slot')\n"))
-        env = dict(os.environ, LOCAL_CAPACITY_SIMCTL_JSON=str(self.root / "booted.json"), LOCAL_CAPACITY_PRESSURE_JSON=str(self.root / "pressure.json"),
-                   LOCAL_CAPACITY_HOST_JSON=str(self.root / "host.json"), LOCAL_CAPACITY_OFFLINE="1")
-        run = subprocess.Popen([sys.executable, str(program), "--root", str(self.root), "run", "--owner", "me", "--wait-min", "5", "--", "echo", "it ran"],
-                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.addCleanup(run.kill)
-        until = time.time() + wait_s(20)
-        while not list(self.root.glob("room-*")) and time.time() < until:
-            time.sleep(.1)
-        asked = json.loads(next(self.root.glob("room-*")).read_text())["asked"]
-        program.write_text("def half written(")
-        time.sleep(1)
-        self.assertIsNone(run.poll(), "a file that is being written ended the wait")
-        program.write_text(old.replace('def write_room(room):\n', 'def write_room(room):\n    print("asked %r" % room["row"]["asked"], file=sys.stderr)\n'))
-        out, err = run.communicate(timeout=wait_s(30))
-        self.assertEqual((run.returncode, out), (0, "it ran\n"), err)
-        self.assertIn("goes on in the new one", err)
-        self.assertIn("asked %r" % asked, err, "it lost its place")
-        row = json.loads((self.root / "telemetry.jsonl").read_text().splitlines()[-1])
-        self.assertGreater(row["wait_seconds"], 1, "the wait before it was forgotten")
-
     def test_ten_runs_at_once_leave_the_next_step_free_to_start(self):
         """Ten real runs contend for the state lock, round after round: none loses a start it was granted and none
         leaves a lease behind that holds the step after them (2026-12-30: 4 of 8 rounds stuck for an hour)."""
@@ -3153,13 +3121,6 @@ class StackTests(unittest.TestCase):
         # No running stack measured: the budgeted rule.
         self.assertEqual(gate.max_stacks(7.75, {"total": 2.1, "stacks": {}}), 2)
 
-    def test_a_virtual_machine_counts_a_stack_as_it_grows_not_as_it_rests(self):
-        rest = {"total": 0.6, "stacks": {"/w/a": 0.6}}
-        with mock.patch.object(gate, "stack_usage", return_value=rest), mock.patch.object(gate, "docker_vm_gib", return_value=5.8):
-            for colima, stacks in ((None, 5), ("/x/colima", 1)):
-                with mock.patch.object(gate.shutil, "which", return_value=colima):
-                    self.assertEqual(gate.stack_ceiling({"/w/a": {}}, ["/w/a"])[0], stacks)
-
     def test_third_stack_is_admitted_when_measured_memory_has_room(self):
         now = time.time()
         self.host["activity"] = {"/w/a": now, "/w/b": now}
@@ -3591,7 +3552,7 @@ class StackTests(unittest.TestCase):
     def test_a_mac_without_docker_desktop_runs_its_virtual_machine_only_while_a_stack_needs_it(self):
         fake, up = Path(self.tmp.name) / "bin", Path(self.tmp.name) / "up"
         fake.mkdir()
-        for name, text in (("colima", f'case $1 in start) for size; do :; done; echo "$size" > {up};; stop) rm {up};; esac'),
+        for name, text in (("colima", f"case $1 in start) touch {up};; stop) rm {up};; esac"),
                            ("docker", f"[ -e {up} ] || {{ echo 'failed to connect: check if the daemon is running' >&2; exit 1; }}; case $1 in info) echo 29;; events) echo $STARTED;; esac")):
             (fake / name).write_text(f"#!/bin/sh\n{text}\n")
             (fake / name).chmod(0o755)
@@ -3602,8 +3563,6 @@ class StackTests(unittest.TestCase):
             for workspace in ("/w/one", "/w/two"):
                 gate.stack_acquire(self.root, "alpha" + workspace[3:], workspace)
             self.assertTrue(up.exists())
-            self.assertGreaterEqual(int(up.read_text()), 4, "its memory comes from this machine's")
-            self.assertEqual([gate.docker_vm_size(ram) for ram in (None, 8, 16, 32, 64)], [6, 4, 6, 12, 12])
             gate.stack_release(self.root, "/w/one")
             self.assertTrue(up.exists(), "the other stack is starting in it")
             gate.stack_release(self.root, "/w/two")
@@ -4285,19 +4244,6 @@ class RoomTests(unittest.TestCase):
         gate.leave_room(stack)
         self.assertEqual([self.starts(simulator), self.starts(simulator, available=10.5)], [False, True])
 
-    def test_a_run_that_takes_nothing_holds_nothing_after_five_minutes(self):
-        """31 Dec 2026: one kept 2.5 GiB and two cores for 17 minutes and used none, while a test on a server stood in the line for 20."""
-        idle, test = self.ask("idle", 2.5, 2), self.ask("test", 2.5, 2)
-        with mock.patch.object(gate, "load_counts_io", return_value=False):
-            self.assertTrue(self.starts(idle, 4, 3))
-            self.assertFalse(self.starts(test, 4, 3), "it has just started and may still take it")
-            metrics = {"room": idle, "gib": .4, "cores": .04}
-            gate.hold_what_it_takes(self.root, metrics)
-            self.assertTrue(self.starts(test, 4, 3), idle["row"])
-            metrics.update(gib=3.1, cores=1.5)  # it goes to work after all: up to what it asked
-            gate.hold_what_it_takes(self.root, metrics)
-            self.assertEqual((idle["row"]["gib"], idle["row"]["cores"]), (2.5, 1.5))
-
     def test_a_running_step_counts_what_it_still_has_to_take(self):
         first, second = self.ask("one", 2.5), self.ask("two", 2.5)
         self.assertTrue(self.starts(first))
@@ -4892,21 +4838,6 @@ class MakingRoomTests(unittest.TestCase):
         with mock.patch.object(gate, "stack_acquire", side_effect=acquire), mock.patch.object(gate, "observe_stacks", return_value={}):
             self.assertEqual(gate.stack_start(self.root, "me", str(self.root), 1, False, ["true"]), 0)
         self.assertEqual((len(made), set(made), len(told)), (30, {(True, "normal", True)}, 1))
-
-    def test_a_waiting_stack_start_sweeps_every_five_minutes_and_not_at_each_look(self):
-        up = {str(self.root / "one"): {"project": "one"}}
-        room = gate.ask_room(self.root, "stack", "me", 1, 1)
-        self.addCleanup(gate.leave_room, room)
-        with mock.patch.object(gate, "observe_stacks", side_effect=lambda: up), mock.patch.object(gate, "load_counts_io", return_value=True), \
-                mock.patch.object(gate, "stack_sweep", return_value=[]) as sweep, \
-                mock.patch.multiple(gate, handoff_stacks=lambda *a: [], canonical_workspace=str, stack_ceiling=lambda *a: (1, None, {"stacks": 1})):
-            def look():
-                with self.assertRaises(gate.Busy):
-                    gate.stack_acquire(self.root, "me", str(self.root), 1, False, room)
-                return sweep.call_count
-            self.assertEqual([look() for _ in range(5)], [2] * 5)
-            room["swept"] -= gate.WAIT_SECONDS
-            self.assertEqual(look(), 4)
 
     def test_a_stack_waits_for_a_place_in_the_order_of_the_line(self):
         up = {str(self.root / name): {"project": name} for name in ("one", "two")}

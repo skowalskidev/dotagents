@@ -432,9 +432,6 @@ Neither establishes a fixed sustainable budget. CPU steal can reflect a provider
   rows and the landing suite go to the next machine on that answer, a heavy step that is already there waits, and the module sets the server's user slice itself, so work that asks nobody is held too.
   It keeps the balance that [AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) and
   [Azure](https://learn.microsoft.com/en-us/azure/virtual-machines/b-series-cpu-credit-model/b-series-cpu-credit-model) publish. Its figures stand in the module only.
-  The lowest share, 30%, holds only during a limit and while little is saved. One quota for the whole user is right: a second one for heavy steps alone
-  hardly helped a small program to start (46 ms beside six heavy steps, 74 without), and what starves the hooks at a low share is what the chats
-  run themselves (338 ms; 31 Dec 2026, one run each).
   WHY: the rule of 14 Dec 2026 was taken out of the decision a day later, and 22 to 25 Dec brought three limits, 34 h at 27% use.
   **DO fit the figures again after a limit** (`cpu-pace` rows beside `sar -u`): lower `BURST_HOURS` when saved time was left at its start.
 - **DO cap the user's whole slice to the same number on the box**, from its own registry entry:
@@ -703,8 +700,12 @@ worktree or change the live checkout to make a fixture pass.
 4b. **Config suite:** `config-contract.test.py` ends with 0 fail; every SKIP names a capability from
    § Host platform.
 5. **Config current:** the `~/.agents` HEAD and clean-status test from section 5.
-6. **CPU speed:** `machine_allocator.py audit --name <machine>` prints what it packs on one core and on all, and `status` names no machine
-   without a speed (`references/parallelization.md` § Place tasks across machines). Verify physical cores versus SMT threads and guest vCPUs.
+6. **CPU speed:** run the read-only `machine_allocator.py audit --name <machine>` and cache its exact
+   CPU model's published Geekbench 6 single-core score/source with `cpu-score` (the scoring procedure in
+   `references/parallelization.md` § Place tasks across machines). Verify physical cores versus SMT
+   threads and guest vCPUs. Default setup needs no benchmark, install or sudo for CPU scoring. Only a
+   suspect remote (sustained >10% steal or observed slow work) gets the opt-in existing-Python probe;
+   record its evidence and discount separately from the published score.
 6b. **CPU budget:** the § CPU budget TEST passes on a burstable VPS.
 6c. **Never sleeps:** `systemctl is-enabled suspend.target` prints `masked` and
    `/sys/module/kernel/parameters/consoleblank` prints `60` after the next reboot (§ 1b).
@@ -757,16 +758,7 @@ worktree or change the live checkout to make a fixture pass.
 7h. **Test payments (optional):** the project's env file there holds test keys of a Stripe sandbox of this machine's own, made in the human's sitting (§ Run order,
    step 5), and one test payment on the local stack goes through with its event back from `stripe listen`. Without keys the row says `NOT DONE` and blocks nothing.
 8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
-   test, the local stack, the browser and the iPhone on it, a film and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
-   First give the machine the repo's own walks, `rsync -a ~/.config/agents/walks/ <name>:.config/agents/walks/` (no secret in them): with one the row signs in
-   and does the real thing, without one it only opens a page. A walk on a fresh stack meets what nobody's own phone shows any more, so write it for that:
-   - every switch stands at its default, so a feature can be missing for everybody: `prepare` switches on what the walk shows;
-   - a member's first visit brings screens that come once, some seconds after the screen they cover (questions, an update notice, a tip, an offer): answer
-     or close each as a person does, and look once more before the picture;
-   - no payment stands behind a member until the machine has its own test keys (7h): say beside the pictures what therefore can't show (prices, an
-     upgrade, a purchase). It is no fault of the change.
-   On a Mac make the small phone once, `xcrun simctl create agent-small "iPhone SE (3rd generation)"`, and run `DEVICE=agent-small … --only stack,iphone` too:
-   the two heights of `references/screenshot-review.md` (375x667, 402x874).
+   test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
    Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 

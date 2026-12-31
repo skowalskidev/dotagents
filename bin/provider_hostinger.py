@@ -7,8 +7,6 @@ Hostinger allows short full use and limits a server for hours after long use; it
 machines: use under a baseline saves time, use over it spends it. The figures are ours, fitted to three limits of 22 to 25 Dec 2026 (33.8 h at 27% use).
 Replayed on 19 to 28 Dec, 10-minute readings, two best models: without a rule the store runs out 3 or 4 times, with this one once, in the unread
 hour after a restart of the server. It cost 10 h at a lower share, and at most 2 core-hours of work waited.
-The lowest share holds only while little is saved (31 Dec 2026: 20 minutes at 30% with 45% saved, and hooks ran out of time). Replayed on 23 to 31 Dec
-with the three models that start all three limits: no limit in any, 1.3 h at 30% (4.2 before) and 11.8 h at 50%; 50% alone brings three limits in one.
 
   python3 bin/provider_hostinger.py      print the answer; changes nothing
 """
@@ -30,7 +28,7 @@ SLOW_SHARE = 0.5                     # under the baseline, so it saves again
 LIMIT_STEAL_PERCENT, LIMIT_BUSY_PERCENT, LIMIT_FOR_S = 40, 45, 1800
 LIMITED_SHARE = 0.3                  # what a limit leaves anyway; asking for no more is what lifts it
 NO_CREDIT_STEAL_PERCENT = 15         # a quiet hour in which the provider takes this much saves nothing (3.5% of the readings outside a limit)
-HELD_BUSY, HELD_READINGS = 0.55, 3   # still this busy at the slow share with less than RESERVE saved: work outside our slice uses the rest, and nothing is saved
+HELD_BUSY, HELD_READINGS = 0.55, 3   # still this busy at the slow share: work outside our slice uses the rest, and nothing is saved
 
 
 def saved(rows, at):
@@ -62,7 +60,7 @@ def saved(rows, at):
             share, probe = LIMITED_SHARE, end + LIMIT_FOR_S
         elif balance / capacity >= (FULL_AGAIN if share < 1 else RESERVE) and not probe:
             share = 1.0
-        elif probe and end < probe or balance / capacity < RESERVE and (still >= HELD_READINGS or share == LIMITED_SHARE and not probe):
+        elif probe and end < probe or still >= HELD_READINGS or share == LIMITED_SHARE and not probe:
             share = LIMITED_SHARE
         else:
             share, probe = SLOW_SHARE, 0

@@ -490,16 +490,6 @@ def placement_plan(provider: str, offers: list) -> dict:
     return min(eligible_rows(rows), key=allocation_rank, default={})
 
 
-def order_offers(order: list, plans: dict) -> list:
-    """`order`, judged by the plan each provider would start on now (`plans`: provider -> its placement_plan). The plan that puts a provider
-    first may be signed in only where there is no room: on 31 Dec 2026 Claude led by a plan on a full machine, so the start went to one
-    whose own Claude plan was close to its stop, while Codex had more left. A word of his for a provider stays first, and a near tie changes nothing."""
-    if preferred() or not plans.get(order[0]):
-        return order
-    judged = order_rows([dict(plans[p]) for p in order if plans.get(p)], order[0], quota_resume.now())
-    return judged + [p for p in order if p not in judged]
-
-
 def placement_matches(selected: dict, offer: dict) -> bool:
     row = offer.get(selected.get('plan_id')) or {}
     if not row or row.get('provider') != selected.get('provider') or not fresh_reading(row) or not usable_week(selected, row):

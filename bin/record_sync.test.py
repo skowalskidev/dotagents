@@ -324,19 +324,6 @@ class Sync(base.Real):
         self.assertEqual(len(self.traffic("one")) - before, 1)
         self.assertEqual((self.lines("one", "decisions"), self.lines("one", "obligations"), set(self.state("one"))), ([], [], {"p0", "p1", "far"}), "the other machine's line came with it")
 
-    def test_the_count_of_his_messages_reads_only_what_it_needs(self):
-        """31 Dec 2026: one count fetched 6.9 MB, every line of a row with a message of his, for 1,483 ids and messages."""
-        import ask_audit
-        said = {"text": "ship it", "written": 5}
-        self.opened("two", "a0", part=0, source_message=said, body="x" * 3000)
-        self.opened("two", "a1", part=1, source_message=said)
-        self.opened("two", "plain")
-        self.write("two", "obligations", json.dumps(dict(t="note", id="a0", part=0, source_message=said, ts=time.time())))
-        self.run_on("two")
-        with self.reading("one"):
-            self.assertEqual(ask_audit.listed_rows(self.sides["one"], []), [("a0", said, True)])
-            self.assertLess([size for size, _, who in rs.db.reads("personal", 0) if who.startswith("ask_audit.")][-1], 200)
-
     def test_a_stop_between_the_sending_and_the_emptying_loses_and_doubles_nothing(self):
         self.filled("one")
         self.opened("one", "p1")

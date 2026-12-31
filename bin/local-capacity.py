@@ -65,17 +65,17 @@ MAX_TEST_BROWSERS = 1  # watchdog: more Chrome for Testing instances than this i
 STACK_GIB_EACH = 3  # Docker VM memory budgeted per local dev stack when no running stack can be measured
 STACK_CEILING = 2  # most local dev stacks at once on that unmeasured budget
 STACK_MIN_GIB = 1  # smallest per-stack memory a measurement may claim (a stack still booting reads low)
-STACK_GROWN_GIB = 3.6  # one stack after an hour of walks: 3.0 GiB of functions beside 0.6. At rest it reads 0.6, so a count by that is too high
+# grew to 3.0 GiB and its web server to 1.3 before the kernel killed them (22 Dec 2026, a 7.1 GiB box that was allowed
+# 6 stacks because one at rest read 0.6 GiB)
 STACK_RESERVE = 1  # stacks' worth of Docker VM memory kept free beyond the measured use
 STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long is idle
 STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
 STACK_TEST_KEEP_HOURS = 4  # keep-until marker `stack-start` sets: one evening of testing
-# A Mac's engine without an administrator. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
-# Its memory is 3/8 of the Mac's, 6 GiB on 16 GB: with 4 the kernel killed a stack's functions in the middle of a walk (they grow to 3 GiB in use).
+# A Mac's engine without an administrator, sized to stand beside a simulator on 16 GB. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
 DOCKER_VM_QUIET_MIN = 10
-DOCKER_VM = ["colima", "start", "--cpus", "4", "--disk", "40", "--ssh-config=false",
-             "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w", "--memory"]
+DOCKER_VM = ["colima", "start", "--cpus", "4", "--memory", "4", "--disk", "40", "--ssh-config=false",
+             "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w"]
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
 PRIORITY_DEFAULT_MIN = 60
 PRIORITY_MAX_MIN = 180
@@ -1269,8 +1269,8 @@ def handoff(root, owner, keep_workspace=None):
 def claim_sim_wait(root, udid, owner, keep_previous=False, wait_seconds=None, level=None):
     """claim_sim that stands in the line while the simulator is taken, until it has it or as long as it said."""
     level = level or my_level(owner)
-    room, started = ask_room(root, "simulator", owner), waits_since()
-    room["row"]["rank"], room["requested"] = ROOM_RANK[level], started
+    room, started = ask_room(root, "simulator", owner), time.monotonic()
+    room["row"]["rank"] = ROOM_RANK[level]
     wait, failed = math.inf if wait_seconds is None else wait_seconds, None
     try:
         while True:
@@ -1595,8 +1595,8 @@ SIMULATOR_WANTED = (
 
 
 def wait_for_simulator(root, room, busy):
-    """Stand in the line for a simulator, and ask the chat whose lower work has claimed it, every 15 minutes, to end its step and give it
-    back. Nobody takes it away: its owner shuts it down itself. A step that holds it ends by its own --max-min at the latest."""
+    """Stand in the line for a simulator, and ask the chat whose lower work has claimed it, once an hour, to end its step and give it
+    back. Nobody takes it away: its owner shuts it down itself."""
     room["row"].update(waits="simulator", runs=False)
     now, due = time.time(), []
     try:
@@ -1605,7 +1605,7 @@ def wait_for_simulator(root, room, busy):
             claims = read_claims(root)
             for udid in busy.lower:
                 note = holder_note(root, udid, claims.get(udid))
-                if now - note.get("asked", 0) >= FIRST_STARTS_S:
+                if now - note.get("asked", 0) >= AGE_S:
                     holder_note(root, udid, claims.get(udid), asked=now)
                     due.append((udid, claims.get(udid), note.get("chat")))
     except StateLockBusy:
@@ -1683,29 +1683,6 @@ def between_looks(root, room, seen, exc):
         if chat_ended():
             print("the chat that started this has ended, so it waits no longer", file=sys.stderr)
             raise exc
-    run_new_program(seen)
-
-
-PROGRAM = os.stat(__file__).st_mtime_ns  # of the code this process holds
-WAITED = "LOCAL_CAPACITY_WAITED_S"  # each process may count time.monotonic from its own start, so the seconds are handed over
-
-
-def run_new_program(seen):
-    """A wait holds the code it started with, so on 31 Dec 2026 a repair of the line reached nobody who stood in it. When this file has
-    changed, the process becomes the new program: the same pid and output, and it takes its place in the line back (ask_room)."""
-    try:
-        if __name__ != "__main__" or os.stat(__file__).st_mtime_ns == PROGRAM:
-            return
-        compile(Path(__file__).read_text(), __file__, "exec")  # half written: at the next look
-        print("capacity: the queue's program has changed, so this wait goes on in the new one", file=sys.stderr, flush=True)
-        os.execve(sys.executable, [sys.executable, os.path.abspath(__file__), *sys.argv[1:]], dict(os.environ, **{WAITED: str(max(0, time.monotonic() - seen.get("requested", math.inf)))}))
-    except (OSError, SyntaxError):
-        pass
-
-
-def waits_since():
-    """When this wait began, on the clock of its limit: the new program goes on counting."""
-    return time.monotonic() - float(os.environ.pop(WAITED, 0))
 
 
 def tell(address, text):
@@ -1853,10 +1830,6 @@ def docker_json_lines(args):
     return result.stdout
 
 
-def docker_vm_size(ram):
-    return max(4, min(12, int((ram or 16) * 3 // 8)))
-
-
 def docker_vm(up, leases=None, quiet=False):
     """The virtual machine of a Mac without Docker Desktop (Colima, dotfiles/mac-worker-userspace.sh): it starts for a stack and stops
     after the last one, so nothing of it runs by itself. Elsewhere there is no `colima`, and this does nothing.
@@ -1872,8 +1845,7 @@ def docker_vm(up, leases=None, quiet=False):
     if up:
         with open(shutil.which("colima"), "rb") as one:  # its program file is the lock: of two starts at once the second finds it running
             fcntl.flock(one, fcntl.LOCK_EX)
-            done = None if runs() else subprocess.run([*DOCKER_VM, str(docker_vm_size(host_platform.memory_capacity().get("ram_gib")))],
-                                                                  capture_output=True, text=True, timeout=600, check=False)
+            done = None if runs() else subprocess.run(DOCKER_VM, capture_output=True, text=True, timeout=600, check=False)
         if done and done.returncode:
             raise GateError("the Docker virtual machine did not start: %s" % (done.stderr.strip().splitlines() or ["no words"])[-1])
     elif runs() and not stop_refusal():
@@ -2009,8 +1981,6 @@ def stack_ceiling(running, use):
     usage = stack_usage(running)
     starting = len([ws for ws in use if ws not in running])
     ceiling = max_stacks(vm_gib, usage, starting)
-    if vm_gib and shutil.which("colima"):  # a machine of fixed size: what does not fit is killed in it, the Mac's own free memory does not help
-        ceiling = min(ceiling, max(1, int(vm_gib // STACK_GROWN_GIB)))
     return ceiling, vm_gib, usage
 
 
@@ -2444,19 +2414,15 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False, 
         raise GateError("--workspace must be an absolute path without '..'")
     workspace = canonical_workspace(workspace)
     secure_root(root)
-    # A start that waits looks every ten seconds and sweeps every five minutes: a sweep starts docker, git and the list of sessions anew.
-    swept, sweeps = [], room is None or time.monotonic() - room.get("swept", -math.inf) >= WAIT_SECONDS
-    if sweeps:
-        swept += [] if keep_previous else handoff_stacks(root, owner, workspace)
-        swept += stack_sweep(True, exclude=workspace, leases=read_stack_leases(root))
-        if room is not None:
-            room["swept"] = time.monotonic()
+    swept = [] if keep_previous else handoff_stacks(root, owner, workspace)
+    swept += stack_sweep(True, exclude=workspace, leases=read_stack_leases(root))
     running = observe_stacks()
     if workspace not in running:
         leases = read_stack_leases(root)
         others = {ws: text for ws, text in stacks_in_use(leases, running).items() if ws != workspace}
-        if sweeps and len(others) >= stack_ceiling(running, others)[0]:
+        if len(others) >= stack_ceiling(running, others)[0]:
             swept += stack_sweep(True, exclude=workspace, leases=leases, at_cap=True)
+            running = observe_stacks()
         admission_guard("stack start")
     reading = room_reading(root, room) if room else None
     with locked(root):
@@ -3048,21 +3014,6 @@ def take_room(root, room, reading):
         busy = cap_busy("room", "%s deferred: %s%s; it starts by itself" % (row["what"], why, "".join(names)), "".join(names)[2:])
         busy.heads, busy.memory = not before, memory_short and not before  # only then does a parked chat help this one
         raise busy.waiting("slot")
-
-
-def hold_what_it_takes(root, metrics):
-    """After five minutes a run keeps free the most it has taken so far, no longer all it asked for: on 31 Dec 2026 one kept 2.5 GiB and two
-    cores for 17 minutes and used none, and a test waited for them. When it takes more later, that counts again, up to what it asked."""
-    room = metrics["room"]
-    asked = metrics.setdefault("asked", {key: room["row"][key] for key in ("gib", "cores")})
-    holds = {key: round(min(need, metrics.get(key, 0)), 1) for key, need in asked.items()}
-    if any(room["row"][key] != value for key, value in holds.items()):
-        room["row"].update(holds)
-        try:
-            with locked(root):
-                write_room(room)
-        except GateError:
-            pass  # written at the next sample or look
 
 
 def drop_hold(root, token):
@@ -3705,10 +3656,7 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             deadline, metrics["yielded"] = deadline + yielded, metrics.get("yielded", 0) + yielded
             if time.monotonic() >= sample:
                 sample = time.monotonic() + SAMPLE_SECONDS
-                took = used_by([os.getpid()]).get(os.getpid(), (0, 0))
-                metrics["gib"], metrics["cores"] = (max(metrics.get(key, 0), now) for key, now in zip(("gib", "cores"), took))
-                if time.monotonic() - metrics["start"] >= WAIT_SECONDS:
-                    hold_what_it_takes(root, metrics)
+                metrics["gib"] = max(metrics.get("gib", 0), used_by([os.getpid()]).get(os.getpid(), (0,))[0])
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
                 interrupted[0] = signal.SIGTERM
@@ -3860,7 +3808,7 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
         raise GateError("--max-min must be a positive number")
     if resource not in ("native", "compute") or (resource == "compute" and simulator):
         raise GateError("compute resource cannot use a simulator")
-    metrics = {"requested": waits_since(), "starter": outlive_starting_thread()}
+    metrics = {"requested": time.monotonic(), "starter": outlive_starting_thread()}
     try:
         while True:
             try:

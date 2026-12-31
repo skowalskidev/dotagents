@@ -1419,15 +1419,12 @@ def note_chat(payload, at):
 
 
 def database_lines(root):
-    """The first line of each row with a message of his in this folder's record, as the database holds it, and of it only what listed_rows reads:
-    whole lines were 14 times as much. None when it gave no answer."""
+    """The lines of this folder's record that carry a message of his, as the database holds them; None when it gave no answer."""
     db = record_sync.db
     try:
         profile, name = record_sync.known(str(root))
-        return db.query(profile, db.login_for(profile, "hook"), "select coalesce(json_agg(json_build_object('t', j->'t', 'part', j->'part', 'id', j->'id', "
-                        "'source_message', j->'source_message')::text order by n), '[]') from (select r.n, case when r.line is json object then r.line::json end as j "
-                        f"from config.record r where r.project = {db.literal(name)} and r.store = 'obligations' and r.line like '%source_message%') x "
-                        "where j->>'t' = 'open' and j->>'part' = '0';", 60)
+        return db.query(profile, db.login_for(profile, "hook"), "select coalesce(json_agg(r.line order by r.n), '[]') from config.record r "
+                        f"where r.project = {db.literal(name)} and r.store = 'obligations' and r.line like '%source_message%';", 60)
     except (db.Away, db.Refused, db.Wrong, ValueError, KeyError, TypeError, OSError):
         return None
 

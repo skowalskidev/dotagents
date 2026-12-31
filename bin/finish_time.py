@@ -137,7 +137,7 @@ def rows(path):
 
 
 def summary(path=None, now=None):
-    """{wait_s, run_s, runs, steps, kinds: {kind: [runs, median s]}, slow: [misjudged, judged], sim_s} of this machine; {} when
+    """{wait_s, run_s, runs, steps, kinds: {kind: [runs, median s]}, slow: [misjudged, judged]} of this machine; {} when
     nothing is recorded. A failed step ends early, so it teaches no run time."""
     now = now or time.time()
     path = path or Path(os.environ.get('AGENT_LOCAL_CAPACITY_STATE') or Path.home() / '.agents/state/local-capacity') / 'telemetry.jsonl'
@@ -153,8 +153,7 @@ def summary(path=None, now=None):
         kinds.setdefault(r.get('kind') or 'other', []).append(r['hold_seconds'])
         owners[r.get('owner')] = owners.get(r.get('owner'), 0) + 1
     judged = [r for r in good if r.get('expected_seconds') and r['time'] >= now - 86400]
-    out = {'sim_s': simulator_rest_s(Path(path).parent, statistics.median(kinds.get('simulator') or [RUN_S]), now),
-           'wait_s': round(statistics.median(waits), 1) if waits else 0.0,
+    out = {'wait_s': round(statistics.median(waits), 1) if waits else 0.0,
            'kinds': {k: [len(v), round(statistics.median(v), 1)] for k, v in kinds.items()},
            'slow': [sum(late(r['expected_seconds'], r['hold_seconds']) for r in judged), len(judged)]}
     day = [r for r in every if r['event'] == 'result' and r['time'] >= now - 86400]
@@ -167,22 +166,6 @@ def summary(path=None, now=None):
         out.update(run_s=round(statistics.median(r['hold_seconds'] for r in good), 1), runs=len(good),
                    steps=statistics.median(owners.values()))
     return out
-
-
-def simulator_rest_s(folder, usual, now):
-    """How long the simulator there is still taken, 0 when nobody has it. One that runs longer than usual goes on for about as long as it ran."""
-    since = []
-    for path in (folder / 'claims.json', *folder.glob('lease*.json')):
-        try:
-            said = json.loads(path.read_text() or '{}') or {}
-            if said and path.name == 'claims.json':
-                since.append(path.stat().st_mtime)
-            elif said.get('simulator'):
-                since.append(said['created'])
-        except (OSError, ValueError, KeyError, AttributeError):
-            continue
-    ran = max(0, now - min(since)) if since else 0
-    return round(max(usual - ran if ran < usual else ran, 60)) if since else 0
 
 
 def expected_run(command, path=None, now=None):
@@ -225,13 +208,13 @@ def estimate(machines, work='general', size=None):
     fleet = sum(n * s for n, s in known) / sum(n for n, _ in known) if known else RUN_S
     steps = statistics.median(h['steps'] for h in heavy.values() if h.get('steps')) if known else STEPS
     steps = max(1.0, steps) * {'small': 0.5, 'big': 2}.get(size, 1)
-    speeds = [m['single'] for m in machines.values() if m.get('single')] or [1]
-    usual, least = statistics.median(speeds), min(speeds)  # one that is not measured counts as the slowest
+    speeds = [m['single'] for m in machines.values() if m.get('single')]
+    usual = statistics.median(speeds) if speeds else None
     kind, out = WORK.get(work), {}
     alike = [h['kinds'][kind] for h in heavy.values() if kind in h.get('kinds', {})] if kind else []
     base = sum(n * s for n, s in alike) / sum(n for n, _ in alike) if alike else fleet
     for name, m in machines.items():
-        run = base * usual / (m.get('single') or least) / max(0.1, 1 - (m.get('steal') or 0))
+        run = base * (usual / m['single'] if usual and m.get('single') else 1) / max(0.1, 1 - (m.get('steal') or 0))
         basis = 'model'
         runs, median = heavy[name].get('kinds', {}).get(kind, (0, None)) if kind else (0, None)
         if runs >= MIN_RUNS:
@@ -239,8 +222,7 @@ def estimate(machines, work='general', size=None):
             run, basis = share * median + (1 - share) * run, 'measured'
         run *= crowding(m.get('cores') or 1, m.get('used_cores') or 0)
         wait = heavy[name].get('wait_s') or 0.0
-        taken = heavy[name].get('sim_s') or 0 if kind == 'simulator' else 0  # stood out once, by high work too: no lower step is stopped for it
-        out[name] = dict(finish_s=round(steps * (wait + run) + taken), wait_s=round(wait, 1), run_s=round(run, 1), basis=basis)
+        out[name] = dict(finish_s=round(steps * (wait + run)), wait_s=round(wait, 1), run_s=round(run, 1), basis=basis)
     return out
 
 

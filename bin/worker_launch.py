@@ -288,10 +288,6 @@ def platform_need(args):
             or ('macos' if requires_macos(args.brief) else 'any'))
 
 
-REASON_WORDS = ('capacity', 'balance', 'throughput', 'idle', 'boundary', 'credential', 'login', 'keychain')  # each names a reason for another machine
-SYSTEM_WORDS = {'macos': ('macos', 'xcode', 'simulator'), 'linux': ('linux',)}
-
-
 def override_reason(args, target):
     """Only a platform requirement or named credential boundary justifies a different machine."""
     needs = getattr(args, 'needs', None)
@@ -299,14 +295,12 @@ def override_reason(args, target):
     if needs in ('macos', 'linux') and needs == os_name:
         return '--needs ' + needs
     reason = (getattr(args, 'reason', None) or '').strip()
-    named = re.search(r'\b(?:%s)s?\b' % '|'.join(REASON_WORDS + SYSTEM_WORDS.get(os_name, ())), reason, re.I)
-    return reason if named else None
-
-
-def reason_help(target):
-    """What to add to `--on` for a machine the allocator did not pick, ready to use."""
-    words = REASON_WORDS + SYSTEM_WORDS.get((target.get('audit') or {}).get('os'), ())
-    return "omit --on, or add a --reason with one of the words %s, for example --reason 'capacity: its plan has more left'" % ', '.join(words)
+    if re.search(r'\b(?:boundary|credentials?|login|keychain|capacity|throughput|idle|balance)\b', reason, re.I):
+        return reason
+    if (os_name == 'macos' and re.search(r'\b(?:macos|xcode|simulator)\b', reason, re.I)
+            or os_name == 'linux' and re.search(r'\blinux\b', reason, re.I)):
+        return reason
+    return None
 
 
 def place_worker(args, boundary):
@@ -363,25 +357,13 @@ def place_worker_once(args, boundary):
         if getattr(args, 'job', None):
             task['size'] = args.job
         unavailable = []
-        wanted = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
-        among = [wanted] if wanted and override_reason(args, wanted) else machines
-        def on_offer(provider):
-            return (machine_allocator.place(among, loads, dict(task, agent=AGENT_KIND[provider]), held=machine_allocator._held(now_ts),
-                                            queue_row=constraints)['placements'] or [{}])[0].get('balance_plan') or {}
-        judged, left = False, list(providers)
-        while left:
-            provider = left.pop(0)
+        for provider in providers:
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             named = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
             if not result['placements'] and named and (override_reason(args, named) or not any(
                     loads.get(m['name']) for m in machines if m is not named)):   # no other machine answers: the named one takes it
                 result = machine_allocator.place([named], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
-            if result['placements'] and left and not judged:
-                judged, better = True, by_offer(args, [provider, *left], on_offer)
-                if better[0] != provider:
-                    left = better
-                    continue
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
@@ -394,7 +376,8 @@ def place_worker_once(args, boundary):
                         exception = override_reason(args, target)
                         if not exception:
                             return machine_allocator.REFUSED, None, (
-                                f'explicit --on {requested} differs from allocator pick {pick["name"]}; ' + reason_help(target))
+                                f'explicit --on {requested} differs from allocator pick {pick["name"]}; '
+                                'omit --on or give a platform --needs / boundary --reason')
                         forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
                         if not forced['placements']:
                             unavailable.append((provider, forced))
@@ -553,17 +536,6 @@ def balance_why(provider, selected_plan=None):
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
         used, asked, assumed = None, False, False
     return 'first in the balance' + (' and asked for first' if asked else '') + ('' if used is None else ': %d%% used' % used) + (' (assumed)' if assumed else '')
-
-
-def by_offer(args, providers, on_offer):
-    """The balance's order as a pair with the machine: judged by the plan each provider would really start on, where there is room now."""
-    if not str(getattr(args, 'provider_why', '') or '').startswith('first in the balance'):
-        return providers
-    try:
-        import subscription_balance
-        return subscription_balance.order_offers(providers, {p: on_offer(p) for p in providers})
-    except Exception:  # noqa: BLE001 - the order as it is still starts the worker
-        return providers
 
 
 def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):
@@ -1814,7 +1786,7 @@ def main(argv=None):
     source.add_argument('--cwd',help='source checkout or absolute checkout path on the requested host')
     source.add_argument('--repo',help='registered project name or owner/repository; resolve its checkout on the selected host')
     p.add_argument('--on', help='requested machine, checked against allocator placement; default: omit')
-    p.add_argument('--reason', help='why --on names another machine than the pick, with one of the words %s; logged' % ', '.join(REASON_WORDS))
+    p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
     p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
     p.add_argument('--needs', choices=PLATFORM_NEEDS,
                    help='a real platform requirement, never a way to spare a machine (a bare linux is ignored); default '

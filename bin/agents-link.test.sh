@@ -72,9 +72,8 @@ for f in themes/dark-night.json mods/simon-agents.patch; do
   if ! cmp -s "$r/$f" "$H/$f"; then d=1; [ "${1:-}" = --check ] && echo "differs: $H/$f" || { mkdir -p "$H/${f%/*}"; cp "$r/$f" "$H/$f"; echo "installed $H/$f"; }; fi
 done; [ "${1:-}" = --check ] && exit $d; exit 0
 SH
-# Compares first, as the real one does: a session start reads this repository at the same moment, and a file half copied read as an edit.
 cat > "$DNW/scripts/capture.sh" <<'SH'
-r="$(cd "$(dirname "$0")/.." && pwd)"; for f in themes/dark-night.json mods/simon-agents.patch; do cmp -s "$HERDR_APP_HOME/$f" "$r/$f" || cp "$HERDR_APP_HOME/$f" "$r/$f"; done
+r="$(cd "$(dirname "$0")/.." && pwd)"; for f in themes/dark-night.json mods/simon-agents.patch; do cp "$HERDR_APP_HOME/$f" "$r/$f"; done
 SH
 printf 'from pathlib import Path\nr=Path(__file__).resolve().parent.parent\n(r/"palette.md").write_text("palette of "+(r/"themes/dark-night.json").read_text())\n' > "$DNW/scripts/palette.py"
 git -C "$DNW" init -q -b main && git -C "$DNW" -c user.name=t -c user.email=t@t add -A && git -C "$DNW" -c user.name=t -c user.email=t@t commit -qm init

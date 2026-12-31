@@ -633,16 +633,6 @@ class ProcessorTaken(unittest.TestCase):
         self.assertLessEqual(empty[-1][0], 20, 'chats that wait for their model leave room for more: %s' % empty)
         self.assertIn('4 just started', said)
 
-    def test_a_pass_asks_once_whether_a_provider_is_at_its_stop(self):
-        """31 Dec 2026: 21 of the 52 s of one check went into this question, asked anew for every row."""
-        rows = [dict(row('merge %d' % n, 'normal', at=n), merge_lane=True) for n in range(6)]
-        for apply in (False, True):
-            with patch.object(wq, 'provider_hold', return_value=False) as asked, patch.object(wq, 'merge_lane', return_value=[r for r in rows if apply]), \
-                    patch.object(wq.alloc, 'reserve'):
-                wq.findings(copy_rows(rows), {}, 1000, MACHINES, apply=apply, loads={'mac': dict(LOAD), 'box': dict(LOAD)}, active={'box': 0, 'mac': 0})
-            self.assertLessEqual(asked.call_count, len({c.args for c in asked.call_args_list}), (apply, asked.call_args_list))
-            self.assertTrue(asked.called)
-
     def test_what_a_wait_does_not_look_at(self):
         started = lambda **more: self.night(5, .75, **more)[0][0]  # noqa: E731
         self.assertEqual(started(priority='high'), (0, 10), 'number one waits for nobody')

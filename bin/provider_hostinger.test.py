@@ -41,14 +41,6 @@ class Answer(unittest.TestCase):
         self.assertEqual(answer((1.5, 100, 2), (.17, 20, 2))['share'], .5)
         self.assertEqual(answer((1.5, 100, 2), (.67, 20, 2))['share'], 1)
 
-    def test_the_lowest_share_is_only_for_when_little_is_saved(self):
-        slow = ((1.5, 100, 2), (.5, 40, 2))  # half speed, and it saves
-        self.assertEqual(answer(*slow)['share'], .5)
-        self.assertEqual(answer((1.5, 100, 2), (.5, 58, 2))['share'], .3, 'busy at half speed, and little is saved')
-        kept = answer(*slow, (.67, 58, 2))
-        self.assertEqual((kept['share'], kept['no']), (.5, None), 'as busy, but enough is saved: %s' % kept)
-        self.assertEqual(answer((1.5, 100, 2), (.5, 58, 2), (.34, 40, 2))['share'], .5, 'and it ends when enough is saved again')
-
     def test_it_names_a_time_that_lies_ahead(self):
         rows = after((1.5, 100, 2))
         got = host.answer(rows, rows[-1]['at'])
@@ -81,10 +73,7 @@ class Answer(unittest.TestCase):
             with self.subTest(outside=outside):
                 got = self.run_of(8, outside)
                 self.assertLess(next(hour for hour, _, no in got if hour and not no), 3.5, 'heavy jobs start again')
-                if outside <= .05:  # what the system takes beside our slice: 2% of the machine over 26 h, measured 31 Dec 2026
-                    self.assertLess(next(hour for hour, share, _ in got if hour and share == 1), 8, got)
-                else:  # more than that keeps it near the baseline: as much gets done as with turns of full and of 30%
-                    self.assertGreater(sum(min(1, share + outside) for _, share, _ in got) / len(got), .55, got)
+                self.assertLess(next(hour for hour, share, _ in got if hour and share == 1), 8, got)
 
     def test_during_a_limit_it_never_goes_back_to_full_speed(self):
         for before in (((1.5, 100, 2),), ((1, 0, 2),), ((1, 80, 2),)):  # slowed already, from a full store, from a busy hour

@@ -67,22 +67,15 @@ def hc_json(*args):
     return json.loads(out.stdout)
 
 
-PARENTS = [-60.0, {}]
-
-
-def parents():
-    """{pid: its parent's pid}, from one `ps` for five seconds: a pass asks for the programs of every chat."""
-    if time.monotonic() - PARENTS[0] > 5:
-        out = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10, check=False).stdout
-        PARENTS[:] = time.monotonic(), dict(map(int, row.split()) for row in out.split('\n') if len(row.split()) == 2)
-    return PARENTS[1]
-
-
 def descendants(pid):
-    """Every descendant pid of `pid`."""
+    """Every descendant pid of `pid` from one `ps` snapshot."""
+    rows = subprocess.run(['ps', '-axo', 'pid=,ppid='], capture_output=True, text=True, timeout=10,
+                          check=False).stdout.split('\n')
     children = {}
-    for child, parent in parents().items():
-        children.setdefault(parent, []).append(child)
+    for row in rows:
+        parts = row.split()
+        if len(parts) == 2:
+            children.setdefault(int(parts[1]), []).append(int(parts[0]))
     seen, todo = [], [pid]
     while todo:
         for child in children.get(todo.pop(), []):
@@ -92,9 +85,13 @@ def descendants(pid):
 
 
 def ancestors(pid):
-    out, table = [], parents()
-    while pid > 1 and pid in table:
-        pid = table[pid]
+    out = []
+    while pid > 1:
+        ppid = subprocess.run(['ps', '-o', 'ppid=', '-p', str(pid)], capture_output=True, text=True,
+                              timeout=5, check=False).stdout.strip()
+        if not ppid.isdigit():
+            break
+        pid = int(ppid)
         out.append(pid)
     return out
 

@@ -492,13 +492,6 @@ regressions replay a worker at five times its core count beside a cool capable w
   fit, then takes the shortest estimate. Within a tenth it is a tie: a worker before the orchestrator, a strong machine
   before a weak one, then the most headroom. Only hard needs are fixed: a simulator needs the Mac, a login or boundary its
   machine, a quiet order none, and beside a simulator nothing heavy runs.
-  A full processor leaves no machine out: its load, and the share a provider lets a server use now, are in the estimate (31 Dec 2026: "worker full: CPU
-  100%" sent work to a server slowed to half, where it took four to five times as long). A big job counts double on a weak machine.
-  For phone work the time a simulator there is still taken counts too, so urgent phone work goes to his Mac when it is done first there.
-  The machine is read as it is, whoever filled it: on a Mac `cpu_turn`, how much of a processor a program that starts now really gets, since work past
-  the queue does not give way to urgent work (31 Dec 2026, 08:52: five such jobs held the fastest machine). Memory a step takes that is not free makes
-  it as much longer, and a machine that chokes on memory comes after every other. Work only it can run still runs there, in its order.
-  `place` answers from the last look at the fleet when that is under 45 seconds old, and asks all machines at once otherwise.
   - **The orchestrator** takes such work like any other machine; at or over its core count (`ORCHESTRATOR_LAST_LOAD_PER_CORE`
     1.0) it comes after every machine with room (Simon 2026-12-08: "my MacBook is getting tapped out", the Mac at load 524 on 8
     cores). While work only it can run is waiting it comes last for all other work. No launch waits for a server first.
@@ -618,8 +611,8 @@ regressions replay a worker at five times its core count beside a cool capable w
     personal repo on a machine registering only a work Codex login.
 - **Busy:** a rank, not a refusal: load, kernel memory pressure, memory stalls, paging and short RAM put a machine after the others. High swap use with
   adequate RAM is normal. At each event, unpinned queued work can move to a capable server with room.
-- **Score inside a tier:** expected throughput = measured speed of one core x free
-  cores x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
+- **Score inside a tier:** expected throughput = published Geekbench 6 single-core score x free
+  logical vCPUs x (1 - CPU steal fraction), weighted by free RAM and normalized one-minute load. Free capacity subtracts the greater of measured CPU use
   and live working-agent plus pending reservation demand, capped by available memory job slots.
   Rank current CPU utilization from the live probe. Keep the historical CPU headline and sustained-steal measurements separate.
   Count working Herdr agents on each registered machine once; exclude idle/done sessions. Stop charging
@@ -635,13 +628,26 @@ regressions replay a worker at five times its core count beside a cool capable w
   live working tasks, logical vCPUs, heavy slots, free CPU and steal-discounted capacity per machine.
   Sources: [Linux CPU accounting](https://docs.kernel.org/filesystems/proc.html),
   [Kubernetes resource scoring](https://kubernetes.io/docs/concepts/scheduling-eviction/resource-bin-packing/).
-- **A machine measures its own speed, at its audit:** how much text bzip2 packs there per second of processor time, by one program and by one on
-  every core together (`host_platform.py cpu_rate`, under 2 seconds, nothing installed). So a new machine is rated the moment it is registered, small
-  cores and two threads on one count for what they do, and no table of chips is kept. A machine without a value counts as the slowest, and `status`,
-  `place` and the setup say so by name with the command that measures it. WHY: 31 Dec 2026, the newest and fastest machine had no entry in the
-  table and silently got a middle value. The best value of the same processor stays, since a full machine measures itself slower;
-  `audit --name <remote> --suspect-speed` takes a lower one when it did get slower.
-  Sources: [401.bzip2 of SPEC CPU2006](https://www.spec.org/cpu2006/Docs/401.bzip2.html), [Nomad CPU fingerprint](https://developer.hashicorp.com/nomad/docs/architecture/cpu).
+- **DO read model, physical/logical cores and maximum MHz at setup/audit** (`lscpu -J` / macOS `sysctl`).
+  Look up the CPU model once in Geekbench Browser, verify **Geekbench 6**, and cache its single-core
+  score and source URL with `machine_allocator.py cpu-score --model <model> --single-core-score <N>
+  --source-url <GB6 URL> [--max-mhz <MHz>]`. `cpu_models` in the private registry is the sole model cache.
+  Prefer a processor aggregate; when unavailable or zero, use a cited GB6 result for that exact model.
+  Default `audit`/`status`/`place` never runs benchmarks or installs packages. Status prints speed/source.
+  Clock x physical cores is the last fallback, labelled estimated: convert MHz using cached GB6 models'
+  median points/MHz. Without a conversion reference, retain unknown speed beside GB6 hosts;
+  use raw clock units only when the entire cache lacks GB6 scores. Similar GHz across CPU generations do not
+  imply similar performance; the i7-7500U and EPYC 9355P differ in per-cycle work.
+- **DO probe a remote only after sustained VM steal >10% or observed placements materially slower than
+  its published score predicts:** `audit --name <remote> --suspect-speed '<measured evidence>'`.
+  This opt-in path runs a 2-second existing-Python loop per allocated CPU under an immediate compute
+  lease, records loop throughput and CPU-time/wall-time, and discounts the published score by that
+  observed CPU duty fraction for 24 hours. It measures schedulable CPU share, not a fresh GB6 score;
+  raw loop rates are never mixed with GB6 units. Failed/deferred probes retain the previous valid
+  observation; model changes invalidate it. No default/periodic benchmark, install or sudo is needed.
+  Sources: [Nomad CPU fingerprint](https://developer.hashicorp.com/nomad/docs/architecture/cpu),
+  [Geekbench Browser](https://browser.geekbench.com/processor-benchmarks),
+  [HTCondor idle-host benchmark policy](https://htcondor.readthedocs.io/en/24.0/admin-manual/ep-policy-configuration.html).
 - **Every placement is reserved for 10 minutes** (`reservations.json` beside the registry, under a
   file lock) until the new session shows in the 1-minute load average, so two `place` calls never
   claim the same last slot. `--dry-run` answers without reserving.

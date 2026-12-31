@@ -34,7 +34,6 @@ from pathlib import Path
 import platform
 import shutil
 import sys
-import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
@@ -196,7 +195,7 @@ def summary(data=None):
 
 
 AGENT_NAMES = ('claude', 'codex')
-AUDIT_VERSION = 5  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
+AUDIT_VERSION = 4  # bump when the audit gains a field: machine_allocator re-audits any machine on an older one
 
 
 def _meminfo():
@@ -263,31 +262,27 @@ def cpu_hardware(runner=None):
                 max_mhz=number(flat.get('CPU max MHz')))
 
 
-def cpu_rate(turn=.1, together=1.0):
-    """{one, all}: the MB of the same text that bzip2 packs here in a second of processor time, by one program and by one on every core
-    together. Every machine measures itself, so a new one needs no table, and a chip nobody knows has its value too. Processor time
-    leaves out what else runs there; cores of two kinds, and threads that share one, show in `all`. bzip2 is plain C that no processor
-    has special code for (401.bzip2 of SPEC CPU2006, https://www.spec.org/cpu2006/Docs/401.bzip2.html)."""
-    import bz2
-    import random
+def cpu_observation():
+    """Two-second existing-Python probe, opt-in only for a suspect remote's effective CPU share.
+
+    CPU-time/wall-time discounts the published score in the SAME units; raw loop rates are recorded
+    but never relabelled as Geekbench scores. Each child has a hard 2 s workload deadline.
+    """
     from concurrent.futures import ThreadPoolExecutor
-    text = ' '.join(random.Random(1).choices([format(n * 7919 % 100003, 'x') for n in range(5000)], k=70000)).encode()
-
-    def rate(seconds):
-        until, used, done = time.monotonic() + seconds, time.thread_time(), 0
-        while not done or time.monotonic() < until:
-            bz2.compress(text)
-            done += len(text) / 1e6
-        return done / max(1e-6, time.thread_time() - used)
-    cores = os.cpu_count() or 1
-    one = max(rate(turn) for _ in range(5))
-    with ThreadPoolExecutor(cores) as pool:
-        return {'one': round(one, 2), 'all': round(sum(pool.map(rate, [together] * cores)), 2)}
-
-
-def audit():
-    """What machine_allocator keeps of a machine: what it can do, what it has and how fast it is."""
-    return dict(probe(), hardware=hardware(), inventory=inventory(), cpu_rate=cpu_rate(), audit_version=AUDIT_VERSION)
+    script = """import time,json
+start=time.perf_counter(); cpu=time.process_time(); count=0
+while time.perf_counter()-start < 2:
+    sum(x*x % 97 for x in range(1000)); count+=1
+elapsed=time.perf_counter()-start
+print(json.dumps({'fraction':min(1,(time.process_time()-cpu)/elapsed),'iterations_s':count/elapsed}))
+"""
+    def worker(_):
+        out=subprocess.run([sys.executable,'-c',script],capture_output=True,text=True,timeout=6,check=True)
+        return json.loads(out.stdout)
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 1) as pool:
+        rows=list(pool.map(worker,range(os.cpu_count() or 1)))
+    return dict(method='python-cpu-duty-v1',cpu_fraction=sum(row['fraction'] for row in rows)/len(rows),
+                iterations_s=sum(row['iterations_s'] for row in rows))
 
 
 def hardware():
@@ -340,6 +335,7 @@ def swap_rate_mib_s(before, after, seconds):
 
 def _linux_cpu(interval=0.5, *, include_iowait=True):
     """(steal %, idle %, swap MiB/s); admission includes iowait in idle, headline matches sar %idle."""
+    import time
     try:
         pages = swap_pages()
         a = _cpu_times()
@@ -357,6 +353,7 @@ def _linux_cpu(interval=0.5, *, include_iowait=True):
 
 def linux_cpu_average(history=None, now=None):
     """Shared headline/admission CPU window: fresh sysstat interval, else settled >=5-second sample."""
+    import time
     now = time.time() if now is None else now
     if history is None:
         from machine_status import native_history
@@ -402,6 +399,7 @@ def samples_path():
 def smoothed_idle(idle, now=None):
     """Record this idle reading and return min(idle, EWMA of recent readings). Never raises: an unwritable
     state file returns the reading itself."""
+    import time
     import math
     now = time.time() if now is None else now
     path = samples_path()
@@ -426,6 +424,7 @@ def cpu_taken_share(first=None, now=None):
     """0..1: how much of the processor work took since the youngest reading at least a minute old, without what programs at a lower
     nice took: our checks run at 19 and take only what is left over, and the kernel's own time is split between the two alike. The first
     look in 20 minutes compares with `first`, a reading of a moment ago. None off Linux."""
+    import time
     now, path = time.time() if now is None else now, samples_path().with_name('cpu-times.json')
     try:
         t = _cpu_times()
@@ -448,16 +447,6 @@ def cpu_taken_share(first=None, now=None):
         return None
     user, nice, kernel, total = (b - a for a, b in zip(before, times))
     return round(min(1.0, (user + kernel * user / max(1, user + nice)) / total), 3)
-
-
-def cpu_turn(cpu=.06, at_most=1.0):
-    """0..1: how much of a processor a program that starts now gets here, whoever fills the machine and whether our queue knows of it or not.
-    What runs behind it (our lower steps) takes nothing from it. On a Mac neither the load average, which counts waits for the disk, nor the
-    idle share says that."""
-    began, spent = time.monotonic(), time.thread_time()
-    while time.thread_time() - spent < cpu and time.monotonic() - began < at_most:
-        pass
-    return round(min(1.0, (time.thread_time() - spent) / max(1e-6, time.monotonic() - began)), 2)
 
 
 def build_jobs(idle, cores=None, dedicated=False):
@@ -496,6 +485,7 @@ def mac_idle_percent(runner=subprocess.run):
 
 def _mac_cpu():
     """(idle %, swap MiB/s) on macOS, both over the same iostat interval."""
+    import time
     pages, start = swap_pages(), time.monotonic()
     try:
         idle = mac_idle_percent()
@@ -511,6 +501,7 @@ def step_aside(what, seconds=3600):
     if platform.system() != 'Darwin' or os.environ.get('AGENT_STEP_ASIDE') == 'off':
         return True
     import machine_allocator
+    import time
     until, told = time.monotonic() + seconds, False
     while (why := machine_allocator.share_short()) and (left := until - time.monotonic()) > 0:
         if not told:
@@ -612,6 +603,7 @@ def memory_capacity(info=None):
 def mac_memory_capacity():
     """Bounded query-only reads. Reclaimable pages exclude purgeable to avoid double counting."""
     import re
+    import time
     def read(command):
         try:
             p = subprocess.run(command, capture_output=True, text=True, timeout=5, check=False)
@@ -697,6 +689,7 @@ def room(history=None):
         return {}  # another registry, as in a test: never this machine's real limits
     try:
         import importlib
+        import time
         import machine_allocator
         me = next((m for m in machine_allocator.read_registry().get('machines', []) if m.get('local')), {})
         if not provider_file(me.get('provider')):
@@ -717,6 +710,7 @@ def load():
         return json.loads(Path(fixture).read_text())
     cores = os.cpu_count() or 1
     linux = Path('/proc/stat').exists()
+    import time
     ram_sampled_at = time.time()
     info = _meminfo() if linux else {}
     memory = memory_capacity(info if linux else None)
@@ -738,7 +732,7 @@ def load():
             'steal_percent': steal, 'cpu_instant_steal_percent': raw_steal,
             'cpu_idle_percent': idle,
             'psi_cpu_some10': _psi_10('cpu'),
-            'cpu_taken_share': cpu_taken_share(first) if linux else None, 'cpu_turn': None if linux else cpu_turn(),
+            'cpu_taken_share': cpu_taken_share(first) if linux else None,
             'swap_used_percent': _swap_used_percent(info),
             'swap_io_mib_s': swap_rate,
             'agents': _agent_count(), 'cores': cores, 'heavy': _heavy_steps(), **_account_probe()}
@@ -752,11 +746,25 @@ def load():
 
 
 def main(argv):
+    if argv == ['--cpu-observation-json']:
+        print(json.dumps(cpu_observation()))
+        return 0
     if argv[:1] == ['--json']:
         print(json.dumps(probe(), sort_keys=True))
         return 0
-    if argv[:1] == ['--audit-json']:
-        print(json.dumps(audit(), sort_keys=True))
+    if argv[:1] in (['--audit-json'], ['--audit-suspect-json']):
+        result=dict(probe(),hardware=hardware(),inventory=inventory(),audit_version=AUDIT_VERSION)
+        if argv[0] == '--audit-suspect-json':
+            # Admission remains machine-local; no benchmark runs on the default audit path.
+            try:
+                out=subprocess.run([sys.executable,str(Path(__file__).with_name('local-capacity.py')),'run',
+                    '--owner','suspect-cpu-audit','--resource','compute','--wait-min','0','--',
+                    sys.executable,str(Path(__file__)),'--cpu-observation-json'],
+                    capture_output=True,text=True,timeout=15)
+                result['cpu_observation']=json.loads(out.stdout) if out.returncode == 0 else {'error':'capacity deferred'}
+            except (OSError,ValueError,subprocess.TimeoutExpired):
+                result['cpu_observation']={'error':'probe unavailable or timed out'}
+        print(json.dumps(result,sort_keys=True))
         return 0
     if argv[:1] == ['--load-json']:
         import rules_reread  # this machine's agents on an older config travel with its live reading

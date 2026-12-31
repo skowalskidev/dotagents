@@ -465,42 +465,6 @@ def typed_in(entry: dict) -> bool:
         return False
 
 
-_PROMPT_LINE = re.compile(rb'"type"\s*:\s*"(?:user|message|queued_command)"')
-_RESULT_BLOCK = re.compile(rb'"type"\s*:\s*"tool_result"')
-_LINE_TIME = re.compile(rb'"timestamp"\s*:\s*"([^"]+)"')
-INDEX_BEHIND = 8 << 20  # bytes a saved index may be behind and still answer at once; and how much older text in a row ends the look back
-
-
-def _read_already(path: str) -> bool:
-    """Whether the saved index of his typed messages in this transcript is of this version and at most INDEX_BEHIND bytes behind."""
-    typed = dl._typed()
-    try:
-        now, saved = os.stat(path), json.loads((typed._transcript_index().key_dir(path) / "typed.json").read_text(encoding="utf-8"))
-        return (saved["v"], saved["ino"]) == (typed._typed_version(), now.st_ino) and 0 <= now.st_size - saved["offset"] <= INDEX_BEHIND
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
-def _may_hold(path: str, words: str, floor: str) -> bool:
-    """False only when no prompt line since `floor` has every one of the words; the real reader judges the rest. It reads from the end back
-    and stops at older text, so a transcript of months costs its last day."""
-    probes = [w.encode() for w in set(re.findall(r"[a-z0-9]+", words))]
-    older = 0
-    for line in dl._typed()._transcript_index().reverse_lines(path):
-        stamp = _LINE_TIME.search(line)
-        if stamp and (_iso(stamp[1].decode("ascii", "replace")) or floor) < floor:
-            older += len(line)
-            if older > INDEX_BEHIND:
-                return False
-            continue
-        older = 0 if stamp else older
-        if _PROMPT_LINE.search(line) and not _RESULT_BLOCK.search(line):
-            low = line.lower()
-            if all(p in low for p in probes):
-                return True
-    return False
-
-
 def typed_message(quote: str, hours: float = 24, whole_words: bool = False, accept=None) -> str:
     """The message he typed or dictated within `hours`, in any session on this machine, that holds these words, else "". A brief
     that quotes him is another agent's text. Under 12 characters proves nothing, unless the caller asks for `whole_words`: then
@@ -510,11 +474,13 @@ def typed_message(quote: str, hours: float = 24, whole_words: bool = False, acce
     if len(words) < 12 and not whole_words:
         return ""
     whole = re.compile(r"(?<![\w-])%s(?![\w-])" % re.escape(words)) if whole_words else None
+    probe = max(re.findall(r"[a-z0-9]+", words) or [""], key=len)
     floor = (_now() - dt.timedelta(hours=hours)).isoformat(timespec="seconds")
     for path in sorted(recent_transcripts(hours), key=lambda p: -Path(p).stat().st_mtime):
         try:
-            if not _read_already(path) and not _may_hold(path, words, floor):
-                continue
+            with open(path, "rb") as raw:   # most sessions never held the longest word: read line by line, parse only a hit
+                if probe and not any(probe.encode() in line.lower() for line in raw):
+                    continue
             for text, stamp in _typed_stamped(path):
                 if ((whole.search(_flat(text)) if whole else words in _flat(text)) and _iso(stamp) >= floor and not is_brief(text)
                         and (accept is None or accept(text))):
