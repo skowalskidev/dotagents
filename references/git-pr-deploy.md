@@ -1828,6 +1828,9 @@ before reporting done.** "Merged" is not "live".
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a
    failed deploy or smoke at once, a deploy with no result after 2 h, and a smoke not recorded after 36 h.
    The same row then runs the watch of § Guarded rollout, so a passing smoke alone no longer closes it.
+   DO date a row whose line can only be read on a certain day: `obligations.py block <id> "<why only then>" --until <ISO time with its zone>
+   --owner <terminal>`, at most 14 days ahead. It is quiet until then and named once after; the date closes nothing, and a failed deploy,
+   smoke or watch is told all the same.
    A production deploy that stopped half way, red or cancelled with no run after it, is a `deploy-failed-<sha>` row of its
    project's after-merge lead, whoever started it, until a later deploy succeeds. The config reads deploys and starts none.
 5. **Real failure or a fault in our logging?** (Simon, 2026-12-24.) DO turn a harmful change off first
