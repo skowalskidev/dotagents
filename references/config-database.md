@@ -34,6 +34,9 @@ pooler's too. Its month starts on the day the organization was made; the dashboa
   list never one from before a write of this machine. With the line hung, cut or gone each asks for itself, so no old hold passes for a
   current one. Start no program for it. Codex's launcher hands over to Codex and is gone, so a machine with Codex workers alone has no such
   program.
+- A pass over the item lists reads and judges only what somebody wrote: `<list>.clean` beside its notes holds the time and size of the list's
+  files, how far the database went and the fingerprints of the rows that stay on this machine. A row that may go to a database is judged
+  each time. After an hour, or when the code or the names that judge changed, all of a list is read and judged again.
 - A read brings what is new: a row of an item that this machine holds at the same revision comes without its body.
 - A list that is asked for often and seldom changes comes through `if_changed` in `bin/config_db.py`: the database makes it at each call and
   sends only the rows whose fingerprint this machine's copy does not have, and the order, much as

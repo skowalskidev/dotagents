@@ -389,7 +389,7 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
         with self.on("one") as home, mock.patch.object(items, "poke") as started:
             for _ in range(3):
                 items.look_ahead("personal")
-            started.assert_called_once_with(hourly=True, profiles=["personal"])  # for each change, not for each look
+            started.assert_called_once_with(hourly=True)  # for each change, not for each look
             self.assertEqual(items.run("personal", ("queue",))["queue"], (0, 1, 0), "a pass that did not follow asks")
             self.assertEqual([r.get("priority") for r in json.loads((home / "parked.json").read_text())], ["high", None])
             items.look_ahead("personal")
@@ -397,6 +397,61 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
             with mock.patch.object(items.time, "time", return_value=items.time.time() + items.LOOKED_S):
                 items.run("personal", ("queue",))
             self.assertEqual(len(self.read_since(before)), 1, "an old look counts for nothing")
+
+    def test_a_list_nobody_wrote_is_not_read_and_what_stays_is_judged_once(self):
+        """31 Dec 2026: 262 passes an hour judged the same 12,000 rows anew, 7 s of processor time each, and most had nothing to do."""
+        import work_queue
+        with self.on("one") as home:
+            def write(**notes):
+                (home / "parked.json").write_text(json.dumps([self.row(home, "goes")] + [self.row(home, k, "theirs", note=v) for k, v in notes.items()]))
+
+            def judged():
+                with mock.patch.object(items, "why_not", wraps=items.why_not) as asked:
+                    self.assertEqual(items.run("personal")["queue"], (0, 0, 0))
+                return {call.args[1] for call in asked.call_args_list if call.args[0] == "queue"}
+            write(work="1", other="1")
+            self.assertEqual(items.run("personal")["queue"], (1, 0, 0))
+            with mock.patch.object(items.Queue, "read", side_effect=AssertionError("read")):
+                self.assertEqual(judged(), set())
+            write(work="2", other="1")
+            with mock.patch.object(work_queue, "queue_lock", side_effect=AssertionError("locked")):
+                self.assertEqual(judged(), {"work"}, "only the row that changed, and nobody waits for the lock")
+            with mock.patch.object(items, "RULES", [home / "identity.json"]):
+                self.assertEqual(judged(), {"work", "other"}, "another rule judges anew")
+            self.assertEqual(judged(), {"work", "other"})
+            with mock.patch.object(items.time, "time", return_value=items.time.time() + items.WHOLE_S):
+                self.assertEqual(judged(), {"work", "other"}, "and so does each hour")
+            row, = (r for r in items.after("personal", items.db.login_for("personal", "hook"), "queue", 0) if r["key"] == "goes")
+        with self.on("two"):
+            items.change("personal", row["id"], {"priority": "high"})
+        with self.on("one") as home:
+            self.assertEqual(items.run("personal")["queue"], (0, 1, 0), "what another machine changed comes in, though no file here changed")
+            write(work="2", other="1")  # by a program that had read the file before
+            self.assertEqual(items.run("personal")["queue"], (1, 0, 0))
+
+    def test_what_a_busy_reader_kept_back_goes_out_though_its_file_did_not_change(self):
+        import fcntl
+        with self.on("one") as home, mock.patch.object(items, "_side", return_value="personal"):
+            (home / "asks").mkdir()
+            (home / "asks/asks.json").write_text(json.dumps({"seen": {"k": {"said": "old"}}}))
+            with open(items.FILES["asklist"].paths()[2].with_suffix(".lock"), "a") as busy:
+                fcntl.flock(busy, fcntl.LOCK_EX)
+                self.assertEqual(items.run("personal", ("asklist",))["asklist"], (0, 0, 0))
+            self.assertEqual(items.run("personal", ("asklist",))["asklist"], (1, 0, 0))
+
+    def test_one_pass_serves_every_profile_and_one_that_fails_stops_no_other(self):
+        ran = []
+
+        def run(profile, **_):
+            ran.append(profile)
+            if profile == "acme":
+                raise items.db.Away("no line")
+            return {"queue": (0, 0, 0)}
+        with self.on("one"), mock.patch.object(items, "run", side_effect=run), mock.patch.object(items, "on_for", return_value=["acme", "personal"]), \
+                mock.patch.object(items.records, "GATHER_S", .01), mock.patch.object(items.orchestrator_log, "signal"), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual((items.main(["run", "personal", "--poked"]), ran), (items.db.AWAY, ["acme", "personal"]))
+        self.assertIn("no line", said.getvalue())
 
     def test_a_pass_with_nothing_new_asks_one_question(self):
         with self.on("one") as home:
