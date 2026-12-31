@@ -5125,6 +5125,55 @@ def findings_contract():
           f'a summary names its rows whole and says how many are left: {sent[0][-300:]}')
 
 
+def carried_by_contract():
+    """31 Dec 2026: 334 open asks named the pull request that carries them, each quiet until January, so its end would have told nobody."""
+    import json
+    from unittest.mock import patch
+    import agent_roles
+    root, at, day = Path(tempfile.mkdtemp(dir=_T)), ob._stamp('2026-12-24T10:00:00Z'), 86400
+    (root / '.context').mkdir()
+    def ask(ident, next_, typed=at, **more):
+        ob.store_add(root, dict(dict(t='open', id=ident, source='request', session='s1', owner='t11', item='and it shows the price ' + ident, next='do it', pr='', part=int(ident[-1]),
+                                     source_message=dict(at=typed), ts=typed), **more))
+        if next_:
+            ob.store_add(root, dict(t='block', id=ident, ts=at + 60, evidence=next_, reason=next_, until=at + 9 * day))
+    ask('work-ask-a-1', 'Not live yet. Carried by PR #7 #8, row p1. Waits for Simon: reply "merge 7 8" (question q1). Step before: none')
+    ask('work-ask-a-2', 'Not live yet. Carried by PR #7 #8, row p1.')
+    ask('work-ask-b-1', 'Not live yet. Carried by PR #7.', at + 1, session='s2')  # the same message in a second chat
+    ask('work-ask-c-1', 'Not live yet. Carried by PR #7, row p1.', at + 500)
+    ask('work-ask-d-1', 'Unsure: not found. Carried by PR #9.', at + 900)
+    ask('work-ask-e-1', 'he compared it with #7 and wants the other way')
+    ask('work-ask-f-1', '', at + 8 * day, pr='8')
+    rows = lambda: ob.store_state(root)[0]  # noqa: E731
+    counts = lambda: {n: len(ob.typed_times(some)) for n, some in ob.still_open(rows().values()).items()}  # noqa: E731
+    check(counts() == {'7': 2, '8': 2, '9': 1}, f'messages of his by pull request, one typed into two chats once: {counts()}')
+    ob.store_add(root, dict(t='open', id='product-missing-7-x', source='product', session='', repo='o/r', pr='7', head='x', owner=ob.AFTER_MERGE_OWNER, criteria=[], checks=[], watch=True,
+                            landed_at=ob.DELIVERY_FROM + 60, merge_sha='a' * 40, item='Verify merged PR #7 on production', next='read it'))
+    states = {'7': ['MERGED', '2026-12-25T10:00:00Z'], '8': ['OPEN', ''], '9': ['CLOSED', '2026-12-23T10:00:00Z']}
+    def told(now):
+        sent = []
+        with patch.object(ob, 'TYPED_DAILY', False), patch.object(ob, 'live_terminals', return_value=None), patch.object(agent_roles, 'area_seats', return_value={}), \
+                patch.object(ob, 'pr_ends', side_effect=lambda _root, numbers, facts=None: {n: (states[n][0], ob._stamp(states[n][1])) for n in numbers if states.get(n, [''])[0] in ('MERGED', 'CLOSED')}):
+            ob.alert_overdue(root, lambda _root, text, target=None: sent.append(text) or True, now)
+        return '\n'.join(sent)
+    told(at + 2 * day)
+    quiet = {i for i, r in rows().items() if r.get('quiet_until')}
+    check(quiet == {'work-ask-a-1', 'work-ask-a-2', 'work-ask-e-1'}, f'an ask sleeps on only while one of its pull requests is open: {quiet}')
+    text = told(at + 2 * day + 31 * 60)
+    check('work-ask-d-1' in text and 'Was carried by PR #9 (closed without a merge)' in text and 'work-ask-c-1' not in text, f'the lead hears of a closed one half an hour later: {text}')
+    check('Was carried by PR #7 (merged)' in told(at + 2 * day + 5 * 3600), 'what the check on production left open is told some hours later')
+    row = next(r for r in ob.collect(root, '', now=at + 2 * day, facts={}, complete=True)[0] if r['source'] == 'product')
+    check(row['item'].endswith('| 2 of his messages still hang on it: work-ask-a, work-ask-b, work-ask-c'), f'the row for the check on production names them: {row["item"]}')
+    states['8'] = ['MERGED', '2026-12-26T10:00:00Z']
+    told(at + 3 * day)
+    check(rows()['work-ask-a-1']['next'].startswith('Not live yet. Was carried by PR #7 #8 (merged), row p1.') and 'Waits for Simon' not in rows()['work-ask-a-1']['next'],
+          f"a merge he gave is asked for no more: {rows()['work-ask-a-1']['next']}")
+    before = len(list(ob.store_rows(root)))
+    ob.store_add(root, dict(t='block', id='work-ask-d-1', ts=at + 3 * day, evidence='a new one is being built', reason='a new one is being built', until=at + 9 * day))
+    told(at + 3 * day + 60)
+    check(rows()['work-ask-d-1'].get('quiet_until') == at + 9 * day and not [r for r in list(ob.store_rows(root))[before + 1:] if r['t'] == 'block'], 'each is woken once, and a new date of its lead stands')
+
+
 real = ob.dropped_parts
 forward_list_contract()
 put_off_contract()
@@ -5133,6 +5182,7 @@ dated_rows_and_holds_contract()
 program_rows_contract()
 no_lead_contract()
 findings_contract()
+carried_by_contract()
 
 print("\n".join("FAIL " + f for f in FAILS) or f"obligations: PASS ({CHECKS} checks)")
 sys.exit(1 if FAILS else 0)

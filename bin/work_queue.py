@@ -4637,7 +4637,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
             continue
         offer('ob/' + str(o['id']), 'ob ' + str(o['id']),
               ask_watch.ask_brief(o),
-              str(o.get('item', '')).replace(obligations.merge_commit(o), '') + '/' + str(o.get('next', '')), constraints, owner)
+              str(o.get('item', '')).replace(o.get('extra') or obligations.merge_commit(o), '') + '/' + str(o.get('next', '')), constraints, owner)
     # Native active and human holds apply equally to matching previously parked PR rows.
     held_numbers = human_prs | set(sources)
     eligible = [r for r in eligible if r.get('source_id') or
