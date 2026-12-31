@@ -1483,11 +1483,8 @@ waits on a terminal. A space on another machine carries the machine prefix (`<ma
   independent; a later job on the same PR (merge-main, gate, restamp, screenshots, a fix round) goes to
   that PR's worker or a fresh one by § One isolated worker per deliverable's resume table. Name each
   worker for its PR or branch (`pr1931-gate`).
-  DON'T name a worker for a kind of work (`main-merges`, `gates`), and DON'T `hc send` a job for a
-  second PR into a worker holding another: it runs them one after another and carries every earlier
-  job's history into each request. WHY: one job per ephemeral worker is the Kubernetes Job and GitHub
-  ephemeral-runner model (below), and a fresh context per independent task is what Claude Code and
-  Codex subagents give (§ One isolated worker per deliverable).
+  DON'T name a worker for a kind of work (`main-merges`, `gates`). WHY: one job per ephemeral worker is the
+  Kubernetes Job and GitHub ephemeral-runner model (below).
   DON'T keep a standing coordinator worker on a remote machine to spawn the per-PR children: launch each
   PR's worker through `worker_launch.py` with `--on` omitted, and let the remote queue's
   self-claim cover the time the main machine is away (§ Place tasks across machines). WHY: a coordinator
@@ -2478,22 +2475,21 @@ are never named. TEST: no queue row sits `running` behind a worker silent for ov
 ## One isolated worker per deliverable; fix rounds go back to the same worker
 
 DO give each independent deliverable (one PR each) its own worker in its own isolated worktree,
-dispatched in parallel on the mid tier. The orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
+dispatched in parallel on the mid tier. A worker or helper does one job, fix rounds
+included, and ends: anything else goes to a fresh one with the report and the brief, though a question about
+its finished job may go to it. Claude workers compact at 250k (`bin/worker_launch.py`), leads don't. The
+orchestrator edits no product code (one exception: § Orchestrate from the top, live-walk draft fix). After every hand-back
 it checks on disk: the branch head equals the reported sha, `git status` is clean, and
 `git diff <base>...<head>` touches only the owned files. Then it builds and captures the real screen
 itself with the committed harness. It removes each worker's worktree and merged ref once that PR lands or is dropped
 (`references/dev-server-hygiene.md` § Track what you started).
 DO send fixes as one numbered round to the SAME worker, resumed with its context (Claude Code:
 `SendMessage` to its agent id). Each item cites `file:line` and states the expected result.
-DON'T start a fresh worker for a fix round the resume table below sends to the same worker: it re-reads
-everything and drops the decisions already made.
 
-**Resume or start fresh: decide each follow-up by this table, top row first.** Simon interleaves
-follow-ups on old tasks with new work, so this runs on every follow-up, mid-run ones too.
+**Resume or start fresh: decide each follow-up on the same job by this table, top row first**, mid-run ones too.
 
 | Follow-up | Do | Why it wins on `KPIS.md` |
 |---|---|---|
-| Another deliverable (another PR, ticket or job) | fresh worker, its own brief | quality: no earlier job's history in its context; speed: runs beside the others instead of after them |
 | Same deliverable; worker at 200k tokens or over, compacted, or a report already lost | fresh worker + handoff file | quality: recall falls as context grows, and a compaction summary already dropped detail |
 | Same deliverable; worker idle past its prompt-cache lifetime and at 100k tokens or over | fresh worker + handoff file | speed: a cold resume re-sends the whole history uncached; the handoff file is a few thousand tokens |
 | Same deliverable, any other case | resume the same worker | quality: keeps the decisions it made; speed: no re-discovery, warm cache |
@@ -2528,7 +2524,7 @@ the new follow-up; it reads the file and the branch, never the old transcript. W
 <path>` for a remote worker) instead of resuming the worker to ask. WHY: subagents "store their work in
 external systems, then pass lightweight references back" (same research post); the file survives a
 resume, a compaction and the worktree's removal.
-TEST: no resumed worker is at 200k tokens or over or receives a second deliverable; every fresh
+TEST: no resumed worker is at 200k tokens or over or receives a second job; every fresh
 worker for an existing deliverable was briefed with its handoff file; every report the orchestrator acts
 on traces to a delivered message or the file (the fix for a resumed attribution subagent past 900k
 tokens and 600 tool calls whose reports stopped arriving).
@@ -2614,8 +2610,9 @@ the verification half if it was the part that died.
 
 ### What goes up
 
-A message to whoever is above goes at once and whole: no window, no label, no length limit. WHY: from 25 to 30 Dec 2026 routine reports
-waited for three windows a day, and one correction reached the Orchestrator 15 hours late.
-Say what you saw yourself and which check still runs that could change it. Several small results in one message cost the reader one turn.
+A message to whoever is above goes whole: no label, no length limit. When it goes: `rules/process.md` § Tell the
+live session your change affects; a correction goes at once, and the rest waits because each message wakes the
+reader's whole chat. No program holds any back: report windows once delayed a correction 15 hours.
+Say what you saw yourself and which check still runs that could change it.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.

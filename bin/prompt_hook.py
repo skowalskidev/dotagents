@@ -31,13 +31,17 @@ SAVE_PATIENCE = 2
 # (code.claude.com/docs/en/hooks); the config change notice takes only what the other contexts leave.
 CONTEXT_ROOM = 9500
 AFTER_READY = 1500  # of it, for what dispatch adds behind the saved bundle: a quota notice, the day's line, the reply shape
+AGENT_PASS_S = 300  # agents' and jobs' messages: one pass in this time for each login
+
+
+def _base():
+    return Path(os.environ.get("AGENT_PROMPT_STATE", str(Path.home() / ".agents/state/prompt-hooks")))
 
 
 def _directory(producer, payload, create=True):
     identity = json.dumps([str(Path(payload.get("cwd") or os.getcwd()).resolve()),
                            str(payload.get("session_id") or ""), producer])
-    base = Path(os.environ.get("AGENT_PROMPT_STATE", str(Path.home() / ".agents/state/prompt-hooks")))
-    directory = base / hashlib.sha256(identity.encode()).hexdigest()
+    directory = _base() / hashlib.sha256(identity.encode()).hexdigest()
     if create:
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     return directory
@@ -182,6 +186,22 @@ def _apart(argv):
     return host_platform.apart(argv)
 
 
+def _slot(directory):
+    """One of the machine's two refresh slots, held, or None."""
+    return next((held for i in range(2) if (held := _locked(directory.parent / ('slot-' + str(i)))) is not None), None)
+
+
+def _room(payload):
+    """Whether a refresh of this chat could start now."""
+    directory = _directory('advisory-bundle', payload)
+    own = _locked(directory / 'worker.lock')
+    slot = None if own is None else _slot(directory)
+    for fd in (own, slot):
+        if fd is not None:
+            os.close(fd)
+    return slot is not None
+
+
 def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=None, *, coalesce=True):
     """Return ready context, start at most one refresh for this session/producer.
 
@@ -199,7 +219,7 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
             return ready
         # Backpressure belongs to this one-shot dispatcher, not a new machine
         # capacity policy. At most two maintenance passes start across sessions.
-        slot = next((held for i in range(2) if (held := _locked(directory.parent / ('slot-' + str(i)))) is not None), None)
+        slot = _slot(directory)
         if slot is None:
             os.close(fd)
             return ready
@@ -365,7 +385,7 @@ def publish_first_worker_prompt(payload):
         return
     try:
         launch_id, digest = expected.split(':')
-        base = Path(os.environ.get('AGENT_PROMPT_STATE', str(Path.home() / '.agents/state/prompt-hooks')))
+        base = _base()
         marker = base / ('first-task-' + launch_id)
         if marker.exists():
             return
@@ -457,6 +477,66 @@ def answered(payload, output, late):
         pass
 
 
+def his(payload):
+    """Whether he typed this message, as bin/typed_messages.py tells it; a worker's brief, a report, a job's wake are not his."""
+    try:
+        import typed_messages
+    except ImportError:  # a partial fixture install
+        return True
+    prompt = str(payload.get('prompt') or '')
+    return (os.environ.get('AGENT_DELEGATED_WORKER') != '1' and not typed_messages.headless() and not prompt.startswith('SESSION WAKE [')
+            and bool(typed_messages.own_text(prompt).strip()))
+
+
+def full_pass(payload, receipt=None):
+    stage_ready('advisory-bundle', payload, deferred_context(
+        'advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30, after_save_argv=receipt))
+
+
+def background_pass(payload, receipt=None):
+    """His message starts its pass at once; agents' and jobs' share one."""
+    if his(payload):
+        return full_pass(payload, receipt)
+    agents_pass(payload, receipt)
+
+
+def agents_pass(payload, receipt=None):
+    """One pass in AGENT_PASS_S for the agents' and jobs' messages of one login: a pass does nothing for another login's rows. A message
+    that comes sooner, or finds no room, starts none, and only what acts on the message itself runs."""
+    base = _base()
+    base.mkdir(mode=0o700, parents=True, exist_ok=True)
+    login = os.environ.get('CLAUDE_CONFIG_DIR') or os.environ.get('CODEX_HOME') or ''
+    started = base / ('agents-started-' + hashlib.sha256(login.encode()).hexdigest()[:12])
+    fd, due = _locked(base / 'agents.lock', patience=SAVE_PATIENCE), False
+    if fd is not None:
+        try:
+            due = (not started.exists() or time.time() - started.stat().st_mtime >= AGENT_PASS_S) and _room(payload)
+            if due:
+                started.touch()
+        finally:
+            os.close(fd)  # before the pass forks: it would hold the lock as long as it runs
+    full_pass(payload, receipt) if due else on_the_message(payload, receipt)
+
+
+def on_the_message(payload, receipt=None):
+    """What acts on this very message can't wait for a pass."""
+    import agent_roles
+    import obligations
+    agent_roles.role_hook(payload)  # a role's skill named in it
+    obligations.left_prompts()  # his words whose hook or reader was ended are taken up at every message
+    prompt, names = str(payload.get('prompt') or ''), []
+    if prompt.startswith('SESSION WAKE [') or obligations.handoffs(prompt):  # a worker's report or a wake moves the queue
+        names.append('work_queue.py hook')
+    if os.environ.get('AGENT_DELEGATED_WORKER') == '1':  # its brief is noted as a chat with nothing to learn from
+        names.append('task-intake.sh')
+    for handler in (h for h in catalog() if any(name in h['command'] for name in names)):
+        stage_ready('advisory-bundle', payload, run(['/bin/bash', '-c', handler['command']], json.dumps(payload).encode(),
+                                                    SLOWED * 8, background=True).decode())
+    if receipt:  # in its own process with its own limit, as after a pass
+        run(receipt, json.dumps({key: payload.get(key) for key in ('session_id', 'hook_event_name', 'transcript_path')}).encode(),
+            budget=2, background=True)
+
+
 def dispatch(payload, hand_over=lambda payload, output, late: None):
     """What the answer needs first; then, behind the turn, what only has to be written down. One interpreter replaces sixteen cold starts."""
     started = time.monotonic()
@@ -523,8 +603,7 @@ def dispatch(payload, hand_over=lambda payload, output, late: None):
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1' and os.environ.get('AGENT_CLAUDE_FIRST_TASK'):
         receipt = [sys.executable, __file__, 'first-task-receipt']
     ready = take_ready('advisory-bundle', payload, max(0, CONTEXT_ROOM - AFTER_READY - len('\n\n'.join(contexts))))
-    behind.append(lambda: stage_ready('advisory-bundle', payload, deferred_context(
-        'advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30, after_save_argv=receipt)))
+    behind.append(lambda: background_pass(payload, receipt))
     if os.environ.get('AGENT_DELEGATED_WORKER') != '1' and (Path(__file__).resolve().parent / 'decision_ledger.py').exists():
         behind.append(lambda: read_orders(payload))
     if ready:
