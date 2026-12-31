@@ -417,6 +417,13 @@ class ParkWithItem(unittest.TestCase):
             rows, kept = park.candidates(terms, details, (set(), set()), [], NOW, 30)
         self.assertEqual([r['address'] for r in rows], ['t2'])
 
+    def test_a_pass_reads_the_programs_once_for_all_chats(self):
+        table = '\n'.join('%d %d' % pair for pair in ((10, 1), (11, 10), (12, 11), (20, 1), (21, 20), (os.getpid(), 12)))
+        with mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(stdout=table)) as ps, mock.patch.object(park, 'PARENTS', [-60.0, {}]):
+            self.assertEqual([sorted(park.descendants(pid)) for pid in (11, 20, 30)], [sorted([12, os.getpid()]), [21], []])
+            self.assertEqual(park.ancestors(os.getpid()), [12, 11, 10, 1])
+        ps.assert_called_once()
+
     def test_lowest_queue_priority_is_parked_first_then_longest_idle(self):
         terms = [term('t2'), term('t3'), term('t4')]
         details = {'t2': detail('t2', 300, 20), 't3': detail('t3', 60, 30), 't4': detail('t4', 90, 40)}
