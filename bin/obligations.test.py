@@ -4353,10 +4353,10 @@ def promise_records_contract():
     # 31 Dec 2026: the Mac restarted, every chat was gone, and 834 asks he typed days before were told as new, again every two hours.
     root, typed = fresh(), []
     ob.store_add(root, dict(t='open', id='typed', source='request', owner='t99', item='the export page is slow', next=ob.TYPED_NEXT, ts=at - 48 * H))
-    ob.store_add(root, dict(t='open', id='told', source='handoff', owner='t99', item='read the import report', next='read it', ts=at - 9 * H))
+    ob.store_add(root, dict(t='open', id='told', source='handoff', owner='t99', item='read the import report', next='read it', ts=at - 9 * H, due=at + 99 * H))
     ob.store_add(root, dict(t='typed-list', ts=at - H, count=1))
     check(len(alerts(root, at - 3 * H, [*fleet, term('t99', 't1')])) == 1, 'its lead hears of the overdue one')
-    ob.store_add(root, dict(t='open', id='new', source='handoff', owner='t99', item='read the sales report', next='read it', ts=at - 2 * H))
+    ob.store_add(root, dict(t='open', id='new', source='handoff', owner='t99', item='read the sales report', next='read it', ts=at - 2 * H, due=at + 99 * H))
     sent = alerts(root, at, fleet)
     rows = stored(root)
     check([(rows[i]['owner'], rows[i]['since']) for i in ('typed', 'told', 'new')] == [('orchestrator', at - n * H) for n in (48, 9, 2)], f'a new owner, and as old as before: {rows}')
