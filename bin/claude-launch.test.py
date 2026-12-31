@@ -399,7 +399,8 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(settings['skillOverrides']['auto-mode-setup'], 'off')
             if files:
                 self.assertEqual(settings, {**baseline, 'skillOverrides': {
-                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'}})
+                    'auto-mode-setup': 'off', 'machine': 'name-only', 'caller': 'off'},
+                    'deniedMcpServers': [{'serverName': name} for name in launcher.UNUSED_CONNECTORS]})
         self.assertEqual(json.loads(machine.read_text()), baseline)
 
     def test_a_launcher_asks_the_databases_for_all_as_long_as_it_lives_and_no_longer(self):
