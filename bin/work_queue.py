@@ -1570,9 +1570,10 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 PROMPT_BUDGET_S = 5.0
 LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
-PR_LAST_S = 180         # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s (31 Dec 2026)
 PR_UNREAD = 'fresh project PR read unavailable'
 PR_CACHE_TTL_S = 300    # one gh read per repo per 5 minutes, success or failure, across every hook and check
+PR_LAST_S = PR_CACHE_TTL_S  # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s, and
+#                             with 180 s every second pass waited again, as they come three minutes apart (31 Dec 2026)
 
 
 def log_line(text):
