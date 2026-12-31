@@ -1136,6 +1136,21 @@ patch.object(r, "arrived", return_value=False), patch("config_home.is_home", ret
                 look(10000 + r.LEAD_AWAY_S + 1)
                 self.assertEqual(words()[3:], [("t17y", "four")], "nobody for ten minutes: the Orchestrator of its profile")
 
+    def test_a_message_read_before_its_senders_mark_still_names_the_sender(self):
+        """31 Dec 2026, two workers wrote within a second: the read at the first mark found both, and the second had no address to answer to."""
+        with tempfile.TemporaryDirectory() as folder:
+            info = lambda name, at: dict(address="box/" + name, state="live", name="w-" + name, labels={"report.lost": "1", "report.stored": "1", "report.at": at})  # noqa: E731
+            rows = {"t10": dict(address="t10", state="live", status=dict(state="idle"))}
+            sent, self.area_lead = self.fleet_of(folder, rows), ""
+            self.stored = {name: dict(id=name, role="checks", sender=name + " on box", body="by " + name, at=1000) for name in ("t2", "t3")}
+            for marked in (("t2",), ("t3",)):
+                with patch.object(r, "labelled", return_value=[("box/" + n, info(n, "1"), info(n, "1")["labels"]) for n in marked]):
+                    r.relay_lost(1001)
+            self.area_lead = "t10"
+            with patch.object(r, "labelled", return_value=[]):
+                r.relay_lost(1010)
+            self.assertEqual([("`hc send box/%s`" % n in text) for n, (_, text) in zip(("t2", "t3"), sent)], [True, True], sent)
+
     def test_a_message_the_database_did_not_answer_for_keeps_its_mark(self):
         with tempfile.TemporaryDirectory() as folder:
             info = dict(address="box/t2", state="live", labels={"report.lost": "1", "report.stored": "1", "report.at": "1"})
