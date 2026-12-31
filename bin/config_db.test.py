@@ -69,6 +69,8 @@ class OneLine(unittest.TestCase):
 import sys, time
 for line in iter(sys.stdin.readline, ""):
     word, _, rest = line.strip().rstrip(";").partition(" ")
+    if not word:
+        continue
     if word == "fail":
         print("ERROR:  22012: division by zero\\nLOCATION:  int4div, int.c:1", file=sys.stderr)
         sys.exit(3)
@@ -439,6 +441,7 @@ class Real(unittest.TestCase):
         self.sql(f"update config.task set title = 'again' where id = '{one}'")
         away = {}
         with line.db.one_line():
+            self.assertEqual(db.query("personal", db.login_for("personal"), "select 1 -- why"), 1)
             line.turn(away, time.time())
             before = questions()
             self.assertEqual((read(), questions()), (["again", "two"], before), "confirmed by the program that asks for all")

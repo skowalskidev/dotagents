@@ -32,7 +32,8 @@ pooler's too. Its month starts on the day the organization was made; the dashboa
   connections that stay open: `bin/config_db_line.py`, a thread of a program that lives on anyway, the first one by a lock. On the home
   machine that is the fleet watch, on the others a chat's launcher. The others read the copies it leaves, none older than 20 s, and the
   list never one from before a write of this machine. With the line hung, cut or gone each asks for itself, so no old hold passes for a
-  current one. Start no program for it.
+  current one. Start no program for it. Codex's launcher hands over to Codex and is gone, so a machine with Codex workers alone has no such
+  program.
 - A read brings what is new: a row of an item that this machine holds at the same revision comes without its body.
 - A list that is asked for often and seldom changes comes through `if_changed` in `bin/config_db.py`: the database makes it at each call and
   sends only the rows whose fingerprint this machine's copy does not have, and the order, much as
