@@ -122,12 +122,13 @@ def admission_findings(at=None):
 
 
 def link_findings():
-    """The machines whose key nobody can open now or after the next restart (bin/tab_resume.py), after another try to log in where only that
-    was missing. It is read on this Mac alone, so a machine that rests on his order is named too: that costs it nothing."""
+    """The machines whose key only he can open, now or after the next restart (bin/tab_resume.py; it also brings a machine back, every five minutes).
+    It is read on this Mac alone, so a machine that rests on his order is named too: that costs it nothing. One whose key could not be read now
+    stays as it was: that is no finding, and no end of one."""
     try:
         import tab_resume
-        waits = tab_resume.shut(ahead=True)
-        tab_resume.links()
+        waits, unseen = tab_resume.shut(ahead=True)
+        waits = {**{name: why for name, why in tab_resume.asked().items() if name in unseen}, **waits}
     except Exception as exc:  # noqa: BLE001
         return [{'machine': 'fleet', 'kind': 'unknown-links', 'evidence': type(exc).__name__}]
     return [{'machine': name, 'kind': 'locked-key', 'evidence': why} for name, why in sorted(waits.items())]
@@ -300,10 +301,9 @@ def run_check(root, owner='', cleanup=False):
         except BlockingIOError:
             return {'skipped': 'another health pass is running'}
         previous = read_json(store / 'latest.json', {})
-        away = link_findings()  # before the reading: a machine that is logged in again is measured in this pass
         rows = status.fleet(previous)
         status.save(rows)
-        observed = away + findings(rows, previous) + admission_findings()
+        observed = link_findings() + findings(rows, previous) + admission_findings()
         record_docker_firewall(rows)
         issues, suppressed = reviewed_findings(rows, observed, read_json(store / 'reviews.json', {}))
         cleanup_result = cleanup_machines(rows) if cleanup else 'not requested'
