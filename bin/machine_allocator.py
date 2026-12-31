@@ -132,6 +132,7 @@ DEDICATED_HEAVY_JOB_GIB = 2.5
 # server can start it now.
 KEPT_FOR_HIM = 'kept for Simon and for work that needs a Mac'
 BIG_ON_WEAK = 2         # a big job counts as twice as long on a weak machine: 7 kernel out-of-memory kills there on 22 Dec 2026
+PLAN_WORTH = 2          # a start waits up to twice as long for the plan with more left; past that, a machine without room is no gain
 STRONG_STRENGTH = 0.5   # at least half the strongest eligible machine's cores-and-RAM score
 KINDS = {'general': None, 'ios': 'ios-simulator', 'android': 'android-emulator', 'web-e2e': 'headless-browser'}
 # A need the orchestrator can answer as a one-off read never pins a task to it: the worker runs the task and asks
@@ -2164,10 +2165,11 @@ def place(machines, loads, task, count=1, held=(), queue_row=None):
                         if task.get('boundary') in boundaries.own_login_classes():
                             return {}  # this task uses its own folder, not the default meter in the machine probe
                     return e[4].get('quota_plans') or {}
-                selected_plan = subscription_balance.placement_plan(provider, [plan_offer(e) for e in roomy])
-                matches = [e for e in roomy if selected_plan and subscription_balance.placement_matches(selected_plan, plan_offer(e))]
+                near = [e for e in roomy if seconds(e) <= PLAN_WORTH * soonest]
+                selected_plan = subscription_balance.placement_plan(provider, [plan_offer(e) for e in near])
+                matches = [e for e in near if selected_plan and subscription_balance.placement_matches(selected_plan, plan_offer(e))]
                 if matches:
-                    pick = matches  # all hard admission checks already passed; this plan gets every new start while it has room
+                    pick = matches  # the plan with more left until its reset gets every new start while one of its machines has room
                 else:
                     selected_plan = {}
             except Exception:

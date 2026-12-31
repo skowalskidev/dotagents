@@ -363,13 +363,25 @@ def place_worker_once(args, boundary):
         if getattr(args, 'job', None):
             task['size'] = args.job
         unavailable = []
-        for provider in providers:
+        wanted = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
+        among = [wanted] if wanted and override_reason(args, wanted) else machines
+        def on_offer(provider):
+            return (machine_allocator.place(among, loads, dict(task, agent=AGENT_KIND[provider]), held=machine_allocator._held(now_ts),
+                                            queue_row=constraints)['placements'] or [{}])[0].get('balance_plan') or {}
+        judged, left = False, list(providers)
+        while left:
+            provider = left.pop(0)
             task['agent'] = AGENT_KIND[provider]
             result = machine_allocator.place(machines, loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
             named = machine_allocator.machine_alias({'machines': machines}, getattr(args, 'placement_on', getattr(args, 'on', None)) or '')
             if not result['placements'] and named and (override_reason(args, named) or not any(
                     loads.get(m['name']) for m in machines if m is not named)):   # no other machine answers: the named one takes it
                 result = machine_allocator.place([named], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
+            if result['placements'] and left and not judged:
+                judged, better = True, by_offer(args, [provider, *left], on_offer)
+                if better[0] != provider:
+                    left = better
+                    continue
             if result['placements']:
                 pick = result['placements'][0]
                 requested = getattr(args, 'placement_on', getattr(args, 'on', None))
@@ -541,6 +553,17 @@ def balance_why(provider, selected_plan=None):
     except Exception:  # noqa: BLE001 - the figure is a word in a record, never a reason to stop a start
         used, asked, assumed = None, False, False
     return 'first in the balance' + (' and asked for first' if asked else '') + ('' if used is None else ': %d%% used' % used) + (' (assumed)' if assumed else '')
+
+
+def by_offer(args, providers, on_offer):
+    """The balance's order as a pair with the machine: judged by the plan each provider would really start on, where there is room now."""
+    if not str(getattr(args, 'provider_why', '') or '').startswith('first in the balance'):
+        return providers
+    try:
+        import subscription_balance
+        return subscription_balance.order_offers(providers, {p: on_offer(p) for p in providers})
+    except Exception:  # noqa: BLE001 - the order as it is still starts the worker
+        return providers
 
 
 def choose(brief='', required=None, required_why='', role=None, provider=None, his_words=''):

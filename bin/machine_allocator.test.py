@@ -4710,6 +4710,49 @@ class QuotaPlanPlacement(unittest.TestCase):
         self.assertEqual((code,pick['name'],pick['balance_plan']['organization']),(0,'spare','org-b'))
         self.assertEqual(reserve.call_args.args[2]['balance_plan']['organization'],'org-b')
 
+    def test_a_plan_with_more_left_waits_for_no_full_machine(self):
+        """31 Dec 2026, 09:51, the machine readings of that minute: the one with the emptier plan had 11.7 programs a core and would have been
+        done after 1,900 seconds, the other one after 300."""
+        full=dict(self.loads['spare'], cpu_idle_percent=0, load_per_core=11.7, load5_per_core=12.0)
+        self.assertEqual(alloc.place(self.fleet,dict(self.loads,spare=full),task())['placements'][0]['name'],'fast')
+        # Both full, about equally soon: the plan decides again.
+        both={name:dict(load,cpu_idle_percent=0,load_per_core=2.0,load5_per_core=2.0) for name,load in self.loads.items()}
+        self.fast['audit']['hardware']['cores']=4
+        self.assertEqual(alloc.place(self.fleet,both,task())['placements'][0]['name'],'spare')
+
+    def test_the_provider_is_judged_by_the_plan_of_the_machine_that_has_room(self):
+        """The same minute: Claude led by its emptier plan on the full machine, so the start took the other Claude plan, close to its stop, and Codex
+        with more left stood unused. The plan numbers here are made up."""
+        import worker_launch
+        both=[WORK_CLAUDE,dict(agent='codex',boundary='work')]
+        for box in self.fleet:
+            box['subscriptions']=both
+        codex=dict(provider='openai',plan='Pro',account='',organization='')
+        self.subs.append(codex)
+        for load in self.loads.values():
+            load['quota_plans'][self.sb.plan_id(codex)]=dict(provider='openai',account='',organization='',read_at=self.at,source='live',
+                windows={'primary':dict(pct=70,resets_at=self.at+96*3600,window_minutes=10080)})
+        self.loads['fast']['quota_plans'][self.sb.plan_id(self.subs[0])]['windows']['seven_day'].update(pct=92,resets_at=self.at+40*3600)
+        def start(why='first in the balance: most left', on=None, reason=None, prefer=None):
+            request=argparse.Namespace(name='pair',brief='Fix the parser.',needs='any',priority='normal',job='small',role='worker',label=None,on=on,
+                                       reason=reason,provider_why=why)
+            with tempfile.TemporaryDirectory() as temp, mock.patch.object(worker_launch,'machine_allocator',alloc), \
+                    mock.patch.object(worker_launch,'provider_choice',return_value=['anthropic','openai']), \
+                    mock.patch.object(worker_launch,'record',return_value=True), mock.patch.object(self.sb,'preferred',return_value=prefer or {}), \
+                    mock.patch.object(alloc,'read_registry',return_value={'machines':self.fleet}), \
+                    mock.patch.object(alloc,'reservations_path',return_value=Path(temp)/'reservations.json'), \
+                    mock.patch.object(alloc,'live_loads',return_value=(self.loads,[])), mock.patch.object(alloc,'apply_reservations'), \
+                    mock.patch.object(alloc,'read_parked',return_value=[]), mock.patch.object(alloc,'_held',return_value=[]), \
+                    mock.patch.object(alloc,'reserve'):
+                pick=worker_launch.place_worker_once(request,'work')[1]
+            return pick['name'],request.placed_provider
+        self.assertEqual(start(),('spare','anthropic'),'room there: the plan with most left, on its machine')
+        self.loads['spare'].update(cpu_idle_percent=0,load_per_core=11.7,load5_per_core=12.0)
+        self.assertEqual(start(),('fast','openai'))
+        self.assertEqual(start(prefer=dict(provider='anthropic')),('fast','anthropic'),'his word for a provider stays first')
+        self.assertEqual(start(why='his words'),('fast','anthropic'),'an order that is no answer of the balance stays')
+        self.assertEqual(start(on='spare',reason='capacity: its plan has more left'),('spare','anthropic'),'a named machine is judged by its own plan')
+
     def test_an_unknown_or_wrong_organization_never_claims_the_winning_plan(self):
         offered=next(iter(self.loads['spare']['quota_plans'].values()))
         offered['organization']='org-a'
