@@ -1210,12 +1210,15 @@ def docker_sweep(swept: str, dry: bool, now: float, gone: list = ()) -> dict:
       - at most every 6 h, and only when the daemon already runs: unused ANONYMOUS volumes (`docker volume prune -f`; never `-a`), build
         cache unused for 7 days, and images no sweep saw in use for 7 days (images_read), except the current stack image set (the newest
         tag per `supabase/*` or `public.ecr.aws/supabase/*` repository); an image any container uses is never removed.
-    Never `system prune -a --volumes`, never a named volume of a live folder."""
+    Never `system prune -a --volumes`, never a named volume of a live folder. Nothing at all while docker.stamp lies in the future."""
+    stamp = STATE / "docker.stamp"
+    with contextlib.suppress(OSError):
+        if stamp.stat().st_mtime > now + 60:  # `touch -t <when>` on it holds all of this until then
+            return {"skipped": "on hold until " + time.strftime("%d %b %H:%M", time.localtime(stamp.stat().st_mtime))}
     if docker("info", "--format", "{{.ServerVersion}}", timeout=5)[0]:
         return {"skipped": "Docker daemon not running"}
     out = {"stack_volumes": stack_volumes(swept, dry, gone)}
     read = images_read(now) if dry else images_noted(time.time())
-    stamp = STATE / "docker.stamp"
     try:
         if not dry and now - stamp.stat().st_mtime < DOCKER_EVERY_S:
             return {**out, "skipped": "ran in the last 6 h"}
