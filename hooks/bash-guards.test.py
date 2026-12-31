@@ -215,6 +215,13 @@ class Runner(unittest.TestCase):
 GOOD = 17  # the guards beside the faulty one
 
 
+def temp_folders(home):
+    """TMPDIR as it can be: missing, without write rights, not set."""
+    closed = home / "closed"
+    closed.mkdir(mode=0o500)
+    return [str(home / "gone"), str(closed), ""]
+
+
 class FaultyGuards(unittest.TestCase):
     """One planted faulty guard among good ones, each time through the real entry, hooks/bash-guards.sh."""
 
@@ -229,7 +236,7 @@ class FaultyGuards(unittest.TestCase):
         for name in ("bash-guards.sh", "bash-guards.py"):
             shutil.copy(HERE / name, self.root / "hooks" / name)
 
-    def ask(self, faulty="", limit=2, last=DENY % "the last one refuses", strict=""):
+    def ask(self, faulty="", limit=2, last=DENY % "the last one refuses", strict="", **env):
         """The faulty guard runs first, the refusing one last, and each good one leaves a mark that it answered."""
         head = "#!/usr/bin/env python3\nimport builtins, json, os, signal, sys, time\n"
         mark = f"open({str(self.home)!r} + '/ran-' + os.path.basename(__file__), 'w').write(json.dumps(" \
@@ -245,7 +252,7 @@ class FaultyGuards(unittest.TestCase):
         began = time.monotonic()
         self.done = subprocess.run([str(self.root / "hooks/bash-guards.sh")], input=json.dumps(dict(session_id="s", tool_input={"command": "ls"})),
                                    text=True, capture_output=True, cwd=self.home, timeout=85,
-                                   env={**os.environ, "HOME": str(self.home), "AGENT_BASH_GUARDS_STRICT": strict})
+                                   env={**os.environ, "HOME": str(self.home), "AGENT_BASH_GUARDS_STRICT": strict, **env})
         self.took = time.monotonic() - began
         self.saw = [json.loads(p.read_text()) for p in sorted(self.home.glob("ran-*"))]
         return json.loads(self.done.stdout or "{}").get("hookSpecificOutput", {})
@@ -305,6 +312,17 @@ class FaultyGuards(unittest.TestCase):
         runner.write_text(whole)
         self.ask("", last="")
         self.assertIn('"kind": "hook_ok", "component": "hooks/bash-guards.py"', self.log.read_text())
+
+    def test_3_a_temp_folder_that_cannot_be_written_switches_no_guard_off(self):
+        folders = temp_folders(self.home)
+        for folder in folders:
+            self.still_refused(self.ask(TMPDIR=folder))
+            self.assertEqual((self.done.returncode, self.done.stderr, self.log.exists()), (0, "", False), "the runner itself answers")
+        (self.root / "hooks/bash-guards.py").unlink()
+        for folder in folders:
+            self.still_refused(self.ask(TMPDIR=folder))
+            self.assertNotIn("permissionDecision", self.ask(last="", TMPDIR=folder))
+            self.assertEqual(self.done.returncode, 0, self.done.stderr)
 
     def test_3_a_guard_that_hangs_after_the_runner_broke_gets_the_time_that_is_left(self):
         (self.root / "hooks/bash-guards.py").unlink()
@@ -559,8 +577,11 @@ class Wiring(unittest.TestCase):
                                       capture_output=True, timeout=60)
                 self.assertEqual((done.returncode, done.stderr), (0, ""))
                 return json.loads(done.stdout or "{}").get("hookSpecificOutput", {})
-            self.assertEqual(said("ls -la"), {})
-            self.assertEqual(said("pkill node")["permissionDecision"], "deny")
+            for folder in temp_folders(Path(home)):  # 31 Dec 2026: with a missing one every command passed
+                env.pop("TMPDIR", None)
+                env.update({"TMPDIR": folder} if folder else {})
+                self.assertEqual(said("ls -la"), {}, folder)
+                self.assertEqual(said("pkill node")["permissionDecision"], "deny", folder)
             both = said("pkill node; gh auth token")["permissionDecisionReason"]
             self.assertIn("pattern kill", both)
             self.assertIn("credential value", both)
