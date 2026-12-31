@@ -79,6 +79,7 @@ import obligations  # noqa: E402
 import orchestrator_log  # noqa: E402
 import quota_resume  # noqa: E402
 import record_sync  # noqa: E402
+import transcript_index  # noqa: E402
 import typed_messages  # noqa: E402
 from config_events import scrub  # noqa: E402
 from data_broker import only_sign_in_code, without_sign_in_codes  # noqa: E402
@@ -1523,7 +1524,8 @@ def told_before(entry, m):
 
 def sends_since(since):
     """{digest: [(when, chat)]} of what every chat on this machine sent into another terminal since then, its subagents' included:
-    an unlabelled send arrives as words he typed, and only the sender's chat says otherwise."""
+    an unlabelled send arrives as words he typed, and only the sender's chat says otherwise. Each chat is read from its end: whole, two of
+    900 MB took 30 s, and the prompt's background program was stopped there with all its notes (31 Dec 2026)."""
     out = {}
     for home in [PROJECTS, *other_logins()]:
         for path in [*home.glob("*/*.jsonl"), *home.glob("*/*/subagents/*.jsonl")]:
@@ -1531,14 +1533,13 @@ def sends_since(since):
             try:
                 if path.stat().st_mtime < since:
                     continue
-                with open(path, "rb") as f:
-                    for line in f:
-                        if b"hc send" not in line or b'"tool_use"' not in line:
-                            continue
-                        row = record_sync.row_of(line.decode("utf-8", "replace"))
-                        for at, digest_ in sends_of(row) if row and row.get("type") == "assistant" else ():
-                            if at and at >= since:
-                                out.setdefault(digest_, []).append((at, sid))
+                for line in transcript_index.lines_since(path, since):
+                    if b"hc send" not in line or b'"tool_use"' not in line:
+                        continue
+                    row = record_sync.row_of(line.decode("utf-8", "replace"))
+                    for at, digest_ in sends_of(row) if row and row.get("type") == "assistant" else ():
+                        if at and at >= since:
+                            out.setdefault(digest_, []).append((at, sid))
             except OSError:
                 continue
     return out
