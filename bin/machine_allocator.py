@@ -3537,8 +3537,8 @@ def cmd_register(args):
                'boundary': args.boundary, 'subscriptions': subs,
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
                'state': 'setup', 'setup_reason': 'new machine', 'setup_since': time.time()}
-    # Re-registering refreshes metadata; it never silently drops a verified machine back into setup.
-    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since'):
+    # Re-registering refreshes metadata; it never silently drops a verified machine back into setup, nor the way it is reached.
+    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since', 'ssh_options'):
         if key in prior:
             machine[key] = prior[key]
     if machine['state'] == 'ready':
@@ -3548,6 +3548,12 @@ def cmd_register(args):
         machine['cpu_budget'] = args.cpu_budget
     if args.dedicated:
         machine['dedicated'] = True
+    if args.ssh_option:
+        try:  # an unknown or unsafe one is refused before anything is written
+            machine['ssh_options'] = {**machine.get('ssh_options', {}), **dict(pair.split('=', 1) for pair in args.ssh_option)}
+            ssh_argv(machine)
+        except ValueError as why:
+            raise SystemExit('register: --ssh-option: %s' % why)
     name, problem = herdr_name(machine, herdr_machines())
     if problem and name is None:
         raise SystemExit('register: ' + problem)
@@ -5088,6 +5094,8 @@ def main(argv=None):
                    'e.g. 0.5; see references/remote-machine-setup.md § CPU budget')
     p.add_argument('--dedicated', action='store_true', help='an agent/build box nobody works at: all its cores for each '
                    'build (references/dev-server-hygiene.md § Machine-wide capacity)')
+    p.add_argument('--ssh-option', action='append', metavar='KEY=VALUE', help='HostKeyAlias, UserKnownHostsFile, IdentityFile or Port, where no '
+                   'route in ~/.ssh/config has them; may repeat')
     p.set_defaults(fn=cmd_register)
     p = sub.add_parser('profile', help='update dedicated/CPU policy without resetting a registered machine')
     p.add_argument('--name', required=True)

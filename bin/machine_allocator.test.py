@@ -2411,6 +2411,23 @@ class SSHTransport(unittest.TestCase):
                 self.assertTrue(alloc.push_hold(box, {'priority': 'normal'}, run=run))
                 self.assertEqual(run.call_args.args[0][:-1], alloc.ssh_argv(box))
 
+    def test_registering_again_keeps_the_way_a_machine_is_reached(self):
+        """31 Dec 2026: a second `register` dropped a Mac's pinned host key, and only a hand edit of the file could set one."""
+        kept = {'machines': [dict(name='mini', ssh='u@mini', state='ready')]}
+        def register(*more):
+            with mock.patch.object(alloc, 'read_registry', side_effect=lambda: json.loads(json.dumps(kept))), mock.patch.object(alloc, 'audit'), \
+                    mock.patch.object(alloc, 'write_registry', side_effect=lambda data: kept.update(data)), \
+                    mock.patch.object(alloc, 'herdr_machines', return_value=[]), mock.patch.object(alloc, 'herdr_name', return_value=('mini', None)), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                alloc.main(['register', '--name', 'mini', '--ssh', 'u@mini', '--boundary', 'work', *more])
+            return kept['machines'][0].get('ssh_options')
+        self.assertEqual(register('--ssh-option', 'HostKeyAlias=mini', '--ssh-option', 'Port=2222'), {'HostKeyAlias': 'mini', 'Port': '2222'})
+        self.assertEqual(register('--ssh-option', 'Port=22'), {'HostKeyAlias': 'mini', 'Port': '22'})
+        for bad in ('ProxyCommand=sh', 'Port', 'UserKnownHostsFile=/no/such'):
+            with self.assertRaisesRegex(SystemExit, 'ssh-option'):
+                register('--ssh-option', bad)
+        self.assertEqual(register(), {'HostKeyAlias': 'mini', 'Port': '22'})
+
     def test_registry_cannot_inject_commands_or_weaken_host_key_policy(self):
         for options in ({'ProxyCommand':'sh -c bad'}, {'StrictHostKeyChecking':'no'},
                         {'BatchMode':'no'}, {'UserKnownHostsFile':'/dev/null'},

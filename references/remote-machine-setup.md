@@ -235,7 +235,7 @@ an agent to grant any other privileged operation.
 - **DO keep optional SSH transport settings in the private machine registry** as an `ssh_options`
   object when no approved `~/.ssh/config` route exists. `machine_allocator.ssh_argv` is the shared
   owner for allocator probes/holds, worker launches, config sync/evidence and cleanup transports.
-  It accepts only `HostKeyAlias`, `UserKnownHostsFile`, `IdentityFile` and `Port`; host-key checks,
+  `register --ssh-option KEY=VALUE` writes only `HostKeyAlias`, `UserKnownHostsFile`, `IdentityFile` and `Port`; host-key checks,
   BatchMode and timeouts remain mandatory. Use an absolute user-owned non-shared-writable regular
   trust file under the private `~/.config/agents/ssh/` directory, populated only from an already
   authenticated host key. Do not place durable trust in prunable state or encode options in the
