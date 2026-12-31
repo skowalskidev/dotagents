@@ -309,7 +309,7 @@ class Real(unittest.TestCase):
         self.assertEqual((read(), len(sizes())), (["two"], 3), "what another machine wrote is there at the next call")
         copies = list((self.state / "personal" / "answers").iterdir())
         self.assertEqual(([oct(c.stat().st_mode)[-3:] for c in copies]), ["600"], "all chats share one, and only this user reads it")
-        for broken in ("{", "[]", '{"mark": "x"}'):
+        for broken in ("{", "[]", '{"mark": "x"}', '["\\ud800", 3, null]'):
             copies[0].write_text(broken)
             self.assertEqual(read(), ["two"], broken)
         self.assertGreater(min(sizes()[3:]), 500, "a broken copy is read anew")
@@ -320,6 +320,50 @@ class Real(unittest.TestCase):
         self.connect(port=1)
         with self.assertRaises(priorities.db.Away):
             read()
+
+    def test_a_list_put_together_from_the_copy_is_the_one_read_whole(self):
+        """31 Dec 2026: each write to the list sent all of it again, 118 kB, 60 times in ten minutes."""
+        import priorities
+        login, real = db.login_for("personal"), db.query
+        whole = lambda: real("personal", login, "select coalesce(json_agg(r order by r.n), '[]') from config.task_ranked r;")  # noqa: E731
+
+        def read(who=login):
+            places, *rows = db.if_changed("personal", who, priorities.READ)
+            return [{**r, "facts_n": n, "n": at} for at, (r, n) in enumerate(zip(rows, places, strict=True), 1)]
+        ids = [self.good("do", "task_add", f'title=row {n} "ü" \\ ' + "x" * 300, "area=parts")["id"] for n in range(12)]
+        self.assertEqual(read(), whole())
+        self.assertGreater(db.reads("personal", 0)[-2][0], 10_000)
+        for what, change in (
+                ("a changed row", lambda: self.sql(f"update config.task set title = 'other' where id = '{ids[4]}'")),
+                ("a removed row", lambda: self.sql(f"delete from config.task where id = '{ids[7]}'")),
+                ("a new row", lambda: self.good("do", "task_add", "title=late", "area=parts")),
+                ("a moved place", lambda: priorities.call("personal", "task_place", {"rows": json.dumps([{"id": ids[9], "place": -1, "by": "move"}]), "words": "this first"}))):
+            change()
+            got, sent = read(), db.reads("personal", 0)[-1][0]
+            self.assertEqual(got, whole(), what)
+            self.assertLess(sent, 5000, what)
+        self.assertEqual(got[0]["id"], ids[9])
+        self.assertEqual(read(db.login_for("personal", "hook")), got, "another login has a copy of its own")
+        self.assertEqual(len(list((self.state / "personal" / "answers").iterdir())), 2)
+        asked = []
+
+        def mixed_up(*a):
+            asked.append(real(*a))
+            return {**asked[0], "rows": [*range(len(got) + 1)][::-1]} if len(asked) == 1 else asked[-1]
+        with mock.patch.object(db, "query", mixed_up):
+            self.assertEqual(read(), got, "what does not have the fingerprint of the whole list is read whole")
+        self.assertEqual(len(asked), 2)
+        other = []
+
+        def overtaken(*a):  # this reader has read the copy; before its question goes out the list changes and another one brings the new copy
+            if not other:
+                other.append(None)
+                self.sql(f"update config.task set title = 'newer' where id = '{ids[2]}'")
+                other.append(read())
+            return real(*a)
+        with mock.patch.object(db, "query", overtaken):
+            self.assertEqual(read(), other[1])
+        self.assertEqual(read(), whole())
 
     def test_ten_tasks_typed_in_a_minute_stand_in_order_and_start_once_their_lead_queued_them(self):
         """Simon, 31 Dec 2026: "so that I can just throw tasks at you and you [queue] them in the correct priority order". From his words over the

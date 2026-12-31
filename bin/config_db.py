@@ -317,20 +317,27 @@ def _fault(done):
 
 
 def if_changed(profile, login, sql):
-    """The answer to a question that is asked often and seldom has a new one, as a conditional read (ETag and If-None-Match in HTTP): the database
-    makes the whole answer at each call and sends it only when its fingerprint is not that of the copy here. All chats of a machine share the copy.
-    One that is missing or broken is read anew."""
-    place, mark, rows = private(waiting_room(profile), "answers") / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json", "", None
-    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
-        kept = json.loads(place.read_text(encoding="utf-8"))
-        mark, rows = str(kept["mark"]), kept["rows"]
-    got = query(profile, login, f"with answer as materialized (select ({sql.rstrip(';')})::text as whole) select json_build_object('mark', md5(whole), "
-                                f"'rows', case when md5(whole) <> {literal(mark)} then whole::json end) from answer;")
-    if got["mark"] == mark:
-        return rows
-    with contextlib.suppress(OSError):
-        atomic_file.write_text(place, json.dumps(got, ensure_ascii=False), mode=0o600)
-    return got["rows"]
+    """The list that answers a question which is asked often and seldom has a new answer, as a conditional read (ETag and If-None-Match in HTTP) of each
+    of its rows: the database makes the whole list at each call, but sends only the rows that are not in the copy here, and for the others their
+    place in it. All chats of a machine share the copy. The fingerprints of its rows are made from the copy itself, so what is missing or broken in
+    it comes anew; and each answer carries the one of the whole list: when what stands here in the end has another, all of it is read."""
+    place, held = private(waiting_room(profile), "answers") / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json", []
+    with contextlib.suppress(OSError, ValueError, TypeError):
+        held = [row for row in json.loads(place.read_text(encoding="utf-8")) if isinstance(row, str)]
+    mark = lambda text: hashlib.md5(text.encode(errors="surrogatepass")).hexdigest()  # noqa: E731
+    for known in (held, []):
+        got = query(profile, login, f"""with answer as materialized (select a::text as line, md5(a::text) as mark, n
+              from json_array_elements(({sql.rstrip(';')})::json) with ordinality as x(a, n)), held as (select string_to_array('{",".join(map(mark, known))}', ',') as marks)
+            select json_build_object('mark', (select md5(coalesce(string_agg(line, e'\\n' order by n), '')) from answer),
+              'rows', case when marks is distinct from (select array_agg(mark order by n) from answer) then
+                (select coalesce(json_agg(coalesce(to_json(array_position(marks, mark) - 1), to_json(line)) order by n), '[]') from answer) end) from held;""")
+        rows = known if got["rows"] is None else [known[row] if isinstance(row, int) else row for row in got["rows"]]
+        if mark("\n".join(rows)) == got["mark"]:
+            break
+    if rows != held:
+        with contextlib.suppress(OSError):
+            atomic_file.write_text(place, json.dumps(rows, ensure_ascii=False), mode=0o600)
+    return [json.loads(row) for row in rows]
 
 
 def name(text):
