@@ -5,6 +5,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -47,6 +48,12 @@ def test_a_named_machine_with_a_reason_overrides_only_the_platform_guess():
     check(worker_launch.platform_need(request(placement_needs='macos')) == 'macos', 'queue platform constraints were waived')
     check(worker_launch.override_reason(request(reason='just because'), dict(audit=dict(os='linux'))) is None,
           'an arbitrary reason bypassed the existing machine override check')
+    for os_name in ('linux', 'macos'):   # the refusal names every word that counts, and its example is one that works
+        there, said = dict(audit=dict(os=os_name)), worker_launch.reason_help(dict(audit=dict(os=os_name)))
+        example = re.search(r"--reason '([^']+)'", said)[1]
+        check(worker_launch.override_reason(request(reason=example), there) == example, 'the example of the refusal is refused: ' + said)
+        for word in worker_launch.REASON_WORDS + worker_launch.SYSTEM_WORDS[os_name]:
+            check(word in said and worker_launch.override_reason(request(reason='for its ' + word), there), 'not named or not accepted: ' + word)
     alloc = worker_launch.machine_allocator
     with tempfile.TemporaryDirectory() as raw, mock.patch.object(alloc, 'read_registry', return_value={'machines': []}), \
          mock.patch.object(alloc, 'reservations_path', return_value=Path(raw)/'slots'), \

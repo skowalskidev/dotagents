@@ -22,12 +22,14 @@ fallback, never a share. Explicit human orders, provider-bound work, capability 
 keep their existing owners. Ordinary starts recompute the order from the saved readings without a model call.
 DO retain the winning address and organization through new-worker placement. Among machines passing every
 existing admission check, prefer a fresh measured plan with spare capacity by the same weekly loss score.
-Give it every new start while it has room; use machine load to choose among its machines, then fall back when
-it cannot take the work. Explicit placement, platform needs, boundary, machine caps and soft stops
+Give it every new start while one of its machines has room: done there at most twice as late as on the soonest machine (`PLAN_WORTH`).
+Use machine load to choose among its machines, then fall back when it cannot take the work. Judge the providers by the plan each would
+start on in that moment, not by the best plan anywhere (`order_offers`). Explicit placement, platform needs, boundary, machine caps and soft stops
 retain their checks. A profile's own folder never borrows the default login's reading. Missing or stale plan
 identity supplies no preference. The existing launch login check verifies the selected organization again.
 TEST: `bin/machine_allocator.test.py` QuotaPlanPlacement covers a fuller plan on the faster machine beside
-a spare plan resetting tomorrow, fallback at capacity, short-window stops and boundaries.
+a spare plan resetting tomorrow, fallback at capacity, short-window stops, boundaries, a full machine with the better plan and the
+provider that is left then (the fix for a Claude start on a plan close to its stop while the emptier one was signed in on a full Mac, 2026-12-31).
 DO prefer spare weekly quota immediately when another usable plan is over 80% used. No near-tie hold applies
 there. Otherwise a near score tie may retain the current leader for at most five minutes after its actual change;
 a sure deadline wins an exact tie before larger spare quota, and short-window changes never supply weekly urgency.

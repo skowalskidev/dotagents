@@ -28,7 +28,9 @@ class NativeStandingTest(unittest.TestCase):
         now = dt.datetime(2026, 12, 24, 12, tzinfo=dt.timezone.utc)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / 'a.jsonl'
-            path.write_text('{"text": "Start the onboarding FIX now, do the older thing first"}\n')
+            def line(text, at='2026-12-24T11:00:00.000Z', **more):
+                return json.dumps(dict(dict(type='user', timestamp=at, message=dict(role='user', content=text)), **more)) + '\n'
+            path.write_text(line('Start the onboarding FIX now, do the older thing first'))
             said = [('please Start the  onboarding FIX now', '2026-12-24T11:00:00Z'), ('do the older thing first', '2026-12-22T11:00:00Z')]
             with patch.object(hr, '_now', return_value=now), patch.object(hr, 'recent_transcripts', return_value=[str(path)]), \
                     patch.object(hr, '_typed_stamped', return_value=said) as read, patch.object(hr, 'is_brief', return_value=False) as brief:
@@ -36,21 +38,40 @@ class NativeStandingTest(unittest.TestCase):
                 read.reset_mock()
                 for words in ('', 'fix now', 'start the payment fix', 'do the older thing first'):
                     self.assertEqual(hr.typed_message(words), '', words)
-                path.write_text('{"text": "older thing"}\n')
+                path.write_text(line('older thing'))
                 read.reset_mock()
                 self.assertEqual(hr.typed_message('start the onboarding fix'), '')
                 read.assert_not_called()
-                path.write_text('{"text": "Start the onboarding FIX now"}\n')
+                path.write_text(line('Start the onboarding FIX now'))
                 brief.return_value = True
                 self.assertEqual(hr.typed_message('start the onboarding fix'), '', "an agent's brief that quotes him")
                 # A short order counts for the one caller that asks for whole words, and only between word boundaries.
                 brief.return_value, short = False, [('Codex only please', '2026-12-24T11:00:00Z')]
-                path.write_text('{"text": "Codex only please"}\n')
+                path.write_text(line('Codex only please'))
                 read.return_value = short
                 self.assertEqual(hr.typed_message('codex only'), '')
                 self.assertEqual(hr.typed_message('codex only', whole_words=True), short[0][0])
                 self.assertEqual(hr.typed_message('dex only', whole_words=True), '', 'part of a word')
                 self.assertEqual(hr.typed_message('codex only', whole_words=True, accept=lambda text: False), '', 'passed over')
+                # What no prompt of the last day can hold is not read whole: a tool's text, an agent's own, an older day behind them.
+                day = [dict(type='assistant'), dict(message=dict(role='user', content=[dict(type='tool_result', content='Codex only please')]))]
+                path.write_text(line('Codex only please', '2026-12-20T11:00:00.000Z') + ''.join(line('Codex only please', **more) for more in day))
+                with patch.object(hr, 'INDEX_BEHIND', 0):
+                    read.reset_mock()
+                    self.assertEqual(hr.typed_message('codex only', whole_words=True), '')
+                    read.assert_not_called()
+                # An index that is up to date answers alone: the transcript itself is not searched.
+                index = hr.dl._typed()._transcript_index()
+                saved = dict(v=hr.dl._typed()._typed_version(), ino=path.stat().st_ino, offset=path.stat().st_size)
+                index.key_dir(str(path)).mkdir(parents=True)
+                (index.key_dir(str(path)) / 'typed.json').write_text(json.dumps(saved))
+                with patch.object(index, 'reverse_lines', side_effect=AssertionError('searched')):
+                    self.assertEqual(hr.typed_message('codex only', whole_words=True), short[0][0])
+                (index.key_dir(str(path)) / 'typed.json').write_text(json.dumps(dict(saved, v='older')))
+                read.reset_mock()
+                with patch.object(hr, 'INDEX_BEHIND', 0):
+                    self.assertEqual(hr.typed_message('codex only', whole_words=True), '')
+                read.assert_not_called()
 
     def test_exact_interactive_origin(self):
         with tempfile.TemporaryDirectory() as tmp:

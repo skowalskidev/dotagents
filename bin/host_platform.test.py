@@ -52,14 +52,27 @@ class CpuHardwareTests(unittest.TestCase):
         self.assertIsNone(row['max_mhz'])
 
 
-    def test_default_audit_never_runs_the_suspect_probe(self):
+    def test_the_turn_of_a_new_program_shrinks_with_what_fills_the_machine(self):
         import host_platform as hp
-        import contextlib,io
-        with patch.object(hp,'probe',return_value={}),patch.object(hp,'hardware',return_value={}), \
-                patch.object(hp,'inventory',return_value={}),patch.object(hp.subprocess,'run') as run, \
-                patch.object(hp,'cpu_observation') as observe,contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(hp.main(['--audit-json']),0)
-        run.assert_not_called();observe.assert_not_called()
+        clock = [0.0, 0.0]  # wall, processor
+
+        def tick(share):
+            clock[0] += .001
+            clock[1] += .001 * share
+        for share in (1.0, .25, .01):
+            with patch.object(hp.time, 'monotonic', side_effect=lambda: tick(share) or clock[0]), \
+                    patch.object(hp.time, 'thread_time', side_effect=lambda: clock[1]):
+                began = clock[0]
+                self.assertAlmostEqual(hp.cpu_turn(), share, delta=.05)
+                self.assertLess(clock[0] - began, 1.1, 'a full machine holds the reading up for a second at most')
+
+    def test_a_machine_measures_itself_and_a_second_reading_is_near(self):
+        import host_platform as hp
+        first, second = (hp.cpu_rate(turn=.05, together=.2) for _ in range(2))
+        for rate in (first, second):
+            self.assertGreater(rate['one'], 0)
+            self.assertGreater(rate['all'], rate['one'] * .5)
+        self.assertLess(max(first['one'], second['one']) / min(first['one'], second['one']), 3)
 
 
 class HostPlatformTests(unittest.TestCase):
@@ -316,6 +329,7 @@ class HardwareAndLoadTests(unittest.TestCase):
         self.assertEqual(data['home'], str(Path.home()), 'the registry learns each machine\'s home from its audit')
         self.assertTrue({'cores', 'ram_gib', 'disk_free_gib', 'gpu'} <= set(data['hardware']))
         self.assertGreaterEqual(data['hardware']['cores'], 1)
+        self.assertEqual((sorted(data['cpu_rate']), data['audit_version']), (['all', 'one'], __import__('host_platform').AUDIT_VERSION))
 
     def test_load_json_reports_live_load_with_null_for_unmeasured(self):
         out = subprocess.run([sys.executable, str(SOURCE), '--load-json'], capture_output=True, text=True)
