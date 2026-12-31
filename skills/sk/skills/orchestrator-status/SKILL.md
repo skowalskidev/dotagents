@@ -62,7 +62,7 @@ top-level in its own tab when none is live and exits 3, typing nothing, when it 
 Reviewer owns setup, the window, pacing and teardown; spawn nothing for it unless the Reviewer asks. Simon, 2026-12-03: "put me through to
 the reviewer for that ofc", then "update the config to do that automatically". TEST: an Orchestrator turn
 answering a test or review question holds no test steps and issues the hand-off, names the tab and leaves his view alone; handle everything else, including what the Reviewer and Sub-orchestrators pass up. Every worker brief ends
-with the role it reports to (the launcher writes it).
+"Report to your parent with hc send; never address Simon."
 
 ## The order of the day
 

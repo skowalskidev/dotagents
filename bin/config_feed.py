@@ -67,40 +67,6 @@ def message(sender, recipient, text, cwd=None, at=None):
         return False
 
 
-def role_row(entry, terminal):
-    """A message to a role as its row, from the kept form of bin/agent_roles.py kept_as. The same message gives the same id on every way."""
-    import record_sync
-    return dict(id=str(uuid.uuid5(SPACE, f"{terminal} {entry['at']} {entry['text']}")), sender=f"{terminal} on {record_sync.me()}", at=entry["at"], body=entry["text"],
-                role=entry.get("area") or ("config" if entry.get("scope") == "config" else entry["role"]))
-
-
-def role_message(profile, row, read_at=None):
-    """Writes one message to a role, whole and at once, and with read_at that its holder has it. True when that stands there. False: a profile
-    that is off, a text with a secret or another profile's work, or no database now."""
-    try:
-        import config_db as db
-        import item_sync
-        import record_sync
-        if profile not in item_sync.on_for() or record_sync.private(row["body"], profile):
-            return False
-        values = {**row, "at": stamp(row["at"]), "read_at": read_at and stamp(read_at)}
-        db.query(profile, db.login_for(profile), db.sql_for("do", "role_message", values))
-        return True
-    except Exception:  # noqa: BLE001 - away, over the plan, or a database without this function
-        return False
-
-
-def role_messages():
-    """[(profile, row)] of the messages that wait for whoever holds their role. None when a database gave no answer."""
-    try:
-        import config_db as db
-        return [(profile, row) for profile in db.services().sections() for row in db.query(profile, db.login_for(profile), (
-            "select coalesce(json_agg(x), '[]') from (select id, role, sender, body, extract(epoch from created_at)::float8 as at from config.message "
-            "where role is not null and read_at is null order by created_at limit 200) x;"))]
-    except Exception:  # noqa: BLE001 - a later look asks again
-        return None
-
-
 def ten(row):
     return {int(k): v for k, v in (row.get("ten") or {}).items() if v.get("value") is not None and not v.get("unread")}
 
