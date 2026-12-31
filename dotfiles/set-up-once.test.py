@@ -20,7 +20,7 @@ once = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(once)
 import login_ends  # noqa: E402
 
-BOX = {"name": "box", "ssh": "ann@box", "state": "ready"}
+BOX = {"name": "box", "ssh": "ann@box", "state": "ready", "subscriptions": [{"agent": "claude", "boundary": "work"}]}
 
 
 class Sitting(unittest.TestCase):
@@ -36,7 +36,7 @@ class Sitting(unittest.TestCase):
         self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
         self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
                  wide_key=lambda p: self.bad["wide"])
-        self.use(once.boundaries, profiles=lambda: ["acme", "none"])
+        self.use(once.boundaries, profiles=lambda: {"acme": {"class": "work"}, "none": {"class": "work"}, "mine": {"class": "personal"}})
         self.use(once.database, services=lambda: {"acme": {}})
         clean = mock.patch.dict(os.environ)
         clean.start()
@@ -62,6 +62,8 @@ class Sitting(unittest.TestCase):
         if "/dev/tcp/" in command:
             found = "".join(f"{(self.wall or {}).get(a, 'SHUT')} {a}\n" for a in once.re.findall(r"100[.\d]+", command.split(";")[0]))
             return subprocess.CompletedProcess([], 0, "" if self.wall is None else found, "")
+        if "config_db_setup.py check" in command:
+            return subprocess.CompletedProcess([], 1, "PASS  psql is installed\n" + ("FAIL" if self.bad.get("login") else "PASS") + "  acme: each login connects\n", "")
         if "timer-state" in command:
             return subprocess.CompletedProcess([], 0, json.dumps({"state": self.bad.get("timer", "running"), "why": "stopped by hand"}), "")
         return subprocess.CompletedProcess([], 1 if self.bad["rights"] else 0, "", "")
@@ -151,6 +153,22 @@ class Sitting(unittest.TestCase):
         rules = json.loads(once.RULES)
         self.assertEqual([(r["src"], r["dst"]) for r in rules["acls"]], [(["autogroup:member"], ["*:*"])])  # his own devices keep everything
         self.assertEqual(rules["tagOwners"], {once.TAG: ["autogroup:admin"]})
+
+    def test_a_new_machine_gets_the_workers_login_by_the_humans_yes_alone(self):
+        """31 Dec 2026: a machine was called ready without the shared database, and an agent that made the login was refused."""
+        self.bad.update(rights="", key="", wide="", login="missing")
+        self.use(once, workers=self.real_workers, reaches_others=lambda m: "")
+        self.use(once.machine_allocator, read_registry=lambda: {"machines": [dict(BOX, name="new-Box 1", state="setup"), dict(BOX, name="home", local=True), dict(BOX, name="gone", state="off")]})
+        made = []
+        self.use(once.database, services=lambda: {"acme": {}, "mine": {}}, own_logins=lambda *given: (made.append(given), self.bad.update(login="")))
+        self.assertIn("FAIL  new-Box 1: its agents share the database of acme: its agents can't reach", self.run_it("--check")[1])
+        for typed, calls in (("", []), ("no", []), ("yes", [("acme", "newbox1", "new-Box 1", ["worker"])])):
+            with mock.patch("builtins.input", return_value=typed) as asked:
+                code, out = self.run_it()
+            self.assertEqual((made, asked.call_count, code), (calls, 1, 0 if calls else 1), typed)
+            self.assertIn("one login, worker_newbox1", out)
+        self.assertNotIn("database of mine", out)  # work that this machine does not take
+        self.assertIn("PASS  new-Box 1: its agents share the database of acme", out)
 
     def test_the_try_tells_open_from_shut_on_a_real_port(self):
         if not shutil.which("timeout"):
@@ -299,7 +317,7 @@ class Sitting(unittest.TestCase):
 
     def test_each_step_once_then_never_again(self):
         code, said = self.run_it()
-        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 6), said)
+        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 7), said)
         self.did.clear()
         self.assertEqual((self.run_it()[0], self.did), (0, []))
 
