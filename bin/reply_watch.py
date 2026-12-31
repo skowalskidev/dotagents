@@ -30,7 +30,7 @@ WHAT IT DOES (no daemon, timer or LaunchAgent; Slack has no push into a CLI sess
             conversation live until `end` says otherwise (Simon, 30 Dec 2026: no end time). ONE detached `reply_watch.py
             live` per profile reads them in lean Claude runs on a login of that profile, six to a run (45 s after our
             message, every 150 s, every 5 minutes after 10 quiet, every 15 after 45), each from the last message seen, page by
-            page, a direct message with the threads under our messages and those with replies. A channel post nobody wrote in
+            page, a direct message or group chat with the threads under our messages and those with replies. A channel post nobody wrote in
             for 7 days lapses. No read that works for 15 minutes is one line for the profile, again daily; the
             five-minute fleet watch and every prompt start it where a restart or a changed program ended it, code compares
             the stamps Slack's own tool results carry, and a line without the teammate's words goes by `hc send` to the same
@@ -361,7 +361,7 @@ def ingest(root, sid, channel, messages, thread="", transcript="", observed=Fals
         later = sorted((m for m in messages if float(m["ts"]) > float(o["msg_ts"]) and m["uid"] not in selves
                         and "slack-bots.com" not in m["email"] and float(m["ts"]) > seen), key=lambda m: float(m["ts"]))
         # The row holds only the newest reply: name the command that shows every message the live reader kept.
-        key = live_key(channel, o["msg_ts"], o.get("thread_ts") or ("" if channel.startswith("D") else o["msg_ts"]))
+        key = live_key(channel, o["msg_ts"], o.get("thread_ts") or ("" if direct(channel) else o["msg_ts"]))
         more = {"show": show_command(key)} if words(profile_of(cwd or root), live_id(key)) else {}
         if not later:
             ob.store_add(root, {"t": "update", "id": o["id"], "session": sid,
@@ -382,7 +382,7 @@ def ingest(root, sid, channel, messages, thread="", transcript="", observed=Fals
             changes["decision"] = record_decision(cwd or root, sid, o, reply, changes["authorized"])
         ob.store_add(root, {"t": "update", "id": o["id"], "session": sid, "changes": changes}, blocking=False)
         with contextlib.suppress(Exception):  # a teammate wrote in a watched one: it is live from that message
-            talk(channel, reply["ts"], o.get("thread_ts") or ("" if channel.startswith("D") else o["msg_ts"]), cwd=cwd or root,
+            talk(channel, reply["ts"], o.get("thread_ts") or ("" if direct(channel) else o["msg_ts"]), cwd=cwd or root,
                  sid=sid, text="" if observed else reply["text"], anchor=o.get("thread_ts") or o["msg_ts"],
                  seen="" if observed else o["msg_ts"])
         _status, item, nxt = view({**o, **changes}, _now())
@@ -463,6 +463,7 @@ def answered(content, paged=False):
             found = CURSOR_RE.search(json.loads(text).get("pagination_info") or "")
             cursor = found[1] if found else cursor
     texts = _texts(texts)
+    _remember_group(texts)
     if not any(t.strip() for t in texts) or any("<persisted-output>" in t for t in texts):
         return None  # nothing, or too long for Claude Code
     if not cursor and not paged and any(n != m for t in texts for n, m in re.findall(r"(?m)^=== THREAD REPLIES \((\d+) of (\d+) ", t)):
@@ -676,9 +677,41 @@ def live_entries(profile):
         return entries
 
 
+def _groups():
+    try:
+        return set(json.loads((_state() / "reply-watch-groups.json").read_text()))
+    except (OSError, ValueError):
+        return set()
+
+
+def direct(channel):
+    """A conversation of a few people, read whole. A group's id looks like a channel's, so Slack's own heading says it."""
+    return channel.startswith("D") or channel in _groups()
+
+
+def _remember_group(texts):
+    """Slack heads each read with what it is; a teammate's words never stand at the start of it."""
+    new = {m[1] for t in texts if (m := re.match(r"\s*Channel: Group DM \((\w+)\)", t))} - _groups()
+    if new:
+        with contextlib.suppress(OSError):
+            (_state() / "reply-watch-groups.json").write_text(json.dumps(sorted(_groups() | new)))
+
+
+def _join_groups(profile):
+    """What we wrote into a group before its first read is listened to under our message alone: from now on, all of it."""
+    with _live(profile) as entries:
+        for key, e in list(entries.items()):
+            if e["threads_only"] and direct(e["channel"]) and e.get("top", e["anchor"] in e["sent"]):
+                del entries[key]
+                one = entries.setdefault(e["channel"], {**e, "threads_only": False, "read": 0})
+                one["sent"] = sorted({*one["sent"], *e["sent"]})
+                if one["anchor"] == e["anchor"]:
+                    _mark(profile, live_id(e["channel"]), began=e["seen"], **{"from": e["seen"]})
+
+
 def live_key(channel, ts, thread=""):
     """A direct message is one conversation; in a channel only the thread is ours."""
-    return channel if channel.startswith("D") and not thread else f"{channel} {thread or ts}"
+    return channel if direct(channel) and not thread else f"{channel} {thread or ts}"
 
 
 def live_id(key):
@@ -713,7 +746,7 @@ def talk(channel, ts, thread="", *, cwd, sid="", text=None, anchor="", seen=""):
         if e is None:
             # an old one a chat has just read is not handed over a second time
             start = seen or (ts if text is None or _now() - float(ts) > LIVE_QUIET_S else "%.6f" % (float(ts) - 0.000001))
-            e = entries[key] = {"channel": channel, "anchor": anchor or thread or ts, "threads_only": not channel.startswith("D") or bool(thread),
+            e = entries[key] = {"channel": channel, "anchor": anchor or thread or ts, "threads_only": not direct(channel) or bool(thread), "top": not thread,
                                 "seen": start, "heard": ts, "last": 0, "sent": [], "terminal": terminal, "sid": sid,
                                 "cwd": str(cwd), "root": str(_obligations()._root(cwd)), "fails": 0}
             # fixed for the talk: what another chat opens meanwhile is still unread to the one that talks
@@ -1099,7 +1132,7 @@ def _handle(profile, key, messages, why, sender, extra=None):
                 where = (f"Read it: {show_command(key)} ." if kept else "" if len(old) == len(new) else
                          "Its words could not be kept here: read it on Slack yourself (connector_registry.py resolve slack.read).")
                 if old:  # `show` prints nothing older than KEEP_WORDS_S
-                    root = "" if e["channel"].startswith("D") and not e["threads_only"] else e["anchor"]
+                    root = "" if not e["threads_only"] else e["anchor"]
                     where = (where + f" {len(old)} of them are older than 7 days and are not kept here, the first: "
                              f"{permalink(e['channel'], old[0]['ts'], root)} .").strip()
                 # Its own stamp in each line: a line the busy chat still holds is never sent again, so two alike lose the second.
@@ -1111,7 +1144,7 @@ def _handle(profile, key, messages, why, sender, extra=None):
             if not new:
                 e.pop("queued", None)  # nothing waits: the next reply gets its own ten minutes in a busy chat
                 # a post of a channel that nobody has written in for seven days, read just now: it lapses
-                if not e["channel"].startswith("D") and _now() - float(e["heard"]) > KEEP_WORDS_S:
+                if not direct(e["channel"]) and _now() - float(e["heard"]) > KEEP_WORDS_S:
                     del entries[key]
                     return False
         entry = dict(e)
@@ -1192,6 +1225,7 @@ def _look(profile, due, sender):
         threads = {(e["channel"], e["anchor"]) for _, e, _ in batch if e["threads_only"]} | (extra - mains)
         found, failure, unread = live_read(sorted(mains | extra), threads, profile, since_of([e for _, e, _ in batch]))
         worked, why = worked or bool(found), failure or why
+        _join_groups(profile)  # before the marks move: a group's first read gave the answers under our message alone
         for target, how in unread.items():
             if how == "failed":
                 found.pop(target, None)
@@ -1387,7 +1421,7 @@ def end(profile, which):
         if link:
             of = from_link(link)
             linked = live_key(of["channel"], of["ts"], of["thread_ts"])
-            if linked not in entries and of["channel"].startswith("D"):
+            if linked not in entries and direct(of["channel"]):
                 linked = of["channel"]  # a thread or message inside a direct message that is one conversation
         keys = [k for k, e in entries.items() if which == "--all" or which in (live_id(k), e["channel"]) or k == linked]
         for key in keys:
@@ -1410,7 +1444,7 @@ def listen(cwd, links=()):
         for root in {Path(_obligations()._root(cwd)), *_obligations().store_roots()}:
             for o in _store_items(root).values():
                 if o.get("source") == "reply-watch":
-                    thread = o.get("thread_ts") or ("" if o["channel"].startswith("D") else o["msg_ts"])
+                    thread = o.get("thread_ts") or ("" if direct(o["channel"]) else o["msg_ts"])
                     found.append((o["channel"], (o.get("reply") or {}).get("ts") or o["msg_ts"], thread, o["msg_ts"], root))
     keys = [talk(channel, ts, thread, cwd=str(where), text="", anchor=thread or mine, seen=ts)
             for channel, ts, thread, mine, where in found]
@@ -1424,8 +1458,8 @@ def before_send(channel, thread, cwd, budget=None, sid=""):
     profile = profile_of(cwd)
     entries = live_entries(profile)
     keys = [k for k, e in entries.items() if e["channel"] == channel  # a new message in a channel joins no thread of ours
-            and (e["anchor"] == thread if thread else channel.startswith("D"))]
-    under = {k: _roots(entries, k) for k, e in entries.items() if e["channel"] == channel and channel.startswith("D")}
+            and (e["anchor"] == thread if thread else direct(channel))]
+    under = {k: _roots(entries, k) for k, e in entries.items() if e["channel"] == channel and direct(channel)}
     if thread and not keys:  # a thread of a direct message that is listened to as one conversation
         keys = [k for k, marks in under.items() if thread in marks]
     if not keys:
@@ -1601,6 +1635,7 @@ def hook(payload):
         adopt(root, sid)
         channel = str(args.get("channel_id") or args.get("channel") or "")
         thread = str(args.get("message_ts") or args.get("thread_ts") or "") if "thread" in tool.lower() else ""
+        _remember_group(texts)
         messages = [m for t in texts for m in parse_messages(t)]
         lines = ingest(root, sid, channel, messages, thread, str(payload.get("transcript_path") or ""),
                        observed=True, cwd=cwd)
