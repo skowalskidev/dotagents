@@ -2855,10 +2855,12 @@ def pressed() -> dict:
             return time.time() - (STATE / name).stat().st_mtime
         except OSError:
             return float("inf")
-    if age("pressure-look.stamp") < 60 or age("ended-sessions.stamp") < FLOOR_DEBOUNCE_S:
+    if age("pressure-look.stamp") < 60:
         return {}
     STATE.mkdir(parents=True, exist_ok=True)
-    (STATE / "pressure-look.stamp").touch()
+    (STATE / "pressure-look.stamp").touch()  # contracts/bash_after.json starts this program again only when it is a minute old
+    if age("ended-sessions.stamp") < FLOOR_DEBOUNCE_S:
+        return {}
     import ended_sessions
     return {} if ended_sessions.held() else ended_sessions.over_line()
 

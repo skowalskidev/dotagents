@@ -24,6 +24,9 @@ original events. A pending or abandoned refresh cannot authorize a merge.
 DO add a guard for Bash calls to `contracts/bash_guards.json`, never to `settings.json`: `hooks/bash-guards.sh`
 starts Python once and runs each guard in its own copy, so a crash, a hang or a missing guard leaves the others'
 answers standing. TEST: `settings.json` starts one hook before a Bash call.
+DO name there what the guard acts on (`when`, a pattern on the command, always wider than the guard's own first test; `needed()` in
+`hooks/bash-guards.py` has the other keys), with a test for that pattern: without a key it runs for every `ls` of every chat. A guard for
+messages to people gets none. TEST: `python3 hooks/bash-guards.test.py Needed`.
 The way back on one machine, for running sessions too: `touch ~/.config/agents/bash-guards-apart` (each guard as its
 own program again, none switched off).
 DO add a check that runs after a Bash call to `contracts/bash_after.json`: `hooks/bash-after.sh` runs it the same way and
