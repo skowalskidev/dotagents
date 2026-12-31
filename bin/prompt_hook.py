@@ -25,7 +25,6 @@ MAX_OUTPUT = 256 * 1024
 # Claude Code shows a hook's context whole up to 10,000 characters and a 2,000 character preview past it
 # (code.claude.com/docs/en/hooks); the config change notice takes only what the other contexts leave.
 CONTEXT_ROOM = 9500
-ACTIVE = set()
 
 
 def _directory(producer, payload, create=True):
@@ -213,7 +212,6 @@ def run(argv, data, budget=PROMPT_BUDGET, *, background=False):
     try:
         process = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                    stderr=subprocess.DEVNULL, env=env, start_new_session=True)
-        ACTIVE.add(process)
         try:
             output, _ = process.communicate(data, timeout=max(.01, budget - (time.monotonic() - started)))
         except subprocess.TimeoutExpired:
@@ -223,9 +221,6 @@ def run(argv, data, budget=PROMPT_BUDGET, *, background=False):
             return output
     except OSError:
         pass
-    finally:
-        if 'process' in locals():
-            ACTIVE.discard(process)
     return b""
 
 
@@ -336,9 +331,57 @@ def publish_first_worker_prompt(payload):
         pass  # An unavailable observation cannot affect the prompt or the other refresh handlers.
 
 
-def dispatch(payload):
-    # One interpreter replaces sixteen simultaneous cold Python starts. Capture
-    # durable intake separately; all inventory and reconciliation is deferred.
+def _text(output):
+    return json.loads(output)['hookSpecificOutput']['additionalContext'] if output else ''
+
+
+def saved_file(kept):
+    """The saved message (hooks/prompt-intake.sh) under its lasting name, which begins with the time it was typed; the hook starts no program
+    to learn that. Two may ask at once, and a file that both readers have had is gone."""
+    path = Path(kept)
+    with contextlib.suppress(FileNotFoundError):
+        path.chmod(0o600)
+        path.rename(path.with_name(f'{int(path.stat().st_mtime)}-{path.name[4:]}'))
+    return next(map(str, path.parent.glob('*-' + path.name[4:])), kept)
+
+
+def _to_ledger(payload):
+    import decision_ledger
+    kept = os.environ.get('AGENT_PROMPT_FILE')
+    if kept and not Path(kept).exists():
+        return  # the program stood still for so long that another pass has given it to everybody
+    decision_ledger.foreground_intake(dict(payload, kept=kept) if kept else payload)
+    if kept:
+        import obligations
+        obligations.took(kept, 'ledger')
+
+
+def read_orders(payload, patience=12):
+    """What the refresh leaves of his orders is read here, under no timer. It has eight seconds for that, and shows a new order to the chat, so
+    it comes first; on a busy machine it read none of ten before his next message (31 Dec 2026)."""
+    import decision_ledger
+    if not decision_ledger.typed_only(str(payload.get('prompt') or '')).strip():
+        return  # another agent's words
+    root = decision_ledger.intake_root(payload.get('cwd'))
+    waits, end = lambda: any((root / '.context' / 'decision-intake').glob('*.json')), time.monotonic() + patience  # noqa: E731
+    while waits() and time.monotonic() < end:
+        time.sleep(.5)
+    if waits():
+        decision_ledger.drain_waiting(root, decision_ledger.open_prs(root))  # this root as it stands: main() asks git for one again
+        decision_ledger.sync_in_background(root)
+
+
+def hand_over(payload, output, late):
+    """The answer's part, up to a NUL. hooks/prompt-intake.sh reads it for two seconds; once that is gone the next prompt gets it."""
+    try:
+        sys.stdout.write(output + '\0')
+        sys.stdout.flush()
+    except OSError:
+        stage_ready('late', payload, late)
+
+
+def dispatch(payload, hand_over=lambda payload, output, late: None):
+    """What the answer needs first; then, behind the turn, what only has to be written down. One interpreter replaces sixteen cold starts."""
     started = time.monotonic()
     try:
         import orchestrator_log
@@ -346,7 +389,7 @@ def dispatch(payload):
     except ImportError:
         pass  # a partial fixture install must still dispatch every other producer
     handlers = [h for h in catalog() if h.get('foreground')]
-    contexts = []
+    contexts, behind = [], []
     try:
         import answer_verification
         note = answer_verification.take_notes(payload)
@@ -369,22 +412,16 @@ def dispatch(payload):
             import machine_allocator
             value = machine_allocator.trigger_event(payload) or ''
         elif 'intent-ledger.sh' in command and (source / 'intent_intake.py').exists():
-            from intent_intake import fast_submit
-            value = fast_submit(payload)
+            from intent_intake import fast_submit, peer_transport_only
+            value, words = fast_submit(payload), re.sub(r"<(task-notification|system-reminder)>.*?</\1>", "", str(payload.get('prompt') or ''), flags=re.S)
+            if value is None and (not words.strip() or peer_transport_only(words)):  # no words of his: written down, and nothing for the answer
+                behind.append(lambda command=handler: _invoke(command, payload, 25))
+                value = ''
         elif 'decision_ledger.py' in command and (source / 'decision_ledger.py').exists():
-            import decision_ledger
-            kept = os.environ.get('AGENT_PROMPT_FILE')
-            decision_ledger.foreground_intake(dict(payload, kept=kept) if kept else payload)
-            if kept:
-                try:
-                    import obligations
-                    obligations.took(kept, 'ledger')
-                except Exception:  # the file stays, and the next pass gives it to the ledger again
-                    pass
+            behind.append(lambda: _to_ledger(payload))
             value = ''
         elif 'obligations.py' in command and (source / 'obligations.py').exists():
-            import obligations
-            obligations.capture_prompt(payload)
+            behind.append(lambda: __import__('obligations').capture_prompt(payload))
             value = ''
             try:
                 import blocked_work
@@ -408,10 +445,13 @@ def dispatch(payload):
     receipt = None
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1' and os.environ.get('AGENT_CLAUDE_FIRST_TASK'):
         receipt = [sys.executable, __file__, 'first-task-receipt']
-    ready = deferred_context('advisory-bundle', payload, [sys.executable, __file__, 'refresh'],
-                             budget=30, after_save_argv=receipt)
+    ready = take_ready('advisory-bundle', payload)
+    behind.append(lambda: stage_ready('advisory-bundle', payload, deferred_context(
+        'advisory-bundle', payload, [sys.executable, __file__, 'refresh'], budget=30, after_save_argv=receipt)))
+    if os.environ.get('AGENT_DELEGATED_WORKER') != '1' and (Path(__file__).resolve().parent / 'decision_ledger.py').exists():
+        behind.append(lambda: read_orders(payload))
     if ready:
-        parts = json.loads(ready)['hookSpecificOutput']['additionalContext'].split('\n\n')
+        parts = _text(ready).split('\n\n')
         if any(p.startswith('QUOTA SOFT STOP') for p in parts):
             import quota_resume  # the bundle was made at the last prompt: its limit may have reset since
             if not quota_resume.soft_stop(quota_resume.runtime_of()):
@@ -446,20 +486,31 @@ def dispatch(payload):
         contexts.extend(filter(None, [decision_owner.arrival(payload.get('prompt') or '')]))
     except Exception:  # an advisory line never costs the other contexts
         pass
+    shape = ''
     try:
         from reply_shape import context_for  # last, so it sits closest to the reply it shapes
-        contexts.append(context_for(payload.get('prompt'), payload=payload))
+        shape = context_for(payload.get('prompt'), payload=payload) or ''
     except Exception:  # an advisory line never costs the other contexts
         pass
+    room = lambda: max(0, CONTEXT_ROOM - len('\n\n'.join([*contexts, shape])) - 2)  # noqa: E731
+    last = '\n\n'.join(p for p in _text(take_ready('late', payload)).split('\n\n') if p not in '\n\n'.join(contexts))[:room()]
+    contexts.extend(filter(None, [last]))
     try:
         import rules_reread  # first, inside what the host shows whole: a landed config change, once
-        changed = rules_reread.event(payload, room=CONTEXT_ROOM - len('\n\n'.join(contexts)))
-        if changed:
-            contexts.insert(0, changed)
+        contexts[:0] = filter(None, [rules_reread.event(payload, room=room())])
     except Exception:  # an advisory line never costs the other contexts
         pass
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
-                       'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
+    late = '\n\n'.join(contexts)
+    output = context_only('\n\n'.join(filter(None, [late, shape])))
+    hand_over(payload, output, late)
+    for step in behind:
+        try:
+            step()
+        except Exception as error:  # his words stay in their file, and the next pass gives them to whoever lacks them
+            with contextlib.suppress(Exception):
+                import orchestrator_log
+                orchestrator_log.signal('prompt-producer-error', producer='behind', error=type(error).__name__)
+    return output
 
 
 def refresh(payload):
@@ -480,37 +531,22 @@ def refresh(payload):
 
 
 def main(argv):
-    if argv[:1] == ['left'] and len(argv) == 2:  # hooks/prompt-intake.sh ended the hook: its saved file is taken up now, under no timer
-        with contextlib.suppress(OSError):
-            os.setsid()
-        import obligations
-        obligations.left_prompts(one=argv[1])
-        import decision_ledger  # ended after its intake, before any worker: the receipt waits in the queue, so it is read now too
-        root = decision_ledger.intake_root(None)
-        if any((root / '.context' / 'decision-intake').glob('*.json')):
-            decision_ledger.drain_waiting(root, decision_ledger.open_prs(root))
-        return 0
     if argv and argv[0] in ('dispatch', 'refresh', 'first-task-receipt'):
         try:
-            if argv[0] == 'dispatch':
-                try:
+            if argv[0] == 'dispatch':  # apart from the hook, which ends before this does
+                with contextlib.suppress(OSError):
                     os.setsid()
-                except OSError:
-                    pass
-                def stop(_signum, _frame):
-                    # No wait here: the script's second signal would meet the first one's wait and the hook would never end.
-                    for process in list(ACTIVE):
-                        with contextlib.suppress(OSError):
-                            os.killpg(process.pid, signal.SIGKILL)
-                    os._exit(128 + signal.SIGTERM)  # hooks/prompt-intake.sh then takes its saved message up itself
-                signal.signal(signal.SIGTERM, stop)
             payload = json.loads(sys.stdin.buffer.read())
+            kept = os.environ.pop('AGENT_PROMPT_FILE', '')  # the refresh lists other messages too: none of them is this file's
+            if kept and argv[0] == 'dispatch':
+                os.environ['AGENT_PROMPT_FILE'] = saved_file(kept)
             if argv[0] == 'first-task-receipt':
                 publish_first_worker_prompt(payload)
                 return 0
-            output = dispatch(payload) if argv[0] == 'dispatch' else refresh(payload)
-            if output:
-                print(output)
+            if argv[0] == 'dispatch':
+                dispatch(payload, hand_over)
+            else:
+                print(refresh(payload))
         except Exception:
             pass
         return 0

@@ -6974,14 +6974,18 @@ def took(kept, reader):
         kept.with_suffix('.' + r).unlink(missing_ok=True)
 
 
-def left_prompts(folder=None, now=None, one=None):
-    """Give each message whose hook, or whose reader, was ended before it was done to the reader that lacks it. Returns how many messages.
-    `one`: the file of a hook that was just ended, taken at once."""
+def left_prompts(folder=None, now=None):
+    """Give each message whose hook, or whose reader, was ended before it was done to the reader that lacks it. Returns how many messages."""
     folder, now, count = Path(folder or Path(__file__).resolve().parent.parent / 'state' / 'prompts'), _now(now), 0
-    for path in [Path(one)] if one else sorted(folder.glob('*.json')):
+    from prompt_hook import saved_file
+    for path in folder.glob('new-*.json'):  # its program never started
+        with contextlib.suppress(FileNotFoundError):
+            if now - path.stat().st_mtime >= 60:
+                saved_file(path)
+    for path in sorted(folder.glob('*.json')):
         try:
             idle = now - path.stat().st_mtime
-            if not one and idle < 60 or idle < 86400 and now - float(path.name.split('-')[0]) > 2 * 86400:
+            if idle < 60 or idle < 86400 and now - float(path.name.split('-')[0]) > 2 * 86400:
                 continue  # a reader is at work; a file nobody could take in two days is tried once a day, and never deleted
             folder_of, terminal, login, payload = path.read_text(encoding='utf-8', errors='replace').split('\n', 3)
             payload, whose = json.loads(payload), dict(CLAUDE_PROJECT_DIR=folder_of, HC_TERMINAL_ID=terminal, CLAUDE_CONFIG_DIR=login)
@@ -7045,27 +7049,30 @@ WAITING = 'obligations.waiting-'
 
 def take_in(root, attempts=None):
     """Move the messages that wait beside the store into it, each once. Returns how many; a busy store leaves them for the next time."""
-    count = 0
-    if not any((Path(root) / STORE).parent.glob(WAITING + '*.json')):
-        return count
-    try:
-        with store_lock(root, blocking=False, attempts=attempts):
-            have = {r.get('id') for r in store_rows(root) if r.get('t') == 'open'}
-            for path in sorted((Path(root) / STORE).parent.glob(WAITING + '*.json')):
-                try:
-                    row = json.loads(path.read_text(encoding='utf-8'))
-                except ValueError:
-                    continue  # never delete what cannot be read
-                if row['id'] not in have:
-                    append_locked(root, row)
-                    count += 1
-                path.unlink()
-    except StoreContention:
-        pass
+    if any((Path(root) / STORE).parent.glob(WAITING + '*.json')):
+        with contextlib.suppress(StoreContention), store_lock(root, blocking=False, attempts=attempts):
+            return take_in_locked(root)
+    return 0
+
+
+def take_in_locked(root):
+    waiting, count = sorted((Path(root) / STORE).parent.glob(WAITING + '*.json')), 0
+    have = {r.get('id') for r in store_rows(root) if r.get('t') == 'open'} if waiting else ()
+    for path in waiting:
+        try:
+            row = json.loads(path.read_text(encoding='utf-8'))
+        except ValueError:
+            continue  # never delete what cannot be read
+        if row['id'] not in have:
+            append_locked(root, row)
+            count += 1
+        path.unlink()
     return count
 
 
 NO_ANSWER, NEVER_ASKED, READ_AGAIN = 'the model gave no answer', 'the model was never asked', 3
+READER_GONE_S = 1800  # ten minutes for the model (bin/auditor.py), ten for the store: then its first reader has ended without a word
+SORTED_BY_HAND = 1798686000  # 31 Dec 2026 10:00 in Bangkok: what stood unread then is sorted by hand, each against what came after it
 
 
 def unread(row):
@@ -7079,11 +7086,13 @@ def date_over(row, now):
 
 
 def to_read_again(root, now=None):
-    """The messages to put to the model again: a day after the last try, at most three times. One that is too long never gets shorter, and one
-    that is blocked comes back when its date is over."""
+    """The messages to put to the model again: a day after the last try, at most three times, and one whose first reader ended without a word
+    at once: 60 stood unread until 31 Dec 2026, and 16 of the 21 read a day later held asks. One that is too long never gets shorter, and
+    one that is blocked comes back when its date is over."""
     now = _now(now)
-    return [r for r in ours(store_state(root)[0].values()) if date_over(r, now) and unread(r) and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
-            and now - max(r.get('tried_at', 0), r['source_message']['at']) >= DROPPED_S]
+    return [r for r in ours(store_state(root)[0].values()) if date_over(r, now) and unread(r) and r['source_message']['at'] >= SORTED_BY_HAND
+            and not str(r.get('unread')).startswith('longer') and r.get('again', 0) < READ_AGAIN
+            and now - max(r.get('tried_at', 0), r['source_message']['at']) >= (DROPPED_S if r.get('unread') else READER_GONE_S)]
 
 
 def read_again(root, now=None, model=None):
@@ -7094,18 +7103,8 @@ def read_again(root, now=None, model=None):
         return 0
     count = 0
     for row in to_read_again(root, now):
-        heard = []
-
-        def asked(*args):
-            heard.append((model or ask_audit.auditor.model)(*args))
-            return heard[-1]
-        try:
-            parts, stays = ask_audit.list_parts(row['item'], asked, row['source_message']['at'], '' if row.get('pasted') else None)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
-            parts, stays = [], True
-        got = heard[-1][0] if heard else None
-        nothing = isinstance(got, dict) and got.get('asks') == []
-        write_parts(root, row['id'], parts, stays, read=nothing, again=row.get('again', 0) + 1, now=now)
+        parts, stays, nothing = ask_audit.list_parts(row['item'], model or ask_audit.auditor.model, row['source_message']['at'], '' if row.get('pasted') else None)
+        write_parts(root, row['id'], parts, stays, nothing, again=row.get('again', 0) + 1, now=now)
         count += bool(parts) or nothing
     return count
 
@@ -7160,7 +7159,8 @@ def write_parts(root, ident, parts, stays=False, read=False, again=0, now=None):
     model answered that it asks for nothing (`read`)."""
     from ask_audit import BATCH_CHARS, MOVES_ALONE
     from config_events import scrub
-    with store_lock(root, blocking=False, attempts=40):  # nobody waits for it
+    with store_lock(root, blocking=False, attempts=1200):  # ten minutes: nobody waits for it, and what it can't write here nobody has read
+        take_in_locked(root)  # its row can still wait beside a store that was busy: 33 of 59 answers found no row and were lost, until 31 Dec 2026
         whole, stays = store_state(root)[0].get(ident) or {}, stays or not parts
         if not date_over(whole, _now(now)) or whole.get('listed'):
             return 0
@@ -8422,7 +8422,7 @@ def main(argv):
     wd.add_argument("id")
     wd.add_argument("--words", default="", help=WORDS_HELP)
     wd.add_argument("--root")
-    rr = sub.add_parser("reread", help="put the messages the model never answered for to it again: once a day, three times at most")
+    rr = sub.add_parser("reread", help="put the messages the model never answered for to it again: once a day, three times at most; one it was never asked about after half an hour")
     rr.add_argument("--root")
     ss = sub.add_parser("status", help="the explicit full inventory check: one markdown row per pending task by priority")
     ss.add_argument("--root")

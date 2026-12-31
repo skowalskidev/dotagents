@@ -106,8 +106,7 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
                 self.type(text, lambda *_: (answer, {}))
                 self.assertEqual(self.open_rows(), [text])
         (self.root / ".context/obligations.jsonl").unlink()
-        with self.assertRaises(OSError):
-            self.type(text, mock.Mock(side_effect=OSError("no model")))
+        self.type(text, mock.Mock(side_effect=OSError("no model")))
         self.assertEqual(self.open_rows(), [text])
         silent = mock.Mock(side_effect=AssertionError("the code reads these itself"))
         for words, prs in (("this first", []), ("Do that one first please.", []), ("#12 first", [12]), ("make it top priority", []), ("put this at number 1", [])):
@@ -154,7 +153,37 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
 
     def test_a_message_too_long_is_not_read(self):
         long = "add the button " * (aa.BATCH_CHARS // 10)
-        self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
+        self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True, False))
+
+    def test_an_answer_that_he_asks_for_nothing_is_an_answer_and_a_broken_one_is_none(self):
+        """31 Dec 2026: 206 messages stood as "the model gave no answer"; asked again, it said for 117 of 128 that they ask for nothing."""
+        stands = lambda: next(iter(aa.obligations.store_state(self.root)[0].values()))  # noqa: E731
+        store = self.root / ".context/obligations.jsonl"
+        for answer, why in (({"asks": [], "nothing": ["m1"]}, ""), (None, aa.obligations.NO_ANSWER), ({"asks": [ask("words he never typed")]}, aa.obligations.NO_ANSWER),
+                            ({"asks": 5}, aa.obligations.NO_ANSWER)):
+            with self.subTest(answer=answer), mock.patch.object(aa.orchestrator_log, "signal") as told:
+                store.unlink(missing_ok=True)
+                self.type("thanks, that helps", lambda *_: (answer, {}))
+                self.assertEqual((aa.obligations.unread(stands()), stands()["state"]), (why, "open"))
+                self.assertEqual([c.kwargs for c in told.call_args_list if c.args == ("typed-unread",)], [dict(step="answer", error="TypeError")] if answer == {"asks": 5} else [])
+
+    def test_a_reader_that_could_not_write_is_told_and_its_message_read_again_soon(self):
+        """60 messages stood as never asked; 16 of the 21 that were read a day later held asks."""
+        held = aa.obligations.StoreContention(11, "busy")
+        with mock.patch.object(aa.obligations, "write_parts", side_effect=held), mock.patch.object(aa.orchestrator_log, "signal") as told:
+            self.assertTrue(self.type("add the export button", lambda *_: ({"asks": [ask("add the export button")]}, {})))
+        self.assertIn(mock.call("typed-unread", step="parts", error="StoreContention"), told.call_args_list)
+        again = lambda after: [r["item"] for r in aa.obligations.to_read_again(self.root, T + after)]  # noqa: E731
+        (self.root / ".context/obligations.jsonl").unlink()
+        real, busy = aa.obligations.take_in, [True]
+        with patch.object(aa.obligations, "take_in", side_effect=lambda *a: 0 if busy and busy.pop() else real(*a)):  # the store is busy when he types, free when the model answers
+            self.type("add the export button", lambda *_: ({"asks": [ask("add the export button")]}, {}))
+        rows = aa.obligations.store_state(self.root)[0].values()
+        self.assertEqual([(r["item"], r.get("part")) for r in rows if r["state"] == "open"], [("add the export button", 1)], "the answer finds the row that waited")
+        with mock.patch.object(aa.obligations, "write_parts", side_effect=held), mock.patch.object(aa.orchestrator_log, "signal"):
+            (self.root / ".context/obligations.jsonl").unlink()
+            self.type("add the export button", lambda *_: ({"asks": [ask("add the export button")]}, {}))
+        self.assertEqual((again(1200), again(1900)), ([], ["add the export button"]), "after its first reader's time, not a day")
 
     def test_the_kept_message_goes_when_its_row_stands_and_a_second_start_writes_no_second_row(self):
         kept = self.root / "1798000000-7.json"

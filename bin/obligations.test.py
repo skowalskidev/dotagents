@@ -4641,12 +4641,12 @@ def forward_list_contract():
     never = ob.write_message(root, 's1', old + 1, 'thank you for the tea')
     given = []
     say = lambda answer: lambda system, text, tier: (given.append(text) or answer, {})  # noqa: E731
-    with patch.object(quota_resume, 'soft_stop', return_value=False):
+    with patch.object(quota_resume, 'soft_stop', return_value=False), patch.object(ob, 'SORTED_BY_HAND', 0):
         spare = ob.write_message(root, 's1', old + 2, 'what a week')
         check('never read for its asks' in cli(root, 'close', spare, '--evidence', 'no ask') and stored(root)[spare]['state'] == 'open', 'an unread message closed as no ask')
         ob.store_add(root, dict(t='close', id=spare, evidence='#4100', shows='read by hand: it asks for nothing'))
         tries = [(ob.read_again(root, old + h * 3600, say(None)), len(given)) for h in (1, 23, 25, 26, 48, 50, 75, 200)]
-        check(tries == [(0, n) for n in (0, 0, 2, 2, 2, 4, 6, 6)], f'once a day, three times, two messages: {tries}')
+        check(tries == [(0, n) for n in (1, 1, 3, 3, 3, 5, 6, 6)], f'once a day, three times, two messages; the one nobody asked for at once: {tries}')
         shown = ob.dropped_text(root, old + 9 * day, 40)
         check(any(x.startswith('Not read for his asks: 3 of them') for x in shown) and not any('the model did not list' in x for x in shown), f'unread stands apart from not listed: {shown}')
         check([sum(ident in x for x in shown) for ident in (silent, huge, never)] == [1, 1, 1] and any(silent in x and x.endswith(f'{ob.NO_ANSWER}, asked again 3 of 3 times') for x in shown)
@@ -4884,7 +4884,7 @@ def put_off_contract():
         root = fresh()
         ident = ob.write_message(root, 's2', at, 'add the menu', 't11')
         cli(at + 2 * hour, 'block', ident, 'the phone is away until Saturday', *given)
-        with patch.object(quota_resume, 'soft_stop', return_value=False), patch.object(ob, 'DROPPED_S', hour), patch.object(ob, 'live_terminals', return_value=None):
+        with patch.object(quota_resume, 'soft_stop', return_value=False), patch.object(ob, 'DROPPED_S', hour), patch.object(ob, 'SORTED_BY_HAND', 0), patch.object(ob, 'live_terminals', return_value=None):
             check(ob.read_again(root, over - 60, answer) == 0 and any(ident in x for x in ob.dropped_text(root, over - 60, 40)), f'before the date it waits, on the list: {given}')
             if given:
                 sent = []
