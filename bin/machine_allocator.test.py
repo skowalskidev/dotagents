@@ -3122,6 +3122,12 @@ class MacRefusesNoStartOnLoad(unittest.TestCase):
             critical = dict(loads, mac=dict(self.HOT, memory_pressure_level=4, swap_io_mib_s=60.0))
             self.assertEqual(self.names(alloc.place([MAC, LINUX], critical, dict(task(), priority='high'))), ['mac'])
             self.assertEqual(self.names(alloc.place([MAC, LINUX], critical, low)), [])
+    def test_the_processor_is_full_at_its_line(self):
+        for given, full in (((10, 8.9), False), ((10, 9.0), True), ((10, 7.5, 1.5), True), ((10, 7.5, 1.4), False), ((4, 1.8, 0, .5), True), ((4, 1.7, 0, .5), False),
+                            ((8, 4.8, 0, 1, True), True), ((8, 4.7, 0, 1, True), False)):
+            self.assertEqual(bool(alloc.processor_full(*given)), full, given)
+        self.assertEqual(alloc.processor_full(10, 7.5, 1.5), 'the processor is full: 7.5 of 10.0 cores are in use and 1.5 are promised, the line is 9.0')
+
     def test_only_the_kernel_level_refuses_memory_on_the_mac(self):
         for reading in (dict(self.HOT, memory_pressure_level=2, mem_available_gib=1.5),
                         dict(self.HOT, mem_available_gib=1.5),
