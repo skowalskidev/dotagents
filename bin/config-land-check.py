@@ -567,10 +567,10 @@ def remote_machines():
             and not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux"]
 
 
-def remote_somewhere(root, host, extra, timeout):
+def remote_somewhere(root, host, extra, timeout, ours=None):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
     suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234).
-    After GitHub's runners come the machines, in the balancer's order (suite_order)."""
+    After GitHub's runners come the machines, in the balancer's order (suite_order), with `ours` when they get a shorter list."""
     if host == GITHUB:
         result = remote_suite(root, host, extra, timeout)
         if result is not None:
@@ -580,7 +580,7 @@ def remote_somewhere(root, host, extra, timeout):
             admit_our_machines()
             return GITHUB, None
     for ssh in [host] if os.environ.get("AGENT_LAND_SUITE_HOST") else suite_order(root) or [host]:
-        result = remote_suite(root, ssh, extra, timeout)
+        result = remote_suite(root, ssh, extra if ours is None else ours, timeout)
         if result is not None:
             return ssh, result
     return host, None
@@ -1359,8 +1359,9 @@ def _suite_under_lock(root, extra, timeout):
         plan.stderr += f"\ninvalid criterion selection: {exc}"
         return suite_result([plan], {}, 2)
 
+    ours = selected
     if "--affected" in extra:
-        selected = before_landing(root, selection)
+        ours, selected = before_landing(root, selection), before_landing(root, selection, host == GITHUB)
         record_selection(root, len(selected), len(catalog), selection.get("running_code_changed"))
 
     # Always by name: a suite started without names leaves out what runs with its own part, so a scope that holds everything came
@@ -1389,7 +1390,9 @@ def _suite_under_lock(root, extra, timeout):
         first = pool.submit(local, early, criterion_args(early, True)) if early else None
         if host:
             asked_github = host == GITHUB
-            host, remote = remote_somewhere(root, host, args, timeout)
+            host, remote = remote_somewhere(root, host, args, timeout, criterion_args(ours, True))
+            if selected != ours and (host != GITHUB or remote is None):  # GitHub gave nothing: a machine of ours runs the short list
+                selected, required, args = ours, list(ours), criterion_args(ours, True)
             if remote is None:
                 note(f"suite path: local fallback; remote {host} unavailable")
             else:
@@ -1669,12 +1672,13 @@ def check_branch(root, remote, base):
 QUICK_S = 60  # seconds on a runner
 
 
-def before_landing(root, selection):
-    """The criteria a change waits for: its own tests, those of the guards always (`own`), and of the others it can break the ones that take
-    seconds. The rest runs once after the landing, with its undo. A change to the code that runs the checks waits for all it can break."""
+def before_landing(root, selection, on_github=False):
+    """The criteria a change waits for: its own tests, those of the guards always (`own`), and all others it can break on GitHub's runners,
+    which take no machine of ours. On one of ours only those that take seconds, the rest once after the landing, with its undo. A change to
+    the code that runs the checks waits for all it can break. On 31 Dec 2026 two changes broke a criterion of over a minute unseen."""
     if selection.get("running_code_changed"):
         return selection["selected"]
-    took, own = github_seconds(root), selection.get("own", selection["selected"])
+    took, own = {} if on_github else github_seconds(root), selection.get("own", selection["selected"])
     return [*own, *(cid for cid in selection["selected"] if cid not in own and took.get(cid, 0) <= QUICK_S)]
 
 

@@ -736,6 +736,42 @@ def test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds():
     with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "a-guard": 70, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
         check(mod.before_landing("/r", selection) == ["own-slow", "a-guard", "other-quick", "not-timed"], "a small fix waits for the wrong ones")
         check(mod.before_landing("/r", dict(selection, running_code_changed=True)) == selection["selected"], "the code that runs the checks")
+        check(mod.before_landing("/r", selection, on_github=True) == ["own-slow", "a-guard", "other-quick", "other-slow", "not-timed"],
+              "a slow criterion the change can break is left out where it takes no machine of ours")
+
+
+def test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours():
+    """On 31 Dec 2026 two changes broke a criterion of over a minute; one was found only after its landing."""
+    catalog = ["own", "quick", "slow", "elsewhere"]
+    for label, host, answers, want in (("GitHub", "github", ("github",), [("github", True)]),
+                                       ("GitHub gives nothing, a server does", "github", ("box",), [("github", True), ("box", False)]),
+                                       ("GitHub gives nothing and no server", "github", (), [("github", True), ("box", False), ("here", False)]),
+                                       ("a server first", "box", ("box",), [("box", False)])):
+        ran = []
+
+        def suite(where, options):
+            ids = [options[i + 1] for i, option in enumerate(options) if option == "--only-id"]
+            ran.append((where, "slow" in ids))
+            check(ids[:2] == ["own", "quick"] and "elsewhere" not in ids, f"{label}: {where} got {ids}")
+            return subprocess.CompletedProcess([], 0, "".join(f"PASS  {cid}\n" for cid in ids), "")
+
+        def local(root, *options, timeout):
+            if "--selection-json" in options:
+                return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": catalog[:3], "own": ["own"]}), "")
+            return suite("here", options)
+
+        def remote(root, where, extra, timeout):
+            got = suite(where, extra)
+            return got if where in answers else None
+        with patch.object(mod, "github_first", return_value=host == "github"), patch.object(mod, "suite_host", return_value="box"), \
+                patch.object(mod, "suite_order", return_value=["box"]), patch.object(mod, "github_seconds", return_value={"slow": 105}), \
+                patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "local_suite", local), \
+                patch.object(mod, "remote_suite", remote), patch.object(mod, "host_gaps", return_value=[]), \
+                patch.object(mod, "record_host_gaps"), patch.object(mod, "record_selection"), patch.object(mod, "admit_our_machines"), \
+                patch.object(mod, "record_reference_scope"), patch.dict(os.environ, AGENT_LAND_SUITE_HOST=""), \
+                contextlib.redirect_stderr(io.StringIO()):
+            code = mod._suite_under_lock("/r", ["--affected", "a.txt"], 30).returncode
+        check(code == 0 and ran == want, f"{label}: {code} {ran}")
 
 
 def test_mixed_reference_timeout_cannot_revert_a_landing():
@@ -2975,7 +3011,7 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,
