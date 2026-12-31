@@ -44,8 +44,14 @@ class Off(unittest.TestCase):
             self.assertFalse(rs.poke("/here"))  # a failed start costs the caller nothing
             start.assert_called_once()
             start.side_effect = None
-            os.environ["AGENT_DELEGATED_WORKER"] = "1"  # a worker sends nothing and reads what all know
-            self.assertEqual((rs.poke("/here"), rs.poke("/here", "load"), start.call_args.args[0][-3:]), (False, True, ["load", "/here", "--poked"]))
+            os.environ["AGENT_DELEGATED_WORKER"] = "1"
+            with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rs, "known", return_value=("personal", "acme/shop")), \
+                    mock.patch.object(rs, "notes", return_value=Path(tmp) / "note.json"):
+                self.assertTrue(rs.poke("/here"), "no run was ever here: a worker's line does not wait for a lead that never comes")
+                (Path(tmp) / "note.json").touch()
+                self.assertEqual((rs.poke("/here"), rs.poke("/here", "load"), start.call_args.args[0][-3:]), (False, True, ["load", "/here", "--poked"]))
+                os.utime(Path(tmp) / "note.json", (time.time() - rs.WORKER_S - 1,) * 2)
+                self.assertEqual((rs.poke("/here"), start.call_args.args[0][-3:]), (True, ["run", "/here", "--poked"]))
 
 
 class Known(unittest.TestCase):

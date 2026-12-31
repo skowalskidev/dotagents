@@ -59,6 +59,7 @@ import boundaries  # noqa: E402
 import config_db as db  # noqa: E402
 
 SPACE, BATCH, PAGE, GATHER_S = uuid.UUID("4b1c0b5e-6d0d-4a57-9d0a-0c6f3c1f7a21"), 200, 500, 1.0
+WORKER_S = 600
 STORES = ("decisions", "obligations")
 FRESH_S, CALM_S, AWAY_S, OLD_S, WAIT_S, LATE_S = 5, 20, 60, 300, 1.0, 60
 FIRST = -2 ** 62  # before every place: the lines a folder was switched on with stand below 0, in the order of its file (config.record_lay)
@@ -98,10 +99,15 @@ def share(root, wanted):
 
 
 def poke(root, command="run"):
-    """Start one run for this folder apart from the caller, when it is shared. Never raises, never waits."""
+    """Start one run for this folder apart from the caller, when it is shared. Never raises, never waits. A worker's line goes with the next run of
+    a lead; where none came for WORKER_S it starts one itself: on machines with workers alone 18 lines waited for up to three days (31 Dec 2026)."""
     try:
-        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and command == "run" or str(Path(root).resolve()) not in shared():
+        if str(Path(root).resolve()) not in shared():
             return False
+        if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and command == "run":
+            with contextlib.suppress(OSError):  # the note of the last run
+                if time.time() - notes(*known(str(root))).stat().st_mtime < WORKER_S:
+                    return False
         subprocess.Popen(["nice", "-n", "10", sys.executable, str(Path(__file__).resolve()), command, str(root), "--poked"], stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         return True
