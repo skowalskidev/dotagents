@@ -256,6 +256,105 @@ class Real(unittest.TestCase):
         self.assertEqual((self.sql(count), self.sql(count, "other")), (mine, theirs))
         self.assertEqual([r["title"] for r in self.good("read", "task_open", "area=pick")["rows"]], ["in theirs"])
 
+    def test_ten_tasks_typed_in_a_minute_stand_in_order_and_start_once_their_lead_queued_them(self):
+        """Simon, 31 Dec 2026: "so that I can just throw tasks at you and you [queue] them in the correct priority order". From his words over the
+        lead's one line to the start: the real list, the real queue, a machine with room for three."""
+        import ask_audit
+        import machine_allocator as alloc
+        import obligations
+        import priorities
+        import shlex
+        import work_queue as wq
+        import worker_launch
+        root, now, chat = self.tmp / "mine", int(time.time()) - 2000, str(uuid.uuid4())
+        texts = ["fix the login page", "add a dark theme", "build the export of #7", "write the help page", "make the menu quicker", "remove the old banner", "show a note after a refund",
+                 "show the total in the cart", "check the search for typos", "create a page for teams"]
+        self.sql("insert into config.pr values ('me/thing', 7, 'OPEN', 'h', '{\"title\": \"Export\"}', now(), 'mac')")
+        priorities.set_facts(root, "7", {"usd_week": 70, "worth": "guess", "worth_why": "made up", "hours_left": 2})
+        self.sql(f"insert into config.fact (id, kind, at, project, session, machine, words, author) values (gen_random_uuid(), 'said', to_timestamp({now} + 2), 'me/thing', '{chat}', 'mac', '{texts[0]}', 'hook')")
+        env = mock.patch.dict(os.environ, HC_TERMINAL_ID="t1", OBLIGATIONS_LIVE="[]", AGENT_MACHINE_REGISTRY=str(self.state / "machines.json"), AGENT_ORCHESTRATOR_LOG=str(self.state / "log"),
+                              AGENT_ADMISSION_PACING="off")
+        self.state.mkdir(parents=True, exist_ok=True)
+        (self.state / "machines.json").write_text('{"machines": []}')
+        rows, running, told = [], [], []
+        known = {"me/thing": {"at": time.time(), "folder": "mine", "prs": {"7": {"title": "Export", "headRefName": "x"}}}}
+        rules = [env, mock.patch.object(wq, "known_prs", return_value=known), mock.patch.object(wq, "provider_hold", return_value=None), mock.patch.object(wq, "quota_hold", return_value=False),
+                 mock.patch.object(wq.alloc, "start_refusal", side_effect=lambda machine, load: "full" if len(running) >= 3 else None), mock.patch.object(wq, "finish_line_holds", return_value={}),
+                 mock.patch.object(wq, "holders", return_value={}), mock.patch.object(obligations, "store_roots", return_value=[root]), mock.patch.object(worker_launch, "repo_boundary", return_value="personal"),
+                 mock.patch.object(worker_launch, "choose", return_value=(["openai"], "", ""))]
+        for rule in rules:
+            rule.start()
+            self.addCleanup(rule.stop)
+
+        def types(n, text, kind="do", does="work", first=False, heard=True):
+            named = [int(w[1:]) for w in text.split() if w[0] == "#"]
+            ask = {"from": "m1", "quote": text, "ask": text.capitalize(), "type": kind, "gives": "work", "about": "project", "prs": named, "first": first, "does": [does]}
+            with mock.patch.object(ask_audit.quota_resume, "soft_stop", return_value=False), mock.patch.object(ask_audit, "worker_chats", return_value=()):
+                return ask_audit.typed(dict(at=now + n, session_id=chat, cwd=str(root), prompt=text), lambda *_: ({"asks": [ask] if heard else [], "nothing": [] if heard else ["m1"]}, {}))
+        typed = lambda: [r for r in priorities.read(root) if r["area"] == "typed"]  # noqa: E731
+        listed = lambda: [r["title"].lower() for r in typed()]  # noqa: E731
+        hears = lambda at: priorities.remind(root, lambda _root, text: told.append(text), now + at)  # noqa: E731
+
+        def queues(lines):
+            for line in lines:
+                self.assertEqual(alloc.main(shlex.split(line.split("machine_allocator.py ", 1)[1])), 0)
+
+        def starts():
+            """One pass of the queue: what fits begins, the first of the list first."""
+            nonlocal rows
+            began, rows = [], [*running, *(r for r in alloc.read_parked() if r["label"] not in [x["label"] for x in running])]
+            while True:
+                load = {"box": {"load_per_core": .1, "cpu_idle_percent": 90, "mem_available_gib": 24, "agents": 0, "swap_io_mib_s": 0, "ram_gib": 32, "cores": 8}}
+                row, _, rows, _ = wq.take_next(rows, {}, "box", machines={"box": box}, loads=load, hold=False, reserve=False)
+                if not row:
+                    return began
+                running.append(row)
+                began.append(row["brief"].split('"')[1])
+
+        def ends(row):
+            running.remove(row)
+            alloc._write_rows(alloc.parked_path(), [r for r in alloc.read_parked() if r["label"] != row["label"]])
+            obligations.append_locked(str(root), dict(t="close", id=row["typed"], ts=time.time(), evidence="merged", shows="the page is there"))
+            priorities.enlist(root)
+        box = {"name": "box", "state": "ready", "boundary": "personal", "subscriptions": [{"agent": "codex", "boundary": "personal"}],
+               "audit": {"os": "linux", "hardware": {"cores": 8, "ram_gib": 32}}}
+        for n, text in enumerate(texts):
+            types(5 * n, text)
+        self.assertEqual(listed(), [texts[2], *texts[:2], *texts[3:]], "the one with a number first, then the oldest")
+        self.assertEqual((typed()[1]["said_words"], typed()[0]["parent"], {r["waits_for"] for r in typed()}), (texts[0], "#7", {priorities.NOBODY}))
+        self.assertEqual(priorities.enlist(root), "", "a second pass adds nothing")
+
+        # No clock starts a worker on his words: they wait for their lead, who hears of them once.
+        open_now = [o for o in obligations.collect(str(root), facts={})[0] if o.get("task")]
+        self.assertEqual((len(open_now), wq.discover_event_work([], str(root), "me/thing", "personal", [], open_now, [], time.time() + 86400)[0], starts()), (10, [], []))
+        self.assertEqual((hears(800), told), ("", []))
+        self.assertEqual((hears(1000), hears(1010), len(told)), ("10 not handed out", "", 1))
+        lines = [line for line in told[0].split("\n") if line.startswith("- ")]
+        self.assertEqual(len(lines), 10)
+        queues(reversed(lines))
+        priorities.fill(root)
+        self.assertEqual((hears(1100), len([r for r in priorities.read(root) if r["project"] == "me/thing"]), {r["waits_for"] for r in typed()}), ("", 11, {""}), "both are one row, and it is handed out")
+        self.assertEqual((starts(), starts()), ([texts[2], texts[0], texts[1]], []), "no more start than fit")
+        ends(running[0])
+        self.assertEqual((starts(), texts[2] in listed()), ([texts[3]], False), "room for one: the next of the list")
+        types(60, "this first", heard=False)  # the model hears no ask in it
+        self.assertEqual((listed()[0], "this first" in listed()), (texts[-1], False), "what he typed last goes on top")
+        ends(running[0])
+        self.assertEqual(starts(), [texts[-1]])
+        types(70, "the search one first", does="unclear", first=True)
+        self.assertEqual(listed()[0], texts[8], "the newest one wins")
+
+        # Ten sentences, three of them no task: a question, a merge word, an idea.
+        before, told[:] = listed(), []
+        mixed = [(f"add the button number {word}", "do", "work") for word in ("one", "two", "three", "four", "five", "six", "seven")]
+        mixed[2:2] = [("is the page live?", "question", "unclear"), ("merge the changes of #7", "do", "merges"), ("maybe we should have a blue menu", "do", "unclear")]
+        for n, (text, kind, does) in enumerate(mixed):
+            types(100 + n, text, kind, does)
+        self.assertEqual(sorted(set(listed()) - set(before)), sorted(text for text, *_ in mixed if text.startswith("add")))
+        self.assertEqual(hears(1200), "8 not handed out")
+        self.assertEqual([line[2:].split(". ")[0] for line in told[0].split("\n") if line.startswith("- ") and "--typed" not in line], ["maybe we should have a blue menu"])
+        self.assertNotIn("merge the changes", told[0])
+
     def test_what_he_types_and_the_answer_become_facts_once_on_the_right_side(self):
         """bin/overview_live.py as the hooks start it, over the chat's own file, into two real databases."""
         chat, times = self.tmp / f"{uuid.uuid4()}.jsonl", iter(range(int(time.time()) - 600, int(time.time()), 5))

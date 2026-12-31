@@ -29,7 +29,8 @@ installing anything that keeps running, and a looser guard on any of these.
 
 - **What this config optimizes**: `~/.agents/KPIS.md`. Do what serves those goals as a whole, said or not; every config change says which one it serves.
 - **Always loaded**: `~/.agents/rules/*.md`, one concern per file. Where a rule stands, it stands once; the detail is in a reference.
-- **Read when the task needs it**, `~/.agents/references/`:
+- **Read when the task needs it**, `~/.agents/references/`, and always before you pick, replace or leave a way of ours: what stands there was
+  decided with him (`research.md` § Source order).
   - at the start: `skill-stack.md` (which skill fits), `research.md` (before a claim, a pick or a plan), `planning-and-tracking.md`, `contracts-and-outcomes.md`
   - building and checking: `code-best-practices.md`, `workflow-loops.md`, `testing-strategy.md`, `browser-debugging.md`, `ios-simulator.md`,
     `screenshot-review.md`, `user-journey-review.md`, `human-pacing.md`, `api-empirical-iteration.md`, `dev-server-hygiene.md`

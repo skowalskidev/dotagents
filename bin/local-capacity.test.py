@@ -971,7 +971,7 @@ sys.exit(result.returncode)
                     os.close(fd)
 
     def test_legacy_flock_survives_supervisor_death_while_child_runs(self):
-        lock_path = Path(self.tmp.name).resolve() / "old.lock"
+        lock_path, begun = Path(self.tmp.name).resolve() / "old.lock", self.root / "begun"
         self.root.mkdir()
         (self.root / "bridge.json").write_text(json.dumps({"lockPaths": [str(lock_path)]}))
         sim_fixture = self.root / "booted.json"
@@ -981,14 +981,14 @@ sys.exit(result.returncode)
         env = dict(os.environ, LOCAL_CAPACITY_SIMCTL_JSON=str(sim_fixture),
                    LOCAL_CAPACITY_PRESSURE_JSON=str(pressure_fixture))
         runner = subprocess.Popen([sys.executable, str(SCRIPT), "--root", str(self.root),
-                                   "run", "--owner", "runner", "--", "sleep", "30"],
+                                   "run", "--owner", "runner", "--", "sh", "-c", 'echo > "$0"; exec sleep 30', str(begun)],
                                   env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         group = None
         try:
             deadline = time.monotonic() + wait_s(8)
             while time.monotonic() < deadline:
                 lease = gate.read_state(self.root)
-                if lease and lease["child"] and "pgid" in lease["child"]:
+                if begun.exists() and lease and lease["child"] and "pgid" in lease["child"]:  # before that the step only waits for its start, and ends with the run
                     group = lease["child"]["pgid"]
                     break
                 time.sleep(0.05)

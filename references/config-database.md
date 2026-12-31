@@ -77,6 +77,8 @@ The browser sign-in gives a key that opens every project of the account ([Supaba
 
 1. `config_db_setup.py own-logins <profile> mac` on the machine that holds the owner's password; `own-logins <profile> <name> --on <ssh name>` for each other one.
    The passwords go there through ssh. A machine's new logins replace the shared ones on it at once.
+   A machine that somebody else administers, or whose disk is not encrypted, gets `--only worker`: messages and tasks go straight to the database, and what
+   the other logins do stays with the human's own machine. That is the step the human says yes to in `dotfiles/set-up-once.py`; an agent does not run it.
 2. When each machine has its own: `config_db_setup.py retire-shared <profile>`.
 
 A row then says which machine wrote it, and `config.agent_retire('worker_<name>')` and its siblings lock out one lost machine alone.
@@ -256,7 +258,11 @@ The view `config.task_ranked` works out the order each time it is read, so no nu
 
 - `bin/priorities.py` writes through `task_set` and `task_place` and prints the list; `/sk:plan-set-priorities` says when and how.
 - A pull request's row opens and ends by itself: a trigger on `config.pr` does it at the reading that shows the change, on whichever machine that ran.
+- What he types comes in by itself: `bin/ask_audit.py typed` splits his message, `priorities.enlist` writes a row for each piece of plain work and ends it with its
+  obligation. The clock that reads his chats every five minutes brings what didn't get through and the queue's rows, and tells the lead what nobody has (`priorities.remind`).
 - A program asks `priorities.ranks()` for `{project: {ref: n}}`; the queue does so at each start.
+- A lead's own decision is `priorities.py put <name> <before which> --why "<reason>"`: shown as the lead's, beside its neighbour wherever that goes, beaten by any place of his.
+- A pull request no program here reads (a teammate's) ends by `priorities.pulls`, which asks GitHub every ten minutes on the same clock.
 - Without a place of his a row stands before the first one he agreed to that the facts put behind it. A row he moved by hand draws none along.
 - Rows of the areas `start` and `moved` are no work and never show. `config-repair` rows are the config's own faults and stand after all with an effect.
 

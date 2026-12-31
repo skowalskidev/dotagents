@@ -703,6 +703,9 @@ worktree or change the live checkout to make a fixture pass.
    the home machine (IPv4, and IPv6 when the box has a global address) times out; a container still
    reaches the internet; `docker rm -f fwprobe` after. SSH over the public address, Tailscale, Herdr
    (`hc exec`) and any running stack still answer.
+7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
+   step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
+   A message and a task from the box arrive in seconds.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
