@@ -566,6 +566,12 @@ regressions replay a worker at five times its core count beside a cool capable w
   `session_park.py resume <terminal>` and run what it prints. It measures memory after `park_settle_s`: kept
   when it freed `park_min_gain_gib` per session or halved paging, else it doubles `park_idle_min`.
   TEST: no parked row lacks a resume command; every park batch has an experiment row with its verdict.
+- **A lower chat goes on on a server when the Mac needs the room:** `auto --room --for <level>` asks, once each and two at a time, the
+  running queue workers of lower priority and the same profile whose task needs no Mac and that a server would take now; never a lead or a pinned one.
+  The chat ends its step, commits (`wip` for unfinished work), pushes, writes a note under `.context` and runs `session_park.py give-way --note <file>`.
+  That checks that all of it is pushed, parks the chat when its turn has ended, and gives its row back to the queue with branch, head and note, so
+  the dispatcher starts it by itself. A chat that can't, or that works on, stays, keeps its row and is told so. Its note is 6,000 characters at most.
+  With `--for`, idle chats are parked unless their work goes before that level. TEST: `session_park.test.py GiveWayTests`.
 - **Act, measure, then keep or go back (the self-tuning loop):** for a balancing action whose effect is
   measurable (park, move, split, a threshold), take the best option now, measure the same signal after,
   and record before, after and verdict (`orchestrator_log.py` rows, `state/parked-sessions.jsonl`). Better:

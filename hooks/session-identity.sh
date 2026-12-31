@@ -57,4 +57,8 @@ if [ -n "$profile_line" ] && [ "$(jq -r '(.profiles // {}) | length' "$ID_FILE" 
   profile_note=" Profile here: $(printf '%s' "$profile_line" | cut -f2) ($(printf '%s' "$profile_line" | cut -f1), ${profile_class} class); use only its connector routes, cloud projects and logins."
 fi
 
-emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${profile_note}${account_warning}${plan_note}"
+# On a machine that others use too: what no agent there touches. The sentence stays private, in that machine's own overlay.
+off="$(jq -r '.offLimits // ""' "$ID_FILE" 2>/dev/null)"
+[ -z "$off" ] || off=" OFF LIMITS on this machine, with sudo too: ${off} A task that seems to need one of these stops there and goes to your lead."
+
+emit "Work/personal boundary (your identity overlay): WORK = ${we:-?}, work Claude logins [${accepted_logins:-?}] (connectors on any of them serve work tasks), cloud projects [${wp:-?}], git-origin match '${wo:-?}'. PERSONAL = ${pe:-?}, cloud project ${pp:-?}. Never cross work and personal resources; the guard enforces it, but keep them apart proactively.${profile_note}${account_warning}${plan_note}${off}"

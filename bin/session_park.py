@@ -9,6 +9,10 @@ swap used 13.3 -> 11.1 GB and claude processes 32 -> 20 within 20 s. So parking 
   session_park.py candidates [--json]   who would be parked now, oldest idle first, and why each other is kept
   session_park.py auto                  under memory pressure: park up to park_batch candidates, measure after
                                         park_settle_s, record the experiment and tune (no pressure: does nothing)
+  session_park.py auto --room --for high   a step of that level finds no room on the Mac he works at: also ask the chats of
+                                        lower work that needs no Mac to go on on a server (ask_to_move)
+  session_park.py give-way --note FILE  what such a chat runs when its step is done and all of it is pushed: it is parked when its turn
+                                        has ended, and its queue row starts it again on a server, from its branch and this note
   session_park.py list                  parked sessions with their resume command
   session_park.py resume <terminal>     print the resume command (cd <cwd> && claude --resume <id>) and mark it
 
@@ -107,15 +111,29 @@ def claude_session(pids, homes=()):
     return None, None
 
 
-def capacity_holds():
-    """(lease pids, held workspaces) from local-capacity state; raises when unreadable, so callers keep all."""
+def _capacity():
     spec = importlib.util.spec_from_file_location('local_capacity', HERE / 'local-capacity.py')
     gate = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(gate)
-    root = gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
+    return gate, gate.root_path(os.environ.get('LOCAL_CAPACITY_ROOT'))
+
+
+def line_rows():
+    """The records of all heavy runs that wait in the line or run now; raises when unreadable."""
+    gate, root = _capacity()
+
+    def read():
+        with gate.locked(root):
+            return gate.rooms(root)
+    return gate.retry_state_lock(read, time.monotonic() + 5) if root.exists() else []
+
+
+def capacity_holds():
+    """(pids of leases and of runs in the line, held workspaces) from local-capacity state; raises when unreadable, so callers keep all."""
+    gate, root = _capacity()
     if not root.exists():
         return set(), set()
-    pids = {lease['pid'] for lease in (gate.read_state(root, slot=s) for s in gate.slots(root)) if lease}
+    pids = {lease['pid'] for lease in (gate.read_state(root, slot=s) for s in gate.slots(root)) if lease} | {row['pid'] for row in line_rows()}
     workspaces = {r.get('workspace') for r in gate.read_claim_records(root).values() if isinstance(r, dict)}
     workspaces |= set(gate.read_stack_leases(root))
     return pids, {w for w in workspaces if w}
@@ -391,12 +409,12 @@ def gather():
             except (RuntimeError, ValueError, subprocess.TimeoutExpired):
                 details[term['address']] = {}
     try:
-        holds = capacity_holds()
+        holds, waits = capacity_holds(), {row.get('chat') for row in line_rows()}  # a run started detached is no child of its chat
     except Exception as exc:  # noqa: BLE001 - any unreadable capacity state keeps every session
         raise RuntimeError('capacity state unreadable (%s); nothing parked' % type(exc).__name__)
     own = [os.getpid()] + ancestors(os.getpid())
     return candidates(terminals, details, holds, own, time.time() * 1000, machine_allocator.thresholds()['park_idle_min'],
-                      running_priorities(), local_step)
+                      running_priorities(), lambda address, *more: 'a heavy run of it waits or runs' if address in waits else local_step(address, *more))
 
 
 def mac_free_gib():
@@ -572,7 +590,7 @@ def park(rows, path=None):
             Path(note).unlink(missing_ok=True)
             queue_row(row, resume, note, remove=True)
             continue
-        mark_ended(row['address'], 'parked', row.get('item') or 'idle %d min on a full machine' % (row['idle_s'] // 60), note, resume,
+        mark_ended(row['address'], 'parked', row.get('why') or row.get('item') or 'idle %d min on a full machine' % (row['idle_s'] // 60), note, resume,
                    row.get('where') or '', row.get('parent') or '')
         entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
                  'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,
@@ -580,6 +598,166 @@ def park(rows, path=None):
         orchestrator_log._append([entry], str(path))
         parked.append(entry)
     return parked
+
+
+MOVE = 'give-way.asked'  # the label of a chat that was asked, so it is asked once
+NOTE_MAX = 6000  # it goes whole into the brief of the one after it
+GIVE_WAY = (
+    "[from capacity] Work that goes first needs room on this Mac, and your task needs no Mac, so it goes on by itself on a server. Finish your current "
+    "step. Commit all you changed (unfinished work as a commit that starts with wip) and push it to your branch. Write a note under your checkout's "
+    ".context: what is done, what is next, what to know. Then run: python3 ~/.agents/bin/session_park.py give-way --note <absolute path of the note> "
+    "and end your turn. Stay as you are when a landing, a deploy or a paid call runs, when your work does need this Mac, or when something can't be "
+    "committed: nothing ends you.")
+ASK_AT_ONCE = 2  # a server takes them one after the other
+
+
+def movable(rows, details, own, level, takes):
+    """Pure decision: the running queue rows whose chats are asked to go on on a server. Only lower work than `level`, on this machine, of
+    the profile that asks, that needs no Mac and that a server would take now (`takes`); never a lead, a pin or one already asked."""
+    order, me, out = machine_allocator.LEVEL_ORDER, details.get(own) or {}, []
+    profile = (me.get('labels') or {}).get('profile')
+    for row in sorted(rows, key=lambda r: -order.get(r.get('priority') or 'normal', 1)):
+        address = str(row.get('worker') or '')
+        info = details.get(address) or {}
+        labels, state = info.get('labels') or {}, info.get('status')
+        if (info and row.get('state') == 'running' and profile and labels.get('profile') == profile and address != own
+                and order.get(row.get('priority') or 'normal', 1) > order[level]
+                and not protected_reason(info, labels.get('where') or '') and not labels.get('mac-only') and not labels.get(MOVE)
+                and row.get('platform') != 'macos' and row.get('where') != 'mac' and not row.get('machine')
+                and (state.get('state') if isinstance(state, dict) else state) in (*PARKABLE, 'working') and takes(row)):
+            out.append(address)
+    return out[:ASK_AT_ONCE]
+
+
+def lower(priority, address, cwd, level, same=False):
+    """Whether a chat's work comes after `level` (`same`: or beside it): by its queue row and by what its next heavy step would get,
+    whichever is higher."""
+    order = machine_allocator.LEVEL_ORDER
+    now, source = machine_allocator.step_priority(None, machine_allocator.read_hold() or {}, cwd, address, {})
+    return min(order.get(priority, 1), order[now] if source != 'default' else 9) > order[level] - same
+
+
+def ask_to_move(level):
+    """Ask them, once each. Returns the addresses. Nothing is ended here: a chat that can't stays."""
+    own = str(os.environ.get('HC_TERMINAL_ID') or '').rsplit('/', 1)[-1]
+    data = machine_allocator.read_registry()
+    machines = data.get('machines', [])
+    here = next((m for m in machines if m.get('local')), None)
+    if not own or not here or (here.get('audit') or {}).get('os') != 'macos' or not machine_allocator.is_orchestrator(here, machines):
+        return []
+    rows = [r for r in machine_allocator.read_parked() if r.get('state') == 'running' and r.get('worker') and '/' not in str(r['worker'])]
+    details = {}
+    for address in {own, *(str(r['worker']) for r in rows)}:
+        try:
+            details[address] = hc_json('get', address)
+        except RuntimeError:
+            pass  # it has ended; its row says so later
+    loads, waits = machine_allocator.live_loads(data)[0], {row.get('chat') for row in line_rows()}
+
+    def takes(row):
+        if row['worker'] in waits or not lower(row.get('priority') or 'normal', row['worker'], (details.get(row['worker']) or {}).get('cwd') or '', level):
+            return False  # a run of it stands in the line, or it goes first itself
+        placed = machine_allocator.queued_placement(dict(row, state='queued', machine=None), machines, loads)['placements']
+        return bool(placed) and placed[0]['name'] != here['name']
+    asked = []
+    for address in movable(rows, details, own, level, takes):
+        if not machine_allocator.run_hc(['hc', 'send', address, GIVE_WAY], capture_output=True, text=True, timeout=20, check=False).returncode:
+            machine_allocator.run_hc(['hc', 'label', address, '%s=%d' % (MOVE, time.time())], capture_output=True, text=True, timeout=20, check=False)
+            asked.append(address)
+    return asked
+
+
+def own_row(rows, address):
+    return next((r for r in rows if r.get('state') == 'running' and r.get('worker') == address), None)
+
+
+def saved_place(cwd, note):
+    """The chat's branch, head and note, from its clean checkout whose commits are all pushed; ValueError says what is missing."""
+    import subscription_switch
+    place = subscription_switch.checkpoint_payload(cwd, note, 'give-way')
+    if len(place['note']) > NOTE_MAX:
+        raise ValueError('the note has %d characters and the next one gets %d: shorten it' % (len(place['note']), NOTE_MAX))
+    return place
+
+
+def cmd_give_way(args):
+    """Run by the chat itself, in the turn that ends its step."""
+    address = str(os.environ.get('HC_TERMINAL_ID') or '').rsplit('/', 1)[-1]
+    info = hc_json('get', address) if address else {}
+    if not own_row(machine_allocator.read_parked(), address):
+        raise SystemExit('give-way: no running queue row names this terminal, so nothing would start it again; stay as you are')
+    try:
+        saved_place(info['cwd'], args.note)
+    except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise SystemExit('give-way: %s; commit and push all of it with a short note, or stay as you are' % exc)
+    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'moved', '--terminal', address, '--birth', str(info['created_ms']),
+                      '--turn', str(info['turn']), '--note', args.note], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True)
+    print('Saved. End your turn now and start nothing more here: this chat is then parked and your task starts again on a server by itself.')
+    return 0
+
+
+def cmd_moved(args):
+    """Wait up to 15 minutes until that turn has ended, park the chat, then give its row back to the queue. In this order one of the two always
+    has the task: a row whose chat has ended starts again on its own (work_queue.worker_gone), and with the same text. When it doesn't
+    move, it is told so."""
+    try:
+        why = moved(args)
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        why = '%s: %s' % (type(exc).__name__, exc)
+    if why:
+        for words in (['label', args.terminal, MOVE + '='], ['send', args.terminal, '[from capacity] Your task was not moved (%s). Go on with it here.' % why[:200]]):
+            machine_allocator.run_hc(['hc', *words], capture_output=True, text=True, timeout=20, check=False)
+    return 1 if why else 0
+
+
+def moved(args):
+    """'' once its task waits for a server, else why it stays."""
+    import work_queue
+    until, missed = time.monotonic() + 15 * 60, 0
+    while True:
+        try:
+            info, missed = hc_json('get', args.terminal), 0
+        except (RuntimeError, ValueError, subprocess.TimeoutExpired):
+            info, missed = None, missed + 1  # one unread answer says nothing about the chat
+            if missed > 20:
+                raise
+        state = (info or {}).get('status')
+        state = state.get('state') if isinstance(state, dict) else state
+        if info and (info.get('created_ms') != args.birth or info.get('turn') not in (args.turn, args.turn + 1)):
+            return 'it went on with its work'
+        if time.monotonic() > until:
+            return 'its turn did not end within 15 minutes'
+        if state in PARKABLE:
+            break
+        time.sleep(3)
+    place = saved_place(info['cwd'], args.note)
+
+    def write(change):
+        with work_queue.queue_lock():
+            rows = machine_allocator.read_parked()
+            row = own_row(rows, args.terminal)
+            if row:
+                change(row)
+                work_queue.write(rows)
+            return row
+
+    def free(row):
+        work_queue.drop_reservation(row)
+        work_queue.clear_claim(row)
+    was = (own_row(machine_allocator.read_parked(), args.terminal) or {}).get('brief')
+    brief = ('Go on with this task from branch %s at %s (pushed to origin): fetch it and work on that branch in a checkout of your own. It began on '
+             'another machine and gave way there.\n\nNote of the one before you:\n%s\n\nThe task:\n%s')
+    if not write(lambda row: row.update(brief=brief % (place['branch'], place['head'], place['note'].strip(), was or row['label']))):
+        return 'no running queue row names it any more'
+    foreground = (info.get('foreground') or {}).get('pid')
+    if not park([{'address': args.terminal, 'where': (info.get('labels') or {}).get('where') or '', 'cwd': info['cwd'], 'idle_s': 0,
+                  'agent': info.get('agent'), 'tree': [foreground] + descendants(foreground) if foreground else [], 'status_ms': info.get('status_ms'),
+                  'parent': info.get('parent') or '', 'why': 'its task goes on on a server, from branch %s' % place['branch']}]):
+        write(lambda row: row.update(brief=was))
+        return 'it could not be closed'
+    write(free)
+    return ''
 
 
 def parked_rows(path=None):
@@ -597,21 +775,35 @@ def parked_rows(path=None):
 
 
 def cmd_auto(args):
+    """Park idle chats, then ask lower ones to move: that asks the servers and may outlast the one who waits for this."""
+    level, room = getattr(args, 'level', None), getattr(args, 'room', False)
+    level = level if isinstance(level, str) else None
+    if room or not level:  # a step that lacks processor time gets none from an idle chat
+        park_idle(level, room)
+    if level:
+        try:
+            print('asked to go on on a server: %s' % (', '.join(ask_to_move(level)) or 'nobody'))
+        except Exception as exc:  # noqa: BLE001 - an unread list or machine asks nobody
+            print('nobody asked to move (%s)' % type(exc).__name__)
+    return 0
+
+
+def park_idle(level, room):
     t = machine_allocator.thresholds()
     before = memory_reading()
-    if not getattr(args, 'room', False) and not under_pressure(before, t) and not pressure_reason():
+    if not room and not under_pressure(before, t) and not pressure_reason():
         print('no memory pressure (swap paging %s MiB/s); nothing parked' % before.get('swap_io_mib_s'))
-        return 0
+        return
     try:
         rows, _ = gather()
     except RuntimeError as exc:
         print('park skipped: %s' % exc)
-        return 0
-    batch = rows[:int(t['park_batch'])]
+        return
+    batch = [row for row in rows if not level or lower(row['priority'], row['address'], row['cwd'], level, same=True)][:int(t['park_batch'])]
     if not batch:
-        print('memory pressure, but no parkable session (all working, protected, holding capacity or idle under %s min)'
+        print('memory pressure, but no parkable session (all working, protected, holding capacity, of a higher priority or idle under %s min)'
               % t['park_idle_min'])
-        return 0
+        return
     parked = park(batch)
     time.sleep(float(os.environ.get('AGENT_PARK_SETTLE_S', t['park_settle_s'])))
     after = memory_reading()
@@ -625,14 +817,13 @@ def cmd_auto(args):
     print('measured after %ss: free %s -> %s GiB, swap paging %s -> %s MiB/s: %s' % (
         t['park_settle_s'], before.get('free_gib'), after.get('free_gib'), before.get('swap_io_mib_s'),
         after.get('swap_io_mib_s'), decision))
-    if decision == 'revert' and not getattr(args, 'room', False):  # a step without room says nothing about the pressure line
+    if decision == 'revert' and not room:  # a step without room says nothing about the pressure line
         # Go back on the POLICY, not the sessions: relaunching them under pressure would add the memory back.
         # Park less eagerly next time (double the idle bar); the parked sessions stay resumable on demand.
         new = int(t['park_idle_min']) * 2
         orchestrator_log.set_threshold('park_idle_min', new, 'park of %d sessions freed %.2f GiB, under %s GiB each; '
                                        'idle bar raised' % (len(parked), gained, t['park_min_gain_gib']))
         print('tuned park_idle_min %s -> %s' % (t['park_idle_min'], new))
-    return 0
 
 
 def cmd_candidates(args):
@@ -671,7 +862,17 @@ def main(argv=None):
     p.set_defaults(fn=cmd_candidates)
     p = sub.add_parser('auto')
     p.add_argument('--room', action='store_true', help='a heavy step waits for room: park also when no pressure line is passed')
+    p.add_argument('--for', dest='level', choices=sorted(machine_allocator.LEVEL_ORDER), help='the level of the work that needs the room; without --room only ask lower chats to move')
     p.set_defaults(fn=cmd_auto)
+    p = sub.add_parser('give-way', help='this chat has pushed its work and goes on on a server')
+    p.add_argument('--note', required=True)
+    p.set_defaults(fn=cmd_give_way)
+    p = sub.add_parser('moved', help='internal: what give-way starts')
+    p.add_argument('--terminal', required=True)
+    p.add_argument('--birth', required=True, type=int)
+    p.add_argument('--turn', required=True, type=int)
+    p.add_argument('--note', required=True)
+    p.set_defaults(fn=cmd_moved)
     sub.add_parser('list').set_defaults(fn=cmd_list)
     p = sub.add_parser('resume')
     p.add_argument('terminal')

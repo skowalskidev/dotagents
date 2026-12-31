@@ -2648,6 +2648,10 @@ class HardFilters(unittest.TestCase):
         self.assertEqual(alloc.this_role(one), 'orchestrator')
         none = {'machines': [dict(MAC, role='worker'), dict(LINUX, role='worker')]}
         self.assertIn('found 0', alloc.validate_roles(none))
+        for data, mac, his in ((one, True, True), (one, False, False), (none, True, False),
+                               ({'machines': [dict(MAC, role='worker', local=True)]}, True, False), ({'machines': []}, True, False)):
+            with mock.patch.object(alloc, 'read_registry', return_value=data):
+                self.assertEqual(alloc.his_mac(mac), his, 'a worker Mac that is not registered on itself kept his share free')
         two = {'machines': [dict(MAC, role='orchestrator'), dict(LINUX, role='orchestrator')]}
         self.assertIn('found 2', alloc.validate_roles(two))
         self.assertIn('no role', alloc.validate_roles({'machines': [dict(MAC)]}))
