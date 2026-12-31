@@ -1219,13 +1219,11 @@ def report_step(run, to=None):
     return step('', ' It started you itself, an exception to each area starting its own workers: say so in your first report.')
 
 
-def connector_brief(args, boundary, profile):
-    """The final destination's verified profile selects one metadata-only catalog."""
-    roots = connector_fallback.registry.configured_roots(identity())
-    effective = profile if any(name == profile for name, _ in roots) else boundary
-    text = connector_fallback.registry.catalog_context(str(Path.cwd()), boundary=effective,
-                                                       remote_target=bool(args.on),remote=getattr(args,'project_origin',None))
-    return task_brief(args.brief) + (CATALOG_MARKER + '\n' + text if text else '')
+def connector_brief(args):
+    """The task, and where its connector catalog stands: each host's start hook gives a chat the catalog itself. 31 Dec 2026: its 13 kB stood in every launch
+    command, Herdr holds that twice per worker and sends its whole list at each change, so eight workers kept the line to their machine a third full."""
+    return task_brief(args.brief) + CATALOG_MARKER + ('\nThe connector catalog came with the start of this chat. If it is not there, '
+                                                      '`python3 ~/.agents/bin/connector_registry.py catalog` prints it in the project folder.')
 
 
 @contextlib.contextmanager
@@ -1556,7 +1554,7 @@ def launch_worker(args, run, sleep, placement, before_start):
         args.brief += CONFIG_STEP
     if REPORT_STEP not in args.brief:
         args.brief += report_step(run, getattr(args, 'report_to', None))
-    args.brief = connector_brief(args, boundary, profile)
+    args.brief = connector_brief(args)
     if not os.environ.get('WORKER_SUCCEEDS'):
         # hc keeps a name unique per machine only, so a second launch could start a twin on another one.
         import worker_liveness as wl
