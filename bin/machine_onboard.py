@@ -69,9 +69,10 @@ if [ "$(uname -s)" = Darwin ]; then p os macos; @macos@ else p os linux; @linux@
 """.replace("@macos@", READ["macos"]).replace("@linux@", READ["linux"])
 
 # The one rule for `sudo` without a password, run as root for the user $u, only by a person's own hand: here and in dotfiles/set-up-once.py. It counts only
-# once visudo has read it; a wrong one is taken away again, so sudo never breaks. 31 Dec 2026: without it a shared Mac had no containers, and its owner was asked twice.
+# once visudo has read it; a wrong one is taken away again, so sudo never breaks. A second user of ours gets a file of its own (sudo skips a name with a dot). 31 Dec 2026: without it a shared Mac had no containers, and its owner was asked twice.
 RIGHTS = r"""visudo -cq || { echo "Nothing changed: another file of sudo is broken there."; exit 1; }
 f=/etc/sudoers.d/90-agent-all; n=/etc/sudoers.d/.90-agent-all.new
+[ ! -s $f ] || grep -q "^$u " $f || f=$f-$(echo $u | tr . _)
 (umask 227; echo "$u ALL=(ALL) NOPASSWD: ALL" > $n)
 visudo -cf $n >/dev/null || { rm -f $n; echo "Not changed: the rule was not valid."; exit 1; }
 mv $n $f; visudo -cq || { rm -f $f; echo "Taken back: sudo did not accept it."; exit 1; }
@@ -88,7 +89,7 @@ a=$(/usr/sbin/sshd -T 2>/dev/null | sed -n "s/^allowusers //p")
 if [ -n "$a" ] && ! echo $a | grep -qw $u; then echo "AllowUsers $u" > /etc/ssh/sshd_config.d/050-$u.conf; fi
 pmset -a sleep 0 autorestart 1
 """ + RIGHTS + r"""dseditgroup -o edit -a $u -t user admin
-echo "Done: $u may sign in with our key and is an administrator without a password. This Mac stays awake and starts after a power cut."'""", "linux": r"""sudo bash -c '
+echo "Done: $u may sign in with our key and is an administrator without a password (to take that back: sudo rm $f). This Mac stays awake and starts after a power cut."'""", "linux": r"""sudo bash -c '
 u=%(user)s; k="%(key)s"
 id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u
 h=$(getent passwd $u | cut -d: -f6); mkdir -p $h/.ssh; touch $h/.ssh/authorized_keys
@@ -97,9 +98,9 @@ chown -R $u: $h/.ssh; chmod 700 $h/.ssh; chmod 600 $h/.ssh/authorized_keys
 a=$(sshd -T 2>/dev/null | sed -n "s/^allowusers //p")
 if [ -n "$a" ] && ! echo $a | grep -qw $u; then echo "AllowUsers $u" > /etc/ssh/sshd_config.d/050-$u.conf; systemctl reload ssh || systemctl reload sshd; fi
 loginctl enable-linger $u
-""" + RIGHTS + r"""echo "Done: $u may sign in with our key and is an administrator without a password. Its programs start with the machine."'"""}
+""" + RIGHTS + r"""echo "Done: $u may sign in with our key and is an administrator without a password (to take that back: sudo rm $f). Its programs start with the machine."'"""}
 READ_FIRST = ("What it allows: {user} can then change this whole machine without asking, so nobody comes back to you for an installation. That it leaves other people's "
-              "programs and homes alone is a rule our agents follow; nothing in the machine enforces it. To take it back: sudo rm /etc/sudoers.d/90-agent-all")
+              "programs and homes alone is a rule our agents follow; nothing in the machine enforces it. To take it back: sudo rm /etc/sudoers.d/90-agent-all; the last line prints the name, a second user has one of its own")
 
 TAIL = {"macos": ("Tailscale, so that I reach the Mac also when nobody is logged in. With Homebrew there, paste this and sign in on the page it names:\n"
                   "brew install --formula tailscale && sudo brew services start tailscale && sudo tailscale up\n"

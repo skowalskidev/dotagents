@@ -58,6 +58,10 @@ class OwnersList(unittest.TestCase):
                 self.assertEqual((conf / "050-agents.conf").exists(), added, allowed)
             rule = rules / "90-agent-all"
             self.assertEqual((rule.read_text(), rule.stat().st_mode & 0o777, len(list(rules.iterdir()))), ("agents ALL=(ALL) NOPASSWD: ALL\n", 0o440, 1))
+            second = fake + inner.replace("u=agents;", "u=ann.b;")  # it took the first one's rights away until 31 Dec 2026
+            said = [subprocess.run(["bash", "-c", second], check=True, capture_output=True, text=True, env=env).stdout for _ in range(2)]
+            self.assertEqual({r.name: r.read_text().split()[0] for r in rules.iterdir()}, {"90-agent-all": "agents", "90-agent-all-ann_b": "ann.b"})
+            self.assertIn("sudo rm " + str(rules / "90-agent-all-ann_b"), said[1])
             keys = home / ".ssh/authorized_keys"
             self.assertEqual((keys.read_text(), keys.stat().st_mode & 0o777), ("ssh-ed25519 AAAA us\n", 0o600))
 
