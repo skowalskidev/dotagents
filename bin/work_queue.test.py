@@ -1756,12 +1756,16 @@ class ProactiveReconciliation(unittest.TestCase):
                 patch('worker_liveness.hc_json', return_value={'terminals': []}), patch.object(wq, 'terminal_labels', return_value={}), \
                 patch('obligations.collect', return_value=([], 0)), patch('obligations._ledger_text', return_value=''), patch.object(wq, 'read_folders'), \
                 patch.object(wq, 'hold_waiting', return_value={}), patch.object(wq, 'discover_event_work', side_effect=discover), \
-                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', return_value=[dict(number=1)]) as last:
+                patch.object(wq, 'open_prs', side_effect=slow), patch.object(wq, 'last_prs', side_effect=lambda root, age=None: None if age else [dict(number=1)]) as last:
             wq.prepare_reconcile(args)
             self.assertEqual((seen, args.check_snapshot), ([[dict(number=1)]], []), 'only a fresh read is evidence for the check')
             self.assertEqual(args.pass_facts['prs'].result(), [dict(number=2)])
             wq.prepare_reconcile(args)   # the next claim of the same drain has the new answer
-            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 1))
+            self.assertEqual((seen[1], last.call_count), ([dict(number=2)], 2))
+            args.pass_facts = {}
+            with patch.object(wq, 'last_prs', return_value=[dict(number=1)]), patch.object(wq, 'open_prs') as opened:   # an answer of the last two minutes
+                wq.prepare_reconcile(args)
+            self.assertEqual((seen[2], opened.call_count, args.check_snapshot), ([dict(number=1)], 0, [dict(number=2)]), 'a pass this soon reads none')
 
     def test_the_last_pull_requests_count_for_three_minutes_and_only_when_the_read_was_good(self):
         with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
@@ -1769,6 +1773,13 @@ class ProactiveReconciliation(unittest.TestCase):
             for more, want in ((dict(ok=True, at=time.time() - 20), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
                 with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], **more)):
                     self.assertEqual(wq.last_prs(d), want, more)
+
+    def test_a_pass_rests_only_on_a_good_answer_of_two_minutes(self):
+        with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
+            os.environ.pop('WORK_QUEUE_PRS', None)
+            for ok, age, want in ((True, 20, []), (True, wq.PR_REST_S + 1, None), (False, 20, None)):
+                with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], ok=ok, at=time.time() - age)):
+                    self.assertEqual(wq.last_prs(d, wq.PR_REST_S), want, (ok, age))
 
     def test_a_cut_pass_says_where_it_stood(self):
         def cut(args):
