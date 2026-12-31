@@ -309,7 +309,7 @@ class PromptBudget(unittest.TestCase):
         def one_pass(then='', budget=10, **patched):
             with patch.multiple(prompt_hook, **(patched or dict(SAVE_PATIENCE=0))):
                 prompt_hook.deferred_context('lines', self.payload, [sys.executable, '-c', gives + then], budget=budget)
-            deadline, lock = time.monotonic() + 15, None
+            deadline, lock = time.monotonic() + 15 * prompt_hook.SLOWED, None
             while lock is None and time.monotonic() < deadline:  # the pass holds it until it has ended
                 time.sleep(.02)
                 lock = prompt_hook._locked(folder / 'worker.lock')

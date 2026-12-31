@@ -304,7 +304,8 @@ class Line:
                 self.errors = tempfile.TemporaryFile()
                 self.psql = subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.errors, bufsize=0)
                 os.set_blocking(self.psql.stdin.fileno(), False)
-            left, out, mark = memoryview(f"{sql.rstrip().rstrip(chr(59))};\n\\echo {self.mark}".encode()), bytearray(), self.mark.encode()
+            # The closing `;` has a line of its own: behind a `--` it would end nothing, and the mark would come with no answer before it.
+            left, out, mark = memoryview(f"{sql.rstrip().rstrip(chr(59))}\n;\n\\echo {self.mark}".encode()), bytearray(), self.mark.encode()
             while not out.endswith(mark):
                 reads_, writes, _ = select.select([self.psql.stdout], [self.psql.stdin] if left else [], [], max(0, end - time.monotonic()))
                 if not reads_ and not writes:
