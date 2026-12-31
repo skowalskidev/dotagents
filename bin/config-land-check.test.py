@@ -940,7 +940,7 @@ def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait(
     full, gone = dict(calm, load_per_core=6.2, cpu_idle_percent=10), dict(calm, steal_percent=80, cpu_instant_steal_percent=80, cpu_average_window_s=300)
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_TASK_PRIORITY="", AGENT_TASK_LABEL="", HC_TERMINAL_ID=""), \
             patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 12), box("fast", 26)]}), \
-            contextlib.redirect_stderr(io.StringIO()) as said:
+            patch.object(mod, "work_on_hold", return_value=False), contextlib.redirect_stderr(io.StringIO()) as said:
         root = str(Repo(tmp).config)
         for level, fast, want in (("high", full, "fast"), ("normal", full, "slow"), ("normal", calm, "fast"), ("low", full, "slow"),
                                   ("high", gone, "slow"), ("high", dict(calm, room={"no": "full, try again"}), "slow"), ("high", None, "slow")):
@@ -966,6 +966,20 @@ def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait(
             check(seen == ["fast", "slow", True], f"who ran beside whom: {seen}")
         with patch.object(alloc, "probe_load", side_effect=OSError):
             check(mod.suite_order(root) == ["slow", "fast"] and "no order (OSError)" in said.getvalue(), "an unread machine stopped the suite")
+        with patch.object(alloc, "probe_load", return_value=calm), patch.object(mod, "work_on_hold", side_effect=lambda ssh: ssh == "fast"):
+            check(mod.suite_order(root) == ["slow"] and "its work is on hold: fast" in said.getvalue(), f"a machine on hold got the suite: {said.getvalue()}")
+        asked = []
+        with patch.object(mod, "work_on_hold", side_effect=lambda ssh: asked.append(ssh) or len(asked) < 4), patch.object(mod, "HOLD_POLL_S", 0):
+            check(mod.off_hold(["one"]) == ["one"] and len(asked) == 4, f"with every machine on hold the suite did not wait: {asked}")
+        with patch.object(mod, "work_on_hold", return_value=True), patch.object(mod, "HOLD_POLL_S", 0), patch.object(mod, "YIELD_MAX_MIN", -1):
+            try:
+                check(False, f"it took a machine on hold in the end: {mod.off_hold(['one'])}")
+            except mod.Deferred:
+                pass
+    for answer, want in (("paused until 18:45\n", True), ("\n", False), (OSError, False)):
+        with patch.object(alloc, "ssh_argv", return_value=["ssh", "box"]), patch.object(mod.subprocess, "run", side_effect=[
+                answer if answer is OSError else subprocess.CompletedProcess([], 0, answer, "")]):
+            check(mod.work_on_hold("box") == want, f"the machine said {answer!r}")
 
 
 def test_a_host_that_gives_no_result_hands_the_suite_to_the_next_one_not_to_this_machine():

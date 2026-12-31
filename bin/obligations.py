@@ -8061,10 +8061,11 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unv
                 unknown = True
                 unverified.add(n)
                 continue
-            if (f.get('state') != 'OPEN' or f.get('isDraft') or f.get('headRefOid') != (p.get('head') or f.get('headRefOid')) or
-                    pr_status.ci_state(f) != 'pass'):
+            joins = kind == 'merge' and pr_status.waits_only_on_main(f)  # tested on its own base; main is joined after his word
+            if (f.get('state') != 'OPEN' or f.get('headRefOid') != (p.get('head') or f.get('headRefOid')) or
+                    not joins and (f.get('isDraft') or pr_status.ci_state(f) != 'pass')):
                 continue
-            if kind in ('merge', 'close') and (f.get('mergeable') != 'MERGEABLE' or
+            if kind in ('merge', 'close') and not joins and (f.get('mergeable') != 'MERGEABLE' or
                     f.get('mergeStateStatus') not in ('CLEAN', 'HAS_HOOKS') or
                     f.get('reviewDecision') in ('CHANGES_REQUESTED', 'REVIEW_REQUIRED')):
                 continue
@@ -8095,6 +8096,8 @@ def eligible_needs(rows, asks, cache, decisions, now, *, include_head=False, unv
             words = ['reviewed ' + target]
         else:
             what = 'Green and ready for your ' + kind + ' word' if p.get('head') else 'Not ready for your ' + kind + ' word yet: nobody can say which head was checked'
+            if n and p.get('head') and kind == 'merge' and pr_status.waits_only_on_main(cache['prs'][n]):
+                what = 'Ready, tested here, joins on your word'
             words = [kind + ' ' + target]
         if n and not p.get('head'):
             what += ' · head unknown'

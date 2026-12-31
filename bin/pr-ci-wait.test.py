@@ -138,7 +138,7 @@ def main() -> int:
     many()
     green = [check("preflight"), check("test")]
     run_case("conflicting PR exits 3 with the instruction",
-             {"pr": [pr([], mergeable="CONFLICTING", state="DIRTY")]}, [], 3, "Needs main merge at merge time")
+             {"pr": [pr([], mergeable="CONFLICTING", state="DIRTY")]}, [], 3, "It joins main on his word")
     run_case("DIRTY merge state alone counts as a conflict",
              {"pr": [pr([], mergeable="UNKNOWN", state="DIRTY")]}, [], 3, "CONFLICTING")
     run_case("no run for the sha within the start window exits 4 with the merge state",

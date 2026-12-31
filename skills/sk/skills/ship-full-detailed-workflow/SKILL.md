@@ -49,8 +49,8 @@ word and the whole queue is built.
    which stages re-run (none on `CARRY`), then auto-merge.
 1. **`/sk:plan-stable-persistent-dynamic-complete-full-plan`** — fold every ticket and criterion into
    the living plan; reconcile against it at stage 9.
-2. **`/sk:ship-check-merge-readiness`** — trial-merge onto CURRENT master (nothing written) until the
-   build is finished, then the real base merge (`references/git-pr-deploy.md` § CI runs on the finished build); own
+2. **`/sk:ship-check-merge-readiness`** — trial-merge onto CURRENT master (nothing written); the real
+   base merge comes after his merge word (`references/git-pr-deploy.md` § CI runs on the finished build); own
    this PR's scope, track the rest. Defer automated verification to stage 6 after the whole authorized batch and review fixes converge.
 3. **`/sk:ship-review`** — over the whole diff, with stage 6's criterion judges in the same fan-out, both providers in parallel; fix ALL confirmed findings in one batch, then one delta pass (`references/research.md` § Judge cadence). Standard runs one round; Light skips it.
 4. **`/security-review`** (Claude Code built-in) — when the diff touches auth, tenant isolation, money, a
