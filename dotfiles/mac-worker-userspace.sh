@@ -8,7 +8,7 @@ set -euo pipefail
 repo="${1:-}"; B="$HOME/.local/bin"; O="$HOME/.local/opt"; mkdir -p "$B" "$O" "$HOME/.local/launchers"
 [ -z "$repo" ] || repo="$(cd "$repo" && pwd)"
 pin() { [ -n "$repo" ] && [ -f "$repo/$1" ] && tr -d ' \nv' < "$repo/$1" || true; }
-W="$(mktemp -d "$HOME/.mac-worker.XXXXXX")"; trap 'rm -rf "$W"' EXIT; cd "$W"
+W="$(mktemp -d "$HOME/.mac-worker.XXXXXX")"; trap 'hdiutil detach -quiet "$W/x" 2>/dev/null; rm -rf "$W"' EXIT; cd "$W"
 
 # PATH: read by every zsh (.zshenv), and again by a login shell, whose /etc/zprofile puts the system folders first.
 cat > "$HOME/.agent-path.zsh" <<'P'
@@ -32,7 +32,7 @@ print(d["tag_name"], a["name"], a["browser_download_url"], a.get("digest") or "n
   curl -fsSL --retry 3 --retry-all-errors --speed-limit 50000 --speed-time 20 "$url" -o "$name"
   [ "${sum#sha256:}" != "$sum" ] || { echo "$1 $tag: no checksum published, not installed" >&2; return 1; }
   echo "${sum#sha256:}  $name" | shasum -a 256 -c - >/dev/null
-  rm -rf x && mkdir x && case "$name" in *.zip) unzip -q "$name" -d x ;; *) tar -xzf "$name" -C x ;; esac
+  rm -rf x && mkdir x && case "$name" in *.zip) unzip -q "$name" -d x ;; *.dmg) hdiutil attach -quiet -nobrowse -readonly -mountpoint x "$name" ;; *) tar -xzf "$name" -C x ;; esac
   echo "$1 $tag"
 }
 put() { local f; f="$(find x -type f -name "$1" | head -1)"; [ -n "$f" ] && install -m 755 "$f" "$B/$1"; }
@@ -43,12 +43,17 @@ has gh || { get cli/cli latest 'gh_.*_macOS_arm64\.zip'; put gh; }
 has rg || { get BurntSushi/ripgrep latest 'ripgrep-.*-aarch64-apple-darwin\.tar\.gz'; put rg; }
 has gitleaks || { get gitleaks/gitleaks v8.30.1 'gitleaks_.*_darwin_arm64\.tar\.gz'; put gitleaks; }
 has uv || { get astral-sh/uv latest 'uv-aarch64-apple-darwin\.tar\.gz'; put uv; put uvx; }
+has psql || {  # the shared work database is asked through it (references/config-database.md); Postgres.app's runs from any folder
+  get PostgresApp/PostgresApp v3.0 'Postgres-3\.0-19\.dmg'; v="$(ls -d x/Postgres.app/Contents/Versions/[0-9]*)"; mkdir -p "$O/psql/bin" "$O/psql/lib"
+  cp "$v/bin/psql" "$O/psql/bin/"; cp "$v"/lib/{libpq.5,libssl.3,libcrypto.3}.dylib "$O/psql/lib/"; hdiutil detach -quiet x; ln -sfn "$O/psql/bin/psql" "$B/psql"; }
 deno_pin="$(pin .dvmrc)"
 if ! has deno || { [ -n "$deno_pin" ] && [ "$(deno --version | awk 'NR==1{print $2}')" != "$deno_pin" ]; }; then
   get denoland/deno "${deno_pin:+v}${deno_pin:-latest}" 'deno-aarch64-apple-darwin\.zip'; put deno
 fi
 if [ -n "$repo" ] && git -C "$repo" ls-files | grep -q '\(^\|/\)project\.yml$'; then  # an iPhone app: its project file and the simulator's hand
-  has xcodegen || { get yonaskolb/XcodeGen latest 'xcodegen\.zip'; rm -rf "$O/xcodegen"; mv x/xcodegen "$O/xcodegen"; ln -sfn "$O/xcodegen/bin/xcodegen" "$B/xcodegen"; }
+  has xcodegen || { get yonaskolb/XcodeGen latest 'xcodegen\.zip'; rm -rf "$O/xcodegen"; mv x/xcodegen "$O/xcodegen"; }
+  # A script and no link: xcodegen looks for its presets beside the path it was called by, and writes a project without its Debug settings when they are not there.
+  rm -f "$B/xcodegen"; printf '#!/bin/sh\nexec "$HOME/.local/opt/xcodegen/bin/xcodegen" "$@"\n' > "$B/xcodegen"; chmod 755 "$B/xcodegen"
   has axe || { get cameroncooke/AXe latest 'AXe-macOS-v.*-universal\.tar\.gz'; rm -rf "$O/axe"; mv x "$O/axe"; ln -sfn "$(find "$O/axe" -name axe -type f | head -1)" "$B/axe"; }
 fi
 
