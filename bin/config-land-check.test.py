@@ -2514,6 +2514,8 @@ for cid in ids:
         why = ['bin/made_up.test.py failed:', *('line %d' % n for n in range(80)), *(['AKIA' + 'QWERTYUIOP' + '234567'] if 'KEY' in open('seed').read() else []), '', '::set-output name=x::y', '##[error]boo' + chr(27), 'SUITE-PART {}']
         sys.stderr.write('FAIL  beta' + chr(10) + '      what beta holds' + chr(10) + '      -> ' + (chr(10) + ' ' * 9).join(why) + chr(10))
 print('a detail under /made/up/path')
+if red and 'gamma' in ids:
+    print('LEFT  gamma: its process stayed under /made/up/path')
 import os, subprocess  # as the real suite: what each took, in a file in the checkout's Git folder
 where = subprocess.run(['git', 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True).stdout.strip()
 with open(os.path.join(where, 'agent-config-contract-durations.json'), 'w') as took:
@@ -2703,8 +2705,8 @@ def test_a_failed_criterion_says_why_and_no_line_of_it_is_a_command():
               f"not the first and the last lines: {len(said)} {said[:2]} {fx.said}")
         check(said[-3:] == ["::set-output name=x::y", "## [error]boo ", "SUITE-PART {}"], f"the end: {said[-3:]}")
         lines = [line.partition("Z ")[2] for log in fx.logs for line in log.splitlines()]
-        check(all(line.startswith(("SUITE-SAID beta | ", "SUITE-PART {")) or line in ("setting up", "") for line in lines)
-              and not any("##[" in line for line in lines), f"a printed line stands on its own: {lines[-6:]}")
+        check(all(line.startswith(("SUITE-SAID beta | ", "SUITE-PART {")) or line in ("setting up", "", "LEFT  gamma") for line in lines)
+              and lines.count("LEFT  gamma") == 1 and not any("##[" in line for line in lines), f"a printed line stands on its own: {lines[-6:]}")
         run = result and mod.CriterionRun(result, ["alpha", "beta", "gamma"])
         check(run is not None and not run.difference and run.verdicts["beta"] == "FAIL", "what was said changed the verdicts")
         check(getattr(again, "said", None) == result.said, f"the kept result lost it: {again}")
