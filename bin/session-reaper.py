@@ -797,6 +797,9 @@ def remove(wt: dict, ctx: dict) -> str:
     if not keep_commits(ctx["root"], path, wt["left"]):
         return "a commit only its log names could not be kept"
     try:
+        import record_sync
+        if record_sync.left_in(path):  # its chats' work rows go to the database while their file is still there
+            return "its work rows did not reach the config database yet"
         import state_retention
         state_retention.archive_context(Path(path), Path(ctx["root"]))
     except Exception:  # noqa: BLE001 - an unarchived .context keeps the worktree
