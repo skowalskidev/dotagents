@@ -113,6 +113,14 @@ class Runner(unittest.TestCase):
             self.assertEqual((said("ls"), said("npx vitest run a.test.ts")), ({}, {}))
             row, = map(json.loads, (self.dir / "state/local-capacity/telemetry.jsonl").read_text().splitlines())
             self.assertEqual((row["event"], row["kind"], row["why"], "vitest" in json.dumps(row)), ("ungated", "unit-test", "few files", False))
+            slot = self.dir / "state/local-capacity/lease-3.json"
+            gone = subprocess.run([sys.executable, "-c", "import os; print(os.getpid())"], capture_output=True, text=True).stdout
+            for lease, stays in ((dict(owner="abc-1", pid=os.getpid()), True), (dict(owner="other", pid=os.getpid()), False), (dict(owner="abc-1", pid=int(gone)), False),
+                                 ({}, False), (dict(pid=os.getpid()), False), ("cut {", False)):
+                slot.write_text(lease if isinstance(lease, str) else json.dumps(lease))
+                self.assertEqual(said("npx tsc") == {}, stays, lease)   # 31 Dec 2026: two steps waited 300 s each for their own chat's slot and never ran
+            rows = [json.loads(line) for line in (self.dir / "state/local-capacity/telemetry.jsonl").read_text().splitlines()]
+            self.assertEqual([(r["kind"], r["why"]) for r in rows[1:]], [("types", "its chat has a step running")])
             os.environ["LOCAL_CAPACITY_RUN_ROOT"] = "/x"
             self.assertEqual(said("npx tsc"), {}, "a step inside a step has its place already")
 

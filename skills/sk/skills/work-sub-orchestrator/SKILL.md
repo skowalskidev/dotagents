@@ -71,8 +71,8 @@ native session match this orchestrator, and a tool/completion event dispatches e
    independent slices (`references/parallelization.md` § Orchestrate from the top, the balancing order);
    write `orchestrator_log.py dispatch` and `finish` rows. Exit 75: queue
    it under `Not started`, record the wait with `orchestrator_log.py wait` and `machine_allocator.py park
-   --state queued`. Every `hc send <worker> "pause heavy"` gets its `park --state paused --machine <m>
-   --worker <addr> --agent <claude|codex> --priority <p> --label <task>` in the same turn.
+   --state queued`. A worker that must stop because its machine is full: `session_park.py rest <worker>`, never a
+   message alone; it goes on by itself when there is room. For another reason: `park --state paused --machine <m> --worker <addr> --agent <claude|codex> --priority <p> --label <task>`.
 2b. **Fill free capacity.** Include the **Tasks / capacity** line from `machine_allocator.py status`
    in each check-in, comparing live working tasks with each machine's CPU and heavy slots. Run `python3 ~/.agents/bin/machine_allocator.py fill` at every turn boundary,
    after step 1, and act on each line it prints. Leave running owners by default. Use the costed
