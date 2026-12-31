@@ -159,7 +159,8 @@ TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `sign
   authorizes with their password (it need be no administrator), a login that ended, a real iPhone, and FileVault.
 
 Name the machine after its tailnet name; `hostname -s` can be just `Mac`. Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
-Work folders there stand under a folder whose name ends in `.noindex` (`worktrees.noindex/`): Spotlight took 4 of 10 cores for copies of `node_modules`. TEST: `mdfind` finds no file of it.
+Work folders stand under `~/.herdr/worktrees/` there too (`references/parallelization.md` § Worktrees): Spotlight leaves a hidden folder out, and else a folder
+whose name ends in `.noindex`; `.metadata_never_index` no longer does anything (each tried on macOS 27.3.1). TEST: `mdfind 'kMDItemFSName == "<a file's name>"'` finds nothing.
 
 ### After setup: agents work without a password
 
