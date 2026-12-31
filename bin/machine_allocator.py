@@ -1737,6 +1737,19 @@ def stall_reason(load):
     return None
 
 
+FULL, HIS_FULL = .90, .60  # share of the processor that work may take: on a machine for agents, on the Mac he works at
+
+
+def processor_full(cores, taken, coming=0, mine=1.0, his=False):
+    """Why a machine has no processor time left for one more start, or None. The processor is the first gauge (Simon, 31 Dec 2026: "when the Mac mini or other
+    machines have free CPU, then I think that's the metric you should be 1st judging by"); memory is only the brake (stall_reason).
+    `taken`: the cores in use now without our own background work, `coming`: what starts of a moment ago will still take, `mine`: the
+    share of the machine we may use (a provider's or a quota's)."""
+    line = (HIS_FULL if his else FULL) * mine * cores
+    return None if taken + coming < line else 'the processor is full: %.1f of %.1f cores are in use%s, the line is %.1f' % (
+        taken, cores, ' and %.1f are promised' % coming if coming else '', line)
+
+
 HIS_SHARE = (4.0, 2.0)  # GiB and cores of the Mac he works at that lower work leaves free (Kubernetes' system-reserved)
 
 

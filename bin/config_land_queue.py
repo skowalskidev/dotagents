@@ -445,7 +445,11 @@ def land_one(repo, entry):
         if any(current.get(key) != entry.get(key) for key in identity):
             note(f"skipped {entry['branch']}: its queued attempt changed")
             return
-        return _land_one(repo, current)
+        try:
+            return _land_one(repo, current)
+        except Exception as exc:  # noqa: BLE001 - its own entry fails; the landings beside it and the marshal go on
+            path.unlink(missing_ok=True)
+            return block(repo, current, f"the queue itself failed on it: {type(exc).__name__}: {exc}", MARSHAL_LOG)
 
 
 def _land_one(repo, entry):
@@ -480,7 +484,8 @@ def _land_one(repo, entry):
             block(repo, entry, "the land check exited 0 but origin/main does not contain the head", out_log)
         return
     if rc == EXIT_RETRY and entry["attempts"] + 1 < MAX_ATTEMPTS:
-        write_json(path, dict(entry, attempts=entry["attempts"] + 1, not_before=time.time()))
+        # The land check has joined main, so the head moved; the review hash still names what was read.
+        write_json(path, dict(entry, head=git(entry["root"], "rev-parse", "HEAD") or entry["head"], attempts=entry["attempts"] + 1, not_before=time.time()))
         note(f"{branch} deferred (exit 75); back of the queue")
         return
     path.unlink(missing_ok=True)
