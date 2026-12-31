@@ -1703,7 +1703,7 @@ def hook() -> int:
 
 
 def detach(argv: list) -> None:
-    subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    subprocess.Popen(host_platform.apart(argv), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
 
 
@@ -3553,8 +3553,8 @@ def kick(repo: str, pr: str) -> None:
     if not root or fixture_repo(root):
         return
     STATE.mkdir(parents=True, exist_ok=True)
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
-                      "--pr", str(pr or "0")], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "run", "--event", "PRDone", "--repo", root,
+                                          "--pr", str(pr or "0")]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
 
 
