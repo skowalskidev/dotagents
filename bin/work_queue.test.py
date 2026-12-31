@@ -2495,6 +2495,10 @@ class SourceSettlesRow(unittest.TestCase):
         with patch.object(wq, 'finish_line_holds', return_value={}), patch.object(wq, 'now_ts', return_value=self.NOW):
             self.assertEqual([label for label, _ in wq.open_work(self.row['cwd'], prs=[], obligation_rows=items)], ['ob planned', 'ob order'])
 
+    def test_a_row_for_what_he_typed_leaves_with_his_ask(self):
+        rows = [dict(row(ident), typed=ident, cwd=self.row['cwd']) for ident in ('closed1', 'open1')]
+        self.assertEqual([r['label'] for r in self.settle(rows)[0]], ['open1'])
+
     def test_his_one_list_orders_the_queue_and_names_the_first_three(self):
         ts, known = 1000, {'a/b': {'at': 1000, 'folder': 'b', 'prs': {n: dict(title='x', headRefName='h' + n) for n in ('11', '12', '13')}}}
         rows = [dict(row(label), cwd='/w/b') for label in ('#11 x', 'not listed', 'menu', '#12 y', 'broken')]
@@ -2505,6 +2509,9 @@ class SourceSettlesRow(unittest.TestCase):
             ordered = wq.by_value(rows, ts, known)
             self.assertEqual([r['label'] for r, _, _ in ordered], ['broken', 'menu', '#12 y', '#11 x', 'not listed'])
             self.assertIn('number 1 of all open work', ordered[1][2])
+            joined = [dict(rows[1], brief=''), dict(rows[1], label='his', typed='w-1', brief='')]
+            with patch.object(wq, 'listed_places', return_value={'a/b': {'ob w-1': 9}}):
+                self.assertEqual([r['label'] for r, _, _ in wq.by_value(joined, ts, known)], ['his', 'not listed'], 'a row for what he typed has the place of his words')
             with patch.object(wq.alloc, 'read_parked', return_value=[]):
                 self.assertEqual([x['pr'] for x in wq.first_items(ts, known)], ['12', '13', '11'])
         for brief, own in ((rows[1]['brief'], ''), ('Row 1 first (base #12), then row 2', ''), ('Finish #12: its last check', '12')):
