@@ -4829,8 +4829,8 @@ class MakingRoomTests(unittest.TestCase):
             self.assertEqual([ask(*a) for a in (("low", 700), ("normal", 500), ("normal", 700), ("high", 0), ("low", 3700))], [False, False, True, True, True], waits)
             gate.leave_room(waiting)
 
-    def run_beside(self, owner, udid, level, gib=9, **options):
-        with mock.patch.object(gate, "memory_now", return_value={"mem_available_gib": gib}), mock.patch.object(gate, "load_counts_io", return_value=True), mock.patch.object(gate, "tell"), mock.patch.object(gate, "shutdown_owned"), \
+    def run_beside(self, owner, udid, level, room=True, **options):
+        with mock.patch.object(gate, "host_reading", return_value=({"mem_available_gib": 9.0}, 0.0 if room else os.cpu_count())), mock.patch.object(gate, "load_counts_io", return_value=True), mock.patch.object(gate, "tell"), mock.patch.object(gate, "shutdown_owned"), \
                 mock.patch("sys.stderr", new_callable=io.StringIO):
             try:
                 return gate.run_command(self.root, owner, udid, ["true"], level=level, **options)
@@ -4915,7 +4915,7 @@ class MakingRoomTests(unittest.TestCase):
         self.told = []
         self.assertTrue(self.claim(SIM, "me", "high", True))
         began = time.monotonic()
-        self.assertIn("claimed by me itself", str(self.run_beside("me", SIM2, "high", gib=3)))
+        self.assertIn("claimed by me itself", str(self.run_beside("me", SIM2, "high", room=False)))
         self.assertLess(time.monotonic() - began, 5)
         with mock.patch.object(gate, "observe_booted", return_value=[SIM]), mock.patch.object(gate, "WAIT_SECONDS", .5):
             self.assertIn("booted with no lease", str(self.run_beside("me", SIM, "high")), "it booted that one by hand, so it waits for its own hand")
