@@ -38,6 +38,7 @@ import overview  # noqa: E402
 
 REASON = 100  # the line under a name, on a phone
 LINE = 120  # a source, a wait or a name: one line on a phone
+NAME = 60  # the name of a row made from his words; the page has all of them
 READ = "select coalesce(json_agg(r order by r.n), '[]') from config.task_ranked r;"
 HIS = ("ok", "move")  # who gave a row its place: he agreed to the list, he moved it; "lead" is the third
 FAULTS = "config-repair"  # what the config's own checks found: they take these themselves
@@ -50,7 +51,10 @@ def read(cwd):
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:  # the two empty fields: this version can run minutes before its SQL file does
         lists = list(many.map(lambda p: [{"before": None, "over": [], **r, "profile": p} for r in db.query(p, db.login_for(p), READ)], profiles))
-    return joined(lists)
+    rows = joined(lists)
+    names = {r["ref"]: name(r) for r in rows if by_words(r)}
+    said = lambda ref: names.get(ref, "another task of yours" if ref.startswith("ob ") else ref)  # noqa: E731
+    return [{**r, "parent": r["parent"] and said(r["parent"]), "after": [*map(said, r["after"])], "blocks": [*map(said, r["blocks"])]} for r in rows]
 
 
 def joined(lists):
@@ -88,7 +92,7 @@ def ranks(cwd=".", fresh_s=60):
     out = {}
     try:
         for row in read(cwd):
-            out.setdefault(row["project"], {})[name(row)] = row["n"]
+            out.setdefault(row["project"], {})[row["ref"] or row["title"]] = row["n"]
     except (db.Away, db.Refused):
         with contextlib.suppress(OSError, ValueError):
             out = json.loads(kept.read_text(encoding="utf-8"))
@@ -96,8 +100,14 @@ def ranks(cwd=".", fresh_s=60):
     return out
 
 
+def by_words(row):
+    """Whether its ref is only our id of what he typed (`ob work-ask-...`): he never sees one, its title is its name."""
+    return row["ref"].startswith("ob ")
+
+
 def name(row):
-    return row["ref"] or row["title"]
+    """What he reads and types back: a comma or "then" would end his move (moves)."""
+    return cut(re.sub(r"[,;`]|\bthen\b", "", row["title"]), NAME).rstrip(".") if by_words(row) else row["ref"] or row["title"]
 
 
 def message(profile, words):
@@ -191,9 +201,10 @@ def label(row):
 
 
 def line(row, now):
-    ref = f"[{row['ref']}]({row['url']}) " if row["url"] else f"`{row['ref']}` " if row["ref"] else ""
+    ref = f"[{row['ref']}]({row['url']}) " if row["url"] else f"`{name(row)}` " if row["ref"] else ""
     what = label(row)
-    return f"{row['n']}. {ref}{cut(what, REASON) if what.rstrip('.') != row['ref'] else ''}\n   {shortly(row, now)}"
+    more = "" if what.rstrip(".") == row["ref"] or by_words(row) and not row["member"] else cut(what, REASON)
+    return f"{row['n']}. {ref}{more}".rstrip() + f"\n   {shortly(row, now)}"
 
 
 def reply(rows, now, top=10, page=""):
@@ -214,7 +225,7 @@ def page(rows, now):
     e = html.escape
     cells = ("place", "what", "why", "alone")
     body = "".join("<tr>" + "".join(f"<td data-k='{k}'>{v}</td>" for k, v in zip(cells, (
-        r["n"], (f"<a href='{e(r['url'], True)}'>{e(r['ref'])}</a> " if r["url"] else f"<code>{e(r['ref'])}</code> " if r["ref"] else "") + e(label(r)) + (
+        r["n"], (f"<a href='{e(r['url'], True)}'>{e(r['ref'])}</a> " if r["url"] else f"<code>{e(name(r))}</code> " if r["ref"] and (r["member"] or not by_words(r)) else "") + e(label(r)) + (
             f"<details><summary>Your words, {overview.clock(overview.when(r['said_at']), now)}</summary><blockquote>{e(r['said_words'])}</blockquote></details>" if r["said_words"] else ""),
         re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", e(reason(r, now))), r["facts_n"]))) + "</tr>" for r in rows)
     return (f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Priorities</title><style>{overview.STYLE}</style>"
@@ -231,10 +242,16 @@ def show(cwd, top=10, now=None):
 
 
 # ------------------------------------------------------------------ his order
+def exact(rows, words):
+    """The rows with this number or printed name, typed back with or without its marks and its dots."""
+    bare = lambda said: said.strip().strip("`\"'\u2026").lower()  # noqa: E731
+    return [r for r in rows if bare(words) in (r["ref"].lower(), r["ref"].lower().lstrip("#"), bare(name(r)))]
+
+
 def find(rows, words):
     """The one row he means: its number or name, else the only one whose words hold his."""
-    words = words.strip().strip("`\"'").lower()
-    hits = [r for r in rows if r["ref"].lower() in (words, f"#{words}")] or [r for r in rows if all(
+    hits, words = exact(rows, words), words.strip().strip("`\"'\u2026").lower()
+    hits = hits or [r for r in rows if all(
         re.search(rf"\b{re.escape(w.rstrip('s') or w)}", f"{r['ref']} {r['title']} {r['member']}".lower()) for w in words.split())]
     if len(hits) != 1:
         raise ValueError(f"{words!r} names " + ("no open row" if not hits else "several: " + ", ".join(name(r) for r in hits[:8])))
@@ -248,7 +265,7 @@ def moves(rows, words):
         if re.fullmatch(r"(?i)ok(ay)?|yes|good", part):
             continue
         near, to = re.fullmatch(r"(?i)(.+?)\s+(before|after)\s+(.+)", part), re.fullmatch(r"(?i)(.+?)\s+(?:to |goes |is |as )?(\d+)", part)
-        if near:
+        if near and not (to and exact(rows, to[1])):  # a name may hold one of the two words itself
             out.append((find(rows, near[1]), near[2].lower(), find(rows, near[3])))
         elif to and int(to[2]):
             out.append((find(rows, to[1]), "to", int(to[2])))
@@ -363,8 +380,16 @@ def set_facts(cwd, ref, said, words=""):
     """Writes them, then says where the row stands now and whom it moves behind."""
     import record_sync
     profile = db.profile_here(cwd)
-    ref = called(ref)
-    known = next((r for r in read(cwd) if r["ref"] == ref and r["profile"] == profile), None)
+    ours = [r for r in read(cwd) if r["profile"] == profile]
+
+    def meant_by(words):  # the name this program prints for a row of his words is as good as its id
+        ids = [r["ref"] for r in ours if by_words(r) and name(r) == words]
+        if len(ids) > 1:
+            raise ValueError(f"{words!r} names several, take the id: {', '.join(ids)}")
+        return ids[0] if ids else words
+    ref = meant_by(called(ref))
+    said.update({k: meant_by(v) if isinstance(v, str) else [*map(meant_by, v)] for k, v in said.items() if k in ("parent", "blocked_by") and v})
+    known = next((r for r in ours if r["ref"] == ref), None)
     project = known["project"] if known else record_sync.project(cwd)
     if words:
         said["said"] = message(profile, words)
@@ -372,13 +397,13 @@ def set_facts(cwd, ref, said, words=""):
         raise ValueError("name at least one fact")
     call(profile, "task_set", {"project": project, "ref": ref, "facts": safe(json.dumps(said, ensure_ascii=False), profile)})
     if "status" in said:
-        return f"{ref}: {said['status']}, off the list."
+        return f"{name(known) if known else ref}: {said['status']}, off the list."
     rows = read(cwd)
     row = next(r for r in rows if r["ref"] == ref and r["project"] == project and r["profile"] == profile)
     behind = rows[row["n"]] if row["n"] < len(rows) else None
     if known:
-        return f"{ref} stands at {row['n']} of {len(rows)}" + (f" (was {known['n']})." if known["n"] != row["n"] else ".")
-    text = f"{ref} goes in as number {row['n']}" + (f", {name(behind)} moves behind." if behind else ", at the end.")
+        return f"{name(row)} stands at {row['n']} of {len(rows)}" + (f" (was {known['n']})." if known["n"] != row["n"] else ".")
+    text = f"{name(row)} goes in as number {row['n']}" + (f", {name(behind)} moves behind." if behind else ", at the end.")
     out = rows[10] if row["n"] <= 10 < len(rows) else None
     return text + (f" That pushes {name(out)}, which he agreed to, out of the first ten: ask him." if out and out["placed_by"] in HIS else "")
 
@@ -443,9 +468,21 @@ def fill(cwd):
 PULLS_S = 600  # GitHub is asked once in ten minutes about the pull requests no other program here reads
 NOBODY = "not handed out yet"  # what a typed task waits for until its lead queued it, gave it to a worker or closed it
 HAND_OUT_S, AGAIN_S, TELL_MAX = 900, 86400, 20
+NEEDS = {"writes": "a message to people", "pays": "a payment", "access": "access", "deletes": "a deletion", "merges": "a merge", "live": "a step in production"}  # LISTED_RULE's words
 READ_S = 600  # the reading of a message has ended by then, with or without an answer
 READ_SINCE = 1798680600  # 31 Dec 2026 08:30 in Bangkok: what nobody read before this went live isn't told, there were 76 of them
 SAID_WAITS_S = 3600  # his message gets to the database some seconds after its task; without it after this long the task stands without the link
+
+
+def its_words(row):
+    """The name of the row this ask gets, "" for none: plain work, and what he asked for that its lead has to judge first."""
+    return row.get("task") or row.get("judge") or ""
+
+
+def not_begun(row):
+    """What it waits for until its lead has it. Only plain work has a ready command; the rest names the yes it needs."""
+    needs = " and ".join(dict.fromkeys(NEEDS[b] for b in row.get("brings") or [] if b in NEEDS))
+    return NOBODY if row.get("task") else "its lead" + (f": {needs} needs your yes" if needs else " to say if it is work")
 
 
 def meant(row, asks, listed):
@@ -457,9 +494,9 @@ def meant(row, asks, listed):
         with contextlib.suppress(ValueError):
             return find(listed, bare)["ref"]
         return ""
-    before = [r for r in asks if (r.get("task") or not_read(r)) and r["session"] == row["session"] and (r["ts"], r["part"]) < (row["ts"], row["part"])]
+    before = [r for r in asks if (its_words(r) or not_read(r)) and r["session"] == row["session"] and (r["ts"], r["part"]) < (row["ts"], row["part"])]
     last = max(before, key=lambda r: (r["ts"], r["part"]), default={})
-    return f"ob {last['id']}" if last.get("task") else ""
+    return f"ob {last['id']}" if its_words(last) else ""
 
 
 def not_read(row):
@@ -490,7 +527,7 @@ def _enlist(root, done):
     if sent.pop("", None) == stamp and "no words yet" not in sent.values():
         return ""  # nothing was written since the last pass: its rows need no reading
     asks = obligations.ours(obligations.store_state(root)[0].values())
-    tasks = [r for r in asks if r.get("task") or r.get("first")]
+    tasks = [r for r in asks if its_words(r) or r.get("first")]
     is_open = {r["id"]: r for r in tasks if r["state"] in ("open", "blocked")}
     due = [r for r in is_open.values() if sent.get(r["id"]) in (None, "no words yet")]
     ended = [i for i, was in sent.items() if i not in is_open]
@@ -504,22 +541,22 @@ def _enlist(root, done):
     listed = rows()
     try:
         for row in sorted(due, key=lambda r: (r["ts"], r["part"])):
-            if not row.get("task") and not row["names"] and any(not_read(r) and r["session"] == row["session"] and r["ts"] <= row["ts"] and time.time() - r["ts"] < READ_S for r in asks):
+            if not its_words(row) and not row["names"] and any(not_read(r) and r["session"] == row["session"] and r["ts"] <= row["ts"] and time.time() - r["ts"] < READ_S for r in asks):
                 continue  # what he typed just before it is being read, so nobody knows what "this" is
             ref, new = f"ob {row['id']}", row["id"] not in sent
-            if new and row.get("task"):
-                parent = next((called(str(n)) for n in row["names"] if any((r["ref"], r["project"]) == (called(str(n)), project) for r in listed)), None)
-                write(ref, {"title": kept(row["task"][:LINE]), "area": "typed", "waits_for": NOBODY, **({"parent": parent} if parent else {})})
+            if new and its_words(row):
+                parent = next((called(str(n)) for n in row.get("names", []) if any((r["ref"], r["project"]) == (called(str(n)), project) for r in listed)), None)
+                write(ref, {"title": kept(its_words(row)[:LINE]), "area": "typed", "waits_for": not_begun(row), **({"parent": parent} if parent else {})})
                 told.append(f"{ref} is on the list")
             if new and row.get("first"):
                 listed = rows()
-                goal = ref if row.get("task") else meant(row, asks, listed)
+                goal = ref if row.get("task") else meant(row, asks, listed) or its_words(row) and ref
                 one = next((r for r in listed if r["ref"] == goal), None)
                 if one:
                     # Minus its time: the newest "first" stands above every earlier one, of another profile too.
                     call(profile, "task_place", {"rows": json.dumps([{"id": one["id"], "place": -row["ts"], "by": "move"}]), "words": kept(row["item"])})
                     told.append(f"{goal} is number 1")
-            if not row.get("task"):
+            if not its_words(row):
                 if one:
                     sent[row["id"]] = "moved another"
                 continue  # else it stays due, and its lead hears of it (remind)
@@ -562,7 +599,7 @@ def remind(root, send, now=None, ask=True):
     now, file, done = now or time.time(), note(root, "told"), note(root, "json")
     moved_it = json.loads(done.read_text(encoding="utf-8")) if done.exists() else {}
     asks = [r for r in obligations.ours(obligations.store_state(root)[0].values()) if r["state"] in ("open", "blocked")
-            and (r.get("task") or r.get("unsure") or obligations.unread(r) and r["ts"] > READ_SINCE or r.get("first") and r["id"] not in moved_it)]
+            and (its_words(r) or r.get("unsure") or obligations.unread(r) and r["ts"] > READ_SINCE or r.get("first") and r["id"] not in moved_it)]
     if not asks:
         return ""
     told = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
@@ -581,7 +618,7 @@ def remind(root, send, now=None, ask=True):
     for row in sorted(asks, key=lambda r: r["ts"]):
         plain.setdefault(" ".join(str(row.get("task")).lower().split()), row["id"])  # the first of those that say the same
     for n, row, _ in due:
-        what = " ".join((row.get("task") or row["item"]).split())
+        what = " ".join((its_words(row) or row["item"]).split())
         twin = row.get("task") and plain[what.lower()]
         label = f"{cut(what, 50).rstrip(chr(8230))} ({row['id'][-6:]})"  # two alike must not share a label: the second would take the first one's row
         lines.append(f"- {f'{n} of the list: ' if n < math.inf else ''}{overview.stop(cut(what, 160))} " + (
@@ -601,8 +638,8 @@ def remind(root, send, now=None, ask=True):
     if away:
         raise away
     for row in asks:
-        there, says = listed.get(f"ob {row['id']}"), NOBODY if row["id"] in free else ""
-        if there and there["waits_for"] in ("", NOBODY) and there["waits_for"] != says:
+        there, says = listed.get(f"ob {row['id']}"), not_begun(row) if row["id"] in free else ""
+        if there and there["waits_for"] in ("", not_begun(row)) and there["waits_for"] != says:
             call(profile, "task_set", {"project": there["project"], "ref": there["ref"], "facts": json.dumps({"waits_for": says})})
     return f"{len(due)} not handed out" if due else ""
 

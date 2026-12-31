@@ -881,8 +881,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   access, deletes, merges and puts live nothing, in his own words and not in a paste or quotation. Release it with `machine_allocator.py park --state queued --typed <id>
   --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
   or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
-  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". All else he asked for, what nobody read
-  and a "this first" that fits nothing come in the same message, with his words and no command. No clock starts a worker on his words: a task that a lead already
+  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". What else he asked for
+  stands on the list too, as "waits for its lead", with the yes it needs (a message to people, a payment) and never with a command. It comes in the same message, as do a question that
+  may hold work, what nobody read and a "this first" that fits nothing. No clock starts a worker on his words: a task that a lead already
   works on would get a second one. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
