@@ -414,5 +414,34 @@ class HardwareAndLoadTests(unittest.TestCase):
             (empty_dir / 'token.json').write_text('x')
             self.assertTrue(host_platform._present(empty_dir))
 
+class NobodyWaitsTests(unittest.TestCase):
+    PRI = "import os, subprocess\ndef pri(): return int(subprocess.check_output(['ps', '-o', 'pri=', '-p', str(os.getpid())]))\n" \
+          "def child(): return int(subprocess.check_output(['/bin/sh', '-c', 'ps -o pri= -p $$']))\n"
+
+    def read(self, argv_of, code):
+        out = subprocess.run(argv_of([sys.executable, '-c', self.PRI + code]), capture_output=True, text=True, timeout=120, check=True)
+        return [int(x) for x in out.stdout.split()]
+
+    def test_elsewhere_the_program_starts_as_it_is(self):
+        import host_platform as hp
+        with patch.object(hp.sys, 'platform', 'linux'):
+            self.assertEqual(hp.apart(['nice', 'x']), ['nice', 'x'])
+            hp.lower()
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the utility class is macOS')
+    def test_a_program_apart_and_what_it_starts_give_way(self):
+        import host_platform as hp
+        mine, its_child = self.read(hp.apart, "print(pri(), child())")
+        self.assertLessEqual(mine, 20)
+        self.assertLessEqual(its_child, 20)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the utility class is macOS')
+    def test_lowering_after_an_answer_leaves_what_it_starts(self):
+        before, mine, its_child = self.read(list, "import sys; sys.path.insert(0, %r); import host_platform\n"
+                                            "was = pri(); host_platform.lower(); print(was, pri(), child())" % str(SOURCE.parent))
+        self.assertLessEqual(mine, 20)
+        self.assertEqual(its_child, before, 'a reader of messages that it starts stays as quick as before')
+
+
 if __name__ == '__main__':
     unittest.main()

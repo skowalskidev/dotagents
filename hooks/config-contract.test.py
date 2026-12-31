@@ -4123,6 +4123,9 @@ def check_suite_reruns_only_named_or_last_failed_criteria() -> None:
         got = changed_checks({}, before, new)
         check(got == want, f'{what} changed in the suite file must select {want}, not {got}')
     check(changed_checks({}, None, before) is None, 'an unreadable old suite file must select every criterion')
+    with patch.dict(os.environ, AGENT_CONFIG_SUITE_BEFORE='no-such-commit-here'), patch.object(subprocess, 'run', wraps=subprocess.run) as asked:
+        suite_before()
+    check(asked.call_args_list[0].args[0][-1] == 'no-such-commit-here', 'a landing names the main this file is compared with')
     lists = before.replace('def check_a_one(): helper()', 'def check_a_one(): return CRITERIA')
     got = changed_checks({}, lists, lists.replace(', ("b-two", "two")', '').replace('def check_b_two(): pass\n', ''))
     check(got == {'a-one'}, f'a check that reads the whole list must run when a criterion leaves it: {got}')
@@ -4768,9 +4771,9 @@ SHARED_NAMES = {"SKILL.md", "README.md", "plugin.json"}
 
 
 def suite_before() -> str | None:
-    """This file as it stands on main where this branch left it, or None when Git can't say."""
+    """This file as it stands on main where this branch left it (or on the commit a landing names), or None when Git can't say."""
     path = Path(__file__).resolve()
-    for main in ("origin/main", "main"):
+    for main in (os.environ.get("AGENT_CONFIG_SUITE_BEFORE") or "origin/main", "main"):
         base = subprocess.run(["git", "-C", str(path.parent), "merge-base", "HEAD", main], capture_output=True, text=True)
         if base.returncode == 0 and base.stdout.strip():
             old = subprocess.run(["git", "-C", str(path.parent), "show", f"{base.stdout.strip()}:./{path.name}"], capture_output=True, text=True)
