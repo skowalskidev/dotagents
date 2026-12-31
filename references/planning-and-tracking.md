@@ -91,8 +91,8 @@ been built, some has been made irrelevant by other work, and some was always wro
 - **Read the real code for each one before scheduling it**, and give a verdict per ticket: still
   needed as written · partly done (say which part) · already solved elsewhere · obsolete.
 - **DO re-verify an existing PR or ticket against today's base AND today's production data,
-  unprompted, before any more work on it:** when a session resumes it, the base moved since its last
-  push, or a deploy landed in its area. Read the problem's production signal read-only over a recent
+  unprompted, before any more work on it:** when a session takes up more work on it, at the latest on
+  his merge word. A moved base alone starts nothing. Read the problem's production signal read-only over a recent
   window since the last deploy (the refusal, error or empty result it fixes, counted with its
   denominator; `/sk:ship-verify-with-prod-data` owns the reads), and say whether real users reach the
   state or only tests and seeded data do. Then give the verdict above per part, list what the PR still
@@ -320,8 +320,10 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   merged or closed PR settles only a question about merging, closing or holding that PR, and a merge line only when every PR in it
   has ended. TEST: the file of the daily list leaves out no open question that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
 - DO keep an act only he can do on every list: a sign-in, an id or a key asked of him on a `Your part:` line or in a step
-  of the closing block, or anywhere as `BLOCKED: needs Simon …`, is a `his-question` row until he types its reply words, or
-  you close it with `--evidence "done: <proof>"` or `"withdrawn: <why>"`. TEST: `bin/asked_questions.test.py` (24 Dec 2026:
+  of the closing block, or anywhere as `BLOCKED: needs Simon …` or "only Simon can …", is a `his-question` row until he types its reply words, or
+  you close it with `--evidence "done: <proof>"` or `"withdrawn: <why>"`. It reads `not tried yet` and is held back from him until it holds
+  `Tried: <what>: "<exact answer>"` (in the reply, or `asked_questions.py tried <id>`) or
+  `Not ours to try: <his account, money, yes or phone>`. TEST: `bin/asked_questions.test.py` (24 Dec 2026:
   two such acts were asked once and fell off every later list).
 - A worker's report closes by itself once its PRs ended, never when it holds what a merge does not settle: a promise for
   after it, a ticket to file, a choice of his, work that was not pushed. A row somebody gave a next step stays with its

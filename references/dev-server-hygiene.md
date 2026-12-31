@@ -566,6 +566,11 @@ slot on its owner's next `run`. Keep shut-down simulators, derived data and cach
 If an older lease schema is reported, run `python3 ~/.agents/bin/local-capacity.py migrate` to
 upgrade that receipt under lock before any new admission; the owner and child identity remain held.
 
+**Test runs, type checks, lints and builds of a chat go there by themselves:** `hooks/bash-guards.py` puts the gate in front of each one inside your
+command and changes nothing else; also inside the quotes of `ssh <machine> '…'`, so there that machine's own gate decides. You type it yourself for
+a script, a step inside `$(…)` or sent by `hc exec`, a stack and a simulator. Tests of up to three named files run at once. What stays outside
+stands as `ungated` in `state/local-capacity/telemetry.jsonl`, with its kind and reason and never the command.
+
 DO start every command over a minute from a Codex session on Linux as the one command of its call, under
 `python3 ~/.agents/bin/local-capacity.py run --owner <session-id> -- <cmd>`:
 Codex stops a bare command when it retires the thread that started it ([issue 46702](https://github.com/openai/codex/issues/46702)),

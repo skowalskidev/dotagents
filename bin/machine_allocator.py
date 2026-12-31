@@ -5144,7 +5144,7 @@ def main(argv=None):
     p.add_argument('--job', choices=('small', 'big'), help='declared execution size, retained by the queue')
     p.add_argument('--brief', help='the self-contained brief a worker starts from (bin/work_queue.py next prints it)')
     p.add_argument('--typed', default='', help="the id of the ask he typed that this row does: both are one row on the list (bin/priorities.py), and without --brief his words are the brief")
-    p.add_argument('--owner', help='who owns the deliverable: the hc address of the worker whose follow-up it is')
+    p.add_argument('--owner', help='the hc address of the worker whose follow-up it is: the row waits for it. A lead here only gets the reports: the row starts by itself')
     p.add_argument('--where', default='any', choices=WHERE,
                    help='mac: iOS/Xcode, phone walks, prod or Stripe-test logins only the Mac holds; any: server-ok')
     p.add_argument('--agent', choices=('claude', 'codex'), help="a paused worker's own provider; a new start takes it only with --his-words")

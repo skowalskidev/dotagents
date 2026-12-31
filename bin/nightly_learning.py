@@ -1055,6 +1055,8 @@ You run unattended at night for Simon. Nobody answers questions. Read this whole
 - Guards: `python3 ~/.agents/bin/guard_precision.py read 20` names stops nobody judged. One fresh subagent (small tier) reads each in its chat and
   marks it `right` (going ahead would have caused the harm the guard names) or `wrong` (the work was fine), with one line why; unclear stays unmarked.
   A wrong one is narrowed or taken out. `report` lists what a night took out: delete its code, test, entry and page rows as one branch.
+- Own cost: name in the summary the hooks, timers and background programs that ran often, cost a lot and changed nothing, or that repeat another, each with
+  its numbers. Take none out for quiet days; somebody reads what it is for first (`KPIS.md` 11).
 - Ten decisions of the day: `python3 ~/.agents/bin/config_feed.py decisions 10` names each with its folder and source. One fresh subagent (small tier)
   reads each beside the message or commit it came from, and answers match or differs. File each that differs
   with `config_repair.py fault decision-<id> "<what differs>"`. Unread is no match.

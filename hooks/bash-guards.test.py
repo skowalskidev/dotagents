@@ -93,6 +93,29 @@ class Runner(unittest.TestCase):
         refused = self.ask(one, self.guard("no.py", DENY % "no"), tool_input=given)["hookSpecificOutput"]
         self.assertNotIn("updatedInput", refused)
 
+    def test_a_heavy_step_goes_through_the_gate_and_no_answer_gets_weaker(self):
+        def said(command, *guards, **more):
+            payload = dict(session_id="abc-1", tool_name="Bash", tool_input=dict(command=command, description="d", **more))
+            return bg.through_the_gate(self.ask(*guards, tool_input=payload["tool_input"]) if guards else {}, payload)
+        with patch.object(bg, "ROOT", self.dir), patch.dict(os.environ), patch.object(sys, "path", [str(HERE.parent / "bin"), *sys.path]):
+            os.environ.pop("LOCAL_CAPACITY_RUN_ROOT", None)
+            (self.dir / "state/local-capacity").mkdir(parents=True)
+            got = said("cd x && npx tsc 2>&1 | tail -3")["hookSpecificOutput"]
+            self.assertEqual(got, {"hookEventName": "PreToolUse", "updatedInput": {"description": "d", "timeout": 420000, "command":
+                             "cd x && python3 ~/.agents/bin/local-capacity.py run --owner abc-1 -- npx tsc 2>&1 | tail -3"}})
+            self.assertEqual([said("npx tsc", timeout=t)["hookSpecificOutput"]["updatedInput"]["timeout"] for t in (60000, 500000, 900000)], [360000, 600000, 900000])
+            self.assertNotIn("timeout", said("npx tsc", run_in_background=True)["hookSpecificOutput"]["updatedInput"])
+            for body, want in ((DENY % "no", "deny"), (SAY % '"permissionDecision":"ask","permissionDecisionReason":"sure?"', "ask")):
+                answer = said("npx tsc", self.guard("one.py", body))["hookSpecificOutput"]
+                self.assertEqual((answer["permissionDecision"], "updatedInput" in answer), (want, False))
+            other = said("npx tsc", self.guard("two.py", SAY % '"updatedInput":{"command":"npx tsc -p b","description":"d"}'))["hookSpecificOutput"]
+            self.assertEqual(other["updatedInput"]["command"], "npx tsc -p b")
+            self.assertEqual((said("ls"), said("npx vitest run a.test.ts")), ({}, {}))
+            row, = map(json.loads, (self.dir / "state/local-capacity/telemetry.jsonl").read_text().splitlines())
+            self.assertEqual((row["event"], row["kind"], row["why"], "vitest" in json.dumps(row)), ("ungated", "unit-test", "few files", False))
+            os.environ["LOCAL_CAPACITY_RUN_ROOT"] = "/x"
+            self.assertEqual(said("npx tsc"), {}, "a step inside a step has its place already")
+
     def test_a_guard_runs_as_the_program_it_is(self):
         (self.dir / "hooks" / "beside.py").write_text("NAME = 'beside'\n")
         body = ("import beside\nfrom dataclasses import dataclass\n@dataclass\nclass A:\n    x: int = 1\n"
