@@ -8,7 +8,7 @@ set -euo pipefail
 repo="${1:-}"; B="$HOME/.local/bin"; O="$HOME/.local/opt"; mkdir -p "$B" "$O" "$HOME/.local/launchers"
 [ -z "$repo" ] || repo="$(cd "$repo" && pwd)"
 pin() { [ -n "$repo" ] && [ -f "$repo/$1" ] && tr -d ' \nv' < "$repo/$1" || true; }
-W="$(mktemp -d "$HOME/.mac-worker.XXXXXX")"; trap 'hdiutil detach -quiet "$W/x" 2>/dev/null; rm -rf "$W"' EXIT; cd "$W"
+W="$(mktemp -d "$HOME/.mac-worker.XXXXXX")"; trap 'hdiutil detach -quiet "$W/x" 2>/dev/null || true; rm -rf "$W"' EXIT; cd "$W"
 
 # PATH: read by every zsh (.zshenv), and again by a login shell, whose /etc/zprofile puts the system folders first.
 cat > "$HOME/.agent-path.zsh" <<'P'
@@ -32,7 +32,7 @@ print(d["tag_name"], a["name"], a["browser_download_url"], a.get("digest") or "n
   curl -fsSL --retry 3 --retry-all-errors --speed-limit 50000 --speed-time 20 "$url" -o "$name"
   [ "${sum#sha256:}" != "$sum" ] || { echo "$1 $tag: no checksum published, not installed" >&2; return 1; }
   echo "${sum#sha256:}  $name" | shasum -a 256 -c - >/dev/null
-  rm -rf x && mkdir x && case "$name" in *.zip) unzip -q "$name" -d x ;; *.dmg) hdiutil attach -quiet -nobrowse -readonly -mountpoint x "$name" ;; *) tar -xzf "$name" -C x ;; esac
+  rm -rf x && mkdir x && case "$name" in *.zip) unzip -q "$name" -d x ;; *.dmg) hdiutil attach -quiet -nobrowse -readonly -mountpoint x "$name" ;; *gz) tar -xzf "$name" -C x ;; *) mv "$name" x/ ;; esac
   echo "$1 $tag"
 }
 put() { local f; f="$(find x -type f -name "$1" | head -1)"; [ -n "$f" ] && install -m 755 "$f" "$B/$1"; }
@@ -46,6 +46,11 @@ has uv || { get astral-sh/uv latest 'uv-aarch64-apple-darwin\.tar\.gz'; put uv; 
 has psql || {  # the shared work database is asked through it (references/config-database.md); Postgres.app's runs from any folder
   get PostgresApp/PostgresApp v3.0 'Postgres-3\.0-19\.dmg'; v="$(ls -d x/Postgres.app/Contents/Versions/[0-9]*)"; mkdir -p "$O/psql/bin" "$O/psql/lib"
   cp "$v/bin/psql" "$O/psql/bin/"; cp "$v"/lib/{libpq.5,libssl.3,libcrypto.3}.dylib "$O/psql/lib/"; hdiutil detach -quiet x; ln -sfn "$O/psql/bin/psql" "$B/psql"; }
+has colima || {  # containers without an administrator: a small Linux on Apple's own virtualization. bin/local-capacity.py starts it for a stack and stops it after
+  get lima-vm/lima v2.3.2 'lima-2\.3\.2-Darwin-arm64\.tar\.gz'; rm -rf "$O/lima"; mv x "$O/lima"; for b in lima limactl; do ln -sfn "$O/lima/bin/$b" "$B/$b"; done
+  get abiosoft/colima v0.10.3 'colima-Darwin-arm64'; install -m 755 x/colima-Darwin-arm64 "$B/colima"; }
+has docker || { d=docker-29.10.2.tgz u=https://download.docker.com/mac/static/stable/aarch64; curl -fsSL --retry 3 "$u/$d" -o "$d"
+  curl -fsSL "$u/$d.sha256" | shasum -a 256 -c - >/dev/null; tar -xzf "$d"; install -m 755 docker/docker "$B/docker"; }
 deno_pin="$(pin .dvmrc)"
 if ! has deno || { [ -n "$deno_pin" ] && [ "$(deno --version | awk 'NR==1{print $2}')" != "$deno_pin" ]; }; then
   get denoland/deno "${deno_pin:+v}${deno_pin:-latest}" 'deno-aarch64-apple-darwin\.zip'; put deno

@@ -71,6 +71,9 @@ STACK_IDLE_MIN = 60  # a stack with no live session and no change for this long 
 STACK_HELD_QUIET_MIN = 120  # a stack a live session holds with no change for this long is named by the watchdog
 STACK_KEEP_MAX_HOURS = 24  # longest keep-until marker a stack owner may set
 STACK_TEST_KEEP_HOURS = 4  # keep-until marker `stack-start` sets: one evening of testing
+# A Mac's engine without an administrator, sized to stand beside a simulator on 16 GB. It leaves ~/.ssh/config alone and sees the two places where checkouts stand.
+DOCKER_VM = ["colima", "start", "--cpus", "4", "--memory", "4", "--disk", "40", "--ssh-config=false",
+             "--mount", "%s:w" % Path.home(), "--mount", "/private/tmp:w"]
 STACK_START_GRACE_MIN = 15  # a stack lease counts this long before its containers appear
 PRIORITY_DEFAULT_MIN = 60
 PRIORITY_MAX_MIN = 180
@@ -1589,8 +1592,27 @@ def docker_json_lines(args):
         raise FileNotFoundError("offline test run: no docker CLI")  # reads as "no docker": nothing observed
     result = host_read(["docker", *args], timeout=10)
     if result.returncode:
+        if re.search(r"daemon (is )?running", result.stderr or ""):
+            raise FileNotFoundError("the Docker engine is stopped")  # read like no Docker: no stack runs in it
         raise ValueError("docker %s failed" % args[0])
     return result.stdout
+
+
+def docker_vm(up, leases=None):
+    """The virtual machine of a Mac without Docker Desktop (Colima, dotfiles/mac-worker-userspace.sh): it starts for a stack and stops
+    after the last one, so nothing of it runs by itself. Elsewhere there is no `colima`, and this does nothing."""
+    if os.environ.get("LOCAL_CAPACITY_OFFLINE") or not shutil.which("colima"):
+        return
+    try:
+        runs = bool(docker_json_lines(["info", "--format", "{{.ServerVersion}}"]))
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        runs = False
+    if up and not runs:
+        done = subprocess.run(DOCKER_VM, capture_output=True, text=True, timeout=600, check=False)
+        if done.returncode:
+            raise GateError("the Docker virtual machine did not start: %s" % (done.stderr.strip().splitlines() or ["no words"])[-1])
+    elif not up and runs and not stop_refusal() and not docker_json_lines(["ps", "-q"]).strip() and not stacks_in_use(leases or {}, {}):
+        subprocess.run(["colima", "stop"], capture_output=True, timeout=120, check=False)
 
 
 def canonical_workspace(workspace):
@@ -2032,6 +2054,8 @@ def stack_sweep(apply, exclude=None, leases=None, at_cap=False, leased_only=Fals
         else:
             lines.append("idle stack %s (%s): no live session, quiet %d min; stop it: local-capacity.py stack-sweep --apply"
                          % (project, workspace, quiet))
+    if apply and idle:
+        docker_vm(False, leases)
     return lines
 
 
@@ -2172,6 +2196,11 @@ def stack_acquire(root, owner, workspace, keep_hours=None, keep_previous=False, 
                 raise GateError("--keep-hours must be above 0 and at most %d" % STACK_KEEP_MAX_HOURS)
             leases[workspace]["keep_until"] = time.time() + keep_hours * 3600
         write_stack_leases(root, leases)
+    try:
+        docker_vm(True)
+    except (GateError, OSError, subprocess.TimeoutExpired):
+        stack_release(root, workspace)
+        raise
     return swept
 
 
@@ -2250,6 +2279,7 @@ def stack_release(root, workspace):
         leases = read_stack_leases(root)
         leases.pop(canonical_workspace(workspace), None)
         write_stack_leases(root, leases)
+    docker_vm(False, leases)
 
 
 def telemetry(root, **fields):

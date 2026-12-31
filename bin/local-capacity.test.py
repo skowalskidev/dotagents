@@ -3542,6 +3542,29 @@ class StackTests(unittest.TestCase):
             with self.assertRaises(gate.GateError):
                 gate.stack_start(self.root, "alpha", checkout, 4, False, ["--"])
 
+    def test_a_mac_without_docker_desktop_runs_its_virtual_machine_only_while_a_stack_needs_it(self):
+        fake, up = Path(self.tmp.name) / "bin", Path(self.tmp.name) / "up"
+        fake.mkdir()
+        for name, text in (("colima", f"case $1 in start) touch {up};; stop) rm {up};; esac"),
+                           ("docker", f"[ -e {up} ] || {{ echo 'failed to connect: check if the daemon is running' >&2; exit 1; }}; [ $1 != info ] || echo 29")):
+            (fake / name).write_text(f"#!/bin/sh\n{text}\n")
+            (fake / name).chmod(0o755)
+        with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": "", "PATH": f"{fake}:{os.environ['PATH']}"}), \
+                mock.patch.object(gate, "HOST_FIXTURE", None), mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "sample_host", return_value=(90, 0)), \
+                mock.patch.object(gate, "MACHINE_ROOT", True), mock.patch.object(gate, "docker_json_lines", DOCKER_JSON_LINES):
+            self.assertEqual(gate.observe_stacks(), {}, "a stopped engine runs no stack")
+            for workspace in ("/w/one", "/w/two"):
+                gate.stack_acquire(self.root, "alpha" + workspace[3:], workspace)
+            self.assertTrue(up.exists())
+            gate.stack_release(self.root, "/w/one")
+            self.assertTrue(up.exists(), "the other stack is starting in it")
+            gate.stack_release(self.root, "/w/two")
+            self.assertFalse(up.exists(), "nothing keeps running after the last one")
+            (fake / "colima").write_text("#!/bin/sh\necho no room >&2; exit 1\n")
+            with self.assertRaisesRegex(gate.GateError, "no room"):
+                gate.stack_acquire(self.root, "alpha", "/w/one")
+            self.assertEqual(gate.read_stack_leases(self.root), {}, "a machine that did not start holds no place")
+
     def test_sweep_without_apply_only_reports_and_compose_stacks_are_never_stopped(self):
         old = time.time() - (gate.STACK_IDLE_MIN + 1) * 60
         self.running("/w/idle")
