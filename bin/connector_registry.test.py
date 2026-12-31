@@ -605,8 +605,9 @@ class RegistryTests(unittest.TestCase):
                 reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE, identity=self.identity, **bad)
         with self.assertRaises(ValueError):
             reg.record('chat', 'r', 'fail', self.cwd, remote=WORK_REMOTE, identity=self.identity, lifetime='1h')
-        self.assertNotIn('expiresAt', reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE,
-                                                 identity=self.identity, at=NOW))
+        later = lambda at: reg.record('chat', 'r', 'ok', self.cwd, remote=WORK_REMOTE, identity=self.identity, at=at)
+        self.assertEqual(later(NOW)['expiresAt'], '2026-11-07T00:00:00Z', 'the next success forgot the known end')
+        self.assertNotIn('expiresAt', later(NOW + datetime.timedelta(days=1)), 'an end that has passed stayed')
 
     def test_a_route_registered_under_another_capability_is_listed_as_related_after_the_direct_ones(self):
         # The fix for a deploy-pipeline route registered under its own capability that the aws ladder never listed.

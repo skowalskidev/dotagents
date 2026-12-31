@@ -15,7 +15,7 @@ DO read the page of a step before you start that step, several when the work is 
 - `~/.agents/worker-pages/review.md`: before you open a pull request or hand work to a review (0.4 KB: visual, merge)
 - `~/.agents/worker-pages/merge.md`: before a merge, a landing or a deploy (1.1 KB: design, merge)
 - `~/.agents/worker-pages/after-merge.md`: before you check a merged change in real use (0.3 KB: merge)
-- `~/.agents/worker-pages/end.md`: before your last report and the cleanup (0.5 KB: cleanup)
+- `~/.agents/worker-pages/end.md`: before your last report and the cleanup (0.6 KB: cleanup)
 - `~/.agents/worker-pages/other.md`: rules for the other roles, when the task gives you such a duty (3.9 KB)
 
 DO open `~/.agents/rules/<page>.md` at the section when a guard, a skill or a reference names it: those pages are complete and are not loaded here. A path without a folder in front, such as `references/x.md`, is under `~/.agents`.
