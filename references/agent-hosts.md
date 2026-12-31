@@ -226,7 +226,7 @@ WorktreeRemove are Claude-only events, omitted from Codex projection without add
 The dispatcher reads the shared event wiring, preserves block/ask decisions, maps native shell and
 agent tools, and extracts every apply_patch source/destination for the shared edit guards.
 Its own native context replaces Claude's connector precheck, whose auth cache describes Claude only.
-The same private boundary catalog comes with each host's start context; a worker's brief only names it, because Herdr sends the
+Each host's start context and a worker's brief carry one line naming the connector resolver, not the catalog, because Herdr sends the
 launch commands of all live workers at every change of one (31 Dec 2026: 250 kB a time from eight workers). So DO hand a long brief over as
 the path of a file on the worker's machine. TEST: `argv` in `hc get <worker>` stays under 2 kB. Native
 PostToolUse error envelopes and transcript results feed the connector ladder; Claude-only

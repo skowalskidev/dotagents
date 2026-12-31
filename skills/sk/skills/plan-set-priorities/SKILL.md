@@ -66,6 +66,7 @@ Ask him only when a new row pushes out one he agreed to.
 - It runs day and night without his `ok`. Simon, 31 Dec 2026: "so will you keep working till i come back tomorrow? and not wait for me to approve the
   priorities plan?" A row that needs his merge word is brought to ready, then the next one is taken. Only a merge without his word, money, production and a message to people wait for him.
 - `priorities.py set <name> --done "<what shows it>"` when it is live. A pull request ends by itself when GitHub shows it merged or closed.
+  A double is closed with `priorities.py join "<double>" "<the row that stays>" --why "<why the same work>"`, never with `--drop`, so his place goes to what stays.
 
 ## 5 · Status and evening
 

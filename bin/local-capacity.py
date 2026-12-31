@@ -2880,16 +2880,46 @@ FIRST_STARTS_S = 15 * 60  # the first of the line on a server starts after this 
 AGE_S = 3600  # and a run that waited this long counts one level higher, up to normal, so none waits for ever
 
 
+TICKS = [0.0, {}]  # Linux: when each program's own processor time was last read, and {pid: seconds}
+
+
+def spent():
+    """(the clock, {pid: processor seconds it has taken since it began}), from the kernel; nothing off Linux."""
+    took, tick = {}, os.sysconf("SC_CLK_TCK")
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            fields = stat.read_text().rpartition(")")[2].split()
+            took[int(stat.parent.name)] = (int(fields[11]) + int(fields[12])) / tick
+        except (OSError, ValueError, IndexError):
+            continue  # it ended meanwhile
+    return time.monotonic(), took
+
+
+def cores_now():
+    """{pid: cores} since the reading host_reading() starts with, or over half a second; {} off Linux. There ps says a program's mean since it
+    began, so one that worked for an hour and rests now would count for hours (31 Dec 2026: 0.52 cores for the nice ones, 0.25 in truth)."""
+    if not PROC_STAT.exists():
+        return {}
+    began, before = TICKS  # held here: another thread's host_reading() may begin anew
+    if not .5 <= time.monotonic() - began <= 60:
+        TICKS[:] = began, before = spent()
+        time.sleep(.5)
+    now, took = spent()
+    return {pid: max(0.0, seconds - before.get(pid, 0)) / (now - began) for pid, seconds in took.items()}
+
+
 def used_by(pids, sims=None):
     """{pid: (GiB, cores)} that each program and all it started use now: no names, no arguments. {} when ps fails. `sims`, {pid: UDID}, adds
     the programs of the simulator a run holds, which Apple's service starts: without them its memory counted as taken and as still to come.
     BEHIND names the cores of all other programs that give way to work: our own checks (nice 19) and macOS's background class."""
     try:
         listed = capacity_probe(["/bin/ps", "-axo", "pid=,ppid=,rss=,pcpu=,pri=,nice="], capture_output=True, text=True, timeout=5, check=False).stdout
-        rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100, int(f[4]) <= BACKGROUND_PRIORITY or int(f[5]) >= LOW_NICE)
+        rows = {int(f[0]): (int(f[1]), int(f[2]) / 1024 ** 2, float(f[3]) / 100, int(f[4]) <= BACKGROUND_PRIORITY or f[5] != "-" and int(f[5]) >= LOW_NICE)  # "-": Linux's realtime threads
                 for f in map(str.split, listed.splitlines()) if len(f) == 6}
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
+    live = cores_now()
+    rows = {pid: (*row[:2], live.get(pid, 0) if live else row[2], row[3]) for pid, row in rows.items()}
     parents = {pid: row[0] for pid, row in rows.items()}
     trees = {top: family(top, parents) for top in pids}
     try:
@@ -3003,6 +3033,8 @@ def leave_room(room):
 
 def host_reading():
     """(memory reading, cores in use) of this machine; None for what can't be read."""
+    if PROC_STAT.exists():
+        TICKS[:] = spent()  # the same second as the reading below
     try:
         taken = (100 - sample_host(credit=False)[0]) / 100 * (os.cpu_count() or 1)
     except ProbeFailed:
@@ -3729,8 +3761,10 @@ def _run_command(root, owner, simulator, command, max_seconds, metrics, legacy_f
             deadline, metrics["yielded"] = deadline + yielded, metrics.get("yielded", 0) + yielded
             if time.monotonic() >= sample:
                 sample = time.monotonic() + SAMPLE_SECONDS
-                took = used_by([os.getpid()]).get(os.getpid(), (0, 0))
-                metrics["gib"], metrics["cores"] = (max(metrics.get(key, 0), now) for key, now in zip(("gib", "cores"), took))
+                took = used_by([os.getpid()]).get(os.getpid())
+                if took:
+                    metrics["gib"], metrics["cores"] = (max(metrics.get(key, 0), now) for key, now in zip(("gib", "cores"), took))
+                    metrics["samples"] = metrics.get("samples", 0) + 1
             if interrupted[0] is None and starter_gone(metrics.get("starter")):
                 print("the program that started this run has ended; stopping it", file=sys.stderr)
                 interrupted[0] = signal.SIGTERM
@@ -3953,13 +3987,15 @@ def run_command(root, owner, simulator, command, max_seconds=3600, wait_seconds=
 
 
 def step_use(metrics):
-    """{gib, cores} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step."""
+    """{gib, cores, samples} a finished step took: the most its programs held together at a sample, or the biggest single one of a short step.
+    A long one that no sample could read has no gib, so nobody learns from it (finish_time.need)."""
     if "start" not in metrics:
         return {}
+    took, samples = time.monotonic() - metrics["start"], metrics.get("samples", 0)
     done = usage_of.getrusage(usage_of.RUSAGE_CHILDREN)
     biggest = done.ru_maxrss / (1024 ** 3 if sys.platform == "darwin" else 1024 ** 2)
-    return {"gib": round(max(metrics.get("gib", 0), biggest), 2),
-            "cores": round((done.ru_utime + done.ru_stime) / max(.1, time.monotonic() - metrics["start"]), 2)}
+    return {**({"gib": round(max(metrics.get("gib", 0), biggest), 2)} if samples or took < 2 * SAMPLE_SECONDS else {}),
+            "cores": round((done.ru_utime + done.ru_stime) / max(.1, took), 2), "samples": samples}
 
 
 def step_words(command, owner):

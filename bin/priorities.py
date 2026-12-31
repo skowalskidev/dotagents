@@ -9,6 +9,8 @@
         [--usd <revenue a week, 0 = none> (--measured "<where it was read>" | --guess "<what it rests on>")] [--people <a week>] [--hours <left>]
         [--due "2026-12-31 14:00"|none] [--after <name|#n> ...] [--waits "<what no machine speeds up>"] [--done|--drop "<outcome>"]
   priorities.py put "<name|#n>" "<before which one, or a number>" --why "<reason>"    a lead's own decision, shown as the lead's; his places beat it
+  priorities.py join "<double>" "<the row that stays>" [<more, when its parts are several>] --why "<why the same work>"
+                                           closes the double; his place of it goes to each row that stays and stood worse, as his place
   priorities.py fill                       take in this machine's queued jobs that are about no open pull request; ends those that left the queue
 
 A row made from his words points to his message (`--said`), which stands whole and unchanged behind it; our title is only a name for it. One
@@ -360,6 +362,69 @@ def put(cwd, words, target, why):
     place = (above[-1] + below[0]) / 2 if above and below else above[-1] + 1 if above else below[0] - 1 if below else 1
     call(row["profile"], "task_place", {"rows": json.dumps([{"id": row["id"], "place": place, "by": "lead", "before": goal["id"]}]), "words": safe(why, row["profile"])})
     return f"{name(row)} stands at {next(r['n'] for r in read(cwd) if r['id'] == row['id'])}, as the lead's decision: {why}"
+
+
+def dropped(profile, words, keep):
+    """A double that was closed before it was joined, by its ref or whole title: the list no longer shows it, its row still has its place. It counts
+    only for the rows that its closing words name. `newer`: those of them that got a place after it was closed."""
+    said, ids = db.literal(called(words.strip().strip("`\"'\u2026")).lower()), ", ".join(db.literal(r["id"]) for r in keep)
+    found = db.query(profile, db.login_for(profile), "select coalesce(json_agg(x), '[]') from (select d.id, d.project, d.ref, d.title, d.place, d.placed_by, d.placed_words, d.said, d.outcome, "
+                     f"array(select s.id from config.task s where s.id in ({ids}) and s.placed_at > d.finished_at) as newer from config.task d "
+                     f"where d.status = 'dropped' and {said} in (lower(d.ref), lower(d.title))) x;")
+    if len(found) != 1:
+        raise ValueError(f"{words!r} names " + ("several closed rows" if found else "no open row and no closed double (its number or whole name)"))
+    for row in keep:
+        if not any(re.search(rf"(?<![\w#-]){re.escape(x)}(?![\w-])", found[0]["outcome"] or "", re.I) for x in (row["ref"], name(row)) if x):
+            raise ValueError(f"{name(found[0])} was not closed as a double of {name(row)}: its row says {found[0]['outcome']!r}")
+    return found[0]
+
+
+def join(cwd, double, stays, why):
+    """Two rows are the same work: the double is closed, and the place he gave it goes to each row that stays and stands worse, with his mark and
+    his words of both. It gives no other place than the double's own, and none for a double that had none of his."""
+    if not why or len(why) > REASON:
+        raise ValueError(f'--why "<why they are the same work>", at most {REASON} characters: it stays on both rows')
+    rows = read(cwd)
+    keep, hits = [find(rows, words) for words in stays], exact(rows, double)  # never by some of its words: this one gets closed
+    profile = keep[0]["profile"]
+    if len(hits) > 1:
+        raise ValueError(f"{double!r} names several: " + ", ".join(map(name, hits[:8])))
+    gone = hits[0] if hits else dropped(profile, double, keep)
+    if any(r["profile"] != profile for r in [*keep, *hits]):
+        raise ValueError("rows of two profiles are never the same work")
+    if any(r["id"] == gone["id"] for r in keep) or not gone["ref"]:
+        raise ValueError(f"{name(gone)}: a double needs a ref of its own and another row that stays")
+    by_id = {r["id"]: r for r in rows}
+
+    def worse(row):
+        if gone["placed_by"] not in HIS or (row["placed_by"], gone["placed_by"]) == ("move", "ok"):  # his own hand on a row is the stronger word
+            return False
+        if row["placed_by"] in HIS:
+            return gone["place"] < row["place"]
+        spot = by_id.get(row["before"], row)["spot"]  # without a place of his it may stand by the double's: that one ends now
+        return spot is None or gone["place"] <= spot
+    move = [r for r in keep if worse(r)]
+    late = [name(r) for r in move if r["id"] in gone.get("newer", ())]
+    if late:
+        raise ValueError(f"he placed {', '.join(late)} after {name(gone)} was closed: that newer place stands")
+    for row in keep:  # the places first: a write that fails leaves the double open, and the same call does the rest
+        if row in move:
+            words = f"{gone['placed_words']} [the place of its double {name(gone)}: {why}]"
+            if row["placed_by"] in HIS:
+                words += f" [its own place was {row['place']:g}: {row['placed_words']}]"
+            call(profile, "task_place", {"rows": json.dumps([{"id": row["id"], "place": gone["place"], "by": gone["placed_by"]}]), "words": safe(words, profile)})
+        if gone["said"] and not row["said"]:
+            call(profile, "task_set", {"project": row["project"], "ref": row["ref"], "facts": json.dumps({"said": gone["said"]})})
+    if hits:
+        closed = {"status": "dropped", "outcome": f"joined into {', '.join(r['ref'] or name(r) for r in keep)}: {why}"}
+        call(profile, "task_set", {"project": gone["project"], "ref": gone["ref"], "facts": safe(json.dumps(closed, ensure_ascii=False), profile)})
+    after = read(cwd)
+    now = {r["id"]: r["n"] for r in after}
+    out = [f"{name(r)} stands at {now[r['id']]} of {len(after)} (was {r['n']}), " + (f"with his place of {name(gone)}." if r in move else "its own place kept.") for r in keep]
+    out.append(f"{name(gone)} " + ("is closed as the double." if hits else "was closed before."))
+    if hits and by_words(gone):
+        out.append(f"His ask behind it is still open: obligations.py close {gone['ref'][3:]} ...")
+    return "\n".join(out)
 
 
 # ------------------------------------------------------------------ what a lead writes
@@ -944,6 +1009,10 @@ def main(argv=None):
     led.add_argument("ref")
     led.add_argument("before", help="the row it goes before, or its number")
     led.add_argument("--why", default="")
+    same = sub.add_parser("join")
+    same.add_argument("double")
+    same.add_argument("stays", nargs="+")
+    same.add_argument("--why", default="")
     one = sub.add_parser("set")
     one.add_argument("ref")
     for flag in ("--title", "--said", "--parent", "--member", "--measured", "--guess", "--due", "--waits", "--done", "--drop"):
@@ -955,7 +1024,7 @@ def main(argv=None):
     root = Path(args.root).resolve()
     try:
         said = (show(root, args.top) if args.verb is None else order(root, " ".join(args.words)) if args.verb == "order" else fill(root) if args.verb == "fill" else judge(root) if args.verb == "judge"
-                else put(root, args.ref, args.before, args.why) if args.verb == "put"
+                else put(root, args.ref, args.before, args.why) if args.verb == "put" else join(root, args.double, args.stays, args.why) if args.verb == "join"
                 else set_facts(root, args.ref, facts(args), args.said))
     except (ValueError, db.Wrong, db.Refused) as why:
         print(f"priorities: {why}", file=sys.stderr)

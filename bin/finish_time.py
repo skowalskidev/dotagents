@@ -16,6 +16,7 @@ import math
 import os
 import re
 import statistics
+import sys
 import time
 from pathlib import Path
 
@@ -135,6 +136,139 @@ def rows(path):
             out.append(row)
     return out
 
+# ---- a heavy step in a chat's own command goes through the gate (hooks/bash-guards.py asks before each command)
+GATES = {'local-capacity.py', 'native-slot.sh', 'run_there.py'}
+GATE = 'python3 ~/.agents/bin/local-capacity.py run --owner %s -- '
+_PM = r'(?:npm|pnpm|yarn|bun)(?: (?:--prefix|-C|-w|--workspace|--filter)[ =]\S+| --?[\w-]+)* '
+_BY = r'(?:(?:npx|bunx|pnpx|(?:npm|pnpm|yarn|bun) (?:exec|x|dlx)|pnpm|yarn|bun) (?:--?[\w-]* )*)?(?:\S*/)?'
+HEAVY = [(kind, re.compile(r'(?:%s)(?= |$)' % pattern)) for kind, pattern in (
+    ('browser-test', _BY + 'playwright test|' + _PM + r'(?:run )?\S*(?:e2e|playwright)\S*'),
+    ('unit-test', _BY + r'(?:vitest|jest|pytest|pg_prove)|(?:\S*/)?python[\d.]* -m (?:pytest|unittest)|(?:\S*/)?deno (?:test|task \S*test\S*)|'
+     + _PM + r'(?:run )?(?:t|\S*test\S*)|(?:\S*/)?(?:python[\d.]*|node|tsx) (?:-\S+ )*\S+\.test\.\w+'),
+    ('types', _BY + r'tsc|(?:\S*/)?deno (?:check|task \S*check\S*)|' + _PM + r'(?:run )?(?:\S*(?:typecheck|types|tsc)\S*|check\S*)'),
+    ('lint', _BY + r'(?:eslint|fallow)|' + _PM + r'(?:run )?\S*lint\S*'),
+    ('build', _BY + r'(?:next|vite|turbo) build|(?:\S*/)?gradlew?|' + _PM + r'(?:run )?\S*build\S*'))]
+LIGHT = re.compile(r' (?:--version|--help|-h|--watch\w*|--ui|--list\w*|--showConfig|--print-config|--init|list|-v$)(?= |$)|^\S+(?: \S+)? -w(?= |$)')
+MAY_BE_HEAVY = re.compile(r'\b(?:vitest|jest|pytest|pg_prove|playwright|tsc|eslint|fallow|deno|gradlew?|turbo|unittest)\b|\b(?:npm|pnpm|yarn|bun|next|vite)\b|\.test\.')
+FEW = 3   # named test files; so few run in seconds and would stand in the line longer than they run
+BEFORE = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', 'time', '-p', 'exec', 'command', 'builtin'}
+
+
+def simple_commands(text):
+    """The simple commands of a shell text, each as [(word without its quotes, where it starts, as typed)]. ValueError for a text this
+    does not read for sure, where a quote, a bracket or a here-document stays open. What stands in $(...) or `...` belongs to its word."""
+    out, words, at, end, texts = [], [], 0, len(text), []   # texts: the ends of the here-documents that begin after this line
+    def closes(i):   # the end of $( ... ) or ( ... ), from its first inner letter
+        deep = 1
+        while deep:
+            i = quoted(i) if text[i:i + 1] in ('"', "'") else i + 2 if text[i:i + 1] == '\\' else i + 1
+            if i > end:
+                raise ValueError('open bracket')
+            deep += {'(': 1, ')': -1}.get(text[i - 1:i], 0) if text[i - 2:i - 1] != '\\' else 0
+        return i
+    def quoted(i):   # the place after the quote that opens at i
+        mark, i = text[i], i + 1
+        while i < end and text[i] != mark:
+            i = closes(i + 2) if mark == '"' and text.startswith('$(', i) else i + 1 + (mark != "'" and text[i] == '\\')
+        if i >= end:
+            raise ValueError('open quote')
+        return i + 1
+    while at < end:
+        letter = text[at]
+        if text.startswith('\\\n', at):
+            at += 2
+        elif letter in ' \t\r':
+            at += 1
+        elif letter in ';|()\n' or letter == '&' and text[at + 1:at + 2] != '>':
+            out, words, at = out + [words], [], at + 1
+            while letter == '\n' and texts:
+                line, _, rest = text[at:].partition('\n')
+                at = min(end, at + len(line) + 1)
+                if (line.lstrip('\t') if texts[0][0] else line) == texts[0][1]:
+                    texts.pop(0)
+                elif not rest and at >= end:
+                    raise ValueError('open here-document')
+        elif letter == '#':
+            at = (text + '\n').index('\n', at)
+        else:
+            begin, value = at, ''
+            while at < end and not (text[at] in ' \t\r\n;|()' or text[at] == '&' and text[at - 1] not in '<>' and text[at + 1:at + 2] != '>'):
+                here = re.compile(r'<<(-?)[ \t]*(?:\'([^\'\n]+)\'|"([^"\n]+)"|\\?([\w.-]+))').match(text, at)
+                if here:
+                    texts.append((here[1], here[2] or here[3] or here[4]))
+                    value, at = value + here[0], here.end()
+                elif text.startswith('<<', at) and not text.startswith('<<<', at):
+                    raise ValueError('a here-document')
+                elif text[at] in '"\'`':
+                    past = quoted(at)
+                    value, at = value + text[at + 1:past - 1], past
+                elif text.startswith('$(', at):
+                    past = closes(at + 2)
+                    value, at = value + text[at:past], past
+                elif text.startswith('\\\n', at):
+                    at += 2
+                else:
+                    step = 1 + (text[at] == '\\') + 2 * text.startswith('<<<', at)
+                    value, at = value + text[at:at + step], at + step
+            words.append((value, begin, text[begin:at]))
+    if texts:
+        raise ValueError('open here-document')
+    return [w for w in out + [words] if w]
+
+
+def heavy_steps(text, hosts=()):
+    """[(where the gate's words go in, or None when it stays as typed, kind, why it stays)] for each heavy step of a shell text."""
+    out = []
+    for words in simple_commands(text):
+        out += [(None, kind_of([typed]), 'inside $(...)') for _, _, typed in words if re.search(r'\$\(|`', typed) and typed[:1] != "'" and kind_of([typed]) != 'other']
+        while words and (words[0][0] in BEFORE or re.match(r'\w+\+?=', words[0][0])):
+            words = words[1:]
+        if not words or any(Path(w).name in GATES for w, _, _ in words[:6]):
+            continue
+        place, goes_to = words[0][1], [bool(re.fullmatch(r'(?:\d*|&)[<>]+', typed)) for _, _, typed in words]
+        words = [w for i, w in enumerate(words) if not re.match(r'(?:\d*|&)[<>]', w[2]) and not (i and goes_to[i - 1])]
+        while words and re.fullmatch(r'(?:\S*/)?(?:env|nohup|nice|g?timeout|caffeinate|stdbuf)', words[0][0]):
+            words = words[1:]
+            while words and re.fullmatch(r'-\S*|\w+=.*|[\d.]+[smhd]?', words[0][0], re.S):
+                words = words[1:]
+        said = [w for w, _, _ in words]
+        name, inner = Path(said[0]).name if said else '', None
+        if name in ('bash', 'sh', 'zsh') and len(said) > 2 and re.fullmatch(r'-\w*c', said[1]):
+            inner = words[2]
+        elif name == 'ssh' or name == 'hc' and 'exec' in said[:3]:
+            inner = words[-1]
+        if inner:
+            typed, known = inner[2], name != 'ssh' or bool(set(said[1:-1]) & set(hosts))
+            whole = typed[:1] in ('"', "'") and typed[-1:] == typed[:1] and len(typed) > 1 and typed[0] not in typed[1:-1] and (typed[0] == "'" or '\\' not in typed)
+            body = typed[1:-1] if whole else inner[0]
+            for where, kind, why in heavy_steps(body, hosts) if MAY_BE_HEAVY.search(body) else ():
+                stays = why or ('' if whole and known and name != 'hc' else 'sent by hc, whose own time limit is short' if name == 'hc' else 'its quotes or its machine')
+                out.append((None if stays else inner[1] + 1 + where, kind, stays))
+            continue
+        line = ' '.join(said)
+        kind = next((kind for kind, pattern in HEAVY if pattern.match(line)), None)
+        if not kind or LIGHT.search(line):
+            continue
+        files = [w for w in said[1:] if re.search(r'\.(?:[mc]?[jt]sx?|py)$', w) and not re.search(r'config|^-', w)]
+        few = kind in ('unit-test', 'lint') and 0 < len(files) <= FEW
+        out.append((None if few else place, kind, 'few files' if few else ''))
+    return out
+
+
+def through_the_gate(text, owner, hosts=()):
+    """(the same text with the gate in front of each heavy step, [(kind, why it stays)] of the steps left as typed). Every other letter stays,
+    so pipes, exit codes and the permission rules see what was typed; a text that can't be read for sure stays whole."""
+    if not MAY_BE_HEAVY.search(text):
+        return text, []
+    try:
+        steps = heavy_steps(text, hosts)
+    except (ValueError, IndexError, RecursionError):
+        kind = kind_of([text])
+        return text, [] if kind == 'other' or any(gate in text for gate in GATES) else [(kind, 'a text it does not read for sure')]
+    for where, _, _ in sorted((s for s in steps if s[0] is not None), reverse=True):
+        text = text[:where] + GATE % owner + text[where:]
+    return text, [(kind, why) for where, kind, why in steps if where is None]
+
 
 def summary(path=None, now=None):
     """{wait_s, run_s, runs, steps, kinds: {kind: [runs, median s]}, slow: [misjudged, judged], sim_s} of this machine; {} when
@@ -200,9 +334,11 @@ FIRST_NEED = {'simulator': (2.6, 2.0), 'database': (4.5, 1.0), 'other': (2.5, 2.
 
 def need(kind, path, step=None, now=None):
     """(GiB, cores) to keep free for a step: what nine in ten of the measured runs of this very command (`step`) here stayed under. Other
-    commands say nothing about it: on 31 Dec 2026 three waits of at most 0.16 GiB had set it for every step of no known kind."""
+    commands say nothing about it: on 31 Dec 2026 three waits of at most 0.16 GiB had set it for every step of no known kind. On Linux a run
+    counts only when it says how often it was read (`samples`): for some hours of that day the reading failed there, and the records don't say so."""
     first, now = FIRST_NEED.get(kind, FIRST_NEED['other']), now or time.time()
-    runs = [(r['gib'], r['cores']) for r in rows(path) if step and r.get('step') == step and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']]
+    runs = [(r['gib'], r['cores']) for r in rows(path) if step and r.get('step') == step and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']
+            and ('samples' in r or sys.platform == 'darwin')]
     if len(runs) < MIN_STEPS or kind == 'simulator':
         runs.append(first)
     return tuple(sorted(column)[math.ceil(.9 * len(column)) - 1] for column in zip(*runs))

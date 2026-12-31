@@ -560,7 +560,7 @@ HOOK_ROUTING: list[dict] = [
     {"event": "SessionEnd", "tool": None, "expect": ["retro-trigger-log.sh", "session-reaper.py"]},
     # A forgotten link is added to the reply while it is shown; nothing is refused.
     {"event": "MessageDisplay", "tool": None, "expect": ["link-display.sh"]},
-    # Matcher-less like SessionStart, so every UserPromptSubmit hook fires on every prompt.
+    # Matcher-less, so every UserPromptSubmit hook fires on every prompt.
     {"event": "UserPromptSubmit", "tool": None,
      "expect": ["task-intake.sh", "intent-ledger.sh", "scheduled_tasks.py", "decision_ledger.py", "obligations.py", "work_queue.py", "stop_blocks.py", "supervisor.py", "repo_freshness.py",
                 "worker_liveness.py"]},
@@ -570,11 +570,10 @@ HOOK_ROUTING: list[dict] = [
                 "worker_liveness.py"]},
     # Only current-turn human-answer checks may interrupt Stop.
     {"event": "Stop", "tool": None, "expect": ["obligations.py"]},
-    # SessionStart hooks carry no matcher, so every one of them fires on every session. Pinned
-    # because the list grows, and a hook added to the wrong event silently never runs.
+    # A new, resumed or cleared chat gets every SessionStart hook. Pinned because the list grows, and a hook added to the
+    # wrong event silently never runs. A compaction's own list stands at the end of this file.
     {"event": "SessionStart", "tool": None,
-     "expect": ["agent_runtime.py", "config-status.sh", "session-connectors.sh", "orphan-worker-sweep.sh",
-                "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
+     "expect": ["agent_runtime.py", "config-status.sh", "session-connectors.sh", "port-registry-sweep.sh", "session-identity.sh", "repo_freshness.py", "worktree-freshness.sh", "session-reaper.py",
                 "scheduled_tasks.py", "tab_resume.py"]}]
 
 # The typing guard: no agent types into an open question. What he looks at is a
@@ -673,3 +672,7 @@ HOOK_ROUTING += [
     {'event':'SubagentStart','tool':None,'expect':['connector_fallback.py']},
     {'event':'PostToolUse','tool':'SendMessage','expect':['worker_liveness.py','machine_allocator.py','obligations.py','quota_resume.py']},
 ]
+# A compaction is a running chat: only what guards money and boundaries and what it still owes comes again. Added last, so no
+# loop above puts the others on it. A SessionStart matcher reads how the session started.
+HOOK_ROUTING += [{'event': 'SessionStart', 'tool': None, 'source': 'compact',
+                  'expect': ['agent_runtime.py', 'config-status.sh', 'session-identity.sh', 'scheduled_tasks.py', 'quota_resume.py']}]
