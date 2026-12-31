@@ -1271,9 +1271,12 @@ exit 0
     for name in ("old-done", "held", "old-open"):
         log = own / ".git" / "logs" / "refs" / "heads" / name
         log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))
-    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
+    asked, ask = [], rp.git
+    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(
+            rp, "pr_done", return_value=False), mock.patch.object(rp, "git", lambda root, *a, **k: (asked.append(a[0]), ask(root, *a, **k))[1]):
         rows = [n for n, _ in rp.done_refs(str(own), "main", {"held"}, {})]
         check("a config branch main holds for over a day is done; a new, checked out or unmerged one is not", rows == ["old-done"], rows)
+        check("what main holds is one question for all branches (31 Dec 2026: one per branch)", sorted(asked) == ["for-each-ref"] * 3 + ["log"] * 2, asked)
     with mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
         check("any other project still needs its pull request", rp.done_refs(str(own), "main", set(), {}) == [])
 finally:

@@ -868,15 +868,15 @@ def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list
     """Branch-only local heads whose tip is PR-proven done and backs no open PR. The config lands without pull requests: there a head
     of over a day that main holds already is done too."""
     config = os.path.realpath(root) == os.path.realpath(HOME / ".agents")
-    rc, out = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
-    rows = []
-    for line in out.splitlines() if rc == 0 else []:
-        name, _, tip = line.partition(" ")
+    heads = lambda *held: [tuple(line.split(" ")) for line in git(
+        root, "for-each-ref", "--format=%(refname:short) %(objectname)", *held, "refs/heads")[1].splitlines()]
+    on_origin, here, rows = heads(f"--merged=origin/{default_name}"), heads(f"--merged={default_name}") if config else [], []
+    for name, tip in heads():
         if name in checked_out or name == default_name:
             continue
         if name.startswith("worktree-agent-"):  # the Agent tool's own checkout: no pull request ever names it
-            rows += [(name, tip)] * (git(root, "merge-base", "--is-ancestor", tip, f"origin/{default_name}")[0] == 0)
-        elif config and git(root, "merge-base", "--is-ancestor", tip, default_name)[0] == 0:
+            rows += [(name, tip)] * ((name, tip) in on_origin)
+        elif (name, tip) in here:
             moved = re.search(r"@\{(\d+)", git(root, "log", "-g", "-1", "--format=%gd", "--date=unix", f"refs/heads/{name}")[1])
             if moved and time.time() - int(moved[1]) > 86400:
                 rows.append((name, tip))
