@@ -133,6 +133,8 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
    `python3 ~/.agents/bin/machine_onboard.py setup <name> --profile <profile> --repo <the project's folder here> [--off-limits "<what others run there>"]`
    It brings this config with its links, what the machine may know of us (that side's names alone, never another's), Herdr with its start entry, the programs and browsers in
    the versions the project pins, and the skill packs. It says each part's time, goes on when one fails, and ends with what is left. Nothing of it is done by hand.
+   It also tries our key for that machine in an ssh agent that holds nothing, as after a restart of the Mac here: it opens, or `not checked yet` behind a locked
+   screen, or the keychain was read and has no passphrase for it. Only then the sitting of step 5 begins with that one line, typed into macOS' own `ssh-add`.
    Measured from an empty home on the Mac mini (31 Dec 2026, two rounds): 2 to 3 minutes here, 1 to 5 in step 6, under one when all is there.
 4. **Linux, the one root script:** open a terminal tab with the preflight's checksum-pinned `Simon's line` and leave its password prompt for him.
    It pins the home copy; a box whose clone differs stops before any sudo. It joins Tailscale: open its approval page yourself, and
@@ -257,7 +259,7 @@ an agent to grant any other privileged operation.
   authentication "for the next 12 hours or for a specified check period"
   ([Tailscale SSH](https://tailscale.com/kb/1193/tailscale-ssh)); an agent cannot answer that prompt.
 - **DO run `bin/remote-box-preflight.sh <user@host> [key]` before anything else.** It checks the key
-  is in the agent (a passphrase key that is not fails BatchMode), logs in with BatchMode, and names a
+  is in the agent or opens from the keychain (`LATER:` when that can't be read now), logs in with BatchMode, and names a
   changed host key (a reinstalled box or a reused IP) with the exact `ssh-keygen -R` line. Agents may
   not edit `~/.ssh`; prepare any required human-owned change in the named window without asking him
   to paste it or bypassing its native approval.
