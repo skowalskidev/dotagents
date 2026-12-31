@@ -113,7 +113,13 @@ def standing(root: Path, slug: str, pr: str) -> str:
         pass
     spec, error = monitoring_only.spec_for(slug) if slug else (None, "")
     spec = None if error else spec
-    if not pr or not spec and not decision_ledger.active_standing(root):
+    if not pr:
+        return ""
+    try:
+        state = decision_ledger.policy_states(root, slug)
+    except decision_ledger.PolicyStateUnavailable:  # one worktree folder gone fails that read: this checkout's own journal still says
+        state = decision_ledger.replay(root)
+    if not spec and not any(d.get("kind") == "standing" and d["status"] == "active" for d in state.values()):
         return ""
     got = subprocess.run(["gh", "pr", "view", pr, "--repo", slug, "--json",
                           "number,url,headRefOid,files,changedFiles,author,headRefName,isCrossRepository"],
@@ -125,7 +131,7 @@ def standing(root: Path, slug: str, pr: str) -> str:
         return "a bot's PR under its standing order"
     if spec and not monitoring_only.classify(facts.get("files"), facts.get("changedFiles"), spec):
         return "a monitoring-only change merges without his word"
-    order = decision_ledger.class_order_for(root, pr, facts, repo=slug, head=facts.get("headRefOid"))
+    order = decision_ledger.class_order_for(root, pr, facts, repo=slug, head=facts.get("headRefOid"), state=state)
     return "a standing order of his" if order and order.get("action") == "merge" and order.get("verified") else ""
 
 
@@ -150,7 +156,10 @@ def his_word(repo: str, pr: str) -> tuple[bool | None, str]:
         for order in now:
             if not decision_ledger.his_time(order):
                 return True, f"his merge word for #{pr} is conditional ({decision_ledger.unproven(order)}): join only if that is true now"
-        why = standing(root, slug, pr)
+        try:
+            why, unseen = standing(root, slug, pr), ""
+        except Exception as error:  # his words were read: a failed look for standing leave does not make them unreadable
+            why, unseen = "", f"; whether a standing order covers it could not be read ({type(error).__name__}: {error})"
         if why:
             return True, why
         if not record_sync.is_shared(root) and not config_home.is_home()[0]:
@@ -158,7 +167,7 @@ def his_word(repo: str, pr: str) -> tuple[bool | None, str]:
         if not pr:
             return False, "no PR was named, so no word of his can be found: pass --pr <N> (a branch without a PR has none)"
         return False, (f"his merge word for #{pr} waits for a later time or for another PR to merge first" if orders
-                       else f"no merge word of his for #{pr}")
+                       else f"no merge word of his for #{pr}") + unseen
     except Exception as error:  # whatever stops the reading is said, and holds nothing
         return None, f"{type(error).__name__}: {error}"
 

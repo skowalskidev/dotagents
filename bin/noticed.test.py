@@ -138,13 +138,13 @@ class Noticed(unittest.TestCase):
         self.assertNotIn("please", noticed.list_path().read_text())
         self.assertTrue(kept[0]["at"].endswith("Z"))
 
-    def test_a_start_is_wrong_where_another_machine_ends_the_work_clearly_sooner(self):
+    def test_a_start_is_wrong_on_another_machine_than_the_first_in_the_order(self):
         start = lambda **kw: json.dumps(dict(dict(t="placement", phase="started", epoch=NOW - 60, os="linux", placement_needs="any",
                                                   platform_receipt_matches=True), **kw))
-        self.log.write_text("\n".join([start(), start(os="macos", finish_s=100, soonest_s=100), start(finish_s=130, soonest_s=100),
-                                       start(finish_s=120, soonest_s=100), start(platform_receipt_matches=False),
-                                       start(finish_s=900, soonest_s=1, epoch=NOW - 90000),
-                                       json.dumps(dict(t="placement", epoch=NOW, finish_s=900, soonest_s=1))]) + "\n")
+        self.log.write_text("\n".join([start(), start(os="macos", machine="mac", first="mac"), start(machine="box", first="mac"),
+                                       start(machine="box", first="box", finish_s=900, soonest_s=100), start(platform_receipt_matches=False),
+                                       start(machine="box", first="mac", epoch=NOW - 90000),
+                                       json.dumps(dict(t="placement", epoch=NOW, machine="box", first="mac"))]) + "\n")
         self.assertEqual(noticed.wrong_machine(1, NOW, self.log), (2, 5), "his Mac is no wrong machine by itself")
 
     def cap(self, ago, machine="box", **over):
