@@ -454,6 +454,9 @@ class Priorities(unittest.TestCase):
         cls.run_sql = staticmethod(fresh(cls))
         add_logins(cls.run_sql, PEOPLE)
 
+    def setUp(self):
+        must(self.run_sql, "truncate config.task cascade")  # one list over all projects: a place left by one test would order the next
+
     def set(self, ref, project="one/project", **facts):
         return must(self.run_sql, f"select status from config.task_set('{project}', '{ref}', '{json.dumps(facts)}')", "ann")
 
@@ -497,6 +500,36 @@ class Priorities(unittest.TestCase):
         self.set("new", p, title="t", hours_left=1, usd_week=45, worth="measured", worth_why="read there")
         self.assertEqual(self.refs(p), ["a", "d", "b", "new", "c"], "the row he moved up draws no other along")
         self.assertIn("a_place_names_his_words", self.run_sql("update config.task set place = 3 where ref = 'new'", "-At").stderr)
+
+    def test_a_leads_place_stays_beside_its_neighbour_and_his_own_beats_it(self):
+        p = "led/list"
+        for ref, usd in (("a", 90), ("b", 60), ("c", 30), ("d", 1)):
+            self.set(ref, p, title="t", hours_left=1, usd_week=usd, worth="guess", worth_why="made up")
+
+        def led(ref, before, place=1):
+            ids = {r["ref"]: r["id"] for r in self.list(p)}
+            said = json.dumps([dict(id=ids[ref], place=place, by="lead", before=ids[before])])
+            return must(self.run_sql, f"select config.task_place('{said}', 'he asked for it tonight')", "ann")
+        self.assertEqual((led("d", "b"), self.refs(p)), ("1", ["a", "d", "b", "c"]))
+        row = self.list(p)[1]
+        self.assertEqual((row["placed_by"], row["placed_words"], row["spot"]), ("lead", "he asked for it tonight", None))
+        self.set("e", p, title="t", hours_left=1, usd_week=70, worth="guess", worth_why="made up")
+        self.assertEqual(self.refs(p), ["a", "e", "d", "b", "c"], "a new row still goes where its facts put it")
+        self.set("b", p, status="done", outcome="live")
+        self.assertEqual(self.refs(p), ["a", "e", "d", "c"], "the neighbour ended, the place stands")
+        self.place(p, ("c", 0, "move"))
+        self.assertEqual(self.refs(p), ["c", "a", "e", "d"], "his move goes above it")
+        led("d", "c")
+        self.assertEqual(self.refs(p), ["c", "d", "a", "e"], "beside a row he moved: behind it")
+        self.place(p, *((ref, n, "ok") for n, ref in enumerate(("c", "a", "d", "e"), 1)))
+        self.assertEqual((led("d", "c"), self.refs(p)), ("0", ["c", "a", "d", "e"]), "what he placed no lead moves")
+        self.assertIn("task_placed_by_check", self.run_sql("update config.task set placed_by = 'me' where ref = 'd'", "-At").stderr)
+
+    def test_what_a_wait_names_and_has_ended_is_told(self):
+        p = "wait/list"
+        must(self.run_sql, f"insert into config.pr values ('{p}', 7, 'MERGED', 'h', '{{}}', now(), 'mac'), ('{p}', 8, 'OPEN', 'h', '{{}}', now(), 'mac')")
+        self.set("x", p, title="t", waits_for="#7, #8 and the review")
+        self.assertEqual([(r["ref"], r["over"]) for r in self.list(p) if r["ref"] == "x"], [("x", ["#7"])])
 
     def test_a_step_takes_its_parents_worth_and_his_words_stay_whole(self):
         p, said = "one/plan", "00000000-0000-4000-8000-000000000077"

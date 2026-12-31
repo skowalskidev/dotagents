@@ -14,6 +14,8 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
 - Speak when it changes what he knows or must do. A worker's progress is no news for him, but may change the plan;
   a wait on us or on CI is `nothing needed from you`. A turn he did not start gets nothing or one line; a result he
   still waits for stays whole; a failure, a step of his or a moved time: one line each (tldr § Background-event turns).
+  Say at once what was seen on the thing itself. A cause, a count or a verdict whose check still runs is named as open and
+  follows with its result; ordered, merged and planned are said as that, never as done.
 - What waits on him, ready to act on, stands in one
   place at the end, and a status covers all his open PRs by what they do (tldr §§ Needs you, PR inventory); other status is
   about this session's work. An open priority stands on top (tldr § Priority line).
@@ -37,8 +39,8 @@ Shapes and examples: `references/tldr-report-formats.md` (tldr).
   When only he can type it, give one block ready to paste and name the Herdr tab that waits.
 - He may be typing, and a view that moves can put his Enter on a question he never read. Don't change what he is looking at unless his last
   message asked for it; name the tab or path instead, and Herdr tells him.
-- Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn and
-  checked twice: he acts on it (`references/research.md` § Verify before answering).
+- Say what you checked, and start a line you did not check with `guess:`. What drives his call is read this turn,
+  and checked once more where it could be wrong: he acts on it (`references/research.md` § Verify before answering).
 - Whatever he may open is one click away, and a PR hand-back shows its status (tldr §§ Links, PR status block).
 - Show a visible change as a before/after screenshot in the same reply, unasked: words alone don't let him judge it
   (`/sk:work-ask-reply-in-full-before-after-artifact`).

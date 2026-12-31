@@ -172,7 +172,7 @@ def test_the_line_fits_what_woke_the_turn():
                                               "promised time that moved")), "nothing he needs is cut")
     check("this message is not his" in rs.AGENT_CONTEXT and "still gets its answer" in rs.AGENT_CONTEXT,
           "an agent's message in the middle of his turn leaves his answer owed")
-    check("one reading, being checked" in rs.AGENT_CONTEXT, "an alarm from a worker's first reading says so")
+    check("whose check still runs is named as open" in rs.AGENT_CONTEXT, "a worker's first reading is no verdict yet")
 
 
 test_the_line_fits_what_woke_the_turn()
@@ -217,14 +217,20 @@ def test_words_per_day_by_what_woke_the_turn():
             got("<command-message>sk:run</command-message> <command-args>the walk</command-args>"), said(9, 50, day=2, mid="split"), said(10, 90, day=2, mid="split"),
             got("Another Claude session sent a message:\n<agent-message>done</agent-message>", "peer", isMeta=True), said(11, 15, day=2)]
     found = rs.closings(json.dumps(r) + "\n" for r in rows)
-    check([(k, w) for _, k, w in found] == [("answer", 130), ("agent or job", 80), ("answer", 100), ("answer", 20), ("agent or job", 30),
+    check([(k, w) for _, k, w, _ in found] == [("answer", 130), ("agent or job", 80), ("answer", 100), ("answer", 20), ("agent or job", 30),
           ("other", 10), ("asked in full", 0), ("answer", 140), ("agent or job", 15)], "each closing excludes requested full content: " + repr(found))
     table = rs.per_day(found)
-    check(table[("2026-03-01", "answer")] == (3, 100), "messages and median: " + repr(table))
-    check(table[("2026-03-02", "answer")] == (1, 140) and table[("2026-03-02", "agent or job")] == (1, 15), "by day")
+    check(table[("2026-03-01", "answer")] == (3, 100, 0), "messages and median: " + repr(table))
+    check(table[("2026-03-02", "answer")] == (1, 140, 0) and table[("2026-03-02", "agent or job")] == (1, 15, 0), "by day")
+    # Until 31 Dec 2026 only "Correction:" counted, half of the replies that take an answer back.
+    replies = {"**Correction on the count:** 14, not 12.": True, "I was wrong: it is still there.": True, "One correction: it runs.": True,
+               "The correction round is done.": False, "Merged and live.": False}
+    say = lambda text, n: {**said(n, 5), "message": {**said(n, 5)["message"], "content": [{"type": "text", "text": text}]}}  # noqa: E731
+    back = rs.closings(json.dumps(r) + "\n" for n, text in enumerate(replies) for r in (got("so?"), say(text, 60 + n)))
+    check([b for *_, b in back] == list(replies.values()), "a reply that takes an earlier answer back is counted: " + repr(back))
     brief = [{"type": "derived-from", "sessions": [{"via": "subprocess"}]}, got("do the walk"), said(1, 200),
              got("now tell me why"), said(2, 30), got("judge this", entrypoint="sdk-cli"), said(3, 500)]
-    check([k for _, k, _ in rs.closings(json.dumps(r) + "\n" for r in brief)] == ["agent or job", "answer", "agent or job"],
+    check([k for _, k, *_ in rs.closings(json.dumps(r) + "\n" for r in brief)] == ["agent or job", "answer", "agent or job"],
           "a launched chat's brief and a headless run are not him")
     check(rs.words("Merged and live.\n\nQuestions\n1. Ship the other one too?\n\n| a table | is not read |") == 10,
           "the closing block is read, a table is not")
@@ -240,7 +246,7 @@ def test_words_per_day_by_what_woke_the_turn():
         (chat.parent / "worker.jsonl").write_text("".join(json.dumps(dict(r, timestamp=now) if "timestamp" in r else r) + "\n" for r in rows[2:4]))
         with __import__("unittest").mock.patch.dict(os.environ, HOME=tmp):
             both, his = rs.recent_closings(1)[1], rs.recent_closings(1, his_chats=True)[1]
-        check(sorted(k for _, k, _ in both) == ["agent or job", "answer"] and [k for _, k, _ in his] == ["answer"],
+        check(sorted(k for _, k, *_ in both) == ["agent or job", "answer"] and [k for _, k, *_ in his] == ["answer"],
               "a chat he never typed in adds nothing to what he finds: " + repr((both, his)))
         stamped = lambda some, at_: "".join(json.dumps(dict(r, timestamp=at_) if "timestamp" in r else r) + "\n" for r in some)  # noqa: E731
         (chat.parent / "fork.jsonl").write_text(stamped(rows[:2], now))  # a forked chat holds its parent's replies again
@@ -248,7 +254,7 @@ def test_words_per_day_by_what_woke_the_turn():
                                                + stamped([got('<hc from="box/t3">ready</hc>'), said(21, 70)], now))
         with __import__("unittest").mock.patch.dict(os.environ, HOME=tmp):
             his = rs.recent_closings(1, his_chats=True)[1]
-        check(sorted((k, w) for _, k, w in his) == [("agent or job", 70), ("answer", 130)],
+        check(sorted((k, w) for _, k, w, _ in his) == [("agent or job", 70), ("answer", 130)],
               "one count per message, and a chat he typed in before the window stays: " + repr(his))
 
 

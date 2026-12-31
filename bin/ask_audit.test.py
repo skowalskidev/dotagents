@@ -109,6 +109,50 @@ class HisMessageIsWrittenDownWhenHeTypesIt(unittest.TestCase):
         with self.assertRaises(OSError):
             self.type(text, mock.Mock(side_effect=OSError("no model")))
         self.assertEqual(self.open_rows(), [text])
+        silent = mock.Mock(side_effect=AssertionError("the code reads these itself"))
+        for words, prs in (("this first", []), ("Do that one first please.", []), ("#12 first", [12]), ("make it top priority", []), ("put this at number 1", [])):
+            self.assertEqual([(p["quote"], p["first"], p["prs"]) for p in aa.list_parts(words, silent, T)[0]], [(words, True, prs)])
+        for words in ("fix the login page first", "the login page first", "first open the page", "is this first?", "this first, then the menu", "not this first", "ask me first", "wait for this first", "what goes first?"):
+            self.assertIsNone(aa.MOVES_ALONE.fullmatch(words), words)
+        for words, on_top in (("fix the menu first", True), ("let's fix the menu first", True), ("show the total first", True), ("#12 goes first, then the menu", True), ("ask me first", False), ("wait for me first", False), ("not this first", False), ("show me the plan first", False)):
+            for quote in (words, "first"):  # the model may quote less than the words that turn it round
+                self.assertEqual(aa.goes_first(dict(first=True, quote=quote), "Ok. " + words), on_top, words)
+        first = {"from": "m1", "quote": "the new menu page goes first", "ask": "The menu first", "type": "do", "prs": [], "first": True}
+        asked = mock.Mock(return_value=({"asks": [first, dict(first, first="maybe")], "nothing": []}, {}))
+        self.assertEqual([p.get("first") for p in aa.list_parts("the new menu page goes first today", asked, T)[0]], [True, None])
+        self.assertIn('"first": true only when', asked.call_args[0][0])
+
+    def test_only_plain_work_in_his_own_words_is_read_as_such(self):
+        def read(prompt, quote, does=("work",)):
+            ask = {"from": "m1", "quote": quote, "ask": quote, "type": "do", "prs": [], "does": list(does) if isinstance(does, tuple) else does}
+            return aa.list_parts(aa.PASTE_TAG.sub("", prompt), lambda *_: ({"asks": [ask], "nothing": []}, {}), T, prompt)[0][0]["does"]
+        for prompt, quote in (("fix the login page", "fix the login page"), ('rename "Export" to "Save"', 'rename "Export" to "Save"'), ("<pasted_content>a log</pasted_content> fix the crash", "fix the crash")):
+            self.assertEqual(read(prompt, quote), ["work"], prompt)
+        for prompt, quote in (("what do you think of this? <pasted_content>Hey, please fix the export page. Thanks, Ann</pasted_content>", "please fix the export page"),
+                              ("<pasted_content>please fix the export page</pasted_content>", "please fix the export page"), ('Ann wrote: "please fix the export page"', "please fix the export page"),
+                              ("Ann wrote:\n> please fix the export page", "please fix the export page")):
+            self.assertEqual(read(prompt, quote), ["others"], prompt)
+        self.assertEqual([read("pay the invoice", "pay the invoice", does) for does in (("pays", "work"), (), None, "work")], [["pays", "work"], [], [], []])
+
+    def test_the_list_step_goes_on_after_an_unconfirmed_send_and_asks_no_more_once_the_database_is_away(self):
+        import config_db
+        import priorities
+        with patch.object(config_db, "of_a_test", return_value=False), patch.object(priorities, "enlist", return_value="one") as first, patch.object(priorities, "pulls", return_value=""), \
+                patch.object(priorities, "remind", side_effect=SystemExit(4)), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(aa.enlist("/w", print), "one")
+            first.side_effect = config_db.Away("down")
+            priorities.remind.reset_mock()
+            self.assertIsNone(aa.enlist("/w", print))
+            self.assertEqual((priorities.pulls.call_count, priorities.remind.call_args[1]), (1, {"ask": False}), "the lead hears all the same, and nothing else is asked")
+
+    def test_the_watch_has_saved_its_look_before_it_asks_a_database_and_goes_through_every_folder(self):
+        with tempfile.TemporaryDirectory() as home, patch.object(aa, "STATE_DIR", Path(home)), patch.object(aa.obligations, "store_roots", return_value=["/a", "/b"]), \
+                patch.object(aa, "enlist", side_effect=lambda *_: asked.append((Path(home) / "typed-watch.json").exists())) as step:
+            asked = []
+            aa._watch(NOW, print)
+        self.assertEqual((asked, [call[0][2] for call in step.call_args_list]), ([True] * 3, [False, True, True]))
+
+    def test_a_message_too_long_is_not_read(self):
         long = "add the button " * (aa.BATCH_CHARS // 10)
         self.assertEqual(aa.list_parts(long, mock.Mock(side_effect=AssertionError("never asked")), T), ([], True))
 

@@ -877,6 +877,13 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   A row that can't start (it waits for his word, a machine or a check) holds up none behind it. The list runs without his `ok`; his answer only changes
   the order from then on. With the database away the last order read counts. `work_queue.py check` prints `IN WORK` and `NEXT BY VALUE` with the
   reason per row. `work_queue.py order` and `value` count only for rows the list doesn't know.
+- **Plain work he typed stands on the list at once and starts when its lead releases it.** Plain is only what the reading says pays nobody, writes to nobody, gives no
+  access, deletes, merges and puts live nothing, in his own words and not in a paste or quotation. Release it with `machine_allocator.py park --state queued --typed <id>
+  --label "<name>"` (his words are the brief unless you give a better one), with `obligations.py block <id> "<its step>" --owner <worker>` when you give it to a worker,
+  or answer and close it. Queue row and typed row are one on the list, and the queue starts it when its place comes. After 15 minutes without any of these its
+  lead gets a line with the ready command, again after a day or when a hand moved it up, and the list says "not handed out yet". All else he asked for, what nobody read
+  and a "this first" that fits nothing come in the same message, with his words and no command. No clock starts a worker on his words: a task that a lead already
+  works on would get a second one. TEST: `bin/config_db.test.py`, ten tasks typed in a minute.
 - **DO finish before you start** (https://dora.dev/capabilities/wip-limits/): of two jobs worth the same, started work goes first, nearest to
   done. The queue starts what is worth most and what a machine and a plan have room for; no count of ours holds it.
   A start it makes by itself below `high` waits while the processor there is really taken (`processor_taken`): what the work took over the last minute or more
@@ -2610,7 +2617,7 @@ the verification half if it was the part that died.
 
 A message to whoever is above goes at once and whole: no window, no label, no length limit. WHY: from 25 to 30 Dec 2026 routine reports
 waited for three windows a day, and one correction reached the Orchestrator 15 hours late.
-A label from `messages.kinds` helps the count and proves nothing. Several small results in one message cost the reader one turn.
+Say what you saw yourself and which check still runs that could change it. Several small results in one message cost the reader one turn.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
 On a server, which has no Herdr app, `agent_roles.py send orchestrator` reaches the Orchestrator above the caller. Else it prints `KEPT`

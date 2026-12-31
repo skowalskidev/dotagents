@@ -33,8 +33,8 @@ CONTEXT = ("REPLY SHAPE (person or unknown reader only): answer first, as short 
 AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader only): his unanswered one still gets its answer. Else "
                  "he is not waiting, so send him nothing, or one line naming the new fact. What he needs when he is back goes in the "
                  "plan, and the answer to his next message carries it once. A new failure, block, risk or cost, a step only he can "
-                 "take and a promised time that moved get one line each now; an alarm read only once says `one reading, being checked`. A "
-                 "result he still waits for, and full text he asked for, stay whole. " + PICK)
+                 "take and a promised time that moved get one line each now; a cause, a count or a verdict whose check still runs is "
+                 "named as open. A result he still waits for, and full text he asked for, stay whole. " + PICK)
 # His order as an agent hands it on (ask_binding.forward_text's head): still his typed words, so it keeps his line. A report that
 # only says "Simon typed ..." is the agent's.
 HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)"
@@ -130,9 +130,11 @@ def _woke(entry):
 
 
 def closings(stream, idents=None):
-    """[(iso, kind, words)] for every closing message in one Claude transcript, kind by what woke its turn:
-    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart).
+    """[(iso, kind, words, taken back)] for every closing message in one Claude transcript, kind by what woke its turn:
+    'answer' (to him), 'asked in full' (he asked for the long text), 'agent or job', 'other' (a check or a restart);
+    taken back: it corrects an earlier answer (kpi.py SELF_CORRECTION).
     idents: a list to fill with each one's message id, which a forked chat copies along."""
+    from kpi import SELF_CORRECTION
     from transcript_index import content_text
     out, woke, ids, launched = [], [], [], False
     for raw in stream:
@@ -153,14 +155,16 @@ def closings(stream, idents=None):
             if ids and ids[-1][0] == message.get("id") and not woke:  # one message written as two entries
                 ident, previous, audience, prompt = ids[-1]
                 ids[-1] = (ident, previous + "\n" + text, audience, prompt)
-                out[-1] = out[-1][:2] + (words(ids[-1][1], prompt) if audience != 'agent' else 0,)
+                out[-1] = out[-1][:2] + (words(ids[-1][1], prompt) if audience != 'agent' else 0,
+                                         bool(SELF_CORRECTION.search(ids[-1][1])))
                 continue
             his = [prompt for kind, prompt in woke if kind == "his"]
             kind = (("asked in full" if any(human_exception(p) for p in his) else "answer") if his else
                     "agent or job" if woke else "other")
             audience = reader(delegated=launched, human=bool(his), first=not out)
             ids.append((message.get("id"), text, audience, his[-1] if his else ''))
-            out.append((str(e.get("timestamp", "")), kind, words(text, his[-1] if his else '') if audience != 'agent' else 0))
+            out.append((str(e.get("timestamp", "")), kind, words(text, his[-1] if his else '') if audience != 'agent' else 0,
+                        bool(SELF_CORRECTION.search(text))))
             woke = []
             continue
         got = _woke(e)
@@ -175,16 +179,16 @@ def closings(stream, idents=None):
 
 
 def per_day(rows):
-    """{(local day, kind): (messages, median words)}."""
+    """{(local day, kind): (messages, median words, how many take an earlier answer back)}."""
     from datetime import datetime
     groups = {}
-    for iso, kind, count in rows:
+    for iso, kind, count, back in rows:
         try:
             day = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone().date().isoformat()
         except ValueError:
             continue
-        groups.setdefault((day, kind), []).append(count)
-    return {key: (len(w), sorted(w)[len(w) // 2]) for key, w in sorted(groups.items())}
+        groups.setdefault((day, kind), []).append((count, back))
+    return {key: (len(w), sorted(w)[len(w) // 2][0], sum(back for _, back in w)) for key, w in sorted(groups.items())}
 
 
 def recent_closings(days, now=None, chat="", his_chats=False):
@@ -201,7 +205,7 @@ def recent_closings(days, now=None, chat="", his_chats=False):
                 found = closings(stream, idents)
         except OSError:
             continue
-        if his_chats and not any(kind in ("answer", "asked in full") for _, kind, _ in found):
+        if his_chats and not any(row[1] in ("answer", "asked in full") for row in found):
             continue
         for ident, row in zip(idents, found):
             if row[0] >= since and not (ident and ident in seen):
@@ -336,8 +340,8 @@ def main(argv):
         return 2
     opts = dict(zip(argv[1::2], argv[2::2]))  # a delegated worker's chats count too
     chats, rows = recent_closings(float(opts.get("--days", 2)), chat=opts.get("--chat", ""))
-    for (day, kind), (n, median) in per_day(rows).items():
-        print(f"{day} {kind}: {n} messages, median {median} words")
+    for (day, kind), (n, median, back) in per_day(rows).items():
+        print(f"{day} {kind}: {n} messages, median {median} words, {back} take an earlier answer back")
     print(f"{chats} chats")
     return 0
 
