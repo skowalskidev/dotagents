@@ -720,7 +720,8 @@ worktree or change the live checkout to make a fixture pass.
 7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
    step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
    A message and a task from the box arrive in seconds.
-7f. **What other pages ask of each machine:** the plans and their order (`references/usage-limits.md`, `~/.config/agents/subscriptions.local.json`); `machine_needs.py check` (program
+7f. **What other pages ask of each machine:** the plans signed in there (`~/.config/agents/subscriptions.local.json`: only those, with no reset time, since
+   `subscription_balance.py status` there reads it live; without the list its workers know no 95 % line, `references/usage-limits.md`); `machine_needs.py check` (program
    links, browsers, test image, Codex release); the machine in the fleet view (`references/machine-monitoring.md`) and in `login_ends.py list` with its logins.
    Only on a machine of the human's own, with an encrypted disk: the role that reads production (`references/connectors-setup.md`), the key of forwarded words
    (`decision_ledger.py relay-key-sync`), and the shared record and queue (`references/config-database.md`), which need the whole set of logins.
