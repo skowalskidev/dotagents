@@ -1615,6 +1615,7 @@ def apply_report(rows, workers, worker, status, label=None, on=None, machine=Non
 PROMPT_BUDGET_S = 5.0
 LOCK_TELL_S = 3
 LOCK_WAIT_S = 45        # longest a typed queue command waits for the lock before it says so (exit 75, retry)
+PR_REST_S = 120         # a pass this soon after the last good answer reads none: a read costs 6 s of its 15 to 20 s of processor
 PR_READ_S = 15          # the deferred reconcile's PR read: one read takes 4-6 s and that job owns 55 s
 PR_LAST_S = 180         # a pass picks by the last answer this young and reads the next one meanwhile: the read took 12 of its 26 s (31 Dec 2026)
 PR_UNREAD = 'fresh project PR read unavailable'
@@ -1730,12 +1731,12 @@ def open_prs(root, timeout=20, fresh=False):
     return held['prs'] if held['ok'] else (None if fresh else [])
 
 
-def last_prs(root):
-    """The last good read of the open pull requests, or None when it is older than PR_LAST_S or failed. For a choice whose start reads its own
+def last_prs(root, age=None):
+    """The last good read of the open pull requests, or None when it is older than `age` (PR_LAST_S) or failed. For a choice whose start reads its own
     pull request again."""
     import monitoring_only
     held = {} if os.environ.get('WORK_QUEUE_PRS') is not None else read_pr_cache(root, monitoring_only.origin_slug(root))
-    return held['prs'] if held.get('ok') and 0 <= time.time() - held.get('at', 0) < PR_LAST_S else None
+    return held['prs'] if held.get('ok') and 0 <= time.time() - held.get('at', 0) < (age or PR_LAST_S) else None
 
 
 def prs_unread(root):
@@ -4829,7 +4830,9 @@ def prepare_reconcile(args):
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
     if not unknown and 'prs' not in shared:
-        shared.update(last=last_prs(root), prs=ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True))
+        last = last_prs(root)
+        rests = last is not None and last_prs(root, PR_REST_S) is not None
+        shared.update(last=last, prs=ahead.submit(lambda: last if rests else open_prs(root, timeout=PR_READ_S, fresh=True)))
     seen = ahead.submit(read_folders, terms, now_ts())   # who holds which branch, for the holds and the start
     ahead.shutdown(wait=False)
     stage('asks')
