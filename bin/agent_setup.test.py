@@ -1501,7 +1501,7 @@ class WorkerPageFailureTests(unittest.TestCase):
                      patch.object(agent_runtime, 'subscription_home', return_value=root/'.codex'), \
                      patch.object(agent_runtime, 'read_json', return_value={}), \
                      patch.object(agent_runtime, 'origin', return_value=None), \
-                     patch.object(agent_runtime.connector_registry, 'catalog_context', return_value=None), \
+                     patch.object(agent_runtime.connector_registry, 'start_line', return_value=None), \
                      self.assertRaisesRegex(ValueError, 'file operations'):
                     agent_runtime.context(root)
 

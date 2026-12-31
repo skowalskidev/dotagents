@@ -465,7 +465,7 @@ def hook(payload):
     event = payload.get('hook_event_name')
     if event in {'SessionStart', 'SubagentStart'}:
         cwd = payload.get('cwd') or str(Path.cwd())
-        context = registry.catalog_context(cwd)
+        context = registry.start_line(cwd)
         if context:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': context}}))
         return

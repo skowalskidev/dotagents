@@ -2483,7 +2483,7 @@ def glance_ask(row, now, urls):
         f', **{days} day{"s" * (days > 1)} ago**' if days else '')
     gaps = (ask_gaps(ask) if ask['words'] else []) + (['my pick'] if len(ask['words']) > 1 and not ask['pick'] else [])
     question = ask['question'] or ask['about']
-    question = question[:1].upper() + question[1:]
+    question = ('Not tried yet: ' if row.get('act') and not row.get('tried') else '') + question[:1].upper() + question[1:]
     linked = lambda text: link_pr_mentions(cell(text), urls)  # noqa: E731
     parts = [w for w in ask['effects'] if w not in ask['words']]  # what the parts of "build it, blue" mean
     short = _short(question, 110)

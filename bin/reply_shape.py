@@ -2,7 +2,8 @@
 """Every reply the owner reads: the answer first, then his part, as short as lets him act.
 
 rules/communication.md § Answer first owns the rule. Two layers carry it: output-styles/tldr.md, sent with every request, and
-CONTEXT or AGENT_CONTEXT below, added by bin/prompt_hook.py to every prompt on Claude and Codex, by who woke the turn. No program judges a reply.
+CONTEXT or AGENT_CONTEXT below, added by bin/prompt_hook.py on Claude and Codex, by who woke the turn: CONTEXT to every message of
+his, AGENT_CONTEXT once per context window. No program judges a reply.
 This file also reads who woke a turn and which reply answered him (agent_door.py, kpi.py, noticed.py).
 
 CLI: `reply_shape.py kinds [--days N] [--chat ID]` prints the median words per day, by what woke the turn (Claude chats).
@@ -35,6 +36,7 @@ AGENT_CONTEXT = ("REPLY SHAPE (this message is not his; person or unknown reader
                  "plan, and the answer to his next message carries it once. A new failure, block, risk or cost, a step only he can "
                  "take and a promised time that moved get one line each now; a cause, a count or a verdict whose check still runs is "
                  "named as open. A result he still waits for, and full text he asked for, stay whole. " + PICK)
+AGENT_HEAD = "REPLY SHAPE (this message is not his"
 # His order as an agent hands it on (ask_binding.forward_text's head): still his typed words, so it keeps his line. A report that
 # only says "Simon typed ..." is the agent's.
 HIS_ORDER = re.compile(r"\[from decision ledger\] Simon(?:'s word| ordered| holds)"
@@ -89,12 +91,38 @@ def from_agent(prompt):
     return not (text.startswith("[from ") and not one_line or ROLE_OPENER.match(text) and one_line)
 
 
+def in_window(path):
+    """Whether this context window already holds AGENT_CONTEXT, read from the chat's own record: a hook's text after the last
+    compaction. 31 Dec 2026: the same text at each agent's message was 38 % of all hint text, and each copy stays in the window."""
+    from transcript_index import reverse_lines
+    head = AGENT_HEAD.encode()
+    for raw in reverse_lines(path, max_bytes=MAX_BYTES):
+        if head not in raw and b'compact' not in raw:
+            continue
+        try:
+            row = json.loads(raw)
+        except ValueError:
+            continue
+        if row.get('type') == 'compacted' or row.get('subtype') == 'compact_boundary':  # Codex, Claude
+            return False
+        held, said = row.get('attachment') or {}, row.get('payload') or {}
+        # Only a hook's own text counts: a chat that read this file holds the words too.
+        text = held.get('content') if held.get('type') == 'hook_additional_context' else \
+            said.get('content') if said.get('role') == 'developer' else None
+        if AGENT_HEAD in str(text):
+            return True
+    return False
+
+
 def context_for(prompt, payload=None):
     """The line this turn gets. A delegated worker reports to its supervisor, so nothing shortens that report here."""
     # Words alone never establish that a supervisor's brief was typed by a person.
     if reader(payload=payload) == 'agent':
         return ''
-    return AGENT_CONTEXT if from_agent(prompt) and not HIS_ORDER.search(prompt) else CONTEXT
+    if not from_agent(prompt) or HIS_ORDER.search(prompt):
+        return CONTEXT
+    path = (payload or {}).get('transcript_path')
+    return '' if path and in_window(path) else AGENT_CONTEXT
 
 
 def _woke(entry):

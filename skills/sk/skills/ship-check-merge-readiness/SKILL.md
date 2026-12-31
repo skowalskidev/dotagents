@@ -59,9 +59,8 @@ and flagged as blocking.**
 - Resolve every conflict for **behaviour**, not just to make it apply: when your change and a
   merged sibling touched the same function, keep BOTH intents (e.g. your guard + their assert),
   never pick one side blindly.
-- After the rebase the code has changed — **re-verify any earlier finding/verdict against the
-  post-rebase code.** A verdict cited against the old tree can name a commit that is not even on
-  this branch.
+- After a join, **re-verify an earlier finding or verdict only where the join changed the code it
+  cites;** the rest stand.
 - **DO re-read the project's working rules after EVERY merge or rebase onto the default branch that
   changed them:** `git diff ORIG_HEAD HEAD --stat -- CLAUDE.md AGENTS.md '*deploy*' '*.github/workflows*'`,
   then read each changed file and re-check the PR and its Deploy TLDR against the new rule. A sibling
@@ -91,7 +90,7 @@ and flagged as blocking.**
   re-read the conflict set. A green audit over a sampled or conflict-only diff is precisely the
   incomplete pass `/sk:ship-review` had to be corrected for; do not reproduce it here. For a large
   diff, fan out per `references/parallelization.md` (a reviewer per subsystem or file group) so
-  "exhaustive" scales instead of being quietly narrowed to what one pass had time for.
+  "exhaustive" scales instead of being quietly narrowed. A later run reads only what changed since this one.
 
 ## Step 3 — Split every gap by OWNERSHIP
 

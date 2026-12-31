@@ -15,9 +15,9 @@ DO make app-store sandbox purchases unasked (test traffic, no prod write):
 
 - Checks exist to catch what this change could break, and a heavy one costs him time. So settle the work, then run the heavy ones on the
   finished head: collect every failure, fix them all, confirm. Between edits the affected test is enough.
-- Run one again when something changed its answer could depend on, the environment included. Stop when another pass would not change what ships.
+- A verdict or green run stands until something it read changes, the environment included; then look only at what changed. Stop when another pass would not change what ships.
 - Walk each changed journey end to end on a local stack, browser first, before a PR is ready. Keep the hooks and CI, and a work PR draft until
-  its build is finished: CI costs money, so it runs then, and again after his merge word (`references/git-pr-deploy.md` § CI runs on the finished build).
+  its build is finished: CI costs money, so it runs then, and again after his merge word. Between the two the PR rests (`references/git-pr-deploy.md` § CI runs on the finished build).
 - Start everything that is ready at once; push a finished fix instead of waiting for a slot here.
 - While he gives feedback he wants quick answers and visible changes; the full checks come once, when he is done
   (`references/workflow-loops.md` § Draft mode). Method: `references/testing-strategy.md`.

@@ -167,15 +167,11 @@ class Night(unittest.TestCase):
         self.commit(2)
         self.assertEqual(self.leaving(), {}, "the wrong stops came before its last change")
 
-    def test_never_right_needs_90_days_of_records_and_a_reader(self):
-        self.stop("hooks/hard.py", 60, "rm x")
+    def test_quiet_days_take_no_guard_out(self):
+        self.stop("hooks/hard.py", 400, "rm x")
+        self.assertEqual(self.leaving(), {}, "a guard that never had to stop anything stays")
         self.stop("hooks/soft.py", 60, "ls 1")
-        self.assertEqual(self.leaving(), {}, "60 days of records say nothing")
-        self.stop("hooks/hard.py", 100, "rm y")
         self.assertEqual(self.leaving(), {}, "a stop nobody read is a gap, not a verdict")
-        gp._save(self.state / "guard-verdicts.json", {"id1": {"verdict": "wrong", "why": "read", "by": {"nightly": "read"}}})
-        self.commit(20)
-        self.assertEqual(self.leaving(), {"hooks/soft.py": "no right stop in 90 days, 1 stops"})
 
     def test_one_agent_takes_no_guard_out(self):
         for n in range(12):

@@ -291,7 +291,6 @@ SYMPTOM_NEXT = 'Bind the reported live surface and check owner'       # the same
 NEXT_PLACEHOLDERS = {''.join(c for c in step.lower() if c.isalpha())
                      for step in ('later', TYPED_NEXT, LEDGER_NEXT, SYMPTOM_NEXT)}
 TYPED_DAILY = True  # on since the Orchestrator has been through the backlog of 24 Dec 2026, so that the first list is short
-TYPED_NAMED = 40  # of the daily list; the rest is counted and stays on the list
 REPORT_MAX = 4000  # retired truncation marker, used only to recover/protect historical cut rows; new reports stay whole
 ALERT_OLD_S = 86400  # told for the first time after a day: backlog, not news
 ALERT_NAMED = 20  # of his asks and of the rest, in one summary; it says how many more there are and where
@@ -3618,11 +3617,15 @@ def alert_overdue(root, send, now=None, mine=None):
     waits = [r for r in rows if r.get('after') and r['state'] == 'open']
     evts, merged = events(now=now), pr_states(root, {n for r in waits for n in r['after'].get('prs') or []}) if waits else {}
     late = None  # the live checks that are overdue: an area is reminded of them, the Orchestrator sees them in its rows
+    seated = bool(live and live['subs'])
+    mine_here = agent_roles.profile_here(str(root))[0] if seated else ''
+    of_prs = agent_roles.pr_areas(rows, live) if seated else {}
     for row in rows:
         if (row['state'] not in ('open','blocked') or owner_kind(row.get('owner')) == 'simon' or row['id'] in on_list
                 or row.get('source') in ('symptom','reply-watch',AFTER_MERGE) or row.get('source') == 'product' and not (live and live['subs'])
                 or row.get('source') == 'product' and watch_state(row.get('delivery') or {})[0]  # after_merge_tell names its watch checks
-                or TYPED_DAILY and only_typed(row) and now - typed_at(row, now) >= 86400): continue  # the daily list has it
+                or TYPED_DAILY and only_typed(row) and now - typed_at(row, now) >= 86400
+                and not lead_holds(row, live, mine_here, of_prs, config_repo(root))): continue  # the daily list has it
         if standing_hold(row): continue
         check = row.get('next_check_at')
         known = isinstance(check,(int,float)) and 0 < check < float('inf') and row.get('evidence') is not None
@@ -3754,28 +3757,43 @@ def last_sent(rows, kind):
     return out
 
 
+def lead_holds(row, live, profile, prs, config_root):
+    """Does the live lead of an area have this row (agent_roles.home, as the hourly alerts ask it)? Then it goes to that lead."""
+    if not (live and live['subs']):
+        return False
+    import agent_roles
+    area, why = agent_roles.home(row, live, profile, prs, config_root)
+    return bool(area) and not why
+
+
 def typed_daily(root, send, now=None):
-    """Once a day, by name, every ask that is still only_typed() after 24 hours, until it gets a next step or closes on a
-    proof. A list the receiver has not confirmed is looked up by the same text, never typed twice: without a receipt it counts as told."""
+    """Once a day: what its reader does today, and the whole list in a file (bin/daily_list.py). On it are every ask that is still
+    only_typed() after 24 hours, what was put off or dropped or closed, and the questions to him. A message the receiver has not
+    confirmed is looked up by the same text, never typed twice: without a receipt it counts as told."""
     now, last = _now(now), last_sent(store_rows(root), 'typed-list').get('')
+    state = None
     if last and now - last['ts'] < 86400:
         if not last.get('unconfirmed'): return 0
         text, count, at = last['unconfirmed'], last['count'], last['ts']
     else:
+        import agent_roles
         import asked_questions
+        import daily_list
         from config_events import scrub
         from shlex import quote
         take_in(root)
         settle_parts(root, now=now)
         parts = dropped_parts(root, now, 'groups')
-        dropped = [r for group in parts.values() for r in group] + closed_parts(root, now, last and last['ts'])
+        shut = closed_parts(root, now, last and last['ts'])
+        dropped = [r for group in parts.values() for r in group] + shut
         rows = sorted((r for r in ours(store_state(root)[0].values()) if r['state'] == 'open' and only_typed(r) and 'part' not in r and now - typed_at(r, now) >= 86400),
                       key=lambda r: typed_at(r, now), reverse=True)
         asked = asked_questions.daily(root, now)
         import worker_liveness
         nobody = worker_liveness.nobody_kept()
-        first = ''.join(f'\n- "{scrub(words, limit=80)}"' for words in nobody[:TYPED_NAMED])
-        dropped += [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
+        first = ''.join(f'\n- "{scrub(words, limit=80)}"' for words in nobody)
+        bare = [r for r in without_proof(root) if r['id'] not in {d['id'] for d in dropped}]
+        dropped += bare
         named = {r['id'] for r in dropped}
         waits = sorted((r for r in held_rows(root, now) if r['state'] == 'blocked' and (r.get('quiet_until') or 0) >= now and r['id'] not in named
                         and (owner_kind(r.get('owner')) == 'simon' or r.get('source') in HIS_ASKS and now - r['ts'] >= 86400)), key=lambda r: r['quiet_until'])
@@ -3783,21 +3801,41 @@ def typed_daily(root, send, now=None):
         faults = [r for r in ours(store_state(root)[0].values()) if r.get('put_off') and r['quiet_until'] >= now]  # all: there are few
         if not rows and not asked and not dropped and not waits and not faults: return 0
         at, count = now, len(rows) + len(asked) + len(dropped) + len(waits) + len(faults)
-        text = '\n'.join([f'[from obligation safety net] Daily list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
+        live = agent_roles.area_seats(me='')
+        if live and live['subs']:
+            profile, prs = agent_roles.profile_here(str(root))[0], agent_roles.pr_areas(held_rows(root, now), live)
+            his_leads = [r for r in rows if lead_holds(r, live, profile, prs, config_repo(root))]
+        else:
+            his_leads = []
+        doubts = daily_list.doubtful(root, [r for r in shut if r['state'] == 'closed'] + bare)
+        replaced = [r for r in store_rows(root) if r.get('t') == 'close' and r.get('replaced_by') and r['ts'] >= (last['ts'] if last else now - DROPPED_S)]
+        full = '\n'.join([f'[from obligation safety net] The whole list: {len(rows)} asks he typed are open for over 24 hours and nobody wrote a next step. '
                           f'No worker is started on them. Close each with its proof, or name its owner and next step: '
                           f"python3 ~/.agents/bin/obligations.py close <id> --evidence ... | block <id> \"<next step>\" --owner <terminal>, both with --root {quote(str(root))}"]
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(typed_at(r, now)))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}"
-                            for r in rows[:TYPED_NAMED]]
-                         + ([f'- and {len(rows) - TYPED_NAMED} older ones, named once these are done'] if len(rows) > TYPED_NAMED else [])
+                            for r in rows]
                          + ([f'Put off to a date: {len(waits)}, each with its cause. {len(for_him)} of them wait for him; after the date their area has them again.'] if waits else [])
                          + [f"- {r['id']} | {time.strftime('%d %b %H:%M', time.localtime(r['quiet_until']))} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)} | {scrub(' '.join(str(r.get('next') or '').split()), limit=100)}{' | waits for him' if r in for_him else ''}"
-                            for r in waits[:TYPED_NAMED]]
-                         + ([f'- and {len(waits) - TYPED_NAMED} with a later date'] if len(waits) > TYPED_NAMED else [])
+                            for r in waits]
                          + ([f'Faults put off to a date: {len(faults)}'] if faults else [])
                          + [f"- {r['id']} | {r['put_off']} | {scrub(' '.join(str(r.get('item') or '').split()), limit=100)}" for r in faults]
-                         + dropped_text(root, now, TYPED_NAMED, last and last['ts'], groups=parts)
+                         + dropped_text(root, now, last and last['ts'], groups=parts)
+                         + ([f'Closed with doubtful proof: {len(doubts)}.'] if doubts else [])
+                         + [f"- {r['id']} | {why}" for r, why in doubts]
                          + ([f'Messages between agents kept for nobody: {len(nobody)}. hc knows neither end; they stay in {worker_liveness.lost_dir()}. They begin:{first}'] if nobody else [])
-                         + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else []))
+                         + ([f'Questions put to him: {len(asked)} to put again, each alone with its reply words, or to close with --evidence "withdrawn: <why>":', *asked] if asked else [])
+                         + ([f'Questions closed because a newer one replaced them: {len(replaced)}. A wrong one opens again when it is put again.'] if replaced else [])
+                         + [f"- {r['id']} | {r['evidence']}" for r in replaced])
+        questions = asked_questions.unlisted(root) if asked else []
+        terms = live_terminals(fresh=True) if faults else None
+        ownerless = [r for r in faults if (address := agent_roles.terminal_of(r.get('owner'))) and owner_alive(address, terms) is False]
+        found = daily_list.items(now, [r for r in rows if r not in his_leads], questions,
+                                 [line.split(' | ', 1)[1] for line in asked if line.startswith('- asked together')], ownerless, doubts,
+                                 asked_questions.replacements(questions)[1])
+        text, state = daily_list.compose(root, now, last['ts'] if last else 0, full, found, len(parts['dropped']), [
+            ('put off to a date', len(waits)), ('faults put off', len(faults)), ('asks a live lead has', len(his_leads)),
+            ('questions open to him', len(questions)), ('closed since the last list', len(shut)), ('of them doubtful', len(doubts)),
+            ('closed as replaced', len(replaced)), ('perhaps answered', len(parts['perhaps'])), ('messages kept for nobody', len(nobody))])
     try:
         got = send(root, text)
     except SystemExit:  # agent_roles.send ends so when it typed and found no receipt: looked up once more, then it counts as told
@@ -3807,6 +3845,8 @@ def typed_daily(root, send, now=None):
         return 0
     if got is not False:
         store_add(root, dict(t='typed-list', ts=at, count=count, **({'unconfirmed': text} if got != True else {})))  # noqa: E712
+        if state is not None:
+            daily_list.keep(root, state)
     return count if got is True else 0
 
 
@@ -6134,28 +6174,19 @@ def needs_driver(payload):
 
 
 def needs_post_tool(payload):
-    import shlex
-    from prompt_hook import deferred_context, take_ready
+    """A push, a check or a handback can change what waits on him: the next message reads it anew, not from the kept view."""
     sid, cwd = payload.get('session_id'), payload.get('cwd')
     if not sid or not cwd or not needs_driver(payload):
         return ''
     tool = str(payload.get('tool_name') or '').lower()
     args = payload.get('tool_input') or {}
     command = str(args.get('command') or args.get('cmd') or '')
-    if 'needs-you' in command:
-        return ''
-    safe = dict(session_id=sid, cwd=cwd, hook_event_name='PostToolUse')
     relevant = (bool(re.search(r'''\b(?:git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|[^\s;|&]+))*\s+push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'''
                                r'obligations\.py (?:handback|close|block)|decision_ledger\.py|pr-landing-gate)', command))
                 or ('github' in tool and any(term in tool for term in ('pull', 'check', 'review', 'comment', 'merge'))))
-    argv = [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--root', cwd, '--session', sid, '--changed']
     if relevant:
         invalidate_needs(sid)
-        deferred_context('needs-you-post', safe, argv + ['--refresh', '--observe-only'], budget=25)
-    elif not take_ready('needs-you-post', safe):
-        return ''
-    advice = 'Before your final reply, read the current local footer using ' + shlex.join(argv) + '. Append any changed list.'
-    return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
+    return ''
 
 
 def config_branch_heartbeat(payload):
@@ -6238,6 +6269,12 @@ def hook(payload):
                 asked_questions.note(root, sid, said, _now())
         except Exception:
             pass
+        try:
+            if sid and said and os.environ.get('AGENT_DELEGATED_WORKER') != '1':
+                import asked_questions
+                asked_questions.note_acts(root, sid, said, _now())
+        except Exception:
+            pass  # the daily read finds it
         try:
             promise_note(root, sid, said)
         except Exception:
@@ -6424,6 +6461,14 @@ def prompt_context(payload):
             asked_questions.catch_up(root, sid, str(payload.get("transcript_path") or ""))
     except Exception:  # the rest of the context comes without it, and the next prompt reads the same end of the chat again
         pass
+    try:
+        if sid and os.environ.get("AGENT_DELEGATED_WORKER") != "1":
+            import asked_questions
+            for m in recent_findings(root) if (Path(root) / FINDINGS).exists() else ():  # the kept ones: two prompts at once run this only for the first
+                if m["session"] == sid and _now() - m["ts"] < 3600:  # the first who hears "only Simon can" tries it, before it is passed on
+                    asked_questions.note_acts(root, sid, m["text"], m["ts"], "message")
+    except Exception:
+        pass  # the message stands in the chat; the daily read takes a report in
     reconcile_replies(root, _ledger_text(root), payload)
     try:
         take_in(root, attempts=1)
@@ -7513,16 +7558,20 @@ def reply_link(sid, at, uuid):
 
 
 def perhaps_note(root, sid):
-    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them."""
-    if not any(r.get('t') == 'perhaps' for r in store_rows(root)):
-        return []  # most prompts: no second fold of the store
+    """[(key, line)] for the chat he asked: the questions a reply of its own perhaps answered, with the one command that closes them, and the
+    steps named as his that nobody tried."""
+    import asked_questions
+    lines = store_rows(root)
+    untried = asked_questions.untried(root, sid, lines)
+    if not any(r.get('t') == 'perhaps' for r in lines):
+        return untried  # most prompts: no second fold of the store
     rows = [r for r in store_state(root)[0].values() if r.get('perhaps') and r['state'] in ('open', 'blocked') and r['session'] == sid]
     his = [r for r in rows if r.get('source') == 'his-question']  # his own words about a question put to him, not a reply of ours
     rows = [r for r in rows if r not in his]
     return [('perhaps:' + r['id'] + r['perhaps'][:40], f"[{r['id']}] he wrote something about this question, not read as an answer: \"{r['perhaps']}\" | {' '.join(r['item'].split())[:100]}. Did he decide? "
              f"obligations.py close {r['id']} --evidence \"he typed: <his words>, so <the reply word they mean>\". If not, ask it again by itself") for r in his[:5]] + [
             ('perhaps:' + r['id'], f"[{r['id']}] perhaps answered, still open: \"{' '.join(r['item'].split())[:100]}\" | {r['perhaps']}. Read that reply. Did it answer? "
-             f"obligations.py close {r['id']} --evidence \"{r['perhaps']}: <what it answers>\". If not, answer him now") for r in rows[:5]]
+             f"obligations.py close {r['id']} --evidence \"{r['perhaps']}: <what it answers>\". If not, answer him now") for r in rows[:5]] + untried
 
 
 def dropped_parts(root, now=None, kind='dropped'):
@@ -7563,6 +7612,10 @@ def dropped_parts(root, now=None, kind='dropped'):
 def asks_him(items, part, question=''):
     """The open question to him that this part waits for, put to him after he typed the part; {} without one."""
     row = items.get(question or part.get('question') or '') or {}
+    followed = set()
+    while row and row['state'] not in ('open', 'blocked') and (newer := re.match(r'withdrawn: replaced by (\w+)', str(row.get('evidence') or ''))) and newer[1] not in followed:
+        followed.add(newer[1])
+        row = items.get(newer[1]) or {}
     return row if row.get('source') in ('his-question', 'pr-question') and row['state'] in ('open', 'blocked') and row['ts'] > part['source_message']['at'] else {}
 
 
@@ -7594,9 +7647,8 @@ def older_asks(root):
     return sum(r['state'] in ('open', 'blocked') and 'part' not in r and only_typed(r) and r['ts'] < start for r in rows)
 
 
-def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
-    """The number, then what is counted apart from it, each by name. `limit` never shortens what was closed: nothing else shows a wrong close."""
-    from shlex import quote
+def dropped_text(root, now=None, since=0, counts=None, groups=None):
+    """The number, then what is counted apart from it, each by name."""
     groups = dropped_parts(root, now, 'groups') if groups is None else groups
     dropped, dated, perhaps, waits = (groups[k] for k in ('dropped', 'dated', 'perhaps', 'waits'))
     if counts is not None:
@@ -7610,20 +7662,19 @@ def dropped_text(root, now=None, limit=None, since=0, counts=None, groups=None):
     return ([f'Dropped: {len(dropped)} parts of his messages are over 24 hours old with no living owner or no movement (goal 0).'
              + f' Dated: {len(dated)}, soonest {date}.'
              + (f' {unlisted} of them the model did not list: one that asks for nothing closes with --evidence "{NO_ASK}"; an ask between others comes out with split <id> "<sentence>".' if unlisted else '')
-             + (f' Close each with what shows it is done: close <id> --evidence "<link, commit, file or his words>". Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind][:limit])
+             + (f' Close each with what shows it is done: close <id> --evidence "<link, commit, file or his words>". Or name its living owner and a new next step: block <id> "<next>" --owner <terminal>.' if dropped else '')] + dropped_lines([r for r in dropped if r not in blind])
             + ([f'Not read for his asks: {len(blind)} of them. The model is asked again once a day, {READ_AGAIN} times at most; after that read it yourself. "{NO_ASK}" closes none of them.'] if blind else [])
-            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind[:limit], dropped_lines(blind[:limit]))]
+            + [f"{line} | {unread(r)}, asked again {r.get('again', 0)} of {READ_AGAIN} times" for r, line in zip(blind, dropped_lines(blind))]
             + ([f'Perhaps answered, still open: {len(perhaps)}. Read the reply; close it with that link, or answer him.'] if perhaps else [])
-            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps[:limit], dropped_lines(perhaps[:limit]))]
+            + [f"{line} | {r['perhaps']}" for r, line in zip(perhaps, dropped_lines(perhaps))]
             + ([f'Waits for him: {len(waits)}, each with the open question to him it names.'] if waits else [])
-            + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits[:limit], dropped_lines(waits[:limit]))]
-            + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated[:limit], dropped_lines(dated[:limit]))]
+            + [f"{line} | {r['question']}: {' '.join(items[r['question']]['item'].split())[:100]}" for r, line in zip(waits, dropped_lines(waits))]
+            + [f"{line} | dated until {time.strftime('%d %b %H:%M', time.localtime(min(r['due'], r['quiet_until'])))}" for r, line in zip(dated, dropped_lines(dated))]
             + ([f'Closed since the last list: {len(shut)}. Read each beside his words; a wrong one opens again with block <id> "<next step>".'] if shut else [])
             + [f"- {r['id']} | {one_line(r) if r['shows'] == NO_ASK else one_line(r)[:300]} | " + (NO_ASK if r['shows'] == NO_ASK else f"{r['evidence'][:120]} | {r['shows'][:200]}") for r in shut]
             + ([f'Closed without proof: {len(bare)} asks of his. Look at each, then close it again with {PROOF}, or open it with block <id> "<next step>".'] if bare else [])
-            + [f"- {r['id']} | closed without proof: \"{' '.join(r['evidence'].split())[:60]}\" | {one_line(r)[:200]}" for r in bare[:limit]]
-            + ([f'Older, being read by hand: {older}'] if older else [])
-            + ([f'Every one: python3 ~/.agents/bin/obligations.py dropped --root {quote(str(root))}'] if limit and max(map(len, (dropped, perhaps, waits, dated, bare))) > limit else []))
+            + [f"- {r['id']} | closed without proof: \"{' '.join(r['evidence'].split())[:60]}\" | {one_line(r)[:200]}" for r in bare]
+            + ([f'Older, being read by hand: {older}'] if older else []))
 
 
 def one_line(row):
@@ -8874,8 +8925,7 @@ def main(argv):
     if a.cmd == 'needs-you':
         root = _root(a.root, explicit=True)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
-        if a.observe_only:
-            print('Read the current local Needs you view before replying.')
+        if a.observe_only:  # a background refresh: the kept view is its whole result
             return 0
         rendered = needs_text(rows, unknown)
         offered = needs_footer(root, a.session, rendered, human=not a.changed)

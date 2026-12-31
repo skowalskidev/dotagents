@@ -39,7 +39,7 @@ WHAT `compact` DOES for one repo root (each step skips a file another writer hol
   exists, even in a session that has no learning record yet (a multi-day orchestrator). His typed asks stay.
 Machine-wide (`compact --machine`, one sweep at a time under a machine flock): expired haiku-judge cache files
 (past their own TTL), logs over LOG_CAP rotated to gzip (4 kept), remote-evidence copies packed after 8 days, they, saved undelivered reports and the copies of his messages behind a closed row gone after 30,
-the orphan-sweep hook's left-over temp files after a day, the journal rows of state/orchestrator-log.jsonl older than
+the journal rows of state/orchestrator-log.jsonl older than
 EVENT_LOG_WINDOW_D (cut_event_log: to the archive, once a day, and the byte positions the observation records hold in the
 log move with the rows), and the proof texts state/auditor/shown.jsonl keeps of each verdict on an open ask (cut_shown:
 only the newest verdict on an ask keeps them),
@@ -928,15 +928,6 @@ def prune_media(dry: bool = False) -> list:
     return media_read.prune(now(), dry)
 
 
-def prune_hook_temps(dry: bool = False) -> list:
-    """`state/orphan-sweep.json.<pid>`: what a killed hooks/orphan-worker-sweep.sh refresh left, a day on."""
-    old = [f for f in (AGENTS / "state").glob("orphan-sweep.json.*")
-           if f.name.rsplit(".", 1)[1].isdigit() and not _recent(f, DAY)]
-    for f in old if not dry else []:
-        f.unlink(missing_ok=True)
-    return [f.name for f in old]
-
-
 def prune_half_written(dry: bool = False) -> int:
     """What bin/atomic_file.py leaves when its program is killed between writing and moving, a day on (26 Dec 2026: 45 beside one
     reading on a server). Only its own names: `<file>.<8 letters>.tmp`."""
@@ -986,7 +977,6 @@ def _machine(cwds, dry: bool = False) -> dict:
             shutil.rmtree(d, ignore_errors=True)
     out["remote_evidence_removed"] = [d.name for d in old_ev]
     out["lost_reports_removed"] = prune_reports(dry)
-    out["hook_temps_removed"] = prune_hook_temps(dry)
     out["half_written_removed"] = prune_half_written(dry)
     out["scratch"] = prune_scratch(cwds, dry)
     out["transcript_indexes"] = compact_transcript_indexes(dry)

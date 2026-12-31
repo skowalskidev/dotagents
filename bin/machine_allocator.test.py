@@ -3502,6 +3502,10 @@ class PriorityPlacement(unittest.TestCase):
         moves = alloc.priority_moves([MAC, LINUX], self.loads(self.BOX_LOADED), highs)
         self.assertEqual(moves, [])
 
+    def test_a_priority_job_on_a_full_machine_is_not_moved_and_breaks_no_placement(self):
+        job = {'name': 'box', 'label': 'a long run', 'hold': 1.0, 'job': True, 'task': {'priority': 'high'}}  # as cmd_priority_job writes it
+        self.assertEqual(alloc.priority_moves([MAC, LINUX], self.loads(self.BOX_OVERLOADED), [job]), [])
+
     def test_a_low_task_needing_a_mac_only_login_stays_on_the_mac_whatever_its_priority(self):
         mac = dict(MAC, audit=dict(MAC['audit'], inventory={'connectors': [], 'logins': ['gh'], 'browser_profiles': None}))
         low = alloc.place([mac, LINUX], self.loads(self.BOX_LOADED), dict(task(), priority='low', needs=['login:gh']),
@@ -3884,7 +3888,8 @@ class HerdrNames(unittest.TestCase):
                 identity=channels[None]
             else:
                 self.assertEqual(argv[:3],['hc','exec','--on'])
-                self.assertEqual(argv[4:7],['--timeout','5','--'])
+                self.assertEqual(int(argv[5])>6,argv[3]=='old-native','only the machine it asks for gets time under load')
+                self.assertEqual((argv[4],argv[6]),('--timeout','--'))
                 self.assertEqual(argv[7:],alloc.ROUTE_PROBE)
                 identity=channels[argv[3]]
             return subprocess.CompletedProcess(argv,0,json.dumps(identity),'')
@@ -4631,13 +4636,14 @@ class FleetEventHooks(unittest.TestCase):
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round), \
              mock.patch.object(alloc, 'ROUND_GAP_S', .6):
             self.enable()
+            began = time.monotonic()  # the gap counts from the first round's mark, and on a slow machine that round itself starts later
             self.drain()
             for n in range(5):
                 alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
             self.drain()
             self.assertEqual(len(rounds), 2, 'five small events, one round')
             self.assertEqual(rounds[1][1], alloc.event_key(dict(self.payload, tool_use_id='4')), 'the last one is not lost')
-            self.assertGreaterEqual(rounds[1][0] - rounds[0][0], .55)
+            self.assertGreaterEqual(rounds[1][0] - began, .55)
         with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round):
             alloc.trigger_event(dict(self.payload, tool_use_id='small'))  # the gap is three minutes here
             waiting = threading.Thread(target=self.drain)

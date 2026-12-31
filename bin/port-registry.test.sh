@@ -95,6 +95,8 @@ has() { case "$2" in *"$1"*) echo yes ;; *) echo no ;; esac; }
 under() { [ "$1" -lt "$2" ] && echo yes || echo "no, $1 s"; }
 fake port-registry.sh 'case "$1" in list) echo "| 47310 | other |" ;; whoami) echo "session: me" ;; esac'
 fake native-slot.sh 'echo "holder=other pid=42 live"'
+check 'a project without a native app hears nothing of build slots' no "$(has 'holder=other' "$(sweep)")"
+: > "$WEB/Package.swift"   # a native project is told who holds them
 OUT="$(sweep)"
 check 'a quick start reports the port holder' yes "$(has '47310 | other' "$OUT")"
 check 'a quick start reports the capacity holder' yes "$(has 'holder=other' "$OUT")"
