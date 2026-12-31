@@ -930,7 +930,9 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   its disk may hold the only copy. Kubernetes waits the same 300 seconds
   ([taints](https://kubernetes.io/docs/concepts/scheduling-eviction/taint-and-toleration/)).
   A failed PR read
-  holds PR rows only, retries on the next event and logs one line per outage. Act on the `WAITS FOR A LOOK`
+  holds PR rows only, retries on the next event and logs one line per outage. A row whose owner is a worker waits for that worker; one whose
+  owner is a lead starts like any other and reports to that lead. `LEFT OUT` in the check counts, by reason, the queued rows the last pass
+  neither offered nor held. Act on the `WAITS FOR A LOOK`
   line by its reason; none of these rows launches by itself:
   - over 24 h old: triage it in `obligations.py open`; an update there releases it.
   - its ask is not in the open list: look it up there, then update or close it.
