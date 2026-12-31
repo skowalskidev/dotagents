@@ -545,7 +545,7 @@ FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 def suite_order(root):
     """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: who finishes it
     first; one that says no or is short comes last and is still named). One that runs a suite already comes after the free ones,
-    except for a high run."""
+    except for a high run. One whose work is on hold is left out."""
     names, level = remote_machines(), suite_level(root)
     if len(names) > 1:
         try:
@@ -558,8 +558,40 @@ def suite_order(root):
             note(f"remote suite: the balancer gave no order ({type(why).__name__})")
         if level not in FIRST:
             names.sort(key=lambda ssh: contested(suite_lock_path(root, ssh)))
+    names = off_hold(names)
+    if len(names) > 1:
         note(f"remote suite: {level} run, machines in this order: {', '.join(names)}")
     return names
+
+
+HOLD_POLL_S = 60
+
+
+def off_hold(names):
+    """NAMES without the machines whose work is on hold; the suite waits while it is on all of them. On 31 Dec 2026 suites went three times to
+    a machine that was kept free for a test on phones: the balancer put it last or, beside a busy one, first."""
+    until = time.monotonic() + YIELD_MAX_MIN * 60
+    while names:
+        with concurrent.futures.ThreadPoolExecutor(len(names)) as pool:
+            on_hold = [ssh for ssh, held in zip(names, pool.map(work_on_hold, names)) if held]
+        if on_hold:
+            note(f"remote suite: left out, its work is on hold: {', '.join(on_hold)}")
+        if len(on_hold) < len(names):
+            return [ssh for ssh in names if ssh not in on_hold]
+        if time.monotonic() > until:
+            raise Deferred("the work of every machine is on hold")
+        time.sleep(HOLD_POLL_S)
+    return names
+
+
+def work_on_hold(ssh):
+    """Whether `work_queue.py pause` holds the work on that machine; only the machine itself knows. No answer is no hold."""
+    import machine_allocator
+    ask = "cd ~/.agents/bin && python3 -c 'import work_queue; print(work_queue.paused())'"
+    with contextlib.suppress(OSError, ValueError, subprocess.SubprocessError):
+        return bool(subprocess.run([*machine_allocator.ssh_argv(ssh), ask], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   timeout=20).stdout.strip())
+    return False
 
 
 def remote_machines():
