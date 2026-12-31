@@ -674,6 +674,15 @@ def retired_overrides(cwd, home):
 FIXED_CODEX = ('/opt/homebrew/bin/codex', '/usr/local/bin/codex')  # Homebrew's links: a plain ssh PATH has neither
 
 
+def starts_us_again(path):
+    """A small wrapper on PATH that runs this launcher. Picked as the Codex program it came back here and refused its own billing settings
+    (31 Dec 2026: every Codex start on the shared Mac mini, whose npm folder is none of those below)."""
+    try:
+        return path.stat().st_size < 4096 and b'codex-launch.py' in path.read_bytes()
+    except OSError:
+        return False
+
+
 def executable():
     own = (ROOT / 'bin/codex-launch.py').resolve()
     excluded = {own}
@@ -693,7 +702,7 @@ def executable():
         vendored.sort(key=lambda path: path.stat().st_mtime, reverse=True)
         candidates = [str(path) for path in vendored] + candidates + list(FIXED_CODEX)
     for name in candidates:
-        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded:
+        if name and Path(name).is_file() and os.access(name, os.X_OK) and Path(name).resolve() not in excluded and not starts_us_again(Path(name)):
             return str(Path(name).resolve())
     raise ValueError('Codex executable not found; install Codex or set AGENT_CODEX_BIN to its executable')
 

@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
-"""Save one prefixed token in an absolute local env file without echoing its value.
+"""Save prefixed tokens in an env file, here or on another machine of ours, without echoing a value.
 
 mainstream: getpass + atomic_file, Python standard library,
 https://docs.python.org/3/library/getpass.html
 GitHub CLI uses an interactive secret prompt: https://cli.github.com/manual/gh_secret_set
 
-Usage: python3 /absolute/path/to/set_secret.py /absolute/secret.env KEY prefix
-The value is accepted only at the hidden terminal prompt, never as an argument or clipboard read.
+Usage: python3 /absolute/path/to/set_secret.py [--on machine] /absolute/secret.env KEY prefix [KEY2 prefix2 ...]
+The file is absolute or starts with ~/. A value is accepted only at the hidden terminal prompt, never as an argument or clipboard read.
+--on starts this same program there in a terminal of its own, so the value is typed into that machine and touches no file and no argument here.
 """
 import argparse
 import fcntl
 import getpass
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -32,7 +34,7 @@ class Arguments(argparse.ArgumentParser):
 
 
 def target_path(text):
-    path=Path(text)
+    path=Path(text).expanduser()
     if not path.is_absolute() or not path.parent.is_dir():
         raise Invalid('Use an absolute target file in an existing directory.')
     path=path.parent.resolve()/path.name
@@ -54,10 +56,10 @@ def target_path(text):
     return path
 
 
-def read_secret():
+def read_secret(key='value'):
     with warnings.catch_warnings():
         warnings.simplefilter('error',getpass.GetPassWarning)
-        return getpass.getpass('Paste value (hidden): ')
+        return getpass.getpass(f'Paste {key} (hidden): ')
 
 
 def save(path,key,prefix,value):
@@ -94,20 +96,47 @@ def save(path,key,prefix,value):
         os.close(fd)
 
 
+def there(machine,words):
+    """This program on MACHINE, by the register's own route to it: a terminal there (-tt) keeps the prompt hidden."""
+    import machine_allocator
+    if not sys.stdin.isatty():
+        raise Invalid('A person types the value, in a terminal.')
+    try:
+        route=machine_allocator.ssh_argv(machine,timeout=10)
+    except ValueError as why:
+        raise Invalid(f'{machine}: {why}')
+    code=subprocess.run([*route[:-1],'-tt',route[-1],'python3 ~/.agents/bin/set_secret.py '+shlex.join(words)]).returncode
+    if code==255:
+        raise Invalid(f'Not saved: {machine} does not answer.')
+    return code
+
+
 def main(argv=None):
     ap=Arguments(description=__doc__.splitlines()[0])
-    ap.add_argument('file',help='absolute existing secret home or ignored local env file')
-    ap.add_argument('key',help='environment variable name')
-    ap.add_argument('prefix',help='expected public prefix, never the secret value')
+    ap.add_argument('--on',help='a machine of the register; the value is typed into it')
+    ap.add_argument('file',help='absolute existing secret home or ignored local env file, or one that starts with ~/')
+    ap.add_argument('pairs',nargs='+',metavar='KEY prefix',help='environment variable name and expected public prefix, never the secret value')
     args=ap.parse_args(argv)
+    pairs=list(zip(args.pairs[::2],args.pairs[1::2]))
     value=None
     try:
-        if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',args.key) or not args.prefix:
-            raise Invalid('Use a valid variable name and a nonempty public prefix.')
+        if len(args.pairs)%2 or any(not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*',key) or not re.fullmatch(r'[A-Za-z0-9._-]{1,24}',prefix) for key,prefix in pairs):
+            raise Invalid('Use a valid variable name and a nonempty public prefix for each value.')
+        if args.on:
+            home=str(Path.home())+'/'  # his shell already wrote ~/ out as this machine's home
+            return there(args.on,['~/'+args.file.removeprefix(home) if args.file.startswith(home) else args.file,*args.pairs])
         path=target_path(args.file)
-        value=read_secret()
-        save(path,args.key,args.prefix,value)
-        print(f'saved ({len(value)} chars)')
+        for key,prefix in pairs:
+            for last in (False,False,True):  # a wrong paste costs one more paste, not another run
+                value=read_secret(key)
+                try:
+                    save(path,key,prefix,value)
+                    break
+                except Invalid as error:
+                    if last or not value:
+                        raise
+                    print(f'{error} {key} starts with {prefix}',file=sys.stderr)
+            print(f'saved {key} ({len(value)} chars)')
         return 0
     except Invalid as error:
         print(str(error),file=sys.stderr)

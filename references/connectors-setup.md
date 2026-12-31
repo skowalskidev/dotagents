@@ -606,12 +606,13 @@ route's `secret.path`. Use the route's key name and public prefix.
 
 `python3 /absolute/config/bin/set_secret.py /absolute/secret-home.env KEY prefix`
 
+A key that belongs on another machine of ours is typed into that machine: `set_secret.py --on <machine> <file there> KEY prefix [KEY2 prefix2 ...]`.
 Once the hidden prompt appears, ask Simon only to paste the value there and press Enter.
 Never ask him to run the command or send the value through chat.
 
 It works from any current directory, uses Python's standard hidden terminal prompt, validates a
 single-line prefixed token, replaces/appends its key, removes duplicate key lines, and writes atomically
-at mode 600. Its only success output is `saved (N chars)`. No clipboard read, value argument, exported
+at mode 600. Its only success output is `saved KEY (N chars)`. No clipboard read, value argument, exported
 shell variable or value log; input without hidden terminal support stops before reading.
 Use the actual file rather than an env symlink; tracked or unignored repository targets are refused.
 The helper accepts bare token characters (letters, numbers, `._~+/:=@%,-`); use the provider's documented

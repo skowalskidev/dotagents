@@ -222,12 +222,12 @@ def send(repo, limit_s, dry=False):
 
         def lacking():
             got = config_db.query(profile, login, f"""select json_build_object('takes', (select coalesce(bool_or(pg_get_constraintdef(oid) like '%{STORE}%'), false)
-                from pg_constraint where conrelid = 'config.record'::regclass and conname = 'record_store_check'), 'there', (select coalesce(json_agg(r.id), '[]')
-                from config.record r where r.project = {config_db.literal(name)} and r.store = '{STORE}'
-                and r.id in (select x::uuid from json_array_elements_text({config_db.literal(json.dumps(list(go)))}::json) x)));""", until.left(limit_s) or 0.1)
+                from pg_constraint where conrelid = 'config.record'::regclass and conname = 'record_store_check'), 'lacks', (select coalesce(json_agg(x), '[]')
+                from json_array_elements_text({config_db.literal(json.dumps(list(go)))}::json) x where not exists (select from config.record r
+                where r.id = x::uuid and r.project = {config_db.literal(name)} and r.store = '{STORE}')));""", until.left(limit_s) or 0.1)
             if not got["takes"]:
                 raise config_db.Wrong("this database does not take them yet: config_db_setup.py update")
-            return [line for ident, line in go.items() if ident not in got["there"]]
+            return [line for ident, line in go.items() if ident in got["lacks"]]
         said.lines = said.lacks = len(go)  # until the database says otherwise
         lacks = lacking() if go else []
         said.had, said.lacks = len(go) - len(lacks), len(lacks)

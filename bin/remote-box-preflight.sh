@@ -87,7 +87,7 @@ sum="$(shasum -a 256 "$(dirname "$0")/../dotfiles/remote-box-sudo.sh" 2>/dev/nul
 if [ "$root_needed" -eq 1 ] && [ -n "$sum" ]; then
   root_mode=""
   [ "$startup_risk" -eq 0 ] || root_mode=" --with-agent-reboot"
-  echo "Simon's line (after cloud-setup.sh): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh$root_mode && bash dotfiles/remote-box-login.sh'"
+  echo "Simon's line (after cloud-setup.sh): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh$root_mode'"
 elif [ "$reboot_permission_needed" -eq 1 ] && [ -n "$sum" ]; then
   echo "Simon's line (reboot permission only): ssh -t $target 'cd ~/.agents && echo \"$sum  dotfiles/remote-box-sudo.sh\" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh --enable-agent-reboot'"
 fi
