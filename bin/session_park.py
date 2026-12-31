@@ -27,7 +27,6 @@ Thresholds live in bin/machine_allocator.py THRESHOLDS and are tuned by evidence
 set-threshold). Wired on events only: a local-capacity pressure deferral and SessionStart call `auto`. No daemon.
 """
 import argparse
-import calendar
 import datetime as dt
 import importlib.util
 import json
@@ -586,51 +585,23 @@ def park(rows, path=None):
             if note:
                 Path(note).unlink(missing_ok=True)
             continue
-        entry = {'t': 'parking', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
-                 'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note, 'item': row.get('item') or '',
-                 'parent': row.get('parent') or '', 'why': row.get('why') or row.get('item') or 'idle %d min on a full machine' % (row['idle_s'] // 60)}
-        orchestrator_log._append([entry], str(path))  # so a pass that is cut after the kill is finished by the next one (finish_cut)
         if not unchanged(row) or machine_allocator.run_hc(['hc', 'kill', row['address']], capture_output=True,
                                                           text=True, timeout=20, check=False).returncode:
             Path(note).unlink(missing_ok=True)
             queue_row(row, resume, note, remove=True)
-            orchestrator_log._append([dict(entry, t='kept')], str(path))
             continue
-        parked.append(ended(entry, path))
+        mark_ended(row['address'], 'parked', row.get('why') or row.get('item') or 'idle %d min on a full machine' % (row['idle_s'] // 60), note, resume,
+                   row.get('where') or '', row.get('parent') or '')
+        entry = {'t': 'parked', 'at': now_iso(), 'address': row['address'], 'where': row['where'], 'cwd': cwd,
+                 'session': session, 'resume': resume, 'idle_s': row['idle_s'], 'note': note,
+                 'item': row.get('item') or ''}
+        orchestrator_log._append([entry], str(path))
+        parked.append(entry)
     return parked
 
 
-def ended(entry, path):
-    mark_ended(entry['address'], 'parked', entry['why'], entry['note'], entry['resume'], entry['where'], entry['parent'])
-    entry = dict(entry, t='parked')
-    orchestrator_log._append([entry], str(path))
-    return entry
-
-
-def finish_cut(path=None):
-    """A park that was cut between its kill and its last line gets that line now, so its parent hears of it and it can be resumed."""
-    path, cut = path or ledger_path(), {}
-    try:
-        for line in path.read_text().splitlines():
-            row = json.loads(line)
-            if row.get('t') == 'parking':
-                cut[row['address']] = row
-            elif row.get('address'):
-                cut.pop(row['address'], None)
-    except (OSError, ValueError):
-        return
-    for address, row in cut.items():
-        try:
-            said = machine_allocator.run_hc(['hc', 'get', address, '--json'], capture_output=True, text=True, timeout=20, check=False).stdout or ''
-        except (OSError, subprocess.SubprocessError):
-            continue  # the next pass asks again
-        if '"finished"' in said or '"not_found"' in said:
-            ended(row, path)
-        elif said and time.time() - calendar.timegm(time.strptime(row['at'], '%Y-%m-%dT%H:%M:%SZ')) > 600:  # else another pass is at it
-            orchestrator_log._append([dict(row, t='kept')], str(path))
-
-
 MOVE = 'give-way.asked'  # the label of a chat that was asked, so it is asked once
+NOTE_MAX = 6000  # it goes whole into the brief of the one after it
 GIVE_WAY = (
     "[from capacity] Work that goes first needs room on this Mac, and your task needs no Mac, so it goes on by itself on a server. Finish your current "
     "step. Commit all you changed (unfinished work as a commit that starts with wip) and push it to your branch. Write a note under your checkout's "
@@ -658,11 +629,12 @@ def movable(rows, details, own, level, takes):
     return out[:ASK_AT_ONCE]
 
 
-def lower(priority, address, cwd, level):
-    """Whether a chat's work comes after `level`: by its queue row and by what its next heavy step would get, whichever is higher."""
+def lower(priority, address, cwd, level, same=False):
+    """Whether a chat's work comes after `level` (`same`: or beside it): by its queue row and by what its next heavy step would get,
+    whichever is higher."""
     order = machine_allocator.LEVEL_ORDER
     now, source = machine_allocator.step_priority(None, machine_allocator.read_hold() or {}, cwd, address, {})
-    return min(order.get(priority, 1), order[now] if source != 'default' else 9) > order[level]
+    return min(order.get(priority, 1), order[now] if source != 'default' else 9) > order[level] - same
 
 
 def ask_to_move(level):
@@ -702,7 +674,10 @@ def own_row(rows, address):
 def saved_place(cwd, note):
     """The chat's branch, head and note, from its clean checkout whose commits are all pushed; ValueError says what is missing."""
     import subscription_switch
-    return subscription_switch.checkpoint_payload(cwd, note, 'give-way')
+    place = subscription_switch.checkpoint_payload(cwd, note, 'give-way')
+    if len(place['note']) > NOTE_MAX:
+        raise ValueError('the note has %d characters and the next one gets %d: shorten it' % (len(place['note']), NOTE_MAX))
+    return place
 
 
 def cmd_give_way(args):
@@ -714,7 +689,7 @@ def cmd_give_way(args):
     try:
         saved_place(info['cwd'], args.note)
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise SystemExit('give-way: %s; commit and push all of it, or stay as you are' % exc)
+        raise SystemExit('give-way: %s; commit and push all of it with a short note, or stay as you are' % exc)
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), 'moved', '--terminal', address, '--birth', str(info['created_ms']),
                       '--turn', str(info['turn']), '--note', args.note], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL, start_new_session=True)
@@ -773,7 +748,7 @@ def moved(args):
     was = (own_row(machine_allocator.read_parked(), args.terminal) or {}).get('brief')
     brief = ('Go on with this task from branch %s at %s (pushed to origin): fetch it and work on that branch in a checkout of your own. It began on '
              'another machine and gave way there.\n\nNote of the one before you:\n%s\n\nThe task:\n%s')
-    if not write(lambda row: row.update(brief=brief % (place['branch'], place['head'], place['note'][:6000].strip(), was or row['label']))):
+    if not write(lambda row: row.update(brief=brief % (place['branch'], place['head'], place['note'].strip(), was or row['label']))):
         return 'no running queue row names it any more'
     foreground = (info.get('foreground') or {}).get('pid')
     if not park([{'address': args.terminal, 'where': (info.get('labels') or {}).get('where') or '', 'cwd': info['cwd'], 'idle_s': 0,
@@ -803,7 +778,6 @@ def cmd_auto(args):
     """Park idle chats, then ask lower ones to move: that asks the servers and may outlast the one who waits for this."""
     level, room = getattr(args, 'level', None), getattr(args, 'room', False)
     level = level if isinstance(level, str) else None
-    finish_cut()
     if room or not level:  # a step that lacks processor time gets none from an idle chat
         park_idle(level, room)
     if level:
@@ -825,9 +799,9 @@ def park_idle(level, room):
     except RuntimeError as exc:
         print('park skipped: %s' % exc)
         return
-    batch = [row for row in rows if not level or lower(row['priority'], row['address'], row['cwd'], level)][:int(t['park_batch'])]
+    batch = [row for row in rows if not level or lower(row['priority'], row['address'], row['cwd'], level, same=True)][:int(t['park_batch'])]
     if not batch:
-        print('memory pressure, but no parkable session (all working, protected, holding capacity, of no lower priority or idle under %s min)'
+        print('memory pressure, but no parkable session (all working, protected, holding capacity, of a higher priority or idle under %s min)'
               % t['park_idle_min'])
         return
     parked = park(batch)

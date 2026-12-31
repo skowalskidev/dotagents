@@ -111,6 +111,7 @@ class Busy(GateError):
     kind = first = None
     memory = False  # what is missing is memory
     lower = ()  # the simulators that lower work holds
+    ended = ()  # and those whose claim nobody seems to live for
     heads = False  # it waits for room and nobody stands before it, so it makes some
     passes = False  # it ends by itself, so whoever may wait stands in the line however long it takes
     wait_kind = None
@@ -1441,6 +1442,9 @@ def reclaim_sim(root, udid):
         if owner_session_live(owner, claim_workspace(root, udid)):
             raise GateError("simulator %s is claimed by %s, which has a live session; only that owner runs "
                             "xcrun simctl shutdown %s then release-sim" % (udid, owner, udid))
+        chat = holder_note(root, udid, owner).get("chat")
+        if chat and not chat_ended(chat):  # a checkout beside the folder its chat began in shows no session
+            raise GateError("simulator %s is claimed by %s, whose chat %s has not ended" % (udid, owner, chat))
         if probe_devices().get(udid) is not None:
             shutdown_owned(udid)
         claims = read_claims(root)
@@ -1488,7 +1492,7 @@ def second_simulator_fits(root, level):
     with locked(root):
         running = [r for r in rooms(root) if r["runs"]]
     use, have = used_now(running), memory_now().get("mem_available_gib")
-    return have is not None and have - machine_allocator.HIS_SHARE[0] - sum(
+    return have is not None and have - machine_allocator.HIS_SHARE[0] * machine_allocator.his_mac(load_counts_io()) - sum(
         max(0, r["gib"] - use.get(r["pid"], (0,))[0]) for r in running) >= finish_time.need("simulator", root / "telemetry.jsonl")[0]
 
 
@@ -1538,7 +1542,9 @@ def refuse_own(claims, owner, target):
 
 def simulator_taken(root, states, taken, level, text, who):
     """The Busy of a run or claim that waits for a simulator another one has; `lower`: those that lower work has."""
-    busy = cap_busy("simulator", text + "".join("; " + hint for hint in (reclaim_hint(root, states, udid) for udid in taken) if hint), who)
+    hints = {udid: hint for udid in taken if (hint := reclaim_hint(root, states, udid))}
+    busy = cap_busy("simulator", text + "".join("; " + hint for hint in hints.values()), who)
+    busy.ended = list(hints)
     busy.lower = [udid for udid in taken if ROOM_RANK[level] < min(2, holder_rank(root, states, udid))]
     return busy
 
@@ -1546,12 +1552,12 @@ def simulator_taken(root, states, taken, level, text, who):
 def enforce_simulator_cap(root, states, booted, target, level="normal", fits=False, has=False, asked=None):
     """One simulator at a time, and a second beside it for live and high work whose memory fits (`fits`). Whoever finds it taken stands
     in the line (`place`), and lower work that holds it is asked for it (wait_for_simulator). Who has claimed it already (`has`) goes
-    on until it gives it back, live and high work beside another one too, or the two would wait for each other."""
-    if has and ROOM_RANK[level] < 2:
+    on until it gives it back, or two claims would wait for each other: its memory still waits for room (take_room)."""
+    if has:
         return
     now = time.time()
     others = {udid: text for udid, text in simulators_in_use(root, states, booted).items() if udid != target}
-    first = [] if has else [r["what"] for r in rooms(root) if r.get("sim") and not r["runs"] and r["pid"] != os.getpid()
+    first = [r["what"] for r in rooms(root) if r.get("sim") and not r["runs"] and r["pid"] != os.getpid()
                             and place(r, now) < place({"rank": ROOM_RANK[level], "asked": asked or now}, now)]
     if len(others) < MAX_BOOTED_SIMULATORS + bool(fits) and not first:
         return
@@ -1604,19 +1610,23 @@ def tell_lead(text):
 
 
 def tell_waiting(room, exc):
-    """Once, after FIRST_STARTS_S: who waits on the Mac he works at and for what, so its lead can put it first."""
-    if not room.get("told") and time.time() - room["row"]["asked"] >= FIRST_STARTS_S:
-        room["told"] = True
-        tell_lead("[from capacity] A step has waited on the Mac for %d minutes: %s: %s. It goes on waiting. If it must go now, its chat ends that wait "
-                  "and starts it again with --priority high: it keeps its place." % (FIRST_STARTS_S // 60, room["row"]["what"], exc))
+    """Once, after FIRST_STARTS_S: who waits on the Mac he works at and for what, so its lead can put it first. Tried every ten minutes
+    until it was heard."""
+    waited, now = time.time() - room["row"]["asked"], time.monotonic()
+    if waited >= FIRST_STARTS_S and room.get("tell", 0) is not None and now >= room.get("tell", 0):
+        room["tell"] = None if tell_lead(
+            "[from capacity] A step has waited on the Mac for %d minutes: %s: %s. It goes on waiting. If it must go now, its chat ends that wait and starts it "
+            "again with --priority high, and so each step after it (a claim-sim and its run each take their own): it keeps its place." % (
+                waited // 60, room["row"]["what"], exc)) else now + AGE_S / 6
 
 
-def chat_ended():
-    """Whether the chat this wait belongs to has ended, so nobody is left to use what it waits for. Its Herdr terminal says so: a wait
-    started detached has no parent program to ask. False when that can't be read, and outside Herdr."""
+def chat_ended(chat=None):
+    """Whether a chat, or the one this wait belongs to, has ended, so nobody is left to use what it holds or waits for. Its Herdr terminal
+    says so: a wait started detached has no parent program to ask. False when that can't be read, and outside Herdr."""
     try:
         import machine_allocator
-        said = json.loads(machine_allocator.run_hc(["hc", "get", this_chat(), "--json"], capture_output=True, text=True, timeout=15, check=False).stdout) if this_chat() else {}
+        chat = chat or this_chat()
+        said = json.loads(machine_allocator.run_hc(["hc", "get", chat, "--json"], capture_output=True, text=True, timeout=15, check=False).stdout) if chat else {}
         return said.get("state") == "finished" or (said.get("error") or {}).get("kind") == "not_found"
     except (OSError, ValueError, AttributeError, subprocess.SubprocessError):
         return False
@@ -1634,6 +1644,16 @@ def between_looks(root, room, seen, exc):
         seen["made"] = now
         for line in reclaim_under_pressure(root, memory, LEVELS[room["row"]["rank"]] if room else my_level(""), his):
             print("capacity reclaim: %s" % line, file=sys.stderr)
+    if exc.passes and exc.ended and now - seen.get("freed", -math.inf) >= WAIT_SECONDS:
+        seen["freed"] = now
+        for udid in exc.ended:
+            try:
+                with locked(root):
+                    chat = holder_note(root, udid, read_claims(root).get(udid)).get("chat")
+                if chat:  # a claim that names no chat is left to a person
+                    print("capacity reclaim: %s" % reclaim_sim(root, udid), file=sys.stderr)
+            except GateError:
+                pass  # somebody lives for it after all, or it could not be read: asked again in five minutes
     if mac:
         tell_waiting(room, exc)
     if exc.kind == "simulator" and exc.passes and room:
@@ -2238,20 +2258,25 @@ def reclaim_under_pressure(root, memory=False, level="low", ask=False):
     """The host deferred heavy work: stop the stacks the idle sweep proves abandoned (no live session in the
     workspace, quiet STACK_IDLE_MIN, no keep marker) now, instead of at the next session start, so their
     Docker VM memory and CPU return to the waiting work. Held stacks are only named (watchdog). Under memory
-    pressure also run `session_park.py auto` once (parks done/idle sessions, measures, tunes); `ask`: at least ask lower chats that
+    pressure also start `session_park.py auto` (parks done/idle sessions, measures, tunes); `ask`: at least ask lower chats that
     need no Mac to go on on a server, which gives processor time back too. Never raises."""
     try:
         lines = list(stack_sweep(True, leases=read_stack_leases(root)))
     except (GateError, OSError, ValueError, subprocess.SubprocessError) as exc:
         lines = ["stack sweep skipped: %s" % exc]
-    if (memory or ask) and PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
-        try:
-            out = subprocess.run([sys.executable, str(PARK), "auto", *(["--room"] if memory else []), "--for", level], capture_output=True, text=True,
-                                 timeout=120, check=False)
-            lines += [line for line in out.stdout.splitlines() if line.strip()]
-        except (OSError, subprocess.SubprocessError) as exc:
-            lines.append("session park skipped: %s" % type(exc).__name__)
+    if memory or ask:
+        make_way(level, memory)
     return lines
+
+
+def make_way(level, memory=True):
+    """Start one pass of session_park.py on its own: it saves and closes chats, so no wait and no time limit of ours may cut it."""
+    if PARK.exists() and not sandboxed():  # from inside one, a session's background job cannot be seen
+        try:
+            subprocess.Popen([sys.executable, str(PARK), "auto", *(["--room"] if memory else []), "--for", level], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            pass  # the next look tries again
 
 
 def read_stack_leases(root):
@@ -2827,8 +2852,10 @@ def rooms(root, own=None):
 
 def ask_room(root, kind, owner, gib=None, cores=None, step=None):
     """A run's own record. What it needs comes from measured runs of its very command (finish_time.need). When the same step waited until a
-    moment ago and gave up or was killed, it takes that place in the line back."""
+    moment ago and gave up or was killed, it takes that place in the line back. On the Mac he works at it asks for half the cores at most:
+    processor time can be shared, and a build that takes 6.8 of 8 would never fit beside his 2."""
     import finish_time
+    import machine_allocator
     asked, what = time.time(), "%s by %s" % (kind, owner)
     for path in Path(root).glob(ROOM_PREFIX + "*"):
         try:
@@ -2842,7 +2869,7 @@ def ask_room(root, kind, owner, gib=None, cores=None, step=None):
         except (OSError, ValueError, KeyError):
             continue
     need = (gib, cores) if gib else finish_time.need(kind, root / "telemetry.jsonl", step)
-    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], os.cpu_count() or 1), "rank": 2,
+    return {"path": root / (ROOM_PREFIX + secrets.token_hex(8)), "fd": None, "row": {"asked": asked, "gib": need[0], "cores": min(need[1], (os.cpu_count() or 1) / (1 + machine_allocator.his_mac(load_counts_io()))), "rank": 2,
                                             "runs": False, "pid": os.getpid(), "what": what, "chat": this_chat(),
                                             "sim": kind == "simulator", "waits": ""}}  # waits: for what it waits before it needs room
 
@@ -2898,13 +2925,15 @@ def take_room(root, room, reading):
     never slip past a big one, and on a Mac his share. While the kernel says the machine chokes nothing but number 1 starts. Every run
     starts in the end: number 1 at once, the first of the line on a server when nothing else runs, and waiting makes a run first (AGE_S).
     On the Mac he works at time alone starts nothing (31 Dec 2026, 04:52: a simulator that started after 15 minutes with nothing free
-    took the load from 130 to 576 while he sat there): room is made (run_command), and its lead is told. Call under `locked`."""
+    took the load from 130 to 576 while he sat there): room is made (run_command), and its lead is told. After those 15 minutes the ones
+    behind it no longer wait for it there: what fits beside his share goes on. Call under `locked`."""
     import machine_allocator
     row, (memory, idle), now = room["row"], reading, time.time()
     others = rooms(root, room["path"])
-    before = [r for r in others if not r["runs"] and not r.get("waits") and place(r, now) < place(row, now)]
-    running = [r for r in others if r["runs"]]
     why, memory_short, share = None, True, machine_allocator.HIS_SHARE if machine_allocator.his_mac(load_counts_io()) else (0, 0)
+    before = [r for r in others if not r["runs"] and not r.get("waits") and place(r, now) < place(row, now)
+              and not (any(share) and now - r["asked"] >= FIRST_STARTS_S)]
+    running = [r for r in others if r["runs"]]
     if row["rank"] >= 2 and (running or before or any(share) or now - row["asked"] < FIRST_STARTS_S):
         why = machine_allocator.stall_reason(memory)
         if not why and (running or before or any(share)):
@@ -3672,10 +3701,9 @@ class GivesWay:
     def make_room(self, now):
         """Every ten minutes while his share is short: idle chats are parked, and lower ones asked to go on on a server (session_park.py)."""
         import machine_allocator
-        if (self.made is None or now - self.made > AGE_S / 6) and PARK.exists() and machine_allocator.share_short():
+        if (self.made is None or now - self.made > AGE_S / 6) and machine_allocator.share_short():
             self.made = now
-            subprocess.Popen([sys.executable, str(PARK), "auto", "--room", "--for", LEVELS[self.room["row"]["rank"]]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            make_way(LEVELS[self.room["row"]["rank"]])
 
 
 def cleanup_run(root, token, simulator):

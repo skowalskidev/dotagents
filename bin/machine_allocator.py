@@ -1771,9 +1771,9 @@ HIS_SHARE = (4.0, 2.0)  # GiB and cores of the Mac he works at that lower work l
 
 
 def his_mac(mac=None):
-    """Whether this is the Mac he works at. One that is registered with another role has no share to keep for him."""
+    """Whether this is the Mac he works at: the orchestrator's. Any other, one without a role too, has no share to keep for him."""
     try:
-        return (sys.platform == 'darwin' if mac is None else mac) and this_role() in ('orchestrator', '')
+        return (sys.platform == 'darwin' if mac is None else mac) and this_role() == 'orchestrator'
     except (OSError, ValueError, AttributeError):
         return True
 

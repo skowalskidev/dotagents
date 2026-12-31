@@ -135,7 +135,7 @@ class GiveWayTests(unittest.TestCase):
         with mock.patch.dict(os.environ, HC_TERMINAL_ID='t1'), mock.patch.object(park, 'hc_json', side_effect=get), \
                 mock.patch.multiple(park.machine_allocator, read_registry=lambda: {'machines': [mac]}, read_parked=lambda: rows, run_hc=hc,
                                     live_loads=lambda data: ({}, None), queued_placement=lambda *a: {'placements': [{'name': 'server'}]}, read_hold=lambda: hold), \
-                mock.patch.object(park, 'line_rows', side_effect=lambda: line), mock.patch.object(park, 'finish_cut'):
+                mock.patch.object(park, 'line_rows', side_effect=lambda: line):
             hold, line = {}, [{'chat': 't3'}]
             self.assertEqual(park.ask_to_move('high'), [], 'its run waits in the line')
             hold, line = {'workers': [{'worker': 't3', 'priority': 'high'}]}, []
@@ -191,6 +191,10 @@ class GiveWayTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'dirty or unpushed'):
                     park.main(['give-way', '--note', str(note)])
                 git('push', '-q')
+                note.write_text('x' * 7000)
+                with self.assertRaisesRegex(SystemExit, 'the note has 7000 characters and the next one gets 6000'):
+                    park.main(['give-way', '--note', str(note)])
+                note.write_text('Next: the third screen.')
                 self.assertEqual((json.loads(queue.read_text()), ran), ([row], []), 'a chat that could not save its place was touched')
                 real = subprocess.Popen
                 with mock.patch.object(park.subprocess, 'Popen', side_effect=lambda argv, **kw: started.append(argv) if 'moved' in argv else real(argv, **kw)):
@@ -282,39 +286,17 @@ class LoopTests(unittest.TestCase):
         self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
         self.assertEqual(self.tune, [], 'each step without room doubled the idle bar, until nothing was parked any more')
 
-    def test_a_step_that_needs_room_parks_only_chats_whose_work_comes_after_it(self):
+    def test_a_step_that_needs_room_parks_no_idle_chat_whose_work_goes_before_it(self):
         def row(address, priority):
             return {'address': address, 'where': 'Task / 1', 'cwd': '/w/' + address, 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5], 'priority': priority}
         rows = [row('t2', 'low'), row('t3', 'normal'), row('t4', 'high'), row('t5', 'low')]
         hold = {'workers': [{'worker': 't5', 'priority': 'high'}]}  # its item was put first after its start
         calm = {'swap_io_mib_s': 0.0, 'free_gib': 9}
-        for level, parked in (('low', []), ('normal', ['t2']), ('high', ['t2', 't3']), ('live', ['t2', 't3', 't4', 't5'])):
+        for level, parked in (('low', ['t2']), ('normal', ['t2', 't3']), ('high', ['t2', 't3', 't4', 't5']), ('live', ['t2', 't3', 't4', 't5'])):
             with mock.patch.object(park, 'ask_to_move', return_value=[]), mock.patch.object(park.machine_allocator, 'read_hold', return_value=hold), \
                     mock.patch.object(park.machine_allocator, 'thresholds', return_value=dict(park.machine_allocator.thresholds(), park_batch=9)):
                 _, run = self.run_auto(calm, calm, rows, mock.Mock(room=True, level=level))
             self.assertEqual([c.args[0][2] for c in run.call_args_list if c.args[0][:2] == ['hc', 'kill']], parked, level)
-
-    def test_a_pass_cut_after_the_kill_is_finished_by_the_next_one(self):
-        """The one who waits for room gives a pass 120 s."""
-        row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5], 'parent': 't1'}
-
-        class Cut(BaseException):
-            pass
-        with mock.patch.object(park, 'claude_session', return_value=('sid-1', '/w/t2')), mock.patch.object(park, 'mark_ended', side_effect=Cut), \
-                mock.patch.object(park.subprocess, 'run', return_value=mock.Mock(returncode=0)), self.assertRaises(Cut):
-            park.park([row])
-        self.assertEqual(park.parked_rows(), {})
-
-        def finish(said):
-            with mock.patch.object(park.machine_allocator, 'run_hc', return_value=mock.Mock(returncode=0, stdout=said)) as hc:
-                park.finish_cut()
-            return [c.args[0][1] for c in hc.call_args_list]
-        self.assertEqual((finish(''), finish('{"state": "live"}')), (['get'], ['get']), 'an unread answer and a pass still at it change nothing')
-        self.assertEqual(finish('{"state":"finished"}'), ['get', 'send', 'label'], 'its parent was never told')
-        self.assertEqual([r['resume'] for r in park.parked_rows().values()], ['cd /w/t2 && claude --resume sid-1'])
-        self.assertEqual(finish('{"state":"finished"}'), [])
-        self.ledger.write_text(json.dumps({'t': 'parking', 'address': 't3', 'at': '2026-12-01T00:00:00Z'}) + '\n')
-        self.assertEqual((finish('{"state": "live"}'), finish('{"state": "live"}')), (['get'], []), 'its kill never came, so it stays')
 
     def test_pressure_parks_records_resume_and_keeps_when_memory_returns(self):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}

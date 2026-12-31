@@ -261,8 +261,10 @@ DO let every step ask for room first (`take_room`): he throws in any number of t
 know not to do all of them at once and get choked up"). A step keeps the memory and cores it needs free from the moment it
 starts, because its load shows only later: three heavy starts within seconds took the Mac to load 718. What it needs is measured: what nine
 in ten past runs of the very same command in that repository stayed under (`finish_time.need`), a careful first figure before three runs.
+A simulator round on a Mac takes 2.6 GiB and 2 cores: that is how far available memory fell in one; the sum of its programs' rss counts shared memory many times.
 Other commands say nothing about it: three small ones had taught the Mac 0.16 GiB for every unknown step. It starts when that fits beside
-what runs and what those before it in the line need, and on the Mac beside 4 GiB and 2 cores kept for him (`HIS_SHARE`). While the
+what runs and what those before it in the line need, and on the Mac he works at (the orchestrator's, `his_mac`) beside 4 GiB and 2 cores kept for him
+(`HIS_SHARE`); there it asks for half the cores at most, since processor time can be shared. While the
 kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
 The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself until it
 starts (`--wait-min` ends it earlier, and it ends with its chat). His sleep order, a lock another reads and a list of devices that failed to load end
@@ -270,7 +272,8 @@ no wait. What needs a hand does, after five minutes (its own old lease, its own 
 within five minutes. A run always starts in the end: number 1 at once; on a server the first of the line when nothing else runs; and each hour of waiting counts
 one level. On the Mac he works at waiting alone starts nothing, since his share comes first: room is made every ten minutes, and after 15 minutes the lead of
 that step's area is told who waits and for what (the fix for a simulator that started after 15 minutes with nothing free: 178 programs, load 130 to 576 while he
-sat there, 2026-12-31). The lead makes it urgent by having its chat end that wait and start it again with `run --priority high`;
+sat there, 2026-12-31), again every ten minutes until the message went out. From then on it holds nobody back: what fits beside his share goes on past it. The lead makes it
+urgent by having its chat end that wait and start it again with `--priority high`, and so each step after it (a `claim-sim` and its `run` each take their own);
 it keeps its place. Lack of memory (not of cores) parks idle chats (`session_park.py auto --room`), never a working
 one. Reserving before the start is what Kubernetes, Slurm and Bazel do
 ([requests](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/),
@@ -287,8 +290,8 @@ still has to be in priority order"). Only lower work gives way, and nothing is t
   of every simulator a run holds go behind his (nice 10), since its boot is a burst of over a hundred.
 - Lower work that holds the simulator is asked for it (the ONE simulator rule below).
 - While the Mac is short of his share, idle chats are parked and working ones whose task needs no Mac are asked to go on on a server
-  (`session_park.py auto --room --for <level>`; `references/parallelization.md` § Park idle sessions). Both only when their work comes after the one that
-  needs the room, and never one whose heavy run waits in the line or runs.
+  (`session_park.py auto --room --for <level>`; `references/parallelization.md` § Park idle sessions). A working one only when its work comes after the one that
+  needs the room, an idle one also when it is of the same level, and never one whose heavy run waits in the line or runs.
 Slurm suspends or requeues the lower job and Nomad lets only a lower priority yield
 ([preemption](https://slurm.schedmd.com/preempt.html), [preemption](https://developer.hashicorp.com/nomad/docs/concepts/scheduling/preemption)).
 TEST: `local-capacity.test.py MakingRoomTests`, `session_park.test.py GiveWayTests`.
@@ -615,6 +618,7 @@ handing back with such a line broke the rule.
 
 DO reclaim a simulator whose claim owner has ended with the command the line prints, and only then:
 `python3 ~/.agents/bin/local-capacity.py reclaim-sim --udid <udid>` (also `native-slot.sh reclaim-sim <udid>`).
+Who waits for such a simulator runs it by itself, every five minutes, when the claim names its chat; one that names none is left to you.
 The engine prints it on the `watchdog:` lines, the `run`/`claim-sim` simulator refusals and `status` only
 when the recorded claim workspace has no live owner and no lease holds the device. New claims record their
 checkout and use the shared workspace ownership check, including live parents of nested linked worktrees.
@@ -622,7 +626,7 @@ DO retain older label-only claims while any session is live; an unmatched label 
 TEST: a live parent prevents reclaim, while a known independent workspace or an empty session snapshot permits it.
 It shuts the device down, drops the claim and
 logs the action in `telemetry.jsonl`; it never deletes the device. It exits 1 naming the owner when that owner
-is live, a lease holds the device, no claim exists, the claim is a legacy one or the session probe fails.
+is live, the claim's chat has not ended in Herdr (it may work in a checkout beside the folder it began in, which shows no session there), a lease holds the device, no claim exists, the claim is a legacy one or the session probe fails.
 DON'T shut down a live owner's simulator, run `xcrun simctl shutdown` by hand on another owner's device, or
 reclaim without the printed command. WHY: a booted simulator with no lease blocks every other simulator, and an
 ended owner can never run its own release-sim (the fix for a claim left by an ended session that deferred

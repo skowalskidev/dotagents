@@ -5,7 +5,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 NS="$HERE/native-slot.sh"
 TMP="$(mktemp -d)"
 TMP="$(cd "$TMP" && pwd -P)"
-export LOCAL_CAPACITY_ROOT="$TMP/capacity"
+export LOCAL_CAPACITY_ROOT="$TMP/capacity" HC_TERMINAL_ID=  # its claims belong to no chat of this machine
 export NATIVE_SLOT_DIR="$TMP/legacy"
 export LOCAL_CAPACITY_SIMCTL_JSON="$LOCAL_CAPACITY_ROOT/booted.json"
 export LOCAL_CAPACITY_PRESSURE_JSON="$LOCAL_CAPACITY_ROOT/pressure.json"
@@ -28,7 +28,13 @@ AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --for 'unit tests' -- sh -c 'e
 check 'run passes child status' 7 "$?"
 check 'run releases completed command' 'heavy slot 1: free' "$("$NS" list | head -1)"
 
-AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" --for 'iOS tests' >/dev/null
+AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --priority high --for 'first' -- true >/dev/null
+check 'run takes its priority' 0 "$?"
+AGENT_NATIVE_SESSION=alpha "$NS" run --wait-min 0 --priority soon --for 'first' -- true >/dev/null 2>&1
+check 'a level nobody knows is refused' 2 "$?"
+
+AGENT_NATIVE_SESSION=alpha "$NS" claim-sim "$SIM" --for 'iOS tests' --priority low >/dev/null
+check 'claim-sim passes its priority on' yes "$(grep -q '"level": "low"' "$LOCAL_CAPACITY_ROOT/holder-$SIM" && echo yes || echo no)"
 check 'claim visible through shared status' yes "$("$NS" list | grep -q "simulator claim: $SIM owner=alpha" && echo yes || echo no)"
 AGENT_NATIVE_SESSION=beta "$NS" claim-sim "$SIM" --wait-min 0 >/dev/null 2>&1
 check 'another owner cannot claim simulator' 75 "$?"

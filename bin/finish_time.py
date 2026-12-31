@@ -175,8 +175,10 @@ def expected_run(command, path=None, now=None):
 
 
 # What a step takes before three runs of its very command are measured, in GiB of memory and busy cores: a web build 2.0, unit tests 1.1, a
-# whole test matrix with its database 4.4 (11 Dec 2026). A simulator's programs are no children of its step, so its line is the least.
-FIRST_NEED = {'simulator': (6.0, 3.0), 'database': (4.5, 1.0), 'other': (2.5, 2.0)}
+# whole test matrix with its database 4.4 (11 Dec 2026). A simulator's programs are no children of its step, so its line is the least: one
+# round took available memory from 7.1 to 4.5 GiB and about 2 cores for 3.5 minutes (31 Dec 2026). The sum of their rss, 28.9 GiB there,
+# counts what they share many times.
+FIRST_NEED = {'simulator': (2.6, 2.0), 'database': (4.5, 1.0), 'other': (2.5, 2.0)}
 
 
 def need(kind, path, step=None, now=None):
