@@ -16,6 +16,7 @@ import math
 import os
 import re
 import statistics
+import sys
 import time
 from pathlib import Path
 
@@ -333,9 +334,11 @@ FIRST_NEED = {'simulator': (2.6, 2.0), 'database': (4.5, 1.0), 'other': (2.5, 2.
 
 def need(kind, path, step=None, now=None):
     """(GiB, cores) to keep free for a step: what nine in ten of the measured runs of this very command (`step`) here stayed under. Other
-    commands say nothing about it: on 31 Dec 2026 three waits of at most 0.16 GiB had set it for every step of no known kind."""
+    commands say nothing about it: on 31 Dec 2026 three waits of at most 0.16 GiB had set it for every step of no known kind. On Linux a run
+    counts only when it says how often it was read (`samples`): for some hours of that day the reading failed there, and the records don't say so."""
     first, now = FIRST_NEED.get(kind, FIRST_NEED['other']), now or time.time()
-    runs = [(r['gib'], r['cores']) for r in rows(path) if step and r.get('step') == step and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']]
+    runs = [(r['gib'], r['cores']) for r in rows(path) if step and r.get('step') == step and r.get('gib') and r.get('result') == 0 and now - KEEP_S <= r['time']
+            and ('samples' in r or sys.platform == 'darwin')]
     if len(runs) < MIN_STEPS or kind == 'simulator':
         runs.append(first)
     return tuple(sorted(column)[math.ceil(.9 * len(column)) - 1] for column in zip(*runs))
