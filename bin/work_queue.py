@@ -2247,7 +2247,8 @@ def agent_terminals(timeout=30, inventory=None, verify_bindings=False, every_lab
     candidates = [t for t in terms if (verify_bindings or every_label or t.get('status') in ('done', 'idle')) and not isinstance(t.get('labels'), dict)]
     deadline = time.monotonic() + (RECONCILE_LABEL_BUDGET_S if verify_bindings or every_label else LABEL_READ_BUDGET_S)
     with ThreadPoolExecutor(max_workers=8 if verify_bindings or every_label else 4) as pool:
-        for terminal, labels in zip(candidates, pool.map(lambda t: terminal_labels(t, deadline, strict=True) if verify_bindings else terminal_labels(t, deadline), candidates)):
+        read = (lambda t: terminal_labels(t, deadline, strict=True)) if verify_bindings else (lambda t: terminal_labels(t, deadline))
+        for terminal, labels in zip(candidates, pool.map(read, candidates)):
             terminal['labels'] = labels
     return terms
 

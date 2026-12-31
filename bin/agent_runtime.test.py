@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-import tomllib
+import tomllib  # novm: the part under test needs 3.11 too
 from unittest import mock
 import unittest
 from unittest.mock import patch

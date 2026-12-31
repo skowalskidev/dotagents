@@ -1544,7 +1544,7 @@ def local_suite(root, *extra, timeout):
     return subprocess.CompletedProcess(cmd, child.returncode, out, err)
 
 
-NAMES_FAULT = re.compile(r'(?:ERROR|FAIL): |[\w.]*(?:Error|Exception|Expired)\b')
+NAMES_FAULT = re.compile(r'(?:ERROR|FAIL)\b|[\w.]*(?:Error|Exception|Expired)\b')
 
 
 def first_failure(suite, wanted, room=12):

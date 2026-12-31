@@ -3,6 +3,7 @@
 a stale session's old failure and a one-session blip stay silent. Transcript failures arrive through the event log
 (bin/config_events.py, state under the throwaway HOME), so they outlive a deleted transcript and age out of the
 window; a failing extractor is itself reported. Runs in a throwaway HOME."""
+import contextlib
 import importlib.util
 import json
 import os
@@ -17,6 +18,16 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 TOOL = Path(__file__).with_name("config_health.py")
+
+
+@contextlib.contextmanager
+def scratch():
+    """A folder that goes at the end, also while a started read still writes in it: TemporaryDirectory allows that only from Python 3.10."""
+    tmp = tempfile.mkdtemp()
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def run(home, *args, launchctl=""):
@@ -132,7 +143,7 @@ def module(home):
 
 def behaviour_after_landing(check):
     """A landing nobody read in a day is one health line, told to the config lead once (KPIS.md 4)."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         home = make_home(tmp)
         state, now = home / ".agents" / "state", time.time()
         (state / "auditor").mkdir()
@@ -163,7 +174,7 @@ def behaviour_after_landing(check):
 
 def bash_runner(check):
     """A guard that fails inside hooks/bash-guards.py is a broken part under its own name, until it runs clean again."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         h, now = module(tmp), time.time()
         (h.PROJECTS).mkdir(parents=True, exist_ok=True)
         h.EVENTS.mkdir(parents=True, exist_ok=True)
@@ -197,7 +208,7 @@ def bash_runner(check):
 
 def replay(check):
     """The checks run at the end of each recorded day: every real failure on its first day, no load peak."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         h = module(tmp)
         events = [{"kind": "hook_error", "outcome": "timed_out", "component": comp, "hook_event": ev, "reason": "ran 10041 ms",
                    "ts": iso(DAY0 + (day - 10) * 86400 + 60 + i), "session_id": f"s{i % sessions}"}
@@ -228,7 +239,7 @@ def replay(check):
 
 def outcomes(check):
     """Parts that exit 0 and still miss their outcome, and the life of a repair item."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         home, now = Path(tmp), time.time()
         h = module(tmp)
         (home / "queue").mkdir()
@@ -368,7 +379,7 @@ def outcomes(check):
 
 def red_on_main(check):
     """A red criterion that no undo takes back stands as a repair item until main passes again."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         h, now = module(tmp), time.time()
         kept = Path(tmp) / ".agents" / ".git" / "agent-config-postmerge.jsonl"
         check("a machine that lands nothing is quiet", h.main_findings() == [])
@@ -399,7 +410,7 @@ def compiled_once(check):
     spec = importlib.util.spec_from_file_location("health_compiled", TOOL)
     health = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(health)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         health.REPO = Path(tmp) / "repo"
         hook = Path(tmp) / "hook.py"
         hook.write_text("x = 1\n")
@@ -414,7 +425,7 @@ def compiled_once(check):
 def startup(check):
     """hooks/config-status.sh prints this report. Recorded 2026-12-23: killed at its 10 s cap in 35 starts, because its
     branch and health reads ran one after another; each start then lost every line."""
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         repo = Path(tmp) / ".agents"
         (repo / "bin").mkdir(parents=True)
         reads = repo / "state" / "session-start"
@@ -530,7 +541,7 @@ def main():
     startup(check)
     red_on_main(check)
     compiled_once(check)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         home = make_home(tmp)
         rc, out = run(home, "scan")
         check("scan exits 1 when broken", rc == 1, out)
@@ -605,11 +616,11 @@ def main():
             events.chmod(0o700)
         check("a failing extractor is reported", rc == 1 and "bin/config_events.py" in out and "update failed" in out,
               out)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         home = Path(tmp)  # no config at all: never crashes, never claims health it cannot see
         rc, line = run(home, "session-line")
         check("empty home does not crash", rc == 0 and "Traceback" not in line, line)
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    with scratch() as tmp:
         home = make_home(tmp)
         history = home / ".agents" / "state" / "kpi-history.jsonl"
         def day(ago):
