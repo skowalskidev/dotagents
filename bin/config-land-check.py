@@ -64,6 +64,7 @@ feeds queue-stall monitoring. A changed head needs a fresh diff review and check
 import argparse
 import concurrent.futures
 import contextlib
+import functools
 import datetime as dt
 import fcntl
 import glob
@@ -2287,18 +2288,9 @@ def verify_landings(root, remote, batch, lock_wait):
     2026: 16 minutes on a server for a commit whose successor was green). A landing leaves the pending
     list only when it was judged and, if it broke something, undone; 75 means that some are still there for the next run."""
     global _PROVEN
-    newest = batch[-1]["sha"]
-    shas = [b["sha"] for b in batch]
-    covers = f" (covers {len(batch)} landings: {', '.join(s[:12] for s in shas)})" if len(batch) > 1 else ""
-    rerun = (f"config-land-check.py --root <main checkout> --post-merge {newest} --before {batch[0]['before']}")
+    newest, shas, covers, rerun = _named(batch)
     tree = git(root, "rev-parse", f"{newest}^{{tree}}")
-
-    def proven():
-        git(root, "fetch", "--quiet", remote, "main", check=False)
-        for sha in (newest, git(root, "rev-parse", f"refs/remotes/{remote}/main")):
-            if recorded_suite_pass(root, git(root, "rev-parse", f"{sha}^{{tree}}")):
-                return sha
-        return ""
+    proven = functools.partial(passed_whole, root, remote, newest)
 
     def settled(sha):
         report(root, {"sha": newest, "result": "pass", "reused": True, "by": sha, "range": shas},
@@ -2333,7 +2325,57 @@ def verify_landings(root, remote, batch, lock_wait):
                f"post-merge suite on {newest[:12]} ended with exit {suite.returncode} and no failing criterion; "
                f"not reverted. Rerun: {rerun}")
         return 75
-    if sha := proven():
+    live = newer_rules(root)
+    return judged_by(live, root, remote, batch, failing, lock_wait) if live else judge(root, remote, batch, failing, lock_wait)
+
+
+def _named(batch):
+    """(the newest landing, all of them, how a report names them, the command that runs this again)."""
+    newest, shas = batch[-1]["sha"], [b["sha"] for b in batch]
+    covers = f" (covers {len(batch)} landings: {', '.join(s[:12] for s in shas)})" if len(batch) > 1 else ""
+    return newest, shas, covers, f"config-land-check.py --root <main checkout> --post-merge {newest} --before {batch[0]['before']}"
+
+
+def passed_whole(root, remote, newest):
+    """The commit whose whole pass holds these landings: the newest of them, or main as it stands now. "" without one."""
+    git(root, "fetch", "--quiet", remote, "main", check=False)
+    for sha in (newest, git(root, "rev-parse", f"refs/remotes/{remote}/main")):
+        if recorded_suite_pass(root, git(root, "rev-parse", f"{sha}^{{tree}}")):
+            return sha
+    return ""
+
+
+def _source(path):
+    with contextlib.suppress(OSError):
+        with open(path, "rb") as f:
+            return f.read()
+    return b""
+
+
+_STARTED_WITH = _source(os.path.abspath(__file__))
+
+
+def newer_rules(root):
+    """The live copy of this file when it isn't what this run was started with, else "". A run waits and works for up to hours, and the rules
+    for an undo may have changed since (31 Dec 2026: one of 13:07 would have undone a landing that main had repaired at 13:12)."""
+    live = os.path.join(os.path.dirname(os.path.realpath(common_dir(root))), "bin", os.path.basename(__file__))
+    now = _source(live)
+    return live if now and now != _STARTED_WITH else ""
+
+
+def judged_by(live, root, remote, batch, failing, lock_wait):
+    """The live file decides what these red criteria mean. It takes no post-merge lock: this run holds it. An answer it doesn't know undoes
+    nothing, and the landings wait for the next run."""
+    print(f"post-merge: the rules changed since this run began; {live} judges {', '.join(failing)}", flush=True)
+    done = subprocess.run([sys.executable, live, "--root", root, "--remote", remote, "--lock-wait", str(lock_wait), "--judge-red"],
+                          input=json.dumps({"batch": batch, "failing": failing}), text=True)
+    return done.returncode if done.returncode in (0, 1, 75) else 75
+
+
+def judge(root, remote, batch, failing, lock_wait):
+    """What red criteria on the newest of these landings mean, by main as it stands now: repaired since, red before them, or an undo."""
+    newest, shas, _, rerun = _named(batch)
+    if sha := passed_whole(root, remote, newest):
         report(root, {"sha": newest, "result": "repaired", "failing": failing, "by": sha, "range": shas},
                f"post-merge suite on {newest[:12]} failed {', '.join(failing)}, and main has passed whole at {sha[:12]} since: "
                f"no landing reverted for it")
@@ -2503,6 +2545,8 @@ def main():
     mode.add_argument("--post-merge", metavar="SHA", help="run the full suite on a landed sha; revert it on failure")
     mode.add_argument("--post-merge-pending", action="store_true",
                       help="one full suite for every landing pending one; revert only the landing that broke main")
+    mode.add_argument("--judge-red", action="store_true",
+                      help="for a follow-up run older than this file: judge the red criteria it reads from stdin, under that run's lock")
     mode.add_argument("--lock-status", action="store_true",
                       help="print each lock's holder, last progress and whether its lease is stale (read-only)")
     mode.add_argument("--suite-part", metavar="I/N", help="on a GitHub runner: run that share of the suite (.github/workflows/suite.yml)")
@@ -2541,6 +2585,9 @@ def main():
             fail("--post-merge needs --before <main before the landing>")
         return post_merge(root, args.remote, args.post_merge, args.before, max(args.lock_wait, 7200))
 
+    if args.judge_red:
+        red = json.load(sys.stdin)
+        return judge(root, args.remote, red["batch"], red["failing"], args.lock_wait)
     if args.post_merge_pending:
         return post_merge_pending(root, args.remote, max(args.lock_wait, 7200), from_marshal=args.from_marshal)
 
