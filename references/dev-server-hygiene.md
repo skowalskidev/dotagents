@@ -258,13 +258,16 @@ DO hold a heavy step only on what the machine can't settle itself (`start_reason
 with under 10 GiB free, since swap grows into it. DON'T add one for load, the number of steps or agents, or swap in use.
 
 DO let every step ask for room first (`take_room`): he throws in any number of tasks and no machine chokes (Simon, 31 Dec 2026: "you
-know not to do all of them at once and get choked up"). A step keeps the memory and cores it needs free from the moment it
-starts, because its load shows only later: three heavy starts within seconds took the Mac to load 718. What it needs is measured: what nine
+know not to do all of them at once and get choked up"). The processor decides (`no_room`): a step starts while less than 90 % of it is in use on a
+machine for agents, and with the step's own need under 60 % on the Mac he works at (the orchestrator's, `his_mac`), so he can work there
+(`machine_allocator.processor_full`; a CPUQuota makes the machine that much smaller). Our checks at nice 19 give way, so they don't count.
+What a step takes shows only later (three heavy starts within seconds took the Mac to load 718), so for 30 seconds after its start (`SETTLES_S`)
+what it will still take of the cores counts too, and the learned peaks of steps that start together must fit into the whole machine's memory. What it needs is measured: what nine
 in ten past runs of the very same command in that repository stayed under (`finish_time.need`), a careful first figure before three runs.
 A simulator round on a Mac takes 2.6 GiB and 2 cores: that is how far available memory fell in one; the sum of its programs' rss counts shared memory many times.
-Other commands say nothing about it: three small ones had taught the Mac 0.16 GiB for every unknown step. It starts when that fits beside
-what runs and what those before it in the line need, and on the Mac he works at (the orchestrator's, `his_mac`) beside 4 GiB and 2 cores kept for him
-(`HIS_SHARE`); there it asks for half the cores at most, since processor time can be shared. While the
+Other commands say nothing about it: three small ones had taught the Mac 0.16 GiB for every unknown step. Those before it in the line go first.
+Free memory and used swap decide nothing: the machine looks after them itself (Simon, 31 Dec 2026: "when the Mac mini or other machines have free CPU,
+then I think that's the metric you should be 1st judging by"; the strongest one had refused a fourth step with "0.0 GiB" at 43 % idle). Memory is the brake, by the system's own word. While the
 kernel says the machine chokes (`stall_reason`: Linux PSI memory "full", a Mac's pressure level with swap moving), only number 1 starts.
 The line goes by priority, then age; a waiting run says what it needs, what runs and who is before it, and it asks on by itself until it
 starts (`--wait-min` ends it earlier, and it ends with its chat). His sleep order, a lock another reads and a list of devices that failed to load end
@@ -272,7 +275,7 @@ no wait. What needs a hand does, after five minutes (its own old lease, its own 
 within five minutes. A run always starts in the end: number 1 at once; on a server the first of the line when nothing else runs; and each hour of waiting counts
 one level. On the Mac he works at waiting alone starts nothing, since his share comes first: room is made every ten minutes, and after 15 minutes the lead of
 that step's area is told who waits and for what (the fix for a simulator that started after 15 minutes with nothing free: 178 programs, load 130 to 576 while he
-sat there, 2026-12-31), again every ten minutes until the message went out. From then on it holds nobody back: what fits beside his share goes on past it. The lead makes it
+sat there, 2026-12-31), again every ten minutes until the message went out. From then on it holds nobody back: what fits under his line goes on past it. The lead makes it
 urgent by having its chat end that wait and start it again with `--priority high`, and so each step after it (a `claim-sim` and its `run` each take their own);
 it keeps its place. Lack of memory (not of cores) parks idle chats (`session_park.py auto --room`), never a working
 one. Reserving before the start is what Kubernetes, Slurm and Bazel do
@@ -477,8 +480,8 @@ and command name from `lsof -t`. Wait for it; never signal it. WHY: waiters hold
 one-second CPU probe made each other's attempts read "legacy native lock is held" with no build
 running. TEST: a lock held 0.5 seconds is waited out; one held past the grace names its holder PID.
 
-A run keeps free what its kind takes; after five minutes only the most it has taken so far, and more again when it takes more (31 Dec 2026: one kept 2.5 GiB
-and two cores for 17 minutes and used none, and a test waited for them). A wait whose program file has changed becomes the new program and keeps its place.
+A run counts as much as it really takes, from 30 seconds after its start (31 Dec 2026: one kept 2.5 GiB and two cores for 17 minutes and used none, and a
+test waited for them). A wait whose program file has changed becomes the new program and keeps its place.
 
 DO wrap each separate build/test phase in its own `run`, so admission waits and resumes at that safe boundary. Cancellation
 and timeout send TERM to the verified group, then KILL after 2 seconds if needed.

@@ -76,6 +76,7 @@ STORE = Path(".context") / "decisions.jsonl"
 BIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BIN))
 import atomic_file  # noqa: E402
+import host_platform  # noqa: E402
 import record_sync  # noqa: E402
 
 DECISION_WORDS = re.compile(
@@ -1513,7 +1514,7 @@ def sync_in_background(root: Path) -> None:
     if os.environ.get("DECISION_LEDGER_HOME") or os.environ.get("AGENT_DELEGATED_WORKER") == "1":
         return
     try:
-        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "sync", "--root", str(root)],
+        subprocess.Popen(host_platform.apart([sys.executable, str(BIN / "decision_ledger.py"), "sync", "--root", str(root)]),
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                          start_new_session=True)
     except OSError:
@@ -2954,8 +2955,8 @@ def close_replaced_in_background(root: Path, merged: str | None = None) -> None:
             merge_waits_for_closing(root, merged)
         return
     try:
-        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "close-replaced",
-                          *(["--pr", str(merged)] if merged else []), "--root", str(root)], stdin=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart([sys.executable, str(BIN / "decision_ledger.py"), "close-replaced",
+                                             *(["--pr", str(merged)] if merged else []), "--root", str(root)]), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     except Exception:  # noqa: BLE001 - side work never reaches the merge
         pass
@@ -3944,7 +3945,7 @@ def hear_worker(payload):
     if not words or not os.path.isfile(path) or os.environ.get("DECISION_LEDGER_HOME") or _typed().headless():
         return
     try:
-        run = subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "worker-words"], stdin=subprocess.PIPE,
+        run = subprocess.Popen(host_platform.apart([sys.executable, str(BIN / "decision_ledger.py"), "worker-words"]), stdin=subprocess.PIPE,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
                                env={**os.environ, "AGENT_DELEGATED_WORKER": "0"})
         run.stdin.write(json.dumps({k: payload.get(k) for k in ("hook_event_name", "prompt", "session_id", "transcript_path", "cwd")}).encode())
@@ -4234,7 +4235,7 @@ DRAIN_S = 120  # how long one reader reads before the next takes over: a steady 
 def hand_over(root):
     """Start a reader under no timer for the receipts this one leaves."""
     with contextlib.suppress(OSError):
-        subprocess.Popen([sys.executable, str(BIN / "decision_ledger.py"), "drain", "--root", str(root)], stdin=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart([sys.executable, str(BIN / "decision_ledger.py"), "drain", "--root", str(root)]), stdin=subprocess.DEVNULL,
                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
 
 

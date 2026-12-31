@@ -412,12 +412,12 @@ def place_worker_once(args, boundary):
                 args.placed_provider = provider
                 args.placement_evidence = dict(
                     getattr(args, 'value_evidence', {}), task={k: task.get(k) for k in ('boundary', 'kind', 'size', 'stage', 'priority', 'needs', 'agent')},
-                                               load_before=machine_allocator.load_snapshot(loads),
+                                               load_before=machine_allocator.load_snapshot(loads), first=result['placements'][0]['name'],
                                                refused=result['refused'], busy=result['busy'])
                 machine_allocator.reserve([pick], now_ts, task, getattr(args, 'label', None))
                 args.box_stops = box_stops(machines, loads, pick['name'], task)
                 why = ('macOS required' if needs == 'macos' else 'allocator capacity and live load')
-                why += f'; needs={needs}, boundary={boundary}, tier={pick["tier"]}, score={pick["score"]}'
+                why += f'; needs={needs}, boundary={boundary}, score={pick["score"]}, full={pick.get("full")}'
                 if exception:
                     why += '; override=' + exception
                 return 0, pick, why

@@ -892,7 +892,7 @@ for remote, remote_load in ((dict(fleet[1], state='setup'), loads['server']), (f
             mock.patch.object(alloc, 'reserve') as reserved:
         rc, result = worker_launch.launch(args(None), run=run, sleep=lambda s: None)
     if remote_load is None:
-        check(rc and not state['runs'] and 'NO SERVER ANSWERS (server)' in result['error'], f'an offline server: {result}')
+        check(rc and not state['runs'] and 'the others are full, and here' in result['error'], f'an offline server: {result}')
     else:
         check(rc == 0 and len(state['runs']) == 1 and reserved.called, f'no other machine, and the Mac refused: {result}')
 registry.write_text(json.dumps({'machines': fleet}))

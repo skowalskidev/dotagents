@@ -34,6 +34,7 @@ from types import SimpleNamespace
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
+import host_platform  # noqa: E402
 MERGE_RECORD_SCHEMA = 1  # bin/ask_audit.py counts by this record from the push that brought this line
 CUT, STAGE_CUT = 200, 1000
 
@@ -186,7 +187,7 @@ def send_later(repo):
         usual = str(Path.home() / ".agents/state/orchestrator-log.jsonl")  # hooks/intent-ledger.sh gate names it too
         if repo and path().parent.resolve() == Path(usual).parent.resolve() and (config_db.files() / "shared").exists():
             import subprocess
-            subprocess.Popen([sys.executable, str(HERE / "merge_record.py"), "send", "--repo", repo], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            subprocess.Popen(host_platform.apart([sys.executable, str(HERE / "merge_record.py"), "send", "--repo", repo]), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, start_new_session=True)
     except (Exception, SystemExit):  # the line is written: whoever called must not hear that it is not
         pass
