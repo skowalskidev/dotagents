@@ -49,7 +49,9 @@ class Report(unittest.TestCase):
         info = {"address": "t1", "argv": ["env", "CLAUDE_CONFIG_DIR=/old", "/x/claude-launch.py", "--settings", "/s.json", "do the work"], "labels": {}}
         with mock.patch.object(sr, "latest", return_value={}), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/home/a/.claude-own"}):
-            got = tr.command({"session_id": "abc"}, info)
+            got = tr.chat_of(info, dict(session_id="abc", cwd="/shop"))
+        self.assertEqual(got[:2], ("abc", "/shop"))
+        got = got[2]
         self.assertEqual(got[-2:], ["--resume", "abc"])
         self.assertEqual([a for a in got if a.startswith("CLAUDE_CONFIG_DIR=")], ["CLAUDE_CONFIG_DIR=/home/a/.claude-own"])
         self.assertNotIn("do the work", got)
@@ -70,8 +72,10 @@ class Report(unittest.TestCase):
             self.assertEqual(tr.report({"session_id": "a"}), "", "a chat without a screen")
         for text in ("no json", json.dumps({"session_id": "a"})):
             with mock.patch.object(sys, "stdin", io.StringIO(text)), mock.patch.object(tr, "report", side_effect=OSError), \
-                    mock.patch.object(sys, "stdout", io.StringIO()) as out:
+                    mock.patch.object(sys, "stdout", io.StringIO()) as out, mock.patch.dict(os.environ, HC_TERMINAL_ID="t1"), \
+                    mock.patch("orchestrator_log.signal") as row:
                 self.assertEqual((tr.main(), out.getvalue()), (0, ""))
+            self.assertEqual((row.call_args[1]["terminal"], row.call_args[1]["reported"]), ("t1", False), "whose way back is missing")
 
 
 class Terminal(unittest.TestCase):
@@ -227,6 +231,59 @@ class Return(unittest.TestCase):
             self.assertTrue("the next step" in text and "first line" not in text and len(text) < tr.NOTE_END + 1000)
             self.assertFalse(tr.write_page(info, "c1", str(self.tmp), ["claude-launch.py", "--resume", "c1"]), "nothing new, so nothing is sent")
 
+    def page(self, labels, *args, chat="c1", **more):
+        """`page` as a lead types it: Herdr knows its terminal, and Claude Code keeps a record of the chat that runs there."""
+        sessions = self.tmp / "sessions"
+        sessions.mkdir(exist_ok=True)
+        if chat:
+            (sessions / f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=chat, cwd=str(self.tmp))))
+        info = dict(address="t1", pid=os.getpid(), labels=labels, argv=["/x/claude-launch.py", "--resume", "c1", "do the work"], **more)
+        self.lines(row("user", "his secret wish"))
+        with mock.patch.dict(os.environ, AGENT_CLAUDE_SESSIONS=str(sessions), HC_TERMINAL_ID="t1"), mock.patch.object(sr, "latest", return_value={}), \
+                mock.patch.object(sr, "transcript", return_value=self.chat), mock.patch.object(sr, "detail", side_effect=lambda a: info if a == "t1" else {}), \
+                mock.patch("sys.stdout", new_callable=io.StringIO) as out:
+            tr.main(["page", *args])
+        return out.getvalue().strip(), tr.page_path(info)
+
+    def test_a_lead_that_ran_before_there_were_pages_writes_its_first_one(self):
+        """31 Dec 2026: `page` read chat, folder and command from the page it was to write, so no running lead could write one."""
+        lead = dict(role="sub-orchestrator", area="shop", profile="acme")
+        said, page = self.page(lead)
+        first = page.read_text()
+        head = tr.head_of(first)
+        self.assertEqual((said, head["chat"], head["folder"]), ("written", "c1", str(self.tmp)))
+        self.assertEqual(json.loads(head["command"])[-2:], ["--resume", "c1"])
+        self.assertNotRegex(first, "secret|do the work")
+        self.assertEqual((self.page(lead)[0], page.read_text()), ("no change", first), "one that has a page keeps what stands there")
+        page.write_text("moved: t9 on two\n" + first)
+        self.page(lead)
+        self.assertEqual(tr.head_of(page.read_text())["moved"], "t9 on two")
+        page.unlink()
+        self.assertEqual((self.page(lead, "t1")[0], page.read_text()), ("written", first), "from outside, without a key in its chat")
+
+    def test_who_has_no_page_hears_why_in_one_sentence(self):
+        lead = dict(role="reviewer", profile="acme")
+        for labels, args, chat, want in ((dict(launch_id="x"), (), "c1", "leads nothing"), (lead, ("t2",), "c1", "no terminal t2"),
+                                         (lead, ("two/t1",), "c1", "on that machine"), (lead, (), "", "no running chat")):
+            with self.assertRaises(SystemExit) as why:
+                self.page(labels, *args, chat=chat)
+            self.assertRegex(str(why.exception), f"^tab_resume: .*{want}[^\n]*$")
+            shutil.rmtree(self.tmp / "sessions")
+        self.assertFalse((self.tmp / "notes").exists())
+
+    def test_the_page_lies_where_the_pages_are_shared_from(self):
+        """31 Dec 2026: it lay in the folder of the parked chats, which no other machine reads."""
+        import item_sync
+        with mock.patch.dict(os.environ):
+            del os.environ["AGENT_RESUME_NOTES"]
+            self.assertEqual(tr.page_path(dict(labels=dict(role="reviewer"))).parent, item_sync.Note.pages("resume-notes"))
+
+    def test_a_word_it_does_not_know_is_no_start_of_a_chat(self):
+        with mock.patch("sys.stdout", new_callable=io.StringIO) as out, mock.patch.object(tr, "report") as report:
+            tr.main(["--help"])
+        self.assertIn("tab_resume.py page", out.getvalue())
+        report.assert_not_called()
+
     def test_only_a_lead_the_restart_ended_is_missing(self):
         notes = self.tmp / "notes"
         notes.mkdir()
@@ -251,7 +308,8 @@ class Return(unittest.TestCase):
                 mock.patch.object(tr, "links", return_value=[]), mock.patch.object(tr, "open_chat", return_value=False), \
                 mock.patch.object(sr, "left_alone", return_value=""), mock.patch.object(sr, "detail", return_value={}), mock.patch.object(sr, "hc", side_effect=hc), \
                 mock.patch("agent_roles.find", side_effect=lambda *a, **k: dict(address="t8") if started else None), mock.patch("agent_roles.repoint"), \
-                mock.patch("item_sync.on_for", return_value=[]):
+                mock.patch("item_sync.on_for", return_value=["acme"]), \
+                mock.patch.object(tr.subprocess, "run", side_effect=tr.subprocess.TimeoutExpired("item_sync.py", 120)):  # a busy machine: its leads start all the same
             both = [threading.Thread(target=lambda: tr.after_start((0, 0), 0)) for _ in range(2)]
             [t.start() for t in both], [t.join() for t in both]
         self.assertEqual([a[-3:] for a in started], [("claude-launch.py", "--resume", "c1")])

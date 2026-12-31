@@ -438,8 +438,8 @@ was really replaced is reached by its role (`references/parallelization.md` § A
 label. DON'T open an address to a machine for it.
 
 DO run `tab_resume.py page` after you saved your return note, as a lead. Your page, `resume-notes/<profile>-<role>-<area>.md`, holds who leads, where
-and in which chat, and the end of that note. It is also written at each start and compaction, and shared as every page there is
-(`references/config-database.md`), a work page with the work database only.
+and in which chat, and the end of that note. It is also written at each start and compaction, and `tab_resume.py page <address>` writes it from
+outside. It is shared as every page there is (`references/config-database.md`), a work page with the work database only.
 
 ### Run book
 

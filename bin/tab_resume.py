@@ -10,7 +10,7 @@ leaves it out on a second login folder (https://github.com/openai/codex/issues/6
   tab_resume.py back <since> <command>   what Herdr runs then: it takes its turn, adds one line on what the stop cut, and starts the chat
   tab_resume.py pass                     once for each start of Herdr, over after some minutes: it logs the servers in again and starts a
                                          lead that did not come back
-  tab_resume.py page                     write the page of this terminal's lead again, after it saved its return note
+  tab_resume.py page [<address>]         write the page of the lead in this terminal, or in that one, after it saved its return note
 
 The page of a lead, resume-notes/<profile>-<role>-<area>.md, says who leads, where and in which chat, and holds the end of its return note.
 bin/item_sync.py shares it like every page there, so the lead can go on elsewhere (`agent_roles.py start <role> --from-page`) when its machine stays away.
@@ -141,12 +141,22 @@ def agent_of(pid, look=seen):
     return (found[0][0], "/dev/" + found[0][1]) if len(found) == 1 and found[0][1].strip("?") else None
 
 
-def command(payload, info):
-    """What starts this chat again: the command bin/session_rotate.py restarts it with, so the same login folder, launcher, flags and chat id
-    and never its first prompt."""
+def chat_of(info, said=None):
+    """(chat id, folder, what starts it again) of the chat in this terminal, ("", "", []) when none runs. `said` is what the hook was told;
+    without it the record counts that Claude Code keeps of each running chat. The command is the one bin/session_rotate.py restarts it with, so
+    the same login folder, launcher, flags and chat id and never its first prompt."""
+    import session_park
     import session_rotate as sr
-    made = sr.relaunch_argv(info, "claude-code", payload["session_id"], home=os.environ.get("CLAUDE_CONFIG_DIR") or "")
-    return [str(Path(a).expanduser()) if a.startswith("~/") else a for a in made]
+    if said:
+        session, cwd, home = said["session_id"], said.get("cwd") or os.getcwd(), os.environ.get("CLAUDE_CONFIG_DIR") or ""
+    else:
+        session, cwd = session_park.claude_session([info["pid"], *session_park.descendants(info["pid"])],
+                                                   [Path(h).expanduser() / "sessions" for h in sr.login_homes()])
+        if not session:
+            return "", "", []
+        home = sr.home_of(session)
+    made = sr.relaunch_argv(info, "claude-code", session, home=home)
+    return session, cwd, [str(Path(a).expanduser()) if a.startswith("~/") else a for a in made]
 
 
 def report(payload, now=None):
@@ -161,12 +171,12 @@ def report(payload, now=None):
     given = sr.launch_parts(info, {})[0]
     if given and sr.ENV_LABEL not in (info.get("labels") or {}):  # after a return Herdr knows only the shell the chat runs in
         sr.hc("label", address, f"{sr.ENV_LABEL}={json.dumps(given)}")
-    argv, cwd = command(payload, info), payload.get("cwd") or os.getcwd()
+    session, cwd, argv = chat_of(info, payload)
     made = tell(int(now), argv, cwd, *agent, token)
     if leads(info):
         if not info.get("keep"):
             sr.hc("keep", address)  # one that was started by hand
-        write_page(info, payload["session_id"], cwd, argv)
+        write_page(info, session, cwd, argv)
     first_after_start()
     return "reported" if made else "the command is too long"
 
@@ -252,7 +262,7 @@ def on_return(address, session, since):
         return ""
     cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd") or ""
     listed = all_terminals()
-    back_soon = [old["address"] for _, old in missing(sorted(session_park.notes_dir().glob("*.md")), listed, record_sync.me())]
+    back_soon = [old["address"] for _, old in missing(sorted(pages().glob("*.md")), listed, record_sync.me())]
     stopped = dt.datetime.fromtimestamp(path.stat().st_mtime)
     open_ = dict(cut(path, since), helpers=sr.open_helpers(path, since, cwd), ended=ended_with_it(address, listed, back_soon),
                  timers=[t for t in session_park.pending_timers([path], stopped) if t.startswith("wakes ")])
@@ -283,11 +293,16 @@ def back(since, argv):
 
 
 # ------------------------------------------------------------------ the page of a lead
+def pages():
+    """Where the pages lie: the folder bin/item_sync.py shares."""
+    import item_sync
+    return Path(os.environ.get("AGENT_RESUME_NOTES") or item_sync.Note.pages("resume-notes"))
+
+
 def page_path(info):
-    import session_park
     labels = info.get("labels") or {}
     area = "" if labels.get("role") != "sub-orchestrator" else "-" + (labels.get("area") or labels.get("scope") or "area")
-    return session_park.notes_dir() / re.sub(r"[^\w.-]", "-", f"{labels.get('profile') or 'any'}-{labels.get('role')}{area}.md")
+    return pages() / re.sub(r"[^\w.-]", "-", f"{labels.get('profile') or 'any'}-{labels.get('role')}{area}.md")
 
 
 def head_of(text):
@@ -364,6 +379,22 @@ def write_page(info, session, cwd, argv):
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     atomic_file.write_text(path, text, mode=0o600)
     return True
+
+
+def page_of(address):
+    """Write the page of the lead in this terminal. Nobody types into its chat for it, and whoever has no page hears why."""
+    import session_rotate as sr
+    if "/" in address:
+        raise SystemExit(f"tab_resume: run it on that machine, only there is it known which chat runs in {address}")
+    info = sr.detail(address) if address else {}
+    if not info:
+        raise SystemExit(f"tab_resume: Herdr has no terminal {address or 'here'}")
+    if not leads(info):
+        raise SystemExit(f"tab_resume: {address} leads nothing, so it has no page")
+    session, cwd, argv = chat_of(info)
+    if not session:
+        raise SystemExit(f"tab_resume: there is no running chat of Claude Code in {address} that a page could name")
+    return write_page(info, session, cwd, argv)
 
 
 # ------------------------------------------------------------------ once after a start of Herdr
@@ -454,12 +485,11 @@ def after_start(pauses=LINKS_S, leads_after=LEADS_AFTER_S):
     import item_sync
     import orchestrator_log
     import record_sync
-    import session_park
     import session_rotate as sr
     with alone("tab-pass"):
         if sr.left_alone():
             return 0
-        began, looked, again, started, folder = time.monotonic(), False, set(), [], session_park.notes_dir()
+        began, looked, again, started, folder = time.monotonic(), False, set(), [], pages()
         for pause in pauses:
             time.sleep(pause)
             with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
@@ -469,7 +499,8 @@ def after_start(pauses=LINKS_S, leads_after=LEADS_AFTER_S):
             if not looked:
                 looked = True
                 for profile in item_sync.on_for():  # what another machine changed while this one was away
-                    subprocess.run([sys.executable, str(HERE / "item_sync.py"), "run", profile], capture_output=True, timeout=120)
+                    with contextlib.suppress(subprocess.TimeoutExpired):  # its leads start all the same
+                        subprocess.run([sys.executable, str(HERE / "item_sync.py"), "run", profile], capture_output=True, timeout=120)
             started += filter(None, [start_lead(*one) for one in missing(sorted(folder.glob("*.md")), all_terminals(), record_sync.me())])
             tell_moved(sorted(folder.glob("*.md")), record_sync.me())
         orchestrator_log.signal("tab-pass", links=sorted(again), leads=started, seconds=round(time.monotonic() - began))
@@ -482,18 +513,20 @@ def main(argv=()):
     if argv[:1] == ["pass"]:
         return after_start()
     if argv[:1] == ["page"]:
-        import session_rotate as sr
-        info = sr.detail(os.environ.get("HC_TERMINAL_ID", ""))
-        head = head_of(page_path(info).read_text(encoding="utf-8"))
-        print("written" if write_page(info, head["chat"], head["folder"], json.loads(head["command"])) else "no change")
+        print("written" if page_of((argv[1:] or [os.environ.get("HC_TERMINAL_ID", "")])[0]) else "no change")
         return 0
+    if argv:
+        print(__doc__)
+        return 0 if argv[0] in ("-h", "--help") else 2
+    told = {}
     try:
-        said = report(json.load(sys.stdin))
+        told = json.load(sys.stdin)
+        said = report(told)
     except Exception as why:  # noqa: BLE001 - a chat without this still works, it only comes back as a shell
         said = type(why).__name__
     if said:
         import orchestrator_log
-        orchestrator_log.signal("tab-resume", said=said, reported=said == "reported")
+        orchestrator_log.signal("tab-resume", said=said, reported=said == "reported", terminal=os.environ.get("HC_TERMINAL_ID"), source=told.get("source"))
     return 0
 
 
