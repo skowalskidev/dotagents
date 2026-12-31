@@ -875,12 +875,12 @@ def test_native_runner_separates_diagnostics_and_platform_skips_from_full_passes
 def test_the_balancer_orders_the_machines_and_a_suite_elsewhere_makes_none_wait():
     """31 Dec 2026: a long run was sent to the slowest machine, and a second one elsewhere would have waited for it."""
     import machine_allocator as alloc
-    def box(name, score):
-        return {"name": name, "ssh": name, "audit": {"os": "linux", "hardware": {"cores": 4, "ram_gib": 16, "physical_cores": 4, "max_mhz": score}}}
+    def box(name, rate):
+        return {"name": name, "ssh": name, "audit": {"os": "linux", "hardware": {"cores": 4, "ram_gib": 16}, "cpu_rate": {"one": rate, "all": 4 * rate}}}
     calm = {"load_per_core": .2, "cpu_idle_percent": 95, "steal_percent": 2, "mem_available_gib": 8, "swap_io_mib_s": 0}
     full, gone = dict(calm, load_per_core=6.2, cpu_idle_percent=10), dict(calm, steal_percent=80, cpu_instant_steal_percent=80, cpu_average_window_s=300)
     with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, AGENT_TASK_PRIORITY="", AGENT_TASK_LABEL="", HC_TERMINAL_ID=""), \
-            patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 1200), box("fast", 2600)]}), \
+            patch.object(alloc, "read_registry", return_value={"machines": [box("slow", 12), box("fast", 26)]}), \
             contextlib.redirect_stderr(io.StringIO()) as said:
         root = str(Repo(tmp).config)
         for level, fast, want in (("high", full, "fast"), ("normal", full, "slow"), ("normal", calm, "fast"), ("low", full, "slow"),

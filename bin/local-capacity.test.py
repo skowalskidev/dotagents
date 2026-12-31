@@ -2316,7 +2316,7 @@ class PriorityTests(unittest.TestCase):
 
     def test_status_prints_every_slot_free_and_held(self):
         free = self.cli("status").stdout.splitlines()
-        self.assertEqual(free[0], "heavy slot 1: free: ? GiB and 8.0 cores")
+        self.assertEqual(free[0], "heavy slot 1: free: ? GiB and %.1f cores" % os.cpu_count())
         gate.acquire(self.root, "alpha", os.getpid(), None)
         lines = self.cli("status").stdout.splitlines()
         self.assertTrue(lines[0].startswith("heavy slot 1: holder=alpha "), lines)
