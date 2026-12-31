@@ -30,6 +30,7 @@ import configparser
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -56,7 +57,7 @@ HUMAN_ONLY = {"hook", "cleanup"}  # the program that reads his typed words, and 
 CONNECT_BYTES = 4500
 RATE_OVER_S = 6 * 3600  # the least time a rate rests on, so that one busy hour after a quiet night does not speak for a month
 STORE_NAMED = re.compile(r"(?:config\.\w+\((?:'[^']*', )?|store = )'(queue|promise|asklist|note|decisions|obligations|receipts)'")
-PASSES_ON = {"query", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
+PASSES_ON = {"query", "if_changed", "asker", "ask", "after", "put", "add", "lacking"}  # functions that only carry a question for their caller
 # What a project over the free plan answers: a 402 name from the API's list, or Postgres refusing a write in read-only mode (25006).
 RESTRICTED = re.compile(r"exceed_\w*quota|payment required|project (?:is |has been )?restricted|fair use polic", re.I)
 KEGS = ("/opt/homebrew/opt/libpq/bin/psql", "/usr/local/opt/libpq/bin/psql")  # Homebrew leaves libpq off PATH
@@ -284,6 +285,23 @@ def query(profile, login, sql, limit_s=ANSWER_S):
     if error and error.group(1)[:2] not in ("57", "08", "53") and not poolers:
         raise Refused(f"{error.group(1)}: {error.group(2)}")
     raise Away(said or f"psql ended with {done.returncode}")
+
+
+def if_changed(profile, login, sql):
+    """The answer to a question that is asked often and seldom has a new one, as a conditional read (ETag and If-None-Match in HTTP): the database
+    makes the whole answer at each call and sends it only when its fingerprint is not that of the copy here. All chats of a machine share the copy.
+    One that is missing or broken is read anew."""
+    place, mark, rows = private(waiting_room(profile), "answers") / f"{hashlib.md5(f'{login} {sql}'.encode()).hexdigest()}.json", "", None
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+        kept = json.loads(place.read_text(encoding="utf-8"))
+        mark, rows = str(kept["mark"]), kept["rows"]
+    got = query(profile, login, f"with answer as materialized (select ({sql.rstrip(';')})::text as whole) select json_build_object('mark', md5(whole), "
+                                f"'rows', case when md5(whole) <> {literal(mark)} then whole::json end) from answer;")
+    if got["mark"] == mark:
+        return rows
+    with contextlib.suppress(OSError):
+        atomic_file.write_text(place, json.dumps(got, ensure_ascii=False), mode=0o600)
+    return got["rows"]
 
 
 def name(text):

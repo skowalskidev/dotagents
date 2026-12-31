@@ -1,0 +1,56 @@
+#!/usr/bin/env python3
+"""Offline tests for machine_prove.py: a small repo, stand-ins for each program, no container, simulator or model call."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+PROVE = Path(__file__).with_name("machine_prove.py")
+
+
+class Prove(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.repo, self.bin, self.out = self.root / "repo", self.root / "bin", self.root / "out"
+        for file, text in (("site/package.json", "{}"), ("site/node_modules/x", ""), ("site/a.test.ts", "1"), ("site/longer.test.ts", "123"),
+                           ("db/a_test.ts", "1")):
+            (self.repo / file).parent.mkdir(parents=True, exist_ok=True)
+            (self.repo / file).write_text(text)
+        subprocess.run("git init -q && git add -A", shell=True, cwd=self.repo, check=True)
+        self.bin.mkdir()
+
+    def program(self, name, text):
+        (self.bin / name).write_text(f"#!/bin/bash\n{text}\n")
+        (self.bin / name).chmod(0o755)
+
+    def run_it(self, *more):
+        env = {**os.environ, "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        return subprocess.run([sys.executable, str(PROVE), str(self.repo), "--out", str(self.out), *more], env=env, capture_output=True, text=True, timeout=60)
+
+    def test_each_kind_is_a_row_that_the_readiness_gate_reads(self):
+        self.program("npx", 'echo "$@"')
+        self.program("deno", "exit 1")
+        done = self.run_it("--only", "web,database,functions,browser")
+        table = (self.out / "pass-table.md").read_text()
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("| 8 web unit test | PASS |", table)
+        self.assertEqual((self.out / "web.log").read_text().strip(), "vitest run a.test.ts", "the smallest real test")
+        self.assertIn("Not in this repo or not on this machine: functions test (deno), browser walk on the stack", done.stdout)
+        sys.path.insert(0, str(PROVE.parent))
+        import machine_allocator
+        self.assertEqual([row.split("|")[1].strip() for row in machine_allocator.failing_rows(table)], ["8 database test (deno)"])
+
+    def test_a_reader_passes_only_when_it_read_the_new_word(self):
+        self.program("claude", 'echo "I cannot read that file"')
+        self.program("codex", 'while [ "$1" != -o ]; do shift; done; cat "$OUT/word" > "$2"')
+        done = self.run_it("--only", "claude,codex")
+        self.assertIn("| 8 reader: Claude | FAIL |", done.stdout)
+        self.assertIn("| 8 reader: Codex | PASS |", done.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

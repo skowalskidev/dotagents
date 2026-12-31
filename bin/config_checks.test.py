@@ -191,6 +191,17 @@ class FarMachines(Case):
                 mock.patch.object(ma, "ssh_argv", argv), mock.patch.object(cc, "now", lambda: NOW):
             self.assertEqual(cc.far(), [("late", "late: the last hourly check is 5 h old"), ("never", "never: no hourly check ever finished there")])
 
+    def test_the_far_result_is_read_on_a_mac_and_on_linux(self):
+        """31 Dec 2026: only Linux's `stat -c` was asked, so a Mac that had finished its check read as one that never did."""
+        import machine_allocator as ma
+        for home in ("done", "empty"):
+            (self.tmp / home / ".agents/state/checks").mkdir(parents=True)
+        last = self.tmp / "done/.agents/state/checks/last.json"
+        last.write_text('{"at": 5}')
+        os.utime(last, (NOW - 600, NOW - 600))
+        with mock.patch.object(ma, "read_registry", return_value={"machines": [dict(name="done"), dict(name="empty")]}), mock.patch.object(ma, "is_ruled_out", lambda m: False):
+            self.assertEqual(cc.far_reads(lambda m: ["env", f"HOME={self.tmp / m['name']}", "sh", "-c"]), {"done": (int(NOW - 600), {"at": 5}), "empty": (None, {})})
+
 
     def test_the_home_machine_brings_in_the_faults_of_one_that_has_no_database(self):
         """Until 28 Dec 2026 a refusal on a server stood in a file there that no program read."""

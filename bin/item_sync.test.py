@@ -566,6 +566,9 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(code, 0)
             self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in (far / "db").glob("pg*")}, {"pg_service.conf": 0o600, "pgpass": 0o600})
             self.assertEqual(self.owner("select count(*), count(read_at), min(from_agent), min(to_agent) from config.message", "-At").stdout.strip(), "2|2|worker_macmini|worker_macmini")
+            # An inbox hands out its 100 oldest: with more than that unread, the new message is there and not among them.
+            self.owner("insert into config.message (from_agent, to_agent, body, created_at) select 'worker_macmini', 'worker_macmini', 'old', now() - interval '1 day' from generate_series(1, 101)")
+            self.assertIn("macmini reads and writes", base.call(*line)[1])
             for shell, words in ((["bash", "-c", 'cat >/dev/null; echo "no way in" >&2; exit 1; '], "far did not take its logins: no way in. Its old ones still work"),
                                  (["bash", "-c", "cat >/dev/null; : "], "but did not try it: its config is older"),
                                  ([*there, "PATH=/usr/bin:/bin", "bash", "-c", f"cat >/dev/null; echo \"can't use the database: no answer in 5 s\"; : "], "but can't use the database: no answer in 5 s. The same line can run again")):

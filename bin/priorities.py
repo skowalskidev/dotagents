@@ -49,8 +49,11 @@ def read(cwd):
     profiles = overview.profiles_for(cwd)
     if not profiles:
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
-    with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:  # the two empty fields: this version can run minutes before its SQL file does
-        lists = list(many.map(lambda p: [{"before": None, "over": [], **r, "profile": p} for r in db.query(p, db.login_for(p), READ)], profiles))
+
+    def ranked(profile):  # the two empty fields: this version can run minutes before its SQL file does
+        return [{"before": None, "over": [], **r, "profile": profile} for r in db.if_changed(profile, db.login_for(profile), READ)]
+    with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
+        lists = list(many.map(ranked, profiles))
     rows = joined(lists)
     names = {r["ref"]: name(r) for r in rows if by_words(r)}
     said = lambda ref: names.get(ref, "another task of yours" if ref.startswith("ob ") else ref)  # noqa: E731

@@ -504,6 +504,12 @@ class OverdueRowsAcrossRoots(Base):
         argv,given=calls[0]
         self.assertEqual((argv[-2:],given['start_new_session'],given['stdout']),([str(sv.HERE/'config_checks.py'),'run'],True,subprocess.DEVNULL))
         self.assertNotIn('CLAUDE_CODE_SESSION_ID',given['env'])
+        self.assertEqual(len(calls),2,'a machine that is not home asks no other')
+        del calls[:]
+        with mock.patch.object(sv,'HOME',home),mock.patch.object(self.config_home,'is_home',return_value=(True,'')), \
+             mock.patch.dict(os.environ,{'AGENT_CHECKS_STATE':str(checks)}):
+            self.assertEqual(WATCH_PASS(1.5e6,False,start=lambda argv,**kw:calls.append((argv,kw))),'started')
+        self.assertEqual([c[0][4:] for c in calls],[[str(sv.HERE/'config_checks.py'),'run'],[str(sv.HERE/'session-reaper.py'),'fleet','--event','Hourly','--no-timer']])
         def broken(*_,**__): raise OSError('fixture')
         self.assertEqual(begin(2e6,start=broken),'OSError')
         with mock.patch.object(sv,'watch_pass',return_value='OSError'):

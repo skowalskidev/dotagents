@@ -1361,6 +1361,14 @@ class RuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, {'PATH': os.pathsep.join([str(link.parent), str(expected.parent)])}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
+    def test_launcher_skips_a_wrapper_on_path_that_starts_it_again(self):
+        """31 Dec 2026: on the shared Mac mini it picked our own wrapper, came back here and refused its own settings, so no Codex chat started."""
+        wrapper = self.stub_binary(self.base / 'launchers/codex')
+        wrapper.write_text('#!/bin/sh\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n')
+        expected = self.stub_binary(self.base / 'path/codex')
+        with patch.dict(os.environ, {'PATH': os.pathsep.join([str(wrapper.parent), str(expected.parent)])}):
+            self.assertEqual(runtime.executable(), str(expected.resolve()))
+
     def test_provider_guard_distinguishes_metadata_from_inference(self):
         for args in (['--version'], ['--cd', 'review', 'mcp', 'list'], ['login', 'status'],
                      ['--profile', 'review', 'features', 'list']):
