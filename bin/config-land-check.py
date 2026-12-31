@@ -2330,7 +2330,7 @@ def verify_landings(root, remote, batch, lock_wait):
         kept += [] if revert_sha else [sha]
         report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
                f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
-               f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
+               f"{(revert_sha or 'NOT REVERTED')[:12]}; re-land the fix as a new unit")
     clear_pending(root, set(shas) - set(kept))
     return 75 if kept else 1
 
@@ -2398,8 +2398,11 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
     """Undo the landing's own change (before..sha) on top of main as it is now, through the landing lock."""
     import tempfile
     base = f"refs/remotes/{remote}/main"
+    seen = git(root, "rev-parse", base)  # the main that red_on_main_now looked at last
     with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {sha[:12]}"}):
         git(root, "fetch", "--quiet", remote, "main")
+        if git(root, "rev-parse", base) != seen:
+            return None  # a landing went in while this one waited for its turn, maybe the repair: the next run judges again
         work = tempfile.mkdtemp(prefix="config-revert-")
         git(root, "worktree", "add", "--quiet", "--detach", work, git(root, "rev-parse", base))
         try:
