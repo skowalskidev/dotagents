@@ -1584,6 +1584,33 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(sorted(line.split()[1] for line in wq.branch_users('o/r', 'new-table', home)), ['in-folder', 'on-branch', 'rollout-works'])
             self.assertEqual(wq.branch_users('o/r', 'no-such-branch', home), [])
 
+    def test_the_lead_of_an_area_says_whether_a_pull_request_the_queue_chose_starts(self):
+        """31 Dec 2026: all 16 drafts that looked free had a worker, saved work or a hold of his that no record named."""
+        cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
+        pick, repair, asked = (dict(row(label), cwd=cwd, source_id=f'{key}/{sid}', **more) for label, sid, more in (
+            ('#4100 New table', 'pr/4100', {}), ('Repair prerequisites #4200', 'repair/4200', {}), ('#4300 Asked for', 'pr/4300', dict(auto_launch=True))))
+        rows, lead = [pick, repair, asked], dict(terms={}, subs={'t5': dict(scope='project', profile='work', area='checks', blocked=False)}, tops={'t1'}, reviewers=set(), me={})
+        said, heads = [], [dict(number=n, headRefOid='a' * 40) for n in (4100, 4200, 4300)]
+        def held(leads, prs=heads, sent=True, order=()):
+            for r in rows:
+                r.pop('discovery_hold', None)
+            with patch('agent_roles.seats', return_value=leads), patch('boundaries.profile_of', return_value='work'), patch('agent_roles.load', return_value={'sub-orchestrator': dict(standing_area='checks')}), \
+                    patch.object(wq, 'lead_order', return_value=dict(prs=list(order))), patch('lost_machine.tell', side_effect=lambda to, text: said.append((to, text)) or sent):
+                wq.ask_leads(rows, rows, cwd, prs, {})
+            return [r.get('discovery_hold') for r in rows]
+        self.assertEqual(held(lead, sent=False), [wq.LEAD_ASKED + 't5', None, None], 'a repair and a row somebody asked for go on')
+        self.assertEqual(held(lead)[0], wq.LEAD_ASKED + 't5')
+        self.assertEqual(([to for to, _ in said], said[1][1].count('#4')), (['t5', 't5'], 1), 'one the lead never got is asked again')
+        held(lead)
+        self.assertEqual(len(said), 2, 'once per head')
+        held(lead, [dict(heads[0], headRefOid='b' * 40)])
+        self.assertEqual(len(said), 3, 'a new commit asks again')
+        self.assertEqual(held(lead, order=['4100']), [None] * 3, 'the written order is his lead agent\'s word')
+        self.assertEqual(held(dict(lead, subs={})), [None] * 3, 'no live lead: the launch\'s own checks decide')
+        self.assertIn('cannot be read', held(None)[0], 'unknown leads start nothing')
+        self.assertEqual(len(said), 3)
+        self.assertTrue(str(held(lead)[0]).startswith(wq.START_WAITS), 'the hold goes with its reason')
+
     def start_with(self, terms, event, pull):
         wq.write([])
         with patch.object(wq, 'agent_terminals', return_value=terms):
