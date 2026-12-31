@@ -286,7 +286,10 @@ def refresh_merged(root,start,end,deadline,tracked=()):
         seen={r['number'] for r in rows}
         for number in (tracked[shift:]+tracked[:shift])[:4]:
             if number not in seen and time.monotonic()<deadline:
-                pr=pull_request(route,repo,number)
+                try:
+                    pr=pull_request(route,repo,number)
+                except (OSError,RuntimeError,ValueError,KeyError,TypeError,subprocess.SubprocessError):
+                    break   # out of time: the merges found above are written all the same (31 Dec 2026: six looks in a row lost them), this one is asked again
                 if pr.get('state')=='MERGED':
                     extras.append(pr)
     obligations.retain_product_inventory(root,repo,login,floor.timestamp(),cutoff.timestamp(),rows,extras)
