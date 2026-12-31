@@ -15,6 +15,7 @@ A branch counts as landed when origin/main contains it. Activity is the newer of
 owner's last recorded activity.
 """
 import argparse
+import functools
 import json
 import os
 import re
@@ -43,8 +44,12 @@ def git(root, *args):
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+@functools.lru_cache(maxsize=None)
 def records_dir(root):
+    """Git is asked once in each program: with 68 branches one pass after a prompt asked it 136 times (31 Dec 2026)."""
     common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not common:
+        raise OSError(f"git names no folder for {root}")  # so no answer is kept, and the next question asks again
     return Path(common) / RECORDS
 
 
