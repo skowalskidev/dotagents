@@ -307,7 +307,9 @@ class OneRun(unittest.TestCase):
     def test_one_run_before_the_sign_in_and_one_after_it_do_all_of_our_part(self):
         done, ran = self.run_setup("--off-limits", "the phone service")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(done.stderr, "")
         self.assertIn("waits   project", done.stdout, "its remote does not open there yet")
+        self.assertEqual(on.json.loads((self.box / "dev/acme/connectors/index.json").read_text()), {"boundary": "work", "match": ["Acme"]})
         self.assertIn("programs node v24.1.0 from pins", ran, "the project's own version, although the project is not there")
         self.assertLess(ran.index("programs node v24.1.0 from pins"), len(ran) - 1 - ran[::-1].index("codex install"), "Codex's instructions need the Python that the programs bring")
         self.assertIn("install-third-party-skills.sh --setup-gstack", ran)
@@ -352,8 +354,15 @@ class OneRun(unittest.TestCase):
         (self.box / "no-packs").touch()
         done, ran = self.run_setup()
         self.assertEqual(done.returncode, 1)
+        self.assertIn("done    what it knows of us", done.stdout)
         self.assertRegex(done.stdout, r"FAILED  packs: no network \(whole: .*/packs\.log\)")
         self.assertIn("Run it again", done.stdout)
+        (self.box / "no-packs").unlink()
+        (self.box / ".config").mkdir(exist_ok=True)
+        (self.box / ".config/agents").write_text("a file in the way")
+        (self.box / "signed-in").touch()
+        done, ran = self.run_setup()
+        self.assertEqual((done.returncode, "FAILED  what it knows of us" in done.stdout), (1, True), "a file that could not be written is no 'done'")
 
 
 if __name__ == "__main__":

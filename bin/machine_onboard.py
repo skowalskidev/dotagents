@@ -289,22 +289,24 @@ def setup(machine, profile, folder=None, off_limits=""):
     print("done    config", flush=True)
     was = json.loads(there(machine, "cat ~/.agents/identity.local.json", capture_output=True).stdout or "{}")
     now = {**overlay(profile, off_limits), **({} if "_comment" in was else {k: v for k, v in was.items() if not (k == "offLimits" and off_limits)})}  # what somebody wrote there stays
-    if now != was:
-        there(machine, PUT, ".agents/identity.local.json", input=json.dumps(now, indent=2) + "\n", check=True)
+    wrote = [there(machine, PUT, ".agents/identity.local.json", input=json.dumps(now, indent=2) + "\n")] if now != was else []
     kind, root = next(iter(now["connectorRoots"].items()))
-    there(machine, '[ -s "$HOME/$1" ] || {' + PUT + "; }", root[2:] + "/index.json", input=json.dumps({"boundary": kind, "match": side["match"]}, indent=2) + "\n")
+    wrote += [there(machine, '[ -s "$HOME/$1" ] || { ' + PUT + "; }", root[2:] + "/index.json", input=json.dumps({"boundary": kind, "match": side["match"]}, indent=2) + "\n")]
     if signed := plans(machine, side):
-        there(machine, PUT, ".config/agents/subscriptions.local.json", input=signed)
-    print("done    what it knows of us", flush=True)
+        wrote += [there(machine, PUT, ".config/agents/subscriptions.local.json", input=signed)]
+    missed = any(w.returncode for w in wrote)
+    print(f"{'FAILED ' if missed else 'done   '} what it knows of us", flush=True)
     known = machine_allocator.herdr_machines()
     if known is None:
+        missed = True
         print("FAILED  Herdr: it gives no list of machines here", flush=True)
     elif machine not in {m.get("name") for m in known}:
         added = subprocess.run(["hc", "machine", "add", "--via", shlex.join(machine_allocator.ssh_argv(machine)), "--name", machine, "--install"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        missed = missed or added.returncode != 0
         print("done    Herdr" if not added.returncode else f"FAILED  Herdr: {(added.stderr or added.stdout).strip()[-300:]}", flush=True)
     lease = 'python3 ~/.agents/bin/local-capacity.py run --owner machine-setup --wait-min 60 -- bash -c "$@"'
     code = there(machine, lease, SETUP, "setup", repo, git("remote", "get-url", "origin") if folder else "", pin(".nvmrc"), pin(".dvmrc"), git("config", "user.name"), git("config", "user.email"),
-              stdin=subprocess.DEVNULL).returncode
+              stdin=subprocess.DEVNULL).returncode or int(missed)
     print(f"\nWhat is left (`machine_onboard.py check {machine}`):" if not code else f"\nNot whole yet (exit {code}). Run it again: what is done stays.", flush=True)
     for who, what, detail in judge(facts_of(machine)):
         if who in ("OWNER", "AGENTS"):
