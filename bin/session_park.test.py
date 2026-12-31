@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
 """Tests for bin/session_park.py: who is parked, oldest idle first, the measured verdict and the tune."""
+import contextlib
+import io
+import subprocess
 import json
 import os
 from pathlib import Path
@@ -35,17 +38,25 @@ def setUpModule():
 class Holds(unittest.TestCase):
     def test_every_held_lease_is_read_from_the_real_gate(self):
         """30 Dec 2026: the gate's fixed list of slots went, and parking said "capacity state unreadable" for every session."""
-        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, LOCAL_CAPACITY_ROOT=tmp + '/capacity'):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, LOCAL_CAPACITY_ROOT=os.path.realpath(tmp) + '/capacity', HC_TERMINAL_ID='t5'):
             spec = park.importlib.util.spec_from_file_location('gate_here', park.HERE / 'local-capacity.py')
             gate = park.importlib.util.module_from_spec(spec)
             spec.loader.exec_module(gate)
-            root = gate.root_path(tmp + '/capacity')
+            root = gate.root_path(os.environ['LOCAL_CAPACITY_ROOT'])
             gate.secure_root(root)
             with mock.patch.object(gate, 'slots', return_value=['a', 'b', 'c']), \
                     mock.patch.object(gate, 'read_state', side_effect=lambda root, slot: {'pid': ord(slot)}), \
                     mock.patch.object(park.importlib.util, 'module_from_spec', return_value=gate), \
                     mock.patch.object(type(spec.loader), 'exec_module'):
                 self.assertEqual(park.capacity_holds(), ({97, 98, 99}, set()))
+                room = gate.ask_room(root, 'build', 'me', 1, 1)  # it waits in the line
+                gate.write_room(room)
+                self.assertEqual((park.capacity_holds()[0], [r['chat'] for r in park.line_rows()]), ({97, 98, 99, os.getpid()}, ['t5']))
+                with mock.patch.object(park, 'candidates') as judged, mock.patch.object(park, 'hc_json', return_value={'terminals': []}):
+                    park.gather()
+                reason = judged.call_args.args[-1]
+                self.assertIn('waits', reason('t5', '/w', {}), 'a run started detached is no child of its chat, which was ended under it')
+                gate.leave_room(room)
 
 
 class Candidates(unittest.TestCase):
@@ -78,6 +89,145 @@ class Candidates(unittest.TestCase):
              mock.patch.object(park, 'capacity_holds', side_effect=ValueError('bad')):
             with self.assertRaises(RuntimeError):
                 park.gather()
+
+
+class GiveWayTests(unittest.TestCase):
+    """His order, 31 Dec 2026: "pause other tasks or move the tasks around to different machines to make room". No work is lost: the chat saves its place itself."""
+
+    def info(self, address, **more):
+        return {'address': address, 'created_ms': 5, 'turn': 3, 'status': {'state': 'working'}, 'status_ms': 1, 'agent': 'claude-code', 'parent': 't1',
+                'labels': dict({'profile': 'me'}, **more.pop('labels', {})), **more}
+
+    def test_only_lower_work_that_needs_no_mac_is_asked_and_only_when_a_server_takes_it(self):
+        def row(worker, priority='low', **more):
+            return dict({'state': 'running', 'worker': worker, 'priority': priority, 'label': worker}, **more)
+        rows = [row('t2', 'normal'), row('t3'), row('t4', 'high'), row('t5', platform='macos'), row('t6'), row('t7'), row('t8'), row('t9', machine='mac'),
+                row('t10', state='paused'), row('t11'), row('t12')]
+        details = {r['worker']: self.info(r['worker']) for r in rows}
+        details['t1'] = self.info('t1')
+        details['t6']['labels']['profile'] = 'other'
+        details['t7']['labels'][park.MOVE] = '1'
+        details['t8']['labels']['role'] = 'reviewer'
+        details['t11']['status'] = {'state': 'blocked'}
+        ask = lambda level, takes=lambda r: r['worker'] != 't12': park.movable(rows, details, 't1', level, takes)  # noqa: E731
+        self.assertEqual(ask('high'), ['t3', 't2'], 'the lowest first')
+        self.assertEqual(ask('normal'), ['t3'])
+        self.assertEqual(ask('low'), [], 'work of no higher level displaces nobody')
+        self.assertEqual(ask('high', lambda r: False), [], 'no server takes it, so it stays')
+        details['t1']['labels'] = {}
+        self.assertEqual(ask('high'), [], 'a login nobody can name asks nobody')
+
+    def test_a_chat_is_asked_once_and_one_that_ended_hides_no_other(self):
+        rows = [{'state': 'running', 'worker': w, 'priority': 'low', 'label': w} for w in ('t2', 't3')]
+        details, sent = {'t1': self.info('t1'), 't3': self.info('t3')}, []
+
+        def hc(argv, **kw):
+            sent.append(argv[1:3])
+            if argv[1] == 'label':
+                details[argv[2]]['labels'][park.MOVE] = '1'
+            return mock.Mock(returncode=0)
+
+        def get(_, address):
+            if address not in details:
+                raise RuntimeError('gone')
+            return details[address]
+        mac = {'name': 'mac', 'local': True, 'role': 'orchestrator', 'audit': {'os': 'macos'}}
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID='t1'), mock.patch.object(park, 'hc_json', side_effect=get), \
+                mock.patch.multiple(park.machine_allocator, read_registry=lambda: {'machines': [mac]}, read_parked=lambda: rows, run_hc=hc,
+                                    live_loads=lambda data: ({}, None), queued_placement=lambda *a: {'placements': [{'name': 'server'}]}, read_hold=lambda: hold), \
+                mock.patch.object(park, 'line_rows', side_effect=lambda: line):
+            hold, line = {}, [{'chat': 't3'}]
+            self.assertEqual(park.ask_to_move('high'), [], 'its run waits in the line')
+            hold, line = {'workers': [{'worker': 't3', 'priority': 'high'}]}, []
+            self.assertEqual(park.ask_to_move('high'), [], 'what it does now goes first, whatever its row said')
+            hold = {}
+            self.assertEqual((park.ask_to_move('high'), park.ask_to_move('high')), (['t3'], []))
+            self.assertEqual(sent, [['send', 't3'], ['label', 't3']])
+            details['t3']['labels'].pop(park.MOVE)
+            with mock.patch.object(park, 'gather', side_effect=AssertionError('an idle chat takes no processor time')), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(park.main(['auto', '--for', 'high']), 0)
+            self.assertEqual(len(sent), 4)
+            mac['audit']['os'] = 'linux'
+            details['t3']['labels'].pop(park.MOVE)
+            self.assertEqual(park.ask_to_move('high'), [], 'only the Mac he works at makes room this way')
+
+    def test_a_chat_that_gave_way_is_parked_at_its_turns_end_and_its_task_waits_with_its_branch_and_note(self):
+        home = Path(tempfile.mkdtemp()).resolve()
+        repo, state = home / 'dev/project', home / '.agents/state'
+        env = dict(HOME=str(home), AGENT_HOME=str(home / '.agents'), HC_TERMINAL_ID='t2', AGENT_MACHINE_REGISTRY=str(home / 'machines.json'), GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME='F', GIT_AUTHOR_EMAIL='f@example.invalid',
+                   GIT_COMMITTER_NAME='F', GIT_COMMITTER_EMAIL='f@example.invalid')
+        with mock.patch.dict(os.environ, env):
+            def git(*args, at=repo):
+                return subprocess.run(['git', '-C', str(at), *map(str, args)], check=True, capture_output=True, text=True).stdout.strip()
+            repo.mkdir(parents=True)
+            state.mkdir(parents=True)
+            git('init', '-q', '--bare', home / 'origin.git')
+            git('init', '-q', '-b', 'task')
+            (repo / '.git/info/exclude').write_text('.context/\n')
+            (repo / 'work').write_text('one')
+            git('add', 'work')
+            git('commit', '-qm', 'one')
+            git('remote', 'add', 'origin', home / 'origin.git')
+            git('push', '-qu', 'origin', 'task')
+            note = repo / '.context/note.md'
+            note.parent.mkdir()
+            note.write_text('Next: the third screen.')
+            queue, info, ran, started, words = home / 'parked.json', self.info('t2', cwd=str(repo)), [], [], []
+            row = {'state': 'running', 'worker': 't2', 'priority': 'low', 'label': 'screens', 'brief': 'Build the screens.', 'to': 'mac'}
+            queue.write_text(json.dumps([row]))
+
+            def hc(argv, **kw):
+                ran.append((argv[1], [r['state'] for r in json.loads(queue.read_text())]))
+                words.append(argv)
+                return mock.Mock(returncode=0)
+            with mock.patch.object(park, 'hc_json', side_effect=lambda *a: dict(info)), \
+                    mock.patch.object(park.machine_allocator, 'run_hc', side_effect=hc), mock.patch.object(park.time, 'sleep', side_effect=lambda s: info.update(turn=4, status={'state': 'idle'})), \
+                    mock.patch.object(park, 'ledger_path', return_value=home / 'ledger.jsonl'), mock.patch.object(park, 'notes_dir', return_value=home / 'notes'), \
+                    mock.patch.object(park, 'claude_session', return_value=('sid', str(repo))), contextlib.redirect_stdout(io.StringIO()):
+                (repo / 'work').write_text('two')
+                with self.assertRaisesRegex(SystemExit, 'dirty or unpushed'):
+                    park.main(['give-way', '--note', str(note)])
+                git('commit', '-qam', 'wip two')
+                with self.assertRaisesRegex(SystemExit, 'dirty or unpushed'):
+                    park.main(['give-way', '--note', str(note)])
+                git('push', '-q')
+                note.write_text('x' * 7000)
+                with self.assertRaisesRegex(SystemExit, 'the note has 7000 characters and the next one gets 6000'):
+                    park.main(['give-way', '--note', str(note)])
+                note.write_text('Next: the third screen.')
+                self.assertEqual((json.loads(queue.read_text()), ran), ([row], []), 'a chat that could not save its place was touched')
+                real = subprocess.Popen
+                with mock.patch.object(park.subprocess, 'Popen', side_effect=lambda argv, **kw: started.append(argv) if 'moved' in argv else real(argv, **kw)):
+                    self.assertEqual(park.main(['give-way', '--note', str(note)]), 0)
+                self.assertEqual(ran, [], 'it was ended in the middle of its turn')
+                self.assertEqual(park.main(started[0][2:]), 0)
+                self.assertEqual([r for r in ran if r[0] == 'kill'], [('kill', ['running'])], 'its row was free while the chat still lived')
+                now = json.loads(queue.read_text())[0]
+                self.assertEqual((now['state'], now['worker'], now['priority'], 'to' in now), ('queued', None, 'low', False))
+                for part in ('branch task', git('rev-parse', 'HEAD'), 'Next: the third screen.', 'Build the screens.'):
+                    self.assertIn(part, now['brief'])
+                # One answer that failed ends nothing.
+                queue.write_text(json.dumps([row]))
+                ran.clear()
+                with mock.patch.object(park, 'hc_json', side_effect=[RuntimeError('no answer')] * 3 + [dict(info)] * 9):
+                    self.assertEqual(park.main(started[0][2:]), 0)
+                # Whatever keeps it here, it keeps the task as it was, is told so, and can be asked again.
+                def stays(why):
+                    queue.write_text(json.dumps([row]))
+                    ran.clear()
+                    self.assertEqual(park.main(started[0][2:]), 1, why)
+                    self.assertEqual((json.loads(queue.read_text()), [r[0] for r in ran if r[0] != 'kill']), ([row], ['label', 'send']), why)
+                    self.assertIn(why, words[-1][3])
+                    self.assertEqual(words[-2], ['hc', 'label', 't2', park.MOVE + '='])
+                info.update(turn=9)
+                stays('it went on with its work')
+                info.update(turn=4)
+                with mock.patch.object(park, 'hc_json', side_effect=RuntimeError('no answer')):
+                    stays('no answer')
+                with mock.patch.object(park, 'park', return_value=[]):
+                    stays('could not be closed')
+                (repo / 'work').write_text('three')
+                stays('dirty or unpushed')
 
 
 class LoopTests(unittest.TestCase):
@@ -135,6 +285,18 @@ class LoopTests(unittest.TestCase):
             _, run = self.run_auto(calm, calm, [row], mock.Mock(room=True))
         self.assertEqual(run.call_args_list[0].args[0], ['hc', 'kill', 't2'])
         self.assertEqual(self.tune, [], 'each step without room doubled the idle bar, until nothing was parked any more')
+
+    def test_a_step_that_needs_room_parks_no_idle_chat_whose_work_goes_before_it(self):
+        def row(address, priority):
+            return {'address': address, 'where': 'Task / 1', 'cwd': '/w/' + address, 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5], 'priority': priority}
+        rows = [row('t2', 'low'), row('t3', 'normal'), row('t4', 'high'), row('t5', 'low')]
+        hold = {'workers': [{'worker': 't5', 'priority': 'high'}]}  # its item was put first after its start
+        calm = {'swap_io_mib_s': 0.0, 'free_gib': 9}
+        for level, parked in (('low', ['t2']), ('normal', ['t2', 't3']), ('high', ['t2', 't3', 't4', 't5']), ('live', ['t2', 't3', 't4', 't5'])):
+            with mock.patch.object(park, 'ask_to_move', return_value=[]), mock.patch.object(park.machine_allocator, 'read_hold', return_value=hold), \
+                    mock.patch.object(park.machine_allocator, 'thresholds', return_value=dict(park.machine_allocator.thresholds(), park_batch=9)):
+                _, run = self.run_auto(calm, calm, rows, mock.Mock(room=True, level=level))
+            self.assertEqual([c.args[0][2] for c in run.call_args_list if c.args[0][:2] == ['hc', 'kill']], parked, level)
 
     def test_pressure_parks_records_resume_and_keeps_when_memory_returns(self):
         row = {'address': 't2', 'where': 'Task / 1', 'cwd': '/w/t2', 'idle_s': 3600, 'agent': 'claude-code', 'tree': [5]}

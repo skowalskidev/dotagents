@@ -508,8 +508,16 @@ def step_aside(what, seconds=3600):
             print('%s waits: %s; up to %d min' % (what, why, round(seconds / 60)), file=sys.stderr, flush=True)
         told = True
         time.sleep(min(30, left))
-    os.setpriority(4, 0, 0x1000)  # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: setpriority(2)
+    background(0)
     return not why
+
+
+def background(pid, on=True):
+    """Put a program of ours (0: this one) into macOS's background class or take it out: the processor and the disk serve all others first."""
+    try:
+        os.setpriority(4, pid, 0x1000 if on else 0)  # PRIO_DARWIN_PROCESS, PRIO_DARWIN_BG: setpriority(2)
+    except OSError:
+        pass  # it ended meanwhile
 
 def _psi_10(resource, line=0):
     """Linux pressure stall information: % of the last 10 s at least one task waited on `resource` (cpu or memory),
