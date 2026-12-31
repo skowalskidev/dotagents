@@ -132,7 +132,7 @@ def main(argv=None):
     env = {**os.environ, "OUT": str(args.out), "LOCAL_WALK": "1", "LOCAL_PROD_SWITCHES": "0", "SUPABASE_SERVICE_KEY": "", "SUPABASE_ACCESS_TOKEN": "",
            "AGENT_DELEGATED_WORKER": "1"}  # the walk's own stubs, and no key of production
     (args.out / "word").write_text(secrets.token_hex(6) + "\n")
-    rows, none, server, wanted = [], [], None, set(filter(None, args.only.split(",")))
+    rows, none, server, ready, wanted = [], [], None, False, set(filter(None, args.only.split(",")))
     walks, put = args.walks or walks_of(args.repo), []
     listed = [j for j in jobs(args.repo, args.out, walks) if not wanted or j[0] in wanted]
     try:
@@ -140,10 +140,14 @@ def main(argv=None):
             if not command:
                 none.append(kind)
                 continue
-            if name in ("browser", "iphone") and server is None:
-                if (walks / "prepare").exists():
-                    put = subprocess.run([str(walks / "prepare"), str(args.repo)], cwd=args.repo, env=env, stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
-                server, env["WEB"], env["API"] = serve(args.repo, env, args.out / "server.log")
+            if name in ("browser", "iphone") and not ready:
+                try:
+                    if (walks / "prepare").exists():
+                        put = subprocess.run([str(walks / "prepare"), str(args.repo)], cwd=args.repo, env=env, stdout=subprocess.PIPE, text=True, check=True).stdout.splitlines()
+                    server, env["WEB"], env["API"] = serve(args.repo, env, args.out / "server.log")
+                    ready = True
+                except (OSError, subprocess.CalledProcessError) as error:  # no stack or no preparation: a row that failed, not a table that never came
+                    command = f"echo {shlex.quote(str(error))}; exit 1"
             start, log = time.time(), args.out / f"{name}.log"
             code = subprocess.run(["bash", "-c", "set -o pipefail; " + command], cwd=args.repo, env=env, stdout=log.open("w"), stderr=subprocess.STDOUT).returncode
             rows.append((("7b " if name == "stack" else "8 ") + kind, "FAIL" if code else "PASS", f"{time.time() - start:.0f} s", str(log)))

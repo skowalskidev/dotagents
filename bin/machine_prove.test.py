@@ -81,6 +81,18 @@ class Prove(unittest.TestCase):
         self.assertIn("the local stack does not answer", (self.out / "browser.log").read_text())
         self.assertFalse((self.root / "browser").exists(), "no browser is started for it")
 
+    def test_a_stack_that_never_came_up_or_a_failed_preparation_is_a_failed_row_and_no_crash(self):
+        self.stack(answers=True)
+        walks = self.root / "walks"
+        walks.mkdir()
+        (walks / "prepare").touch(0o755)
+        for reason, script in (("exit status 3", "exit 3"), ("local-stack.json", "exit 0")):
+            (walks / "prepare").write_text(f"#!/bin/bash\n{script}\n")
+            done = self.run_it("--only", "browser", "--walks", str(walks))
+            self.assertIn("| 8 browser: a page opens | FAIL |", done.stdout, done.stderr)
+            self.assertIn(reason, (self.out / "browser.log").read_text())
+            (self.repo / ".context/local-stack.json").unlink(missing_ok=True)
+
     def test_the_repos_own_walk_is_used_named_and_leaves_the_checkout_as_it_was(self):
         self.stack(answers=True)
         walks = self.root / "walks"
