@@ -326,6 +326,8 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   native core without replacing or restarting an already running one. Check user linger from the
   initial root setup; retain its post-boot start timestamp before probing `hc`.
   On a Mac given to agents it installs the LaunchAgent `dev.dotagents.herdr-core` (§ Run order, A Mac for agents), never on the config home machine.
+  Both entries call `~/.local/bin/hc` and name no version: an update puts the new program behind that path and restarts the running core
+  itself, so the entry needs no change and starts the new one next time.
 - **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
   runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
   /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
@@ -370,8 +372,9 @@ DO preserve install ownership: a legacy `herdr` or non-native install raises a f
 never overwrite a package manager's files. Inventory npm, pip, brew and cargo packages plus custom
 mods at setup; register an owner's documented update route before adding one to a machine.
 
-DO use the existing scheduler only: the nightly launchd job on macOS and `agents-session-reaper.timer`
-on Linux (§ 5). Both call `bin/herdr_update.py`; a successful release check lasts 24 hours, while a
+DO use the existing schedulers only. Every cleanup pass (`bin/session-reaper.py tick`) calls `bin/herdr_update.py`, whoever starts
+it: `agents-session-reaper.timer` on Linux (§ 5), the nightly launchd job on the home Mac, and on a Mac that others own, which has
+neither, the hourly pass the home Mac starts there. A successful release check lasts 24 hours, while a
 deferred or failed pass retries on the next tick. Latest stable comes from Herdr's `core/latest.json`
 and `app/latest.json`; no prerelease, downgrade or forced protocol-generation change. Busy or unknown
 local terminal state defers mutations; every live agent holds, including startup/idle/done agents

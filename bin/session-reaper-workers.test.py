@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 HERE = Path(__file__).resolve().parent
 os.environ["AGENT_STEP_ASIDE"] = "off"  # upkeep under test never waits for the real machine
+os.environ["AGENT_HERDR_UPDATE"] = "off"  # and a pass under test never asks for or updates its Herdr
 sys.path.insert(0, str(HERE))
 spec = importlib.util.spec_from_file_location("reaper_workers", HERE / "session-reaper.py")
 r = importlib.util.module_from_spec(spec)

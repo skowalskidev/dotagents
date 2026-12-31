@@ -2890,10 +2890,11 @@ def own_scope(event: str, argv: list, run=subprocess.run, start=os.execvp) -> bo
 
 def tick(event: str = "Timer") -> list:
     """One gated sweep of every repo of this machine, then its finished workers and stale spaces: what the
-    systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end."""
-    if event == "Timer":
-        import herdr_update
-        print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
+    systemd timer (Linux) and the nightly job (macOS) run, so cleanup never waits for a session to end.
+    Whoever starts it, it asks for a new Herdr release first (once a day, bin/herdr_update.py): a Mac that others own has neither
+    timer nor night run, only the hourly pass the home machine starts there, and was reported as never checked (31 Dec 2026)."""
+    import herdr_update
+    print("Herdr update: " + json.dumps(herdr_update.scheduled(), sort_keys=True))
     try:
         fw = docker_firewall(time.time())
         if fw:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keep installed Herdr releases current, only between local worker runs.
 
-One bounded pass, called by the existing nightly job / Linux cleanup timer.
+One bounded pass, called by the existing nightly job and by every cleanup pass (bin/session-reaper.py tick), whoever starts it.
 No service, worker signals, package-manager migration, or downgrade.
 """
 from __future__ import annotations
