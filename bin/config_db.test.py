@@ -398,7 +398,7 @@ class Real(unittest.TestCase):
         self.assertTrue(same < 100 < 500 < whole, sizes())
         self.sql(f"update config.task set title = 'two' where id = '{one}'")
         self.assertEqual((read(), len(sizes())), (["two"], 3), "what another machine wrote is there at the next call")
-        copies = list((self.state / "personal" / "answers").iterdir())
+        copies = list((self.state / "personal" / "answers").glob("*.json"))
         self.assertEqual(([oct(c.stat().st_mode)[-3:] for c in copies]), ["600"], "all chats share one, and only this user reads it")
         for broken in ("{", "[]", '{"mark": "x"}', '["\\ud800", 3, null]'):
             copies[0].write_text(broken)
@@ -467,7 +467,7 @@ class Real(unittest.TestCase):
             self.assertLess(sent, 5000, what)
         self.assertEqual(got[0]["id"], ids[9])
         self.assertEqual(read(db.login_for("personal", "hook")), got, "another login has a copy of its own")
-        self.assertEqual(len(list((self.state / "personal" / "answers").iterdir())), 2)
+        self.assertEqual(len(list((self.state / "personal" / "answers").glob("*.json"))), 2)
         asked = []
 
         def mixed_up(*a):
