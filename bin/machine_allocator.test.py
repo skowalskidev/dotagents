@@ -1754,9 +1754,11 @@ class MeasuredCpuPlacement(unittest.TestCase):
                 return {r['part']:r for r in alloc.observation_readings(root, publish=publish)}
             measured = sample()['balancer/box']['values']
             self.assertEqual((measured['eligible'],measured['cores'],measured['active_tasks']), (150,4,0))
-            self.assertEqual(measured['assigned_tasks'], 1)
+            self.assertEqual((measured['assigned_tasks'], measured['full']), (1, ''))
             self.assertEqual(len(measured['eligible_ids']),150)
             self.assertEqual(checkout.call_count, 2)
+            with mock.patch.object(alloc, 'full_reason', return_value='the processor is full'):
+                self.assertEqual(sample()['balancer/box']['values']['full'], 'the processor is full')
             # 24 Dec 2026: behind a queue pause only what an agent asked for by name stays eligible, so the clock
             # still starts it.
             whole = parked.read_text()

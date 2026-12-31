@@ -833,6 +833,8 @@ rejects the pod ([kube-scheduler](https://kubernetes.io/docs/concepts/scheduling
   `orchestrator_log.py summary` against `KPIS.md` speed: a machine whose agents sit idle over half the
   samples while another machine's tasks wait is a placement defect; repair the allocator's busy line,
   slot size or score in `bin/machine_allocator.py`, never by hand-placing.
+- **Whether the balancer does its job** says `orchestrator_log.py room --minutes 60`: minute by minute which machine had room and what stood waiting
+  beside it, queued work and heavy steps. A minute without a reading counts as missed. Read it before you call a machine idle or a queue stuck.
 
 TEST: an orchestrator session shows zero Edit or Write calls on product code; every dispatched task has a
 plan row naming its space and machine and a `place` answer; every status answer follows a fresh

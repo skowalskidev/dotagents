@@ -1767,10 +1767,10 @@ class ProactiveReconciliation(unittest.TestCase):
                 wq.prepare_reconcile(args)
             self.assertEqual((seen[2], opened.call_count, args.check_snapshot), ([dict(number=1)], 0, [dict(number=2)]), 'a pass this soon reads none')
 
-    def test_the_last_pull_requests_count_for_three_minutes_and_only_when_the_read_was_good(self):
+    def test_the_last_pull_requests_count_for_five_minutes_and_only_when_the_read_was_good(self):
         with tempfile.TemporaryDirectory() as d, patch('monitoring_only.origin_slug', return_value='o/r'), patch.dict(os.environ):
             os.environ.pop('WORK_QUEUE_PRS', None)
-            for more, want in ((dict(ok=True, at=time.time() - 20), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
+            for more, want in ((dict(ok=True, at=time.time() - 200), []), (dict(ok=True, at=time.time() - wq.PR_LAST_S - 1), None), (dict(ok=False, at=time.time()), None)):
                 with patch.object(wq, 'read_pr_cache', return_value=dict(prs=[], **more)):
                     self.assertEqual(wq.last_prs(d), want, more)
 

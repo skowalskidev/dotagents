@@ -325,8 +325,8 @@ TEST: no `Not run:` list, skip line or N/A reason in a plan, gate record or hand
 resources or other sessions (the fix for a rebuilt PR whose ship stages were skipped to save machine
 capacity).
 
-DO read `status` first: it prints one `heavy slot <n>:` line per holder and one with the room measured now (`free: 9.0 GiB and 8.0 cores`,
-or `no room now: only …`, where `run` waits for its turn), then `simulators in use`, the `watchdog:` lines and `dev stacks`.
+DO read `status` first: it prints one `heavy slot <n>:` line per holder and one that says whether a step would start now (`free`,
+or `no room now: the processor is full: …`, where `run` waits for its turn), then `simulators in use`, the `watchdog:` lines and `dev stacks`.
 DO put EVERY heavy step under a lease, a priority session's included: wrap the command itself, e.g.
 `run --owner <session-id> --simulator <udid> -- xcodebuild test-without-building ...` or
 `run --owner <session-id> -- next build`. `run` takes any single foreground command, so no heavy step

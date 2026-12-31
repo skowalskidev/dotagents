@@ -3392,6 +3392,7 @@ def observation_readings(root, publish=None):
                 stage = 'capacity'
                 full = fill_reason(machines[name], loads[name])
                 values['available'] = full is None
+                values['full'] = full_reason(machines[name], loads[name]) or ''  # what the choice of a machine goes by: orchestrator_log.py room
                 counted = causes.get(name) or []
                 open_here = bool(pending) and values['available'] and quota is False and isinstance(audit.get('capabilities'), dict)
                 if pending is None:
