@@ -2604,9 +2604,9 @@ the verification half if it was the part that died.
 
 ### What goes up
 
-A message to whoever is above goes whole: no label, no length limit. A failure, a risk, a question, a moved time,
-a correction or a finding that changes the plan goes at once; the rest goes together, one message an hour, since
-each one wakes the reader's whole chat. No program holds any back: report windows once delayed a correction 15 hours.
+A message to whoever is above goes whole: no label, no length limit. When it goes: `rules/process.md` § Tell the
+live session your change affects; a correction goes at once, and the rest waits because each message wakes the
+reader's whole chat. No program holds any back: report windows once delayed a correction 15 hours.
 Say what you saw yourself and which check still runs that could change it.
 A text that does not get through is kept and goes out by itself, once an open dialog closes or to whoever leads now
 (`worker_liveness.py` `keep_texts`, `session-reaper.py` `relay_lost`). TEST: `bin/session-reaper-workers.test.py`.
