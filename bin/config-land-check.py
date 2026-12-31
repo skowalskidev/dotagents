@@ -31,7 +31,7 @@ here. A criterion GitHub skips or fails runs on a machine of ours; one that no m
 his sleep order makes work on this machine wait in place (admit_our_machines, run). GitHub's run takes no turn, and its
 whole result is reused for a day for the same commit and criteria.
 AGENT_LAND_SUITE_HOST names one place ("github", a machine, "local"); AGENT_LAND_SUITE_GITHUB=off leaves GitHub out. Without a
-name the balancer orders our machines by the run's priority (suite_order): AGENT_TASK_PRIORITY=high takes the fastest one at once.
+name the balancer orders our machines by the run's priority (suite_order): AGENT_TASK_PRIORITY=high takes the strongest one at once.
 
 Checks, all on the exact HEAD that will be pushed:
   - the checkout belongs to the ~/.agents repository (shared Git storage), never another repo;
@@ -543,8 +543,7 @@ FAIL_LINE = re.compile(r"^FAIL  ([a-z0-9-]+)$", re.M)
 
 
 def suite_order(root):
-    """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: who finishes it
-    first; one that says no or is short comes last and is still named). One that runs a suite already comes after the free ones,
+    """The registered machines a suite may run on, in the balancer's order for this run (machine_allocator.suite_order: the strongest that is not full). One that runs a suite already comes after the free ones,
     except for a high run. One whose work is on hold is left out."""
     names, level = remote_machines(), suite_level(root)
     if len(names) > 1:
