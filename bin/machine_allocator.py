@@ -1166,6 +1166,9 @@ ROUTE_PROBE = ['python3','-c', (
 )]
 
 
+ANSWERS_S = 20  # for the machine that is asked to say who it is, by each of its two ways
+
+
 def route_identity(machine, native, run, deadline):
     """Return an independently observed (core ID, effective UID) on one transport, or unknown."""
     import shlex
@@ -1176,8 +1179,8 @@ def route_identity(machine, native, run, deadline):
         if native is None:
             argv = ROUTE_PROBE if machine.get('local') else ssh_argv(machine) + [shlex.join(ROUTE_PROBE)]
         else:
-            argv = ['hc','exec','--on',native,'--timeout','5','--',*ROUTE_PROBE]
-        result = run_hc(argv,run,capture_output=True,text=True,timeout=min(remaining,6))
+            argv = ['hc','exec','--on',native,'--timeout',str(max(1,int(remaining)-1)),'--',*ROUTE_PROBE]
+        result = run_hc(argv,run,capture_output=True,text=True,timeout=remaining)
         pair = json.loads(result.stdout) if result.returncode==0 else None
         if (isinstance(pair,list) and len(pair)==2 and isinstance(pair[0],str)
                 and pair[0].strip() and type(pair[1]) is int and pair[1]>=0):
@@ -1202,11 +1205,12 @@ def herdr_name(machine, listing, run=None, identities=None):
     # One invocation (or registry sync transaction) owns this cache. A later placement
     # must observe fresh identity, including registered --via transports with opaque labels.
     cache = {} if identities is None else identities
-    deadline = time.monotonic()+7
+    began = time.monotonic()
     asleep = set(left_alone()) - {machine.get('herdr'), machine.get('name')}   # placing work elsewhere asks it nothing
     missing = [n for n in names if n not in cache and n not in asleep]
     with ThreadPoolExecutor(max_workers=min(8,1+len(missing))) as pool:
-        read = lambda native: route_identity(machine,native,run or subprocess.run,deadline)
+        # The one work goes to gets time to answer under load (31 Dec 2026: 5 s and more at a load of 10, and no worker started there); a dead other one holds nobody up.
+        read = lambda native: route_identity(machine,native,run or subprocess.run,began+(ANSWERS_S if native in (None,want) else 6))
         ssh = pool.submit(read,None)
         cache.update(zip(missing,pool.map(read,missing)))
         expected = ssh.result()
