@@ -1584,6 +1584,26 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(sorted(line.split()[1] for line in wq.branch_users('o/r', 'new-table', home)), ['in-folder', 'on-branch', 'rollout-works'])
             self.assertEqual(wq.branch_users('o/r', 'no-such-branch', home), [])
 
+    def test_what_a_round_reads_over_a_network_is_read_at_the_same_time(self):
+        """31 Dec 2026: one after the other they took 12 to 18 of a round's 26 s, and at a load of 65 two rounds of four ended at their limit."""
+        import threading
+        there = {name: threading.Event() for name in ('loads', 'pulls', 'folders')}
+        def read(name, answer):
+            def look(*a, **k):
+                there[name].set()
+                self.assertTrue(all(other.wait(20) for other in there.values()), f'{name} was read alone')
+                return answer
+            return look
+        def run(args):
+            with patch.object(wq.alloc, 'live_loads', side_effect=read('loads', ({'mac': dict(LOAD), 'box': dict(LOAD)}, []))), \
+                    patch.object(wq, 'open_prs', side_effect=read('pulls', [])), patch.object(wq, 'read_folders', side_effect=read('folders', None)):
+                return wq.reconcile_event(args)
+        with patch.object(wq, 'quota_hold', return_value='held'):
+            self.assertIn('held', self.start_by_itself('quota', labels={}, run=run)[0])
+        self.assertFalse(any(other.is_set() for other in there.values()), 'a round that may start nothing reads nothing')
+        self.start_by_itself('together', labels={}, run=run)
+        self.assertTrue(all(other.is_set() for other in there.values()))
+
     def test_the_lead_of_an_area_says_whether_a_pull_request_the_queue_chose_starts(self):
         """31 Dec 2026: all 16 drafts that looked free had a worker, saved work or a hold of his that no record named."""
         cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
