@@ -2205,9 +2205,23 @@ def attribute(root, batch, failing):
     return blame
 
 
+def red_on_main_now(root, remote, criteria, judged):
+    """Those of `criteria`, red on the commit `judged`, that are red on main as it stands now too. Main moves on while a landing is judged:
+    a repair that landed meanwhile leaves nothing to undo, and the undo would take the good parts of the landing with it (31 Dec 2026)."""
+    while criteria:
+        git(root, "fetch", "--quiet", remote, "main")
+        now = git(root, "rev-parse", f"refs/remotes/{remote}/main")
+        if now == judged:
+            break
+        note(f"main has moved to {now[:12]}: {', '.join(criteria)} runs there before anything is undone")
+        criteria, judged = failing_at(root, now, criteria), now
+    return criteria
+
+
 def verify_landings(root, remote, batch, lock_wait):
     """One full suite on the newest landing in batch covers every one; on a failure the failing criteria alone run
-    at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted. A landing leaves the pending
+    at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted, when main as it stands now
+    fails it too. A landing leaves the pending
     list only when it was judged and, if it broke something, undone; 75 means that some are still there for the next run."""
     newest = batch[-1]["sha"]
     shas = [b["sha"] for b in batch]
@@ -2241,6 +2255,8 @@ def verify_landings(root, remote, batch, lock_wait):
         return 75
     try:
         blame = attribute(root, batch, failing)
+        broken = sorted(c for c, e in blame.items() if e is not None)
+        repaired = sorted(set(broken) - set(red_on_main_now(root, remote, broken, newest)))
     except Unattributed as e:
         report(root, {"sha": newest, "result": "unknown", "failing": failing, "why": str(e), "range": shas},
                f"post-merge suite FAILED on {newest[:12]} ({', '.join(failing)}) but no landing could be blamed ({e}); "
@@ -2249,13 +2265,17 @@ def verify_landings(root, remote, batch, lock_wait):
     before_range = sorted(c for c, e in blame.items() if e is None)
     culprits = {}
     for c, e in blame.items():
-        if e is not None:
+        if e is not None and c not in repaired:
             culprits.setdefault(e["sha"], (e, []))[1].append(c)
     if before_range:
         report(root, {"sha": newest, "result": "red-before", "failing": before_range, "base": batch[0]["before"],
                       "range": shas},
                f"post-merge suite on {newest[:12]} failed {', '.join(before_range)}, which failed before "
                f"these landings too: no landing reverted for it; fix main as its own unit")
+    if repaired:
+        report(root, {"sha": newest, "result": "repaired", "failing": repaired, "range": shas},
+               f"post-merge suite on {newest[:12]} failed {', '.join(repaired)}, which passes on main as it is now: "
+               f"no landing reverted for it")
     kept = []
     for sha in reversed([s for s in shas if s in culprits]):  # newest first, so each revert applies cleanly
         entry, crits = culprits[sha]
