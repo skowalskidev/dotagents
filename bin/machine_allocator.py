@@ -3224,6 +3224,9 @@ def observed_eligible(name, pending, machines, loads, ts, project, root, deadlin
     return values
 
 
+ROOM = 'nothing: it has room and the queue has not started them'
+
+
 def observation_readings(root, publish=None):
     """Sample current machines and native queue without reservations, audits, moves or dispatch."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -3233,7 +3236,7 @@ def observation_readings(root, publish=None):
     data = read_registry()
     machines = {m['name']:m for m in data['machines']}
     try:
-        inventory = worker_liveness.hc_json(['ls'], timeout=3).get('terminals')
+        inventory = worker_liveness.hc_json(['ls'], timeout=10).get('terminals')
         census = worker_census(data, inventory) if isinstance(inventory, list) else None
     except errors:
         census = None
@@ -3418,7 +3421,7 @@ def observation_readings(root, publish=None):
                             if id(r) in placed:
                                 why[cause] = why.get(cause, 0) + 1
                         values['waiting'] = sum(why.values())
-                        room = full or ('quota or a restart of all sessions' if quota else 'nothing: it has room and the queue has not started them')
+                        room = full or ('quota or a restart of all sessions' if quota else ROOM)
                         if len(why) == 1:
                             values['held_by'] = next(iter(why)) or room
                         elif why:
@@ -3438,6 +3441,7 @@ def observation_readings(root, publish=None):
     all_signals = measured == len(machines) if machines else None
     fleet = dict(part='fleet',source='registered machines and current native samples',
                  result='pass' if all_signals else 'unknown',values=dict(all_machine_signals=all_signals,
+                             room_beside_work=sorted(name for name, v in values_by_name.items() if ROOM in str(v.get('held_by'))),
                              measured_machines=measured,required_machines=len(machines),
                              queue_eligibility_complete=bool(machines) and pending is not None and
                              all(finite(v.get('eligible')) for v in values_by_name.values())))
@@ -4639,6 +4643,7 @@ def trigger_event(payload):
 
 
 EVENT_DRAIN_SECONDS = 15 * 60
+PASS_LIMIT_S = 360   # a queue pass ends by its own clock (work_queue.PASS_S, GO_ON_S); this ends one that hangs
 SLEEP_UNREAD_NOTICE = "couldn't read whether you want the machine quiet; say 'sleep' or 'wake'"
 
 
@@ -4921,7 +4926,7 @@ def drain_events(root, sid, directory, fd, budget=EVENT_DRAIN_SECONDS):
                                                                    state='deadline-pending', attempted=attempted))
             handoff_events(fd, root, sid, directory, attempted if remaining <= 0 else None)
             return
-        rc = deliver_event(root, sid, directory, key, min(55, remaining))
+        rc = deliver_event(root, sid, directory, key, PASS_LIMIT_S)
         attempted = key
         if rc == 0 or pending_event(directory, root) != key:
             delay = 1

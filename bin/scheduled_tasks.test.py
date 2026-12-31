@@ -570,6 +570,40 @@ def test_a_calm_server_beside_waiting_work_is_told_once():
         check(not tell.called,'and nobody was reached')
 
 
+def test_a_queue_that_starts_nothing_for_an_hour_says_so_once_an_hour():
+    # 31 Dec 2026: one start in 3.2 hours beside 38 rows and a machine with room, and no word of it.
+    from unittest import mock
+    import time
+    import machine_allocator
+    import work_queue
+    def ticks(why,room,hours=3):
+        """The messages of so many hours of five-minute looks: [(minute, to, text)]."""
+        sent,clock,begin=[],[time.time()],time.time()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+            root=Path(d).resolve()
+            machine_allocator.event_session(root,'sid')[1].mkdir(parents=True)
+            proc=mock.Mock()
+            def find(roles,role,area='',scope='',**_):
+                return dict(address='config-lead' if scope=='config' else 't1')
+            with mock.patch.object(wake_engine.subprocess,'Popen',return_value=proc), mock.patch.object(wake_engine,'record_fleet'), \
+                 mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context'), \
+                 mock.patch.object(wake_engine.time,'time',side_effect=lambda:clock[0]), mock.patch('agent_roles.profile_here',return_value=('work',True)), \
+                 mock.patch('agent_roles.find',side_effect=find), mock.patch.object(work_queue,'no_start',return_value=why), \
+                 mock.patch('lost_machine.tell',side_effect=lambda to,text:sent.append((round((clock[0]-begin)/60),to,text)) or True):
+                for look in range(hours*12):
+                    row=dict(part='fleet',result='unknown',values=dict(room_beside_work=['box'] if room(look) else []))
+                    proc.communicate.return_value=(json.dumps(row).encode()+b'\n',b'')
+                    wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['fleet'],epoch=0,interval_s=300),300)
+                    clock[0]+=300
+        return sent
+    said=ticks('208 x #1 opened today',lambda look:True)
+    check([(at,to) for at,to,_ in said]==[(m,to) for m in (50,105,160) for to in ('t1','config-lead')],f'both hear it, once an hour: {said}')
+    check(all(word in said[0][2] for word in ('QUEUE STARTS NOTHING','box','208 x #1 opened today')),said[0][2])
+    check(len(ticks('x',lambda look:look%2==0,1))==2,'room in half of the looks is enough: its processor swings')
+    check(not ticks('x',lambda look:look%3==0),'room in a third of them is a full machine')
+    check(not ticks('',lambda look:True),'a queue that started something says nothing')
+
+
 def test_each_repository_is_read_first_in_turn():
     # The reading's 15 seconds ran out in more than half of a day's passes, always before the last repository by name.
     from unittest import mock
@@ -748,6 +782,7 @@ test_no_part_of_a_look_waits_forever_behind_a_slow_one()
 test_events_close_together_share_one_reading()
 test_what_a_failing_pass_says_is_kept_for_the_health_check()
 test_a_calm_server_beside_waiting_work_is_told_once()
+test_a_queue_that_starts_nothing_for_an_hour_says_so_once_an_hour()
 test_each_repository_is_read_first_in_turn()
 test_another_side_leaves_only_counts_in_the_samples_and_no_model_reads()
 test_reader_health_and_native_lifecycle()
