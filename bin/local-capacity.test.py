@@ -4691,7 +4691,8 @@ class MakingRoomTests(unittest.TestCase):
     def test_reclaim_sim_refuses_while_the_chat_of_the_claim_lives(self):
         self.told = []
         self.assertTrue(self.claim(SIM, "holder", "low", 20, chat="t5"))
-        with mock.patch.object(gate, "owner_session_live", return_value=False), mock.patch.object(gate, "chat_ended", side_effect=lambda chat: chat == "t6"):
+        with mock.patch.object(gate, "owner_session_live", return_value=False), mock.patch.object(gate, "probe_devices", return_value={}), \
+                mock.patch.object(gate, "chat_ended", side_effect=lambda chat: chat == "t6"):
             with self.assertRaisesRegex(gate.GateError, "whose chat t5 has not ended"):
                 gate.reclaim_sim(self.root, SIM)
             self.assertTrue(self.claim(SIM, "holder", "low", 20, chat="t6"))  # after a restart, from another terminal
