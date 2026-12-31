@@ -252,6 +252,73 @@ class Sync(base.Real):
         self.write("two", "obligations", "}")
         self.assertEqual((self.left("two")["obligations"], self.run_on("two")["obligations"], self.left("two")["obligations"]), (1, 1, 0))
 
+    def worktree(self, name, *lines):
+        """A worktree of the first machine's folder, with these work rows written in it."""
+        main, tree = self.sides["one"], self.tmp / f"{self.id()}-{name}"
+        git = ["git", "-C", str(main), "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+        if not tree.exists():
+            subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "a"], check=True)
+            subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree)], check=True)
+            (tree / ".context").mkdir()
+        with rs.path_of(tree, "obligations").open("a", encoding="utf-8") as stream:
+            stream.write("".join(x + "\n" for x in lines))
+        return tree
+
+    def test_the_folders_run_sends_the_work_rows_of_its_worktrees_once_and_leaves_their_files(self):
+        now, row = time.time(), lambda **r: json.dumps(r)  # noqa: E731
+        self.write("one", "obligations", row(t="open", id="m", ts=now))
+        self.filled("one")
+        self.run_on("one")
+        written = [row(t="open", id="w", owner="t1", ts=now), row(t="open", id="x", ts=now), row(t="close", id="x", ts=now + 1, evidence="done"),
+                   row(t="open", id="k", ts=now, item="password: hunter2")]
+        tree = self.worktree("a", *written)
+        order = json.dumps(dict(t="decision", id="d", action="merge", ts=now))
+        rs.path_of(tree, "decisions").write_text(order + "\n")
+        with self.reading("one"):
+            self.assertEqual(rs.main_of(tree), str(self.sides["one"].resolve()))
+            self.assertEqual(rs.main_of(self.sides["one"]), "")
+        self.assertEqual(self.run_on("one"), {"decisions": 0, "obligations": 3})
+        self.assertEqual((rs.whole_lines(rs.path_of(tree, "obligations")), rs.whole_lines(rs.path_of(tree, "decisions"))), (written, [order]))
+        self.run_on("two")
+        self.filled("two")
+        self.assertEqual({k: r["state"] for k, r in self.state("two").items()}, {"m": "open", "w": "open", "x": "closed"})
+        with mock.patch.object(rs.db, "query", side_effect=AssertionError("asked")):
+            self.assertEqual(self.run_on("one"), {"decisions": 0, "obligations": 0}, "nothing grew: the database is not asked")
+        self.worktree("a", row(t="close", id="w", ts=now + 2, evidence="done"))
+        self.assertEqual(self.run_on("one")["obligations"], 1)
+        # A file that was written anew is read from its start, and the database passes over what it has.
+        path = rs.path_of(tree, "obligations")
+        path.with_name("new").write_text("".join(x + "\n" for x in written + [row(t="open", id="y", ts=now)]))
+        os.replace(path.with_name("new"), path)
+        self.assertEqual(self.run_on("one")["obligations"], 1)
+
+    def test_an_old_row_of_a_worktree_opens_nothing_that_was_closed_and_no_trial_row_goes(self):
+        now, row = time.time(), lambda **r: json.dumps(r)  # noqa: E731
+        self.write("one", "obligations", row(t="open", id="a", ts=now - 90), row(t="close", id="a", ts=now - 80, evidence="done"),
+                   row(t="close", id="#7", ts=now - 80, evidence="#7 merged"), row(t="open", id="same", ts=now, item="one"))
+        self.filled("one")
+        self.run_on("one")
+        self.worktree("a", row(t="open", id="same", ts=now, item="two"), row(t="open", id="refused-1", source="config-check", ts=now),
+                      row(t="close", id="refused-1", ts=now, evidence="x"))
+        self.assertEqual(self.run_on("one")["obligations"], 0, "the same row, kind and time go once; a trial run's rows never")
+        rs.buffer_file("personal", self.repo(), "obligations").write_text("")  # as if the buffer had let the closed rows go
+        self.worktree("a", row(t="block", id="refused-1", ts=now), row(t="open", id="a", ts=now - 85), row(t="open", id="p", pr=7, ts=now - 100))
+        self.assertEqual(self.run_on("one")["obligations"], 0, "written before their rows were closed")
+        self.worktree("a", row(t="open", id="a", ts=now - 1))
+        self.assertEqual(self.run_on("one")["obligations"], 1, "opened again after the close")
+
+    def test_a_worktree_is_removed_only_once_its_lines_are_in_the_database(self):
+        tree = self.worktree("a", json.dumps(dict(t="open", id="w", ts=time.time())))
+        self.filled("one")
+        with self.reading("one"), mock.patch.object(rs.db, "profile_here", return_value="personal"):
+            with mock.patch.object(rs.db, "query", side_effect=rs.db.Away("no network")):
+                self.assertEqual(rs.left_in(tree), 1)
+            self.assertEqual(rs.left_in(tree), 0)
+        with mock.patch.object(rs, "shared", return_value=[str(self.sides["one"].resolve())]), mock.patch.object(rs.subprocess, "Popen") as start, mock.patch.dict(os.environ):
+            os.environ.pop("AGENT_DELEGATED_WORKER", None)
+            self.assertTrue(rs.poke(tree), "a write in a worktree starts its folder's run")
+            self.assertEqual(start.call_args.args[0][-3:], ["run", str(self.sides["one"].resolve()), "--poked"])
+
     def test_a_line_leaves_the_file_only_when_it_can_be_read_from_the_database(self):
         self.opened("one", "p1")
         with self.reading("one"), mock.patch.object(rs, "fetch", return_value="away"):

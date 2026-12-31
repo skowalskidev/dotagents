@@ -10,6 +10,10 @@ A machine keeps two things, and neither is a record:
                            only as far as the database's own digest of its lines says the same.
 A project without a database, or a folder that is off, has the same two files as its whole record, as a copy of this repo starts out.
 
+A chat in a git worktree of a shared folder writes its work rows into that worktree's own file. The folder's run sends those too and leaves the
+files as they are. Orders stay where they were heard; so do the rows a program made there, a branch's copy of a check writes those while it is
+tried, and a line whose row a later line has ended.
+
 Every program reads through load() (all machines, in the order written) or lines() (this machine alone), and writes through save().
 load() asks for new lines at most every 20 s, in the background: a call takes about 0.3 s, too long for each message of the human, and its
 line alone costs 4.5 kB of the month's 5 GB. An agent's own command asks after 5 s and waits for the answer, at most 1 s (WAIT); every
@@ -100,11 +104,14 @@ def share(root, wanted):
 
 
 def poke(root, command="run"):
-    """Start one run for this folder apart from the caller, when it is shared. Never raises, never waits. A worker's line goes with the next run of
-    a lead; where none came for WORKER_S it starts one itself: on machines with workers alone 18 lines waited for up to three days (31 Dec 2026)."""
+    """Start one run for this folder apart from the caller, when it is shared; for a worktree of a shared folder, that folder's run. Never raises,
+    never waits. A worker's line goes with the next run of a lead; where none came for WORKER_S it starts one itself: on machines with workers
+    alone 18 lines waited for up to three days (31 Dec 2026)."""
     try:
         if str(Path(root).resolve()) not in shared():
-            return False
+            root = main_of(root) if command == "run" else ""
+            if root not in shared():
+                return False
         if os.environ.get("AGENT_DELEGATED_WORKER") == "1" and command == "run":
             with contextlib.suppress(OSError):  # the note of the last run
                 if time.time() - notes(*known(str(root))).stat().st_mtime < WORKER_S:
@@ -131,6 +138,120 @@ def is_shared(root):
 def goes_out_as(root):
     """The profile whose database gets this folder's record; "" while it stays on the machine as a whole."""
     return db.profile_here(root) if is_shared(root) else ""
+
+
+# ------------------------------------------------------------------ the worktrees of a shared folder
+def main_of(root):
+    """The main folder of a git worktree, "" for every other folder. Reads one small file and starts no git."""
+    try:
+        said = (Path(root) / ".git").read_text(encoding="utf-8")  # a worktree has a file there, every other checkout a folder
+    except (OSError, UnicodeDecodeError):
+        return ""
+    gitdir = (Path(root) / said.removeprefix("gitdir:").strip()).resolve()
+    return str(gitdir.parents[2]) if gitdir.parent.name == "worktrees" and gitdir.parents[1].name == ".git" else ""
+
+
+def trees(root):
+    """The worktrees of this folder that are not shared folders themselves, as git lists them in `.git/worktrees/<name>/gitdir`. No git is
+    started: with 100 worktrees on a busy machine that alone took 2.5 s."""
+    own, found = {str(Path(root).resolve()), *shared()}, []
+    for pointer in sorted((Path(root) / ".git" / "worktrees").glob("*/gitdir")):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            tree = (pointer.parent / pointer.read_text(encoding="utf-8").strip()).resolve().parent
+            if str(tree) not in own:
+                found.append(str(tree))
+    return found
+
+
+def trees_note(root):
+    return notes(*known(str(root))).with_suffix(".trees")
+
+
+def grown(root, only=""):
+    """({file: [inode, where it was read to, ids that stay]} as it is once these went, [(line, row)] written since) of the work rows in the
+    worktrees, of one with `only`. One stat a file; only a file that grew is read, from where it ended. One written anew is read from its start."""
+    import obligations
+    try:
+        seen = json.loads(trees_note(root).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        seen = {}
+    now, new = {}, []
+    for tree in trees(root):
+        if only and Path(tree).resolve() != Path(only).resolve():
+            continue
+        path = path_of(tree, "obligations")
+        was = seen.get(str(path)) or [0, 0, []]
+        try:
+            found = path.stat()
+            if [found.st_ino, found.st_size] == was[:2]:
+                now[str(path)] = was
+                continue
+            with path.open("rb") as stream:
+                start = was[1] if found.st_ino == was[0] and 0 < was[1] <= found.st_size else 0
+                if start and (stream.seek(start - 1), stream.read(1))[1] != b"\n":
+                    start = stream.seek(0)
+                data = stream.read()
+        except OSError:
+            continue  # no record there, or the worktree went this moment
+        end = data.rfind(b"\n") + 1
+        rows = [(line, row) for line in data[:end].decode("utf-8", "replace").split("\n") if line.strip() and (row := row_of(line))]
+        stays = set(was[2] if start else ()) | {row.get("id") for _, row in rows if row.get("t") == "open" and row.get("source") in obligations.PROGRAM_SOURCES}
+        now[str(path)] = [found.st_ino, start + end, sorted(map(str, stays))]
+        new += [(line, row) for line, row in rows if str(row.get("id")) not in stays]
+    return now, new
+
+
+def still_new(root, profile, hook, name, new):
+    """The lines among these whose row no later line has ended, here or in the database, and whose row, kind and time are not here already. Sent
+    late such a line changes nothing, and where the end was trimmed from a read buffer it would open the row again."""
+    def about(row):
+        return {str(row.get("id"))} | ({"#" + str(row["pr"])} if row.get("pr") else set())
+
+    def one(row):
+        return str(row.get("id")), str(row.get("t")), stamp(row)
+    named = [form for ident in sorted(set().union(*(about(row) for _, row in new)))
+             for form in (f'"id": {json.dumps(ident, ensure_ascii=False)}', f'"id":{json.dumps(ident, ensure_ascii=False)}')]
+    there = db.query(profile, hook, f"""select to_json(coalesce(array_agg(r.line), '{{}}')) from config.record r
+        where r.project = {db.literal(name)} and r.store = 'obligations' and (strpos(r.line, '"close"') > 0 or strpos(r.line, '"cancel"') > 0)
+        and exists (select from jsonb_array_elements_text({db.literal(json.dumps(named, ensure_ascii=False))}::jsonb) x where strpos(r.line, x) > 0);""")
+    try:
+        mine, others = _both(root, "obligations")
+    except FileNotFoundError:
+        mine, others = [], []
+    here = [row for line in itertools.chain(mine, (row[2] for row in others)) if any(x in line for x in named) and (row := row_of(line))]
+    ends = {}
+    for row in itertools.chain(here, filter(None, map(row_of, there))):
+        if row.get("t") in ("close", "cancel"):
+            ends[str(row.get("id"))] = max(stamp(row), ends.get(str(row.get("id")), float("-inf")))
+    said, out = {one(row) for row in here}, []
+    for line, row in new:
+        if one(row) not in said and not any(i in ends and ends[i] >= stamp(row) for i in about(row)):
+            said.add(one(row))
+            out.append(line)
+    return out
+
+
+def from_trees(root, profile, hook, name):
+    """(the note to keep once they are there, the lines of the worktrees that go now)."""
+    note, new = grown(root)
+    clean = []
+    for line, row in new:
+        if row.get("t") in ENDS and private(line, profile):  # as let_go() does with the folder's own file
+            said = json.dumps(ending(root, row), ensure_ascii=False)
+            line = line if private(said, profile) else said
+        clean.append((line, row))
+    return note, goes(still_new(root, profile, hook, name, clean), profile) if clean else []
+
+
+def left_in(tree):
+    """How many lines of this worktree are not in the database after its folder's run, which this starts and waits for. A clean-up asks before it
+    removes the worktree. 0 for every folder that is no worktree of a shared one."""
+    root = main_of(tree)
+    if root not in shared() or not path_of(tree, "obligations").is_file():
+        return 0
+    with contextlib.suppress(db.Away, db.Refused, db.Wrong, ValueError, KeyError, OSError):
+        run(root)
+    return len(grown(root, tree)[1])
 
 
 def kept_reports(root):
@@ -833,6 +954,15 @@ def _run(root, profile, started, marks, archives):
             except ValueError as why:
                 faults.append(str(why))
         some = {store: lines_ for store, lines_ in going.items() if lines_}
+        note, late = None, []
+        if not trying(root).exists():  # while a folder is switched on, its own file is what the database is compared with
+            try:
+                note, late = from_trees(root, profile, hook, name)
+            except (ValueError, db.Away, db.Refused, db.Wrong) as why:  # the folder's own lines still go
+                faults.append(f"the lines of the worktrees: {why}")
+            if late:
+                going["obligations"] = list(dict.fromkeys(going.get("obligations", []) + late))
+                some["obligations"] = going["obligations"]
         if some and all(len(lines_) <= BATCH for lines_ in some.values()) and not trying(root).exists():
             # The lines and the question that shows them to be there go through one connection: two or three of them were half this program's traffic.
             place.with_suffix(".asked").touch()
@@ -847,6 +977,8 @@ def _run(root, profile, started, marks, archives):
                     faults += [fault] * bool(fault)
                 except (ValueError, db.Refused) as why:
                     faults.append(str(why))
+        if note is not None and set(late) <= gone.get("obligations", set()):
+            atomic_file.write_text(trees_note(root), json.dumps(note), mode=0o600)
         if any(gone.values()) and not trying(root).exists() and not fetch(root, None, got):
             for store, sent in gone.items():
                 take_out(root, store, sent)
@@ -1158,6 +1290,10 @@ def main(argv=None):
                 if mine:
                     run(args.root, started=mine)
             return 0
+        if args.command == "run" and main_of(args.root) and not is_shared(args.root):  # a worktree: its folder's run, and what is left of it
+            left = left_in(args.root)
+            print(f"worktree: {left} lines wait to be sent")
+            return 1 if left else 0
         if args.command == "run":
             print("; ".join(f"{store}: {n} sent" for store, n in run(args.root).items()) or "off: nothing was sent")
             return 0
@@ -1178,6 +1314,8 @@ def main(argv=None):
             print(f"{len(each)} open rows compared by id: " + (f"{off} are not the same" if off else "the same on both sides" if not back else f"the same on both sides but for {len(back)} held back"))
             return 1 if off else 0
         left, much = waiting(args.root), too_many_stay(args.root)
+        if is_shared(args.root) and (late := len(grown(args.root)[1])):
+            left["worktrees"] = late
         print("; ".join(f"{store}: {n} wait to be sent" for store, n in left.items()))
         if is_shared(args.root):  # a folder that is off has nothing to send, and its lines counted as a fault of the switch
             orchestrator_log.signal("record-sync-check", off=sum(left.values()))

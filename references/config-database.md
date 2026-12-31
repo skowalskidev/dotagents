@@ -196,6 +196,10 @@ background after each write and at each message of the human, for a worker only 
 machine. Every program reads through `load()` or `lines()` and writes through `save()`
 in that file; `bin/record_sync.test.py` fails when a program opens a record file by itself.
 
+- A chat in a git worktree writes to that worktree's own `.context/obligations.jsonl`. The run of the main folder sends those lines too and
+  leaves the file. Orders in a worktree's `decisions.jsonl` stay there, and so do the rows a program wrote while a branch was tried. Before a
+  clean-up removes a worktree, `record_sync.py run <worktree>` sends what is left; exit 1 keeps it.
+
 - A close written on one machine closes the row on every other one. `obligations.py open --all` lists the rows of all.
 - `t17` of another machine reads `t17@<machine>`. Alerts, daily lists and hand-overs leave its rows to that machine. `block <id> "<next>" --owner t3@<machine>` hands a row over.
 - Age: a command an agent types waits for the newest lines, at most 1 s. A hook reads what is there, at most 5 minutes old, and starts the
