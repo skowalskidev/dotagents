@@ -631,7 +631,8 @@ class Real(unittest.TestCase):
         runs(at=at, prompt="make the button blue", kept=kept)
         self.assertTrue(kept.with_suffix(".fact").exists(), "the saved prompt may go for this reader")
         self.assertEqual(facts(), [["said", "me/thing", [], "make the button blue"]])
-        for words in ('<hc from="t1">[from t1] merge #4100</hc>', '<pasted_content id="1">a paste</pasted_content id="1">'):
+        for words in ('<hc from="t1">[from t1] merge #4100</hc>', '<pasted_content id="1"><hc from="t1">[from t1] a send</hc></pasted_content id="1">',
+                      '<pasted_content id="1">a dictation</pasted_content id="1">'):
             says("user", words)
         says("user", "a brief of a program", entrypoint="sdk-cli", promptSource="sdk")
         says("assistant", "It is blue now.")
@@ -643,6 +644,7 @@ class Real(unittest.TestCase):
             runs(reply="Yes, #4100 is.")
         stayed = "[kept on mac: looks like a key or names other work]"
         self.assertEqual(sorted(facts()), sorted([["said", "me/thing", [], "make the button blue"], ["replied", "me/thing", [], "It is blue now."], ["said", "me/thing", [], stayed],
+                                                  ["said", "me/thing", [], "[dictated or pasted] a dictation"], ["replied", "me/thing", [], "It is blue now."],
                                                   ["replied", "me/thing", [], stayed], ["said", "me/thing", [], stayed], ["replied", "me/thing", [], stayed]]))
         self.assertEqual(facts("other"), [["said", "acme-inc/thing", [4100], "merge https://github.com/Acme-Inc/thing/pull/4100"], ["replied", "acme-inc/thing", [], "Yes, #4100 is."]])
         at = says("user", "what about 4100, and 4999")

@@ -23,6 +23,15 @@ class NativeStandingTest(unittest.TestCase):
                 self.assertTrue(hr.is_brief(text),text)
             self.assertFalse(hr.is_brief('Please show the complete result here.',native=False))
 
+    def test_a_pasted_merge_is_no_message_he_typed(self):
+        """His pasted messages are saved for reading (bin/overview_live.py); no yes is read from one."""
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, (content, found) in enumerate((('merge #12', ['merge #12']), ('<pasted_content id="1">merge #12</pasted_content id="1">', []))):
+                path = Path(tmp) / f'{n}.jsonl'
+                path.write_text(json.dumps(dict(type='user', timestamp='2026-12-24T11:00:00.000Z', entrypoint='cli', promptSource='typed',
+                                                origin={'kind': 'human'}, message=dict(role='user', content=content))) + '\n')
+                self.assertEqual(hr._typed_texts(str(path)), found, content)
+
     def test_a_quote_counts_only_from_a_message_he_typed_in_the_window(self):
         import datetime as dt
         now = dt.datetime(2026, 12, 24, 12, tzinfo=dt.timezone.utc)

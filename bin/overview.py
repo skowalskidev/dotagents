@@ -261,12 +261,19 @@ def his_words(answer, number):
     return list(out.values())
 
 
+def dictated(said):
+    """Whether this message of his arrived as pasted text (bin/overview_live.py marks it): it gives no yes and answers no question."""
+    import obligations
+    return said["words"].startswith(obligations.DICTATED)
+
+
 def ordered(words, number):
-    """When he last ordered this merge in his own words, or None: a later hold of his takes it back. Read from what he typed, each time."""
+    """When he last ordered this merge in his own words, or None: a later hold of his takes it back. Read from what he typed, each time: a
+    pasted message orders nothing, and can still hold."""
     import typed_messages
     at = None
     for said, _ in words:
-        if typed_messages.explicit_order(said["words"], str(number)):
+        if not dictated(said) and typed_messages.explicit_order(said["words"], str(number)):
             at = when(said["at"])
         elif at and typed_messages.holds(said["words"], str(number)):
             at = None
@@ -324,7 +331,7 @@ def item(answer, pr, now):
     out["rank"] = RANKS.index((pick or {"data": {}})["data"].get("rank") or ("money" if out["effect"] else "member"))
     out["shown"], stale = shown(data, now)
     last = [q for q in answer.get("asked") or [] if number in q["prs"]][-1:]
-    asked = [q for q in last if not any(when(s["at"]) > when(q["at"]) for s, _ in words) and (not pick or when(q["at"]) > when(pick["at"]))]
+    asked = [q for q in last if not any(when(s["at"]) > when(q["at"]) and not dictated(s) for s, _ in words) and (not pick or when(q["at"]) > when(pick["at"]))]
     if not pick:
         row = next(iter(data["before_after"]), {})
         out.update(member=stop(out["title"]), why=stop(row.get("why") or "its text gives no reason"), alone=True, group="wait")
