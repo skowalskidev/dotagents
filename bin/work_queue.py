@@ -661,6 +661,15 @@ def checkout_at(path, seen):
     return None
 
 
+def pushed_in(folder):
+    """The pushed branches a checkout's history holds and the default branch does not, newest first: a worker that goes on with a pull request
+    under a branch name of its own is on that pull request. 31 Dec 2026, #3368: the queue saw nobody on it."""
+    git = ['git', '-C', folder, 'for-each-ref', '--sort=-committerdate', '--merged', 'HEAD', '--no-merged', 'origin/HEAD', '--format=%(refname:lstrip=3)', 'refs/remotes/origin']
+    with suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(git, capture_output=True, text=True, timeout=10, check=True).stdout.split()
+    return []
+
+
 def told_in(path, now):
     """{terminal: {pull request: messages}} a lead's chat sent within the last day. 25 Dec 2026: a worker holds several pull
     requests at once, and its folder names one; of ten held ones the folders and reports knew seven, the leads' messages all."""
@@ -740,6 +749,7 @@ def working_on(home=None, seats=None):
             row = dict(at=last, role=role)
             if places:
                 row.update(zip(('folder', 'repo', 'branch', 'head'), places.most_common(1)[0][0]))
+                row['builds_on'] = pushed_in(row['folder'])
             if last >= out.get(chat['terminal'], row)['at']:
                 out[chat['terminal']] = row
     for lead in told.keys() & out.keys():
@@ -884,6 +894,8 @@ def folder_work(place, known):
         if branch and pr.get('headRefName') == branch or head and pr.get('headRefOid') == head:
             return 'pr', number
     named = next((n for n in re.findall(r'(?<!\d)\d{3,5}(?!\d)', Path(place['folder']).name) if n in numbers), None)
+    by_name = {pr.get('headRefName'): number for number, pr in numbers.items()}
+    named = named or next((by_name[b] for b in place.get('builds_on') or () if b in by_name), None)
     return ('pr', named) if named else ('branch', branch) if branch else None
 
 
@@ -1869,7 +1881,8 @@ LIVE_BRANCH = 'an agent may still be on its branch'
 HELD_PULL = 'a live worker holds it: '
 AFTER_PULL = 'its brief starts it after a merge that is open: '
 MERGE_WORD = 'ready, waits for his merge word'
-START_WAITS = (HIS_ANSWER, MERGE_WORD, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL)
+LEAD_ASKED = "its area's lead says whether it starts: "
+START_WAITS = (HIS_ANSWER, MERGE_WORD, PAUSED_OWNER, LISTED_OWNER, OTHER_AUTHOR, YOUNG_PULL, LIVE_BRANCH, HELD_PULL, AFTER_PULL, LEAD_ASKED)
 # Only the sentence that says when the work starts; a wait in the middle of the work is the worker's own.
 BRIEF_WAITS = re.compile(r"\bstart(?:s|ed)?(?: it| this| work)?(?: only)? (?:after|once|when)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b"
                          r"|\b(?:do not|don't|never) start(?: it| this| work)? (?:before|until)\b[^\n]{0,160}?\b(?:merge(?:d|s)?(?: of (?:#|PR )\d+)?|landed|lands|live|deployed|on main)\b", re.I)
@@ -2066,6 +2079,32 @@ def hold_waiting(rows, root, prs, waits=None):
         elif own_pick(r) and str(row_about(r)) in unseen and not r.get('discovery_hold'):
             r['discovery_hold'] = YOUNG_PULL
     return waits
+
+
+def ask_leads(rows, picks, root, prs, shared):
+    """A pull request the queue chose by itself starts on the word of its area's live lead, who knows the worker, the saved work and the hold
+    that no record names: told once per head, it starts it with its own brief. Without a live lead the launch's own checks decide.
+    31 Dec 2026: all 16 of these that looked free had somebody."""
+    import agent_roles
+    import boundaries
+    import lost_machine
+    ordered, heads, due = lead_order().get('prs') or (), {str(p['number']): p.get('headRefOid') for p in prs}, {}
+    picks = [r for r in picks if re.search(r'/pr/\d+$', str(r.get('source_id') or '')) and not r.get('discovery_hold')
+             and not asked_by_name(r) and str(row_about(r)) not in ordered]
+    if picks and 'leads' not in shared:
+        shared['leads'] = agent_roles.seats(me='', timeout=5)
+    for r in picks:
+        lead = report_to(r, rows, shared['leads'], boundaries.profile_of(boundaries.origin(root), root), None)
+        if lead or not shared['leads']:
+            r['discovery_hold'] = LEAD_ASKED + (lead['address'] if lead else 'the live leads cannot be read')
+        if lead and r.get('lead_asked') != heads.get(str(row_about(r))):
+            due.setdefault(lead['address'], []).append(r)
+    for address, asked in due.items():
+        if lost_machine.tell(address, '[from work-queue] %s. No live worker is seen on %s, and the queue starts none without you. Yes: start it with your '
+                'brief (worker_launch.py). No: do nothing, it is asked again only with a new commit.'
+                % ('; '.join(r['label'][:70] for r in asked), 'it' if len(asked) == 1 else 'them')):
+            for r in asked:
+                r['lead_asked'] = heads.get(str(row_about(r)))
 
 
 def finish_line_holds(root,prs,items,waits=None):
@@ -4783,6 +4822,7 @@ def prepare_reconcile(args):
             obligation_rows.extend(o for o in prior if str(o['id']) in ids)
         shared['waits'] = hold_waiting(view, root, prs or [], shared.get('waits'))
         eligible, added = discover_event_work(view, root, project, boundary, prs, obligation_rows, terms, now_ts(), completed, notes, shared['waits'])
+        ask_leads(view, [r for r in eligible if r.get('decision_id') not in probes], root, prs or [], shared)
     rows.extend(view[len(rows):])  # discovery only appends new rows to the projected view
     resume = next((r for r in pending if r.get('decision_id') in probes and
                    any(candidate is probes[r['decision_id']] for candidate in eligible)), None)

@@ -984,6 +984,8 @@ worker's report, and the turn boundary is the backstop clock. No daemon, no poll
   `fill` resumes pinned paused work and prints the explicit queue command for fresh work on spare capacity.
   TEST: `work_queue.test.py` dispatches an owner's queued
   fix to the cooler capable machine and retains queued rows when no machine can take them.
+- **DO answer the queue's question about a pull request it chose by itself.** While an area has a live lead, the queue starts none of these: it
+  tells the lead once per head. Yes is a start with your own brief (`worker_launch.py`), no is silence. An ask, an order and a repair run without it.
 - **DO resume priority-paused work as soon as higher-priority agent work drains**, including when the
   higher item is READY and waits only for Simon. Keep every paused item in the queue; each wake emits
   its named `QUEUE NEXT` reminder even when unchanged. Run `work_queue.py check --apply` and act on its
