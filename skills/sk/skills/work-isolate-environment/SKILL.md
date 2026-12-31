@@ -33,8 +33,8 @@ package, a Gradle build), apply `~/.agents/references/dev-server-hygiene.md` §
 "Machine-wide capacity", which owns the protocol:
 
 1. This session's OWN simulator, named for the workspace, claimed with
-   `~/.agents/bin/native-slot.sh claim-sim <udid> --for "<what>"`. Exit 75 defers use of a device
-   owned by another session.
+   `~/.agents/bin/native-slot.sh claim-sim <udid> --for "<what>"`. While another session has the one
+   simulator, it waits in the line until it is this session's turn.
 2. This worktree's OWN derived-data path, passed on the command line (`-derivedDataPath`), never a
    tracked setting.
 3. Every build, test run and boot enters the shared lease through `native-slot.sh run` or

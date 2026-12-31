@@ -636,6 +636,9 @@ TEST: § 7 row 7d passes.
   by name on every port ([Docker, bridge networks](https://docs.docker.com/engine/network/drivers/bridge/)).
   TEST: a request to the stub from inside a stack container answers before the walk starts.
   Source: 2026-12-17, a model stub on the host was out of reach.
+- **A Mac given to agents runs containers without an administrator:** `mac-worker-userspace.sh` puts Colima, Lima and Docker's client into the home
+  folder, and `local-capacity.py stack-acquire` or `stack-start` starts their virtual machine (4 GiB), the last `stack-release` stops it: nothing
+  runs by itself. It sees the home folder and `/private/tmp` only, so a checkout stands in one of them. TEST: after `machine_prove.py` no `limactl` runs.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
@@ -720,6 +723,9 @@ worktree or change the live checkout to make a fixture pass.
    Only on a machine of the human's own, with an encrypted disk: the role that reads production (`references/connectors-setup.md`), the key of forwarded words
    (`decision_ledger.py relay-key-sync`), and the shared record and queue (`references/config-database.md`), which need the whole set of logins.
    A shared machine has none of the three: it asks the home machine with a `DATA REQUEST:`. The table names each as absent on purpose.
+8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
+   test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
+   Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,
