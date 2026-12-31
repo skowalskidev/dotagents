@@ -153,6 +153,7 @@ import importlib.util
 wake_spec = importlib.util.spec_from_file_location('scheduled_wake_test', ENGINE)
 wake_engine = importlib.util.module_from_spec(wake_spec)
 wake_spec.loader.exec_module(wake_engine)
+wake_engine.keep_relaying = lambda alive: None  # a watch of a test hands over no real text
 wake = wake_engine.wake_prompt('fleet')
 check('machine_allocator.py rebalance --event wake' in wake, 'wake omitted automatic fleet load check')
 check(wake_engine.is_wake_prompt(wake, 'fleet'), 'load check changed the infrastructure wake marker')
@@ -253,6 +254,34 @@ def test_bound_sampler_entry_runs_without_owner_tool_events():
             rc=wake_engine.fleet_command('fleet-watch',root,'sid')
         check(rc==0 and len(reads)==3 and all(actual>=due and load>=0 for due,actual,load in reads),
               'bound sampler entry reads real local load on three timer ticks and exits when unsubscribed')
+
+
+def test_a_new_mark_hands_over_at_once():
+    # 31 Dec 2026: a worker's kept text waited up to five minutes for the next reading.
+    from unittest import mock
+    lines, runs, answers = [], [], iter(['{"again_s": 20}', '{}', '{"skipped": "another pass"}', '{}', '{}'])
+    mark = lambda at, **more: json.dumps(dict(method='event',params=dict(type='labels',terminal='box/t5',data=dict(labels={'report.lost':'1','report.at':at,**more}))))
+    now = [0.0]
+    reader, writer = os.pipe()
+    def popen(argv, **_):
+        lines.append(argv)
+        return mock.Mock(stdout=open(reader,'rb',buffering=0))
+    def run(argv, **_):
+        runs.append((now[0],argv[-1]))
+        return mock.Mock(stdout=next(answers))
+    steps = iter([json.dumps(dict(terminals=[dict(address='box/t5',labels={'report.lost':'1','report.at':'1'})])), mark('1'), None, mark('2'), None, mark('2',**{'report.lost':'0'}), mark('2')])
+    def alive():
+        try: step = next(steps)
+        except StopIteration: return False
+        now[0] += 10
+        if step: os.write(writer,(step+'\n').encode())
+        return True
+    real = wake_engine.select.select
+    with mock.patch.object(wake_engine.select,'select',side_effect=lambda r,w,x,wait: real(r,w,x,0)):
+        wake_engine.relay_on_mark(alive,popen,run,lambda:now[0])
+    os.close(writer)
+    check([at for at,_ in runs]==[10,30,40,50] and {what for _,what in runs}=={'relay-lost'} and len(lines)==1,
+          f'a mark that stood at the start, its next look, a new mark and a pass that was busy each run once, a known mark none: {runs}')
 
 
 def test_an_ended_watch_leaves_and_an_outage_is_told_once():
@@ -599,6 +628,7 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
                               'arming refuses an invalid owner pointer without following it')
 
 test_shared_clock_routes_eligible_work_to_verified_secondary()
+test_a_new_mark_hands_over_at_once()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
 test_what_a_failing_pass_says_is_kept_for_the_health_check()
 test_a_calm_server_beside_waiting_work_is_told_once()
