@@ -667,7 +667,7 @@ def deployed_reading():
     # The merges are asked for in each look: taking turns with the deploys, a merge waited ten minutes, or for good (31 Dec 2026).
     limit, tick = time.monotonic()+15, int(time.time()//FLEET_PERIOD)
     refresh = obligations.refresh_product_inventories(time.monotonic()+8)
-    limit = max(limit, time.monotonic()+10)   # a slow list of merges leaves the deploys their time
+    limit = max(limit, time.monotonic()+12)   # a slow list of merges leaves the deploys their time
     from concurrent.futures import ThreadPoolExecutor
     readings = []
     latest = {}
