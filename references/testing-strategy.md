@@ -1523,6 +1523,9 @@ TEST: every timed-out file in the record has a later result. Source: 2026-12-23,
 **DO start tests by hand on a server under its lease, one run at a time:** `local-capacity.py run --owner <session-id> -- <cmd>` there. A red
 that names a time limit counts after a second run on a calm machine. TEST: the run's log names its lease. Source: 2026-12-24, several runs
 at once drove a server to load 59 and turned time limits red.
+**DO send one test run to another machine with `bin/run_there.py [--in <subfolder>] -- <cmd>`** when this one is full or not made for it: it takes the
+folder as it stands, uncommitted work included, runs under the lease there, brings the exit code back and leaves nothing. `--keep` makes the next run of
+the same folder quick. No own script with a bundle and `hc exec`: on 2026-12-31 two chats had each written one.
 
 **DO run the project's full verification as the gate list on a repo with no CI workflow** (no
 `.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,
