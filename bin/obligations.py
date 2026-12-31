@@ -6174,28 +6174,19 @@ def needs_driver(payload):
 
 
 def needs_post_tool(payload):
-    import shlex
-    from prompt_hook import deferred_context, take_ready
+    """A push, a check or a handback can change what waits on him: the next message reads it anew, not from the kept view."""
     sid, cwd = payload.get('session_id'), payload.get('cwd')
     if not sid or not cwd or not needs_driver(payload):
         return ''
     tool = str(payload.get('tool_name') or '').lower()
     args = payload.get('tool_input') or {}
     command = str(args.get('command') or args.get('cmd') or '')
-    if 'needs-you' in command:
-        return ''
-    safe = dict(session_id=sid, cwd=cwd, hook_event_name='PostToolUse')
     relevant = (bool(re.search(r'''\b(?:git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|[^\s;|&]+))*\s+push|gh (?:pr|run|checks)|hc send|work_queue\.py (?:report|launch|next|reconcile|started)|worker_launch\.py|'''
                                r'obligations\.py (?:handback|close|block)|decision_ledger\.py|pr-landing-gate)', command))
                 or ('github' in tool and any(term in tool for term in ('pull', 'check', 'review', 'comment', 'merge'))))
-    argv = [sys.executable, str(Path(__file__).resolve()), 'needs-you', '--root', cwd, '--session', sid, '--changed']
     if relevant:
         invalidate_needs(sid)
-        deferred_context('needs-you-post', safe, argv + ['--refresh', '--observe-only'], budget=25)
-    elif not take_ready('needs-you-post', safe):
-        return ''
-    advice = 'Before your final reply, read the current local footer using ' + shlex.join(argv) + '. Append any changed list.'
-    return json.dumps({'hookSpecificOutput': {'hookEventName':'PostToolUse', 'additionalContext':advice}})
+    return ''
 
 
 def config_branch_heartbeat(payload):
@@ -8916,8 +8907,7 @@ def main(argv):
     if a.cmd == 'needs-you':
         root = _root(a.root, explicit=True)
         rows, unknown = needs_view(root, a.session, refresh=a.refresh)
-        if a.observe_only:
-            print('Read the current local Needs you view before replying.')
+        if a.observe_only:  # a background refresh: the kept view is its whole result
             return 0
         rendered = needs_text(rows, unknown)
         offered = needs_footer(root, a.session, rendered, human=not a.changed)

@@ -919,7 +919,7 @@ def context(cwd):
     lines.append(policy_context(cwd))
     if os.environ.get('AGENT_DELEGATED_WORKER') == '1':
         lines.append(agent_setup.worker_context(os.environ, ROOT))
-    catalog = connector_registry.catalog_context(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
+    catalog = connector_registry.start_line(cwd, identity=read_json(ROOT / 'identity.local.json'), remote=origin(cwd))
     if catalog:
         lines.append(catalog)
     if manifest.get('sharedFrom'):

@@ -13,6 +13,29 @@ REPO="$HOME/.agents"
 # question into a "Reply OK" answer (about 350 output tokens instead of 4, 6.0 s instead of 2.6 s per turn).
 [ "${AGENT_DELEGATED_WORKER:-}" = "1" ] && exit 0
 
+# Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
+# billing), from bin/agent_runtime.py subscriptions; silent when both are signed in. The check refreshes
+# in the background and this start shows the last finished one, so a lost login shows one start late at most.
+subs_cache="$REPO/state/session-start/subscriptions.txt"
+subs="$(cat "$subs_cache" 2>/dev/null)"
+mkdir -p "$(dirname "$subs_cache")" 2>/dev/null \
+  && ( { "$REPO/bin/agent_runtime.py" subscriptions >"$subs_cache.$$" 2>/dev/null \
+         && mv -f "$subs_cache.$$" "$subs_cache"; rm -f "$subs_cache.$$"; } & ) </dev/null >/dev/null 2>&1
+[ -z "$subs" ] || subs="SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
+${subs}"
+emit() {
+  if command -v jq >/dev/null 2>&1; then
+    jq -cn --arg c "$1" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
+  else
+    printf '%s\n' "$1"
+  fi
+}
+# A compaction is a running chat, whose start read the config state: only a lost login, which costs money, comes again.
+if [ ! -t 0 ] && grep -q '"source" *: *"compact"'; then
+  [ -z "$subs" ] || emit "$subs"
+  exit 0
+fi
+
 # Slow reads run side by side under ONE budget counted from the hook's first line. In line, one after another,
 # they took 40 s on 2026-12-24 (two branch reads start several processes for each of 50 unlanded branches), so the
 # 10 s hook cap killed 35 starts in a day and each lost every line below. A read still running past the budget
@@ -189,17 +212,8 @@ look_status="$(last_read look)"
 
 LOCAL LOOK (publication is held):
 ${look_status}"
-# Subscription logins: one line per CLI that lost its subscription (logged out, expired or API-key
-# billing), from bin/agent_runtime.py subscriptions; silent when both are signed in. The check refreshes
-# in the background and this start shows the last finished one, so a lost login shows one start late at most.
-subs_cache="$REPO/state/session-start/subscriptions.txt"
-subs="$(cat "$subs_cache" 2>/dev/null)"
-mkdir -p "$(dirname "$subs_cache")" 2>/dev/null \
-  && ( { "$REPO/bin/agent_runtime.py" subscriptions >"$subs_cache.$$" 2>/dev/null \
-         && mv -f "$subs_cache.$$" "$subs_cache"; rm -f "$subs_cache.$$"; } & ) </dev/null >/dev/null 2>&1
 [ -n "$subs" ] && msg="${msg}
 
-SUBSCRIPTION LOGIN LOST (tell Simon in your first reply, with the fix line):
 ${subs}"
 [ -n "$nightly" ] && msg="${msg}
 
@@ -231,9 +245,5 @@ ${repo}"
 ( python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import orchestrator_log as log; log.signal("session-start", **dict(zip(("seconds", "learning", "update", "reads"), map(int, sys.argv[2:]))))' \
     "$REPO/bin" "$SECONDS" "$learning_s" "$update_s" "$reads_s" & ) </dev/null >/dev/null 2>&1
 
-if command -v jq >/dev/null 2>&1; then
-  jq -cn --arg c "$msg" '{hookSpecificOutput:{hookEventName:"SessionStart",additionalContext:$c}}'
-else
-  printf '%s\n' "$msg"
-fi
+emit "$msg"
 exit 0
