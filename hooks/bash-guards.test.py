@@ -28,6 +28,7 @@ class Runner(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory(prefix="bash guards ")  # with a space, as a home folder may have
         self.addCleanup(folder.cleanup)
+        self.addCleanup(bg.signal.alarm, 0)  # main() called in here leaves its own end time running, which ended this file on a full machine
         self.dir = Path(folder.name).resolve()
         (self.dir / "hooks").mkdir()
         self.state = self.dir / "state"
@@ -286,7 +287,7 @@ class FaultyGuards(unittest.TestCase):
     def test_3_a_runner_that_is_missing_or_broken_or_killed_checks_the_command_all_the_same(self):
         runner = self.root / "hooks/bash-guards.py"
         whole = runner.read_text()
-        for text in (None, "#!/usr/bin/env python3\nnot python", "#!/no/such/python\n", "#!/usr/bin/env python3\nimport os\nos.kill(os.getpid(), 9)",
+        for text in (None, "#!/usr/bin/env python3\nnot python", "#!/no/such/python\n", "", "#!/usr/bin/env python3\nimport os\nos.kill(os.getpid(), 9)",
                      "#!/usr/bin/env python3\nprint('half an ans')\nraise SystemExit(1)"):
             runner.unlink(missing_ok=True)
             if text is not None:
@@ -465,6 +466,65 @@ class AfterChecks(unittest.TestCase):
             self.assertEqual(self.ran, ["c00", "c01"])
 
 
+class Needed(unittest.TestCase):
+    """A guard that the lists leave out for a call is one that would have looked at the command and ended."""
+
+    def started(self, command, catalog=bg.CATALOG, env={}, **payload):
+        raw = json.dumps(dict({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": command}}, **payload)).encode()
+        with patch.dict(bg.os.environ, env):
+            return {bg.part(h["command"]) for h in bg.needed(bg.catalog(catalog), raw)}
+
+    def test_a_plain_command_starts_the_guards_that_always_run_and_words_of_another_start_it(self):
+        always = {"hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py", "hooks/view-focus-guard.py",
+                  "hooks/outbound-message-guard.py", "bin/worker_liveness.py"}
+        self.assertEqual(self.started("ls -la src"), always)
+        for command in ("pkill node", "killall node", "a\nkill -1", "pgrep -f x | xargs kill"):
+            self.assertEqual(self.started(command), always | {"hooks/process-kill-guard.py"}, command)
+        for command in ("worker_launch.py a", "superspeed-dispatch x", "local-capacity.py run -- x", "claude -p hi"):
+            self.assertEqual(self.started(command), always | {"bin/quota_resume.py"}, command)
+
+    def test_a_guard_for_messages_to_people_has_no_filter(self):
+        for catalog in (bg.CATALOG, bg.AFTER):
+            for handler in bg.catalog(catalog):
+                if bg.part(handler["command"]) in ("hooks/outbound-message-guard.py", "bin/worker_liveness.py"):
+                    self.assertFalse({"when", "recent", "chats", "lead", "stale"} & handler.keys(), handler)
+
+    def test_a_call_that_cannot_be_read_starts_every_guard(self):
+        every = bg.catalog()
+        for raw in (b"no json", b"[]", b"{}", b'{"tool_input": {"command": 7}}', b'{"tool_input": "ls"}'):
+            self.assertEqual(bg.needed(every, raw), every, raw)
+
+    def test_after_a_command_each_check_starts_for_what_it_acts_on(self):
+        with tempfile.TemporaryDirectory() as home:
+            look, role, chat = (Path(home, ".agents/state", f) for f in ("session-reaper/pressure-look.stamp", "agent-role/s", "chat.jsonl"))
+            for file in (look, role, chat):
+                file.parent.mkdir(parents=True, exist_ok=True)
+            look.touch()
+            chat.write_text("nothing\n")
+            env = dict(HOME=home, AGENT_DELEGATED_WORKER="1", AGENT_ROLE="")
+            own = dict(env, AGENT_DELEGATED_WORKER="")
+            always = {"bin/quota_resume.py", "bin/worker_liveness.py"}
+
+            def after(command="ls", env=env, **more):
+                return self.started(command, bg.AFTER, env, **{"transcript_path": str(chat), **more})
+
+            self.assertEqual(after(), always)
+            self.assertEqual(after(env=own), always | {"bin/decision_ledger.py", "bin/machine_allocator.py"})
+            self.assertEqual(after(env=own, agent_id="a1"), always)
+            role.write_text("orchestrator")
+            self.assertIn("bin/obligations.py", after(env=own))
+            self.assertNotIn("bin/obligations.py", after())
+            os.utime(look, (0, 0))
+            self.assertIn("bin/session-reaper.py", after())
+            chat.write_text('{"command": "gh pr merge 7"}\n')  # its result stands in the chat only at the next call
+            self.assertIn("bin/decision_ledger.py", after())
+            self.assertIn("bin/decision_ledger.py", after(transcript_path=str(chat) + ".gone"))
+            for command, check in (("git push origin x", "hooks/intent-ledger.sh"), ("cd /x && ls", "hooks/intent-ledger.sh"),
+                                   ("git worktree add x -b config-update/x", "bin/config_branches.py"), ("gh pr close 7", "bin/session-reaper.py"),
+                                   ("gh pr view 7", "bin/connector_fallback.py"), ("sed -i s/a/b/ connectors/x.json", "bin/connector_fallback.py")):
+                self.assertIn(check, after(command), command)
+
+
 class Wiring(unittest.TestCase):
     def test_every_tool_keeps_the_checks_it_had_after_a_call(self):
         groups = json.loads((HERE.parent / "settings.json").read_text())["hooks"]["PostToolUse"]
@@ -484,7 +544,7 @@ class Wiring(unittest.TestCase):
     def test_the_catalog_reads_the_same_for_the_shell_and_starts_with_the_two_boundary_guards(self):
         text = (HERE.parent / "contracts/bash_guards.json").read_text()
         self.assertEqual(text, json.dumps(json.loads(text), indent=2) + "\n")
-        self.assertEqual({tuple(k for k in h if k != "own_start") for h in bg.catalog()}, {("hard_stop", "type", "command", "timeout")})
+        self.assertEqual({tuple(k for k in h if k not in ("own_start", "when")) for h in bg.catalog()}, {("hard_stop", "type", "command", "timeout")})
         self.assertEqual([bg.part(h["command"]) for h in bg.catalog()[:2]], ["hooks/work-resource-guard.sh", "hooks/secret-echo-guard.py"])
 
     def test_the_whole_hook_refuses_and_passes_from_the_real_catalog(self):

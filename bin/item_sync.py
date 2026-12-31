@@ -200,8 +200,17 @@ class Note:
         for part in REPORTS if out or records.shared() else ():
             for path in sorted(self.pages(part).glob("*.md")):
                 if path.is_file() and not path.is_symlink() and path.stat().st_size <= NOTE_BYTES:
-                    out[f"{part}/{path.name}"] = {"part": part, "text": path.read_text(encoding="utf-8", errors="replace")}
+                    text = path.read_text(encoding="utf-8", errors="replace")
+                    out[f"{part}/{path.name}"] = {"part": part, "text": text, **self.of_a_lead(text)}
         return out or None
+
+    @staticmethod
+    def of_a_lead(text):
+        """The page of a lead (tab_resume.py) names its folder. That one counts when it belongs to the login the lead runs on; the config lead
+        works for the profile that started it, so its page goes by what it names, as each other page does."""
+        import tab_resume
+        head = tab_resume.head_of(text) if text.startswith("role: ") or text.startswith("moved: ") else {}
+        return {"root": head["folder"]} if head.get("folder") and boundaries.folder_profile(head["folder"]) == head.get("profile") else {}
 
     @staticmethod
     def pages(part):

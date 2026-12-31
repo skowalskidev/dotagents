@@ -259,7 +259,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
             patch.object(ar, "_terminals", return_value=[]), patch.object(ar, "_spaces", return_value=[]), \
             patch.object(ar, "_herdr") as _opened, patch.object(ar, "_run") as _ran, \
             patch.object(ar, "profile_here", return_value=("personal", True)), \
-            patch("machine_allocator.quiet_active", return_value=False), patch.object(ar, "sub_parent", return_value="t1"):
+            patch("machine_allocator.quiet_active", return_value=False), patch.object(ar, "sub_parent", return_value=("t1", "personal")):
         for _role, _more in (("orchestrator", {}), ("sub-orchestrator", {"area": "billing"})):
             try:
                 ar.start(roles, _role, "/tmp", "brief", argv=["/x/bin/claude-launch.py"], ident=_LOGINS, terminals=[], **_more)
@@ -270,7 +270,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
     # A restart puts the tab on that login, in the personal agents' own space, though the Reviewer's home is the repo.
     _made, _live = [], []
     with patch.object(_launch, "login_problem", return_value=""), patch.object(ar, "_spaces", return_value=[]), \
-            patch.object(ar, "_terminals", side_effect=lambda *a: list(_live)), patch.object(ar, "_run"), \
+            patch.object(ar, "_terminals", side_effect=lambda *a: list(_live)), patch.object(ar, "_run") as _ran, \
             patch.object(ar, "_herdr", side_effect=lambda c, a: _made.append((c, a)) or _live.append(
                 {"address": "t8", "state": "live"})), \
             patch.object(ar, "profile_here", return_value=("personal", True)), \
@@ -279,6 +279,7 @@ def test_a_role_starts_only_on_its_profiles_own_login():
     check(len(_made) == 1 and _made[0][1]["name"] == "Personal" and _made[0][1]["tab"] == "Reviewer"
           and "CLAUDE_CONFIG_DIR=" + _own["claude"] in _made[0][1]["argv"],
           f"the personal Reviewer comes back in the personal space on the personal login: {_made}")
+    check(["hc", "keep", "t8"] in [c.args[0] for c in _ran.call_args_list], "it keeps its address over a restart from its first second on")
     check(ar.space_for(roles, "reviewer", "personal", _LOGINS, cwd=_td) == "Personal",
           "the personal agents stand in their own area")
     check(ar.space_for(roles, "reviewer", "acme", _LOGINS, cwd=_td) == ar.repo_name(_td),
@@ -507,6 +508,15 @@ def test_sub_orchestrator_native_parent_and_single_layer():
             started=ar.start(roles,'sub-orchestrator','/repo','x',argv=['fixture-agent'],area='billing')
         check(started=='t-child' and 'repoint' in said.getvalue(),
                   'a take-over that fails names its command and never undoes the start')
+        check('--keep' in made[0],'a lead comes back in its place after a restart of the machine')
+        live[:]=[dict(top,labels=dict(role='orchestrator',scope='project',profile='work'))];made.clear()
+        try:ar.start(roles,'sub-orchestrator','/repo','config fixture',argv=['fixture-agent'],scope='config')
+        except SystemExit:pass
+        check(made and live[-1]['labels']['profile']=='work','the Top of another profile starts the config service, on its own login')
+        try:
+            ar.start(roles,'sub-orchestrator','/repo','fixture',argv=['fixture-agent'],area='other')
+            check(False,'a Top started a project area of another profile')
+        except SystemExit as e:check('only the native Orchestrator' in str(e),'a project area stays with the Top of its profile')
         with patch.object(config_home,'is_home',return_value=(False,'fixture')):
             live[:]=[top]
             try:
@@ -808,7 +818,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
         sent.append((address, text))
         return dict(answer["send"], address=address, next="look")
 
-    def send(role="orchestrator", me="t5", typed=True, **fleet_now):
+    def send(role="orchestrator", me="t5", typed=True, area="", **fleet_now):
         fleet.clear()
         fleet.update({"t5": {"address": "t5", "state": "live", "parent": "home/t2"}, "home/t2": lead, "home/t1": boss}, **fleet_now)
         sent.clear(), labels.clear()
@@ -818,7 +828,7 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
                 patch("machine_allocator.run_hc", side_effect=lambda cmd, *_a, **_k: run(cmd)), patch("agent_door._get", side_effect=lambda a: fleet.get(a) or {}), \
                 patch("agent_door.across_profiles", return_value=""), patch.object(wl, "dispatch", side_effect=dispatch), patch.object(wl, "hand_over_now", handed):
             handed.reset_mock()
-            code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed)
+            code, line = ar.send(roles, role, "/repo", "RISK: the plan is wrong", typed=typed, area=area)
             kept = [k for f in wl.lost_dir().glob("*.json") for k in json.loads(f.read_text())]
         return code, line, [(k["to"], k.get("role"), k.get("profile"), k["text"]) for k in kept]
 
@@ -833,6 +843,17 @@ def test_a_message_from_a_server_reaches_the_role_or_is_kept():
     check(send(typed=False, **{"home/t2": {}})[2] == [("orchestrator", *row)], "a program's message is dropped")
     code, line, kept = send("reviewer")
     check(code == ar.KEPT and kept == [("reviewer", "reviewer", *row[1:])], f"a message to the Reviewer: {code} {line} {kept}")
+    # 31 Dec 2026: a worker on a server wrote to its lead's address, and the lead had been replaced.
+    checks, area = dict(lead, labels={"role": ar.SUB, "profile": "p", "area": "checks"}), dict(role=ar.SUB, area="checks")
+    check(send(**area, **{"home/t2": checks}) == (0, "home/t2", []) and len(sent) == 1, f"the area's lead above the worker is not reached: {sent}")
+    for name, given in (("the lead above has another area", {"home/t2": lead}), ("the lead has ended", {"home/t2": dict(checks, state="finished")})):
+        code, line, kept = send(**area, **given)
+        check(code == ar.KEPT and "lead of checks" in line and kept == [("lead of checks", ar.SUB, *row[1:])] and not sent, f"{name}: {code} {line} {kept} {sent}")
+    with patch("config_feed.role_message", return_value=True) as stored:
+        code, line, kept = send(**area, **{"home/t2": lead})
+        profile, entry = stored.call_args[0]
+        check(code == ar.KEPT and kept == [] and (profile, entry["role"], entry["body"]) == ("p", "checks", row[2]) and entry["sender"].startswith("t5 on ")
+              and "report.stored=1" in labels[-1] and "report.lost=1" in labels[-1], f"it stands in the database and is kept beside it: {kept} {labels}")
     answer["send"] = {"delivered": False}
     code, line, kept = send()
     check(code == ar.KEPT and line.startswith("KEPT") and kept == [("home/t1", *row)] and len(sent) == 1, f"a send that fails: {code} {line} {kept}")

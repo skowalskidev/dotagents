@@ -5560,6 +5560,9 @@ def promise_note(root, sid, said, at=None):
     now, notes = _now(at), []
     clock = lambda t: time.strftime('%d %b %H:%M', time.localtime(t))  # noqa: E731
     try:
+        # Most replies promise nothing, and their chat has no promise yet: the whole list, a second of processor, is not read for them.
+        if not follow_promises(said, [], now, root)[0] and not record_sync.holds(root, 'obligations', sid, 'promise'):
+            return ''
         with store_lock(root, blocking=False, attempts=2):
             items = store_state(root)[0]
             mine = [r for r in items.values() if r.get('source') == 'promise' and r.get('session') == sid and r['state'] in ('open', 'blocked')]

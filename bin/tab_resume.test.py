@@ -2,14 +2,20 @@
 """Tests for bin/tab_resume.py: what the terminal is told, and that nothing of it reaches the chat."""
 import atexit
 import base64
+import datetime as dt
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import pty
+import re
+import select
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -41,9 +47,9 @@ class Report(unittest.TestCase):
 
     def test_the_command_is_this_chat_on_its_own_login_without_its_first_prompt(self):
         info = {"address": "t1", "argv": ["env", "CLAUDE_CONFIG_DIR=/old", "/x/claude-launch.py", "--settings", "/s.json", "do the work"], "labels": {}}
-        with mock.patch.object(sr, "detail", return_value=info), mock.patch.object(sr, "latest", return_value={}), \
+        with mock.patch.object(sr, "latest", return_value={}), \
                 mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": "/home/a/.claude-own"}):
-            got = tr.command({"session_id": "abc"}, "t1")
+            got = tr.command({"session_id": "abc"}, info)
         self.assertEqual(got[-2:], ["--resume", "abc"])
         self.assertEqual([a for a in got if a.startswith("CLAUDE_CONFIG_DIR=")], ["CLAUDE_CONFIG_DIR=/home/a/.claude-own"])
         self.assertNotIn("do the work", got)
@@ -51,6 +57,7 @@ class Report(unittest.TestCase):
     def test_only_the_tabs_own_chat_reports(self):
         tree = {9: ["8", "s1", "zsh"], 8: ["7", "s1", "claude"], 7: ["1", "s1", "zsh"]}
         self.assertEqual(tr.agent_of(9, lambda p: tree.get(p, [])), (8, "/dev/s1"))
+        self.assertEqual(tr.agent_of(9, lambda p: {**tree, 8: ["7", "s1", "2.1.358"]}.get(p, [])), (8, "/dev/s1"), "Linux names it after its file, the version")
         inner = {**tree, 7: ["6", "s1", "python3"], 6: ["1", "s1", "claude"]}
         self.assertIsNone(tr.agent_of(9, lambda p: inner.get(p, [])), "a chat started by the tab's chat")
         self.assertIsNone(tr.agent_of(9, lambda p: {**tree, 8: ["7", "??", "claude"]}.get(p, [])), "a chat without a terminal")
@@ -65,6 +72,214 @@ class Report(unittest.TestCase):
             with mock.patch.object(sys, "stdin", io.StringIO(text)), mock.patch.object(tr, "report", side_effect=OSError), \
                     mock.patch.object(sys, "stdout", io.StringIO()) as out:
                 self.assertEqual((tr.main(), out.getvalue()), (0, ""))
+
+
+class Terminal(unittest.TestCase):
+    """Claude Code asks once at its start whether it may show its status. 31 Dec 2026: Herdr was still busy, and three leads were in no list."""
+    OK, ANY = b"\x1b]7501;?:states=idle,working:kinds=question\x1b\\", b"\x1b[?62;c"
+
+    def wait(self, answer, limit=6):
+        """Seconds the start waited, and what is left to read for the program behind it. answer(n) = (seconds until the n-th answer, its bytes)."""
+        top, tty = pty.openpty()
+        end = threading.Event()
+
+        def terminal():
+            n = 0
+            while not end.is_set():
+                if select.select([top], [], [], 0.05)[0] and tr.ASK in os.read(top, 999):
+                    after, said = answer(n)
+                    time.sleep(after)
+                    os.write(top, said)
+                    n += 1
+        at = threading.Thread(target=terminal)
+        at.start()
+        try:
+            with mock.patch.dict(os.environ, HC_TERMINAL_ID="t1"), mock.patch.object(os, "tcgetpgrp", return_value=os.getpgrp()):
+                waited = tr.wait_for_terminal(limit, os.ttyname(tty))
+            time.sleep(0.1)
+            return waited, select.select([tty], [], [], 0)[0]
+        finally:
+            end.set()
+            at.join()
+            os.close(top)
+            os.close(tty)
+
+    def test_a_ready_terminal_costs_nothing(self):
+        waited, left = self.wait(lambda n: (0, self.OK + self.ANY))
+        self.assertLess(waited, 0.5)
+        self.assertFalse(left, "an answer was left for the chat to read as typed")
+
+    def test_it_waits_until_an_answer_comes_at_once(self):
+        waited, left = self.wait(lambda n: (1.5 if n == 0 else 0, self.OK + self.ANY))
+        self.assertTrue(1.5 <= waited < 4, waited)
+        self.assertFalse(left)
+
+    def test_it_starts_in_the_end_and_where_the_report_is_unknown(self):
+        self.assertTrue(2 <= self.wait(lambda n: (9 if n else 1.2, self.OK + self.ANY), limit=2)[0] < 3)
+        with mock.patch.object(tr, "UNKNOWN_S", 0.5):
+            self.assertLess(self.wait(lambda n: (0, self.ANY))[0], 2)
+        with mock.patch.dict(os.environ, HC_TERMINAL_ID=""):
+            self.assertIsNone(tr.wait_for_terminal(1), "not in Herdr")
+
+
+def row(kind, content, at="2026-12-31T05:00:00Z", **more):
+    return json.dumps(dict(type=kind, timestamp=at, message=dict(content=content, **more)))
+
+
+class Return(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="tab-", dir=_own))
+        self.chat = self.tmp / "c1.jsonl"
+        for name, value in dict(AGENT_ORCHESTRATOR_LOG=str(self.tmp / "log.jsonl"), AGENT_RESUME_NOTES=str(self.tmp / "notes"), CONFIG_DB_MACHINE="box").items():
+            patch = mock.patch.dict(os.environ, {name: value})
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def lines(self, *rows):
+        self.chat.write_text("\n".join(rows) + "\n")
+        return self.chat
+
+    def run_in_background(self, n, what, at="2026-12-31T05:00:00Z"):
+        return (row("assistant", [dict(type="tool_use", id=f"u{n}", name="Bash", input=dict(command="x", description=what))], at, stop_reason="tool_use"),
+                row("user", [dict(type="tool_result", tool_use_id=f"u{n}", content=f"Command running in background with ID: b{n}. Output")], at))
+
+    def test_a_turn_is_cut_unless_it_ended_or_he_stopped_it(self):
+        done = row("assistant", [dict(type="text", text="Done.")], stop_reason="end_turn")
+        for rows, want in (((done,), False), ((done, row("user", "go on")), True), ((done, *self.run_in_background(1, "a")), True),
+                           ((done, row("user", [dict(type="text", text="[Request interrupted by user]")])), False),
+                           ((done, row("user", "<command-name>/exit</command-name>")), False)):
+            self.assertEqual(tr.cut(self.lines(*rows), 0)["cut"], want, rows[-1][:120])
+
+    def test_only_background_work_that_still_ran_is_named(self):
+        old = self.run_in_background(1, "of an older process", "2026-12-30T05:00:00Z")
+        note = json.dumps(dict(type="attachment", attachment=dict(prompt="<task-notification>\\n<task-id>b2</task-id>")))
+        path = self.lines(*old, *self.run_in_background(2, "ended"), note, *self.run_in_background(3, "the slow\nsuite"))
+        since = dt.datetime(2026, 12, 31, tzinfo=dt.timezone.utc).timestamp()
+        self.assertEqual(tr.cut(path, since)["shells"], ["the slow suite"])
+
+    def said(self, labels, listed=(), rows=(), argv=()):
+        self.lines(*rows or [row("assistant", [dict(type="text", text="Done.")], stop_reason="end_turn")])
+        info = dict(address="t1", labels=labels, cwd=str(self.tmp), argv=list(argv))
+        with mock.patch.object(sr, "detail", return_value=info), mock.patch.object(sr, "transcript", return_value=self.chat), \
+                mock.patch.object(sr, "left_alone", return_value=self.away), \
+                mock.patch.object(sr, "hc", return_value=mock.Mock(stdout=json.dumps(dict(terminals=list(listed))))):
+            return tr.on_return("t1", "c1", 0)
+    away = ""
+
+    def test_a_chat_goes_on_by_itself_only_when_something_was_open(self):
+        lead, stopped = dict(role="sub-orchestrator"), dict(address="t5", name="build", parent="t1", state="finished", reason="stopped_by_restart")
+        self.assertEqual(self.said(lead), "", "it rested before, so it rests again")
+        self.assertIn("t5 build", self.said(lead, [stopped, dict(stopped, address="t6", parent="t2"), dict(stopped, address="t7", reason="killed")]))
+        (self.tmp / "notes").mkdir()
+        (self.tmp / "notes/p.md").write_text("role: reviewer\nmachine: box\naddress: t5\nchat: c5\n")
+        self.assertEqual(self.said(lead, [stopped]), "", "a lead that ended with it starts by itself")
+        self.assertNotRegex(self.said(lead, [dict(stopped, address="t9"), dict(stopped, address="t6", parent="t2"), dict(stopped, address="t7", reason="killed")]), "t6|t7")
+        cut = [row("user", "go on")]
+        self.assertIn("in the middle of a turn", self.said(lead, rows=cut))
+        self.assertNotIn("\n", self.said(lead, rows=cut))
+        self.assertTrue(self.said({}, rows=cut, argv=["env", "AGENT_DELEGATED_WORKER=1"]), "a worker goes on too")
+        self.assertEqual(self.said({}, rows=cut), "", "his own chat waits for him")
+        self.away = "asleep by his order"
+        self.assertEqual(self.said(lead, rows=cut), "")
+
+    def test_nothing_that_fails_keeps_the_chat_from_starting(self):
+        with mock.patch.object(tr, "turn", side_effect=OSError), mock.patch.object(os, "execvp") as start:
+            tr.back("1", ["claude-launch.py", "--resume", "c1"])
+        start.assert_called_once_with("claude-launch.py", ["claude-launch.py", "--resume", "c1"])
+        with mock.patch.object(tr, "turn"), mock.patch.object(tr, "on_return", return_value="go on"), mock.patch.object(os, "execvp") as start:
+            tr.back("1", ["claude-launch.py", "--resume", "c1"])
+        self.assertEqual(start.call_args[0][1][-2:], ["c1", "go on"])
+
+    def test_a_second_stop_while_it_waits_for_its_turn_brings_it_back_too(self):
+        """Herdr uses a command once. 31 Dec 2026, a second stop 10 s after the first: every chat that still waited stood at a bare shell."""
+        top, tty = pty.openpty()
+        got = []
+        with mock.patch.dict(os.environ, OSC7577_TOKEN="k"), mock.patch.object(tr, "TTY", os.ttyname(tty)), mock.patch.object(os, "execvp"), \
+                mock.patch.object(tr, "on_return", return_value=""), \
+                mock.patch.object(tr, "turn", side_effect=lambda: got.append(os.read(top, 9999) if select.select([top], [], [], 0)[0] else b"")):
+            tr.back("17", ["claude-launch.py", "--resume", "c1"])
+        os.close(top), os.close(tty)
+        self.assertTrue(got[0].startswith(b"\x1b]7577;pid=%d:" % os.getpid()), got)
+        words = [base64.b64decode(w).decode() for w in re.search(rb"argv=([^:]*)", got[0])[1].split(b",")]
+        self.assertEqual(words[1:], ["back", "17", "claude-launch.py", "--resume", "c1"], "with the time of the first stop: what that one cut is still told")
+
+    def test_chats_start_one_after_the_other(self):
+        with mock.patch.object(tr, "SPACING_S", 0.4):
+            began, ends = time.time(), []
+            all_ = [threading.Thread(target=lambda: (tr.turn(), ends.append(time.time()))) for _ in range(3)]
+            [t.start() for t in all_], [t.join() for t in all_]
+        ends.sort()
+        self.assertGreaterEqual(ends[2] - began, 0.7)
+        self.assertGreaterEqual(ends[1] - ends[0], 0.3)
+
+    def test_the_page_names_the_lead_and_no_word_of_the_chat(self):
+        note = self.tmp / "resume-rotate-t1.md"
+        note.write_text("first line of the note\n" + "x" * 90 + "\n" + "the next step\n" * 600)
+        self.lines(row("user", "his secret wish"), row("assistant", [dict(type="tool_use", id="u", name="Write", input=dict(file_path=str(note)))]))
+        info = dict(address="t1", labels=dict(role="sub-orchestrator", area="shop", profile="acme"))
+        with mock.patch.object(sr, "transcript", return_value=self.chat):
+            self.assertTrue(tr.write_page(info, "c1", str(self.tmp), ["claude-launch.py", "--resume", "c1"]))
+            page = tr.page_path(info)
+            text, head = page.read_text(), tr.head_of(page.read_text())
+            self.assertEqual((page.name, head["machine"], head["address"], head["chat"], head["note"]), ("acme-sub-orchestrator-shop.md", "box", "t1", "c1", str(note)))
+            self.assertEqual(json.loads(head["command"])[-1], "c1")
+            self.assertNotIn("wish", text)
+            self.assertTrue("the next step" in text and "first line" not in text and len(text) < tr.NOTE_END + 1000)
+            self.assertFalse(tr.write_page(info, "c1", str(self.tmp), ["claude-launch.py", "--resume", "c1"]), "nothing new, so nothing is sent")
+
+    def test_only_a_lead_the_restart_ended_is_missing(self):
+        notes = self.tmp / "notes"
+        notes.mkdir()
+        for n, more in enumerate(("", "", "", "moved: t9 on two\n", "")):
+            (notes / f"{n}.md").write_text(f"{more}role: reviewer\nmachine: {'other' if n == 4 else 'box'}\naddress: t{n}\nchat: c{n}\n\nend: of the note")
+        ended = dict(state="finished", reason="stopped_by_restart")
+        listed = [dict(ended, address="t0"), dict(ended, address="t1", reason="killed"), dict(address="t2", state="live"), dict(ended, address="t3"), dict(ended, address="t4")]
+        self.assertEqual([h["chat"] for h, _ in tr.missing(sorted(notes.glob("*.md")), listed, "box")], ["c0"])
+
+    def test_two_passes_at_once_start_a_missing_lead_once(self):
+        """Several chats return in the same second. The page still names the old terminal until the new chat has written its own."""
+        started = []
+
+        def hc(*args, **_):
+            if args[0] == "run":
+                time.sleep(0.3)
+                started.append(args)
+                return mock.Mock(stdout=json.dumps(dict(address="t8")))
+            return mock.Mock(stdout="{}")
+        head = dict(role="reviewer", chat="c1", folder="/", command='["claude-launch.py", "--resume", "c1"]')
+        with mock.patch.object(tr, "missing", return_value=[(head, dict(address="t1", name="lead"))]), mock.patch.object(tr, "tell_moved"), \
+                mock.patch.object(tr, "links", return_value=[]), mock.patch.object(tr, "open_chat", return_value=False), \
+                mock.patch.object(sr, "left_alone", return_value=""), mock.patch.object(sr, "detail", return_value={}), mock.patch.object(sr, "hc", side_effect=hc), \
+                mock.patch("agent_roles.find", side_effect=lambda *a, **k: dict(address="t8") if started else None), mock.patch("agent_roles.repoint"), \
+                mock.patch("item_sync.on_for", return_value=[]):
+            both = [threading.Thread(target=lambda: tr.after_start((0, 0), 0)) for _ in range(2)]
+            [t.start() for t in both], [t.join() for t in both]
+        self.assertEqual([a[-3:] for a in started], [("claude-launch.py", "--resume", "c1")])
+
+    def test_a_chat_that_is_open_is_never_started_again(self):
+        old, head = dict(address="t1", parent="t0", name="lead"), dict(role="reviewer", chat="c1", folder="/", command="[]")
+        for live, open_ in (({"address": "t2"}, False), (None, True)):
+            with mock.patch("agent_roles.find", return_value=live), mock.patch.object(tr, "open_chat", return_value=open_), \
+                    mock.patch.object(sr, "detail", return_value={}), mock.patch.object(sr, "hc", side_effect=AssertionError):
+                self.assertEqual(tr.start_lead(head, old), "")
+
+    def test_one_pass_for_each_start_of_herdr(self):
+        said = dict(core=dict(id="k"), pid=5, uptime_ms=1000)
+        with mock.patch.object(sr, "hc", side_effect=lambda *a, **k: mock.Mock(stdout=json.dumps(said))), mock.patch.object(tr.subprocess, "Popen") as run:
+            self.assertEqual([tr.first_after_start(), tr.first_after_start()], [True, False])
+            said["pid"] = 6
+            self.assertTrue(tr.first_after_start())
+        self.assertEqual(run.call_count, 2)
+
+    def test_a_lost_login_is_asked_again_in_a_terminal_of_its_own(self):
+        calls = []
+
+        def hc(*args, **_):
+            calls.append(args)
+            return mock.Mock(stdout=json.dumps(dict(machines=[dict(name="up", state="connected"), dict(name="lost", state="needs_login"), dict(name="asleep", state="needs_login")])))
+        with mock.patch.object(sr, "hc", side_effect=hc), mock.patch.object(sr, "left_alone", side_effect=lambda m=None: "asleep" if m == "asleep" else ""):
+            self.assertEqual(tr.links(), ["lost"])
+        self.assertEqual([c[-4:] for c in calls[1:]], [("hc", "machine", "login", "lost")])
 
 
 if __name__ == "__main__":

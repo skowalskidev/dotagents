@@ -33,6 +33,7 @@ SCHEDULED_TASKS_NOW (ISO local time) overrides the clock for tests.
 
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
@@ -40,6 +41,7 @@ import re
 import select
 import subprocess
 import sys
+import threading
 import tempfile
 import time
 import uuid
@@ -704,6 +706,61 @@ def lost_messages(root, sid):
     return ()
 
 
+def relay_on_mark(alive=lambda: True, popen=subprocess.Popen, run=subprocess.run, clock=time.monotonic):
+    """A text that did not get through is marked on its sender's terminal, and `hc events` names each new mark of every machine at once: the
+    hand-over runs then, and again while a text waits for its reader. The mark only wakes it; the text is read where it lies, and the
+    five-minute reading finds what a broken line missed."""
+    import worker_liveness as wl
+    events, line, seen, due = None, b'', {}, None
+    try:
+        while alive():
+            if events is None:
+                events = popen(['hc','events','--json','--label',wl.LOST+'=1'],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL)
+            if select.select([events.stdout],[],[],60 if due is None else min(60,max(0,due-clock())))[0]:
+                chunk = os.read(events.stdout.fileno(),1<<16)
+                if not chunk:  # Herdr restarted: a new line, whose first answer lists every mark
+                    events.kill()
+                    events.wait()
+                    events, line = None, b''
+                    time.sleep(5)
+                    continue
+                *whole, line = (line+chunk).split(b'\n')
+                for told in map(json.loads,filter(None,whole)):
+                    event = told.get('params') or {}
+                    marks = [(t.get('address'),t.get('labels') or {}) for t in told.get('terminals') or ()]
+                    if event.get('type')=='labels':
+                        marks.append((event.get('terminal'),(event.get('data') or {}).get('labels') or {}))
+                    for address, labels in marks:
+                        if labels.get(wl.LOST)=='1' and seen.get(address)!=(mark:=labels.get(wl.LOST_AT)):
+                            seen[address], due = mark, clock()
+            if due is not None and clock()>=due:
+                out = run([sys.executable,str(Path(__file__).with_name('session-reaper.py')),'relay-lost'],stdin=subprocess.DEVNULL,
+                          capture_output=True,text=True,timeout=300).stdout
+                again = 10 if '"skipped"' in out else json.loads(out or '{}').get('again_s')
+                due = again and clock()+again
+    finally:
+        if events:
+            events.kill()
+
+
+def keep_relaying(alive):
+    while alive():
+        try:
+            relay_on_mark(alive)
+        except (OSError,ValueError,AttributeError,subprocess.SubprocessError):
+            time.sleep(30)  # the five-minute reading goes on meanwhile
+
+
+def newer_code(since):
+    """A file this program runs has changed after `since`, and is no longer being written."""
+    here, changed = Path(__file__).parent, []
+    for path in {getattr(m,'__file__',None) for m in list(sys.modules.values())}:
+        if path and Path(path).parent==here:
+            with contextlib.suppress(OSError):  # away for a moment while a landing writes it
+                changed.append(Path(path).stat().st_mtime)
+    return since < max(changed,default=0) < time.time()-10
+
+
 def fleet_command(cmd, root, sid):
     import machine_allocator as alloc
     import prompt_hook
@@ -775,7 +832,7 @@ def fleet_command(cmd, root, sid):
             except (OSError,ValueError,KeyError,TypeError,AttributeError,subprocess.SubprocessError) as exc:
                 print(json.dumps(dict(part=part,result='unknown',reason=type(exc).__name__)),flush=True)
         return 0
-    fd = prompt_hook._locked(directory.parent/'observation-run.lock')
+    began, fd = time.time(), prompt_hook._locked(directory.parent/'observation-run.lock')
     if fd is None:
         return 0
     state.update(started=True,epoch=time.time(),lease_s=2*state['interval_s']+state['grace_s'])
@@ -792,7 +849,7 @@ def fleet_command(cmd, root, sid):
             # Herdr kills this non-outliving child on parent exit. Check again in the bounded
             # sampler subprocess before every native read; an unavailable metadata read is
             # unknown for that tick, not a reason to leave a still-live owner blind forever.
-            return subscribed()
+            return subscribed() and not newer_code(began)
         def wait_or_event(delay):
             events = directory/'observation-events'
             pending = [p for p in events.glob('*') if re.fullmatch(r'[0-9a-f]{64}',p.name)][:128]
@@ -803,13 +860,22 @@ def fleet_command(cmd, root, sid):
                 return
             if select.select([wake],[],[],delay)[0]:
                 os.read(wake,4096)
+        over = threading.Event()
+        relay = threading.Thread(target=keep_relaying,args=(lambda: subscribed() and not over.is_set(),),daemon=True)
+        relay.start()
         try:
             scheduled_slots(state['epoch'],state['interval_s'],alive,
                             lambda due: fleet_tick(root,sid,state,due), sleep=wait_or_event)
+            again = subscribed()  # it only stopped for the code that landed meanwhile
+            if again:
+                over.set()
+                relay.join(330)  # what it hands over now goes out first
         finally:
             os.close(wake)
     finally:
         os.close(fd)
+    if again:
+        os.execv(sys.executable,[sys.executable,*sys.argv])
     return 0
 
 

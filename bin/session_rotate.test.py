@@ -41,6 +41,8 @@ d['calls'].append(args)
 def term(a): return next(t for t in d['terminals'] if t['address'] == a)
 def save(): json.dump(d, open(state, 'w'))
 def touch(t, status):
+    if t.get('silent') and not t.get('renewed'):
+        return  # Herdr shows no state for it
     t['status'], t['status_ms'], t['turn'] = status, int(time.time() * 1000) + 5, t.get('turn', 0) + 1
 cmd = args[0]
 if cmd == 'ls':
@@ -318,6 +320,43 @@ def test_orchestrator_rotates_in_place_on_the_same_session():
     check('do not push' in texts[0] and 'push all' not in texts[0], 'checkpoint asks for no push')
 
 
+def test_a_chat_without_a_state_rotates_too():
+    """31 Dec 2026: after a restart of the Mac three chats stood without a status, and rotate, the way to repair that, refused each of them:
+    'not a live Claude Code or Codex terminal'. restart-all did find them."""
+    tmp, _ = setup(silent=True)
+    state = json.loads((tmp / 'state.json').read_text())
+    state['terminals'][0].update(agent=None, status=None)
+    (tmp / 'state.json').write_text(json.dumps(state))
+    r, state = run(tmp, 'rotate', 't1', *fast())
+    texts = sent(state, 't1')
+    check(r.returncode == 0 and [t.split()[0] for t in texts] == ['[from', '/exit', 'clear', '[from'],
+          'its own answer says it is at rest, and nothing is typed whose end nobody would see: %s %s' % (r.stdout, [t[:20] for t in texts]))
+    state['terminals'][0].update(ack='none', renewed=False, status=None)
+    (tmp / 'state.json').write_text(json.dumps(dict(state, calls=[])))
+    (tmp / 'agents/state/quota/rotations.jsonl').unlink(missing_ok=True)
+    r, state = run(tmp, 'rotate', 't1', '--ack-wait', '2', '--step-wait', '2', '--pickup-wait', '2')
+    check(r.returncode == 1 and not any(t.startswith(('/exit', 'clear')) for t in sent(state, 't1')), 'without an answer it is left running')
+
+
+def test_a_worker_keeps_its_settings_over_two_restarts():
+    """After a restart Herdr's record of its terminal is a shell: the second one would have brought a worker back as a chat of his."""
+    import session_rotate as rot
+    launcher, given = str(ENGINE.parent / 'claude-launch.py'), ['AGENT_DELEGATED_WORKER=1', 'AGENT_WORKER_ROLE=build']
+    first = rot.launch_parts({'argv': ['env', *given, launcher, 'a brief']}, {})
+    again = rot.launch_parts({'argv': ['/bin/bash'], 'labels': {rot.ENV_LABEL: json.dumps(first[0])}, 'foreground': {'argv': ['/x/claude', '--resume', 'w']}}, {})
+    check(first[0] == given and again[0] == given, 'the settings are gone: %s %s' % (first, again))
+
+
+def test_the_brief_names_what_a_restart_of_the_machine_cut():
+    import session_rotate as rot
+    said = rot.restart_brief({'labels': {'role': 'orchestrator'}}, before=dict(cut=True, helpers=[], timers=[], shells=['the slow suite'], ended=['t9 build']),
+                             why='This machine restarted. ')
+    check(said.startswith('[from session-rotate] This machine restarted. ') and 'the slow suite' in said and 't9 build' in said and '\n' not in said,
+          'one line, no order of the human named: ' + said[:200])
+    many = rot.lost(dict(shells=['s%d' % n for n in range(20)]))
+    check('s7' in many and 's8' not in many and '12 more' in many, 'a long list is cut and says so')
+
+
 def test_a_dropped_relaunch_is_typed_once_more():
     tmp, _ = setup(drops_one=True)
     r, state = run(tmp, 'rotate', 't1', '--ack-wait', '30', '--step-wait', '3', '--pickup-wait', '30')
@@ -505,8 +544,8 @@ def test_restart_all_covers_every_machine_in_place():
           'a session resumes on the login folder it was found in: ' + typed['t17n'][:200])
     check('PROFILE=a' in typed['box/t9'] and 'FIRST_TASK' not in typed['box/t9'] and '/r/claude-launch.py' in typed['box/t9'],
           'a remote worker keeps its own environment and launcher: ' + typed['box/t9'][:200])
-    check(by['t17n']['stopped'] and by['t17n']['at_stop'] == {'status': 'idle', 'keep': True} and not by['t17n']['keep'],
-          'a working hc run worker rests, is kept, killed, revived, then unkept: %s' % by['t17n'].get('at_stop'))
+    check(by['t17n']['stopped'] and by['t17n']['at_stop'] == {'status': 'idle', 'keep': True} and by['t17n']['keep'],
+          'a working hc run worker rests, is kept, killed, revived, and stays kept for the next restart of its machine: %s' % by['t17n'].get('at_stop'))
     check(by['t1']['stopped'] is False, 'a shell-hosted agent gets a plain signal, its shell stays')
     stops = [q['session'] for _, q in state['probes'] if q['mode'] == 'stop']
     check(stops[-1] == SESSION and len(stops) == 5, 'the Orchestrator goes last: %s' % stops)
@@ -673,7 +712,7 @@ def test_a_stop_whose_answer_is_lost_is_never_called_left_running():
         tmp, _ = setup()
         fleet_state(tmp, cut=4)     # the link is back while the second try waits
         r, state, by = restart(tmp, '--foreground', '--only', 't17n')
-        check(r.returncode == 0 and '| OK |' in r.stdout and not by['t17n'].get('keep') and by['t17n']['fg'] != ['/bin/zsh'],
+        check(r.returncode == 0 and '| OK |' in r.stdout and by['t17n'].get('keep') and by['t17n']['fg'] != ['/bin/zsh'],
               'a stopped worker is relaunched although the second stop is refused: ' + r.stdout)
         tmp, _ = setup()
         fleet_state(tmp, cut=9999)  # the link stays down
@@ -683,7 +722,7 @@ def test_a_stop_whose_answer_is_lost_is_never_called_left_running():
         by['t17n'].update(blind_until=0, cut=0)
         (tmp / 'state.json').write_text(json.dumps(state))
         r, state, by = restart(tmp, '--foreground', '--only', 't17n')
-        check(r.returncode == 0 and '| finish |' in r.stdout and not by['t17n'].get('keep'), 'a rerun finishes it: ' + r.stdout)
+        check(r.returncode == 0 and '| finish |' in r.stdout and by['t17n'].get('keep'), 'a rerun finishes it: ' + r.stdout)
     finally:
         del os.environ['SESSION_ROTATE_SHELL_WAIT_S']
 
@@ -694,20 +733,22 @@ def test_an_error_after_the_relaunch_never_says_it_did_not_happen():
 
     def fake_hc(*args, **kw):
         calls.append(args)
-        if args[:1] == ('keep',) and '--off' in args and len([c for c in calls if '--off' in c]) == 1:
-            raise OSError('link lost')
         return subprocess.CompletedProcess(args, 0, '', '')
+
+    def fake_probe(*args, mode='', **kw):
+        if mode == 'verify':
+            raise OSError('link lost')
+        return {'now': 1.0, 'size': 1}
     info = dict(address='t5', state='live', created_ms=3, pid=9, foreground={'argv': ['claude']}, argv=[], status={'state': 'working'})
     shell = dict(info, foreground={'argv': ['/bin/zsh']})
     seen = iter([info, info, shell, shell])
     target = dict(address='t5', name='w', machine=None, last={}, role='', method='worker', session='s1', busy=False, pid=7,
                   keep=False, installed='')
     with patch.multiple(s, hc=fake_hc, detail=lambda a: next(seen, info), quiesce=lambda *a: '', record=lambda **k: None,
-                        type_relaunch=lambda *a: True, probe=lambda *a, **k: {'now': 1.0, 'size': 1}):
+                        type_relaunch=lambda *a: True, probe=fake_probe):
         row = s.restart_one(target)
     check(row['verdict'] == 'FAILED' and 'link lost' in row['why'] and 'command' not in row, 'named as an error: %s' % row)
-    check(not [c for c in calls if c[0] == 'send'] and calls[-1] == ('keep', 't5', '--off'),
-          'the restarted session is told nothing and its keep mark is retried: %s' % calls)
+    check([c for c in calls if c[0] != 'read'] == [('keep', 't5')], 'the restarted session is told nothing and stays kept: %s' % calls)
 
 
 def test_a_restart_never_loosens_a_restricted_session():
@@ -2020,7 +2061,8 @@ def main() -> int:
              test_a_restart_that_does_not_happen_sends_the_agent_back_to_work,
              test_a_restart_never_loosens_a_restricted_session,
              test_a_rotation_left_at_its_shell_is_finished_on_the_right_home,
-             test_orchestrator_rotates_in_place_on_the_same_session, test_a_dropped_relaunch_is_typed_once_more,
+             test_orchestrator_rotates_in_place_on_the_same_session, test_a_chat_without_a_state_rotates_too,
+             test_a_worker_keeps_its_settings_over_two_restarts, test_the_brief_names_what_a_restart_of_the_machine_cut, test_a_dropped_relaunch_is_typed_once_more,
              test_codex_agent_resumes_its_thread, test_a_swallowed_first_message_is_sent_once_more_only_into_an_empty_prompt,
              test_deferral_leaves_the_agent_running, test_a_stale_or_missing_ack_never_counts,
              test_hung_exit_stops_without_killing_or_typing, test_busy_or_interrupted_agent_never_gets_exit,

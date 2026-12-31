@@ -1,28 +1,103 @@
 #!/usr/bin/env python3
-"""Tell the terminal how to bring this chat back after a restart of the machine.
+"""After a restart of the machine or of Herdr each chat comes back by itself: same tab, same address, same conversation, and at work again.
 
-Herdr keeps a tab over a restart but starts only a bare shell in it, unless the program inside reported a resume command with the Program
-Resume Protocol (OSC 7577). Claude Code does not send it yet (https://github.com/anthropics/claude-code/issues/112408) and Codex leaves it out
-on a second login folder (https://github.com/openai/codex/issues/69890). Remove this file when both do.
+Herdr recovers a kept terminal (`hc run --keep`, `hc keep`) in place with the command its program reported by the Program Resume Protocol
+(OSC 7577), else as a bare shell. Claude Code does not report one yet (https://github.com/anthropics/claude-code/issues/112408) and Codex
+leaves it out on a second login folder (https://github.com/openai/codex/issues/69890). When both do, report() goes.
 
-Runs as an async SessionStart hook: reads the hook's JSON on stdin and writes one frame to the agent's own terminal. The command is the one
-bin/session_rotate.py restarts a chat with: the same login folder, launcher, flags and chat id, never the first prompt.
-An error here never reaches the chat. Test: bin/tab_resume.test.py.
+  tab_resume.py                          the async SessionStart hook: it reports the command, keeps the terminal of a role and writes its page;
+                                         the first one after a start of Herdr also starts `pass`
+  tab_resume.py back <since> <command>   what Herdr runs then: it takes its turn, adds one line on what the stop cut, and starts the chat
+  tab_resume.py pass                     once for each start of Herdr, over after some minutes: it logs the servers in again and starts a
+                                         lead that did not come back
+  tab_resume.py page                     write the page of this terminal's lead again, after it saved its return note
+
+The page of a lead, resume-notes/<profile>-<role>-<area>.md, says who leads, where and in which chat, and holds the end of its return note.
+bin/item_sync.py shares it like every page there, so the lead can go on elsewhere (`agent_roles.py start <role> --from-page`) when its machine stays away.
+An error here never reaches the chat. Test: bin/tab_resume.test.py. How it fits together: references/agent-hosts.md § After a restart.
 """
 import base64
+import contextlib
+import datetime as dt
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import select
 import subprocess
 import sys
+import termios
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
 FRAME_MAX = 8192  # herdr-core drops a longer one
 ARGS_MAX = 64
+ASK = b"\x1b]7501;?\x1b\\\x1b[c"  # may a program show its status here, and a question every terminal answers, so that no answer is one too
+PROMPT_S, WAIT_S, UNKNOWN_S = 1.0, 60, 5
+TTY = "/dev/tty"
+SPACING_S = 5
+LINKS_S, LEADS_AFTER_S = (0, 5, 10, 20, 40, 80, 145), 15
+NOTE_END = 6000
+CLAUDE = re.compile(r"claude|\d+\.\d+\.\d+")  # the name of its process: Linux takes it from the file, which is named after the version
+RETURN_NOTE = re.compile(r"[\w./~-]*resume-rotate[\w.-]*\.md")
+STARTED = re.compile(r"in background with ID: ([\w-]+)|moved to the background \(ID: ([\w-]+)\)|^Monitor started \(task ([\w-]+)")
+ENDED = re.compile(r"<task-id>([\w-]+)</task-id>")
 
 
+# ------------------------------------------------------------------ before a start: wait until the terminal answers at once
+def wait_for_terminal(limit=WAIT_S, path=TTY):
+    """Seconds waited until the terminal answered at once, None where nobody has to. Claude Code asks it one time, at its start, whether it
+    may show its status, and gives up after some seconds: a chat that started while Herdr was still busy stood without a status, and so
+    outside the list of agents, until its next start (31 Dec 2026)."""
+    if not os.environ.get("HC_TERMINAL_ID"):
+        return None
+    try:
+        tty = os.open(path, os.O_RDWR | os.O_NOCTTY)
+    except OSError:
+        return None
+    began = time.monotonic()
+    try:
+        if os.tcgetpgrp(tty) != os.getpgrp():
+            return None
+        was = termios.tcgetattr(tty)
+        raw = [*was[:3], was[3] & ~(termios.ICANON | termios.ECHO), *was[4:]]
+        termios.tcsetattr(tty, termios.TCSANOW, raw)
+        try:
+            speaks = False
+            while (left := began + limit - time.monotonic()) > 0:
+                asked = time.monotonic()
+                os.write(tty, ASK)
+                answer = _answer(tty, left)
+                speaks = speaks or b"]7501;" in answer
+                if b"]7501;" in answer and time.monotonic() - asked < PROMPT_S:
+                    break
+                if not speaks and time.monotonic() - began > UNKNOWN_S:
+                    break  # a terminal without this report
+                time.sleep(0.3)
+                while select.select([tty], [], [], 0)[0] and os.read(tty, 4096):
+                    pass  # an answer that came late is not one to the next question
+        finally:
+            termios.tcsetattr(tty, termios.TCSANOW, was)
+    except (OSError, termios.error):
+        pass
+    finally:
+        os.close(tty)
+    return round(time.monotonic() - began, 1)
+
+
+def _answer(tty, left):
+    """What came until the second question was answered, which every terminal does."""
+    got, end = b"", time.monotonic() + left
+    while not re.search(rb"\x1b\[\?[\d;]*c", got) and (rest := end - time.monotonic()) > 0:
+        if select.select([tty], [], [], rest)[0]:
+            got += os.read(tty, 4096)
+    return got
+
+
+# ------------------------------------------------------------------ the report to the terminal
 def frame(argv, cwd, pid, token, now):
     """The report as bytes, or None for a command that Herdr would drop."""
     def coded(text):
@@ -32,6 +107,18 @@ def frame(argv, cwd, pid, token, now):
     body = f"pid={pid}:time={int(now)}:argv={','.join(map(coded, argv))}:cwd={coded(cwd)}"
     made = f"\x1b]7577;{body}:mac={hashlib.sha256(f'{body}:{token}'.encode()).hexdigest()}\x07".encode()
     return made if len(made) < FRAME_MAX else None
+
+
+def tell(since, argv, cwd, pid, tty, token):
+    """Report the way back to Herdr, False for a command it would drop."""
+    made = frame([str(HERE / "tab_resume.py"), "back", str(since), *argv], cwd, pid, token, time.time())
+    if made:
+        out = os.open(tty, os.O_WRONLY | os.O_NOCTTY)
+        try:
+            os.write(out, made)
+        finally:
+            os.close(out)
+    return bool(made)
 
 
 def seen(pid):
@@ -48,38 +135,358 @@ def agent_of(pid, look=seen):
         got = look(pid)
         if not got or pid <= 1:
             break
-        if got[2].strip().startswith("claude"):
+        if CLAUDE.match(got[2].strip()):
             found.append((pid, got[1]))
         pid = int(got[0])
     return (found[0][0], "/dev/" + found[0][1]) if len(found) == 1 and found[0][1].strip("?") else None
 
 
-def command(payload, address):
+def command(payload, info):
+    """What starts this chat again: the command bin/session_rotate.py restarts it with, so the same login folder, launcher, flags and chat id
+    and never its first prompt."""
     import session_rotate as sr
-    home = os.environ.get("CLAUDE_CONFIG_DIR") or ""
-    made = sr.relaunch_argv(sr.detail(address), "claude-code", payload["session_id"], home=home)
+    made = sr.relaunch_argv(info, "claude-code", payload["session_id"], home=os.environ.get("CLAUDE_CONFIG_DIR") or "")
     return [str(Path(a).expanduser()) if a.startswith("~/") else a for a in made]
 
 
 def report(payload, now=None):
-    token, address = os.environ.get("OSC7577_TOKEN"), os.environ.get("HC_TERMINAL_ID")
+    token, address, now = os.environ.get("OSC7577_TOKEN"), os.environ.get("HC_TERMINAL_ID"), now or time.time()
     if not (token and address and payload.get("session_id")) or os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk"):
         return ""  # not in a Herdr tab
     agent = agent_of(os.getppid())
     if not agent:
         return ""
-    made = frame(command(payload, address), payload.get("cwd") or os.getcwd(), agent[0], token, now or time.time())
-    if not made:
-        return "the command is too long"
-    out = os.open(agent[1], os.O_WRONLY | os.O_NOCTTY)
+    import session_rotate as sr
+    info = sr.detail(address)
+    given = sr.launch_parts(info, {})[0]
+    if given and sr.ENV_LABEL not in (info.get("labels") or {}):  # after a return Herdr knows only the shell the chat runs in
+        sr.hc("label", address, f"{sr.ENV_LABEL}={json.dumps(given)}")
+    argv, cwd = command(payload, info), payload.get("cwd") or os.getcwd()
+    made = tell(int(now), argv, cwd, *agent, token)
+    if leads(info):
+        if not info.get("keep"):
+            sr.hc("keep", address)  # one that was started by hand
+        write_page(info, payload["session_id"], cwd, argv)
+    first_after_start()
+    return "reported" if made else "the command is too long"
+
+
+# ------------------------------------------------------------------ what the stop cut
+def leads(info):
+    """The Orchestrator, the Reviewer or a lead of an area."""
+    return (info.get("labels") or {}).get("role") in ("orchestrator", "reviewer", "sub-orchestrator")
+
+
+def works(info):
+    return "AGENT_DELEGATED_WORKER=1" in (info.get("argv") or []) or bool((info.get("labels") or {}).get("launch_id"))
+
+
+def turn():
+    """Wait for this chat's turn: a machine that just came up gets a chat every few seconds and not all of them in one."""
+    with alone("tab-turn") as lock:
+        with contextlib.suppress(ValueError):
+            rest = float(lock.read() or 0) + SPACING_S - time.time()
+            time.sleep(rest if 0 < rest <= SPACING_S else 0)
+        write_over(lock, str(time.time()))
+
+
+def cut(path, since):
+    """{cut, shells}: whether the last turn was still running, and the background commands and watches started since then that had not ended."""
+    rests, asked, open_ = True, {}, {}
+    with open(path, encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            for done in ENDED.findall(line) if "<task-id>" in line else ():
+                open_.pop(done, None)
+            try:
+                row = json.loads(line)
+                at = dt.datetime.fromisoformat(row["timestamp"].replace("Z", "+00:00")).timestamp()
+                message = row["message"]
+                parts = message["content"]
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+            if row.get("isSidechain") or row.get("isMeta") or row.get("type") not in ("user", "assistant"):
+                continue
+            parts = parts if isinstance(parts, list) else [dict(type="text", text=str(parts))]
+            text = " ".join(str(p.get("text") or "") for p in parts if isinstance(p, dict))
+            rests = (message.get("stop_reason") in ("end_turn", "stop_sequence") if row["type"] == "assistant"
+                     else text.startswith(("[Request interrupted", "<local-command", "<command-name>")))
+            for part in parts:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") == "tool_use":
+                    asked[part["id"]] = part.get("input") or {}
+                    if part.get("name") in ("TaskStop", "KillShell"):
+                        open_.pop(str(asked[part["id"]].get("task_id") or asked[part["id"]].get("shell_id")), None)
+                elif part.get("type") == "tool_result" and at >= since:
+                    said = part.get("content")
+                    said = said if isinstance(said, str) else " ".join(str(p.get("text") or "") for p in said or [] if isinstance(p, dict))
+                    if got := STARTED.search(said[:400]):
+                        given = asked.get(part.get("tool_use_id")) or {}
+                        open_[next(filter(None, got.groups()))] = _plain(given.get("description") or given.get("command") or "no title")
+    return dict(cut=not rests, shells=list(open_.values()))
+
+
+def _plain(text, size=60):
+    return " ".join(re.sub(r"[^\w .,:/#-]", " ", str(text)).split())[:size]
+
+
+def all_terminals():
+    import session_rotate as sr
+    return json.loads(sr.hc("ls", "--all", "--json", timeout=20).stdout or "{}").get("terminals", [])
+
+
+def ended_with_it(address, listed, back_soon=()):
+    """The terminals this chat had started that ended with the stop, without the leads that `pass` starts again."""
+    return [f"{t['address']} {t.get('name') or ''}".strip() for t in listed
+            if t.get("parent") == address and t.get("state") == "finished" and t.get("reason") == "stopped_by_restart" and t["address"] not in back_soon]
+
+
+def on_return(address, session, since):
+    """The one line a lead or a worker returns with, "" when nothing was open: it then rests as it did before."""
+    import record_sync
+    import scheduled_tasks
+    import session_park
+    import session_rotate as sr
+    info, path = sr.detail(address), sr.transcript(session)
+    if not (leads(info) or works(info)) or not path or sr.left_alone():
+        return ""
+    cwd = (info.get("foreground") or {}).get("cwd") or info.get("cwd") or ""
+    listed = all_terminals()
+    back_soon = [old["address"] for _, old in missing(sorted(session_park.notes_dir().glob("*.md")), listed, record_sync.me())]
+    stopped = dt.datetime.fromtimestamp(path.stat().st_mtime)
+    open_ = dict(cut(path, since), helpers=sr.open_helpers(path, since, cwd), ended=ended_with_it(address, listed, back_soon),
+                 timers=[t for t in session_park.pending_timers([path], stopped) if t.startswith("wakes ")])
+    crons = [t for t in scheduled_tasks.load(Path(cwd)) if t.get("session") == session and t.get("status") == "pending"]
+    if not any(open_.values()) and not crons:
+        return ""
+    page = page_path(info)
+    return sr.restart_brief(info, note=str(page) if leads(info) and page.is_file() else "", before=open_,
+                            why="This machine or Herdr restarted and brought this chat back by itself%s. " % (
+                                "; it stopped in the middle of a turn" if open_["cut"] else ""))
+
+
+def back(since, argv):
+    """Start the chat. Whatever fails before costs only the line or the turn, never the start."""
+    began, said = time.monotonic(), ""
+    with contextlib.suppress(Exception):  # Herdr uses a command once, and a second stop may come before the chat reports its own
+        tell(since, argv, os.getcwd(), os.getpid(), TTY, os.environ["OSC7577_TOKEN"])
     try:
-        os.write(out, made)
-    finally:
-        os.close(out)
-    return "reported"
+        turn()
+        said = on_return(os.environ.get("HC_TERMINAL_ID", ""), argv[argv.index("--resume") + 1], float(since))
+        how = "told" if said else "at rest"
+    except Exception as why:  # noqa: BLE001
+        how = type(why).__name__
+    with contextlib.suppress(Exception):
+        import orchestrator_log
+        orchestrator_log.signal("tab-back", address=os.environ.get("HC_TERMINAL_ID", ""), how=how, seconds=round(time.monotonic() - began, 1))
+    os.execvp(argv[0], [*argv, said] if said else argv)
 
 
-def main():
+# ------------------------------------------------------------------ the page of a lead
+def page_path(info):
+    import session_park
+    labels = info.get("labels") or {}
+    area = "" if labels.get("role") != "sub-orchestrator" else "-" + (labels.get("area") or labels.get("scope") or "area")
+    return session_park.notes_dir() / re.sub(r"[^\w.-]", "-", f"{labels.get('profile') or 'any'}-{labels.get('role')}{area}.md")
+
+
+def head_of(text):
+    """The `name: value` lines on top of a page."""
+    return dict(line.split(": ", 1) for line in text.split("\n\n", 1)[0].splitlines() if ": " in line)
+
+
+def return_note(path):
+    """The return note this chat wrote last, "" without one."""
+    found = ""
+    with open(path, encoding="utf-8", errors="replace") if path else contextlib.nullcontext(()) as lines:
+        for line in lines:
+            if "resume-rotate" in line and '"tool_use"' in line and '"type":"assistant"' in line.replace(" ", ""):
+                found = next((str(p) for name in reversed(RETURN_NOTE.findall(line)) if (p := Path(name).expanduser()).is_absolute() and p.is_file()), found)
+    return found
+
+
+def shared_page(role, scope, area, profile):
+    """(its row in the shared database, what a lead that starts in its place reads). The one its machine changed last counts."""
+    import config_db as db
+    import record_sync
+    key = "resume-notes/" + page_path(dict(labels=dict(role=role, scope=scope, area=area, profile=profile))).name
+    rows = record_sync.ask(profile, db.login_for(profile, "hook"), "(select id, home, body from config.item where store = 'note' and not gone and key = "
+                           f"{db.literal(key)} and home <> {db.literal(record_sync.me())} order by updated_at desc limit 1)")
+    if not rows:
+        raise SystemExit(f"tab_resume: no page of another machine for {key}: start it with a brief of its own")
+    row = rows[0]
+    return row, (f"You lead in place of a lead whose machine, {row['home']}, stays away. You do not have its chat: this is its page, with the end of "
+                 "its return note. Its files and its uncommitted work are on that machine. Read the open tasks and the records of the project "
+                 "first, set its watches again, and go on.\n\n" + row["body"]["text"])
+
+
+def moved(profile, row, address):
+    """Say on its page where it is led now: its machine reads that when it is back (tell_moved)."""
+    import item_sync
+    import record_sync
+    item_sync.change(profile, row["id"], dict(text=f"moved: {address} on {record_sync.me()}\n" + row["body"]["text"]))
+
+
+def tell_moved(pages, me):
+    """A lead that came back while another one leads its area hears it, once."""
+    import session_rotate as sr
+    for page in pages:
+        head = head_of(page.read_text(encoding="utf-8", errors="replace"))
+        if head.get("moved") and head.get("machine") == me and not head["moved"].endswith(" told") and sr.detail(head.get("address", "-")).get("state") == "live":
+            if sr.hc("send", head["address"], f"[from agent-roles] While this machine was away {head['moved']} took over your area. Send it what only you "
+                     "know, start nothing new, and end when it has answered.", timeout=90).returncode == 0:
+                page.write_text(page.read_text(encoding="utf-8").replace(f"moved: {head['moved']}", f"moved: {head['moved']} told", 1), encoding="utf-8")
+
+
+def write_page(info, session, cwd, argv):
+    """No word of the chat stands in the head, and of its timers only when they run. The end of the return note is what the lead wrote for
+    its successor. Written only when something changed, since each change goes to the shared database."""
+    import atomic_file
+    import record_sync
+    import scheduled_tasks
+    import session_rotate as sr
+    labels, path = info.get("labels") or {}, page_path(info)
+    note = return_note(sr.transcript(session))
+    crons = [f"{t.get('cron')}{'' if t.get('recurring') else ' once'}" for t in scheduled_tasks.load(Path(cwd))
+             if t.get("session") == session and t.get("status") == "pending"]
+    head = dict(role=labels.get("role"), scope=labels.get("scope") or "project", area=labels.get("area") or "", profile=labels.get("profile") or "",
+                machine=record_sync.me(), address=info["address"].split("/")[-1], chat=session, folder=cwd, command=json.dumps(argv),
+                watches=", ".join((["five-minute observer"] if labels.get("role") == "orchestrator" else []) + crons), note=note)
+    was = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if head_of(was).get("chat") == session:
+        head["moved"] = head_of(was).get("moved")
+    text = "\n".join(f"{k}: {v}" for k, v in head.items() if v) + "\n"
+    if note:
+        end = Path(note).read_text(encoding="utf-8", errors="replace")[-NOTE_END:]
+        text += f"\n# The end of its return note\n\n{end if len(end) < NOTE_END else end.partition(chr(10))[2]}"
+    if was == text:
+        return False
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_file.write_text(path, text, mode=0o600)
+    return True
+
+
+# ------------------------------------------------------------------ once after a start of Herdr
+@contextlib.contextmanager
+def alone(name):
+    """The file of this name, for one program at a time; the next one waits."""
+    import orchestrator_log
+    path = Path(orchestrator_log.log_path()).parent / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        yield lock
+
+
+def write_over(lock, text):
+    lock.seek(0)
+    lock.truncate()
+    lock.write(text)
+
+
+def first_after_start():
+    """Start `pass` when this Herdr has had none yet."""
+    import session_rotate as sr
+    now = json.loads(sr.hc("server", "status", "--json", timeout=15).stdout)
+    core = f"{now['core']['id']} {now['pid']} {round((time.time() * 1000 - now['uptime_ms']) / 60000)}"
+    with alone("tab-start") as mark:
+        had = mark.read()
+        if had.rsplit(" ", 1)[0] == core.rsplit(" ", 1)[0] and abs(int(had.rsplit(" ", 1)[1]) - int(core.rsplit(" ", 1)[1])) < 2:
+            return False
+        write_over(mark, core)
+    subprocess.Popen([sys.executable, str(HERE / "tab_resume.py"), "pass"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                     stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    return True
+
+
+def links():
+    """The machines whose login Herdr gave up on, logged in again; what is left. At a start it asks before the network or the key is there
+    and then tries every ten minutes. `hc machine login` wants a terminal, so it gets one of its own; nobody types into it, and a machine
+    that wants a password stays as it is."""
+    import session_rotate as sr
+    out = json.loads(sr.hc("machine", "ls", "--json", timeout=20).stdout or "{}").get("machines", [])
+    lost = [m["name"] for m in out if m.get("state") == "needs_login" and not sr.left_alone(m["name"])]
+    for name in lost:
+        sr.hc("run", "--rm", "--no-notify", "--timeout", "20", "--name", f"link-{name}"[:32], "hc", "machine", "login", name, timeout=40)
+    return lost
+
+
+def missing(pages, listed, me):
+    """[(page's head, its old terminal)] of this machine's leads that the restart ended. One that somebody ended or closed is not missing."""
+    gone = {t["address"]: t for t in listed if t.get("state") == "finished" and t.get("reason") == "stopped_by_restart"}
+    heads = [head_of(p.read_text(encoding="utf-8", errors="replace")) for p in pages]
+    return [(h, gone[h["address"]]) for h in heads if h.get("machine") == me and h.get("chat") and not h.get("moved") and h.get("address") in gone]
+
+
+def start_lead(head, old):
+    """The lead in a new terminal: its chat, its labels, under the one it was under, and its workers under it."""
+    import agent_roles
+    import session_rotate as sr
+    labels = sr.detail(old["address"]).get("labels") or {k: head[k] for k in ("role", "scope", "area", "profile") if head.get(k)}
+    live = agent_roles.find(agent_roles.load(), head["role"], profile=head.get("profile"), cwd=head["folder"], scope=head.get("scope", "project"),
+                            area=head.get("area", ""))
+    if live or open_chat(head["chat"]):
+        return ""
+    parent = old.get("parent") if sr.detail(old.get("parent") or "-").get("state") == "live" else None
+    made = sr.hc("run", "--bg", "--keep", "--outlive-parent", "--name", old.get("name") or head["role"], "--cwd", head["folder"],
+                 *(["--parent", parent] if parent else []), *(x for k, v in labels.items() for x in ("--label", f"{k}={v}")),
+                 "--", str(HERE / "tab_resume.py"), "back", str(int(time.time()) - 86400), *json.loads(head["command"]))
+    new = json.loads(made.stdout or "{}").get("address") or ""
+    if new:
+        agent_roles.repoint(old["address"], new)
+    return new
+
+
+def open_chat(session):
+    """True while a Claude Code of this machine holds this chat: never a second one on the same."""
+    import session_rotate as sr
+    for home in [Path.home() / ".claude", *map(Path, sr.login_homes())]:
+        for path in (home.expanduser() / "sessions").glob("*.json"):
+            with contextlib.suppress(OSError, ValueError):
+                if json.loads(path.read_text()).get("sessionId") == session and CLAUDE.match((seen(int(path.stem)) or [""] * 3)[2].strip()):
+                    return True
+    return False
+
+
+def after_start(pauses=LINKS_S, leads_after=LEADS_AFTER_S):
+    """One pass at a time: with two of them at once each missing lead would start twice. The later one finds it live."""
+    import item_sync
+    import orchestrator_log
+    import record_sync
+    import session_park
+    import session_rotate as sr
+    with alone("tab-pass"):
+        if sr.left_alone():
+            return 0
+        began, looked, again, started, folder = time.monotonic(), False, set(), [], session_park.notes_dir()
+        for pause in pauses:
+            time.sleep(pause)
+            with contextlib.suppress(OSError, ValueError, KeyError, subprocess.SubprocessError):
+                again |= set(links())
+            if time.monotonic() - began < leads_after:
+                continue
+            if not looked:
+                looked = True
+                for profile in item_sync.on_for():  # what another machine changed while this one was away
+                    subprocess.run([sys.executable, str(HERE / "item_sync.py"), "run", profile], capture_output=True, timeout=120)
+            started += filter(None, [start_lead(*one) for one in missing(sorted(folder.glob("*.md")), all_terminals(), record_sync.me())])
+            tell_moved(sorted(folder.glob("*.md")), record_sync.me())
+        orchestrator_log.signal("tab-pass", links=sorted(again), leads=started, seconds=round(time.monotonic() - began))
+    return 0
+
+
+def main(argv=()):
+    if argv[:1] == ["back"]:
+        return back(argv[1], argv[2:])
+    if argv[:1] == ["pass"]:
+        return after_start()
+    if argv[:1] == ["page"]:
+        import session_rotate as sr
+        info = sr.detail(os.environ.get("HC_TERMINAL_ID", ""))
+        head = head_of(page_path(info).read_text(encoding="utf-8"))
+        print("written" if write_page(info, head["chat"], head["folder"], json.loads(head["command"])) else "no change")
+        return 0
     try:
         said = report(json.load(sys.stdin))
     except Exception as why:  # noqa: BLE001 - a chat without this still works, it only comes back as a shell
@@ -91,4 +498,4 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

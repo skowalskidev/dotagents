@@ -23,18 +23,6 @@
 
 PY=/usr/bin/python3
 input="$(cat)"
-JUDGE="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/haiku_judge.py"
-
-# mention_only <literal>: true when the shared Haiku step (bin/haiku_judge.py, kind resource-mention)
-# reads the command as only MENTIONING the other boundary's literal (a grep pattern, a doc line, a
-# commit message) rather than reading the file or passing the id to a CLI. Only the substring rules
-# below call it; account, MCP-boundary, prod-write and model-API rules are facts and never ask. No
-# verdict (timeout, error, CLAUDE_HAIKU_JUDGE=off) returns false, so the deny stands: fail CLOSED.
-mention_only() {
-  [ -f "$JUDGE" ] || return 1
-  "$PY" -c 'import json,sys; print(json.dumps({"command": sys.argv[1][:2000], "literal": sys.argv[2]}))' "$cmd" "$1" \
-    | "$PY" "$JUDGE" ask resource-mention >/dev/null 2>&1
-}
 
 # One jq start reads both; Python only where jq is missing or the payload is no JSON.
 meta="$(printf '%s' "$input" | jq -r '((.tool_name // "") | tostring), ((.tool_input // {} | .command // "") | tostring)' 2>/dev/null)" || meta=""
@@ -47,9 +35,42 @@ print(ti.get("command","") or "")' 2>/dev/null)"
 tool="${meta%%$'\n'*}"
 case "$meta" in *$'\n'*) cmd="${meta#*$'\n'}" ;; *) cmd="" ;; esac
 
-# --- identity overlay: the work/personal values this guard compares against ---
 # AGENT_IDENTITY_FILE overrides the path (used by the test to drive off a fixture overlay).
 ID_FILE="${AGENT_IDENTITY_FILE:-$HOME/.agents/identity.local.json}"
+# Every Bash rule below needs one of these texts in the command (any case) or the personal project's name. Without one no rule can
+# match, so a plain command ends here, before anything else starts (31 Dec 2026: 13 programs for each `ls`).
+if [ "$tool" = "Bash" ]; then
+  ids=""; { IFS= read -rd '' ids < "$ID_FILE"; } 2>/dev/null
+  own='"personalCloudProject"[[:space:]]*:[[:space:]]*"([^"\\]*)"' project="" more=0
+  case "$ids" in
+    *personalCloudProject*personalCloudProject*) more=1 ;;
+    *personalCloudProject*) if [[ "$ids" =~ $own ]]; then project="${BASH_REMATCH[1]}"; else more=1; fi ;;  # else jq reads it below
+  esac
+  shopt -s nocasematch
+  case "$cmd" in
+    *firebase*|*gcloud*|*aws*|*gh*|*npx*|*stripe*|*--project-name=*|*secrets/firebase-keys*|*personal-keys.env*) : ;;
+    *codex-work*|*api.openai.com*|*generativelanguage.googleapis.com*) : ;;
+    *"${project:-firebase}"*) : ;;
+    *) [ $more = 1 ] || exit 0 ;;
+  esac
+  shopt -u nocasematch
+fi
+
+ROOT="$(cd "${0%/*}/.." 2>/dev/null && pwd)"
+JUDGE="$ROOT/bin/haiku_judge.py"
+
+# mention_only <literal>: true when the shared Haiku step (bin/haiku_judge.py, kind resource-mention)
+# reads the command as only MENTIONING the other boundary's literal (a grep pattern, a doc line, a
+# commit message) rather than reading the file or passing the id to a CLI. Only the substring rules
+# below call it; account, MCP-boundary, prod-write and model-API rules are facts and never ask. No
+# verdict (timeout, error, CLAUDE_HAIKU_JUDGE=off) returns false, so the deny stands: fail CLOSED.
+mention_only() {
+  [ -f "$JUDGE" ] || return 1
+  "$PY" -c 'import json,sys; print(json.dumps({"command": sys.argv[1][:2000], "literal": sys.argv[2]}))' "$cmd" "$1" \
+    | "$PY" "$JUDGE" ask resource-mention >/dev/null 2>&1
+}
+
+# --- identity overlay: the work/personal values this guard compares against ---
 WORK_EMAIL=""; WORK_LOGINS=""; PERSONAL_EMAIL=""; WORK_PROJECTS_RE=""; PERSONAL_PROJECT=""
 if [ -f "$ID_FILE" ] && command -v jq >/dev/null 2>&1; then
   # One jq start for all five; each falls back alone, so one odd field never empties the others.
@@ -67,7 +88,7 @@ fi
 
 # The project whose profile decides the rules. bin/boundaries.py resolves it (git origin, then path).
 dir="${CLAUDE_PROJECT_DIR:-$PWD}"
-BOUNDARIES_PY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/boundaries.py"
+BOUNDARIES_PY="$ROOT/bin/boundaries.py"
 # profile_class: work|personal for this repo. No answer (unreadable overlay, two profiles matching one repo,
 # a failed lookup) is personal, the same default a missing workOrgMatch or origin always gave.
 profile_class() {
@@ -96,7 +117,7 @@ is_cmd() {
 # One loader (bin/connector_registry.py) reads both registry roots named in the identity overlay
 # (connectorRoots), so the guard has no parser of its own and no blind spot for a shared route.
 # It runs only when a rule below needs it (an MCP tool, a bare stripe), never on every Bash call.
-REGISTRY="$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)/bin/connector_registry.py"
+REGISTRY="$ROOT/bin/connector_registry.py"
 FACTS=""; FACTS_FOR=""
 guard_facts() { # $1=server -> JSON {boundaries, readOnly, gated} for this repo (cached per call)
   [ "$FACTS_FOR" = "$1" ] && { printf '%s' "$FACTS"; return 0; }
@@ -200,16 +221,6 @@ if [ "$tool" = "Bash" ]; then
       fi
     done <<< "$_foreign"
   fi
-
-  # Every rule below needs one of these texts in the command (any case). Without one no rule can match,
-  # so the profile is not looked up: that lookup was the slowest step of every plain command.
-  shopt -s nocasematch
-  case "$cmd" in
-    *firebase*|*gcloud*|*aws*|*gh*|*npx*|*stripe*|*--project-name=*|*secrets/firebase-keys*|*personal-keys.env*) : ;;
-    *) if [ -z "$PERSONAL_PROJECT" ]; then exit 0; fi
-       case "$cmd" in *"$PERSONAL_PROJECT"*) : ;; *) exit 0 ;; esac ;;
-  esac
-  shopt -u nocasematch
 
   is_work=0
   [ "$(profile_class)" = "work" ] && is_work=1
