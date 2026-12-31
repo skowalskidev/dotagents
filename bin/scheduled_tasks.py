@@ -252,6 +252,42 @@ def notify_fleet(root, sid, directory, key):
         pass  # The durable event survives a launch race or full pipe.
 
 
+def _poke(directory, mark=None):
+    """Wake the fleet's watch; False when none listens: a pipe without a reader refuses the write end."""
+    try:
+        fd = os.open(directory/'observation-wake',os.O_WRONLY|os.O_NONBLOCK)
+    except OSError:
+        return False
+    try:
+        if mark:
+            (directory/mark).touch(mode=0o600)
+            os.write(fd,b'1')
+    except OSError:
+        pass  # The durable mark survives a full pipe.
+    finally:
+        os.close(fd)
+    return True
+
+
+def watched_root():
+    """The project whose queue passes the fleet's watch starts, or '' when no watch runs on this machine."""
+    import machine_allocator as alloc
+    try:
+        directory = fleet_owner_directory(alloc.registry_path().parent/'fleet-event-sessions'/'any')
+        return (directory/'subscription').read_text() if _poke(directory) else ''
+    except (ValueError,OSError):
+        return ''
+
+
+def ask_pass():
+    """Ask the watch for one queue pass now. It starts the pass, so a worker gets the parent every clock start has."""
+    import machine_allocator as alloc
+    try:
+        return _poke(fleet_owner_directory(alloc.registry_path().parent/'fleet-event-sessions'/'any'), 'queue-asked')
+    except (ValueError,OSError):
+        return False
+
+
 def scheduled_slots(start, interval, alive, tick, clock=time.time, sleep=time.sleep):
     """Anchor to wall-clock slots, skip expired slots, and never backdate a missed sample."""
     slot = max(0, int((clock()-start)//interval))
@@ -387,10 +423,12 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
     order = alloc.read_quiet(alloc.quiet_order_path())
     import subscription_switch
     sleep_pending = order.get('delivery_pending') or subscription_switch.pending_sleep_handover(order)
-    if not eligible and not sleep_pending:
+    rows=alloc.read_parked()
+    # A claim whose chat never started it is no free row, so no reading counts it.
+    left = any(isinstance(r,dict) and work_queue.left_claim(r) for r in (rows if isinstance(rows,list) else []))
+    if not eligible and not sleep_pending and not left:
         return
     projects,paths=set(),set()
-    rows=alloc.read_parked()
     for row in rows if isinstance(rows,list) else []:
         if not isinstance(row,dict) or row.get('state','queued')!='queued' or any(row.get(k) for k in ('worker','to','decision_id','launch_attempted')):
             continue
@@ -400,7 +438,7 @@ def dispatch_subscribed_work(root,sid,state,due,directory,readings):
         projects.update(x for x in (row.get('project_key'),row.get('event_project')) if x)
         paths.update(str(Path(x).resolve()) for x in (row.get('project_root'),row.get('cwd')) if x)
     targets=set()
-    if sleep_pending or any((r.get('values') or {}).get('eligible_here',0)>0 for r in readings.values()):
+    if sleep_pending or left or any((r.get('values') or {}).get('eligible_here',0)>0 for r in readings.values()):
         targets.add((str(root),sid))
     deadline=time.monotonic()+10
     directories=sorted(path for path in directory.parent.iterdir() if re.fullmatch('[0-9a-f]{64}',path.name))
@@ -906,6 +944,11 @@ def fleet_command(cmd, root, sid):
         events_read = float('-inf')
         def wait_or_event(delay):
             nonlocal events_read
+            asked = directory/'queue-asked'   # a report freed a machine; a pass that runs is waited for, never doubled
+            if asked.is_file():
+                delay = min(delay,10)
+                if request_queued_placement(root,sid,state,asked.stat().st_mtime_ns):
+                    asked.unlink(missing_ok=True)
             events = directory/'observation-events'
             pending = [p for p in events.glob('*') if re.fullmatch(r'[0-9a-f]{64}',p.name)][:128]
             rest = events_read+EVENT_GAP-time.monotonic()
