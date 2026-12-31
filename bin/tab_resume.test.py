@@ -360,65 +360,6 @@ class Return(unittest.TestCase):
             self.assertTrue(tr.first_after_start())
         self.assertEqual(run.call_count, 2)
 
-    def machines(self, *rows):
-        """A registry with one key for each of these machines, on a Mac that somebody logs in to."""
-        import machine_allocator as alloc
-        made = [dict(name=name, ssh=f"u@{name}.invalid", **more) for name, more in rows] + [dict(name="here", local=True)]
-        for one in (mock.patch.object(alloc, "read_registry", return_value=dict(machines=made)), mock.patch.object(tr, "his_mac", return_value=True),
-                    mock.patch.object(alloc, "ssh_keys", side_effect=lambda m: [] if m["name"] == "unnamed" else [self.tmp / f"key {m['name']}"])):
-            one.start()
-            self.addCleanup(one.stop)
-
-    def test_a_key_that_nobody_can_open_is_named_also_where_a_machine_rests(self):
-        """31 Dec 2026: the Mac restarted at 05:13. One machine used a key with a passphrase and rested on his order, so nobody saw that it was away."""
-        order = dict(quiet=True, until=None, ordered_at=1)
-        self.machines(("open", {}), ("rests", dict(_quiet_order=dict(order, machine="rests"))), ("held", dict(herdr="shown")), ("gone", dict(runs=["none"])), ("unnamed", {}))
-        with mock.patch.object(tr, "in_agent", side_effect=lambda k: k.name == "key held"), mock.patch.object(tr, "opens", side_effect=lambda k: k.name == "key open"), \
-                mock.patch.object(tr, "opens_after_a_restart", side_effect=lambda k: k.name == "key open"), \
-                mock.patch.object(tr, "screen_locked", return_value=False) as dark:
-            self.assertEqual(list(tr.shut()), ["rests"])
-            ahead = tr.shut(ahead=True)
-            self.assertEqual(sorted(ahead), ["rests", "shown"])
-            self.assertIn(f"`ssh-add --apple-use-keychain '{self.tmp / 'key rests'}'`", ahead["rests"])
-            self.assertIn("until the next restart only", ahead["shown"])
-            with contextlib.redirect_stdout(io.StringIO()) as said:
-                self.assertEqual(tr.main(["ready"]), 1)
-            self.assertIn("shown: its key", said.getvalue())
-            self.assertIn("unnamed: not checked", said.getvalue())
-            dark.return_value = True  # then nobody can say what the keychain holds: only the key that is missing now is named
-            now = tr.shut(ahead=True)
-            self.assertEqual(list(now), ["rests"])
-            self.assertIn("the next look tries again by itself", now["rests"])
-            with contextlib.redirect_stdout(io.StringIO()) as said:
-                self.assertEqual(tr.main(["ready"]), 2)
-            self.assertIn("not checked", said.getvalue())
-        with mock.patch.object(tr, "his_mac", return_value=False), mock.patch.object(tr, "keys", side_effect=AssertionError):
-            self.assertEqual(tr.shut(), {}, "a server and a Mac for agents")
-
-    def test_the_keys_come_before_the_links_and_what_stays_shut_is_told_once(self):
-        did, waits = [], iter([dict(away="its key is locked"), dict(away="its key is locked. " + tr.DARK), {}])  # the screen went dark in between
-        import agent_roles
-        with mock.patch.object(tr, "shut", side_effect=lambda: did.append("keys") or next(waits)), mock.patch.object(tr, "links", side_effect=lambda: did.append("links") or []), \
-                mock.patch.object(tr, "pages", return_value=self.tmp), mock.patch.object(sr, "left_alone", return_value=""), mock.patch("item_sync.on_for", return_value=[]), \
-                mock.patch.object(agent_roles, "send", return_value=(0, "t1")) as send:
-            tr.after_start((0, 0), 1000)
-            self.assertEqual(did, ["keys", "links"] * 2)
-            (_, role, _, line), how = send.call_args
-            self.assertEqual((send.call_count, role, how["scope"], how["wake"]), (1, agent_roles.SUB, "config", False))
-            self.assertIn("away: its key is locked", line)
-            self.assertNotIn(tr.DARK, line)
-            tr.after_start((0,), 1000)  # every key is open: nobody hears anything
-            self.assertEqual(send.call_count, 1)
-
-    @unittest.skipUnless(sys.platform == "darwin", "the keychain option is Apple's")
-    def test_the_real_ssh_add_opens_only_what_needs_nobody_and_never_asks(self):
-        """Made-up keys in a folder of this test and an agent of its own: his keychain is asked for the second one, holds nothing, and gets nothing."""
-        for name, phrase in (("open", ""), ("locked", "made up")):
-            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", phrase, "-C", "test", "-f", str(self.tmp / name)], check=True)
-        self.assertEqual([tr.opens_after_a_restart(self.tmp / name) for name in ("open", "locked")], [True, False])
-        with mock.patch.dict(os.environ, SSH_AUTH_SOCK=str(self.tmp / "no agent")):
-            self.assertFalse(tr.in_agent(self.tmp / "open"))
-
     def test_a_lost_login_is_asked_again_in_a_terminal_of_its_own(self):
         calls = []
 
@@ -426,8 +367,187 @@ class Return(unittest.TestCase):
             calls.append(args)
             return mock.Mock(stdout=json.dumps(dict(machines=[dict(name="up", state="connected"), dict(name="lost", state="needs_login"), dict(name="asleep", state="needs_login")])))
         with mock.patch.object(sr, "hc", side_effect=hc), mock.patch.object(sr, "left_alone", side_effect=lambda m=None: "asleep" if m == "asleep" else ""):
+            self.assertEqual(tr.links(skip=["lost"]), [], "a login without its key would only fail")
+            calls.clear()
             self.assertEqual(tr.links(), ["lost"])
         self.assertEqual([c[-4:] for c in calls[1:]], [("hc", "machine", "login", "lost")])
+
+
+class Keys(unittest.TestCase):
+    """His Mac with its ssh agent, his keychain, a screen that locks, and Herdr's lines. The registry, the rest order and every decision are the real ones."""
+
+    def setUp(self):
+        import agent_roles
+        import machine_allocator as alloc
+        self.tmp = Path(tempfile.mkdtemp(prefix="keys-", dir=_own))
+        self.agent, self.keychain, self.dark, self.logins, self.lines, self.named = set(), set(), False, [], {}, {}
+        for one in (mock.patch.dict(os.environ, AGENT_MACHINE_REGISTRY=str(self.tmp / "machines.json"), AGENT_ORCHESTRATOR_LOG=str(self.tmp / "log.jsonl")),
+                    mock.patch.object(tr, "his_mac", return_value=True), mock.patch.object(tr.subprocess, "run", side_effect=self.ssh_add),
+                    mock.patch.object(alloc, "ssh_keys", side_effect=lambda m: self.named.get(m["name"], [Path(f"/keys/{m['name']}")])), mock.patch.object(sr, "hc", side_effect=self.hc)):
+            one.start()
+            self.addCleanup(one.stop)
+        sent = mock.patch.object(agent_roles, "send", return_value=(0, "t1"))
+        self.send = sent.start()
+        self.addCleanup(sent.stop)
+
+    def ssh_add(self, argv, **how):
+        """What Apple's ssh-add does and says (its source, and 31 Dec 2026 on his Mac)."""
+        key = Path(argv[-1]).name.removesuffix(".pub")
+        if "-T" in argv:
+            return mock.Mock(returncode=0 if key in self.agent else 1)
+        self.assertEqual((how["stdin"], how["start_new_session"], how["env"]["SSH_ASKPASS_REQUIRE"]), (subprocess.DEVNULL, True, "never"), "it could ask somebody")
+        if key in self.keychain and not self.dark:
+            if argv[0] != "/usr/bin/ssh-agent":
+                self.agent.add(key)
+            return mock.Mock(returncode=0, stderr="")
+        return mock.Mock(returncode=1, stderr="debug2: Unexpected keychain error while searching for an item: User interaction is not allowed.\n" if self.dark
+                         else "debug2: Passphrase not found in the keychain.\n")
+
+    def hc(self, *args, **_):
+        if args[:2] == ("machine", "ls"):
+            return mock.Mock(stdout=json.dumps(dict(machines=[dict(name=n, state=state) for n, state in self.lines.items()])))
+        self.assertEqual(args[-4:-1], ("hc", "machine", "login"))
+        self.logins.append(args[-1])
+        if args[-1] in self.agent:
+            self.lines[args[-1]] = "connected"
+        return mock.Mock(stdout="")
+
+    def drop(self, *names, rests=None):
+        """These machines are away. `rests`: (name, until when) of his rest order."""
+        self.lines.update({n: "needs_login" for n in names})
+        (self.tmp / "machines.json").write_text(json.dumps(dict(machines=[dict(name="here", local=True)] + [dict(name=n, ssh=f"u@{n}.invalid") for n in self.lines])))
+        self.rest(*rests or ("none", 0))
+
+    def rest(self, name, until):
+        (self.tmp / "sleep-order.json").write_text(json.dumps(dict(quiet=True, until=until, machine=name, ordered_at=1)))
+
+    def test_a_machine_that_rested_is_back_after_its_time_with_nobody_there(self):
+        """31 Dec 2026: away from 05:13, at rest until 14:00, the screen locked from 06:57 to 14:56. He was asked for a passphrase that was there."""
+        self.keychain = {"box"}
+        self.drop("box", rests=("box", time.time() + 3600))
+        tr.main(["look"])  # just after the start: the key is taken while the screen is open, and the machine is asked nothing
+        self.assertEqual((self.agent, self.logins, self.lines["box"]), ({"box"}, [], "needs_login"))
+        self.dark = True
+        tr.main(["look"])
+        self.assertEqual(self.logins, [])
+        self.rest("box", time.time() - 1)
+        tr.main(["look"])
+        self.assertEqual((self.logins, self.lines["box"]), (["box"], "connected"))
+        self.send.assert_not_called()
+
+    def test_a_locked_screen_is_no_reason_to_ask_him(self):
+        self.keychain, self.dark = {"box"}, True
+        self.drop("box", rests=("box", time.time() + 3600))
+        tr.main(["look"])
+        self.rest("box", time.time() - 1)
+        for _ in range(3):
+            tr.main(["look"])
+        self.assertEqual((self.logins, self.lines["box"], tr.asked()), ([], "needs_login", {}), "nobody could look, so nothing is known and nothing is tried")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(tr.main(["ready"]), 2)
+        self.assertRegex(said.getvalue(), "box: not checked yet.*Nothing is missing by that")
+        self.dark = False
+        tr.main(["look"])
+        self.assertEqual(self.lines["box"], "connected")
+        self.send.assert_not_called()
+
+    def test_a_key_he_never_stored_is_one_question_until_it_opens(self):
+        import agent_roles
+        self.drop("box", "fine")
+        self.keychain = {"fine"}
+        self.send.return_value = (2, "WAITING: nobody holds the role")
+        tr.main(["look"])
+        self.send.return_value = (0, "t1")
+        self.assertEqual(self.lines, dict(box="needs_login", fine="connected"), "the one that needs nobody does not wait for the other")
+        for self.dark in (False, False, True, False):
+            tr.main(["look"])
+        self.assertEqual(self.send.call_count, 2, "one that reached nobody, and one that did")
+        (_, role, _, line), how = self.send.call_args
+        self.assertEqual((role, how["scope"], how["wake"]), (agent_roles.SUB, "config", False))
+        self.assertRegex(line, r"box: his keychain was read at \d\d:\d\d and holds no passphrase that opens its key /keys/box\..*`/usr/bin/ssh-add --apple-use-keychain /keys/box`")
+        self.assertEqual((self.logins, list(tr.asked())), (["fine"], ["box"]))
+        self.keychain.add("box")  # he typed it
+        tr.main(["look"])
+        self.assertEqual((self.lines["box"], tr.asked(), self.send.call_count), ("connected", {}, 2))
+        self.keychain.clear(), self.agent.clear()
+        self.drop("box")
+        tr.main(["look"])
+        self.assertEqual(self.send.call_count, 3, "gone from the keychain later: that is a new question")
+
+    def test_before_a_restart_each_machine_that_would_stay_away_is_named(self):
+        self.lines = dict(good="connected", typed="connected", unnamed="connected", gone="connected")
+        self.drop(rests=("typed", time.time() + 3600))
+        rows = json.loads((self.tmp / "machines.json").read_text())
+        rows["machines"][-1]["runs"] = ["none"]
+        (self.tmp / "machines.json").write_text(json.dumps(rows))
+        self.keychain, self.agent, self.named = {"good"}, {"good", "typed"}, dict(unnamed=[])
+        self.assertEqual(tr.shut(), ({}, []), "all of them work now")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(tr.main(["ready"]), 1)
+        self.assertEqual(sorted(line.split(":")[0] for line in said.getvalue().splitlines()), ["typed", "unnamed"], said.getvalue())
+        self.assertIn("typed: it works until the next restart only", said.getvalue())
+        self.keychain.add("typed")
+        self.named.clear()
+        self.keychain.add("unnamed")
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            self.assertEqual(tr.main(["ready"]), 0)
+        self.assertEqual(said.getvalue(), "every machine comes back by itself\n")
+        with mock.patch.object(tr, "his_mac", return_value=False):
+            self.assertEqual(tr.shut(), ({}, []), "a server and a Mac for agents")
+
+    def test_the_pass_after_a_start_takes_the_keys_first_and_looks_again_at_its_end(self):
+        self.keychain, did = {"box"}, []
+        self.drop("box")
+        with mock.patch.object(tr, "pages", return_value=self.tmp), mock.patch.object(tr, "look", side_effect=lambda: did.append(dict(self.lines))), mock.patch("item_sync.on_for", return_value=[]):
+            tr.after_start((0,), 1000)
+            self.assertEqual((self.logins, self.lines["box"], did), (["box"], "connected", []))
+            self.keychain.clear(), self.agent.clear()
+            self.drop("box")
+            tr.after_start((0,), 1000)
+        self.assertEqual((self.logins, did), (["box"], [dict(box="needs_login")]))
+
+    def test_the_five_minute_look_starts_a_program_only_while_a_machine_is_away_and_never_two(self):
+        self.lines = dict(box="connected")
+        with mock.patch.object(tr.subprocess, "Popen") as started:
+            tr.start_look()
+            started.assert_not_called()
+            self.drop("box")
+            tr.start_look()
+            self.assertEqual(started.call_args.args[0][-1], "look")
+        with tr.alone("tab-look"), mock.patch.object(tr, "shut", side_effect=AssertionError):
+            tr.look()
+
+    def test_a_question_is_over_also_when_herdr_brought_the_machine_back_itself(self):
+        self.drop("box")
+        tr.main(["look"])
+        self.lines["box"] = "connected"
+        self.keychain = {"box"}
+        with mock.patch.object(tr.subprocess, "Popen", side_effect=lambda argv, **_: tr.main(argv[-1:])) as started:
+            tr.start_look()
+            tr.start_look()
+        self.assertEqual((tr.asked(), started.call_count, self.send.call_count), ({}, 1, 1))
+
+    def test_the_first_check_of_a_new_machine_asks_him_only_when_the_keychain_was_read(self):
+        """bin/remote-box-preflight.sh asked for the passphrase whenever the key was not in the agent."""
+        mock.patch.stopall()
+        (self.tmp / "k.pub").write_text("")
+        for name, text in (("ssh-keygen", "echo 256 SHA256:x"), ("ssh-add", "exit 1"), ("ssh", "exit 255"), ("python3", 'echo "$SAYS"; [ "$2" = key ]')):
+            (self.tmp / name).write_text(f"#!/bin/sh\n{text}\n")
+            (self.tmp / name).chmod(0o755)
+        for says, first in (("opens", "ok: his keychain opens the key"), ("unseen", "LATER: the keychain can't be read now"), ("shut", "FIX (Simon): load the key once"), ("", "FIX (Simon): load the key once")):
+            done = subprocess.run(["bash", str(Path(tr.__file__).with_name("remote-box-preflight.sh")), "u@box", str(self.tmp / "k")], capture_output=True, text=True,
+                                  env=dict(os.environ, PATH=f"{self.tmp}:{os.environ['PATH']}", SAYS=says))
+            self.assertTrue(done.stdout.startswith(first), done.stdout + done.stderr)
+            self.assertEqual(done.returncode, 1, "ssh does not answer here")
+
+    @unittest.skipUnless(sys.platform == "darwin", "the keychain option is Apple's")
+    def test_the_real_ssh_add_never_asks_and_says_what_it_found(self):
+        """Made-up keys in a folder of this test and an agent of its own: the keychain is asked for the second one, holds nothing, and gets nothing."""
+        mock.patch.stopall()
+        for name, phrase in (("open", ""), ("locked", "made up")):
+            subprocess.run(["/usr/bin/ssh-keygen", "-q", "-t", "ed25519", "-N", phrase, "-C", "test", "-f", str(self.tmp / name)], check=True)
+        self.assertEqual(tr.opens_after_a_restart(self.tmp / "open"), tr.OPENS)
+        self.assertIn(tr.opens_after_a_restart(self.tmp / "locked"), (tr.SHUT, tr.UNSEEN), "UNSEEN behind a locked screen or over ssh")
 
 
 if __name__ == "__main__":

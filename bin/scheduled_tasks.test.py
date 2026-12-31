@@ -942,7 +942,9 @@ def test_the_watch_starts_a_due_health_pass():
     import machine_allocator as alloc
     import machine_health
     import outcome_verification
-    with tempfile.TemporaryDirectory() as d:
+    import tab_resume
+    looks = []
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(tab_resume,'start_look',side_effect=lambda:looks.append(1)):
         (Path(d)/'subscription').write_text('/repo')
         def sample(cmd, **health):
             out=io.StringIO()
@@ -958,7 +960,8 @@ def test_the_watch_starts_a_due_health_pass():
         started, parts = sample('fleet-sample')
         check(started==[mock.call('/repo','t7',cleanup=False)],f'one read-only pass is offered each look, for the project and lead of the watch: {started}')
         check(parts==['hooks','deploys','config-outcomes'],f'the pass writes no reading of its own: {parts}')
-        check(sample('fleet-event-sample')[0]==[],'an event look starts none')
+        check(looks==[1],f'each look brings a machine back that is away: {looks}')
+        check(sample('fleet-event-sample')[0]==[] and looks==[1],'an event look starts none')
         check(sample('fleet-sample',side_effect=OSError)[1][:3]==['hooks','deploys','config-outcomes'],'a pass that cannot start costs no other reading')
 
 test_the_watch_starts_a_due_health_pass()
