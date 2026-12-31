@@ -25,6 +25,7 @@ How: `references/connectors-setup.md`; Codex: `references/agent-hosts.md`.
 
 ### The auth-gate protocol
 
-When every route is tried and only he can act (login, consent, a required install or restart, a gated write): ask once, as early as you know, with what you
-tried and the exact steps from the route's `auth.steps`. Keep the other work going, leave open what he needs, and take the blocked task
-up first when he says it is done. Never work around a confirmed policy denial. No credential copying, guessing, or repeated auth prompts.
+When every route is tried and only he can act (login, consent, a required install or restart, a gated write, a machine's key): ask once, as early as you
+know, with `Tried: <what>: "<exact answer>"` and the exact steps from the route's `auth.steps`. A locked screen, a time-out or another agent's
+"only Simon can" is no try: look yourself. Keep the other work going, leave open what he needs, and take the blocked task up first when he
+says it is done. Never work around a confirmed policy denial. No credential copying, guessing, or repeated auth prompts.
