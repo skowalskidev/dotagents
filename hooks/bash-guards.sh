@@ -71,7 +71,12 @@ if [ ! -e "$HOME/.config/agents/$apart" ]; then
       "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$event" "$rc" "$PPID" >> "$state/bash-guards.jsonl"
 fi
 
-each="$(mktemp -d "${TMPDIR:-/tmp}/bash-guards.XXXXXX")" || { echo "bash-guards: no folder for the guards' answers" >&2; exit 1; }
+for folder in "${TMPDIR:-/tmp}" /tmp /var/tmp; do  # the first one that can really be written, as Python's tempfile picks it
+  each="$(mktemp -d "$folder/bash-guards.XXXXXX" 2>/dev/null)" || continue
+  { echo x > "$each/try"; } 2>/dev/null && break
+  rm -rf "${each:?}"; each=
+done
+[ -n "$each" ] || { echo "bash-guards: no folder for the guards' answers" >&2; exit 1; }
 trap 'rm -rf "${each:?}"' EXIT
 n=100
 while IFS=$'\t' read -r limit command; do

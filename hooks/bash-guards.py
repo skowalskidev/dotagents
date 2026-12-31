@@ -124,8 +124,15 @@ def part(command: str) -> str:
 def _blank():
     """An unnamed file for one guard's input or output; what `tempfile` does, without loading it."""
     path = f"{os.environ.get('TMPDIR') or '/tmp'}/bash-guards.{os.getpid()}.{time.monotonic_ns()}"
-    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
-    os.unlink(path)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        os.unlink(path)
+        os.write(fd, b"x")  # a full disk shows only here
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError:  # that folder is gone or can't be written: `tempfile` finds the next one that can
+        import tempfile
+        return tempfile.TemporaryFile()
     return os.fdopen(fd, "w+b")
 
 
