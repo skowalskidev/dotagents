@@ -505,9 +505,9 @@ def _one(profile, login, here, store, seen, found, as_it_is=False, left_clean=No
             return True
         return False
 
-    def done():
+    def done(n=None):
         if not held and not unsent:
-            atomic_file.write_text(notes(profile, store).with_suffix(".clean"), json.dumps(dict(clean_now, n=seen["n"], stays=sorted(stay))), mode=0o600)
+            atomic_file.write_text(notes(profile, store).with_suffix(".clean"), json.dumps(dict(clean_now, n=n or seen["n"], stays=sorted(stay))), mode=0o600)
         return sent, taken, clashes
     held, unsent, start = set(), set(), seen["n"]
 
@@ -538,7 +538,7 @@ def _one(profile, login, here, store, seen, found, as_it_is=False, left_clean=No
                 ours = any(row["home"] == here and not row["gone"] for row in (*rows.values(), *fresh.values()))
                 seen.update(dict(n=0, rows={}, sent=[]) if ours else dict(rows={**rows, **fresh}))
                 keep()
-                return sent, taken, clashes
+                return done(newest)  # a new file changes the stamp, and then all is read
             waits = getattr(FILES[store], "held", ())
             for i, row in fresh.items():
                 if waits and row["home"] == here and not row["key"].startswith("clause/") and (rows.get(i) or {}).get("rev") != row["rev"]:

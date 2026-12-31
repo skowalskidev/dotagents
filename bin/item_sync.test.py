@@ -498,8 +498,10 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                     items.run("personal", ("queue",))
                     items.change("personal", ids["b"], {"priority": "low"})
                 return found
+            items.change("personal", ids["c"], {"priority": "first"})  # else nothing is new and nobody looks
             with mock.patch.object(items, "look", look):
                 items.run("personal", ("queue",))
+            self.assertEqual(turns, [1])
             items.run("personal", ("queue",))
             with mock.patch.object(items, "_one", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
                 items.change("personal", ids["c"], {"priority": "last"})
