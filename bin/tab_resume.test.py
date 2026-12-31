@@ -217,7 +217,7 @@ class Return(unittest.TestCase):
         self.assertGreaterEqual(ends[1] - ends[0], 0.3)
 
     def test_the_page_names_the_lead_and_no_word_of_the_chat(self):
-        note = self.tmp / "resume-rotate-t1.md"
+        note = self.note()
         note.write_text("first line of the note\n" + "x" * 90 + "\n" + "the next step\n" * 600)
         self.lines(row("user", "his secret wish"), row("assistant", [dict(type="tool_use", id="u", name="Write", input=dict(file_path=str(note)))]))
         info = dict(address="t1", labels=dict(role="sub-orchestrator", area="shop", profile="acme"))
@@ -231,14 +231,31 @@ class Return(unittest.TestCase):
             self.assertTrue("the next step" in text and "first line" not in text and len(text) < tr.NOTE_END + 1000)
             self.assertFalse(tr.write_page(info, "c1", str(self.tmp), ["claude-launch.py", "--resume", "c1"]), "nothing new, so nothing is sent")
 
-    def page(self, labels, *args, chat="c1", **more):
+    def note(self):
+        """Where a lead keeps its return note: the .context of its folder."""
+        (self.tmp / ".context").mkdir(exist_ok=True)
+        return self.tmp / ".context/resume-rotate-t1.md"
+
+    def test_the_note_is_the_one_in_use_not_the_older_part_put_away(self):
+        """31 Dec 2026: a lead moved 148 kB of its note aside, and its page then held the end of that older part."""
+        note, old = self.note(), self.tmp / "handoffs/resume-rotate-t1-until-31dec.md"
+        old.parent.mkdir()
+        note.write_text("the next step"), old.write_text("long ago")
+
+        def used(command):
+            return row("assistant", [dict(type="tool_use", id="u", name="Bash", input=dict(command=command))])
+        for rows in ((used("cat >> .context/resume-rotate-t1.md"), used(f"mv x {old}")), (used(f"cp .context/resume-rotate-t1.md {old}"),),
+                     (used(f"cat {note}"), used("cat .context/resume-rotate-t9.md"))):
+            self.assertEqual(tr.return_note(self.lines(*rows), str(self.tmp)), str(note), rows)
+
+    def page(self, labels, *args, chat="c1", rows=(), **more):
         """`page` as a lead types it: Herdr knows its terminal, and Claude Code keeps a record of the chat that runs there."""
         sessions = self.tmp / "sessions"
         sessions.mkdir(exist_ok=True)
         if chat:
             (sessions / f"{os.getpid()}.json").write_text(json.dumps(dict(sessionId=chat, cwd=str(self.tmp))))
         info = dict(address="t1", pid=os.getpid(), labels=labels, argv=["/x/claude-launch.py", "--resume", "c1", "do the work"], **more)
-        self.lines(row("user", "his secret wish"))
+        self.lines(row("user", "his secret wish"), *rows)
         with mock.patch.dict(os.environ, AGENT_CLAUDE_SESSIONS=str(sessions), HC_TERMINAL_ID="t1"), mock.patch.object(sr, "latest", return_value={}), \
                 mock.patch.object(sr, "transcript", return_value=self.chat), mock.patch.object(sr, "detail", side_effect=lambda a: info if a == "t1" else {}), \
                 mock.patch("sys.stdout", new_callable=io.StringIO) as out:
@@ -261,6 +278,15 @@ class Return(unittest.TestCase):
         page.unlink()
         self.assertEqual((self.page(lead, "t1")[0], page.read_text()), ("written", first), "from outside, without a key in its chat")
 
+    def test_a_long_return_note_gets_one_line_of_advice_and_its_page(self):
+        note = self.note()
+        wrote = row("assistant", [dict(type="tool_use", id="u", name="Write", input=dict(file_path=str(note)))])
+        for size, want in ((tr.NOTE_MAX, r"^written$"), (tr.NOTE_MAX + 1000, r"^(written|no change)\n[^\n]*21 kB[^\n]*$")):
+            note.write_text("x" * size)
+            said, page = self.page(dict(role="reviewer", profile="acme"), rows=[wrote])
+            self.assertRegex(said, want)
+            self.assertEqual(tr.head_of(page.read_text())["note"], str(note))
+
     def test_who_has_no_page_hears_why_in_one_sentence(self):
         lead = dict(role="reviewer", profile="acme")
         for labels, args, chat, want in ((dict(launch_id="x"), (), "c1", "leads nothing"), (lead, ("t2",), "c1", "no terminal t2"),
@@ -269,6 +295,9 @@ class Return(unittest.TestCase):
                 self.page(labels, *args, chat=chat)
             self.assertRegex(str(why.exception), f"^tab_resume: .*{want}[^\n]*$")
             shutil.rmtree(self.tmp / "sessions")
+        with mock.patch("session_park.descendants", side_effect=tr.subprocess.TimeoutExpired("ps", 10)), self.assertRaises(SystemExit) as why:
+            self.page(lead)
+        self.assertIn("too busy", str(why.exception))
         self.assertFalse((self.tmp / "notes").exists())
 
     def test_the_page_lies_where_the_pages_are_shared_from(self):

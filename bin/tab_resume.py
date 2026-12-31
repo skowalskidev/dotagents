@@ -40,9 +40,9 @@ PROMPT_S, WAIT_S, UNKNOWN_S = 1.0, 60, 5
 TTY = "/dev/tty"
 SPACING_S = 5
 LINKS_S, LEADS_AFTER_S = (0, 5, 10, 20, 40, 80, 145), 15
-NOTE_END = 6000
+NOTE_END, NOTE_MAX = 6000, 20_000
 CLAUDE = re.compile(r"claude|\d+\.\d+\.\d+")  # the name of its process: Linux takes it from the file, which is named after the version
-RETURN_NOTE = re.compile(r"[\w./~-]*resume-rotate[\w.-]*\.md")
+RETURN_NOTE = re.compile(r"[\w./~-]*\.context/resume-rotate[\w.-]*\.md")  # the one in use; an older part is put away elsewhere
 STARTED = re.compile(r"in background with ID: ([\w-]+)|moved to the background \(ID: ([\w-]+)\)|^Monitor started \(task ([\w-]+)")
 ENDED = re.compile(r"<task-id>([\w-]+)</task-id>")
 
@@ -310,13 +310,13 @@ def head_of(text):
     return dict(line.split(": ", 1) for line in text.split("\n\n", 1)[0].splitlines() if ": " in line)
 
 
-def return_note(path):
-    """The return note this chat wrote last, "" without one."""
+def return_note(path, cwd):
+    """The return note this chat used last, "" without one. A chat names it from its folder or in full."""
     found = ""
     with open(path, encoding="utf-8", errors="replace") if path else contextlib.nullcontext(()) as lines:
         for line in lines:
             if "resume-rotate" in line and '"tool_use"' in line and '"type":"assistant"' in line.replace(" ", ""):
-                found = next((str(p) for name in reversed(RETURN_NOTE.findall(line)) if (p := Path(name).expanduser()).is_absolute() and p.is_file()), found)
+                found = next((str(p) for name in reversed(RETURN_NOTE.findall(line)) if (p := Path(cwd) / Path(name).expanduser()).is_file()), found)
     return found
 
 
@@ -361,7 +361,7 @@ def write_page(info, session, cwd, argv):
     import scheduled_tasks
     import session_rotate as sr
     labels, path = info.get("labels") or {}, page_path(info)
-    note = return_note(sr.transcript(session))
+    note = return_note(sr.transcript(session), cwd)
     crons = [f"{t.get('cron')}{'' if t.get('recurring') else ' once'}" for t in scheduled_tasks.load(Path(cwd))
              if t.get("session") == session and t.get("status") == "pending"]
     head = dict(role=labels.get("role"), scope=labels.get("scope") or "project", area=labels.get("area") or "", profile=labels.get("profile") or "",
@@ -391,10 +391,17 @@ def page_of(address):
         raise SystemExit(f"tab_resume: Herdr has no terminal {address or 'here'}")
     if not leads(info):
         raise SystemExit(f"tab_resume: {address} leads nothing, so it has no page")
-    session, cwd, argv = chat_of(info)
+    try:
+        session, cwd, argv = chat_of(info)
+    except subprocess.TimeoutExpired:
+        raise SystemExit(f"tab_resume: this machine is too busy to say which chat runs in {address}, try again") from None
     if not session:
         raise SystemExit(f"tab_resume: there is no running chat of Claude Code in {address} that a page could name")
-    return write_page(info, session, cwd, argv)
+    print("written" if write_page(info, session, cwd, argv) else "no change")
+    note = head_of(page_path(info).read_text(encoding="utf-8")).get("note")
+    if note and (size := Path(note).stat().st_size) > NOTE_MAX:
+        print(f"Its return note is {size // 1000} kB, and each change sends all of it to the shared database: keep what is needed to go on today, "
+              f"under {NOTE_MAX // 1000} kB, with the path of the older part ({note})")
 
 
 # ------------------------------------------------------------------ once after a start of Herdr
@@ -513,7 +520,7 @@ def main(argv=()):
     if argv[:1] == ["pass"]:
         return after_start()
     if argv[:1] == ["page"]:
-        print("written" if page_of((argv[1:] or [os.environ.get("HC_TERMINAL_ID", "")])[0]) else "no change")
+        page_of((argv[1:] or [os.environ.get("HC_TERMINAL_ID", "")])[0])
         return 0
     if argv:
         print(__doc__)
