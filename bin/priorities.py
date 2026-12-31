@@ -34,6 +34,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import config_db as db  # noqa: E402
+from data_broker import without_sign_in_codes  # noqa: E402
 import overview  # noqa: E402
 
 REASON = 100  # the line under a name, on a phone
@@ -46,15 +47,19 @@ HIS = ("ok", "move")  # who gave a row its place: he agreed to the list, he move
 FAULTS = "config-repair"  # what the config's own checks found: they take these themselves
 
 
-def read(cwd):
-    """Every open row of the profiles this folder may see, in one order."""
+OLD_S = 20  # what a pass may go by: bin/config_db_line.py has the copy confirmed more often than that
+
+
+def read(cwd, fresh_s=0):
+    """Every open row of the profiles this folder may see, in one order: as it is now, or for a pass as it was less than `fresh_s` ago."""
     profiles = overview.profiles_for(cwd)
     if not profiles:
         raise db.Away("no database is set up on this machine: config_db_setup.py setup <profile>")
 
     def ranked(profile):  # the two empty fields: this version can run minutes before its SQL file does
-        places, *rows = db.if_changed(profile, db.login_for(profile), READ)
-        return [{"before": None, "over": [], **r, "facts_n": n, "profile": profile} for r, n in zip(rows, places)]
+        places, *rows = db.if_changed(profile, db.login_for(profile), READ, fresh_s)
+        shown = lambda r: {k: without_sign_in_codes(r[k]) for k in ("title", "said_words") if r.get(k)}  # noqa: E731
+        return [{"before": None, "over": [], **r, **shown(r), "facts_n": n, "profile": profile} for r, n in zip(rows, places)]
     with concurrent.futures.ThreadPoolExecutor(len(profiles)) as many:
         lists = list(many.map(ranked, profiles))
     rows = joined(lists)
@@ -99,6 +104,11 @@ def joined(lists):
     return rows
 
 
+def look(profile):
+    """One question, after which the copy here is as new as this moment."""
+    db.if_changed(profile, db.login_for(profile), READ)
+
+
 def kept_ranks(cwd):
     return db.private(db.waiting_room("_all"), "priorities") / f"{'-'.join(overview.profiles_for(cwd)) or 'none'}.json"
 
@@ -112,7 +122,7 @@ def ranks(cwd=".", fresh_s=60):
             return json.loads(kept.read_text(encoding="utf-8"))
     out = {}
     try:
-        for row in read(cwd):
+        for row in read(cwd, OLD_S):
             out.setdefault(row["project"], {})[row["ref"] or row["title"]] = row["n"]
     except (db.Away, db.Refused):
         with contextlib.suppress(OSError, ValueError):
@@ -354,7 +364,10 @@ def put(cwd, words, target, why):
 # ------------------------------------------------------------------ what a lead writes
 def call(profile, function, values):
     """One write that needs its answer: Refused and Away go to the caller, nothing waits on this machine. The next ranks() reads anew."""
-    got = db.query(profile, db.login_for(profile), db.sql_for("do", function, values))
+    try:
+        got = db.query(profile, db.login_for(profile), db.sql_for("do", function, values))
+    finally:  # one without an answer may have gone through
+        db.wrote(profile)
     for kept in db.private(db.waiting_room("_all"), "priorities").glob("*.json"):
         with contextlib.suppress(OSError):
             os.utime(kept, (0, 0))
@@ -462,7 +475,7 @@ def fill(cwd):
     import work_queue
     known = work_queue.known_prs()
     by, lost = homes(machine_allocator.read_parked())
-    mark, told, open_now = f"queue of {record_sync.me()}", {"new": 0, "ended": 0, "kept here": 0}, read(cwd)
+    mark, told, open_now = f"queue of {record_sync.me()}", {"new": 0, "ended": 0, "kept here": 0}, read(cwd, OLD_S)
     for (profile, project), rows in by.items():
         if profile not in overview.profiles_for(cwd):
             continue
@@ -557,7 +570,7 @@ def _enlist(root, done):
         atomic_file.write_text(done, json.dumps({**sent, "": stamp}), mode=0o600)
         return ""
     profile, project, told = db.profile_here(root), record_sync.project(root), []
-    rows = lambda: [r for r in read(root) if r["profile"] == profile]  # noqa: E731
+    rows = lambda: [r for r in read(root, OLD_S) if r["profile"] == profile]  # noqa: E731
     kept = lambda text: overview_live.kept(text, profile, record_sync.me())  # noqa: E731
     write = lambda ref, said: call(profile, "task_set", {"project": project, "ref": ref, "facts": json.dumps(said, ensure_ascii=False)})  # noqa: E731
     listed = rows()
@@ -627,7 +640,7 @@ def remind(root, send, now=None, ask=True):
     told = json.loads(file.read_text(encoding="utf-8")) if file.exists() else {}
     queue, builds, profile, listed, due, away = machine_allocator.read_parked(), {}, db.profile_here(root), {}, [], None
     try:
-        listed = {r["ref"]: r for r in read(root) if r["profile"] == profile} if ask else {}
+        listed = {r["ref"]: r for r in read(root, OLD_S) if r["profile"] == profile} if ask else {}
     except (db.Away, db.Refused) as why:  # without its place the lead still hears of it
         away = why
     free = {r["id"] for r in asks if not has_it(r, queue, builds)}
@@ -674,7 +687,7 @@ def pulls(root):
     if done.exists() and time.time() - done.stat().st_mtime < PULLS_S:
         return ""
     profile, project = db.profile_here(root), record_sync.project(root)
-    ours = [r["ref"][1:] for r in read(root) if (r["profile"], r["project"]) == (profile, project) and re.fullmatch(r"#\d+", r["ref"]) and not r["url"]]
+    ours = [r["ref"][1:] for r in read(root, OLD_S) if (r["profile"], r["project"]) == (profile, project) and re.fullmatch(r"#\d+", r["ref"]) and not r["url"]]
     over = {n: s for n, s in (obligations.pr_states(root, ours) if ours else {}).items() if s in ("MERGED", "CLOSED")}
     for n, state in over.items():
         call(profile, "task_set", {"project": project, "ref": f"#{n}", "facts": json.dumps({"status": "done" if state == "MERGED" else "dropped", "outcome": state.lower()})})
@@ -694,6 +707,7 @@ def fill_when_new(cwd):
     return said
 
 
+@db.one_line()
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--root", default=".")

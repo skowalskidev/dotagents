@@ -154,7 +154,7 @@ import importlib.util
 wake_spec = importlib.util.spec_from_file_location('scheduled_wake_test', ENGINE)
 wake_engine = importlib.util.module_from_spec(wake_spec)
 wake_spec.loader.exec_module(wake_engine)
-wake_engine.keep_relaying = lambda alive: None  # a watch of a test hands over no real text
+wake_engine.keep_relaying = wake_engine.keep_asking = lambda alive: None  # a watch of a test hands over no real text and asks no real database
 wake = wake_engine.wake_prompt('fleet')
 check('machine_allocator.py rebalance --event wake' in wake, 'wake omitted automatic fleet load check')
 check(wake_engine.is_wake_prompt(wake, 'fleet'), 'load check changed the infrastructure wake marker')

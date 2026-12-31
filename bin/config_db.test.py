@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import uuid
@@ -60,6 +61,102 @@ exec docker exec -i -e PGSERVICEFILE -e PGPASSFILE -e PGCONNECT_TIMEOUT -e PGAPP
 """)
     client.chmod(0o755)
     (folder / "pg_dump").symlink_to(client)
+
+
+class OneLine(unittest.TestCase):
+    """The open psql, against one that is made up: it says each number back, fails, hangs or says a lot."""
+    FAKE = """#!/usr/bin/env python3
+import sys, time
+for line in iter(sys.stdin.readline, ""):
+    word, _, rest = line.strip().rstrip(";").partition(" ")
+    if word == "fail":
+        print("ERROR:  22012: division by zero\\nLOCATION:  int4div, int.c:1", file=sys.stderr)
+        sys.exit(3)
+    if word == "hang":
+        time.sleep(60)
+    print(rest if word == "\\\\echo" else len(rest) if word == "count" else '"' + "x" * int(rest) + '"' if word == "long" else rest, flush=True)
+"""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        client = Path(folder.name) / "psql"
+        client.write_text(self.FAKE)
+        client.chmod(0o755)
+        for one in (mock.patch.dict(os.environ, CONFIG_DB_HOME=folder.name, CONFIG_DB_STATE=folder.name), mock.patch.object(db, "psql_path", return_value=str(client))):
+            one.start()
+            self.addCleanup(one.stop)
+
+    def ask(self, sql, limit_s=10):
+        return db.query("personal", "ann", sql, limit_s)
+
+    def test_questions_share_it_until_an_error_a_hang_or_a_long_quiet_ends_it(self):
+        opened = lambda: [not who.startswith("~") for _, _, who in db.reads("personal", 0)]  # noqa: E731
+        with db.one_line():
+            self.assertEqual([self.ask("say 1;"), self.ask("say 2"), self.ask(["say 3;", "say [4]"])], [1, 2, [3, [4]]])
+            self.assertEqual(opened(), [True, False, False])
+            first = db.LINES["personal", "ann"].psql
+            with self.assertRaises(db.Refused) as why:
+                self.ask(["say 5;", "fail;", "say 6;"])
+            self.assertEqual((str(why.exception), why.exception.done), ("22012: division by zero", 1))
+            self.assertEqual((self.ask("say 7;"), opened()[-1]), (7, True), "the next question has one of its own")
+            began = db.time.time()
+            with self.assertRaises(db.Slow):
+                self.ask("hang;", 1)
+            self.assertLess(db.time.time() - began, 5)
+            self.assertEqual((self.ask("say 8;"), opened()[-1]), (8, True))
+            hangs = threading.Thread(target=lambda: self.assertRaises(db.Slow, self.ask, "hang;", 3))
+            hangs.start()
+            time.sleep(0.3)
+            began = db.time.time()
+            with self.assertRaises(db.Slow):
+                self.ask("say 8;", 1)  # waits its own time for the line, not the other thread's
+            self.assertLess(db.time.time() - began, 2)
+            hangs.join(5)
+            with mock.patch.object(db.time, "time", return_value=db.time.time() + db.QUIET_S + 1):  # a Mac that slept
+                self.assertEqual((self.ask("say 9;"), opened()[-1]), (9, True))
+            self.assertEqual(self.ask("count " + "y" * 3_000_000 + ";"), 3_000_000, "more than a pipe holds goes up")
+            self.assertEqual(len(self.ask("long 3000000;")), 3_000_000)
+            last = db.LINES["personal", "ann"].psql
+        self.assertIsNone(db.LINES)
+        self.assertEqual([p.poll() is not None for p in (first, last)], [True, True], "none stays behind")
+
+    def test_only_one_program_asks_for_all_and_the_next_goes_on_when_it_ends(self):
+        import config_db_line as line
+        asked, on, threads = [], {"one": True, "two": True}, []
+        def turn(away, now):
+            asked.append(threading.current_thread().name)
+            raise ValueError("a folder that is gone")
+        with mock.patch.object(line, "turn", turn), contextlib.redirect_stderr(io.StringIO()):
+            for name in on:
+                threads.append(threading.Thread(target=line.keep_asking, args=(lambda name=name: on[name], lambda s: time.sleep(0.02)), name=name))
+                threads[-1].start()
+                time.sleep(0.3)
+            self.assertEqual(set(asked), {"one"})
+            on["one"] = False
+            threads[0].join(5)
+            del asked[:]
+            time.sleep(0.3)
+            on["two"] = False
+            threads[1].join(5)
+        self.assertEqual((set(asked), line.db.LINES), ({"two"}, None))
+
+    def test_a_cut_line_is_no_database_that_is_away(self):
+        import config_db_line as line
+        asked, answers, away = [], {"mine": ["cut", "", "", "gone", "gone", ""], "theirs": [""] * 9}, {}
+
+        def ask(profile):
+            asked.append(profile)
+            said = answers[profile].pop(0)
+            if said == "gone":
+                raise db.Away("no line")
+            return said
+        with mock.patch.object(line, "questions", lambda: [(p, lambda p=p: ask(p)) for p in answers]), contextlib.redirect_stderr(io.StringIO()) as said:
+            for now, want in ((0, ["mine", "mine", "theirs"]), (15, ["mine", "theirs"]), (30, ["mine", "mine", "theirs"]), (45, ["theirs"]), (91, ["mine", "theirs"])):
+                line.turn(away, now)
+                self.assertEqual(asked, want, now)
+                del asked[:]
+        self.assertEqual((away, said.getvalue().count("no line"), said.getvalue().count("answers again")), ({}, 1, 1))
 
 
 class Words(unittest.TestCase):
@@ -112,6 +209,8 @@ class Words(unittest.TestCase):
             a_day = (16000 + 3 * one) * 4  # three answers in the last six hours
             self.assertAlmostEqual(got["month"], got["used"] + a_day * (got["end"] - at(2) - 6 * 3600) / 86400, delta=1)
             self.assertEqual(got["top"], [("record_sync._next", 7000 + 2 * one), ("item_sync._one:note", 9000 + one)])
+            (folder / "2027-01").write_text(f"3000 {at(2)} ~record_sync._next\n")
+            self.assertEqual(db.forecast("personal", at(2) + 6 * 3600)["top"], [("~record_sync._next", 3000 + db.ASK_BYTES)], "in an open connection")
 
     def test_a_file_that_cannot_be_read_holds_up_nothing(self):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_DB_HOME=tmp, CONFIG_DB_STATE=tmp,
@@ -307,7 +406,7 @@ class Real(unittest.TestCase):
         self.assertTrue(same < 100 < 500 < whole, sizes())
         self.sql(f"update config.task set title = 'two' where id = '{one}'")
         self.assertEqual((read(), len(sizes())), (["two"], 3), "what another machine wrote is there at the next call")
-        copies = list((self.state / "personal" / "answers").iterdir())
+        copies = list((self.state / "personal" / "answers").glob("*.json"))
         self.assertEqual(([oct(c.stat().st_mode)[-3:] for c in copies]), ["600"], "all chats share one, and only this user reads it")
         for broken in ("{", "[]", '{"mark": "x"}', '["\\ud800", 3, null]'):
             copies[0].write_text(broken)
@@ -318,6 +417,38 @@ class Real(unittest.TestCase):
         self.assertEqual((read("theirs"), sorted(read())), (["theirs"], ["theirs", "two"]))
         self.assertNotIn("theirs", copies[0].read_text(), "each profile's copy lies in its own folder")
         self.connect(port=1)
+        with self.assertRaises(priorities.db.Away):
+            read()
+
+    def test_a_copy_is_new_for_twenty_seconds_and_never_after_a_write_from_here(self):
+        """31 Dec 2026: 300 questions an hour for the list, and nearly each one opened a connection."""
+        import config_db_line as line
+        import priorities
+        read = lambda fresh_s=20: [r["title"] for r in priorities.read(self.tmp / "mine", fresh_s) if r["area"] == "copy"]  # noqa: E731
+        questions = lambda: sum("priorities.ranked" in who or "priorities.look" in who for _, _, who in db.reads("personal", 0))  # noqa: E731
+        one = self.good("do", "task_add", "title=one", "area=copy")["id"]
+        self.assertEqual((read(), read(), questions()), (["one"], ["one"], 1))
+        self.good("do", "task_add", "title=two", "area=copy")
+        self.assertEqual((read(), questions()), (["one", "two"], 2), "a write from here is there at once")
+        self.sql(f"update config.task set title = 'other' where id = '{one}'")
+        self.assertEqual((read(), read(0), questions()), (["one", "two"], ["other", "two"], 3), "who needs it as it is now asks")
+        copy = next((self.state / "personal" / "answers").glob("*.json"))
+        for text in ("{", "[]", json.dumps(json.loads(copy.read_text())[:-1])):
+            copy.write_text(text)
+            self.assertEqual(read(), ["other", "two"], "a damaged copy is none, however new")
+        self.sql(f"update config.task set title = 'again' where id = '{one}'")
+        away = {}
+        with line.db.one_line():
+            line.turn(away, time.time())
+            before = questions()
+            self.assertEqual((read(), questions()), (["again", "two"], before), "confirmed by the program that asks for all")
+            self.sql("select pg_terminate_backend(pid) from pg_stat_activity where application_name = 'config_db' and pid <> pg_backend_pid()")
+            self.sql(f"update config.task set title = 'cut' where id = '{one}'")
+            line.turn(away, time.time())  # its line is cut: it asks again in a new one
+            self.assertEqual((read(), away), (["cut", "two"], {}))
+        self.connect(port=1)
+        self.assertEqual(read(), ["cut", "two"])
+        os.utime(copy, (time.time() - 21,) * 2)
         with self.assertRaises(priorities.db.Away):
             read()
 
@@ -344,7 +475,7 @@ class Real(unittest.TestCase):
             self.assertLess(sent, 5000, what)
         self.assertEqual(got[0]["id"], ids[9])
         self.assertEqual(read(db.login_for("personal", "hook")), got, "another login has a copy of its own")
-        self.assertEqual(len(list((self.state / "personal" / "answers").iterdir())), 2)
+        self.assertEqual(len(list((self.state / "personal" / "answers").glob("*.json"))), 2)
         asked = []
 
         def mixed_up(*a):

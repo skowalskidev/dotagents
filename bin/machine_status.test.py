@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -196,6 +197,16 @@ class Status(unittest.TestCase):
         memory = '00:00:00 kbmemfree kbavail kbmemused %memused\n01:00:00 100 8388608 999 99\n'
         self.assertEqual(m.sar_rows(memory, day, 16)[0]['ram_percent'], 50)
         self.assertEqual(m.sar_rows('00:00:00 kbmemused %memused\n01:00:00 999 99', day, 16), [])
+
+    def test_a_machine_silent_through_herdr_says_whether_ssh_answers(self):
+        """31 Dec 2026: one machine gave no command an answer for ten minutes and read as busy or stuck; ssh answered all the while."""
+        import machine_allocator
+        with patch.object(machine_allocator, "ssh_argv", return_value=["ssh", "box"]):
+            said = lambda code: m.why_silent("box", "probe failed", lambda argv, **kw: subprocess.CompletedProcess(argv, code))  # noqa: E731
+            self.assertIn("it answers ssh", said(0))
+            self.assertEqual(said(255), "probe failed")
+        with patch.object(machine_allocator, "ssh_argv", side_effect=machine_allocator.RuledOut("asleep")):
+            self.assertEqual(said(0), "probe failed", "a sleeping machine was asked")
 
     def test_sparse_history_shows_missing_hours_not_zero(self):
         now = 100000

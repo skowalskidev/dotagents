@@ -44,7 +44,7 @@ Commands (all read-only on the machines; only the registry and the timing log ar
   set-priority --worker ADDR --machine M [--priority P | --label L] [--cwd PATH] [--clear]
                               a running worker's priority (Simon's word, a merge order, the dispatch class)
   hold-sync [--dry-run]       write the first items to every machine's hold file, or lift it (fill runs it every turn boundary)
-  profile --name N [--dedicated on|off] [--cpu-budget SHARE]   update an existing machine without resetting readiness
+  profile --name N [--dedicated on|off] [--cpu-budget SHARE] [--copy-kb KB]   update an existing machine without resetting readiness
 
 Rules, in order (references/parallelization.md § Place tasks across machines):
 1. Hard filters: reachable; platform capability (ios needs ios-simulator, android needs
@@ -3470,7 +3470,7 @@ def cmd_register(args):
                'runs': args.runs.split(',') if args.runs else None, 'role': args.role,
                'state': 'setup', 'setup_reason': 'new machine', 'setup_since': time.time()}
     # Re-registering refreshes metadata; it never silently drops a verified machine back into setup, nor the way it is reached.
-    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since', 'ssh_options'):
+    for key in ('state', 'ready_evidence', 'setup_reason', 'setup_since', 'ssh_options', 'copy_kb_s'):
         if key in prior:
             machine[key] = prior[key]
     if machine['state'] == 'ready':
@@ -3502,8 +3502,14 @@ def cmd_register(args):
 def cmd_profile(args):
     data = read_registry()
     machine = find(data, args.name)
-    if args.dedicated is None and args.cpu_budget is None and args.provider is None:
-        raise SystemExit('profile needs --dedicated, --cpu-budget or --provider')
+    if args.dedicated is None and args.cpu_budget is None and args.provider is None and args.copy_kb is None:
+        raise SystemExit('profile needs --dedicated, --cpu-budget, --copy-kb or --provider')
+    if args.copy_kb is not None:
+        if args.copy_kb < 0:
+            raise SystemExit('--copy-kb is a number of kB a second, or 0 for none')
+        machine.pop('copy_kb_s', None)
+        if args.copy_kb:
+            machine['copy_kb_s'] = args.copy_kb
     if args.dedicated == 'on':
         machine['dedicated'] = True
     elif args.dedicated == 'off':
@@ -5029,6 +5035,7 @@ def main(argv=None):
     p.add_argument('--dedicated', choices=('on', 'off'))
     p.add_argument('--cpu-budget', type=float, help='update the existing CPU share (0 < share <= 1); Linux workers '
                    'at 1 use measured steal >10%% and memory/swap backoff, without changing setup or memory limits')
+    p.add_argument('--copy-kb', type=int, help='most kB a second a file copy to or from it may take (bin/machine_copy.py), 0 for no limit')
     p.add_argument('--provider', help='the module bin/provider_<name>.py that this machine asks for its own room, or none; set it on the machine itself')
     p.set_defaults(fn=cmd_profile)
     p = sub.add_parser('cpu-slice', help="print, or with --apply set, this machine's user-slice CPUQuota from its cpu_budget")

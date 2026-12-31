@@ -71,7 +71,15 @@ REDIRECT = ("a secret's value, digest or hash is never read, compared or listed;
             "question from code or the non-secret owner instead (e.g. the owning service's own config-drift row)")
 CREDENTIAL_ASK = re.compile(r"\b(tokens?|api[ _-]?keys?|passwords?|secrets?|credentials?|private keys?|\.env)\b"
                             r"|export-credentials|--show-token|\bauth\s+(token|status\s+(-t|--show-token))", re.I)
+SIGN_IN = "[sign-in code]"
+# The long code a login page hands out to be pasted back: two long base64url halves joined by "#". Nothing else looks like it, so it is
+# masked wherever it stands, and the check before a row goes to the database holds it back (decision_ledger.sensitive).
+LOGIN_CODE = re.compile(r"(?<![\w/#.=?&:-])(?=[\w-]*[A-Z])(?=[\w-]*[a-z])[\w-]{32,}#(?=[\w-]*[A-Z])(?=[\w-]*[a-z])[\w-]{32,}(?![\w#/-])", re.A)
+# A line of his message that is nothing but a short code. Only his words are read this way: a query result is full of lines of digits.
+CODE_LINE = re.compile(r"^[ \t]*(?:\d{6,8}|(?:(?:sign[- ]?in|log[- ]?in|verification|one[- ]time|auth(?:entication|orization)?)[ \t]+)?code[ \t]*:[ \t]*"
+                       r"(?=[\w#-]*\d)[\w#-]{6,})[ \t]*$", re.I | re.M | re.A)
 REDACT = [
+    (LOGIN_CODE, SIGN_IN),  # first: a later key shape would mask a piece of it and leave the rest
     (re.compile(r"(?<=://)([^\s/:@\"']*):[^\s/@\"'?&,]+@"), r"\1:[secret]@"),  # the password in a database or service address
     (re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"), "[email]"),
     (re.compile(r"\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abpr]|AKIA)[A-Za-z0-9_-]{8,}\b"), "[secret]"),
@@ -84,6 +92,17 @@ REDACT = [
     (re.compile(r"(?<![A-Za-z0-9/+])[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])"), "[secret]"),  # AWS secret access key shape
     (re.compile(r"(?<![\w.])\+?\d[\d\s().-]{8,}\d\b"), "[phone]"),
 ]
+
+
+def without_sign_in_codes(text):
+    """His words with each one-time sign-in code shown as SIGN_IN. The one rule for every place that shows, titles or shares them."""
+    return CODE_LINE.sub(SIGN_IN, LOGIN_CODE.sub(SIGN_IN, text or ""))
+
+
+def only_sign_in_code(text):
+    """True for a message that is a code and nothing else (a picture mark aside): it asks for nothing."""
+    left = without_sign_in_codes(text)
+    return SIGN_IN in left and not re.sub(r"\[sign-in code\]|\[Image[^\]\n]*\]|\s", "", left)
 
 
 def _now():

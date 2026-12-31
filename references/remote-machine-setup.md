@@ -322,8 +322,9 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `simon-lan/t8` after the rename, 2026-12-11).
 - **DO add the machine once:** `hc machine add --via <ssh alias> --name <name> --install`; check with
   `hc machine ls`. With no alias, `--via` takes the whole ssh command
-  (`--via 'ssh -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<MagicDNS-name>'`), so no
-  `~/.ssh/config` edit is needed. `hc exec --on <name>` stops at about 60 s: run longer steps with
+  (`--via 'ssh -C -o BatchMode=yes -o IdentitiesOnly=yes -i ~/.ssh/<key> <user>@<MagicDNS-name>'`), so no
+  `~/.ssh/config` edit is needed. `-C` packs what Herdr repeats at every change (440 kB of its list became 26 kB with gzip); it can't be added later
+  without cutting the line. `hc exec --on <name>` stops at about 60 s: run longer steps with
   `hc run --on <name> --bg` or over ssh in the background.
 - **DO enable native Herdr startup after installation:** run
   `bash ~/.agents/dotfiles/herdr-startup.sh` as the ordinary user and verify

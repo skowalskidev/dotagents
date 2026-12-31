@@ -128,9 +128,10 @@ def queue_lock(wait=True, timeout=None):
         yield
 
 
-def fleet_loads(machines, rows, ts):
+def fleet_loads(machines, rows, ts, looks=None):
+    """`looks`: a live read of these machines that runs already."""
     data = {'machines': list(machines.values())}
-    loads, _ = alloc.live_loads(dict(alloc.read_registry(), **data))
+    loads, _ = looks.result() if looks else alloc.live_loads(dict(alloc.read_registry(), **data))
     alloc.apply_reservations(data, loads, ts)
     if any(alloc.quiet_active(m.get('_quiet_order')) for m in data['machines']):
         alloc.log_rows(alloc.capacity_rows(data['machines'],loads,rows))
@@ -1433,7 +1434,7 @@ def session_agent(address):
 
 
 def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, loads=None, hold=None, reserve=True, candidates=None,
-              agent=None, provider_check=None):
+              agent=None, provider_check=None, looks=None):
     """Claim the first row that can start.
     `hold`: None asks quota_hold(), a text is the reason itself. `agent`: what Herdr says `worker` runs on. `provider_check`: see select()."""
     ts = now_ts() if ts is None else ts
@@ -1453,9 +1454,9 @@ def take_next(rows, workers, machine_name, worker=None, ts=None, machines=None, 
         with open(str(path) + '.lock', 'a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             return take_next(rows, workers, machine_name, worker, ts, machines,
-                             fleet_loads(machines, rows, ts), False, reserve, candidates, agent, provider_check)
+                             fleet_loads(machines, rows, ts, looks), False, reserve, candidates, agent, provider_check)
     if loads is None:
-        loads = fleet_loads(machines, rows, ts)
+        loads = fleet_loads(machines, rows, ts, looks)
     offered = rows if candidates is None else candidates
     for r in offered:   # what a live session would go on with is checked as the provider that session runs on
         who = r.get('worker') if r.get('state') == 'paused' else worker if worker and r.get('owner') == worker else None
@@ -4215,6 +4216,8 @@ def reclaim_all_absent():
 # had no live worker, because a merged PR was only absent from the open list and an ended worker only a finding.
 TRIAGE_S = ask_watch.WINDOW_S    # older work is triaged, never relaunched in bulk
 TRIAGE_HOLD = 'over 24 h old; triage it in obligations.py open, an update there releases it'
+SOURCE_GONE = 'source no longer confirmed actionable in this project'
+OPEN_ASK = 'its ask is open, and a date, an answer or its owner comes first'
 UNLISTED_HOLD = 'its ask is not in the open list; look it up with obligations.py open, an update there releases it'
 RESULT_HOLD = 'no done report; check what it left, then machine_allocator.py unpark it, or park it again to run it'
 PR_DONE_HOLD = 'its PR is merged or closed; check what is left, then unpark it, or park it again to run the rest'
@@ -4225,7 +4228,7 @@ ITEM_HOLDS = (BLOCKED_HOLD, CHAT_HOLD, SENDER_HOLD, TYPED_HOLD, SAID_HOLD, CHECK
               NAMELESS_HOLD, TRIAGE_HOLD, UNLISTED_HOLD)  # item_hold()'s, and the row without an ask
 # A row that keeps failing, is old or already has an owner goes to the lead with why; the lead decides and starts it by name.
 LOOK_HOLDS = (CHAT_HOLD, CUT_HOLD, NAMELESS_HOLD, UNLISTED_HOLD, TRIAGE_HOLD, RESULT_HOLD, PR_DONE_HOLD, LIMIT_HOLD, SENDER_HOLD)
-REDONE_HOLDS = (*ITEM_HOLDS, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
+REDONE_HOLDS = (*ITEM_HOLDS, SOURCE_GONE, OPEN_ASK, PR_DONE_HOLD, PR_UNREAD, UNLISTED_HOLD, WATCH_HOLD, WATCH_UNREAD)   # each pass sets these anew where they still hold
 NAMES_PR = re.compile(r'#\d+|/pull/\d+|\b(?:PR|pull request)\s+\d+|^ob\s', re.I)
 MERGE_ROW = re.compile(r'(?:merge|finish|catch-?up)-(\d{3,5})')   # the whole label: nothing is left once that PR ends
 HAND_PR = re.compile(r'(?:#|pr[- ]?#?)(\d{3,5})(?!\d)', re.I)
@@ -4671,6 +4674,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         if (o.get('kind') == 'simon' or not actionable
                 or o.get('state') == 'blocked' or obligations.waits_on_simon(o)
                 or (o.get('pr') and str(o['pr']) in (watched if o.get('watch_due') else set(sources)) | human_prs)):
+            waiting[project + '/ob/' + str(o.get('id'))] = item_hold(o, terms, ts) or OPEN_ASK
             continue
         hold = PR_UNREAD if unread and o.get('pr') else item_hold(o, terms, ts)
         if hold:
@@ -4707,7 +4711,7 @@ def discover_event_work(rows, root, project, boundary, prs, obligations_rows, te
         if source and r.get('state') == 'queued' and r not in eligible:
             r['discovery_hold'] = (waiting.get(source) or
                                    (PR_UNREAD if unread and '/ob/' not in source else
-                                    'source no longer confirmed actionable in this project'))
+                                    SOURCE_GONE))
     hold_waiting(rows, root, prs, waits)   # last: offer() took off what this pass had just held, and the launch refused that row 208 times in 30 h (31 Dec 2026)
     return eligible, added
 
@@ -4740,26 +4744,33 @@ def prepare_reconcile(args):
                                and not r.get('worker') for r in alloc.read_parked())
     if quota_hold(asked):
         return {'held': paused() or 'subscription quota'}
+    shared = getattr(args, 'pass_facts', None)
+    shared = {} if shared is None else shared   # one read serves every claim of a drain; the launch reads its own pull request again
+    # What waits for a network runs beside the rest: the machines' loads, the open pull requests, the workers' folders. 31 Dec 2026: 12 to 18
+    # of a round's 26 s, one after the other.
+    machines, ahead = machines_by_name(), ThreadPoolExecutor(3)
+    looks = ahead.submit(alloc.live_loads, dict(alloc.read_registry(), machines=list(machines.values()))) if machines else None
     hc_state = worker_liveness.hc_json(['ls'], timeout=10)   # it waits 3 s for a machine that needs its login, so 3 s failed all of 31 Dec's noon
     inventory = hc_state.get('terminals')
     if not isinstance(inventory, list) or not all(isinstance(t, dict) for t in inventory):
         return {'held': 'native ownership inventory unavailable', 'retryable': True}
     terms = agent_terminals(inventory=inventory, verify_bindings=True)
     unknown = 'native source bindings unavailable' if any(not isinstance(t.get('labels'), dict) for t in terms) else ''
-    shared = getattr(args, 'pass_facts', None)
-    shared = {} if shared is None else shared   # one read serves every claim of a drain; the launch reads its own pull request again
     if not unknown and 'prs' not in shared:
-        shared['prs'] = open_prs(root, timeout=PR_READ_S, fresh=True)
-    prs = None if unknown else shared['prs']
+        shared['prs'] = ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True)
+    seen = ahead.submit(read_folders, terms, now_ts())   # who holds which branch, for the holds and the start
+    ahead.shutdown(wait=False)
+    ledger = obligations._ledger_text(root)
+    obligation_rows, _ = obligations.collect(root, ledger, args.session)
+    prs = None if unknown else shared['prs'].result()
+    seen.result()
     # The background reconciler already journals its result. Retain only its actual
     # fresh read for comparison after the queue lock and dispatch have finished.
     if (prs is not None and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
         args.check_snapshot[:] = prs
     notes = [unknown] if unknown else [PR_UNREAD] if prs is None else []
-    rows, workers = alloc.read_parked(), read_workers()
+    rows, workers = alloc.read_parked(), read_workers()   # after the wait: what is written back is as young as can be
     notes += bind_live_owners(rows, terms, now_ts())
-    ledger = obligations._ledger_text(root)
-    obligation_rows, _ = obligations.collect(root, ledger, args.session)
     if not stop and not shared.get('settled'):
         rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
         shared['settled'] = True
@@ -4835,13 +4846,11 @@ def prepare_reconcile(args):
         if not eligible:
             write(rows)
             return {'added': added, 'held': '; '.join(notes) or stop or 'no eligible project work', 'retryable': bool(unknown) or prs is None}
-        machines = machines_by_name()
         if not machines:
             write(rows)
             return {'added': added, 'held': 'no registered machine'}
-        read_folders(terms, now_ts())   # who holds which branch, for the start that follows
         chosen, reason, rows, workers = take_next(rows, workers, next(iter(machines)), machines=machines, candidates=eligible,
-                                                  hold=False if stop else None)   # quota_hold passed above
+                                                  hold=False if stop else None, looks=looks)   # quota_hold passed above
         if not chosen:
             for row in filter(asked_by_name, eligible):
                 row['not_started'] = str(reason)[:300]

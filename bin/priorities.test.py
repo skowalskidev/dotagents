@@ -69,7 +69,7 @@ class WhatHeTypes(unittest.TestCase):
         for rule in (mock.patch.dict(os.environ, CONFIG_DB_STATE=folder.name + "/db", AGENT_MACHINE_REGISTRY=folder.name + "/machines.json"), mock.patch.object(pr, "has_it", return_value=False), mock.patch.object(pr, "READ_SINCE", 0, create=True),
                      mock.patch.object(pr.db, "profile_here", return_value="own"), mock.patch.object(pr.db, "login_for", return_value="x"), mock.patch.object(pr.db, "query", return_value=["said"]),
                      mock.patch("record_sync.project", return_value="o/r"), mock.patch("overview_live.kept", side_effect=lambda text, *_: text), mock.patch.object(obligations, "store_roots", return_value=[self.root]),
-                     mock.patch.object(pr, "read", side_effect=lambda _: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
+                     mock.patch.object(pr, "read", side_effect=lambda *_: list(self.list)), mock.patch.object(pr, "call", side_effect=self.call)):
             rule.start()
             self.addCleanup(rule.stop)
 
