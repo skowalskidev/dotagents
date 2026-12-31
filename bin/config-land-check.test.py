@@ -755,7 +755,7 @@ def test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_ob
 
 
 def test_a_fix_waits_for_its_own_tests_the_guards_and_what_takes_seconds():
-    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard"]}
+    selection = {"selected": ["own-slow", "other-quick", "other-slow", "not-timed"], "own": ["own-slow", "a-guard", "own-slow"]}
     with patch.object(mod, "github_seconds", return_value={"own-slow": 300, "a-guard": 70, "other-quick": mod.QUICK_S, "other-slow": mod.QUICK_S + 1}):
         check(mod.before_landing("/r", selection) == ["own-slow", "a-guard", "other-quick", "not-timed"], "a small fix waits for the wrong ones")
         check(mod.before_landing("/r", dict(selection, running_code_changed=True)) == selection["selected"], "the code that runs the checks")
@@ -1341,6 +1341,83 @@ def test_an_undo_reads_main_as_it_stands_now_first():
             else:
                 check(rows[0]["result"] == "fail" and rows[0]["revert"] and "breaks.txt" not in files and "later.txt" in files,
                       f"a landing that main still fails for was kept: {rows} {files}")
+
+
+def _whole_passes(wt):
+    return mod._read_passes(os.path.join(mod.common_dir(str(wt)), mod.SUITE_PASS))
+
+
+def test_a_main_that_has_passed_whole_settles_every_landing_in_it():
+    """31 Dec 2026: a follow-up run took a server for 16 minutes while main's head had passed whole nine minutes before."""
+    with tempfile.TemporaryDirectory() as tmp:
+        repo, calls = Repo(tmp), Path(tmp) / "calls"
+        shas = _land_three(repo, tmp, calls, ("one", "two"), ("one.txt", "breaks.txt"), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+        git(repo.config, "fetch", "-q", "origin", "main")
+        repair = repo.worktree("repair", "repair.txt")
+        git(repair, "rm", "-q", "breaks.txt")
+        git(repair, "commit", "-q", "-m", "fix: the repair", "-m", FIXTURE_BODY)
+        catalog = ["one", "two", "slow"]
+        for chosen in (catalog[:2], catalog):  # what --check leaves behind: a whole pass only when its files can break every criterion
+            def suite(root, *args, timeout):
+                if "--selection-json" in args:
+                    return subprocess.CompletedProcess([], 0, json.dumps({"catalog": catalog, "selected": chosen, "own": ["one", "one"]}), "")
+                ran.extend(args[1::2])
+                return subprocess.CompletedProcess([], 0, "".join(f"PASS  {cid}\n" for cid in args[1::2]), "")
+            ran = []
+            Path(mod.common_dir(str(repair)), mod.AFFECTED_PASS).unlink(missing_ok=True)
+            with patch.object(mod, "local_suite", suite), patch.object(mod, "suite_host", return_value=None), \
+                    patch.object(mod, "supports_exact_ids", return_value=True), patch.object(mod, "github_seconds", return_value={}), \
+                    patch.object(mod, "secret_scan"), contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                mod.check_branch(str(repair), "origin", "refs/remotes/origin/main")
+            check(ran == chosen and bool(mod.recorded_suite_pass(str(repair), mod.tree_of(str(repair)))) == (chosen == catalog),
+                  f"settled: a check of {chosen} ran {ran} and left {_whole_passes(repair)}")
+        git(repair, "push", "-q", "origin", "HEAD:main")
+        tip, before = repo.origin_main(), calls.read_text()
+        r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+        rows = _rows(repo)
+        check(r.returncode == 0 and calls.read_text() == before and repo.origin_main() == tip,
+              f"settled: a suite ran or main moved: {r.stdout}{r.stderr}")
+        check([(x["result"], x.get("by"), x["range"]) for x in rows] == [("pass", tip, shas)]
+              and mod.read_pending(str(repo.config)) == [], f"settled: {rows}")
+    asked, batch = [], [{"sha": "a", "before": "base"}]
+    with patch.object(mod, "_PROVEN", lambda: "green"), patch.object(mod, "remote_suite", lambda root, host, *a: asked.append(host)):
+        try:
+            mod.remote_somewhere("/r", mod.GITHUB, [], 1)
+            check(False, "main has passed, and the run went on to a machine of ours")
+        except mod.Settled as e:
+            check(str(e) == "green" and asked == [mod.GITHUB], f"settled: asked {asked}")
+    red = subprocess.CompletedProcess([], 1, "", "FAIL  x\n")
+    for label, ran, want in (("GitHub gave nothing", mod.Settled("green"), (0, "pass")), ("the run was red", [red], (1, "repaired"))):
+        passes = iter([None, None, None, {"tree": "t"}])  # nothing at the start, main's head at the second look
+        with patch.object(mod, "git", side_effect=lambda root, what, *a, **k: a[0]), \
+                patch.object(mod, "recorded_suite_pass", side_effect=lambda *_: next(passes)), \
+                patch.object(mod, "full_suite_at", side_effect=ran), patch.object(mod, "failed_criteria", return_value=["x"]), \
+                patch.object(mod, "attribute") as blamed, patch.object(mod, "clear_pending") as cleared, patch.object(mod, "report") as said, \
+                contextlib.redirect_stdout(io.StringIO()):
+            code = mod.verify_landings("/r", "origin", batch, 1)
+        check((code, said.call_args.args[1]["result"]) == want and cleared.called and not blamed.called and mod._PROVEN is None,
+              f"settled, {label}: {code} {said.call_args}")
+
+
+def test_an_undo_that_waited_behind_a_landing_leaves_main_to_the_next_run():
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Repo(tmp)
+        before = repo.origin_main()
+        (repo.config / "breaks.txt").write_text("red\n")
+        git(repo.config, "add", "breaks.txt")
+        git(repo.config, "commit", "-q", "-m", "fix: a landing", "-m", FIXTURE_BODY)
+        git(repo.config, "push", "-q", "origin", "HEAD:main")
+        sha = repo.origin_main()
+
+        @contextlib.contextmanager
+        def lock(*_a, **_k):  # its turn comes after the repair went in
+            git(repo.config, "commit", "-q", "--allow-empty", "-m", "fix: the repair", "-m", FIXTURE_BODY)
+            git(repo.config, "push", "-q", "origin", "HEAD:main")
+            git(repo.config, "update-ref", "refs/remotes/origin/main", sha)  # another machine's landing: not seen here before the fetch
+            yield
+        with patch.object(mod, "landing_lock", lock), patch.object(mod, "land") as landed:
+            undone = mod.auto_revert(str(repo.config), "origin", sha, before, ["x"], 1)
+        check(undone is None and not landed.called, f"undone on a main nobody looked at: {undone}")
 
 
 def test_an_undo_needs_a_verdict_on_a_main_that_stands_still():
@@ -3190,7 +3267,8 @@ def test_a_runner_runs_its_share_of_the_commit_it_was_given():
 
 
 def main():
-    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
+    tests = [test_a_landing_says_what_to_watch_or_the_next_full_suite_reads_it, test_an_undo_that_waited_behind_a_landing_leaves_main_to_the_next_run,
+             test_a_main_that_has_passed_whole_settles_every_landing_in_it, test_a_change_to_the_open_asks_check_shows_its_saved_cases, test_quotes_land_as_text_without_private_details, test_receipt_logging_failure_is_isolated, test_confirmed_landing_survives_unavailable_telemetry, test_a_first_failure_keeps_what_it_said_when_the_rerun_passes, test_a_suite_on_another_machine_keeps_its_lock_while_it_works, test_a_stalled_holder_loses_the_lock_and_a_progressing_one_keeps_it, test_a_yielding_process_holds_no_lock, test_a_landing_that_rechecks_waits_for_no_other_suite, test_the_queues_landing_waits_for_no_check_and_one_by_hand_does, test_a_land_check_defers_its_suite_only_for_his_sleep_order, test_a_non_home_machine_refuses_to_land, test_two_landers_validate_in_parallel_and_both_land, test_suites_run_on_a_remote_linux_machine_unless_local, test_remote_reuses_present_head_and_transfers_only_missing_objects, test_a_criterion_the_host_fails_is_decided_here, test_finished_units_land_on_affected_criteria_only, test_a_post_merge_failure_reverts_the_landing_and_reports, test_three_landings_start_one_post_merge_not_three, test_a_failing_range_reverts_only_the_landing_that_first_fails, test_a_criterion_red_before_the_range_reverts_nothing, test_an_undo_reads_main_as_it_stands_now_first, test_an_undo_needs_a_verdict_on_a_main_that_stands_still, test_a_landing_waits_for_the_slow_criteria_on_github_and_not_on_a_machine_of_ours, test_a_landing_is_not_blamed_for_what_its_parent_had_broken, test_the_suite_lock_covers_every_run_on_our_machines_and_none_on_github, test_a_post_merge_exit_naming_no_criterion_is_never_reverted, test_a_post_merge_failure_that_passes_its_rerun_is_kept, test_the_post_merge_run_starts_from_the_main_checkout, test_a_green_landing_starts_the_restarts_and_never_waits_or_fails_for_them, test_parallel_landers_on_one_file_rerun_the_full_suite_under_the_lock, test_timeout_ends_non_zero_and_names_holder, test_the_suite_never_runs_on_a_ruled_out_machine, test_host_hand_backs_start_here_while_the_host_runs, test_cached_selection_is_read_only_and_empty_overlap_runs_no_checks, test_a_landing_keeps_the_clauses_a_reader_must_see,
              test_protocol_attempts_require_complete_current_verdicts, test_out_of_time_on_the_host_is_no_host_gap, test_the_follow_up_of_a_landing_outlives_its_worktree, test_a_red_criterion_names_its_failed_case_wherever_the_test_printed_it, test_reference_scope_fallback_and_foreign_outer_verdict,
              test_required_reference_expiry_retries_exact_scope_and_optional_expiry_is_observed,
              test_a_scope_that_holds_everything_names_each_criterion,

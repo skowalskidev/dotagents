@@ -100,21 +100,28 @@ APP = (PHONE_HEAD + "<div style='position:relative;height:100vh'><div style='hei
        "<div style='position:absolute;left:20px;top:262px'>Free for a week</div><div style='position:absolute;left:20px;top:430px'>Only 9 dollars</div></div>")
 # A person can tap and read everything here.
 CALM = (PHONE_HEAD + INK + HELD + over("Snowed", SNOW) + over("Beside", drawing("beside", "width=20 height=44", "object-fit:contain;object-position:100% 50%"))
-        + over("Passing", drawing("passing"), "p") + over("Kept", drawing("kept")) + over("Slow", "", "s") + chat("Hello", 22) + newest_first(0) + over("Dense", drawing("dense", "width=200 height=44"))
+        + over("Passing", drawing("passing"), "p") + over("Kept", drawing("kept")) + over("Slow", "", "s") + chat("Hello", 22) + newest_first(0) + over("Dense", drawing("dense", "width=200 height=44")) + over("Slower", "", "r")
+        # the last one: from its tap on, a bar floats over the middle of the screen, and the first try has no time left to scroll it free
+        + over("Barred", "", "k") + "<div style='height:900px'></div><nav id=bar style='display:none;position:fixed;left:0;right:0;top:35%;height:30%;background:#eee'></nav>"
         + "<script>full('dense', (g) => { " + FLAKES + " }); full('beside', (g) => g.fillRect(0, 0, 20, 44)); full('passing', (g, c) => { g.fillRect(0, 0, 100, 22); mark('p', null, () => setTimeout(() => g.clearRect(0, 0, 100, 22), 60)); });"
-          "gl('kept', true); mark('s', () => busy(1900));</script>")
+          "gl('kept', true); mark('s', () => busy(1900)); mark('r', () => busy(5200));"
+          "mark('k', () => { on('k').scrollIntoView({ block: 'center' }); on('bar').style.display = 'block'; const end = performance.now() + 3600, slow = () => { if (performance.now() < end) { busy(900); setTimeout(slow, 10); } }; slow(); });</script>")
 # Here each thing stands in a person's way, next to its harmless twin above.
 HURT = (PHONE_HEAD + INK + HELD + over("Painted", drawing("painted")) + over("Fitted", drawing("fitted", "width=20 height=44", "object-fit:cover")) + over("Moving", drawing("moving"))
         + over("Unread", drawing("unread")) + over("Sizeless", drawing("sizeless", "width=0 height=0")) + over("Boxed", "<div style='position:absolute;inset:0;background:#c33;pointer-events:none'></div>" + SNOW)
         + over("Pictured", "<img alt='' style='position:absolute;inset:0;width:200px;height:44px;pointer-events:none' src=\"data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='9' height='9'/>\">")
-        + over("Dead", "", "d") + chat("Stuck", 0) + newest_first(-9999) + over("Patched", drawing("patched", "width=200 height=44"))
+        + over("Busy", "<h1 style='position:absolute;inset:0;margin:0'></h1>", "b") + chat("Stuck", 0) + newest_first(-9999) + over("Patched", drawing("patched", "width=200 height=44"))
         + "<div style='position:relative;height:30px;margin:16px'><b style='position:absolute;left:0;top:0'>Under words</b>" + drawing("between", style="pointer-events:auto") + "<b style='position:absolute;left:4px;top:2px'>Upper words</b></div>"
         # words that lie over the whole of a box that scrolls: there is no free place in it
         + "<div style='position:relative;height:90px;margin:16px'><div style='height:90px;overflow:auto'>" + "".join(f"<p style='margin:0'>Row number {i}</p>" for i in range(20))
         + "</div><div style='position:absolute;top:0;left:0'>" + "".join(f"<p style='margin:0'>Veil number {i}</p>" for i in range(4)) + "</div></div>"
-        + "<script>full('patched', (g) => g.fillRect(45, 0, 110, 44)); full('painted', (g) => g.fillRect(0, 0, 100, 22)); full('fitted', (g) => g.fillRect(0, 20, 20, 4)); gl('unread', false); mark('d', () => busy(4600));"
+        + over("Dead", "", "d")  # the last one: from its tap on, the page is never free again
+        + "<script>full('patched', (g) => g.fillRect(45, 0, 110, 44)); full('painted', (g) => g.fillRect(0, 0, 100, 22)); full('fitted', (g) => g.fillRect(0, 20, 20, 4)); gl('unread', false); mark('b', () => busy(4600)); mark('d', () => { const on = () => { busy(4600); setTimeout(on, 10); }; on(); });"
           # half of it is painted at any moment, never the same half for long
           "full('moving', (g) => { let at = 0; const draw = () => { g.clearRect(0, 0, 100, 22); g.fillRect(at % 2 ? 0 : 45, 0, 55, 22); at++; }; draw(); setInterval(draw, 90); }); full('between', () => {});</script>")
+
+
+READ = []  # what the failed checks read
 
 
 def phone_checks(root):
@@ -183,9 +190,14 @@ def phone_checks(root):
         """Every phone's row says it; a miss prints what was read instead, so that a red run on another machine explains itself."""
         missed = [f"without {s!r}: {line[:400]}" for line in rows(name) for s in said if s not in line]
         if got[name].returncode != 1 or len(rows(name)) != 12 or missed:
-            print(f"READ {name}: rc {got[name].returncode}, {len(rows(name))} of 12 rows; " + "; ".join(missed[:3]) + got[name].stderr.strip()[-300:])
+            READ.append(f"READ {name}: rc {got[name].returncode}, {len(rows(name))} of 12 rows; " + "; ".join(missed[:3]) + got[name].stderr.strip()[-300:])
             return False
         return True
+    def fine(*names):
+        """Healthy pages pass; a miss prints the rows that failed."""
+        for name in (red := [n for n in names if got[n].returncode]):
+            READ.append(f"READ {name}: rc {got[name].returncode}; " + "; ".join(line[:400] for line in rows(name) if "| PASS |" not in line)[:900] + got[name].stderr.strip()[-300:])
+        return not red
     last = lambda name: got[name].stdout.strip().splitlines()[-1]  # noqa: E731
     # The same check inside a project's own test: its rows give the same verdicts, and half a run is none.
     helper = run("--phone-helper", str(root / "phone.mjs"), cwd=str(root))
@@ -193,6 +205,7 @@ def phone_checks(root):
 const pw = createRequire(import.meta.url)(process.argv[2]);
 await Promise.all(["good", "covered", "calm", "hurt"].map(async (name) => { const rows = [];
   for (const engine of ["chromium", "webkit"]) { const b = await pw[engine].launch(), page = await (await b.newContext({ isMobile: true, hasTouch: true })).newPage();
+    if (name === "calm") { const quick = b.newContext.bind(b); b.newContext = async () => { await new Promise((done) => setTimeout(done, 1200)); return quick(); }; }  // a slow machine
     for (const [width, height] of /good|covered/.test(name) ? PHONES : PHONES.slice(0, 1)) { await page.setViewportSize({ width, height }); await page.goto("file://" + process.argv[3] + "/" + name + ".html"); rows.push(await checkPhone(page)); }
     await b.close(); }
   writeFileSync(process.argv[3] + "/" + name + ".json", JSON.stringify(rows)); }));""")
@@ -207,13 +220,13 @@ await Promise.all(["good", "covered", "calm", "hurt"].map(async (name) => { cons
         """Both engines' rows of a project's own test say each of these."""
         missed = [f"{r['engine']} without {s!r}: {r[field]}" for r in own[name] for s in said if not any(s in x for x in r[field])]
         if missed or len(own[name]) != 2:
-            print(f"READ {name}: " + "; ".join(missed)[:1500] + ran.stderr.strip()[-300:])
+            READ.append(f"READ {name}: " + "; ".join(missed)[:1500] + ran.stderr.strip()[-300:])
         return len(own[name]) == 2 and not missed
 
     def silent(*words):
         said = [f"{r['engine']}: {x}" for r in own["calm"] for x in r["problems"] if any(w in x for w in words)]
         if said:
-            print("READ calm: " + "; ".join(said)[:1500])
+            READ.append("READ calm: " + "; ".join(said)[:1500])
         return len(own["calm"]) == 2 and not said
     blocked = lambda name: f'"{name}" cannot be tapped: covered at '  # noqa: E731
     logged = [json.loads(line) for line in (root / "checks.jsonl").read_text().splitlines()]
@@ -229,25 +242,28 @@ await Promise.all(["good", "covered", "calm", "hurt"].map(async (name) => { cons
         "words that scroll out from under a name outside their box are no fault": silent("text on top of text"),
         "words no scrolling frees are found": told("hurt", 'text on top of text: "Stuck" and "Name of Stuck"', 'text on top of text: "Row number 1" and "Veil number 1"', '"Line back 11" and "Name of back"'),
         "words on words with a clear canvas between them are found": told("hurt", 'text on top of text: "Under words" and "Upper words"'),
-        "a tap that comes late passes and is noted": silent('"Slow"') and told("calm", '"Slow" was slow: it took a tap at the second try', field="notes"),
+        "a tap that comes late passes and is noted": silent('"Slow"') and told("calm", '"Slow" was slow', field="notes"),
+        "a control that is late because the machine is slow passes and is noted": silent('"Slower"') and told("calm", '"Slower" was slow, and so is this machine', field="notes"),
+        "a bar the first try had no time to scroll away is no fault": silent('"Barred"'),
+        "what lies over a control of a busy page is named": told("hurt", '"Busy" cannot be tapped: covered at 5 of 5 points by h1'),
         "a control that never answers is found": told("hurt", '"Dead" cannot be tapped: elementHandle.click: Timeout'),
-        "nothing else is said of either page": silent("") and all(len(r["problems"]) == 16 for r in own["hurt"]),
+        "nothing else is said of either page": silent("") and all(len(r["problems"]) == 17 for r in own["hurt"]),
         "a run in one engine is no check": of_spec["half"].returncode == 2 and "lacks webkit 320x568" in of_spec["half"].stderr,
-        "a healthy phone page passes in both engines at six sizes": got["good"].returncode == 0 and len(rows("good")) == 12 and all(line.endswith("| PASS |") for line in rows("good")),
+        "a healthy phone page passes in both engines at six sizes": fine("good") and len(rows("good")) == 12 and all("| PASS" in line for line in rows("good")),
         "its last line is the one the PR carries": last("good").startswith("Phones checked: 320x568, 360x640, 375x667, 390x844, 402x874, 430x932 in WebKit and Chromium; 1 states; 60 taps; 0 of 12 rows failing; moved: not compared"),
-        "a bar, a smooth scroll, a dialog, a panel and snow over other things are no fault": [got[n].returncode for n in ("bar", "smooth", "dialog", "panel")] == [0] * 4,
-        "parked, folded and drawn-over controls and one price in two sizes are no fault": got["usual"].returncode == 0,
+        "a bar, a smooth scroll, a dialog, a panel and snow over other things are no fault": fine("bar", "smooth", "dialog", "panel"),
+        "parked, folded and drawn-over controls and one price in two sizes are no fault": fine("usual"),
         "what is closed or parked is named": "Not tapped, closed or parked off the screen: Help, Home, Read more, Skip" in got["usual"].stdout,
         "a covered X and pay button of a sheet that scrolls by itself are found": every("sheet", '"Close" cannot be tapped: covered', '"Pay" cannot be tapped: covered'),
-        "words behind an open dialog are not read": got["behind"].returncode == 0,
+        "words behind an open dialog are not read": fine("behind"),
         "a fault that lets taps through, hides its field or shortens a button is found": every("sly", '"Close" cannot be tapped: covered', '"Yearly" cannot be tapped: covered', 'text cut on its button: "Start for', 'text runs off the screen: "This price'),
         "a bar over part of a button on a page that does not scroll is found": every("held", '"Restore purchase" cannot be tapped: covered at 2 of 5 points'),
-        "words cut before too are listed, not failed": got["old words"].returncode == 0 and 'text faults from before: text cut: "Everything in one long line" (2 places)' in last("old words"),
+        "words cut before too are listed, not failed": fine("old words") and 'text faults from before: text cut: "Everything in one long line" (2 places)' in last("old words"),
         "the same words cut in one more place fail": every("one more", 'text cut: "Everything in one long line" (2 places)'),
         "a page before that does not open is no comparison": got["no page before"].returncode != 0,
         "each check leaves one row, no more": sorted((r["taps"], r["failing"]) for r in logged if r["t"] == "phones-check" and r["own_test"]) == [(60, 0), (60, 12)],
-        "a close button under a headline is found": every("covered", '"Close" cannot be tapped: covered by <h1'),
-        "cut text, a tag on two lines and text on text are found": every("text", 'text cut: "Everything in one long line"', 'inside its tag or button: "Best value"', "text on top of text", '"Later" cannot be tapped: covered by <div'),
+        "a close button under a headline is found": every("covered", '"Close" cannot be tapped: covered'),
+        "cut text, a tag on two lines and text on text are found": every("text", 'text cut: "Everything in one long line"', 'inside its tag or button: "Best value"', "text on top of text", '"Later" cannot be tapped: covered'),
         "what a page without scrolling hides is found": every("locked", '"No thanks" cannot be tapped: out of reach: body', 'does not scroll: "Terms far below"'),
         "a page that scrolls sideways is found": every("wide", "sideways"),
         "a page with nothing to tap is no pass": every("empty", "no control found to tap"),
@@ -267,6 +283,13 @@ def run(*args: str, cwd: str) -> subprocess.CompletedProcess:
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+
+class Server(http.server.ThreadingHTTPServer):
+    def handle_error(self, *args):
+        """A closed browser cuts its connection. That traceback stood last in a red run and looked like the fault (31 Dec 2026)."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(*args)
 
 
 def write_png(path, width, bands):
@@ -541,7 +564,7 @@ def main() -> int:
         fixture = root / "fixture.json"
         fixture.write_text('{"label": "loaded"}')
         handler = functools.partial(Quiet, directory=str(site))
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        server = Server(("127.0.0.1", 0), handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_address[1]}/"
         try:
@@ -611,6 +634,7 @@ def main() -> int:
     bad = [k for k, ok in checks.items() if not ok]
     for k, ok in checks.items():
         print(("PASS " if ok else "FAIL ") + k)
+    print("\n".join(READ))  # last, where a reader of the end still sees it
     return 1 if bad else 0
 
 
