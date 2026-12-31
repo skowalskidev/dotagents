@@ -9,6 +9,7 @@ from pathlib import Path
 
 HOME = tempfile.mkdtemp()
 os.environ['HOME'] = HOME  # login homes and ~/.claude resolve inside the fixture, never the real ones
+os.environ.update(GIT_CONFIG_SYSTEM=os.devnull, XDG_CONFIG_HOME=HOME + '/xdg')  # nor this machine's git settings
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import boundaries as b  # noqa: E402
@@ -309,11 +310,18 @@ with unittest.mock.patch.dict(os.environ, HOME=str(busy)):
         b._origin_of.cache_clear()
         b.origin(Path(b.__file__).resolve().parent.parent)
         log.write_text('')
+        check(clones() == sorted(right), 'the clones as their own config says it')
+        times = len(log.read_text().split())
+        check(times == 2, f'git is asked for its settings and for the clone that has worktrees, not {times} times for 12')
+        (busy / '.gitconfig').write_text('[url "https://example.test/"]\n\tinsteadOf = short:\n')  # from here each clone needs git
+        b._origin_of.cache_clear()
+        b.origin(Path(b.__file__).resolve().parent.parent)
+        log.write_text('')
         began = time.monotonic()
         check(clones() == sorted(right), 'a slow git gives the same clones')
         took, times = time.monotonic() - began, len(log.read_text().split())
         check(took < 0.4 * 12 * 0.7, f'12 slow answers of git are waited for one after the other: {took:.1f} s')
-        check(times == 12, f'git is asked once for each repository, worktrees included, not {times} times for 12')
+        check(times == 13, f'git is asked once for its settings and once for each repository, worktrees included, not {times} times for 12')
         b._origin_of.cache_clear()
         b.origin(Path(b.__file__).resolve().parent.parent)
         slow.write_text(slow.read_text().replace('sleep 0.4', f'case "$*" in *c1/*|*c11/*) sleep 3;; esac'))
@@ -330,6 +338,66 @@ with unittest.mock.patch.dict(os.environ, HOME=str(busy)):
         check(clones() == sorted(right), 'the second try has all of them')
         times = len(log.read_text().split())
         check(times <= 4, f'the second try asks again only for what had no answer yet, not {times} times')
+b._origin_of.cache_clear()
+
+# _origins(): the clone's config file speaks only where git would say the same, else git is asked as before (31 Dec 2026: up to 550 git starts a minute).
+with _tf.TemporaryDirectory() as td, unittest.mock.patch.dict(os.environ, HOME=td, XDG_CONFIG_HOME=td + '/xdg'):
+    top, url = Path(td).resolve(), 'https://example.test/acme/{}.git'
+
+    def clone(name, *settings, said=url):
+        at = top / name
+        subprocess.run(['git', 'init', '-q', str(at)], check=True)
+        for key, value in [('remote.origin.url', said.format(name))] * bool(said) + [setting for setting in settings]:
+            subprocess.run(['git', '-C', str(at), 'config', '--add', key, value], check=True)
+        return at
+
+    def written(name, change):
+        at = clone(name)
+        (at / '.git/config').write_text(change((at / '.git/config').read_text()))
+        return at
+    (top / 'more').write_text('[url "ssh://git@example.test/"]\n\tinsteadOf = https://example.test/\n')
+    by_file = [clone('https'), clone('ssh', said='git@example.test:acme/{}.git'), clone('ssh-long', said='ssh://git@example.test:22/acme/{}.git'),
+               clone('branches', ('branch.main.remote', 'origin'), ('remote.upstream.url', 'https://example.test/up/x.git'), ('extensions.worktreeConfig', 'true'))]
+    main = by_file[0]
+    subprocess.run(['git', '-C', str(main), '-c', 'user.name=t', '-c', 'user.email=t@t.test', 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+    subprocess.run(['git', '-C', str(main), 'worktree', 'add', '-q', '--detach', str(top / 'tree')], check=True)
+    own = clone('own-worktree-config', ('extensions.worktreeConfig', 'true'))
+    subprocess.run(['git', '-C', str(own), 'config', '--worktree', 'remote.origin.url', 'https://example.test/other/own.git'], check=True)
+    headless = clone('headless')
+    (headless / '.git/HEAD').unlink()
+    by_git = [top / 'tree', own, headless, clone('no-remote', said=''), clone('two-urls', ('remote.origin.url', 'https://example.test/other/two.git')),
+              clone('emptied', ('remote.origin.url', '')), clone('fork', ('remote.origin-fork.url', 'https://example.test/other/fork.git')),
+              clone('include', ('include.path', str(top / 'more'))), clone('include-if', ('includeIf.gitdir:/.path', str(top / 'more'))),
+              clone('own-instead', ('url.ssh://git@example.test/.insteadOf', 'https://example.test/')), clone('format', ('core.repositoryformatversion', '9')),
+              clone('extension', ('extensions.unheard', 'true')),
+              written('broken', lambda text: text + '[remote "origin\n'), written('broken-line', lambda text: text + '\t= x\n'),
+              written('comment', lambda text: text.replace('comment.git', 'comment.git # old')), written('quoted', lambda text: text.replace('https', '"https').replace('quoted.git', 'quoted.git"')),
+              written('one-line', lambda text: text.replace('[remote "origin"]\n', '[remote "origin"] ')), written('cut', lambda text: text.replace('acme/', 'acme/\\\n')),
+              written('capitals', lambda text: text.replace('[remote ', '[ReMote ').replace('url =', 'URL='))]
+    places, truth = by_file + by_git, lambda places: [b._ask_origin(place) for place in places]  # noqa: E731
+
+    def looked_up(places):
+        b._origin_of.cache_clear()
+        with unittest.mock.patch.object(b, '_ask_origin', side_effect=b._ask_origin) as asked:
+            return b._origins(places), {Path(str(call.args[0]).removesuffix('/.git')).name for call in asked.call_args_list}
+    said, asked = looked_up(places)
+    check(said == truth(places), f'the same answers as git: {[(p.name, a, g) for p, a, g in zip(places, said, truth(places)) if a != g]}')
+    check(asked == {p.name for p in by_git} - {'tree'} | {'https'}, f'git is asked for what is not plain, and once for a worktree: {sorted(asked ^ {p.name for p in by_git})}')
+    check(said[0] == url.format('https') and '' in said and 'ssh://git@example.test/acme/include.git' in said, f'and the kinds are what they say: {said}')
+    few, everywhere = by_file[:2] + [headless], {'https', 'ssh', 'headless'}
+    for kind, home in (('global', top / '.gitconfig'), ('xdg', top / 'xdg/git/config')):
+        for text in ('[url "ssh://git@example.test/"]\n\tinsteadOf = https://example.test/\n', f'[include]\n\tpath = {top}/more\n', f'[includeIf "gitdir:{top}/https/"]\n\tpath = {top}/more\n', '[broken\n'):
+            home.parent.mkdir(parents=True, exist_ok=True)
+            home.write_text(text)
+            said, asked = looked_up(few)
+            check(said == truth(few) and asked == everywhere, f'{kind} settings with {text.split()[0]}: git is asked for every clone, and answers')
+            home.unlink()
+    for name, value in (('GIT_DIR', str(by_file[1] / '.git')), ('GIT_CONFIG_GLOBAL', str(top / 'more')), ('GIT_CONFIG_SYSTEM', str(top / 'more')), ('GIT_CONFIG', str(top / 'nothing'))):
+        with unittest.mock.patch.dict(os.environ, {name: value}):
+            said, asked = looked_up(few)
+            check(said == truth(few) and asked == everywhere, f'with {name} set git is asked for every clone, and answers')
+    with unittest.mock.patch.object(b.os, 'geteuid', return_value=os.geteuid() + 1):
+        check(looked_up(few)[1] == everywhere, "another user's folder is left to git, which may refuse it")
 b._origin_of.cache_clear()
 
 if FAILS:
