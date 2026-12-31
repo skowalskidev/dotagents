@@ -525,6 +525,54 @@ class Items(type("Ready", (base.Real,), {name: None for name in dir(base.Real) i
                 self.assertEqual(db.login_for("personal"), "lead_mac")
             self.assertEqual(base.call(*base.SETUP)[0], 0, "a second set-up keeps the machine's own logins")
 
+    def test_a_machine_with_the_worker_login_alone_writes_as_worker_and_keeps_nothing_for_another(self):
+        """31 Dec 2026: a Mac that somebody else administers. A row kept for a login it does not have would hold up every later one."""
+        import config_feed as feed
+        import merge_record
+        import overview_live
+        db, st = items.db, base.st
+        with self.on("one") as home, contextlib.redirect_stdout(io.StringIO()) as said, mock.patch.object(db, "profile_here", return_value="personal"):
+            self.assertEqual(base.call("own-logins", "personal", "macmini", "--only", "worker")[0], 0)
+            self.assertEqual(list(st.everyone("personal")[1]), ["worker_macmini"])
+            self.assertEqual(self.owner("select login from config.agent where login like '%macmini'", "-At").stdout.split(), ["worker_macmini"])
+            for name in ("hook", "cleanup", "lead", "orchestrator"):
+                self.assertFalse(db.holds("personal", name), name)
+                with self.assertRaisesRegex(db.Away, "has no login"):
+                    db.login_for("personal", name)
+            self.assertFalse(feed.later("add", "kpi_reading", {}, "x", home, "orchestrator"))
+            self.assertTrue(overview_live.run({"transcript_path": str(Path(home) / "chat.jsonl"), "cwd": str(home), "prompt": "x", "at": 1}))
+            with mock.patch("boundaries.profile_of", return_value="personal"):
+                self.assertIsNone(merge_record.database("me/repo"))
+            st.nightly()
+            self.assertEqual([db.kept(db.waiting_room("personal"), place) for place in db.LISTS], [[] for _ in db.LISTS])
+            code, sent = db.run("do", "message_send", {"to": "lead", "body": "built"}, profile="personal")
+            self.assertEqual((code, sent.get("queued")), (0, None), sent)
+            code, task = db.run("do", "task_add", {"title": "a check"}, profile="personal")
+            self.assertEqual((code, task.get("queued")), (0, None), task)
+            for part in (st.part_private, st.part_logins, st.part_same, st.part_rights, st.part_public, st.part_waiting, st.part_clock, st.part_traffic):
+                part("personal", *([False] if part is st.part_waiting else []))
+
+    def test_the_command_ends_with_what_the_other_machine_really_did(self):
+        """31 Dec 2026: the human pastes one line, so its last line says that the machine reads and writes, or what is wrong."""
+        import machine_allocator
+        far = self.homes["two"]
+        (far / ".agents").symlink_to(HERE.parent)
+        there = ["env", f"HOME={far}", f"CONFIG_DB_HOME={far / 'db'}", f"CONFIG_DB_STATE={far / 'state'}", f"AGENT_IDENTITY_FILE={far / 'identity.json'}"]
+        line = ("own-logins", "personal", "macmini", "--on", "far", "--only", "worker")
+        with self.on("one"), mock.patch.object(machine_allocator, "ssh_argv", return_value=[*there, "bash", "-c"]) as way:
+            for _ in range(2):  # the same line can run again
+                code, said = base.call(*line)
+                self.assertRegex(said, r"^config-db: macmini reads and writes the personal database \(\d+\.\d s\)\n$")
+                self.assertEqual(code, 0)
+            self.assertEqual({p.name: p.stat().st_mode & 0o777 for p in (far / "db").glob("pg*")}, {"pg_service.conf": 0o600, "pgpass": 0o600})
+            self.assertEqual(self.owner("select count(*), count(read_at), min(from_agent), min(to_agent) from config.message", "-At").stdout.strip(), "2|2|worker_macmini|worker_macmini")
+            for shell, words in ((["bash", "-c", 'cat >/dev/null; echo "no way in" >&2; exit 1; '], "far did not take its logins: no way in. Its old ones still work"),
+                                 (["bash", "-c", "cat >/dev/null; : "], "but did not try it: its config is older"),
+                                 ([*there, "PATH=/usr/bin:/bin", "bash", "-c", f"cat >/dev/null; echo \"can't use the database: no answer in 5 s\"; : "], "but can't use the database: no answer in 5 s. The same line can run again")):
+                way.return_value = shell
+                code, said = base.call(*line)
+                self.assertEqual((code, words in said, "reads and writes" in said), (1, True, False), said)
+
     def test_proofs_messages_and_readings_reach_their_tables_and_a_foreign_one_does_not(self):
         import config_feed as feed
         db = items.db

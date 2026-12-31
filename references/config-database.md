@@ -77,6 +77,8 @@ The browser sign-in gives a key that opens every project of the account ([Supaba
 
 1. `config_db_setup.py own-logins <profile> mac` on the machine that holds the owner's password; `own-logins <profile> <name> --on <ssh name>` for each other one.
    The passwords go there through ssh. A machine's new logins replace the shared ones on it at once.
+   A machine that somebody else administers, or whose disk is not encrypted, gets `--only worker`: messages and tasks go straight to the database, and what
+   the other logins do stays with the human's own machine. That is the step the human says yes to in `dotfiles/set-up-once.py`; an agent does not run it.
 2. When each machine has its own: `config_db_setup.py retire-shared <profile>`.
 
 A row then says which machine wrote it, and `config.agent_retire('worker_<name>')` and its siblings lock out one lost machine alone.

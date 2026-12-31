@@ -3212,30 +3212,39 @@ def claim(addr: str, entries: list, now: float) -> list:
 LOST_LOOK_S = 20    # a look starts no further send after this; the next one goes on
 LOST_LATE_S = 3600  # undelivered this long, the chat that owns the watch hears of it
 LEAD_AWAY_S = 600   # a text for a lead waits this long for the next holder of that role, then the Orchestrator gets it
+START_S = 60        # a chat that starts in its terminal has its input box by then
 MAIL_S = 3600       # what waits in the database for a role is read there once an hour; between two reads this machine remembers it
 
 
 def receiver(entry: dict, addr: str, info: dict, now: float) -> str:
     """Who gets a kept text now, "" for nobody yet. One written to a role goes to who holds it, and waits while nobody does: its starter
-    did not ask for it. For a lead who stays away the Orchestrator of the sender's profile gets it. A sender of this machine reaches the
+    did not ask for it. For a lead who can't be reached for LEAD_AWAY_S the Orchestrator of the sender's profile gets it. A sender of this machine reaches the
     terminal it wrote to when that one lives. Else its live lead gets it, else the Orchestrator of its project. A text waits while a dialog
-    is open there, and while only a shell runs there or its agent still starts."""
+    is open there, while a shell stands in front (its agent ended) and for the first minute of the program in front (its agent starts).
+    A chat that was restarted says nothing until its next turn, so a missing status alone holds nothing back."""
     def closed(there):
-        state = there.get("status") or {}
-        return (state.get("state") if isinstance(state, dict) else state) == "blocked" or bool(there.get("foreground")) and not state
+        state, front = there.get("status"), there.get("foreground") or {}
+        if state or not front:
+            return (state.get("state") if isinstance(state, dict) else state) == "blocked"
+        import agent_roles
+        import ended_sessions
+        return (front.get("name") or "unnamed") in agent_roles.SHELLS or "/" not in str(there.get("address")) and ended_sessions.etimes().get(front.get("pid"), START_S) < START_S
+
+    def awake(given):
+        rc, there = hc("get", given, "--json") if given else (1, None)
+        return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
     if "/" not in addr and not entry.get("role"):
         rc, there = hc("get", str(entry["to"]), "--json")
         if rc == 0 and isinstance(there, dict) and there.get("state") == "live":
             return "" if closed(there) else str(entry["to"])
     cwd, profile = str(info.get("cwd") or ""), str(entry.get("profile") or "")
     if entry.get("role"):
-        given = lead(cwd, profile, entry["role"], entry.get("scope") or "project", entry.get("area") or "")
+        given = awake(lead(cwd, profile, entry["role"], entry.get("scope") or "project", entry.get("area") or ""))
         if not given and entry["role"] == "sub-orchestrator" and now - entry["at"] > LEAD_AWAY_S:
             given = lead(cwd, profile)
     else:
         given = live_parent(info) or lead(cwd, profile)
-    rc, there = hc("get", given, "--json") if given else (1, None)
-    return "" if rc == 0 and isinstance(there, dict) and closed(there) else given
+    return awake(given)
 
 
 def relay_lost(now: float) -> dict:
@@ -3339,6 +3348,15 @@ def _relay_lost(now: float, wl, late: list) -> dict:
         remember(row["id"])
         return True
 
+    def broken(error, at):
+        """A fault of ours, never of the text: it waits, and bin/config_health.py reads the line, one a day for each fault."""
+        line = "%s: %s" % (type(error).__name__, error)
+        if told.get(line, 0) < now - 86400:
+            remember(line)
+            with open(STATE / "relay-lost.log", "a") as faults:
+                faults.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), line))
+        return at if isinstance(at, (int, float)) else now
+
     def called(addr, info):
         return "%s (%s)" % (addr, info.get("name") or "unnamed") if info else ""
     if home:
@@ -3355,7 +3373,11 @@ def _relay_lost(now: float, wl, late: list) -> dict:
             mail = dict(mail, at=now - MAIL_S + 300) if unread else dict(at=now, rows=[[profile, row, known[row["id"]]] for profile, row in found])
         left = []
         for profile, row, by in mail["rows"]:
-            if hand(profile, row, by):
+            try:
+                given = hand(profile, row, by)
+            except (ValueError, KeyError, TypeError) as error:
+                given = bool(broken(error, 0))
+            if given:
                 config_feed.role_message(profile, row, read_at=now)  # refused now: the next read shows the row again, and it is only noted then
             else:
                 left.append([profile, row, by])
@@ -3386,8 +3408,8 @@ def _relay_lost(now: float, wl, late: list) -> dict:
                     ready.append((entry, given))
                 else:
                     left.append(entry["at"])
-            except (ValueError, KeyError, TypeError):
-                left.append(now)
+            except (ValueError, KeyError, TypeError) as error:
+                left.append(broken(error, entry.get("at")))
         mine = [e for e, _ in ready]
         if ready and addr in marked:  # one kept without a mark is seen by this machine alone
             mine = claim(addr, mine, now)
