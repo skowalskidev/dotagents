@@ -1143,7 +1143,7 @@ class Workers(Base):
         import machine_allocator as alloc
         self.alloc = alloc
         self.parked = self.tmp / "parked.json"
-        self.p1 = mock.patch.object(alloc, "parked_path", return_value=self.parked)
+        self.p1 = mock.patch.object(alloc, "registry_path", return_value=self.tmp / "machines.json")   # the list and its lock stand beside it
         self.p1.start()
         alloc._write_rows(self.parked, [
             {"label": "pr-1234 fix", "state": "running", "worker": "t7", "brief": "fix it"},
@@ -1196,6 +1196,22 @@ class Workers(Base):
             out = self.stalled()
         self.assertEqual([o["action"] for o in out], ["dead"])
         self.assertTrue((sv.state_dir() / "dead.jsonl").exists())
+
+    def test_a_row_is_changed_on_the_list_as_it_stands_and_never_beside_a_round_of_the_queue(self):
+        """31 Dec 2026: both writers here wrote a list read before, without the lock the queue holds for up to 40 s."""
+        import work_queue
+        self.killed = []
+        with mock.patch.object(sv, "hc", side_effect=self.hc_get):
+            prop = dict(self.stalled()[0])
+            with mock.patch.object(work_queue, "LOCK_WAIT_S", 0), work_queue.queue_lock():
+                self.assertEqual(sv.requeue_worker(prop, time.time()), "the queue is busy")
+            self.assertEqual(self.killed, [], "nothing is ended for a row that can't be written")
+
+            def kill(address):
+                self.assertRaises(BlockingIOError, work_queue.queue_lock(wait=False).__enter__)
+                return 0
+            self.assertEqual(sv.requeue_worker(prop, time.time(), kill), "requeued")
+            self.assertEqual(sv.requeue_worker(prop, time.time(), kill), "changed", "the row has no such worker any more")
 
     def test_another_sessions_worker_is_never_proposed(self):
         self.assertEqual(self.stalled(terminal="t99"), [])

@@ -3,6 +3,7 @@
 
 Run: python3 bin/session-reaper.test.py   (touches nothing outside its temp directory; docker is a shim)
 """
+import contextlib
 import datetime
 import json
 import hashlib
@@ -850,11 +851,15 @@ try:
           .replace('"--force"', "").replace("never `--force`", "") or True)
 
     # ---- worker hand-back: SessionEnd of the session that worked in a PR-proven worktree removes it now
+    (home / ".agents" / "state" / "session-reaper" / f"{hashlib.sha1(os.path.realpath(repo).encode()).hexdigest()[:16]}.stamp").touch()
     he = sh(sys.executable, str(REAPER), "run", "--event", "SessionEnd", "--sid", "hb-session",
             "--repo", str(repo), "--exclude", str(handback), env={**ENV, "AGENT_SESSION_REAPER_DOCKER": "off",
                                                                  "AGENT_SESSION_REAPER_ENDED_WAIT": "0"})
     check("SessionEnd removes the ended session's own merged worktree at once (no idle wait, no debounce)",
           he.returncode == 0 and gone(handback), he.stderr[-300:])
+    log_row = lambda: json.loads((home / ".agents" / "state" / "session-reaper" / "log.jsonl").read_text().splitlines()[-1])  # noqa: E731
+    check("the repo had its pass within the hour, so that one judges its own worktree alone",
+          log_row()["removed"] == [str(handback)] and not log_row()["retained"] and "docker" not in log_row(), log_row())
 
     # ---- merge/close trigger: a PR merge or close command re-runs the sweep past the debounce
     rlog = home / ".agents" / "state" / "session-reaper" / "log.jsonl"
@@ -1238,6 +1243,31 @@ exit 0
           (no_sudo, no_sudo_new))
     with mock.patch.object(rp.sys, "platform", "darwin"), mock.patch.object(rp, "docker", side_effect=fake):
         check("docker firewall: a non-Linux host does nothing", rp.docker_firewall(1002.0) == {})
+    # ---- 31 Dec 2026: 100 session ends in 13 hours each judged every worktree of the repo again, and 86 removed none
+    with tempfile.TemporaryDirectory() as folder, mock.patch.object(rp, "STATE", Path(folder)), mock.patch.object(rp, "ENDED_WAIT_S", 0), \
+            mock.patch.object(rp, "fixture_repo", return_value=False), mock.patch.object(rp, "sim_lifecycle", return_value={}), \
+            mock.patch.object(rp, "floor_check", return_value=[]), mock.patch.object(rp, "finished_workers", return_value={}), \
+            mock.patch.object(rp, "stale_spaces", return_value={}), mock.patch.object(rp, "log"), mock.patch.object(rp, "sweep", return_value={}) as swept:
+        stamp = Path(folder) / f"{hashlib.sha1(os.path.realpath(repo).encode()).hexdigest()[:16]}.stamp"
+        def end(event="SessionEnd"):
+            """Was that pass a small one, and how old is the last whole one after it?"""
+            swept.reset_mock()
+            rp.run_once(str(repo), [str(repo / "sub")], event, "s")
+            return [c.args[4] for c in swept.call_args_list], round(rp.age_s(stamp), -2)
+        check("no whole pass yet: a session's end makes one", end() == ([False], 0), swept.call_args_list)
+        os.utime(stamp, (time.time() - 1800,) * 2)
+        check("half an hour after it the end is a small one and puts nothing off", end() == ([True], 1800), swept.call_args_list)
+        os.utime(stamp, (time.time() - 3700,) * 2)
+        check("a machine without the hourly timer: an hour after the last whole pass a session's end makes the next", end() == ([False], 0), swept.call_args_list)
+        os.utime(stamp, (time.time() - 3700,) * 2)
+        swept.side_effect = KeyboardInterrupt
+        with contextlib.suppress(KeyboardInterrupt):
+            end()
+        check("a whole pass that broke off is none", round(rp.age_s(stamp), -2) == 3700, rp.age_s(stamp))
+    with mock.patch.object(rp, "worktrees", return_value=[{"worktree": str(repo)}]), mock.patch.object(rp, "readings") as read, \
+            mock.patch("ended_sessions.in_scope", return_value=True):
+        said = rp.sweep(str(repo), [], True, [str(repo / "sub")], True)
+        check("a session that was in no worktree ends a small pass at its first look", "in no worktree" in said["skipped"] and not read.called, said)
 
     # ---- what the timer's pass starts outlives the unit: it moves into a scope of its own first
     def scoped(platform, event="Timer", rc=0, **env):
@@ -1271,9 +1301,12 @@ exit 0
     for name in ("old-done", "held", "old-open"):
         log = own / ".git" / "logs" / "refs" / "heads" / name
         log.write_text(re.sub(r"> \d+ ", f"> {int(OLD)} ", log.read_text()))
-    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
+    asked, ask = [], rp.git
+    with mock.patch.object(rp, "HOME", own.parent), mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(
+            rp, "pr_done", return_value=False), mock.patch.object(rp, "git", lambda root, *a, **k: (asked.append(a[0]), ask(root, *a, **k))[1]):
         rows = [n for n, _ in rp.done_refs(str(own), "main", {"held"}, {})]
         check("a config branch main holds for over a day is done; a new, checked out or unmerged one is not", rows == ["old-done"], rows)
+        check("what main holds is one question for all branches (31 Dec 2026: one per branch)", sorted(asked) == ["for-each-ref"] * 3 + ["log"] * 2, asked)
     with mock.patch.object(rp, "backs_open_pr", return_value=False), mock.patch.object(rp, "pr_done", return_value=False):
         check("any other project still needs its pull request", rp.done_refs(str(own), "main", set(), {}) == [])
 finally:

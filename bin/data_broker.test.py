@@ -393,6 +393,26 @@ with mock.patch.object(db,"load_service_config",return_value=CONFIG), \
           "event stream reintroduced text read-ahead buffering")
 check(events.stopped and selector.closed,"completion metadata leaked the subscription")
 
+# A one-time sign-in code. The fakes are built here, so no code of a real shape stands in the file.
+LONG = "Ab3_" * 12 + "#" + "Cd4-" * 11
+for message in (LONG, "  " + LONG + "\n[Image #1]", "123456", "87654321", "code: 4421-90", "Login code: AB12CD34", "verification code : 004211"):
+    check(db.only_sign_in_code(message), f"a message of {len(message)} characters that is a code counts as one with words")
+    check(db.without_sign_in_codes(message).replace("[Image #1]", "").strip() == db.SIGN_IN, f"a code of {len(message)} characters still shows")
+check(db.without_sign_in_codes(f"here it is\n123456\nthen go on") == f"here it is\n{db.SIGN_IN}\nthen go on", "a line that is only a code stays readable")
+check(db.without_sign_in_codes(f"paste {LONG} into it") == f"paste {db.SIGN_IN} into it", "a login code inside a sentence stays readable")
+for words in ("it costs 1234567 a year", "merge #3511", "call +1 415 555 0132 now", "$2,500,000", "12345", "123456789", "exit code: 1", "status code: 429",
+              "code: P0002", "code: the new one", "see https://github.com/o/r/pull/12#issuecomment-" + "1" * 40,
+              "docs/a-very-long-page-name-that-goes-on#and-an-anchor-as-long-as-the-name-is", "2026-12-31", "account 1234567 is closed"):
+    check(db.without_sign_in_codes(words) == words and not db.only_sign_in_code(words), f"a normal text was masked: {words[:30]}")
+check(db.redact(f"got {LONG}") == f"got {db.SIGN_IN}", "a read result carries a login code out")
+check(db.redact("rows\n1234567\nrows") == "rows\n1234567\nrows", "a query result's line of digits was masked")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import decision_ledger  # noqa: E402
+check(decision_ledger.sensitive(LONG) and not decision_ledger.sensitive("123456"), "the check before the database lets a login code through")
+import overview_live  # noqa: E402
+check(overview_live.kept("123456", None, "mac") == db.SIGN_IN and overview_live.kept(f"use {LONG}", None, "mac") == f"use {db.SIGN_IN}",
+      "his words go out with their sign-in code")
+
 for f in failures:
     print("FAIL", f)
 print(f"data_broker: {'FAIL (%d)' % len(failures) if failures else 'PASS'}")

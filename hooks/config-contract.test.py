@@ -255,7 +255,8 @@ CRITERIA: list[tuple[str, str]] = [
     ("contract-suite-runs-criteria-in-parallel",
      "The suite runs its criteria in forked workers on the suite host, slowest recorded first, and a run on "
      "several workers reports the same pass, failure, exception and load-timeout verdicts as a run on one; a "
-     "criterion that times CPU progress or a lock wait runs alone after the pool."),
+     "worker that is killed or hangs is named and holds nothing up; a "
+     "criterion that times CPU progress or a lock wait runs alone after the others."),
     ("config-landing-serializes-concurrent-landers",
      "Two config landers on one machine queue on one landing lock held from the merge of the remote "
      "main to the push: both land with no lost race, a waiter names the holder, the wait ends with "
@@ -3534,11 +3535,18 @@ checks = {"a_ok": ok, "b_bad": bad, "c_boom": boom, "d_slow": slow}
 ids = ["a-ok", "b-bad", "c-boom", "d-slow"]
 def verdicts(jobs):
     return sorted((c, bool(msgs), load) for c, msgs, load, _ in m.run_criteria(ids, checks, jobs, {"d-slow": 9}))
-print(json.dumps([verdicts(1), verdicts(2)]))
+def killed(): m.os.kill(m.os.getpid(), 9)
+def leaves(): __import__("threading").Thread(target=time.sleep, args=(60,)).start()
+def hangs(): time.sleep(60)
+both = [verdicts(1), verdicts(2)]
+checks.update(e_killed=killed, f_hangs=hangs, g_leaves=leaves, **{m.SERIAL_CRITERIA[0].replace("-", "_"): hangs})
+ids += ["e-killed", "f-hangs", "g-leaves", m.SERIAL_CRITERIA[0]]
+m.os.environ["AGENT_CONFIG_SUITE_CRITERION_S"] = "2"; m.end_process.__defaults__ = (1,)
+print(json.dumps([*both, sorted((c, msgs, load) for c, msgs, load, _ in m.run_criteria(ids, checks, 2, {}))]))
 """
     result = run([sys.executable, "-c", probe, str(ROOT / "hooks/config-contract.test.py")])
     try:
-        one, two = json.loads(result.stdout.strip().splitlines()[-1])
+        one, two, lost = json.loads(result.stdout.strip().splitlines()[-1])
     except (ValueError, IndexError):
         check(False, "the parallel runner probe printed no verdicts:\n" + result.stdout[-800:] + result.stderr[-800:])
         return
@@ -3547,8 +3555,15 @@ print(json.dumps([verdicts(1), verdicts(2)]))
     want = [["a-ok", False, False], ["b-bad", True, False], ["c-boom", True, False], ["d-slow", True, True]]
     check(one == want, f"one worker gave the wrong verdicts: {one}")
     check(two == one, f"two workers disagree with one: {two} vs {one}")
+    ends = {"e-killed": "check for e-killed ended without an answer, exit -9",
+            **{cid: f"check for {cid} did not end within 2 s and was stopped" for cid in ("f-hangs", SERIAL_CRITERIA[0])}}
+    check({c: said[0] for c, said, _ in lost if c in ends} == ends, f"a worker that was killed or hangs is not named: {lost}")
+    check([[c, bool(said), load] for c, said, load in lost if c not in ends] == [*want, ["g-leaves", False, False]],
+          f"it took other criteria with it, or an answer whose process stayed does not count: {lost}")
+    check([l.partition(":")[0] for l in result.stdout.splitlines() if l.startswith("LEFT")] == ["LEFT  g-leaves"],
+          "a process that stays after its answer is not named, or another one is: " + result.stdout[-400:])
     verdicts = [line for line in (result.stdout + result.stderr).splitlines() if line.startswith(("PASS  ", "FAIL  ", "SKIP  "))]
-    check(not verdicts and result.stdout.count("  SKIP  b-bad: said by a check") == 2, f"a check's own words count as a verdict: {verdicts}")
+    check(not verdicts and result.stdout.count("  SKIP  b-bad: said by a check") == 3, f"a check's own words count as a verdict: {verdicts}")
     for cid in SERIAL_CRITERIA:
         check(cid in CRITERION_IDS, f"SERIAL_CRITERIA names {cid}, which is no criterion")
     check("AGENT_CONFIG_SUITE_JOBS" in (ROOT / "hooks/config-contract.test.py").read_text(),
@@ -4266,38 +4281,78 @@ def run_criterion(cid: str, fn) -> tuple:
     return cid, list(FAILURES), load, time.monotonic() - started
 
 
-_POOL_CHECKS: dict = {}
-
-
-def _pool_worker(cid: str) -> tuple:
-    return run_criterion(cid, _POOL_CHECKS[cid.replace("-", "_")])
-
-
 # Criteria that time a process's CPU progress or a lock's wait: they run alone after the parallel pool, as
 # pytest-xdist keeps a group on one worker (2026-12-12: the lock-lease check took a progressing holder over
 # when 3 other workers held the 4-CPU host, and passed alone).
 SERIAL_CRITERIA = ("config-landing-serializes-concurrent-landers",)
+LINGER_S = 10  # what a criterion's process gets to end after its answer
 
 
 def run_criteria(runnable: list, checks: dict, jobs: int, durations: dict):
-    """Yield run_criterion results: in order with one job, else from a fork pool, slowest recorded first
-    (longest-processing-time scheduling) so the run ends near max(longest, total / jobs)."""
+    """Yield run_criterion results: in order with one job, else each from a process of its own, slowest recorded first
+    (longest-processing-time scheduling) so the run ends near max(longest, total / jobs).
+
+    No multiprocessing.Pool: it waits forever for a worker that was killed, and at its end it can hang on a lock a worker held when it got
+    its SIGTERM (31 Dec 2026: a run stood for 7 hours after its last worker had ended). Here one thread starts every process and each has a
+    pipe of its own, so one that ends without an answer is seen at once, and one over AGENT_CONFIG_SUITE_CRITERION_S is ended and named."""
     if jobs <= 1:
         for cid in runnable:
             yield run_criterion(cid, checks[cid.replace("-", "_")])
         return
-    import multiprocessing
-    _POOL_CHECKS.clear()
-    _POOL_CHECKS.update(checks)
     alone = [c for c in runnable if c in SERIAL_CRITERIA]
     order = sorted((c for c in runnable if c not in SERIAL_CRITERIA), key=lambda c: -durations.get(c, 1.0))
     sys.stdout.flush()  # a forked worker must not inherit, and repeat, lines still in the parent's buffer
     sys.stderr.flush()
-    if order:
-        with multiprocessing.get_context("fork").Pool(min(jobs, len(order)), maxtasksperchild=1) as pool:
-            yield from pool.imap_unordered(_pool_worker, order, chunksize=1)
-    for cid in alone:
-        yield run_criterion(cid, checks[cid.replace("-", "_")])
+    yield from in_processes(order, checks, jobs)
+    yield from in_processes(alone, checks, 1)
+
+
+def end_process(child, grace: float = LINGER_S) -> bool:
+    """Whether a criterion's process ends by itself within `grace` seconds; else it is stopped. One that gave its answer still hangs on a
+    thread it left."""
+    child.join(grace)
+    if child.exitcode is not None:
+        return True
+    child.kill()
+    child.join()
+    return False
+
+
+def in_processes(waiting: list, checks: dict, jobs: int):
+    import multiprocessing.connection
+    fork, running = multiprocessing.get_context("fork"), {}
+    limit = float(os.environ.get("AGENT_CONFIG_SUITE_CRITERION_S") or "inf")
+
+    def answer(pipe, cid):
+        pipe.send(run_criterion(cid, checks[cid.replace("-", "_")]))
+    waiting = list(waiting)
+    try:
+        while waiting or running:
+            while waiting and len(running) < jobs:
+                cid, (reads, writes) = waiting.pop(0), fork.Pipe(duplex=False)
+                child = fork.Process(target=answer, args=(writes, cid), daemon=True)
+                child.start()
+                writes.close()  # the child holds the only end that writes, so its death reads as the end of the pipe
+                running[reads] = cid, child, time.monotonic()
+            for reads in multiprocessing.connection.wait(list(running), timeout=1):
+                cid, child, began = running.pop(reads)
+                try:
+                    got = reads.recv()
+                except EOFError:
+                    end_process(child)
+                    got = cid, [f"check for {cid} ended without an answer, exit {child.exitcode}"], False, time.monotonic() - began
+                reads.close()
+                if not end_process(child):
+                    print(f"LEFT  {cid}: it answered, and its process did not end within {LINGER_S} s: a thread it started still runs", flush=True)
+                yield got
+            for reads in [r for r, (_, _, began) in running.items() if time.monotonic() - began > limit]:
+                cid, child, began = running.pop(reads)
+                end_process(child, 0)
+                reads.close()
+                yield cid, [f"check for {cid} did not end within {limit:g} s and was stopped"], True, time.monotonic() - began
+    finally:
+        for _, child, _ in running.values():
+            child.kill()
 
 
 def clean_tree() -> str:
@@ -4624,7 +4679,7 @@ def check_remote_box_setup_is_three_scripts_and_two_lines() -> None:
     check('node -p process.execPath' in user and 'ln -sf "$node_bin/$b"' in user
           and 'npm_bin="$(npm prefix -g)/bin"' in user and 'for b in bun bunx' in user,
           'Native runtime links must retain the installed repo pin and expose existing Bun/bunx on the boot PATH')
-    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py", "bin/run_there.test.py"):
+    for part in ("bin/machine_onboard.test.py", "bin/machine_prove.test.py", "bin/run_there.test.py", "bin/machine_copy.test.py"):
         result = run([sys.executable, str(ROOT / part)])
         check(result.returncode == 0, f"{part} failed:\n" + result.stderr[-3000:])
     check("mac-worker-userspace.sh" in user and "shasum -a 256 -c" in read("dotfiles/mac-worker-userspace.sh"),

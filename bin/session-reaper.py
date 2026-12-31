@@ -7,7 +7,8 @@ One pass works on the machine at a time (`machine_turn`). Three events skip the 
   - a `gh pr merge` / `gh pr close` command (PostToolUse; any other command starts nothing);
   - a merge or close another hook observed (`kick`, event PRDone): bin/decision_ledger.py when a followed PR
     reads MERGED or CLOSED, bin/obligations.py `event merged`;
-  - a SessionEnd whose cwd was a task worktree (worker hand-back): that worktree skips the idle window.
+  - a SessionEnd whose cwd was a task worktree (worker hand-back): that worktree skips the idle window and, within the hour after a whole pass,
+    is the only one judged.
 Events alone miss a days-long orchestrator session and work merged by someone else, so `tick` sweeps every repo of the machine with no
 event: the nightly LaunchAgent on macOS (bin/nightly_learning.py), an hourly systemd user timer on a Linux agent box (`install-timer`;
 Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`, started by every orchestrator wake, on every
@@ -868,15 +869,15 @@ def done_refs(root: str, default_name: str, checked_out: set, prs: dict) -> list
     """Branch-only local heads whose tip is PR-proven done and backs no open PR. The config lands without pull requests: there a head
     of over a day that main holds already is done too."""
     config = os.path.realpath(root) == os.path.realpath(HOME / ".agents")
-    rc, out = git(root, "for-each-ref", "--format=%(refname:short) %(objectname)", "refs/heads")
-    rows = []
-    for line in out.splitlines() if rc == 0 else []:
-        name, _, tip = line.partition(" ")
+    heads = lambda *held: [tuple(line.split(" ")) for line in git(
+        root, "for-each-ref", "--format=%(refname:short) %(objectname)", *held, "refs/heads")[1].splitlines()]
+    on_origin, here, rows = heads(f"--merged=origin/{default_name}"), heads(f"--merged={default_name}") if config else [], []
+    for name, tip in heads():
         if name in checked_out or name == default_name:
             continue
         if name.startswith("worktree-agent-"):  # the Agent tool's own checkout: no pull request ever names it
-            rows += [(name, tip)] * (git(root, "merge-base", "--is-ancestor", tip, f"origin/{default_name}")[0] == 0)
-        elif config and git(root, "merge-base", "--is-ancestor", tip, default_name)[0] == 0:
+            rows += [(name, tip)] * ((name, tip) in on_origin)
+        elif (name, tip) in here:
             moved = re.search(r"@\{(\d+)", git(root, "log", "-g", "-1", "--format=%gd", "--date=unix", f"refs/heads/{name}")[1])
             if moved and time.time() - int(moved[1]) > 86400:
                 rows.append((name, tip))
@@ -1245,7 +1246,8 @@ def clear_caches(wt: dict, ctx: dict, dry: bool) -> list:
     return found
 
 
-def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
+def sweep(root: str, exclude: list, dry: bool, ended: list = (), small: bool = False) -> dict:
+    """One pass over a repo. A `small` one judges only the worktrees the `ended` session was in, and none of them is its end."""
     import ended_sessions
     root = os.path.realpath(root)
     if not ended_sessions.in_scope(root):
@@ -1253,6 +1255,9 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
     rc, default = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")
     report = {"repo": root, "removed": [], "retained": {}, "dry": dry, "unclear": []}
     started, cpu, free = time.time(), cpu_seconds(), shutil.disk_usage(root).free
+    own = lambda w: (at := os.path.realpath(w["worktree"])) != root and any(inside(os.path.realpath(x), at) for x in ended)  # noqa: E731
+    if small and not any(map(own, worktrees(root))):
+        return dict(report, skipped="that session was in no worktree, and the repo had its pass within the hour")
     if rc or not default:
         report["skipped"] = "no origin/HEAD"
     else:
@@ -1263,7 +1268,7 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
         ctx = {"root": root, "main": root, "default": default, "default_name": default.split("/", 1)[1],
                "exclude": [os.path.realpath(x) for x in exclude if x], "prs": pr_index(rows), "prs_read": rows is not None,
                "ended": [os.path.realpath(x) for x in ended if x and os.path.realpath(x) != root], "dry": dry, **readings(root)}
-        all_wt = ctx["all"]
+        all_wt = list(filter(own, ctx["all"])) if small else ctx["all"]
         folders = sum(os.path.isdir(w["worktree"]) for w in all_wt)
         live = session_ids_alive()
         report["pr_proof"] = "unavailable" if rows is None else len(rows)
@@ -1296,6 +1301,8 @@ def sweep(root: str, exclude: list, dry: bool, ended: list = ()) -> dict:
                 report["removed"].append(wt["worktree"])
                 if wt.get("left"):  # refs/keep/ holds them now
                     report.setdefault("kept_commits", {})[wt["worktree"]] = len(wt["left"])
+        if small:
+            return dict(report, cpu_s=round(cpu_seconds() - cpu, 2))
         report["code_copies"] = code_copies(ctx, dry)
         stays = [*report["retained"].values(), *report["code_copies"]["retained"].values()]
         report["stays"] = dict(collections.Counter(re.split(r" \(|: | path ", why)[0] for why in stays).most_common())
@@ -1820,11 +1827,12 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
         floor_stamp = STATE / f"{key}.floor-stamp"
         merged_stamp = STATE / f"{key}.merge-stamp"  # when the last merge or close pass of this repo started
         parked_stamp = STATE / f"{key}.pressure-stamp"  # per repo: a pass parks only the workers of its own repo
-        fresh = age_s(floor_stamp if low else stamp) < (FLOOR_DEBOUNCE_S if low else DEBOUNCE_S)
+        passed = lambda: age_s(floor_stamp if low else stamp) < (FLOOR_DEBOUNCE_S if low else DEBOUNCE_S)  # noqa: E731
+        fresh = passed()
         if event in PR_EVENTS:
             (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # the PR list just changed
         owed = event in PR_EVENTS or bool(ended)  # this pass has no later event to do its work
-        swept = turned_away = seen = False
+        swept = small = turned_away = seen = False
         lagging = pr and pr_still_open(real, pr)
         if pr and not lagging:  # the merging machine reaches the machines holding worktrees, before it waits for its own turn
             report["remotes"] = trigger_remotes(real)
@@ -1835,14 +1843,16 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
                 seen = event in PR_EVENTS and age_s(merged_stamp) < time.time() - asked
                 fh = lock(real)[0] if mine and not seen else None
                 if fh is not None:
-                    stamp.touch()
-                    if low:
-                        floor_stamp.touch()
+                    small = bool(ended) and passed()  # the repo had its whole pass within the hour: only what this session leaves is new
                     if event in PR_EVENTS:
                         (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # one written while this one waited
                         merged_stamp.touch()
                     swept = True
-                    report.update(sweep(repo, exclude, False, ended))
+                    report.update(sweep(repo, exclude, False, ended, small))
+                    if not small:  # after it: a pass that broke off is none
+                        stamp.touch()
+                        if low:
+                            floor_stamp.touch()
                     parked_stamp.touch()
                     report["workers"] = finished_workers(real, False, pressure_idle_hours())
                     report["spaces"] = stale_spaces(False)
@@ -1861,12 +1871,12 @@ def run_once(repo: str, exclude: list, event: str, sid: str, pr: str = "") -> No
                         parked_stamp.touch()
                         report["workers"] = finished_workers(real, False, pressured)
                         fh.close()
-        if low and swept:
+        if low and swept and not small:
             report["disk_floor"] = floor_alert(low, [report])
         # Under the floor, due, and still not swept (the repo lock was held): a real miss. A repo left for a later
         # event while another pass works is none, unless its turn was owed and never came, and neither is a merge the
         # pass before it has swept.
-        elif low and not fresh and not seen and (owed or not turned_away):
+        elif low and not (fresh or seen or swept) and (owed or not turned_away):
             import state_retention
             state_retention.record_sweep(False)
         if lagging:  # wait once for a merge queue
@@ -2945,8 +2955,8 @@ def tick_passes(event: str) -> list:
         if fh is None:
             continue  # another sweep of this repo is running
         (STATE / f"{key}.prs.json").unlink(missing_ok=True)  # a merge since the last run must be seen
-        (STATE / f"{key}.stamp").touch()
         report = {"event": event, **sweep(root, [], False)}
+        (STATE / f"{key}.stamp").touch()
         report["workers"] = finished_workers(root, False, pressure_idle_hours())
         report['orphan_workers'] = orphan_workers(root, False)
         try:

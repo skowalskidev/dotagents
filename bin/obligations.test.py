@@ -2068,15 +2068,15 @@ with tempfile.TemporaryDirectory() as tmp:
                                                   {"type":"image","source":{"data":"A"*size}}]})
         trace.write_bytes(frame(image_row(2*1024*1024)))
         for offset in (0, trace.stat().st_size):
-            check(intake.native_prompt(dict(record, offset=offset)) == caption,
+            check(intake.native_match(dict(record, offset=offset)) == caption,
                   f"large native caption recovers at pointer byte {offset}")
         prefix = frame({"type":"system","padding":"x"*(2*1024*1024)})
         trace.write_bytes(prefix + frame(image_row(4*1024*1024)))
-        check(intake.native_prompt(dict(record, offset=len(prefix))) == caption,
+        check(intake.native_match(dict(record, offset=len(prefix))) == caption,
               "a future native frame crossing the right edge is read to its end")
         trace.write_bytes(frame(user) + prefix + frame(dict(user, origin={"kind":"peer"}))
                           + frame(dict(user, message={"content":[{"type":"tool_result","content":caption}]})))
-        check(intake.native_prompt(dict(record, offset=trace.stat().st_size)) is None,
+        check(not intake.native_match(dict(record, offset=trace.stat().st_size)),
               "older matching text and nearby peer or tool records cannot recover a human input")
         # Simulate termination after the durable write but before acknowledging its pointer.
         ask = "Do not duplicate the committed input"
@@ -3512,6 +3512,39 @@ def recorder_line_contract():
             typed_at = time.strftime("%Y-%m-%dT%H:%M", time.gmtime(json.loads(young.read_text())["at"] - 470))
             check(re.search(re.escape(typed_at) + r":\d\dZ · ask · session fast\n+`+\n/typed while it worked", kept),
                   "a recovered prompt keeps the time it was typed")
+            # 31 Dec 2026: each waiting entry started some fifty programs, a pass took four to ten of them, and 386 waited in one line.
+            dies = """if 1:
+                import json, os, sys, intent_intake as i
+                real, count = i.append_once, []
+                def append(*a, **k):
+                    count.append(1)
+                    if len(count) == 5 and sys.argv[1] == "before":
+                        os.write = lambda *_: os.kill(os.getpid(), 9)
+                    real(*a, **k)
+                    if len(count) == 5:
+                        os.kill(os.getpid(), 9)
+                i.append_once = append
+                i.recover(json.loads(sys.argv[2]))"""
+            run, line = subprocess.run, lambda: sorted(intake.pending_dir("fast").glob("*.json"))
+            for spot in ("before", "after"):
+                for path in line():
+                    path.unlink()
+                said = [("[from t9] <b>part %d</b>", "Look at <b>part %d</b>", "Do part %d")[n % 3] % n + " " + spot for n in range(10)]
+                for n, text in enumerate(said):
+                    waits(text, 100 - n, **person, message={"content": text})
+                ended = run([sys.executable, "-c", dies, spot, json.dumps(event)], cwd=Path(intake.__file__).parent, capture_output=True, text=True)
+                check(ended.returncode == -9 and held.is_dir() and len(line()) == 6 and "target" in json.loads(line()[0].read_text()),
+                      f"the pass was not killed {spot} the fifth line is written: {ended.stderr[-300:]}")
+                intake.recover(event)
+                check(len(line()) == 6, "a young lock may still have an owner")
+                os.utime(held, (0, 0))
+                starts = []
+                with patch.object(intake, "PASS_S", 120), patch.object(subprocess, "run", lambda argv, **k: (starts.append(argv[0]), run(argv, **k))[1]):
+                    intake.recover(event)
+                written = re.findall(r"(?m)· (\w+) · session fast\n+`+\n(.* " + spot + ")$", ledger.read_text())
+                check(written == [("peer" if "t9" in text else "ask", text) for text in said] and not line() and not held.exists(),
+                      f"ten waiting entries, killed {spot} the fifth line: each once and in order: {written}")
+                check(starts == ["git", "git"], f"the whole line is one start and one look at the folder: {starts}")
     late_ask_contract()
 
 
@@ -5252,6 +5285,21 @@ quiet_lists_contract()
 dated_rows_and_holds_contract()
 program_rows_contract()
 no_lead_contract()
+def sign_in_code_contract():
+    """A one-time sign-in code is no ask and shows nowhere (31 Dec 2026: one stood as an open row that every chat read)."""
+    long, mask = "Ab3_" * 12 + "#" + "Cd4-" * 11, ob.SIGN_IN
+    for message in (long, "123456", "code: 4421-90"):
+        check(ob.split_asks(message) == [], "a code alone is no ask")
+        check(ob.dictated(f"<pasted_content id=\"1\">{message}</pasted_content id=\"1\">") == "", "a pasted code is no ask")
+        ledger = f"## 2026-12-31T00:00:00Z · ask · session s\n\n```\n{message}\n```\n"
+        check(ob.ledger_asks(ledger, follow_up=True) == [], "the ledger's asks hold no code")
+    check(ob.split_asks("- fix the menu\n- ship 1234567 rows") == ["fix the menu", "ship 1234567 rows"], "a number in a sentence stays")
+    check(ob.split_asks(f"sign me in with {long} now") == [f"sign me in with {mask} now"], "a code inside an ask is masked")
+    row = ob.state_of([{"t": "open", "id": "work-ask-0", "ts": 1, "source": "request", "item": long, "part": 0}])[0]["work-ask-0"]
+    check(row["item"] == mask, "a row written before the rule shows no code")
+
+
+sign_in_code_contract()
 findings_contract()
 carried_by_contract()
 

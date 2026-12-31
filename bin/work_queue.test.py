@@ -1584,6 +1584,37 @@ class ProactiveReconciliation(unittest.TestCase):
             self.assertEqual(sorted(line.split()[1] for line in wq.branch_users('o/r', 'new-table', home)), ['in-folder', 'on-branch', 'rollout-works'])
             self.assertEqual(wq.branch_users('o/r', 'no-such-branch', home), [])
 
+    def test_what_a_round_reads_over_a_network_is_read_at_the_same_time(self):
+        """31 Dec 2026: one after the other they took 12 to 18 of a round's 26 s, and at a load of 65 two rounds of four ended at their limit."""
+        import threading
+        there = {name: threading.Event() for name in ('loads', 'pulls', 'folders')}
+        def read(name, answer):
+            def look(*a, **k):
+                there[name].set()
+                self.assertTrue(all(other.wait(20) for other in there.values()), f'{name} was read alone')
+                return answer
+            return look
+        def run(args):
+            with patch.object(wq.alloc, 'live_loads', side_effect=read('loads', ({'mac': dict(LOAD), 'box': dict(LOAD)}, []))), \
+                    patch.object(wq, 'open_prs', side_effect=read('pulls', [])), patch.object(wq, 'read_folders', side_effect=read('folders', None)):
+                return wq.reconcile_event(args)
+        with patch.object(wq, 'quota_hold', return_value='held'):
+            self.assertIn('held', self.start_by_itself('quota', labels={}, run=run)[0])
+        self.assertFalse(any(other.is_set() for other in there.values()), 'a round that may start nothing reads nothing')
+        self.start_by_itself('together', labels={}, run=run)
+        self.assertTrue(all(other.is_set() for other in there.values()))
+
+    def test_a_row_whose_work_waits_says_for_what(self):
+        """31 Dec 2026: 30 rows said that their source was gone; 20 stood in the list of questions and 10 were open asks."""
+        cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
+        rows = [dict(row(label), cwd=cwd, source_id=f'{key}/{sid}', refilled=True) for label, sid in (
+            ('#4100 New table', 'pr/4100'), ('ob a', 'ob/a'), ('ob b', 'ob/b'), ('ob c', 'ob/c'))]
+        listed = wq.LISTED_OWNER + ': t9'
+        asks = [dict(id='a', kind='self', status='blocked', state='blocked', next='wait for the bank'), dict(id='b', kind='self', status='waiting', state='open', item='read ABC-12 again', at=wq.now_ts(), when='2027-01-02')]
+        for _ in range(2):   # the second pass finds the reasons of the first
+            wq.discover_event_work(rows, cwd, key, 'work', [dict(number=4100, title='New table', headRefOid='a' * 40)], asks, [], wq.now_ts(), waits={'4100': listed})
+            self.assertEqual([r['discovery_hold'] for r in rows], [listed, wq.BLOCKED_HOLD + 'wait for the bank', wq.OPEN_ASK, wq.SOURCE_GONE])
+
     def test_the_lead_of_an_area_says_whether_a_pull_request_the_queue_chose_starts(self):
         """31 Dec 2026: all 16 drafts that looked free had a worker, saved work or a hold of his that no record named."""
         cwd, key = self.row['cwd'], wq.project_key(self.row['cwd'])
