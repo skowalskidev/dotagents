@@ -47,7 +47,7 @@ Checks, all on the exact HEAD that will be pushed:
     marshal (bin/config_land_queue.py) it runs beside the next landings, when the queue is empty or a landing
     has waited ten minutes for it. On a failure the failing criteria alone run at the range's base and at each landing,
     oldest first, and only the landing that first fails one is reverted; a criterion already red on
-    the base reverts nothing.
+    the base reverts nothing. No run starts, or goes on to a machine of ours, once main as it stands has passed whole.
     AGENT_LAND_PRELAND=full runs the full suite before landing instead. A clean full pass
     already recorded for this exact tree (`git rev-parse HEAD^{tree}`, in <git-common-dir>/
     agent-config-suite-pass.json, written by the suite itself or an earlier landing) within
@@ -569,6 +569,13 @@ def remote_machines():
             and not m.get("local") and m.get("ssh") and (m.get("audit") or {}).get("os", "linux") == "linux"]
 
 
+class Settled(Exception):
+    """A follow-up run has nothing left to find out: the named commit has passed whole."""
+
+
+_PROVEN = None  # a follow-up run's question whether main has passed whole meanwhile (verify_landings)
+
+
 def remote_somewhere(root, host, extra, timeout, ours=None):
     """(the machine that answered, its suite) from HOST, else from the next registered one; (HOST, None) when none did, and only then does the
     suite run here. A busy host that ran out of time gave the whole suite to the Mac while the other one stood idle (28 Dec 2026, load 234).
@@ -577,6 +584,8 @@ def remote_somewhere(root, host, extra, timeout, ours=None):
         result = remote_suite(root, host, extra, timeout)
         if result is not None:
             return host, result
+        if _PROVEN and (sha := _PROVEN()):  # before it takes a machine of ours: main may have passed while GitHub was asked
+            raise Settled(sha)
         host = None if os.environ.get("AGENT_LAND_SUITE_HOST") else suite_host()
         if not host:
             admit_our_machines()
@@ -592,6 +601,7 @@ GITHUB = "github"  # a suite host beside the ssh machines: GitHub's runners, fre
 WORKFLOW = ".github/workflows/suite.yml"
 GITHUB_START_S = 180  # a run that has not started by then: the next host takes over
 GITHUB_BUDGET_S = 20 * 60  # from the push: a run that has not ended by then is cancelled and the next host takes over
+GITHUB_CRITERION_S = "600"  # one criterion on a runner (the longest took 357 s): a hang is named while the run still has time for the rest
 GITHUB_STALE_S = 2 * 3600  # a suite/ branch this old belongs to a lander that was killed
 GITHUB_OWN_STALE_S = 25 * 60  # this commit's own: past a run's budget, so no other machine still waits for it
 GITHUB_RESULTS = "agent-config-github-results.json"
@@ -1052,9 +1062,12 @@ def suite_part(root, share, carrier):
     if seconds:
         with open(timed, "w", encoding="utf-8") as known:
             json.dump(seconds, known)
-    ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True) if ids
+    ran = (subprocess.run([*suite, *criterion_args(ids, True)], cwd=root, capture_output=True, text=True,
+                          env={"AGENT_CONFIG_SUITE_CRITERION_S": GITHUB_CRITERION_S, **os.environ}) if ids
            else subprocess.CompletedProcess(suite, 0, "", ""))  # nothing named: the suite would run everything
     seen = CriterionRun(ran, ids)
+    for cid in re.findall(r"^LEFT  ([a-z0-9-]+): ", ran.stdout, re.M):  # it answered and left a thread running (config-contract.test.py)
+        print(f"LEFT  {cid}", flush=True)
     for cid, status in seen.verdicts.items():
         if status in ("FAIL", "TIMEOUT"):
             why = said_under(ran.stderr, cid)
@@ -1485,6 +1498,7 @@ def _suite_under_lock(root, extra, timeout):
     statuses = set(verdicts.values())
     code = EXIT_LOAD_TIMEOUT if statuses & {"EXPIRED", "TIMEOUT"} else int(statuses != {"PASS"})
     result = suite_result(diagnostics, verdicts, code)
+    result.whole = set(selected) == catalog
     result.failed_twice = asked_github and bool(said) and all(
         status == "PASS" or status == "FAIL" and cid in said for cid, status in verdicts.items())
     return result
@@ -1725,7 +1739,7 @@ def before_landing(root, selection, on_github=False):
     the code that runs the checks waits for all it can break. On 31 Dec 2026 two changes broke a criterion of over a minute unseen."""
     if selection.get("running_code_changed"):
         return selection["selected"]
-    took, own = {} if on_github else github_seconds(root), selection.get("own", selection["selected"])
+    took, own = {} if on_github else github_seconds(root), dict.fromkeys(selection.get("own", selection["selected"]))  # each once
     return [*own, *(cid for cid in selection["selected"] if cid not in own and took.get(cid, 0) <= QUICK_S)]
 
 
@@ -1744,7 +1758,7 @@ def contract_suite(root, tree, affected=None):
     """Pass the contract suite on tree, with one retry under load. With `affected` (repo-relative paths) only
     the criteria those files can break run: the pre-land run; the full suite then runs after the landing
     (post_merge). AGENT_LAND_PRELAND=full makes the pre-land run the full suite. A full run reuses, and
-    records, a clean pass on the same tree."""
+    records, a clean pass on the same tree; one whose files can break every criterion was a full run and records it too."""
     if os.environ.get("AGENT_LAND_PRELAND") == "full":
         affected = None
     extra = ["--affected", *affected] if affected else []
@@ -1768,6 +1782,7 @@ def contract_suite(root, tree, affected=None):
         except subprocess.TimeoutExpired:
             fail(f"{what} timed out under load twice ({budget:g} s, then {2 * budget:g} s); "
                  f"land again once the host is quieter")
+    whole = not affected or getattr(suite, "whole", False)  # read here: a rerun below holds only what failed
     if suite.returncode == EXIT_LOAD_TIMEOUT:
         note(f"{what} has unresolved load timeouts; retrying the outstanding criteria once")
         try:
@@ -1781,7 +1796,7 @@ def contract_suite(root, tree, affected=None):
         fail(f"{what} failed" + (" (timed out under load twice)" if suite.returncode == EXIT_LOAD_TIMEOUT else ""))
     if affected:
         note(f"affected criteria passed ({(suite.stdout.strip().splitlines() or ['?'])[-1].strip()})")
-    else:
+    if whole:
         record_suite_pass(root, tree, "config-land-check")
 
 
@@ -2268,19 +2283,37 @@ def red_on_main_now(root, remote, criteria, judged):
 def verify_landings(root, remote, batch, lock_wait):
     """One full suite on the newest landing in batch covers every one; on a failure the failing criteria alone run
     at the range's base and at each landing, oldest first, and only the landing that first fails one is reverted, when main as it stands now
-    fails it too. A landing leaves the pending
+    fails it too. No suite runs, and none goes on to a machine of ours, once main as it stands has passed whole: it holds them all (31 Dec
+    2026: 16 minutes on a server for a commit whose successor was green). A landing leaves the pending
     list only when it was judged and, if it broke something, undone; 75 means that some are still there for the next run."""
+    global _PROVEN
     newest = batch[-1]["sha"]
     shas = [b["sha"] for b in batch]
     covers = f" (covers {len(batch)} landings: {', '.join(s[:12] for s in shas)})" if len(batch) > 1 else ""
     rerun = (f"config-land-check.py --root <main checkout> --post-merge {newest} --before {batch[0]['before']}")
     tree = git(root, "rev-parse", f"{newest}^{{tree}}")
-    if recorded_suite_pass(root, tree):
-        report(root, {"sha": newest, "result": "pass", "reused": True, "range": shas},
-               f"post-merge suite: {newest[:12]} already passed{covers}")
+
+    def proven():
+        git(root, "fetch", "--quiet", remote, "main", check=False)
+        for sha in (newest, git(root, "rev-parse", f"refs/remotes/{remote}/main")):
+            if recorded_suite_pass(root, git(root, "rev-parse", f"{sha}^{{tree}}")):
+                return sha
+        return ""
+
+    def settled(sha):
+        report(root, {"sha": newest, "result": "pass", "reused": True, "by": sha, "range": shas},
+               f"post-merge suite: {newest[:12]} {'already passed' if sha == newest else f'is settled: main passed whole at {sha[:12]}'}{covers}")
         clear_pending(root, shas)
         return 0
-    suite = full_suite_at(root, newest)
+    if sha := proven():
+        return settled(sha)
+    _PROVEN = proven
+    try:
+        suite = full_suite_at(root, newest)
+    except Settled as e:
+        return settled(str(e))
+    finally:
+        _PROVEN = None
     if suite.returncode == 0:
         record_suite_pass(root, tree, "post-merge")
         report(root, {"sha": newest, "result": "pass", "range": shas}, f"post-merge suite passed on {newest[:12]}{covers}")
@@ -2300,6 +2333,12 @@ def verify_landings(root, remote, batch, lock_wait):
                f"post-merge suite on {newest[:12]} ended with exit {suite.returncode} and no failing criterion; "
                f"not reverted. Rerun: {rerun}")
         return 75
+    if sha := proven():
+        report(root, {"sha": newest, "result": "repaired", "failing": failing, "by": sha, "range": shas},
+               f"post-merge suite on {newest[:12]} failed {', '.join(failing)}, and main has passed whole at {sha[:12]} since: "
+               f"no landing reverted for it")
+        clear_pending(root, shas)
+        return 1
     try:
         blame = attribute(root, batch, failing)
         broken = sorted(c for c, e in blame.items() if e is not None)
@@ -2330,7 +2369,7 @@ def verify_landings(root, remote, batch, lock_wait):
         kept += [] if revert_sha else [sha]
         report(root, {"sha": sha, "result": "fail", "failing": sorted(crits), "revert": revert_sha, "range": shas},
                f"post-merge suite FAILED on {sha[:12]} ({', '.join(sorted(crits))}): auto-reverted as "
-               f"{(revert_sha or 'NOT REVERTED (conflict)')[:12]}; re-land the fix as a new unit")
+               f"{(revert_sha or 'NOT REVERTED')[:12]}; re-land the fix as a new unit")
     clear_pending(root, set(shas) - set(kept))
     return 75 if kept else 1
 
@@ -2398,8 +2437,11 @@ def auto_revert(root, remote, sha, before, failing, lock_wait):
     """Undo the landing's own change (before..sha) on top of main as it is now, through the landing lock."""
     import tempfile
     base = f"refs/remotes/{remote}/main"
+    seen = git(root, "rev-parse", base)  # the main that red_on_main_now looked at last
     with landing_lock(os.path.join(common_dir(root), LOCK), lock_wait, {"root": root, "branch": f"auto-revert {sha[:12]}"}):
         git(root, "fetch", "--quiet", remote, "main")
+        if git(root, "rev-parse", base) != seen:
+            return None  # a landing went in while this one waited for its turn, maybe the repair: the next run judges again
         work = tempfile.mkdtemp(prefix="config-revert-")
         git(root, "worktree", "add", "--quiet", "--detach", work, git(root, "rev-parse", base))
         try:

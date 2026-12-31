@@ -354,6 +354,15 @@ const textProblems = (skips) => {
   }
   return [...new Set(out)].map((x) => { const n = out.filter((y) => y === x).length; return n > 1 ? `${x} (${n} places)` : x; });
 };
+// What a tap costs now on a plain button of an empty page in the same browser: how slow this machine is, whatever the page does.
+async function plainTap(page) {
+  const start = Date.now(), context = await page.context().browser().newContext();
+  try {
+    const empty = await context.newPage(); await empty.setContent("<button>x</button>");
+    await empty.click("button", { trial: true, timeout: 5000 });
+  } finally { await context.close().catch(() => null); }
+  return Date.now() - start;
+}
 async function phoneCheck(page, row) {
   const skips = job.tapSkip.map((s) => s.css), found = [], used = new Set();
   for (const frame of page.frames()) await frame.evaluate(armPhone).catch(() => null);
@@ -368,32 +377,45 @@ async function phoneCheck(page, row) {
   const seen = {};
   // A busy machine answers late. A tap that only ran out of time, with nothing found in its way, gets one longer try: 2.5 s a control
   // and 5 s a page in all, so that a project's own test keeps its time.
-  let spare = 5000, looking = 3000;
+  let spare = 5000, looking = 3000, patience = 8000, plain;
   for (const { el: own, info, main } of found) {
     row.regions++;
     const el = (await own.evaluateHandle(aim)).asElement() || own;
     await el.evaluate(holdScroll);
     const tap = (timeout) => el.click({ trial: true, timeout }).then(() => "", (e) => String(e.message) || "no answer");
-    const late = (m) => /Timeout [\d.]+ms exceeded/.test(m) && !/intercepts pointer events|outside of the viewport|element is (not|moving)|not attached|detached/i.test(m);
+    // A fixed bar "intercepts" until the tap has scrolled the control free, so on a slow machine that word is no more final than silence.
+    const unsure = (m) => /Timeout [\d.]+ms exceeded/.test(m) && !/outside of the viewport|element is (not|moving)|not attached|detached/i.test(m);
+    const late = (m) => unsure(m) && !/intercepts pointer events/.test(m);
     const start = Date.now();
     let m = await tap(1500), tries = 1;
     if (late(m) && spare >= 500) {
       const again = Date.now(); m = await tap(Math.min(2500, spare)); spare -= Date.now() - again; tries = 2;
       if (!m) row.notes.push(`"${info.name}" was slow: it took a tap at the second try, after ${((Date.now() - start) / 1000).toFixed(1)} s`);
     }
-    const over = m.match(/(<[^>]*>)[^\n]*intercepts pointer events/g);
-    let why = !m ? "" : over ? "covered by " + over.pop().replace(/ (?:from .* )?intercepts pointer events/, "").slice(0, 90)
-      : /outside of the viewport/.test(m) ? "outside the screen, and scrolling does not bring it in" : /not visible/.test(m) ? "not visible" : /not stable/.test(m) ? "never stands still"
-        : m.split("\n")[0].slice(0, 90) + (late(m) ? ` (tries: ${tries})` : "");
+    // Out of time, a tap proves nothing, so the page's own look below decides, with the control brought onto the screen for it.
+    if (unsure(m)) await el.evaluate((e) => e.scrollIntoView({ block: "center", inline: "center", behavior: "instant" })).catch(() => null);
     let [more, drawn] = await el.evaluate(afterTap).catch(() => ["", false]);
     // Drawn things move: a canvas covers a control when each of four looks finds it covered. At most 3 s of waiting a page. The wait
     // is here and not in the page, whose clock a project's own test may have stopped.
     for (const ms of [150, 250, 350]) {
-      if (!drawn || why || looking < ms) break;
+      if (!drawn || (m && !unsure(m)) || looking < ms) break;
       looking -= ms; await new Promise((done) => setTimeout(done, ms));
       [more, drawn] = await el.evaluate(afterTap, ms === 350).catch(() => [more, false]);
     }
-    why = more.startsWith("out of reach") ? more : why || more;
+    // Nothing over it, and still no tap: a slow page, or a slow machine? A control is owed ten times what a plain button needs here now.
+    if (unsure(m) && !more && patience >= 500) {
+      plain ??= await plainTap(page).catch(() => 5000);
+      const owed = Math.min(patience, plain * 10 - (Date.now() - start));
+      if (owed >= 500) {
+        const again = Date.now(); m = await tap(owed); patience -= Date.now() - again; tries = 3;
+        if (!m) row.notes.push(`"${info.name}" was slow, and so is this machine (${plain} ms for a tap on a plain button): it took a tap after ${((Date.now() - start) / 1000).toFixed(1)} s`);
+      }
+    }
+    const over = m.match(/(<[^>]*>)[^\n]*intercepts pointer events/g);
+    let why = !m ? "" : over ? "covered by " + over.pop().replace(/ (?:from .* )?intercepts pointer events/, "").slice(0, 90)
+      : /outside of the viewport/.test(m) ? "outside the screen, and scrolling does not bring it in" : /not visible/.test(m) ? "not visible" : /not stable/.test(m) ? "never stands still"
+        : m.split("\n")[0].slice(0, 90) + (late(m) ? ` (tries: ${tries})` : "");
+    why = more && (late(m) || more.startsWith("out of reach")) ? more : why || more;
     if (why) { row.clipped++; row.problems.push(`"${info.name}" cannot be tapped: ${why}`); }
     seen[info.key] = (seen[info.key] || 0) + 1;
     if (main) row.controls.push({ key: info.key + "|" + seen[info.key], name: info.name, x: Math.round(info.x), y: Math.round(info.y) });

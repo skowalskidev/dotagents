@@ -19,6 +19,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atomic_file  # noqa: E402
 import boundaries  # noqa: E402
+from data_broker import without_sign_in_codes  # noqa: E402
 import config_db as db  # noqa: E402
 import overview  # noqa: E402
 import pr_status  # noqa: E402
@@ -63,7 +64,8 @@ def finals(lines):
 
 
 def kept(words, profile, machine):
-    """The words as they may go out: whole, or a note that they stay on this machine."""
+    """The words as they may go out: whole, or a note that they stay on this machine. A sign-in code never goes with them."""
+    words = without_sign_in_codes(words)
     return f"[kept on {machine}: looks like a key or names other work]" if record_sync.private(json.dumps(words, ensure_ascii=False), profile) else words
 
 

@@ -316,7 +316,8 @@ def setup(machine, profile, folder=None, off_limits=""):
         missed = True
         print("FAILED  Herdr: it gives no list of machines here", flush=True)
     elif machine not in {m.get("name") for m in known}:
-        added = machine_allocator.run_hc(["hc", "machine", "add", "--via", shlex.join(machine_allocator.ssh_argv(machine)), "--name", machine, "--install"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        ssh = machine_allocator.ssh_argv(machine)  # -C: Herdr sends its list of terminals whole at every change, and it packs to a tenth
+        added = machine_allocator.run_hc(["hc", "machine", "add", "--via", shlex.join([ssh[0], "-C", *ssh[1:]]), "--name", machine, "--install"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
         missed = missed or added.returncode != 0
         print("done    Herdr" if not added.returncode else f"FAILED  Herdr: {(added.stderr or added.stdout).strip()[-300:]}", flush=True)
     lease = 'python3 ~/.agents/bin/local-capacity.py run --owner machine-setup --wait-min 60 -- bash -c "$@"'
