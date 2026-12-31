@@ -487,7 +487,7 @@ def item(answer, pr, now):
         said_at = f"you said merge at {clock(order, now)}"
         out.update(group="wait", ordered=True, ask="", options=[], old=False, until=None if github else out["until"], alone=bool(github) or not out["until"],
                    holds=f"GitHub alone, {said_at}: {github}" if github else f"us, {said_at}" + (f". Left: {left}" if left else ""))
-    elif pick and pick["data"]["pick"] == "wait" and not out["ordered"] and (at := ordered(words, number, pasted=True)) and at < when(pick["at"]):  # its lead has read the paste
+    elif pick and out["group"] == "wait" and not out["ordered"] and (at := ordered(words, number, pasted=True)) and at < when(pick["at"]):  # its lead has read the paste
         out.update(ordered=True, holds=f"us, you pasted merge at {clock(at, now)}. Left: {out['holds']}")
     out["late"] = bool(out["until"] and out["until"] < now)
     return out

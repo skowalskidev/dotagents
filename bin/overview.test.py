@@ -228,6 +228,8 @@ class Groups(unittest.TestCase):
     def test_a_merge_he_pasted_is_told_as_answered_and_orders_nothing(self):
         import obligations
         key, one = self.one(pr(1), picks=[pick(1, "wait", minutes=-2, holds="two repairs")], said=[said("a", -5, obligations.DICTATED + "merge if ready https://github.com/o/r/pull/1", prs=[1])])
+        red = self.one(pr(1, red=["unit"]), picks=[pick(1, minutes=-2)], said=[said("a", -5, obligations.DICTATED + "merge if ready https://github.com/o/r/pull/1", prs=[1])])
+        self.assertEqual((red[0], red[1]["ordered"], red[1]["holds"].split(". ")[1]), ("wait", True, "Left: a fix for the check unit"), "its lead says merge, and GitHub not yet")
         self.assertEqual((key, one["ordered"], one["holds"]), ("wait", True, f"us, you pasted merge at {ov.clock(NOW - dt.timedelta(minutes=5), NOW)}. Left: two repairs"))
 
     def test_without_a_pick_we_say_our_own_guess_and_its_reason(self):
