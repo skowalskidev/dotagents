@@ -59,6 +59,9 @@ import sys
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_platform  # noqa: E402
+
 HOOK_BUDGET_S = 1.5
 FETCH_TIMEOUT_S = 60
 AFTER_TIMEOUT_S = 900
@@ -341,7 +344,7 @@ def refresh(repos: list[Path]) -> list[dict]:
 def spawn_refresh(repos: list[Path]) -> None:
     if not repos:
         return
-    subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "refresh", *map(str, repos)],
+    subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve()), "refresh", *map(str, repos)]),
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True, close_fds=True)
 

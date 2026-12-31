@@ -2222,7 +2222,7 @@ def replaced_fixture(dl):
     real_popen, started = subprocess.Popen, []
     def popen(argv, *a, **kw):
         if "close-replaced" in argv:
-            started.append(argv)
+            started.append(argv[argv.index("close-replaced"):])  # its own words, whatever starts it
             return None
         return real_popen(argv, *a, **kw)
     with tempfile.TemporaryDirectory(prefix="replaced-") as tmp:
@@ -2237,7 +2237,7 @@ def replaced_fixture(dl):
             check(dl.replay(fx.root)["order-" + n]["status"] == "executed", f"merge #{n} was not recorded as done")
             while run and started:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    check(dl.main(started.pop(0)[2:]) == 0, "the background run failed loudly")
+                    check(dl.main(started.pop(0)) == 0, "the background run failed loudly")
         with patch.dict(os.environ, env, clear=True), patch.object(dl, "_home", return_value=TMP / "state"), \
                 patch.object(dl, "reap"), patch.object(dl.subprocess, "Popen", side_effect=popen), \
                 patch.object(monitoring_only, "origin_slug", return_value="org/repo"), \
@@ -2323,7 +2323,7 @@ def test_a_workers_merge_is_closed_from_home(dl):
         def run_started():
             while started:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    dl.main(started.pop(0)[2:])
+                    dl.main(started.pop(0))
         worker_merges("201")
         check(saved("201") == "waiting" and not started and not fx.writes, f"a worker's merge left no record: {saved('201')}")
         home_prompt("101", "102", "201")
@@ -2357,7 +2357,7 @@ def test_a_merge_made_in_another_clone_is_closed_from_home(dl):
             check(len(started) == 1, "a merge first seen by the regular check started no closing run")
             while started:
                 with contextlib.redirect_stdout(io.StringIO()):
-                    dl.main(started.pop(0)[2:])
+                    dl.main(started.pop(0))
             check("101" not in fx.open(), "a merge made in another clone closed nothing")
             obligations.note_product_merges(fx.root, [seen])
         check(not started, "a merge already seen started another run")
@@ -2382,7 +2382,7 @@ def test_a_failed_closure_never_reaches_the_merge(dl):
         merged("201", run=False)
         check(len(started) == 1 and not fx.writes, "the merge path did the closing itself")
         fx.down = True
-        merged_run = started.pop()[2:]
+        merged_run = started.pop()
         with contextlib.redirect_stdout(io.StringIO()):
             check(dl.main(merged_run) == 0, "an unreachable GitHub failed the run")
         rows = dl.replaced_rows(fx.root)
