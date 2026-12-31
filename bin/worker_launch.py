@@ -288,6 +288,10 @@ def platform_need(args):
             or ('macos' if requires_macos(args.brief) else 'any'))
 
 
+REASON_WORDS = ('capacity', 'balance', 'throughput', 'idle', 'boundary', 'credential', 'login', 'keychain')  # each names a reason for another machine
+SYSTEM_WORDS = {'macos': ('macos', 'xcode', 'simulator'), 'linux': ('linux',)}
+
+
 def override_reason(args, target):
     """Only a platform requirement or named credential boundary justifies a different machine."""
     needs = getattr(args, 'needs', None)
@@ -295,12 +299,14 @@ def override_reason(args, target):
     if needs in ('macos', 'linux') and needs == os_name:
         return '--needs ' + needs
     reason = (getattr(args, 'reason', None) or '').strip()
-    if re.search(r'\b(?:boundary|credentials?|login|keychain|capacity|throughput|idle|balance)\b', reason, re.I):
-        return reason
-    if (os_name == 'macos' and re.search(r'\b(?:macos|xcode|simulator)\b', reason, re.I)
-            or os_name == 'linux' and re.search(r'\blinux\b', reason, re.I)):
-        return reason
-    return None
+    named = re.search(r'\b(?:%s)s?\b' % '|'.join(REASON_WORDS + SYSTEM_WORDS.get(os_name, ())), reason, re.I)
+    return reason if named else None
+
+
+def reason_help(target):
+    """What to add to `--on` for a machine the allocator did not pick, ready to use."""
+    words = REASON_WORDS + SYSTEM_WORDS.get((target.get('audit') or {}).get('os'), ())
+    return "omit --on, or add a --reason with one of the words %s, for example --reason 'capacity: its plan has more left'" % ', '.join(words)
 
 
 def place_worker(args, boundary):
@@ -376,8 +382,7 @@ def place_worker_once(args, boundary):
                         exception = override_reason(args, target)
                         if not exception:
                             return machine_allocator.REFUSED, None, (
-                                f'explicit --on {requested} differs from allocator pick {pick["name"]}; '
-                                'omit --on or give a platform --needs / boundary --reason')
+                                f'explicit --on {requested} differs from allocator pick {pick["name"]}; ' + reason_help(target))
                         forced = machine_allocator.place([target], loads, task, held=machine_allocator._held(now_ts), queue_row=constraints)
                         if not forced['placements']:
                             unavailable.append((provider, forced))
@@ -1782,7 +1787,7 @@ def main(argv=None):
     source.add_argument('--cwd',help='source checkout or absolute checkout path on the requested host')
     source.add_argument('--repo',help='registered project name or owner/repository; resolve its checkout on the selected host')
     p.add_argument('--on', help='requested machine, checked against allocator placement; default: omit')
-    p.add_argument('--reason', help='platform or credential-boundary reason for a different --on target; logged')
+    p.add_argument('--reason', help='why --on names another machine than the pick, with one of the words %s; logged' % ', '.join(REASON_WORDS))
     p.add_argument('--setup', action='store_true', help='setup/verification work may run before a machine is ready')
     p.add_argument('--needs', choices=PLATFORM_NEEDS,
                    help='a real platform requirement, never a way to spare a machine (a bare linux is ignored); default '
