@@ -11,7 +11,7 @@
 #                              linked. Measured 2026-11-28 on Claude Code 2.1.321: this shape loads in
 #                              the CLI and matches the per-skill links the desktop app already loads.
 # Codex reads ~/.agents/skills natively; machine-local work plugins (work/sk-*) get a link there.
-# Outside links: ~/.gitignore_global, ~/.zsh-work-codex.zsh, and each installed host's global
+# Outside links: ~/.gitignore_global, ~/.zsh-work-codex.zsh, ~/.local/bin/git (macOS, real_git below), and each installed host's global
 # instruction file (below). A real file there is reported and left alone, never moved.
 # Herdr app (only when its home exists): the look comes from the Dark Night repo (cloned to ~/dev/dark-night-herdr,
 # installed by its scripts/install.sh); Simon's personal Herdr files in dotfiles/herdr-app/ are COPIED into
@@ -216,6 +216,24 @@ for w in "$A"/work/sk-*/; do
 done
 link "$A/dotfiles/gitignore_global" "$HOME/.gitignore_global" outside
 link "$A/dotfiles/zsh-work-codex.zsh" "$HOME/.zsh-work-codex.zsh" outside
+
+# macOS: /usr/bin/git only looks up the git of Xcode and starts that one, 8 ms more for each of thousands of calls an hour. A link to
+# that git stands before it on the PATH. With another git there (Homebrew's), or on Linux, there is no link and a former one goes.
+real_git() {
+  local at="$HOME/.local/bin/git" next="" g
+  case "$OSTYPE" in darwin*) ;; *) return 0 ;; esac
+  while IFS= read -r g; do [ "$g" = "$at" ] || { next="$g"; break; }; done <<< "$(type -aP git)"
+  if [ "$next" = /usr/bin/git ]; then
+    [ -L "$at" ] && [ -x "$at" ] && return 0
+    g="$(xcrun -f git 2>/dev/null)" && [ -x "$g" ] && link "$g" "$at" outside
+  elif [ -L "$at" ]; then
+    case "$(readlink "$at")" in */Developer/*)
+      drift=1
+      if [ "$MODE" = check ]; then say "stale: $at"; else rm "$at"; fixed "removed $at: $next is the git in use"; fi ;; esac
+  fi
+  return 0
+}
+real_git
 
 # Every other agent host, only when installed (its home exists): the one global entry file goes into
 # the host's user-level instruction slot. Paths from each vendor's docs, listed in
