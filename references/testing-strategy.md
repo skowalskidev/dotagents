@@ -1525,7 +1525,9 @@ that names a time limit counts after a second run on a calm machine. TEST: the r
 at once drove a server to load 59 and turned time limits red.
 **DO send one test run to another machine with `bin/run_there.py [--in <subfolder>] -- <cmd>`** when this one is full or not made for it: it takes the
 folder as it stands, uncommitted work included, runs under the lease there, brings the exit code back and leaves nothing. `--keep` makes the next run of
-the same folder quick. No own script with a bundle and `hc exec`: on 2026-12-31 two chats had each written one.
+the same folder quick. No own script with a bundle and `hc exec`, and no heavy command by plain `hc exec` or ssh: it passes the line of that machine.
+On 2026-12-31 five such jobs filled one (0 % idle, 4.8 GB swapped, load 315) and what stood in the line got nothing for minutes. A heavy command without a folder
+of ours takes `local-capacity.py run --owner <session-id> --` there in front.
 
 **DO run the project's full verification as the gate list on a repo with no CI workflow** (no
 `.github/workflows/*.yml`; `bin/ci-gate-list.py` exits 1): every check the project's `CLAUDE.md`,

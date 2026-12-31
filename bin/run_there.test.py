@@ -39,10 +39,10 @@ class RunThere(unittest.TestCase):
         self.repo = self.home / "dev/shop"
         (self.other / "dev/shop/node_modules/pkg").mkdir(parents=True)
         (self.other / ".agents/bin").mkdir(parents=True), (self.other / ".local/bin").mkdir(parents=True)
-        (self.other / ".agents/bin/local-capacity.py").write_text("import os, sys\ni = sys.argv.index('--')\nprint('waits as', sys.argv[3], flush=True)\nos.execvp(sys.argv[i + 1], sys.argv[i + 1:])\n")
+        (self.other / ".agents/bin/local-capacity.py").write_text("import os, sys\ni = sys.argv.index('--')\nprint('line:', *sys.argv[1:i], flush=True)\nos.execvp(sys.argv[i + 1], sys.argv[i + 1:])\n")
         npm = self.other / ".local/bin/npm"
-        npm.write_text('#!/bin/bash\necho "$PWD $*" >> "$HOME/npm"; mkdir -p node_modules\n'), npm.chmod(0o755)
-        self.enter(mock.patch.dict(os.environ, {"HOME": str(self.home)}))
+        npm.write_text('#!/bin/bash\necho "$PWD $*" >> "$HOME/npm"; mkdir -p node_modules; echo "$PWD" > "$(git rev-parse --git-path hooks)/pre-commit"\n'), npm.chmod(0o755)
+        self.enter(mock.patch.dict(os.environ, {"HOME": str(self.home), "CLAUDE_CODE_SESSION_ID": "chat-1", "AGENT_TASK_PRIORITY": "low", "AGENT_HEAVY_HOLD_FILE": str(t / "none")}))
         self.enter(mock.patch.object(there.machine_allocator, "ssh_argv", return_value=["env", f"HOME={self.other}", "bash", "-c"]))
 
     def enter(self, patch):
@@ -72,7 +72,7 @@ class RunThere(unittest.TestCase):
         before = git(self.repo, "status", "--porcelain")
         code, out, _ = self.go("--", "cat a.txt new.txt; ls -A; ls node_modules; exit 7")
         self.assertEqual(code, 7, "the command's own exit code")
-        self.assertTrue(out.startswith("waits as run-there-try-1\nnot staged\nnew\n"), out)
+        self.assertTrue(out.startswith("line: run --owner chat-1 --priority low --wait-min 60\nnot staged\nnew\n"), out)
         self.assertIn("\npkg\n", out)
         self.assertNotIn(".env\n", out, "an ignored file stays home")
         self.assertEqual(git(self.repo, "status", "--porcelain"), before)
@@ -87,6 +87,8 @@ class RunThere(unittest.TestCase):
         (self.repo / "package-lock.json").write_text('{"b": 1}\n')
         self.assertIn('{"b": 1}', self.go("--keep", "--", "cat", "package-lock.json")[1])
         self.assertEqual((self.other / "npm").read_text().splitlines(), [f"{self.folder()} ci --no-audit --no-fund"], "another lock file: installed")
+        # 31 Dec 2026: an install there ran `lefthook install`, and the clone's hooks named a program in the folder that was then deleted.
+        self.assertEqual([str(h) for h in self.other.rglob("hooks/pre-commit")], [], "the clone's own Git hooks stay as they were")
         self.assertEqual(self.go("--done")[0], 0)
         self.assertFalse(self.folder().exists())
         self.assertEqual(self.go("--done")[0], 0, "a second time finds nothing")

@@ -8,7 +8,8 @@
 The state travels as one commit in a Git bundle, so ignored files (.env.local, node_modules) stay where they are. There it stands in
 ~/.herdr/worktrees/<repo>/run-there-<name>, next to the clone at the same path under the home folder; packages are copied from that clone when the
 lock file is the same, else installed. A machine without that clone gets nothing, so a personal folder never reaches a work machine. The command waits
-for that machine's own turn (local-capacity.py) and its exit code comes back; 75: nothing was started. The folder leaves with the run unless --keep, which makes the next run of the same name quick.
+for its turn in that machine's own line (local-capacity.py, with the caller's session and priority), its installs too, and its exit code comes back; 75: nothing
+was started. The folder leaves with the run unless --keep, which makes the next run of the same name quick.
 """
 # mainstream: a remote build host gets the sources and runs the command, as Mutagen, Mirror and Buildkite agents do; `git bundle` is Git's own way
 # to carry commits without a server, https://git-scm.com/docs/git-bundle
@@ -38,22 +39,24 @@ for h in "$@"; do git cat-file -e "$h^{commit}" 2>/dev/null && not+=("^$h"); don
 echo "$c"; git bundle create -q - "$r" ${not[@]+"${not[@]}"}"""
 WHERE = r"""cd "$1"; top=$(git rev-parse --show-toplevel); main=$(cd "$(git rev-parse --git-common-dir)/.." && pwd); echo "${main#"$HOME"/}"; echo "$top"; git remote get-url origin"""
 KNOWN = r"""cd "$HOME/$1" 2>/dev/null && git remote get-url origin && git for-each-ref --format='%(objectname)' refs/remotes | sort -u | head -200"""
-SETUP = r"""set -e; main="$HOME/$1"; t="$HOME/.herdr/worktrees/$(basename "$1")/run-there-$2"; commit=$3; sub=$4
+SETUP = r"""set -e; main="$HOME/$1"; t="$HOME/.herdr/worktrees/$(basename "$1")/run-there-$2"; commit=$3
 b=$(mktemp); trap 'rm -f "$b"' EXIT; cat > "$b"; cd "$main"; git fetch -q --no-write-fetch-head "$b" "+$(git bundle list-heads "$b" | cut -d" " -f2):refs/run-there/$2"
 [ -e "$t/.git" ] || { git worktree prune; git worktree add -q --detach "$t" "$commit"; }
-cd "$t"; git checkout -q --force --detach "$commit"; git clean -fdq
-for d in . "$sub"; do [ -f "$d/package-lock.json" ] || continue; stamp="$d/node_modules/.run-there-lock"
+cd "$t"; git checkout -q --force --detach "$commit"; git clean -fdq; echo "$t" """
+# Under the lease: the packages first, then the command in its folder. A project's install may write Git hooks (lefthook), and those belong to the whole clone there: they go to a
+# folder thrown away, or the clone's hooks name a program in this folder after it is gone.
+WORK = r"""main="$HOME/$1"; sub=$2; for d in . "$sub"; do [ -f "$d/package-lock.json" ] || continue; stamp="$d/node_modules/.run-there-lock"
   cmp -s "$d/package-lock.json" "$stamp" && continue
   rm -rf "$d/node_modules"
   if [ -d "$main/$d/node_modules" ] && cmp -s "$d/package-lock.json" "$main/$d/package-lock.json"; then
     if [ "$(uname)" = Darwin ]; then cp -cR "$main/$d/node_modules" "$d/"; else cp -a --reflink=auto "$main/$d/node_modules" "$d/"; fi
-  else (cd "$d" && npm ci --no-audit --no-fund >&2); fi
-  cp "$d/package-lock.json" "$stamp"; done; echo "$t" """
+  else h=$(mktemp -d); (cd "$d" && GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0="$h" npm ci --no-audit --no-fund >&2); r=$?; rm -rf "$h"; [ $r = 0 ]; fi || { echo "run-there: no packages in $d" >&2; exit 75; }
+  cp "$d/package-lock.json" "$stamp"; done; cd "$sub" && exec bash -c "$3" """
 DONE = r"""cd "$HOME/$1" && { t="$HOME/.herdr/worktrees/$(basename "$1")/run-there-$2"; [ ! -e "$t" ] || git worktree remove --force "$t"; git update-ref -d "refs/run-there/$2"; [ ! -e "$t" ]; }"""
 
 
 # ssh without a terminal lets the other side run on when this side dies, so the job there ends when its standard input does.
-JOB = r"""exec 3<&0; set -m; cd "$1" || exit; python3 ~/.agents/bin/local-capacity.py run --owner "$2" --wait-min 60 -- bash -c "$3" < /dev/null & job=$!; set +m
+JOB = r"""cd "$1" || exit 75; shift; exec 3<&0; set -m; python3 ~/.agents/bin/local-capacity.py run "$@" < /dev/null & job=$!; set +m
 ( cat <&3 > /dev/null; kill -TERM -- -$job ) > /dev/null 2>&1 & look=$!; wait $job; code=$?; kill $look; exit $code"""
 
 
@@ -73,6 +76,16 @@ def refuse(words):
 def slug(url):
     """owner/repo of a remote, however it is written."""
     return '/'.join(re.split(r'[:/]', re.sub(r'\.git/?$', '', url.strip()))[-2:]).lower()
+
+
+def me():
+    """The caller's own session, so its jobs take turns there as they do here; a person's terminal has none."""
+    return next(filter(None, (os.environ.get(k) for k in ('CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID', 'CODEX_SESSION_ID'))), 'run-there')
+
+
+def level(folder):
+    """What the caller's work counts here; the other machine does not know its row."""
+    return machine_allocator.step_priority(None, machine_allocator.read_hold(), folder, os.environ.get('HC_TERMINAL_ID'), os.environ)[0]
 
 
 def pick(boundary):
@@ -119,13 +132,14 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a stopped run takes its folder away too
     end, mine = os.pipe()  # never written to: it closes with this process
     try:
-        ready = shell(machine, SETUP, repo, name, commit.decode(), args.sub, input=bundle, stdout=subprocess.PIPE)
+        ready = shell(machine, SETUP, repo, name, commit.decode(), input=bundle, stdout=subprocess.PIPE)
         if ready.returncode:
             return refuse(f'{machine}: the folder could not be set up (exit {ready.returncode})')
         folder = ready.stdout.decode().split('\n')[-2].strip()
         print(f'run-there: {name} on {machine}, {len(bundle) // 1024} KiB sent, {folder}', file=sys.stderr, flush=True)
         words = command[0] if len(command) == 1 else shlex.join(command)
-        return shell(machine, JOB, f'{folder}/{args.sub}', 'run-there-' + name, words, stdin=end).returncode
+        return shell(machine, JOB, folder, '--owner', me(), '--priority', level(top), '--wait-min', '60', '--', 'bash', '-c', WORK, 'run-there',
+                     repo, args.sub, words, stdin=end).returncode
     finally:
         os.close(mine), os.close(end)
         if not args.keep:
