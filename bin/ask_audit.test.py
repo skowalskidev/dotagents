@@ -842,6 +842,30 @@ class AnotherChatsSendIsNotHisWords(unittest.TestCase):
         self.assertEqual(len(self.read(98 - 2 * aa.agent_sends.WINDOW_S, self.ORDER)), 1, "long after the send he may say the same")
         self.assertEqual(len(self.read(500, self.ORDER)), 1, "typed before the send: the agent passed his words on")
 
+    def test_a_send_is_found_without_reading_a_long_chat_whole(self):
+        """31 Dec 2026: two chats of 900 MB were read whole for each new message; it took 30 s, and the prompt's background program was stopped there."""
+        import datetime
+        stamp = lambda at: datetime.datetime.fromtimestamp(at, datetime.timezone.utc).isoformat()  # noqa: E731
+        def row(at, text):
+            call = {"type": "tool_use", "name": "Bash", "input": {"command": f'hc send t8 "{text}"'}}
+            return json.dumps({"type": "assistant", "timestamp": stamp(at), "message": {"content": [call]}}, separators=(",", ":")) + "\n"
+        with tempfile.TemporaryDirectory() as td:
+            chat = Path(td) / "chats" / "shop" / "long.jsonl"
+            chat.parent.mkdir(parents=True)
+            days = "".join(row(T - 86400 + n, "an old order " + "x" * 9000) for n in range(1200))
+            chat.write_text(days + row(T - 5, "the order before") + row(T + 5, self.ORDER) + '{"type":"summary"}\n')
+            os.utime(chat, (T + 9, T + 9))
+            seen, whole = [], aa.transcript_index.reverse_lines
+            def counted(path, **more):
+                for line in whole(path, **more):
+                    seen.append(len(line))
+                    yield line
+            with patch.object(aa, "PROJECTS", Path(td) / "chats"), patch.object(aa.transcript_index, "reverse_lines", counted):
+                got = aa.sends_since(T)
+            self.assertEqual(set(got), set(aa.agent_sends.digests(self.ORDER)), "this send, and none from before")
+            self.assertTrue(seen, "it reads from the end")
+            self.assertLess(sum(seen), chat.stat().st_size - 1_000_000)
+
 
 class WorkUnderOtherWords(unittest.TestCase):
     """27 Dec 2026: in 20 drawn "missing" asks the work was often live, and its commit or rule named it in other words."""
