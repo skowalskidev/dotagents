@@ -936,7 +936,7 @@ merge, the large ones after it, with a rollback ([Google TAP](https://research.g
 [Software Engineering at Google, ch. 23](https://abseil.io/resources/swe-book/html/ch23.html)).
 
 - **Before landing, once, on the merged tree:** private details, the secret scan, the change's own tests, and of the criteria it can break those
-  that take at most 10 seconds (`before_landing` in `bin/config-land-check.py`). The guards' own tests run with every landing, whatever it touches
+  that take at most 60 seconds (`before_landing` in `bin/config-land-check.py`). The guards' own tests run with every landing, whatever it touches
   (`GUARDS` in the suite): merge words, messages, access, secrets, others' work. A change to the code that runs the suite waits for all it can break.
 - **After landing, once per batch:** the marshal (`bin/config_land_queue.py`) runs the whole suite on the newest sha beside the next landings: when
   nothing is queued, or when one waited 10 minutes. A red criterion runs once more alone, on a server or on GitHub, then on the range's base and at

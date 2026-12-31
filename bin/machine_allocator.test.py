@@ -2378,7 +2378,7 @@ class SSHTransport(unittest.TestCase):
         verbs = 'get|read|label|send|wait|keys|interrupt|keep|rm|kill|put|attach|file'
         raw = re.compile(r"""(?<!run_hc\()(?<!_hc\()\[\s*(?:hc_bin\(\)|['"]hc['"])\s*,\s*['"](?:%s)['"]""" % verbs)
         # Each hands its list to a function that goes through run_hc: _run, _hc_quick, call, snapshot.read.
-        through = {'agent_roles.py': 9, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1}
+        through = {'agent_roles.py': 10, 'claude_login.py': 6, 'obligations.py': 2, 'machine_status.py': 1}
         found = {}
         for path in sorted(Path(alloc.__file__).parent.glob('*.py')):
             if not path.name.endswith('.test.py'):
@@ -4496,6 +4496,12 @@ class FleetEventHooks(unittest.TestCase):
                     with mock.patch.object(alloc.time, 'time', return_value=now):
                         step('stranger', 'SessionStart', terminal=terminal, source='fork')
                     self.assertFalse(subscribed('stranger'))
+            with self.subTest('its own chat, back after a restart of the machine'):  # 31 Dec 2026: 13 minutes, and no watch until somebody saw it
+                self.enable()
+                step(self.sid, 'SessionEnd')
+                with mock.patch.object(alloc.time, 'time', return_value=time.time() + alloc.SUCCESSOR_S + 1):
+                    step(self.sid, 'SessionStart', source='resume')
+                self.assertTrue(subscribed(self.sid))
 
     def test_installed_shell_hooks_execute_allocator_directly_and_defer_the_real_cli_route(self):
         import shutil

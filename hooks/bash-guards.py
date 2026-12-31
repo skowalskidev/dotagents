@@ -13,6 +13,8 @@ guard that is too late lets the command through. Here Python starts once and eac
 - if this runner itself breaks, each guard is started as its own program, the old way: here when only the forking fails,
   by hooks/bash-guards.sh when this file is missing, cannot start or is killed;
 - every reason ends with the name of the guard that gave it;
+- a guard starts only for a call it can have something to say about, when the catalog names that (needed(), 31 Dec 2026: 16
+  copies ran for each `ls`, and 14 of them only looked at the command and ended);
 - a guard with `own_start` in the catalog is started as a program of its own for a call that holds one of these words. On a Mac one
   reading of the local time takes 1 ms and more in a forked copy, a thousand times as long as in a started program, and a merge
   is judged by thousands of them: every merge was "too slow" (30 Dec 2026);
@@ -27,15 +29,13 @@ import importlib.machinery
 import json
 import os
 import shlex
+import re
 import signal
 import sys
-import tempfile
 import time
-import traceback
 import types
 from pathlib import Path
-# Loaded once here, so no guard loads them again.
-import argparse, contextlib, datetime, fcntl, hashlib, re, shutil, subprocess, threading, urllib.parse  # noqa: E401,F401
+# Only what each call needs: `tempfile`, `traceback`, `subprocess` and `argparse` cost more than the guards themselves.
 
 ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "contracts/bash_guards.json"
@@ -43,6 +43,7 @@ AFTER = ROOT / "contracts/bash_after.json"
 ORDER = ("deny", "defer", "ask", "allow")
 OUT = ROOT / "state/guards-out.json"  # what the nightly run took out on this machine (bin/guard_precision.py)
 EVENT = "PreToolUse"
+RECENT = 1 << 20  # bytes of the chat's end that `recent` reads
 ENDS_AFTER = 70  # seconds; the hook has 90, so bash-guards.sh can still ask each guard itself
 
 
@@ -66,6 +67,45 @@ def in_use(handlers: list[dict]) -> list[dict]:
     return [h for h in handlers if h.get("hard_stop") or part(h["command"]) not in out]
 
 
+def needed(handlers: list[dict], raw: bytes) -> list[dict]:
+    """The guards this call can concern. One with none of these keys always starts; else one key that holds is enough:
+    `when` the command has these words, `recent` the end of the chat has them, `chats` it is a chat of its own and no
+    worker or helper, `lead` such a chat with a role, `stale` [file, seconds] nobody touched that file for so long. Each names more than
+    the guard itself acts on, never less, and a call that cannot be read starts every guard."""
+    try:
+        payload = json.loads(raw)
+        command = payload["tool_input"]["command"]
+        sid, chat = str(payload.get("session_id") or ""), str(payload.get("transcript_path") or "")
+        worker = os.environ.get("AGENT_DELEGATED_WORKER") == "1" or payload.get("agent_id") or payload.get("agent_type") or "/subagents/" in chat
+        own, end = Path.home() / ".agents", None
+
+        def holds(key, value):
+            nonlocal end
+            if key == "when":
+                return re.search(value, command, re.S)
+            if key == "recent":
+                if end is None:
+                    with open(chat, "rb") as fh:
+                        fh.seek(max(0, os.fstat(fh.fileno()).st_size - RECENT))
+                        end = fh.read()
+                return re.search(value.encode(), end)
+            if key == "stale":
+                file = own / value[0]
+                return not file.exists() or time.time() - file.stat().st_mtime >= value[1]
+            return not worker and (key == "chats" or os.environ.get("AGENT_ROLE")
+                                   or (own / "state/agent-role" / re.sub(r"[^A-Za-z0-9_.-]", "_", sid)).exists())
+
+        def starts(handler):
+            keys = [key for key in ("when", "chats", "lead", "stale", "recent") if key in handler]  # the end of the chat is read last
+            try:
+                return not keys or any(holds(key, handler[key]) for key in keys)
+            except OSError:
+                return True
+        return [handler for handler in handlers if starts(handler)]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return handlers
+
+
 def rooted(command: str) -> str:
     """The guards of this checkout, so a worktree's test never runs the live ones."""
     return command.replace("$HOME/.agents", shlex.quote(str(ROOT)))
@@ -79,6 +119,21 @@ def part(command: str) -> str:
     """hooks/<name> or bin/<name>, the name bin/config_health.py knows a guard by."""
     first = Path(argv_of(command)[0])
     return f"{first.parent.name}/{first.name}"
+
+
+def _blank():
+    """An unnamed file for one guard's input or output; what `tempfile` does, without loading it."""
+    path = f"{os.environ.get('TMPDIR') or '/tmp'}/bash-guards.{os.getpid()}.{time.monotonic_ns()}"
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        os.unlink(path)
+        os.write(fd, b"x")  # a full disk shows only here
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+    except OSError:  # that folder is gone or can't be written: `tempfile` finds the next one that can
+        import tempfile
+        return tempfile.TemporaryFile()
+    return os.fdopen(fd, "w+b")
 
 
 def _is_python(path: str) -> bool:
@@ -103,6 +158,7 @@ def _python(argv: list[str]) -> int:
         print(stop.code, file=sys.stderr)
         return 1
     except BaseException:  # noqa: BLE001 - what the interpreter does with an uncaught error
+        import traceback
         traceback.print_exc()
         return 1
     return 0
@@ -113,7 +169,7 @@ def _child(command: str, raw: bytes, out: int, err: int, own_start: str = "") ->
     code = 1
     try:
         os.setpgid(0, 0)  # so that a guard past its time is stopped with what it started
-        given = tempfile.TemporaryFile()
+        given = _blank()
         given.write(raw)
         given.seek(0)
         for source, target in ((given.fileno(), 0), (out, 1), (err, 2)):
@@ -122,8 +178,10 @@ def _child(command: str, raw: bytes, out: int, err: int, own_start: str = "") ->
         if not _is_python(argv[0]):
             os.execv("/bin/bash", ["bash", "-c", rooted(command)])
         if own_start and re.search(own_start.encode(), raw, re.I):
-            with contextlib.suppress(OSError):  # no start: the copy judges, slowly
+            try:
                 os.execv(sys.executable, [sys.executable, *argv])
+            except OSError:
+                pass  # no start: the copy judges, slowly
         sys.stdin = open(0, encoding="utf-8", closefd=False)
         sys.stdout = open(1, "w", encoding="utf-8", closefd=False)
         sys.stderr = open(2, "w", encoding="utf-8", closefd=False)
@@ -169,7 +227,7 @@ def run_forked(handlers: list[dict], raw: bytes) -> list[dict]:
     runs = []
     try:
         for handler in handlers:
-            out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile()
+            out, err = _blank(), _blank()
             pid = os.fork()
             if not pid:
                 if handler.get("timeout"):  # stops itself when this program is gone and can no longer stop it
@@ -208,10 +266,11 @@ def run_forked(handlers: list[dict], raw: bytes) -> list[dict]:
 
 def run_apart(handlers: list[dict], raw: bytes) -> list[dict]:
     """The old way, one program per guard: used only when run_forked breaks."""
+    import subprocess
     began = time.monotonic()
     started = []
     for handler in handlers:
-        given, out, err = tempfile.TemporaryFile(), tempfile.TemporaryFile(), tempfile.TemporaryFile()
+        given, out, err = _blank(), _blank(), _blank()
         given.write(raw)
         given.seek(0)
         started.append((handler, (out, err), subprocess.Popen(
@@ -375,6 +434,7 @@ def main() -> int:
     if after:  # Codex runs two of them inside its own adapter (bin/agent_runtime.py) and names them here
         done = os.environ.get("AGENT_BASH_AFTER_DONE", "").split()
         handlers = [h for h in handlers if part(h["command"]) not in done]
+    handlers = needed(handlers, raw)
     try:
         runs = run_forked(handlers, raw)
     except Exception:  # noqa: BLE001 - this runner's own fault never switches the guards off
@@ -402,4 +462,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main() or 10)  # 10: every guard was asked. A file that is empty for the moment of a landing ends with 0

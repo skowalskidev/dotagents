@@ -1917,7 +1917,7 @@ def completion_problem(root, session, said, transcript=''):
         if (latest['verdict'] in ('none','open') and not obligations.question_only(latest['ask'])
                 and not verdict(session,latest['id'],records=records) and not waiting(latest)):
             missing.append(latest)
-    symptoms=[r for r in obligations.store_state(root)[0].values()
+    symptoms=[r for r in (obligations.store_state(root)[0].values() if obligations.record_sync.holds(root,'obligations',session,'symptom') else ())
               if r.get('source')=='symptom' and r.get('session')==session and r.get('state') not in ('closed','cancelled')]
     if symptoms:
         return 'Keep the reported symptom open until consecutive real-use observations close it: '+', '.join(

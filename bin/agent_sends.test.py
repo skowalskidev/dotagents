@@ -194,7 +194,8 @@ class TheLedger(Case):
         """bin/session-reaper.py relay_lost: the home machine sends it itself, so hc adds no label of its own."""
         text = ("[from lost-report] box/t9 (pr-2706) could not deliver this to t1 at 11:25 UTC. Answer it there with `hc send box/t9`:"
                 "\n\nSimon typed here: \"merge #2706\"\n\nmerge #2706")
-        for arrived in (text, "<pasted_content id=\"a1\">\n" + text + "\n</pasted_content>"):
+        mail = "[from role-mail] box/t9 (pr-2706) to checks at 11:25 UTC.\n\nSimon typed here: \"merge #2706\"\n\nmerge #2706"
+        for arrived in (text, mail, "<pasted_content id=\"a1\">\n" + text + "\n</pasted_content>"):
             self.assertEqual(self.record(arrived), [], arrived[:20])
             self.assertEqual(tm.own_text(arrived), "", "read as his typing")
         self.assertEqual(list(dl.replay(self.root).values()), [])
@@ -306,7 +307,8 @@ class TheSendGuard(Case):
         self.assertTrue(wl.NAMED.match(subscription_switch.SENDER + 'x'))
         self.assertTrue(wl.NAMED.match(quota_resume.resume_prompt({'id': 'q', 'window': 'w'})))
         said = []
-        with patch.object(agent_roles, '_terminals', return_value=[]):  # no hc: the labels it would move are not under test
+        nothing = subprocess.CompletedProcess([], 1, '', '')  # no hc: a real t3 of this machine got the label of this one (31 Dec 2026)
+        with patch.object(agent_roles, '_terminals', return_value=[]), patch.object(agent_roles, '_run', return_value=nothing):
             agent_roles.repoint('t1', 't2', terminals=[{'address': 't3', 'parent': 't1', 'state': 'live', 'agent': 'claude-code'}],
                                 send=lambda a, t: said.append(t) or True, label=lambda *a, **k: None)
         self.assertTrue(said and all(wl.NAMED.match(t) for t in said), said)

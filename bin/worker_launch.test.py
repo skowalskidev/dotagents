@@ -163,15 +163,16 @@ for on in ('here', 'server'):
         check(state['runs'][0][-2] == '/home/w/.agents/bin/codex-launch.py', f'remote: launcher path not absolute: {state["runs"][0][-2]}')
 check(not log.exists(), 'a clean codex start must not log a fallback')
 
-# Simon, 2026-12-24: an area's lead starts its own workers, so its brief names the lead's terminal.
+# Simon, 2026-12-24: an area's lead starts its own workers, so its brief names that lead.
 def seat(address, parent, **labels):
     return {'address': address, 'parent': parent, 'name': '', 'state': 'live', 'agent': 'codex', 'labels': labels}
 
 
 seat_fleet = json.dumps([seat('t1', None, role='orchestrator', profile='personal'), seat(
     't10', 't1', role='sub-orchestrator', scope='project', profile='personal', area='pr-checks')])
-for me, want in (('t10', 'your parent, the lead of area pr-checks, with `hc send t10`'),
-                 ('t1', 'your parent, the Orchestrator, with `hc send t1`'), ('t99', '')):
+WAY = 'with `python3 ~/.agents/bin/agent_roles.py send '  # 31 Dec 2026: a role, as a replaced lead has another address
+for me, want in (('t10', f'the lead of area pr-checks, {WAY}sub-orchestrator --area pr-checks "<text>"`'),
+                 ('t1', f'the Orchestrator, {WAY}orchestrator "<text>"`'), ('t99', '')):
     state, run = fake_hc(codex_starts=True)
     request = args('here', boundary='personal')
     with mock.patch.dict(os.environ, HC_TERMINAL_ID=me, AGENT_SEATS=seat_fleet):
@@ -187,8 +188,9 @@ for me, want in (('t10', 'your parent, the lead of area pr-checks, with `hc send
 
 # 30 Dec 2026: the clock starts a queue row from a terminal without a seat, so its brief named nobody to report to.
 for on in ('here', 'server'):
-    for to, want in ((dict(address='t10', area='pr-checks'), 'the lead of area pr-checks, with `hc send t10`'),
-                     (dict(address='t1', area=''), 'the Orchestrator, with `hc send t1`')):
+    for to, want in ((dict(address='t10', area='pr-checks'), f'the lead of area pr-checks, {WAY}sub-orchestrator --area pr-checks '),
+                     (dict(address='t10', area='config'), f'the lead of area config, {WAY}sub-orchestrator --scope config '),
+                     (dict(address='t1', area=''), f'the Orchestrator, {WAY}orchestrator ')):
         state, run = fake_hc(codex_starts=True)
         request = args(on, boundary='personal')
         request.report_to = to
@@ -1297,6 +1299,7 @@ for provider in ('anthropic','openai'):
           and any(value.startswith('AGENT_WORKER_BRIEF_SHA256=') for value in command)
           and 'AGENT_DELEGATED_WORKER=1' in command and [v for v in command if v.startswith('AGENT_WORKER_ROLE=')]==['AGENT_WORKER_ROLE=implementer'],
           provider+' terminal lost its role marker or launch-brief provenance')
+    check(('--keep' in command)==(provider=='anthropic'), provider+': kept over a restart only where it reports how it comes back')
 
 # A caller that runs on a login folder of its own does not hand it to work that runs on the default login.
 for folder in ('/home/me/.claude-personal', None):

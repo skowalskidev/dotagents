@@ -48,8 +48,6 @@ import threading
 import time
 import hashlib
 import shlex
-from http.client import HTTPException
-from zoneinfo import ZoneInfo
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -677,6 +675,7 @@ def with_label(command, sent, label, cwd=''):
 
 def report_flags(text, timezone=None):
     """Audit each clock independently; another timestamp's zone cannot qualify a bare clock."""
+    from zoneinfo import ZoneInfo  # here, as this file is loaded twice for each Bash call
     flags = []
     for clock in CLOCK.finditer(text):
         suffix = ZONE.match(text, clock.end())
@@ -706,6 +705,7 @@ def probe_artifact(asset=None, url=None, expected=()):
     """Explicit operator-selected target only; never follow URLs or commands found in a report."""
     if not (asset or url) or not expected or any(not part for part in expected):
         return None
+    from http.client import HTTPException  # here, as this file is loaded twice for each Bash call
     try:
         if asset:
             with open(asset, 'rb') as stream:
@@ -747,7 +747,8 @@ def assess_report(text, timezone, observed=None, eta_minutes=None):
     return dict(verdict=verdict, flags=flags, action=action)
 
 
-LOST, LOST_FILE = 'report.lost', 'report.file'  # a worker's own labels, read by bin/session-reaper.py relay_lost
+LOST, LOST_FILE, LOST_AT = 'report.lost', 'report.file', 'report.at'  # a worker's own labels, read by bin/session-reaper.py relay_lost
+IN_DATABASE = 'report.stored'  # `1`: a message of this terminal stands in the shared database
 NOT_DELIVERED = re.compile(r'\{\s*"error"\s*:\s*\{.{0,400}?"(?:kind|message)"', re.S)
 
 
@@ -828,7 +829,7 @@ def take_over_kept():
 
 
 def hand_over_now(start=subprocess.Popen):
-    """One hand-over in the background; the five-minute watch does the same."""
+    """One hand-over in the background; the home machine's watch does the same as soon as it sees the mark."""
     try:
         start([sys.executable, str(Path(__file__).with_name('session-reaper.py')), 'relay-lost'], start_new_session=True,
               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -836,16 +837,20 @@ def hand_over_now(start=subprocess.Popen):
         pass
 
 
+def ring(me, *labels, run=subprocess.run):
+    """Mark a sender's terminal; the home machine sees each new mark of every machine at once (bin/scheduled_tasks.py relay_on_mark)."""
+    try:
+        import machine_allocator
+        return bool(me) and machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', *labels, LOST_AT + '=%.3f' % time.time()], run, capture_output=True,
+                                                     text=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def keep_marked(me, texts, run=subprocess.run, start=subprocess.Popen, or_none=False):
     """Keep the texts, mark their sender's terminal for the home machine and start a hand-over. False without the mark: then only this
     machine's own look finds them, and a server has none. With `or_none` they are taken out again then, and nothing is started."""
-    path = keep_texts(me or PROGRAM, texts)
-    try:
-        import machine_allocator
-        marked = bool(me) and machine_allocator.run_hc(['hc', 'label', me, LOST + '=1', LOST_FILE + '=' + str(path)], run, capture_output=True,
-                                                       text=True, timeout=5).returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        marked = False
+    marked = ring(me, LOST_FILE + '=' + str(keep_texts(me or PROGRAM, texts)), run=run)
     if or_none and not marked:
         keep_texts(me or PROGRAM, (), drop=texts)
         return False
@@ -1154,6 +1159,7 @@ def main(argv: list) -> int:
     sub.add_parser("hook", help="Stop hook: block once per newly stalled worker of this session")
     args = ap.parse_args(argv)
     if args.cmd == 'report':
+        from zoneinfo import ZoneInfo
         try:
             ZoneInfo(args.timezone)
         except (ValueError, KeyError):
