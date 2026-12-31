@@ -6,6 +6,7 @@ landing locks for hours; ten finished branches waited 2-3 h, each lander a live 
 After: the mainstream merge-queue shape (GitHub merge queue, bors/homu, Zuul gate pipeline): one serial
 owner of the queue takes each entry, derived priority first, FIFO within a priority, runs the land
 check, records the result and keeps going until the queue is empty, so an agent hands off in one command and its session can end.
+LANDINGS_AT_ONCE entries are checked at the same time; each lands when its own check is green, one push at a time (the landing lock).
 
   --root <worktree> enqueue --reviewed <sha256>
             the reviewed `config-land-check.py --diff` hash of a clean config-update/* worktree. Writes one entry
@@ -37,6 +38,7 @@ AGENT_MARSHAL_FOREGROUND=1 makes enqueue run the marshal in-process instead of d
 """
 import argparse
 import base64
+import concurrent.futures
 import re
 import tempfile
 import contextlib
@@ -64,6 +66,7 @@ MARSHAL_LOCK = "agent-config-marshal.lock"
 MARSHAL_LOG = "agent-config-marshal.log"
 EXIT_RETRY = 75
 MAX_ATTEMPTS = 3
+LANDINGS_AT_ONCE = 2  # the account runs 20 jobs at once at GitHub, one check takes 8 and so does the follow-up run
 RETRY_AFTER_S = 300
 LAND_TIMEOUT_S = 6 * 3600
 POST_MERGE_TIMEOUT_S = 4 * 3600
@@ -71,6 +74,7 @@ LOCK_WAIT_S = 4 * 3600
 LAG_SLO_MIN = 30
 WAIT_WARN_MIN = 60
 FULL_RUN_WAIT_S = 600  # a landing waits at most this long for the full run while others are queued
+NOTICE_S = 5  # while landings run: how soon the marshal sees a new entry
 WAIT_POLL_S = 15  # wait's re-read of the local queue files; local and cheap, never a remote call
 
 
@@ -516,6 +520,9 @@ def marshal(root):
         os.write(fd, str(os.getpid()).encode())
         note(f"started, pid {os.getpid()}")
         full = None  # the full run that goes on beside the landings
+        # Speculative checks side by side (Zuul's gate, "build concurrency" of GitHub's merge queue): each landing checks its branch joined
+        # with main without the landing lock, and takes that lock only to push. A red or slow one holds nobody up.
+        jobs, pool = {}, concurrent.futures.ThreadPoolExecutor(LANDINGS_AT_ONCE)  # {branch: its landing}
         tried, retry_at = {}, 0  # {newest pending sha: runs}: one that could not judge them all is tried again, three times in all
         retry_after = float(os.environ.get("AGENT_MARSHAL_RETRY_AFTER_S", RETRY_AFTER_S))
         script = live_script(repo)
@@ -528,7 +535,10 @@ def marshal(root):
                 note(f"post-merge exit {full.returncode} (agent-config-postmerge.jsonl has the verdict)")
                 retry_at = time.time() + retry_after if full.returncode == EXIT_RETRY else 0
                 full = None
-            if not full and loaded and code_digest(script) not in ("", loaded):
+            for branch in [branch for branch, job in jobs.items() if job.done()]:
+                jobs.pop(branch).result()
+            stale = loaded and code_digest(script) not in ("", loaded)
+            if stale and not full and not jobs:
                 # A landing changed this script: run the new code from the next landing on. Before this, a fixed
                 # pipeline only took effect when someone restarted the marshal by hand (2026-12-12).
                 note(f"{script.name} changed on main; reloading")
@@ -536,24 +546,26 @@ def marshal(root):
                 os.close(fd)
                 fd = -1
                 os.execv(sys.executable, [sys.executable, str(script), "--root", str(repo), "marshal"])
-            queue = entries(repo)
+            queue = [e for e in entries(repo) if e["branch"] not in jobs]
             pending = landcheck().read_pending(repo)
             newest = pending[-1]["sha"] if pending else ""
             open_run = pending and tried.get(newest, 0) < MAX_ATTEMPTS
-            if open_run and not full and time.time() >= retry_at and (
-                    not queue or time.time() - float(pending[0].get("epoch", 0)) >= FULL_RUN_WAIT_S):
+            if open_run and not full and not stale and time.time() >= retry_at and (
+                    not queue and not jobs or time.time() - float(pending[0].get("epoch", 0)) >= FULL_RUN_WAIT_S):
                 tried[newest] = tried.get(newest, 0) + 1
                 full, began = start_post_merge(repo, pending), time.time()
-            if not queue:
+            if not queue and not jobs:
                 if full or open_run:
                     time.sleep(1)
                     continue
                 break
-            wait = queue[0].get("not_before", 0) + retry_after - time.time()
-            if queue[0].get("attempts") and wait > 0:
-                time.sleep(min(wait, WAIT_POLL_S))  # reselect if an urgent entry arrives during retry backoff
-                continue
-            land_one(repo, queue[0])
+            ready = [e for e in queue if not e.get("attempts") or e.get("not_before", 0) + retry_after <= time.time()]
+            if ready and len(jobs) < LANDINGS_AT_ONCE and (full or not stale):  # a new script waits for those that run, then takes over
+                jobs[ready[0]["branch"]] = pool.submit(land_one, repo, ready[0])
+            elif jobs:
+                concurrent.futures.wait(jobs.values(), timeout=NOTICE_S, return_when=concurrent.futures.FIRST_COMPLETED)
+            else:
+                time.sleep(1)
         note("queue empty; exiting")
         return 0
     finally:
