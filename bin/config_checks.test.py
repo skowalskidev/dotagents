@@ -47,8 +47,8 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
     "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
     "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),
-    "logins": ({"logins": [{"what": "a", "ends": "2027-01-26T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
-               {"logins": [{"what": "a", "ends": "2027-01-20T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
+    "logins": ({"logins": [{"what": "a", "ends": "2027-01-21T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
+               {"logins": [{"what": "a", "ends": "2026-12-31T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
     "current": ("config abc (0 behind origin/main) · role worker", "config abc (7 behind origin/main) · role worker", ["behind"]),
     "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: it has room: it holds 301 MB\nconfig-db: 1 to fix", ["me:it has room"]),
 }
@@ -98,11 +98,13 @@ class Case(unittest.TestCase):
 
 
 class Readers(Case):
-    def test_one_message_names_every_login_of_the_quarter(self):
-        ends = {"first": "2027-01-20", "second": "2027-02-05", "far": "2027-05-29"}
-        rows = [{"what": w, "ends": f"{d}T00:00:00Z"} for w, d in ends.items()]
-        (_, text), = cc.logins(json.dumps({"logins": rows, "lost": []}))
-        self.assertEqual(text, "renew in one sitting: first ends 2027-01-20; second ends 2027-02-05")
+    def test_a_login_is_named_a_week_before_its_end_with_all_that_end_within_a_month(self):
+        def said(**days):
+            rows = [{"what": w, "ends": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + d * 86400))} for w, d in days.items()]
+            return [text for _, text in cc.logins(json.dumps({"logins": rows, "lost": []}))]
+        self.assertEqual(said(new=27, other=8), [], "a login one day old asks nobody for anything")
+        self.assertEqual(said(far=41, second=25, first=6), ["renew in one sitting: first ends 2026-12-31; second ends 2027-01-19"])
+        self.assertEqual(said(gone=-1), ["renew in one sitting: gone ends 2026-12-24"])
         with self.assertRaises(cc.Unknown):
             cc.logins(json.dumps({"logins": [], "lost": ["claude: OSError"]}))
 

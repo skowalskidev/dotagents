@@ -367,13 +367,13 @@ class Ends(unittest.TestCase):
                 mock.patch.object(login_ends.shutil, "which", return_value="/x/tailscale"), mock.patch.object(login_ends, "MACS_APP", "/bin/ls"), mock.patch.object(login_ends.boundaries, "profiles", return_value=[]), contextlib.redirect_stdout(io.StringIO()) as out:
             code = login_ends.main(["list", "--json"])
         got = json.loads(out.getvalue())
-        self.assertEqual((code, [r["ends"] for r in got["logins"]], got["lost"]), (1, ["2027-01-14T15:01:55Z", None], ["tailscale: OSError"]))  # the app's own answer failed
+        self.assertEqual((code, [r["ends"] for r in got["logins"]], got["lost"]), (1, ["2027-01-11T15:01:55Z", None], ["tailscale: OSError"]))  # the app's own answer failed
         self.assertEqual((got["logins"][1]["now"], "command line" in got["logins"][1]["what"]), ("not signed in", True))
         self.assertNotIn("ann@", out.getvalue())
         homes = {"/": {"loggedIn": False}, "/tmp": {"loggedIn": True}}
         with mock.patch.object(login_ends, "answer", side_effect=lambda argv, env=None: homes.get(env.get("CLAUDE_CONFIG_DIR"), {"loggedIn": True, "loginExpiresAt": "2027-01-14"})), \
                 mock.patch.object(login_ends.boundaries, "claude_homes", return_value=["/", "/tmp"]), mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR="/"):
-            self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-14", None), (None, "not signed in"), (None, "no end date given")])
+            self.assertEqual([(r["ends"], r.get("now")) for r in login_ends.claude_logins()], [("2027-01-11T00:00:00Z", None), (None, "not signed in"), (None, "no end date given")])
 
 
 class Ended(unittest.TestCase):

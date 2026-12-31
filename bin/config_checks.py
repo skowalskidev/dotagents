@@ -49,7 +49,7 @@ AWAY_S = 86400  # a database that has not answered this long is one finding, wha
 STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
-SOON_D, QUARTER_D, SLOW_ROLE = 30, 90, 5
+RENEW_D, WITH_D, QUARTER_D, SLOW_ROLE = 7, 30, 90, 5
 NO_FAULT = {"machines", "refused", "leftovers", "roles", "node", "memories", "quota-readings"}  # work for a person's lead or with rows of its own, nothing in the config to repair
 
 
@@ -204,11 +204,12 @@ def file_rows():
 
 
 def logins(text):
-    """One message for a whole quarter: it comes 30 days before the first end and names all that end within 90."""
+    """One message for one sitting: it comes 7 days before the first end and names all that end within 30. At 30 days it was red on every machine
+    for good, since a Claude login lasts about four weeks (bin/login_ends.py), and a real end was overlooked (31 Dec 2026)."""
     rows, lost = need(data(text, dict), "logins", "lost")
     left = sorted(((iso(r["ends"]) - now()) / 86400, r["ends"][:10], r["what"]) for r in rows if r["ends"])
-    out = [("soon", "renew in one sitting: " + "; ".join(f"{what} ends {day}" for days, day, what in left if days < QUARTER_D))] \
-        if left and left[0][0] < SOON_D else []
+    out = [("soon", "renew in one sitting: " + "; ".join(f"{what} ends {day}" for days, day, what in left if days < WITH_D))] \
+        if left and left[0][0] < RENEW_D else []
     out += [(f"off-{r['what']}", f"{r['what']}: {r['now']}, renew with {r['renew']}") for r in rows if r.get("now")]
     if lost and not out:
         raise Unknown("not read: " + ", ".join(lost))
