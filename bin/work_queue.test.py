@@ -2811,6 +2811,15 @@ class QueueLock(unittest.TestCase):
         with wq.queue_lock(timeout=.3):
             pass    # released again
 
+    def test_a_round_that_asks_its_own_machine_gets_an_answer(self):
+        """31 Dec 2026: a round holds the lock and asks this machine too where its chats work. That read waited for the same lock and
+        was ended after 8 s, every time, so the workers of this machine counted by name only."""
+        out = io.StringIO()
+        with wq.queue_lock(), patch.object(wq, 'LOCK_WAIT_S', 0), patch.object(wq, 'working_on', return_value={'t1': {}}), \
+                patch.object(wq, 'branch_users', return_value=['t2']), patch('sys.stdout', out):
+            self.assertEqual([wq.main(['working-on']), wq.main(['branch-users', 'o/r', 'b'])], [0, 0])
+        self.assertEqual(out.getvalue().split('\n'), ['{"t1": {}}', 't2', ''])
+
     def test_only_a_queue_worker_reports_ready(self):
         text = 'Both review points are fixed, ready to land'
         held = dict(row('job', state='running'), worker='box/t3')
