@@ -700,7 +700,7 @@ def test_a_scope_that_holds_everything_names_each_criterion():
         root = str(Repo(tmp).config)
         with patch.object(mod, "suite_host", return_value="box"), \
                 patch.object(mod, "github_first", return_value=False), patch.object(mod, "supports_exact_ids", return_value=True), \
-                patch.object(mod, "remote_somewhere", side_effect=lambda r, h, a, t: (h, remote(r, h, a, t))), \
+                patch.object(mod, "remote_somewhere", side_effect=lambda r, h, a, t, _ours=None: (h, remote(r, h, a, t))), \
                 patch.object(mod, "local_suite", local):
             run = mod._suite_under_lock(root, ("--affected", "x"), 30)
     check(run.returncode == 0 and asked == [["--only-id", "alpha", "--only-id", "own"]], f"{run.returncode}, asked {asked}: {run.stderr}")
