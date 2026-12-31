@@ -17,8 +17,7 @@
 # with a native project gets them, so it learns the protocol before its first build; every other one only a
 # runaway process or a stopped stack (31 Dec 2026: the slots stood in every chat's context).
 #
-# Output convention matches hooks/config-status.sh, hooks/session-connectors.sh and
-# hooks/orphan-worker-sweep.sh: silent (exit 0, no output) when there is nothing to report; a
+# Output convention matches hooks/config-status.sh and hooks/session-connectors.sh: silent (exit 0, no output) when there is nothing to report; a
 # hookSpecificOutput/additionalContext blob when there is. Wrapped so a slow or erroring registry can
 # never block session start.
 SECONDS=0  # the budget below is counted from here

@@ -441,7 +441,7 @@ CRITERIA: list[tuple[str, str]] = [
      "The SessionEnd retro logger writes one JSON line and does nothing else: silent when nothing "
      "triggered, silent when the transcript is missing, no stdout ever, and nothing written outside "
      "~/.agents/logs/. It runs unattended with no provenance gate, so the moment it ACTS it becomes "
-     "the thing rules/security.md forbids. Same detect-and-report contract as orphan-worker-sweep.sh."),
+     "the thing rules/security.md forbids."),
     ("metrics-criticality-tags-name-real-parts",
      "Every part tagged safety or stub in part_criticality.py names a real file, so a renamed or "
      "removed part cannot leave a stale tag that silently exempts the wrong thing from the dead bar."),
@@ -2011,6 +2011,8 @@ def check_routing_hooks_fire_for_the_tools_they_target() -> None:
             tool = case["tool"]
             if matcher is None:
                 hit = True  # no matcher = fires for every event of this type
+            elif case["event"] == "SessionStart":
+                hit = re.search(matcher, case.get("source", "startup")) is not None
             elif tool is None:
                 hit = False
             else:
@@ -3894,23 +3896,7 @@ def check_process_inspection_keeps_arguments_private() -> None:
         check(set(signals.read_text().splitlines()) == {"-TERM 71001", "-TERM 71006"},
               "Initial signals and rescan must preserve agent roots and their children while clearing eligible framework families")
         state.unlink(missing_ok=True)
-        home_bin = fixture / ".agents/bin"
-        home_bin.mkdir(parents=True)
-        (home_bin / "kill-orphan-workers.sh").symlink_to(killer)
         previous_signals = signals.read_text()
-        sweep = ROOT / "hooks/orphan-worker-sweep.sh"
-        check(run(["bash", str(sweep)], env=env).stdout.strip() == "",
-              "The synchronous start hook ran the slow detector instead of printing the cached report")
-        run(["bash", str(sweep), "--refresh"], env=env)  # the async SessionStart hook writes the cache
-        result = run(["bash", str(sweep)], env=env)
-        check(result.returncode == 0 and sentinel not in result.stdout + result.stderr
-              and "71001" in result.stdout and "eligible framework candidate" in result.stdout
-              and "retained; owner not proven ended" in result.stdout
-              and "CLEAR THESE NOW" not in result.stdout and signals.read_text() == previous_signals,
-              "Session-start report must distinguish retained agents, hide arguments and remain read-only")
-        worker = run(["bash", str(sweep)], env={**env, "AGENT_DELEGATED_WORKER": "1"})
-        check(worker.returncode == 0 and worker.stdout.strip() == "",
-              "A delegated worker received the orphan report its supervisor owns")
         rows.write_text("\n".join(line for line in fixture_rows.splitlines()
                                   if line.split()[0] in {"71004", "71007", "71008", "71009", "71010", "71011"}) + "\n")
         result = run(["bash", str(killer)], env=env)
