@@ -11,7 +11,7 @@ One pass works on the machine at a time (`machine_turn`). Three events skip the 
 Events alone miss a days-long orchestrator session and work merged by someone else, so `tick` sweeps every repo of the machine with no
 event: the nightly LaunchAgent on macOS (bin/nightly_learning.py), an hourly systemd user timer on a Linux agent box (`install-timer`;
 Simon, 2026-12-10, asked for cleanup to happen automatically on both machines), and `fleet`, started by every orchestrator wake, on every
-registry machine at most every 30 min. A merge or close here starts the same sweep on every remote machine (`trigger_remotes`), once more
+registry machine at most every 30 min; another Mac also gets it from this machine's hourly check (`fleet --no-timer`). A merge or close here starts the same sweep on every remote machine (`trigger_remotes`), once more
 after a merge queue's lag (MERGE_LAG_S).
 The Linux timer is part of the net, so the net watches it: a `run` or `tick` starts it again when it is enabled,
 stopped and equal to `timer_units()`, unless the machine is ruled out or quiet on a sleep order (`heal_timer`).
@@ -2977,7 +2977,7 @@ SWEEP_PASS = ('; mkdir -p "$HOME/.config/agents" && cd "$HOME/.config/agents" &&
 FLEET_DEBOUNCE_S = float(os.environ.get("AGENT_SESSION_REAPER_FLEET_DEBOUNCE", "1800"))
 # `hc exec` ends its whole session when it returns, a `nohup ... &` child included (2026-12-21: the first fleet kick
 # started no remote tick). A Linux box starts the oneshot service of its own installed cleanup timer (`install-timer`:
-# one instance at a time, the unit's PATH; nothing new is installed); a host without it (macOS) falls back to nohup.
+# one instance at a time, the unit's PATH; nothing new is installed); a host without it falls back to nohup, which a Mac gets over ssh.
 # The braces keep the start in the foreground: a bare trailing `&` backgrounds the whole `a || b` list, so `sh` exits
 # at once and `hc exec` ends the job before the start runs (2026-12-21: a forced kick started nothing).
 REMOTE_TICK = ('systemctl --user start --no-block %(unit)s.service 2>/dev/null || '
@@ -2997,14 +2997,15 @@ def sweep_names(now: float) -> str:
         return ""
 
 
-def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False) -> dict:
+def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others: bool = False, no_timer: bool = False) -> dict:
     """The orchestrator's periodic trigger, started detached by every `machine_allocator.py rebalance --event wake`
     and `work_queue.py check --apply` (kick_cleanup): relay open stack hand-off checks to their parents, then start one
     detached `tick` on each registry machine whose last fleet kick is over FLEET_DEBOUNCE_S old: locally, and over
     `hc exec --on` on a remote. The nightly job and the Linux hourly timer stay; this adds the wake cadence, so a
     machine is swept within 30 min of an orchestrator wake instead of once a night (2026-12-21: the Mac swept only
     nightly while stale workers and shells sat for hours). No daemon: it returns once the ticks are started.
-    others: only the other machines, for the nightly run, which sweeps this one itself."""
+    others: only the other machines, for the nightly run, which sweeps this one itself.
+    no_timer: only the other Macs, once an hour (bin/supervisor.py watch_pass): a server has its own timer, a Mac there has only its chats."""
     now = time.time() if now is None else now
     out = {"kicked": [], "skipped": {}, "handoffs": relay_handoffs(now), "ended": relay_ended(now), "lost": relay_lost(now)}
     try:
@@ -3019,7 +3020,7 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others
     STATE.mkdir(parents=True, exist_ok=True)
     for m in machines:
         name = str(m.get("name") or "")
-        if others and m.get("local"):
+        if (others or no_timer) and m.get("local") or no_timer and (m.get("audit") or {}).get("os") != "macos":
             continue
         if name in out_of_bounds:
             out["skipped"][name] = "ruled out in the registry"
@@ -3039,8 +3040,10 @@ def fleet(event: str = "Wake", now: float = None, popen=subprocess.Popen, others
             argv = [sys.executable, str(Path(__file__).resolve()), "tick", "--event", event]
         else:
             names = sweep_names(now) if names is None else names
-            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c",
-                    REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")]
+            what = REMOTE_TICK % {"unit": UNIT, "event": shlex.quote(event)} + (SWEEP_PASS % {"now": now} if names else "")
+            argv = ["hc", "exec", "--on", str(m.get("herdr") or name), *(["-i"] if names else []), "sh", "-c", what]
+            if (m.get("audit") or {}).get("os") == "macos":  # no unit there, and hc exec ends what it leaves behind; ssh lets it run on
+                argv = [*machine_allocator.ssh_argv(m), "sh -c " + shlex.quote(what)]
         try:
             with open(names if names and not m.get("local") else os.devnull, "rb") as given:
                 machine_allocator.run_hc(argv, popen, start_new_session=True, stdin=given, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -3582,6 +3585,7 @@ def main(argv=None) -> int:
     f = sub.add_parser("fleet")
     f.add_argument("--event", default="Wake")
     f.add_argument("--others", action="store_true", help="not this machine: its own sweep runs anyway")
+    f.add_argument("--no-timer", action="store_true", help="only the other Macs, which have no hourly timer")
     k = sub.add_parser("kick")
     k.add_argument("--repo", required=True)
     k.add_argument("--pr", default="0")
@@ -3652,7 +3656,7 @@ def main(argv=None) -> int:
         tick(a.event)
         return 0
     if a.cmd == "fleet":
-        print(json.dumps(fleet(a.event, others=a.others), indent=2))
+        print(json.dumps(fleet(a.event, others=a.others, no_timer=a.no_timer), indent=2))
         return 0
     fh, _ = lock(os.path.realpath(a.repo))
     if fh is None:

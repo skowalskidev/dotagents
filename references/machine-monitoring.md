@@ -126,7 +126,8 @@ stands an hour and one for each chat with a refused action that nobody did later
 Its `timers` check is red when the hourly cleanup timer of that machine is enabled and not running
 (`references/dev-server-hygiene.md`); a Mac, a machine under a sleep order and one without the timer are skipped.
 Every machine runs it once an hour by itself: the supervisor's pass (`bin/supervisor.py`, `watch_pass`) starts it in the background,
-on a server from the hourly tick that is there already. No timer of its own.
+on a server from the hourly tick that is there already, on another Mac also from the home machine's hourly check
+(`session-reaper.py fleet --no-timer`). No timer of its own.
 The tick moves into a systemd scope of its own first, since the timer's unit ends every process it leaves behind. The home
 machine reads the last check of each server (`far`); none, or one older than 3 hours, is red by the server's name. A server
 whose own config folder has no database can't hand its faults over: the home machine puts them into the queue and the open work

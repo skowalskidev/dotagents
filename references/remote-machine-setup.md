@@ -1,9 +1,9 @@
 # Remote machine setup — an agent box that does real work
 
-How `/sk:setup-remote-machine-copilot` turns a fresh remote Linux machine (a VPS, a cloud VM, a spare
-box) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
+How `/sk:setup-remote-machine-copilot` turns a fresh remote machine (a VPS, a cloud VM, a spare
+box, a Mac given to agents) into one that runs Claude Code and Codex sessions on this config: GitHub, both agents on their
 subscriptions, this config and its skills, the project runtimes, and a verified pass over each.
-The Mac setup is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
+Simon's own Mac is README § Agent setup; a cloud container is `dotfiles/cloud-setup.sh`. This file
 covers what a remote machine adds and owns § Setup learnings for any multi-step setup.
 
 WHY: each step below failed once when it was done by hand, with a later session wrongly reporting
@@ -113,7 +113,7 @@ TEST: boot-scoped VPS/wired hosts get no speculative network change, reboot or s
 an affected worker's receipt proves its authorized startup fix without human login. Encryption
 needing human authentication remains an explicit risk and is never disabled.
 
-## Run order: three scripts, one prepared setup window
+## Run order: one list for the owner, one sitting for Simon
 
 DO derive the box's full capability profile before Simon's block, and cover all of it in that block:
 every task kind the platform can run (on Linux: the browser stack, launchers, never-sleep and screen-off,
@@ -123,40 +123,46 @@ script for all of it, one `# cap: <id>` section per row; a capability found miss
 in that script, fixed there and re-run whole, never a new sudo step for Simon. (Simon, 2026-12-11:
 "the asus one shoule also be ready and not require me to do this bs and pasting", after six separate
 sudo and login steps over one night.)
-DO run the setup in this order. The two command recipes below are agent preparation/evidence, not
-lines Simon must paste. Front-load the password, login and permission approvals in the named window:
-1. `bin/remote-box-preflight.sh <user@host> [key]` on the home machine (§ 1). An initial DHCP address
-   is only the bootstrap route until tailnet enrollment. Each `FIX (Simon):` line
-   it prints becomes a prepared native human step; it also prints the box's `hostname -s`, the machine's name (§ 2).
-2. `dotfiles/cloud-setup.sh` on the box (§ 5): no sudo needed, and it puts the scripts below on the box.
-3. `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` on the box, in the background
-   (`run_in_background`, or `hc run --bg`; `hc exec` stops at about 60 s): Node and Deno from the
-   repo's pins, Codex, Claude Code, Bun, ripgrep, uv, Node/Python Playwright with matching Chromium,
-   and the PATH block (§§ 4, 6). A working user-space `rg` counts; its absence is an agent install,
-   never a new sudo request or an authentication failure.
-4. Prepare a named Mac/Herdr terminal with the checksum-pinned root/login recipe (it needs a tty).
-   Launch the authorized command yourself and leave its existing sudo prompt for Simon:
-   ```
-   ssh -t <host> 'cd ~/.agents && echo "<sha256>  dotfiles/remote-box-sudo.sh" | sha256sum -c --quiet && bash dotfiles/remote-box-sudo.sh && bash dotfiles/remote-box-login.sh'
-   ```
-   Take it from the preflight's `Simon's line` output as the agent recipe, not a human paste request.
-   It pins the home copy's checksum; a box whose clone differs stops before any sudo.
-   The root script installs Tailscale and joins it before later setup work. Watch for its login URL
-   and open its approval tab. Resolve the existing connector route for key expiry; use an authorized
-   capable API or the available signed-in admin UI to apply the requested **Disable key expiry**
-   setting for that exact trusted worker yourself. Missing API tooling does not make an accessible
-   UI setting human-only. Simon acts only when access, login or consent actually requires him.
-   Expect `remote-box-sudo: done: suspend.target masked, console-tmout TMOUT=60, printk 3, profile performance, ...`, then three logins, each printing a URL and a one-time code he
-   completes in the browser tabs you opened (the box has no browser or clipboard), then `github: <login>`,
-   `claude: "authMethod": "claude.ai"`, `codex: Logged in using ChatGPT`. Then the
-   prepared `additionalDirectories` approval from § 4. Recover the known accounts first; ask only for a missing account choice
-   (work or personal), for the allocator's `--sub` (§ 2).
-5. After he answers: `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5),
-   clone the repos, then § 7 with every job placed `--setup`; once every row passes, mark it ready
-   yourself: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
-TEST: the fresh-box window contains the preflight human gates and both agent recipes; Simon only
-types the password/login code or approves. A rerun of `remote-box-login.sh` on a set-up box prints
-`already logged in` three times and asks nothing.
+DO run the setup in this order: a person's part comes once, the owner's (step 1) before everything, the human's logins when the rest is ready (step 5).
+1. **The owner's list, before anything else.** `python3 ~/.agents/bin/machine_onboard.py owner --os macos|linux [--xcode] [--own] --key <public key>`
+   prints everything only the machine's owner can do, in one message: user, key, `AllowUsers` and administrator rights in one paste block, sleep and power-cut
+   start, the macOS that today's Xcode needs, Tailscale, FileVault or automatic login, what else runs there. It goes out with Simon's word.
+2. `machine_onboard.py check <user@host> [--xcode]` as soon as SSH answers: it names what is left for the owner and for you, and changes nothing.
+   Linux: `bin/remote-box-preflight.sh <user@host> [key]` too (§ 1); each `FIX (Simon):` line becomes a prepared step.
+3. `dotfiles/cloud-setup.sh` on the box (§ 5), then `bash ~/.agents/dotfiles/remote-box-userspace.sh <repo dir>` in the background (`hc exec` stops
+   at about 60 s): programs, browsers and PATH without a password, on Linux and on a Mac (§§ 4, 6), and Herdr's start entry once `hc` is there.
+4. **Linux, the one root script:** open a terminal tab with the preflight's checksum-pinned `Simon's line` and leave its password prompt for him.
+   It pins the home copy; a box whose clone differs stops before any sudo. It joins Tailscale: open its approval page yourself, and
+   set **Disable key expiry** for that machine through a capable API or the signed-in admin page.
+5. **Simon's one sitting, last:** open a tab with `python3 ~/.agents/bin/machine_onboard.py signin <name> --profile <profile> [--repo Org/repo]`
+   and bring it to the front when he says he is ready. Each page opens by itself in the browser profile of that side, one-time codes are in
+   his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
+   his own. `--test-payments '~/<checkout>/.env'` adds one optional step: test keys of a Stripe sandbox named after the machine, typed hidden into that machine
+   (`bin/set_secret.py --on`). The project's own local start makes its test prices in the empty sandbox; one that has no such script gets it first. Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
+   The last sign-in is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
+   every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
+6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
+   Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
+7. **The shared work database:** every work machine talks to it directly, with a login of its own (§ 7 row 7e). The human says yes to it in `dotfiles/set-up-once.py`.
+TEST: `check` on a finished machine shows no OWNER and no AGENTS line, and `signin` on it says `Already done.` four times and asks nothing.
+
+**A Mac for agents.** `machine_onboard.py owner --os macos` is its whole list; what a person gives there comes first and once:
+- **Administrator rights by their own hand:** the paste block writes the same `sudo` rule as `dotfiles/set-up-once.py`, read by `visudo` first. Afterwards we do the rest
+  ourselves: `sudo xcode-select -s /Applications/Xcode.app/Contents/Developer`, `sudo xcodebuild -license accept`, `sudo xcodebuild -runFirstLaunch`,
+  `sudo xcodebuild -downloadPlatform iOS`, `sudo DevToolsSecurity -enable`, `sudo dseditgroup -o edit -a <user> -t user _developer` (each done on the shared Mac mini, 2026-12-31).
+- **Coming back after a restart:** automatic login for the agents' user, which needs that user's password and FileVault off ([Apple](https://support.apple.com/en-us/102316)).
+  FileVault is the owner's choice, never switch it off for us; from macOS 26.4 its first setup
+  [turns it on by default](https://support.apple.com/guide/deployment/manage-filevault-with-device-management-dep0a2cb7686/web), and a person's password then brings the Mac back
+  (`man apple_ssh_and_filevault`). The open-source `tailscaled` starts before any login, and our connection then starts Herdr's core (98 s after a boot);
+  [Tailscale recommends it](https://tailscale.com/kb/1065/macos-variants) for unattended Macs. Its app and Herdr's start entry, a LaunchAgent, wait for the login.
+- **What others run there:** with `sudo`, leaving it alone is only a rule. Write it as one sentence into `offLimits` of that machine's `identity.local.json`, before
+  the first job; every chat and worker there gets it at its start. TEST: a fresh Claude and a fresh Codex chat name it.
+- **What stays a person's, for good:** a macOS update, which a [volume owner](https://support.apple.com/guide/deployment/use-secure-token-bootstrap-token-and-volume-dep24dbdcf9e/web)
+  authorizes with their password (it need be no administrator), a login that ended, a real iPhone, and FileVault.
+
+Name the machine after its tailnet name; `hostname -s` can be just `Mac`. Write `configHomeHost` into its `identity.local.json` first, else that Mac counts as the config's home.
+Work folders stand under `~/.herdr/worktrees/` there too (`references/parallelization.md` § Worktrees): Spotlight leaves a hidden folder out, and else a folder
+whose name ends in `.noindex`; `.metadata_never_index` no longer does anything (each tried on macOS 27.3.1). TEST: `mdfind 'kMDItemFSName == "<a file's name>"'` finds nothing.
 
 ### After setup: agents work without a password
 
@@ -189,9 +195,9 @@ TEST: preflight on a provisioned fixture uses only read-only policy listing, nev
 refresh or a privileged action, and prints no root-script line when the exact reboot grant is present;
 `remote-box-sudo.sh --check` never invokes sudo, even when a prerequisite is missing.
 
-**The one exception is the human's own hand: `dotfiles/set-up-once.py`, which only the human runs, gives the agents' account of a server
+**The one exception is a person's own hand: `dotfiles/set-up-once.py`, which only the human runs, or the owner's paste block gives the agents' account
 `sudo` without a password (`/etc/sudoers.d/90-agent-all`, checked by `visudo` first), because each password asked for later stopped work
-there.** DON'T write, copy or widen that file from an agent's run. Such a server holds no copy of members' data, no key that changes
+there.** DON'T write, copy or widen that file from an agent's run. Such a machine holds no copy of members' data, no key that changes
 production and none of the human's private logins, since whoever takes over an agent there owns it. The key that only reads production stays:
 agents there work with it. TEST: `python3 dotfiles/set-up-once.py --check` names a server
 without it, and undo is deleting the file.
@@ -231,7 +237,7 @@ an agent to grant any other privileged operation.
 - **DO keep optional SSH transport settings in the private machine registry** as an `ssh_options`
   object when no approved `~/.ssh/config` route exists. `machine_allocator.ssh_argv` is the shared
   owner for allocator probes/holds, worker launches, config sync/evidence and cleanup transports.
-  It accepts only `HostKeyAlias`, `UserKnownHostsFile`, `IdentityFile` and `Port`; host-key checks,
+  `register --ssh-option KEY=VALUE` writes only `HostKeyAlias`, `UserKnownHostsFile`, `IdentityFile` and `Port`; host-key checks,
   BatchMode and timeouts remain mandatory. Use an absolute user-owned non-shared-writable regular
   trust file under the private `~/.config/agents/ssh/` directory, populated only from an already
   authenticated host key. Do not place durable trust in prunable state or encode options in the
@@ -319,8 +325,7 @@ TEST: 70 s after a logout with no key pressed, `cat /sys/class/drm/card*-eDP-1/d
   `systemctl --user is-enabled agents-herdr-start.service` prints `enabled`. Its oneshot starts the
   native core without replacing or restarting an already running one. Check user linger from the
   initial root setup; retain its post-boot start timestamp before probing `hc`.
-  On a Mac given to agents the same script installs one LaunchAgent, `dev.dotagents.herdr-core`, which runs once when that user logs in
-  (Simon's yes, 2026-12-31); it is refused on the config home machine, and it needs that login, so a Mac whose user is not logged in stays down.
+  On a Mac given to agents it installs the LaunchAgent `dev.dotagents.herdr-core` (§ Run order, A Mac for agents), never on the config home machine.
 - **DO start each task's agent on the box as a child of the agent that launches it, setup and verify
   runs included:** `python3 ~/.agents/bin/worker_launch.py --name <slug> --on <name> --cwd
   /home/<user>/... --boundary <b> "<brief>"` (`references/parallelization.md` § Herdr spaces). It runs
@@ -445,9 +450,7 @@ TEST: `machine_allocator.test.py ThroughputRegression FullCpuBudget` and
 - **DO copy the git identity from the local machine** (`git config --global user.name` and
   `user.email` read locally, written on the box). Never print the email into chat.
 - **DO install `gh` from GitHub's own apt repository** ([gh Linux install](https://github.com/cli/cli/blob/trunk/docs/install_linux.md))
-  through `dotfiles/remote-box-sudo.sh`, and sign it in through `dotfiles/remote-box-login.sh` (device
-  flow: the box has no browser, so it prints https://github.com/login/device and a code), or
-  `gh auth login --with-token` from a fine-grained token he mints.
+  through `dotfiles/remote-box-sudo.sh`, and sign it in through `bin/machine_onboard.py signin` (§ Run order).
   Verify `gh auth status` names the expected account.
 TEST: `gh api user --jq .login` returns the account; `git config user.email` matches the local one.
 
@@ -473,8 +476,8 @@ TEST: `gh api user --jq .login` returns the account; `git config user.email` mat
 - **DO put every tool the repo's git hooks call (e.g. `npm`, `deno`) on that same non-login PATH.** TEST:
   `ssh <host> 'command -v <tool>'` prints a path for each (the fix for commits whose hooks failed on two
   servers because only a login shell found the tools).
-- **DO sign both in on the subscription, never an API key:** prepare `dotfiles/remote-box-login.sh` in the setup terminal
-  (`claude auth login` and `codex login --device-auth`, each skipped when already done). Keep each
+- **DO sign both in on the subscription, never an API key:** `bin/machine_onboard.py signin` (§ Run order) starts both logins
+  there and skips one that is done. Keep each
   authentication store local; never copy `auth.json` or credential directories to avoid a login
   ([Codex device authentication](https://developers.openai.com/codex/auth)).
 - **DO prove it with the offline status reads:** `~/.agents/bin/agent_runtime.py subscriptions`
@@ -635,6 +638,9 @@ TEST: § 7 row 7d passes.
   by name on every port ([Docker, bridge networks](https://docs.docker.com/engine/network/drivers/bridge/)).
   TEST: a request to the stub from inside a stack container answers before the walk starts.
   Source: 2026-12-17, a model stub on the host was out of reach.
+- **A Mac given to agents runs containers without an administrator:** `mac-worker-userspace.sh` puts Colima, Lima and a `docker` command into the home
+  folder. A command that needs the engine starts its virtual machine (4 GiB), the last `stack-release` or 10 minutes without a container stop it
+  (`docker_vm` in `bin/local-capacity.py`). It sees the home folder and `/private/tmp` only. TEST: `docker info` answers; 15 minutes later no `limactl` runs.
 - **DO restart the box's systemd user manager after a group change, in the same sudo pass:** a new
   ssh login gets `docker` and `kvm` at once, but Herdr terminals and `hc exec` run under the lingering
   user manager, which keeps the groups it started with (`hc machine update` restarts hc inside it and
@@ -646,7 +652,8 @@ TEST: § 7 rows 7b and 7c pass.
 
 ## 7 · Verify before calling it ready
 
-Run each as the ordinary user, and hand back one pass table, one row per check. Verify root-owned
+Run each as the ordinary user, and hand back one pass table, one row per check, its number first (`| 7e database | PASS | <evidence> |`). A check that the
+platform or the machine's place does not have says so in its row: `PASS (not on a Mac)`, `PASS (absent on purpose)`. Verify root-owned
 prerequisites by reading their state; do not install packages or restart system services in this stage.
 Initialize the prerequisites of an isolated verification clone before testing them, including
 `core.hooksPath=.githooks` in that standalone clone. Do not rewrite shared Git config from a linked
@@ -710,6 +717,24 @@ worktree or change the live checkout to make a fixture pass.
    the home machine (IPv4, and IPv6 when the box has a global address) times out; a container still
    reaches the internet; `docker rm -f fwprobe` after. SSH over the public address, Tailscale, Herdr
    (`hc exec`) and any running stack still answer.
+   A Mac has no such rule, and its owner's firewall can be off: its virtual machine binds each port to 127.0.0.1 (`dotfiles/mac-worker-userspace.sh`). The same probe there:
+   from another machine nothing answers, on the Mac itself it does, and `lsof -nP -iTCP -sTCP:LISTEN -a -u <user>` shows no `*:` from `ssh` or `limactl`.
+7e. **The shared work database:** `python3 ~/.agents/bin/config_db_setup.py check <profile>` on the box prints `PASS` for `each login connects`. Its login is a
+   step of the human's one sitting (`dotfiles/set-up-once.py`; the way itself: `references/config-database.md` § Logins of its own for each machine).
+   A message and a task from the box arrive in seconds.
+7f. **What other pages ask of each machine:** the plans signed in there (`~/.config/agents/subscriptions.local.json`: only those, with no reset time, since
+   `subscription_balance.py status` there reads it live; without the list its workers know no 95 % line, `references/usage-limits.md`); `machine_needs.py check` (program
+   links, browsers, test image, Codex release); the machine in the fleet view (`references/machine-monitoring.md`) and in `login_ends.py list` with its logins.
+   Only on a machine of the human's own, with an encrypted disk: the role that reads production (`references/connectors-setup.md`), the key of forwarded words
+   (`decision_ledger.py relay-key-sync`), and the shared record and queue (`references/config-database.md`), which need the whole set of logins.
+   A shared machine has none of the three: it asks the home machine with a `DATA REQUEST:`. The table names each as absent on purpose.
+7g. **The hourly check finished once:** `python3 ~/.agents/bin/config_checks.py status` on the box shows a run, and `far` on the home machine names no such box.
+   A server's timer starts it. A Mac's chats do, and once an hour the home machine's own check (`session-reaper.py fleet --no-timer`), so a Mac needs no second start entry.
+7h. **Test payments (optional):** the project's env file there holds test keys of a Stripe sandbox of this machine's own, made in the human's sitting (§ Run order,
+   step 5), and one test payment on the local stack goes through with its event back from `stripe listen`. Without keys the row says `NOT DONE` and blocks nothing.
+8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
+   test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
+   Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.
 TEST: every row has evidence from this run; a row without it is "not ready", never "ready".
 
 DO save raw receipts before deleting a verification checkout: exact source HEAD, command, exit code,

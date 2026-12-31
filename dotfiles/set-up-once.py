@@ -6,7 +6,7 @@
   set-up-once.py --looser  switch on looser guards that agents built and tested; never part of the sitting, nothing waits for it
 
 Steps: each agent machine gives its own user `sudo` without a password and keeps its key to the tailnet for good and may start no connection to the human's other devices (machines
-that only do agents' work, never this one), and each config database gets a key for its own project alone.
+that only do agents' work, never this one) and gets one login for the shared work database, and each config database gets a key for its own project alone.
 Only what a person alone can do stands here. A guard is no question: it stays as it is, and agents may not loosen one
 (bin/nightly_landing.py). Whatever has a best answer by KPIS.md the agents take themselves.
 Each step is one thing to paste or type here; this program does the rest. Run it in a terminal of your own: it stops when
@@ -34,6 +34,7 @@ import config_db_setup as database  # noqa: E402
 import config_land_queue as queue  # noqa: E402
 import login_ends  # noqa: E402
 import machine_allocator  # noqa: E402
+import machine_onboard  # noqa: E402
 import nightly_landing  # noqa: E402
 
 KEYS_PAGE = "https://login.tailscale.com/admin/settings/keys"
@@ -46,17 +47,10 @@ RULES = """{
   "ssh": [{"action": "check", "src": ["autogroup:member"], "dst": ["autogroup:self"], "users": ["autogroup:nonroot", "root"]}],
   "nodeAttrs": [{"target": ["autogroup:member"], "attr": ["funnel"]}]
 }"""
-# The file counts only once visudo has read it; a wrong one is taken away again, so sudo never breaks.
-RIGHTS = r"""set -eu
-sudo -v || { echo 'nothing changed: that was not the password of this machine'; exit 1; }
-if ! sudo visudo -cq; then echo 'nothing changed: another file of sudo is broken there, tell your agents'; exit 1; fi
-me=$(id -un); file=/etc/sudoers.d/90-agent-all; new=/etc/sudoers.d/.90-agent-all.new
-sudo sh -c "umask 227; printf '%s ALL=(ALL) NOPASSWD: ALL\n' '$me' > $new"
-if ! sudo visudo -cf $new; then sudo rm -f $new; echo 'not changed: the rule was not valid'; exit 1; fi
-sudo mv $new $file
-if ! sudo visudo -cq; then sudo rm -f $file; echo 'taken back: sudo did not accept it'; exit 1; fi
-sudo -k; sudo -n true"""
-TRY = r"""for a in %s; do ( t=$(LC_ALL=C timeout 5 bash -c "</dev/tcp/$a/${PORT:-22}" 2>&1); case "$?:$t" in 0:*|*refused*) echo OPEN $a;; 124:*) echo SHUT $a;; *) echo UNCLEAR $a;; esac ) & done; wait"""
+RIGHTS = ("set -eu\nsudo -v || { echo 'nothing changed: that was not the password of this machine'; exit 1; }\nsudo bash -c 'set -eu; u=$1\n"
+          + machine_onboard.RIGHTS + "' - \"$(id -un)\"\nsudo -k; sudo -n true")
+# perl stops the try, and not `timeout`, which a Mac does not have: a program that its alarm ends answers 142.
+TRY = r"""for a in %s; do ( t=$(LC_ALL=C perl -e 'alarm 5; exec @ARGV' bash -c "</dev/tcp/$a/${PORT:-22}" 2>&1); case "$?:$t" in 0:*|*refused*) echo OPEN $a;; 142:*) echo SHUT $a;; *) echo UNCLEAR $a;; esac ) & done; wait"""
 
 
 def ssh(machine, command, tty=False, send=None):
@@ -67,7 +61,8 @@ def ssh(machine, command, tty=False, send=None):
 
 
 def workers():
-    return [m for m in machine_allocator.read_registry()["machines"] if not m.get("local") and m.get("ssh") and m.get("state") == "ready"]
+    """Every agent machine, a new one too: it is ready only after these steps."""
+    return [m for m in machine_allocator.read_registry()["machines"] if not m.get("local") and m.get("ssh") and m.get("state") in ("ready", "setup")]
 
 
 def rights_missing(machine):
@@ -189,14 +184,20 @@ def devices():
             for p in [status["Self"], *(status.get("Peer") or {}).values()] if p.get("Online") or p is status["Self"]}
 
 
+def network():
+    """The name of this computer's tailnet, as it ends every device's name there."""
+    return login_ends.answer([login_ends.tailscale(), "status", "--json"])["Self"]["DNSName"].partition(".")[2]
+
+
 def reaches_others(machine):
     """Why this machine may still start a connection to another of the human's devices, or ''. A refused connection reached the device;
-    one that the rules stop gets no answer at all."""
+    one that the rules stop gets no answer at all. A machine that somebody shares from a tailnet of their own takes no mark of ours: Tailscale
+    lets it start no connection here (https://tailscale.com/kb/1084/sharing), and the try below shows it."""
     done = ssh(machine, "tailscale status --json")
     if done.returncode:
         raise ValueError("tailscale does not answer")
     own = json.loads(done.stdout)["Self"]
-    if TAG not in (own.get("Tags") or []):
+    if TAG not in (own.get("Tags") or []) and own.get("DNSName", "").partition(".")[2] in ("", network()):
         return f"it is not marked {TAG}, so it has the rights of your own devices"
     others = {a: name for a, name in devices().items() if a not in own["TailscaleIPs"]}
     said = ssh(machine, TRY % " ".join(others)).stdout
@@ -317,6 +318,22 @@ def timer(machine):
     return "" if got["state"] in ("running", "skip") else f"the hourly cleanup is off: {got['why']}"
 
 
+def no_database(machine, profile):
+    done = ssh(machine, f"python3 ~/.agents/bin/config_db_setup.py check {profile}")
+    if done.returncode == 255:
+        return "the machine does not answer"
+    return "" if f"PASS  {profile}: each login connects" in done.stdout else "its agents can't reach the shared work database"
+
+
+def database_login(machine, profile):
+    """The worker's login alone: enough for its messages and tasks. The whole set of a machine of the human's own: config_db_setup.py own-logins."""
+    name = re.sub("[^a-z0-9]", "", machine["name"].lower())[:16]
+    print(f"This makes one login, worker_{name}, and puts it on {machine['name']}: its agents read and write the shared records of {profile} there.\n"
+          "It does not put there: the login for your own typed words, the one that deletes old rows, the owner's password, the account's key.")
+    if input("Your part: type yes. Enter alone leaves it for later: ").strip().lower() == "yes":
+        database.own_logins(profile, name, machine["name"], ["worker"])
+
+
 def github():
     done = subprocess.run(["gh", "api", "user", "--silent"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
     return "" if not done.returncode else "agents can't use GitHub here"
@@ -328,12 +345,15 @@ def nothing():
 
 def steps():
     """[(name, what is missing or '', do it)]. The last ones are what agents asked a person for in the weeks before: each is tried without one."""
-    out = []
+    out, known = [], boundaries.profiles()
     for m in workers():
         out.append((f"{m['name']}: agents may install what they need", lambda m=m: rights_missing(m), lambda m=m: give_rights(m)))
         out.append((f"{m['name']}: it can't reach your other devices by itself", lambda m=m: reaches_others(m), lambda m=m: limit(m)))
         out.append((f"{m['name']}: its key to the other machines never ends", lambda m=m: key_ends(m), lambda m=m: stop_the_end(m)))
-    for profile in boundaries.profiles():
+        for p in known:  # only the databases of the work this machine takes
+            if p in database.services() and known[p]["class"] in {s["boundary"] for s in m.get("subscriptions") or []}:
+                out.append((f"{m['name']}: its agents share the database of {p}", lambda m=m, p=p: no_database(m, p), lambda m=m, p=p: database_login(m, p)))
+    for profile in known:
         if profile in database.services():
             out.append((f"{profile}: the database key opens the config's project alone", lambda p=profile: wide_key(p), lambda p=profile: narrow_key(p)))
     out += [(f"{m['name']}: its hourly cleanup starts by itself", lambda m=m: timer(m), nothing) for m in workers()]

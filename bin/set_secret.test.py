@@ -46,7 +46,7 @@ class SecretHandoff(unittest.TestCase):
         finally:
             os.chdir(old)
         self.assertEqual(rc,0)
-        self.assertEqual(out,f'saved ({len(self.value)} chars)\n')
+        self.assertEqual(out,f'saved SERVICE_KEY ({len(self.value)} chars)\n')
         self.assertEqual(self.path.read_text(),'SERVICE_KEY='+self.value+'\n')
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode),0o600)
 
@@ -104,6 +104,37 @@ class SecretHandoff(unittest.TestCase):
         with patch.object(getpass,'getpass',side_effect=getpass.GetPassWarning('echo unavailable')):
             with self.assertRaises(getpass.GetPassWarning):secret.read_secret()
 
+    def test_two_values_in_one_go_and_a_wrong_paste_is_asked_again(self):
+        """31 Dec 2026: the two test keys of a machine are one step for a person, and a wrong paste is no second round."""
+        said=io.StringIO();typed=iter(['pk_test_abc','pk_test_abc','sk_test_def'])
+        with patch.object(secret,'read_secret',side_effect=lambda key:typed.__next__()) as prompt,contextlib.redirect_stdout(said),contextlib.redirect_stderr(said):
+            self.assertEqual(secret.main([str(self.path),'PUBLIC','pk_test_','PRIVATE','sk_test_']),0)
+        self.assertEqual([c.args[0] for c in prompt.call_args_list],['PUBLIC','PRIVATE','PRIVATE'])
+        self.assertEqual(self.path.read_text(),'PUBLIC=pk_test_abc\nPRIVATE=sk_test_def\n')
+        self.assertIn('PRIVATE starts with sk_test_',said.getvalue())
+        self.assertNotIn('sk_test_def',said.getvalue())
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(secret.main([str(self.path),'PUBLIC']),1)
+
+    def test_another_machine_gets_the_same_program_in_a_terminal_and_no_value(self):
+        """31 Dec 2026: a shared Mac needed two test keys and this only wrote here; plain ssh does not know that Mac's key, the register does."""
+        import machine_allocator
+        route=['ssh','-o','StrictHostKeyChecking=yes','agents@mini'];ran=[]
+        def run(argv):
+            ran.append(argv);return subprocess.CompletedProcess(argv,0)
+        words=['--on','mini',str(Path.home()/'work/shop/.env'),'PUBLIC','pk_test_','PRIVATE','sk_test_']
+        with patch.object(machine_allocator,'ssh_argv',return_value=route),patch.object(secret.subprocess,'run',side_effect=run),patch.object(secret,'read_secret') as prompt,\
+                contextlib.redirect_stderr(io.StringIO()) as said,patch.object(sys,'stdin') as stdin:
+            stdin.isatty.return_value=False
+            self.assertEqual(secret.main(words),1)
+            self.assertEqual(ran,[])
+            stdin.isatty.return_value=True
+            self.assertEqual(secret.main(words),0)
+        prompt.assert_not_called()
+        self.assertIn('A person types the value',said.getvalue())
+        self.assertEqual(ran[0][:-1],[*route[:-1],'-tt','agents@mini'])
+        self.assertEqual(ran[0][-1],"python3 ~/.agents/bin/set_secret.py '~/work/shop/.env' PUBLIC pk_test_ PRIVATE sk_test_")
+
     def test_native_hidden_prompt_never_echoes_typed_value(self):
         pid,fd=pty.fork()
         if pid==0:
@@ -118,13 +149,13 @@ class SecretHandoff(unittest.TestCase):
                     except OSError:break
                     if not chunk:break
                     output+=chunk
-                    if b'Paste value (hidden):' in output and not sent:
+                    if b'Paste SERVICE_KEY (hidden):' in output and not sent:
                         os.write(fd,(self.value+'\n').encode());sent=True
                 done,status=os.waitpid(pid,os.WNOHANG)
                 if done:
                     ended=True;self.assertEqual(os.waitstatus_to_exitcode(status),0);break
             self.assertTrue(sent)
-            self.assertIn(b'saved (',output)
+            self.assertIn(b'saved SERVICE_KEY (',output)
             self.assertNotIn(self.value.encode(),output)
             self.assertEqual(self.path.read_text(),'SERVICE_KEY='+self.value+'\n')
         finally:

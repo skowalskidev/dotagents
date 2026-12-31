@@ -20,7 +20,7 @@ once = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(once)
 import login_ends  # noqa: E402
 
-BOX = {"name": "box", "ssh": "ann@box", "state": "ready"}
+BOX = {"name": "box", "ssh": "ann@box", "state": "ready", "subscriptions": [{"agent": "claude", "boundary": "work"}]}
 
 
 class Sitting(unittest.TestCase):
@@ -34,9 +34,9 @@ class Sitting(unittest.TestCase):
         once.HELD.clear()
         self.real_wide, self.real_stop = once.wide_key, once.stop_the_end
         self.guards, self.real_ssh, self.real_workers, self.real_devices, self.real_narrow = once.by_hand, once.ssh, once.workers, once.devices, once.narrow_key
-        self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, narrow_key=lambda p: self.do("wide", ""),
+        self.use(once, by_hand=lambda: ([], []), workers=lambda: [BOX], ssh=self.ssh, stop_the_end=lambda m: self.do("key", None), github=lambda: "", devices=lambda: self.devices, network=lambda: "mine.ts.net.", narrow_key=lambda p: self.do("wide", ""),
                  wide_key=lambda p: self.bad["wide"])
-        self.use(once.boundaries, profiles=lambda: ["acme", "none"])
+        self.use(once.boundaries, profiles=lambda: {"acme": {"class": "work"}, "none": {"class": "work"}, "mine": {"class": "personal"}})
         self.use(once.database, services=lambda: {"acme": {}})
         clean = mock.patch.dict(os.environ)
         clean.start()
@@ -58,10 +58,12 @@ class Sitting(unittest.TestCase):
             self.assertEqual(command, once.RIGHTS)
             self.do("rights", "")
         if "tailscale" in command:
-            return subprocess.CompletedProcess([], 0, json.dumps({"Self": {"KeyExpiry": self.bad["key"], "Tags": self.bad.get("tags", ["tag:agent"]), "TailscaleIPs": ["100.1.1.1"]}}), "")
+            return subprocess.CompletedProcess([], 0, json.dumps({"Self": {"KeyExpiry": self.bad["key"], "Tags": self.bad.get("tags", ["tag:agent"]), "TailscaleIPs": ["100.1.1.1"], "DNSName": self.bad.get("name", "box.mine.ts.net.")}}), "")
         if "/dev/tcp/" in command:
             found = "".join(f"{(self.wall or {}).get(a, 'SHUT')} {a}\n" for a in once.re.findall(r"100[.\d]+", command.split(";")[0]))
             return subprocess.CompletedProcess([], 0, "" if self.wall is None else found, "")
+        if "config_db_setup.py check" in command:
+            return subprocess.CompletedProcess([], 1, "PASS  psql is installed\n" + ("FAIL" if self.bad.get("login") else "PASS") + "  acme: each login connects\n", "")
         if "timer-state" in command:
             return subprocess.CompletedProcess([], 0, json.dumps({"state": self.bad.get("timer", "running"), "why": "stopped by hand"}), "")
         return subprocess.CompletedProcess([], 1 if self.bad["rights"] else 0, "", "")
@@ -146,15 +148,34 @@ class Sitting(unittest.TestCase):
         self.wall = None  # the try itself never ran: no proof
         with self.assertRaises(ValueError):
             once.reaches_others(BOX)
-        self.bad["tags"] = None
+        self.bad["tags"], self.wall = None, {}
         self.assertIn("rights of your own devices", once.reaches_others(BOX))
+        # 31 Dec 2026: a Mac shared from its owner's own tailnet can't take our mark; there the try alone decides.
+        self.bad["name"] = "box.theirs.ts.net."
+        self.assertEqual(once.reaches_others(BOX), "")
+        self.wall["100.9.9.9"] = "OPEN"
+        self.assertIn("still reaches this computer", once.reaches_others(BOX))
         rules = json.loads(once.RULES)
         self.assertEqual([(r["src"], r["dst"]) for r in rules["acls"]], [(["autogroup:member"], ["*:*"])])  # his own devices keep everything
         self.assertEqual(rules["tagOwners"], {once.TAG: ["autogroup:admin"]})
 
+    def test_a_new_machine_gets_the_workers_login_by_the_humans_yes_alone(self):
+        """31 Dec 2026: a machine was called ready without the shared database, and an agent that made the login was refused."""
+        self.bad.update(rights="", key="", wide="", login="missing")
+        self.use(once, workers=self.real_workers, reaches_others=lambda m: "")
+        self.use(once.machine_allocator, read_registry=lambda: {"machines": [dict(BOX, name="new-Box 1", state="setup"), dict(BOX, name="home", local=True), dict(BOX, name="gone", state="off")]})
+        made = []
+        self.use(once.database, services=lambda: {"acme": {}, "mine": {}}, own_logins=lambda *given: (made.append(given), self.bad.update(login="")))
+        self.assertIn("FAIL  new-Box 1: its agents share the database of acme: its agents can't reach", self.run_it("--check")[1])
+        for typed, calls in (("", []), ("no", []), ("yes", [("acme", "newbox1", "new-Box 1", ["worker"])])):
+            with mock.patch("builtins.input", return_value=typed) as asked:
+                code, out = self.run_it()
+            self.assertEqual((made, asked.call_count, code), (calls, 1, 0 if calls else 1), typed)
+            self.assertIn("one login, worker_newbox1", out)
+        self.assertNotIn("database of mine", out)  # work that this machine does not take
+        self.assertIn("PASS  new-Box 1: its agents share the database of acme", out)
+
     def test_the_try_tells_open_from_shut_on_a_real_port(self):
-        if not shutil.which("timeout"):
-            self.skipTest("the machines it runs on have GNU timeout")
         def tried(port, slow=""):
             env = {**os.environ, "PORT": str(port)}
             return subprocess.run(["bash", "-c", (slow or once.TRY) % "127.0.0.1"], env=env, capture_output=True, text=True).stdout
@@ -162,7 +183,7 @@ class Sitting(unittest.TestCase):
             port = server.getsockname()[1]
             self.assertEqual(tried(port), "OPEN 127.0.0.1\n")
         self.assertEqual(tried(port), "OPEN 127.0.0.1\n")  # refused: the packet arrived
-        self.assertEqual(tried(port, once.TRY.replace("timeout 5 bash -c", "timeout 1 bash -c 'sleep 3' #").replace('2>&1);', '\n);')), "SHUT 127.0.0.1\n")
+        self.assertEqual(tried(port, once.TRY.replace("alarm 5", "alarm 1").replace('bash -c "', 'bash -c "sleep 3; ')), "SHUT 127.0.0.1\n")
 
     def test_one_pasted_key_does_every_step_of_the_tailnet(self):
         """27 Dec 2026: he stopped at a page of rules to copy into a file. One key is pasted, the rest is done here."""
@@ -299,7 +320,7 @@ class Sitting(unittest.TestCase):
 
     def test_each_step_once_then_never_again(self):
         code, said = self.run_it()
-        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 6), said)
+        self.assertEqual((code, self.did, said.count("PASS")), (0, ["rights", "key", "wide"], 7), said)
         self.did.clear()
         self.assertEqual((self.run_it()[0], self.did), (0, []))
 
@@ -321,7 +342,7 @@ class Sitting(unittest.TestCase):
             env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "LOG": f"{tmp}/log"}
             wrong = subprocess.run(["sh", "-c", script], env={**env, "WRONG": "1"}, capture_output=True, text=True)
             self.assertEqual((wrong.returncode, "not the password" in wrong.stdout, Path(tmp, "90-agent-all").exists()), (1, True, False), wrong.stdout)
-            for bad, words in (("1", "another file of sudo is broken"), ("2", "the rule was not valid"), ("3", "taken back")):  # before, on the new file, after
+            for bad, words in (("1", "another file of sudo is broken"), ("2", "the rule was not valid"), ("3", "Taken back")):  # before, on the new file, after
                 Path(tmp, "log.n").unlink(missing_ok=True)
                 got = subprocess.run(["sh", "-c", script], env={**env, "BAD": bad}, capture_output=True, text=True)
                 self.assertEqual((got.returncode, words in got.stdout, Path(tmp, "90-agent-all").exists(), Path(tmp, ".90-agent-all.new").exists()), (1, True, False, False), got.stdout + got.stderr)

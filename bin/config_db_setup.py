@@ -11,7 +11,7 @@
   config_db_setup.py sql <profile>           run the SQL from stdin as the owner; a lasting change is a new numbered file
   config_db_setup.py api <profile> METHOD /v1/path   call Supabase's Management API on the config's own project, JSON body from stdin
   config_db_setup.py key <profile>           swap the sign-in's key for a token that opens the config's project alone (hidden prompt)
-  config_db_setup.py own-logins <profile> <machine> [--on <ssh name>]   logins of its own for one machine, which replace the shared ones there
+  config_db_setup.py own-logins <profile> <machine> [--on <ssh name>] [--only worker]   logins of its own for one machine, which replace the shared ones there
   config_db_setup.py retire-shared <profile>   stop the shared logins, once every machine has its own
   config_db_setup.py check [profile ...]     one line per part: PASS, FAIL with what to do, or SKIP with the reason
   config_db_setup.py close-area <profile> moved --moved-at <time> [--dry-run]
@@ -360,22 +360,23 @@ def build(args, wanted, section, password):
     return check([args.profile])
 
 
-def own_logins(profile, machine, on=""):
+def own_logins(profile, machine, on="", only=()):
     """A set of logins for one machine, so a row says which machine wrote it and one machine can be locked out alone. ON: its ssh name; the
-    passwords go there through ssh and are shown nowhere. They replace the shared logins on that machine at once."""
+    passwords go there through ssh and are shown nowhere. They replace the shared logins on that machine at once. ONLY: a machine that somebody
+    else administers, or whose disk is not encrypted, gets the worker's alone."""
     if not re.fullmatch(r"[a-z][a-z0-9]{1,15}", machine):
         raise Stop("name the machine with 2 to 16 small letters or digits")
     who = owner_word(profile)
     if not who:
         raise Stop(f"no owner's password for {profile} here: config_db_setup.py setup {profile}")
     section, owner, password = who
-    wanted = {f"{name}_{machine}": level for name, _, level in (row.partition(":") for row in LOGINS)}
+    wanted = {f"{name}_{machine}": level for name, _, level in (row.partition(":") for row in LOGINS) if not only or name in only}
     there = set(as_owner(section, owner, password, "select login from config.agent where retired_at is null").splitlines())
     as_owner(section, owner, password, "".join(
         f"select config.agent_add('{n}', '{GROUPS[level]}', '{'worker' if level == 'cleanup' else level}');" for n, level in wanted.items() if n not in there) or "select 1")
     words = {full_name(n, owner): secrets.token_urlsafe(32) for n in wanted}
     as_owner(section, owner, password, "".join(f"alter role {user.partition('.')[0]} password '{scram(word)}';" for user, word in words.items()))
-    new = {**{k: v for k, v in section.items()}, "user": full_name(f"worker_{machine}", owner)}
+    new = {**{k: v for k, v in section.items()}, "user": full_name(next(reversed(wanted)), owner)}  # worker stands last in LOGINS
     if on:
         ca = Path(new.pop("sslrootcert", "") or os.devnull).read_text(encoding="utf-8")
         import machine_allocator  # its one way to another machine: it refuses one he put to sleep
@@ -383,13 +384,43 @@ def own_logins(profile, machine, on=""):
                               input=json.dumps({"profile": profile, "section": new, "ca": ca, "words": words}))
         if done.returncode:
             raise Stop(f"{on} did not take its logins: {(done.stderr or done.stdout).strip()[-300:]}. Its old ones still work")
+        said = done.stdout.strip() or "did not try it: its config is older than this command"
     else:
         write_files(profile, new, words, only=True)
-    print(f"config-db: {machine} has its own logins for {profile}")
+        said = first_use(profile, words)
+    if not said.startswith(WORKS):
+        raise Stop(f"{machine} has its logins for {profile}, but {said}. The same line can run again")
+    print(f"config-db: {machine} {said}")
+
+
+WORKS = "reads and writes "
+
+
+def first_use(profile, users):
+    """Whether this machine works with its new logins: each one connects, and one message to itself goes out and comes back as its agents' do."""
+    def ask(what, **values):
+        code, got = db.run("do", what, values, profile=profile)
+        if code or got.get("queued"):
+            raise Stop(got.get("refused") or got.get("away"))
+        return got
+    try:
+        for user in users:
+            db.query(profile, user, "select json_agg(config.my_level());")
+        start = time.monotonic()
+        sent = ask("message_send", to=db.login_for(profile).partition(".")[0], body="first use of this machine's login")["id"]
+        back = [row["attempt"] for row in ask("message_take", limit="100", lease="1 second")["rows"] if row["id"] == sent]
+        took = time.monotonic() - start
+        if back:
+            ask("message_read", id=sent, attempt=str(back[0]))  # nothing stays open
+        elif db.query(profile, db.login_for(profile), f"select to_json(count(*)) from config.message where id = '{sent}' and to_agent = session_user;") != 1:
+            raise Stop("what it wrote did not come back")  # a full inbox hands out its 100 oldest first, so ours is there and not among them
+    except (Stop, db.Away, db.Refused, db.Wrong) as why:
+        return f"can't use the database: {why}"
+    return f"{WORKS}the {profile} database ({took:.1f} s)"
 
 
 def take_logins(text):
-    """The other end of own_logins."""
+    """The other end of own_logins: it says there whether they work."""
     got = json.loads(text)
     profile, section = got["profile"], got["section"]
     if profile not in boundaries.profiles():
@@ -397,8 +428,7 @@ def take_logins(text):
     if got.get("ca"):
         section["sslrootcert"] = account.certificate(profile, got["ca"])
     write_files(profile, section, got["words"], only=True)
-    for user in got["words"]:
-        db.query(profile, user, "select json_agg(config.my_level());")
+    print(first_use(profile, got["words"]))
 
 
 def retire_shared(profile):
@@ -844,6 +874,8 @@ def close_area(profile, area, moved_at, dry=False):
 def tidy(profile):
     """How many old rows left the database for a file: tasks finished 90 days ago that answer no ask, messages 30 days after they were sent, older versions of an item 30 days after they were written.
     The clean-up login may delete nothing else (supabase/migrations/0004_row_rules.sql). Each row is on disk before it goes."""
+    if not db.holds(profile, "cleanup"):  # a machine with the worker's login alone: the human's own machine does it
+        return 0
     gone, user = 0, db.login_for(profile, "cleanup")
     for table, key, old in (("task", ("id",), "finished_at < now() - interval '90 days' and ask_id is null"),
                             ("message", ("id",), "created_at < now() - interval '30 days'"),
@@ -921,6 +953,7 @@ def main(argv=None):
     own.add_argument("profile")
     own.add_argument("machine")
     own.add_argument("--on", default="", metavar="ssh name")
+    own.add_argument("--only", action="append", choices=["worker"])
     commands.add_parser("retire-shared").add_argument("profile")
     old = commands.add_parser("close-area")
     old.add_argument("profile")
@@ -945,7 +978,7 @@ def main(argv=None):
         if args.command == "key":
             return new_key(args.profile)
         if args.command == "own-logins":
-            own_logins(args.profile, args.machine, args.on)
+            own_logins(args.profile, args.machine, args.on, args.only or ())
             return 0
         if args.command == "retire-shared":
             retire_shared(args.profile)

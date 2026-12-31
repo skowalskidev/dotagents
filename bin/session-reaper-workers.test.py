@@ -808,6 +808,17 @@ class Fleet(unittest.TestCase):
             out = r.fleet("Nightly", now=1_000_000, popen=lambda argv, **kw: started.append(argv), others=True)
         self.assertEqual((out["kicked"], len(started)), (["box"], 1))
 
+    def test_a_mac_elsewhere_gets_its_hour_from_here_over_ssh(self):
+        """31 Dec 2026: `hc exec` ended the round it had started on a Mac, so "kicked" stood here and nothing ran there."""
+        started, rows = [], [dict(name="mac", local=True, audit={"os": "macos"}), dict(name="box", herdr="box-h", ssh="u@box", audit={"os": "linux"}),
+                             dict(name="mini", herdr="mini-h", ssh="u@mini", audit={"os": "macos"})]
+        with patch.multiple(r, relay_handoffs=lambda *_: {}, relay_ended=lambda *_: {}, relay_lost=lambda *_: {}), \
+                patch("machine_allocator.read_registry", return_value={"machines": rows}):
+            out = r.fleet("Hourly", now=1_000_000, popen=lambda argv, **kw: started.append(argv), no_timer=True)
+        self.assertEqual((out["kicked"], len(started), started[0][0]), (["mini"], 1, "ssh"))
+        self.assertIn("u@mini", started[0])
+        self.assertIn("tick --event Hourly", started[0][-1])
+
     def test_the_hand_off_reaches_the_parent_once(self):
         info = {"address": "box/t11w", "name": "preview-worker", "parent": "t14j", "status": {"state": "done"},
                 "status_ms": 1000, "labels": {"cleanup.handoff": "5000", "cleanup.stack": "/w/preview"}}
