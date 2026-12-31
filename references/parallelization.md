@@ -1331,7 +1331,8 @@ TEST: `bin/ask_audit.test.py`; 40 of his asks drawn at random and judged by hand
 (`ask_audit.py typed`, started by the prompt hook). A receipt is younger than his message: a merged pull request, a commit on main, the
 link of the sent Slack message or GitHub comment, `reply <session> <HH:MM>` of the chat he asked or of the row's owner, or `his word: "<3
 words or more>"`. Add `--shows "<one sentence: what it shows for this part>"`, one per id; `obligations.py close` refuses anything else.
-The next daily list shows each close beside his words: read it, and reopen a wrong one with `block`.
+The next daily list's file shows each close beside his words and its message names the doubtful ones: read those, and reopen a
+wrong one with `block`.
 **DO read a part marked "not listed by the model" as his ask first.** Each sentence of his has a row, whatever its words. One that asks for
 nothing closes with `--evidence "no ask"`; a listed part never does. Neighbours that read like no ask share one part: take an ask out of it
 with `obligations.py split <id> "<sentence>"`.
