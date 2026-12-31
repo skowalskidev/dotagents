@@ -33,9 +33,13 @@ STORE = "https://itunes.apple.com/lookup?id=497799835&country=us"  # Xcode in th
 PAGES = re.compile(r"https://(?:claude\.ai|claude\.com|platform\.claude\.com|auth\.openai\.com|github\.com/login/device)[^\s\x1b]*(?=[\s\x1b])")
 CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,5}\b")
 ROOM = 60  # GB free that Xcode, one iOS runtime and a project need; our own figure
+# With both installed, one round of work: a work folder with packages and web build 2, an iPhone build 4, a used simulator 4, Docker's disk with one
+# stack 7 (measured on the shared Mac, 31 Dec 2026), and the 10 local-capacity.py keeps for swap (DISK_FLOOR_GIB). An iOS runtime alone is 8.3.
+WORK_ROOM, RUNTIME = 30, 10
 
 READ = {"macos": r"""
 p system "macOS $(sw_vers -productVersion)"; p xcode "$(defaults read /Applications/Xcode.app/Contents/Info CFBundleShortVersionString 2>/dev/null)"
+[ -d /Applications/Xcode.app ] && xcrun simctl runtime list 2>/dev/null | grep -q '^iOS .*(Ready)' && p phone yes  # without Xcode xcrun opens a window
 p free "$(df -g "$HOME" | awk 'NR==2{print $4}')"
 p sleep "$(pmset -g | awk '$1=="sleep"{print $2}')"; p power "$(pmset -g | awk '$1=="autorestart"{print $2}')"
 fdesetup status 2>/dev/null | grep -q 'is On' && p locked yes || p locked no
@@ -157,7 +161,10 @@ def judge(facts, xcode=False, now=None):
         ask = xcode_step() if have < need or not now else f"Install Xcode {now[0]} from the App Store ({now[2]:.0f} GB) and open it once. The macOS there fits."
         add("done" if fits else "OWNER", "Xcode", f"Xcode {facts['xcode']}" if fits else ask)
     free = int(facts.get("free") or 0)
-    add("done" if free >= ROOM or not xcode else "OWNER", "free disk", f"{free} GB" + ("" if free >= ROOM or not xcode else f", Xcode and its simulator need {ROOM}"))
+    stands, need = facts.get("xcode"), 0 if not xcode else ROOM if not facts.get("xcode") else WORK_ROOM + (0 if facts.get("phone") else RUNTIME)
+    add("done" if free >= need else "AGENTS" if stands else "OWNER", "free disk", f"{free} GB" + (
+        "" if free >= need else f", Xcode and its simulator need {need}" if not stands else
+        f", a round of work{'' if facts.get('phone') else ' and the iPhone simulator'} needs {need}: remove finished work folders there first (/sk:meta-cleanup-worktrees)"))
     if facts.get("sleep") == "0":
         add("done", "stays awake")
     else:

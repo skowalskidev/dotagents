@@ -19,7 +19,7 @@ spec = importlib.util.spec_from_file_location("machine_onboard", ROOT / "bin/mac
 on = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(on)
 
-MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
+MAC = {"os": "macos", "me": "agents", "system": "macOS 27.1", "xcode": "27.3", "phone": "yes", "free": "300", "sleep": "0", "power": "1", "auto": "agents",
        "entry": "yes", "github": "yes", "claude": "yes", "codex": "yes", "first": "yes", "rights": "yes"}
 NOW = ("27.3", "26.6", 3.1)
 KEY = "github_pat_" + "a" * 30
@@ -82,6 +82,14 @@ class Check(unittest.TestCase):
         self.assertEqual([self.left(beside="com.acme.phone", limits=l)["runs beside us, leave it alone"][0] for l in (None, "yes")], ["AGENTS", "NOTE"], "others' programs are named where every chat reads them")
         self.assertEqual(self.left(entry="waits"), {}, "the entry is in place; it runs at the next login")
         self.assertEqual(self.left(auto=None, early="yes"), {}, "tailscaled starts before a login, so nobody is asked for an automatic one")
+
+    def test_a_mac_with_xcode_is_asked_only_for_the_room_that_work_needs_and_we_make_it_ourselves(self):
+        self.assertEqual(self.left(free="53"), {}, "the shared Mac of 31 Dec 2026: 53 GB free, Xcode and simulator installed")
+        who, detail = self.left(free="20")["free disk"]
+        self.assertEqual((who, "needs 30" in detail and "meta-cleanup-worktrees" in detail), ("AGENTS", True), detail)
+        self.assertIn("needs 40", self.left(free="35", phone=None)["free disk"][1], "the simulator's system is still to come")
+        self.assertEqual(self.left(free="53", xcode="", phone=None)["free disk"], ("OWNER", "53 GB, Xcode and its simulator need 60"))
+        self.assertEqual([who for who, what, _ in on.judge({**MAC, "free": "5", "xcode": "", "phone": ""}) if what == "free disk"], ["done"], "no iPhone work, no such line")
 
     def test_an_encrypted_disk_is_never_switched_off_for_us(self):
         who, detail = self.left(locked="yes", auto=None)["comes back after a restart"]
