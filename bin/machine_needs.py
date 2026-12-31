@@ -5,7 +5,7 @@
   machine_needs.py fill [machine ...]    install what needs no password, name the rest (the nightly job does this on the home machine)
 
 NEEDS is the one list, by kind of work; versions and packages come from the file that already owns them. A step that only a Mac can do stands
-in MAC_ONLY and is never called missing. A Mac for agents gets the same pass without apt packages, Docker and systemd. A machine that Simon ruled out or put to sleep is not contacted.
+in MAC_ONLY and is never called missing. A Mac for agents gets the same pass without apt packages and systemd. A machine that Simon ruled out or put to sleep is not contacted.
 """
 import json
 import os
@@ -39,7 +39,7 @@ say() { printf '%s|%s|%s\n' "$1" "$2" "$3"; }
 own=$HOME/.local/share/fnm/aliases/default/bin; lacks=""; linked=""; mac=""; [ "$(uname -s)" = Darwin ] && mac=1
 [ -z "$mac" ] || PATH="$HOME/.local/launchers:$HOME/.local/bin:$PATH:/opt/homebrew/bin"  # as dotfiles/mac-worker-userspace.sh sets it for zsh
 for t in "$@"; do
-  case "$mac$t" in 1docker|1bwrap) continue;; 1psql) [ -d "$HOME/.config/agents/config-db" ] || continue;; esac  # no login for the records, no need
+  case "$mac$t" in 1bwrap) continue;; 1psql) [ -d "$HOME/.config/agents/config-db" ] || continue;; esac  # no login for the records, no need
   command -v "$t" >/dev/null 2>&1 && continue
   for d in "$own" "$HOME/.deno/bin"; do  # there, and on the path of an interactive shell only
     [ -x "$d/$t" ] && [ "$fill" = 1 ] && mkdir -p "$HOME/.local/bin" && ln -s "$d/$t" "$HOME/.local/bin/$t" 2>/dev/null && break
