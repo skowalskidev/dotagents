@@ -4557,20 +4557,68 @@ class FleetEventHooks(unittest.TestCase):
         finally:
             os.close(fd)
 
-    def test_ordinary_tool_rate_and_session_end(self):
+    def test_one_round_answers_every_small_event_and_the_last_one_always_gets_it(self):
+        """31 Dec 2026: every small event got its own round, one after the other; 44 of 45 in an hour found nothing new."""
+        import threading
+        rounds = []
+        def a_round(argv, root, timeout):
+            rounds.append((time.monotonic(), argv[argv.index('--event-id') + 1]))
+            return 0
+        with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round), \
+             mock.patch.object(alloc, 'ROUND_GAP_S', .6):
+            self.enable()
+            self.drain()
+            for n in range(5):
+                alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
+            self.drain()
+            self.assertEqual(len(rounds), 2, 'five small events, one round')
+            self.assertEqual(rounds[1][1], alloc.event_key(dict(self.payload, tool_use_id='4')), 'the last one is not lost')
+            self.assertGreaterEqual(rounds[1][0] - rounds[0][0], .55)
+        with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=a_round):
+            alloc.trigger_event(dict(self.payload, tool_use_id='small'))  # the gap is three minutes here
+            waiting = threading.Thread(target=self.drain)
+            waiting.start()
+            time.sleep(.2)
+            self.assertEqual(len(rounds), 2, 'it waits for company')
+            asked = time.monotonic()
+            alloc.trigger_event(dict(hook_event_name='UserPromptSubmit', session_id=self.sid, cwd=str(self.root), prompt='what runs now?'))
+            waiting.join(10)
+            self.assertEqual(len(rounds), 3)
+            self.assertLess(rounds[2][0] - asked, 3, 'his question ends the wait')
+
+    def test_a_round_that_failed_is_tried_again_at_its_own_pace(self):
+        with mock.patch.object(alloc, 'start_event_drainer'), mock.patch.object(alloc, 'run_reconcile', side_effect=[75, 0]) as run:
+            self.enable()
+            began = time.monotonic()
+            self.drain()
+            self.assertEqual(run.call_count, 2)
+            self.assertLess(time.monotonic() - began, 10, 'a queue that was busy is no reason to wait three minutes')
+
+    def test_what_cannot_wait_for_the_next_round(self):
+        def urgent(event, **more):
+            (self.directory / 'last-round').touch()
+            alloc.trigger_event({**self.payload, 'hook_event_name': event, 'tool_use_id': os.urandom(4).hex(), **more})
+            return not (self.directory / 'last-round').exists()
+        with mock.patch.object(alloc, 'start_event_drainer'):
+            self.enable()
+            for prompt, now in (('start the next one', True), ('<hc from="t9">[from t9] merge #1234</hc>', True),
+                                ('<hc from="t9">[from t9] done, preserved: the branch is pushed</hc>', True),
+                                ('<task-notification>a helper ended</task-notification>', True),
+                                ('<hc from="t9">[from t9] thanks, noted</hc>', False)):
+                self.assertEqual(urgent('UserPromptSubmit', prompt=prompt), now, prompt)
+            self.assertFalse(urgent('Stop'))
+            self.assertFalse(urgent('PostToolUse'))
+            for command in ('work_queue.py report --status done', 'machine_allocator.py park x'):
+                self.assertTrue(urgent('PostToolUse', tool_input={'cmd': command}), command)
+
+    def test_its_own_round_and_an_ended_chat_are_no_event(self):
         with mock.patch.object(alloc, 'start_event_drainer') as defer:
             self.enable()
             defer.reset_mock()
-            for n in range(5):
-                alloc.trigger_event(dict(self.payload, tool_use_id=str(n)))
-            self.assertEqual(defer.call_count, 1)
             alloc.trigger_event(dict(self.payload, tool_input={'cmd': 'work_queue.py reconcile --json'}))
-            self.assertEqual(defer.call_count, 1)
-            alloc.trigger_event(dict(self.payload, tool_input={'cmd': 'work_queue.py report --status done'}))
-            self.assertEqual(defer.call_count, 2)
             alloc.trigger_event(dict(self.payload, hook_event_name='SessionEnd'))
             alloc.trigger_event(dict(self.payload, hook_event_name='UserPromptSubmit'))
-            self.assertEqual(defer.call_count, 2)
+            defer.assert_not_called()
             self.assertFalse((self.directory / 'subscription').exists())
 
     def test_a_chat_that_goes_on_in_the_same_terminal_keeps_its_subscription(self):
@@ -4677,7 +4725,7 @@ class FleetEventHooks(unittest.TestCase):
                 self.assertFalse((self.directory / 'completed').exists())
                 alloc.atomic_file.write_text(self.directory / 'pending', second, mode=0o600)
             return 0
-        with mock.patch.object(alloc, 'run_reconcile', side_effect=run):
+        with mock.patch.object(alloc, 'run_reconcile', side_effect=run), mock.patch.object(alloc, 'ROUND_GAP_S', 0):
             self.drain()
         self.assertEqual(attempts, [first, first, second])
         self.assertEqual((self.directory / 'completed').read_text(), second)

@@ -2455,6 +2455,29 @@ def test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl):
         check(not dl.stop_notes(root, "s2") and [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge"] == ["12"], "his own words are his order, with no note")
 
 
+def test_what_did_not_go_as_he_ordered_comes_first_and_every_line_comes(dl):
+    """One chat had 11 of these lines with 4,076 characters (31 Dec 2026): more than one message holds, and none of them may end as a number."""
+    orders = [dict(id=f"d{n}") for n in range(11)]
+    said = {"hook_event_name": "SessionStart", "session_id": "s1"}
+    with replaced_fixture(dl) as (fx, _merged, _started), patch.dict(os.environ, AGENT_QUIET_CONTEXT_STATE=str(fx.root / ".context" / "told")):
+        came = []
+        for _ in range(4):
+            shown = {e.get("id") for e in dl.signed_rows(fx.root, ("stop-note-shown",))}
+            notes = [dict(id="n1", line="NOT COUNTED " + "n" * 588)] if "n1" not in shown else []
+            out = io.StringIO()
+            with patch.object(sys, "stdin", io.StringIO(json.dumps(dict(said, cwd=str(fx.root))))), patch.object(dl, "open_prs", return_value=[]), \
+                    patch.object(dl, "retry_unextracted"), patch.object(dl, "drain_intakes"), patch.object(dl, "pair_orders"), \
+                    patch.object(dl, "pickup_orders", return_value=([], None)), patch.object(dl, "finish_class_page"), \
+                    patch.object(dl, "observed_queue", return_value=orders), patch.object(dl, "stop_notes", return_value=notes), \
+                    patch.object(dl, "surface_text", side_effect=lambda rows, **_: rows[0]["id"] + " " + "o" * 590), \
+                    patch.object(dl, "sync_in_background"), contextlib.redirect_stdout(out):
+                dl.main(["refresh"])
+            text = out.getvalue()
+            came.append([line[:3] for line in json.loads(text)["hookSpecificOutput"]["additionalContext"].splitlines()] if text else [])
+        check(came[0][0] == "NOT" and len(came[0]) == 6, f"the first message: {came}")
+        check(sorted(sum(came, [])) == sorted(["NOT", *(d["id"] + " " if len(d["id"]) == 2 else d["id"] for d in orders)]), f"a line lost or twice: {came}")
+
+
 def test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl):
     """Until 30 Dec 2026 a word he typed into a delegated worker's own chat reached nobody else. Agents write there too: no merge comes of it."""
     import human_record
@@ -3146,6 +3169,7 @@ def main() -> int:
     test_an_order_nobody_holds_reaches_the_lead_and_is_tried_again(dl)
     test_a_pasted_line_that_does_not_count_is_said_in_the_chat(dl)
     test_his_words_in_a_workers_chat_reach_its_parent_and_order_nothing(dl)
+    test_what_did_not_go_as_he_ordered_comes_first_and_every_line_comes(dl)
     test_a_merge_closes_the_prs_it_replaced(dl)
     test_one_bad_number_stops_no_other_close(dl)
     test_a_workers_merge_is_closed_from_home(dl)
