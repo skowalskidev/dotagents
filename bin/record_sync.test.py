@@ -628,6 +628,9 @@ class Sync(base.Real):
 
     def test_what_one_program_asked_for_all_nobody_asks_again_and_only_an_answer_counts(self):
         """31 Dec 2026: 390 questions an hour for new messages, each in a connection of its own, and none had one."""
+        for i in range(3):
+            self.opened("one", f"p{i}", owner="t17")
+        self.run_on("one")
         self.filled("two")
         root = self.sides["two"]
         with self.reading("two") as here, mock.patch.object(rs, "CALM_S", 20), mock.patch.object(rs, "WAIT", False):

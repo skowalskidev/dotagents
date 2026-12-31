@@ -425,6 +425,7 @@ def looked(profile, stores):
     return None
 
 
+@db.one_line()
 def run(profile, stores=STORES, as_it_is=False):
     """{store: (sent, taken from others, conflicts)}. One pass at a time; a second caller waits, so its own change goes too."""
     login, here, out, faults = db.login_for(profile, "hook"), records.me(), {}, []
