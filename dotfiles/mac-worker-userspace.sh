@@ -46,11 +46,28 @@ has uv || { get astral-sh/uv latest 'uv-aarch64-apple-darwin\.tar\.gz'; put uv; 
 has psql || {  # the shared work database is asked through it (references/config-database.md); Postgres.app's runs from any folder
   get PostgresApp/PostgresApp v3.0 'Postgres-3\.0-19\.dmg'; v="$(ls -d x/Postgres.app/Contents/Versions/[0-9]*)"; mkdir -p "$O/psql/bin" "$O/psql/lib"
   cp "$v/bin/psql" "$O/psql/bin/"; cp "$v"/lib/{libpq.5,libssl.3,libcrypto.3}.dylib "$O/psql/lib/"; hdiutil detach -quiet x; ln -sfn "$O/psql/bin/psql" "$B/psql"; }
-has colima || {  # containers without an administrator: a small Linux on Apple's own virtualization. bin/local-capacity.py starts it for a stack and stops it after
+has colima || {  # containers without an administrator: a small Linux on Apple's own virtualization. docker_vm in bin/local-capacity.py starts and stops it
   get lima-vm/lima v2.3.2 'lima-2\.3\.2-Darwin-arm64\.tar\.gz'; rm -rf "$O/lima"; mv x "$O/lima"; for b in lima limactl; do ln -sfn "$O/lima/bin/$b" "$B/$b"; done
   get abiosoft/colima v0.10.3 'colima-Darwin-arm64'; install -m 755 x/colima-Darwin-arm64 "$B/colima"; }
-has docker || { d=docker-29.10.2.tgz u=https://download.docker.com/mac/static/stable/aarch64; curl -fsSL --retry 3 "$u/$d" -o "$d"
-  curl -fsSL "$u/$d.sha256" | shasum -a 256 -c - >/dev/null; tar -xzf "$d"; install -m 755 docker/docker "$B/docker"; }
+mkdir -p "$HOME/.colima/_lima/_config"; cat > "$HOME/.colima/_lima/_config/override.yaml" <<'EOF'
+# Lima asks these rules before Colima's own, which open every port published on 0.0.0.0, and the machine's DNS, to the network. A stack's
+# database has a well-known password, so a port of ours answers on this Mac only (references/remote-machine-setup.md § 7, row 7d).
+portForwards:
+- {guestIP: 127.0.0.1, guestPort: 53, proto: any, ignore: true}
+- {guestIP: 0.0.0.0, proto: any, hostIP: 127.0.0.1}
+EOF
+[ -x "$O/docker/docker" ] || { d=docker-29.10.2.tgz u=https://download.docker.com/mac/static/stable/aarch64; curl -fsSL --retry 3 "$u/$d" -o "$d"
+  curl -fsSL "$u/$d.sha256" | shasum -a 256 -c - >/dev/null; rm -rf "$O/docker"; tar -xzf "$d" -C "$O"; }
+rm -f "$B/docker"; { printf '#!/bin/sh\nH="%s"\n' "$HOME"; cat <<'EOF'
+# Docker's own client. A command that needs the engine starts the virtual machine first, so a project's script finds it running. A look
+# (docker ps, docker info --format ...) starts nothing. Who stops it: docker_vm in ~/.agents/bin/local-capacity.py.
+# H is the real home: a test that runs with another HOME reaches the same engine, and never starts a second one there.
+D="$H/.local/opt/docker/docker"; export DOCKER_HOST="${DOCKER_HOST:-unix://$H/.colima/default/docker.sock}"
+case "$1 $#" in "info 1"|run\ *|build\ *|pull\ *|start\ *|create\ *|compose\ *)
+  "$D" info >/dev/null 2>&1 || HOME="$H" python3 "${AGENT_HOME:-$H/.agents}/bin/local-capacity.py" docker-up >&2 || exit 1 ;; esac
+exec "$D" "$@"
+EOF
+} > "$B/docker"; chmod 755 "$B/docker"
 deno_pin="$(pin .dvmrc)"
 if ! has deno || { [ -n "$deno_pin" ] && [ "$(deno --version | awk 'NR==1{print $2}')" != "$deno_pin" ]; }; then
   get denoland/deno "${deno_pin:+v}${deno_pin:-latest}" 'deno-aarch64-apple-darwin\.zip'; put deno
