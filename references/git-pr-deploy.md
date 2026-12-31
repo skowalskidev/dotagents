@@ -495,9 +495,9 @@ never re-runs the Deep tier.
 **DO turn on auto-merge in the same step as the last push, before the checks are through, and stop merging main again.** The words every
 agent gets are `merge_step` in `bin/decision_ledger.py`; no other place writes them again. GitHub queues the PR when its checks are green
 ([GitHub, Merging with a merge queue](https://docs.github.com/en/pull-requests/collaborating-with-pull-requests/incorporating-changes-from-a-pull-request/merging-a-pull-request-with-a-merge-queue)):
-35 of 35 of ours went in by themselves. A later push keeps auto-merge on, a red check keeps the PR out, and a drop from the queue ends it, so
-turn it on again after the repair. The queue tests the PR against the current main itself.
-A later main move is no reason to remerge; a queue ejection for a real conflict or failing check is.
+35 of 35 of ours went in by themselves. A later push keeps it on, so a product change nobody looked at would go in too: turn it off before that
+push and on again when the stages the change touches have run (main brought in, or a repaired test, needs none of this). A drop from the queue
+ends it too: on again after the repair. The queue tests against the current main itself, so only its conflict or red check is a reason to remerge.
 The landing gate's plan-ID row reads N/A for a merge-ordered PR that cites no frozen plan
 (`obligations.product_plan_waiver`), so no supervisor capture holds it.
 It reads N/A too for a PR nobody made a plan for (`obligations.product_unplanned`).
