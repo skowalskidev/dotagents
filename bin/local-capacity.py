@@ -773,6 +773,21 @@ def pid_start(pid):
     return "UTC " + result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
 
 
+PS_BLOCKED = ("this sandbox starts no /bin/ps, so the owner's process can't be read. Run the same command outside the sandbox "
+              "(Codex: ask the automatic reviewer for it); nothing else is wrong and no lock is held")
+
+
+def ps_blocked():
+    """Codex's sandbox on a Mac refuses /bin/ps, a setuid program (31 Dec 2026, the shared Mac mini: a live owner read as not running)."""
+    try:
+        subprocess.run(["/bin/ps", "-p", "1"], capture_output=True, timeout=3, check=False)
+    except PermissionError:
+        return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
 def same_start(pid, recorded):
     """Whether `pid` is still the process a lease names; None when it ended or cannot be read. Until 30 Dec 2026 a lease held
     the local time of the shell that wrote it."""
@@ -2494,7 +2509,7 @@ def _acquire(root, owner, pid, simulator, child_pending=False, allow_bridge=Fals
                     if not lease and not ((second_slot_only or reserve_native) and name == LEASE_SLOT))
         start = pid_start(pid)
         if not start:
-            raise GateError("owner PID is not running or cannot be identified")
+            raise GateError(PS_BLOCKED if ps_blocked() else "owner PID is not running or cannot be identified")
         other_sims = {lease["simulator"] for lease in held if lease["simulator"]}
         observed = observe_booted()
         if simulator:

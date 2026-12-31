@@ -267,6 +267,13 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate, "pid_start", return_value=None):
             self.assertIsNone(gate.same_start(1, mine), "a process that cannot be read is unknown, not reused")
 
+    def test_a_sandbox_without_ps_is_named_and_not_called_a_dead_owner(self):
+        for refused, says in ((PermissionError(1, "Operation not permitted"), "outside the sandbox"), (None, "not running")):
+            with mock.patch.object(gate, "pid_start", return_value=None), mock.patch.object(gate.subprocess, "run", side_effect=refused), \
+                    self.assertRaisesRegex(gate.GateError, says):
+                gate.acquire(self.root, "mine", os.getpid(), None)
+            self.assertIsNone(gate.read_state(self.root), "a refused start holds a lock")
+
     def test_pid_reuse_is_visible(self):
         gate.acquire(self.root, "mine", os.getpid(), None)
         lease = gate.read_state(self.root)
