@@ -107,7 +107,7 @@ LOG_OUTCOMES = [  # part, log, failure text, failures allowed in 24 h or `hours`
      "outcome": "the queue reads the open PRs, so a finished row can leave it"},
     {"part": "bin/session-reaper.py relay-lost", "log": REPO / "state/session-reaper/relay-lost.log", "max": 0, "fail": re.compile(r"Error: "),
      "outcome": "a message between agents that waits is handed over"},
-    {"part": "bin/ask_audit.py pass", "log": REPO / "state" / "fleet-pass.log", "max": 20, "hours": 1,  # a pass starts about every 15 s
+    {"part": "bin/ask_audit.py pass", "log": REPO / "state" / "fleet-pass.log", "max": 20, "hours": 2,  # 12 passes an hour, and up to 25 more with events
      "fail": re.compile(r"priorities: |typed watch: |Error\b"), "outcome": "what he types stands on the list within a minute"},
 ]
 COMMANDS = [("bin/kpi.py", ["units", "--days", "1"]), ("bin/outcome_verification.py", ["status"]),

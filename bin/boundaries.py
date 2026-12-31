@@ -122,11 +122,46 @@ def _origins(places):
     from concurrent.futures import ThreadPoolExecutor
     named = [_shared_config(Path(place)) or str(place) for place in places]
     asked, pool = dict(zip(named, places)), ThreadPoolExecutor(8)
+    plain = bool(asked) and not _rewritten()
     try:
-        got = dict(zip(asked, pool.map(origin, asked.values())))
+        got = dict(zip(asked, pool.map(lambda place: plain and _plain_origin(Path(place)) or origin(place), asked.values())))
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     return [got[name] for name in named]
+
+
+def _rewritten():
+    """Whether a setting of this user, system or environment can make git name another origin than a clone's own config does. git says it."""
+    if {'GIT_DIR', 'GIT_COMMON_DIR', 'GIT_CONFIG'} & os.environ.keys():
+        return True
+    try:
+        r = subprocess.run(['git', '-C', '/', 'config', '--get-regexp', r'^(url|include|includeif|remote)\.'], capture_output=True, timeout=ORIGIN_S)
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return r.returncode != 1 or bool(r.stdout)  # 1 and no word: there is none
+
+
+def _plain_origin(place):
+    """The origin as this clone's config says it, or '' where git has to be asked: no remote, a worktree, another user's folder, anything that is
+    broken, changes an address or is not written the plain way. About 30 programs a minute each started git for 19 clones (31 Dec 2026)."""
+    git = place / '.git'
+    try:
+        if not git.is_dir() or (git / 'config.worktree').exists() or {p.stat().st_uid for p in (place, git, git / 'config')} != {os.geteuid()}:
+            return ''
+        if not ((git / 'objects').is_dir() and (git / 'refs').is_dir() and re.match(r'ref: refs/|[0-9a-f]{40}', (git / 'HEAD').read_text())):
+            return ''
+        text = (git / 'config').read_text()
+    except (OSError, ValueError):
+        return ''
+    line = re.compile(r'\s*(?:[#;].*|\[[\w.-]+(?: "[^"\\]*")?\]|[A-Za-z][\w-]*(?:\s*=[^"\\\[]*)?)?\s*')
+    changes = r'insteadof|include|repositoryformatversion\s*=\s*[^0\s]|extensions(?!\]\s*worktreeConfig = (?:true|false)\s*(?:\[|\Z))'
+    if (re.search(changes, text, re.I) or not all(map(line.fullmatch, text.split('\n')))
+            or len(re.findall(r'^\s*\[\s*remote\b.*origin', text, re.I | re.M)) != 1):
+        return ''
+    part = re.search(r'^\s*\[remote "origin"\]\s*\n([^\[]*)', text, re.M)
+    urls = part and re.findall(r'^\s*url\b\s*(.*?)\s*$', part[1], re.I | re.M)
+    url = urls and len(urls) == 1 and re.fullmatch(r'=\s*([^\s"\\;#]+)', urls[0])
+    return url[1] if url else ''
 
 
 def _shared_config(folder):

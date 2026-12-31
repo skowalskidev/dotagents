@@ -523,7 +523,7 @@ resumed session keeps the model it was saved on unless `--model` is passed (http
   model family, effort. The first line counts what was verified and names each machine or terminal that was not.
   Reports stay in `state/quota/restart-reports/`.
 - **The five-minute observer** ends with the Orchestrator's old session, so the driver stops the leftover, re-arms it as
-  that terminal and waits up to 150 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
+  that terminal and waits up to 240 s for a new reading; without one the row is `CHECK`. `rotate` does the same.
 - Codex terminals are listed and left running, by `restart-all` and by itself: their current model and approval mode cannot
   be read. `session_rotate.py rotate` restarts a shell-hosted one. A terminal with typed text in its prompt box is left
   running and named, by hand too.
