@@ -15,6 +15,7 @@ import contextlib
 import datetime as dt
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -206,6 +207,19 @@ class DefaultBranchNeedsHisWord(unittest.TestCase):
             code, said = self.check("--pr", "7")
         self.assertEqual(code, 0)
         self.assertIn("does not hold his words", said)
+
+    def test_a_worktree_folder_that_is_gone_still_refuses(self):
+        gone = self.repo.root.parent / "gone"
+        self.repo.run("worktree", "add", "-q", "--detach", str(gone))
+        shutil.rmtree(gone)
+        code, said = self.check("--pr", "7")
+        self.assertEqual(code, 1, said)
+
+    def test_a_failed_look_for_standing_leave_is_said_and_refuses(self):
+        with patch.object(refresh_merges, "standing", side_effect=OSError("no answer")):
+            code, said = self.check("--pr", "7")
+        self.assertEqual(code, 1, said)
+        self.assertIn("could not be read", said)
 
     def test_code_on_main_this_work_needs_may_come_in(self):
         self.assertEqual(self.check("--needs", "helper.txt")[0], 0)
