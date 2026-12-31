@@ -4760,8 +4760,6 @@ def prepare_reconcile(args):
         shared['prs'] = ahead.submit(open_prs, root, timeout=PR_READ_S, fresh=True)
     seen = ahead.submit(read_folders, terms, now_ts())   # who holds which branch, for the holds and the start
     ahead.shutdown(wait=False)
-    rows, workers = alloc.read_parked(), read_workers()
-    bound = bind_live_owners(rows, terms, now_ts())
     ledger = obligations._ledger_text(root)
     obligation_rows, _ = obligations.collect(root, ledger, args.session)
     prs = None if unknown else shared['prs'].result()
@@ -4771,7 +4769,8 @@ def prepare_reconcile(args):
     if (prs is not None and hasattr(args, 'check_snapshot') and 'WORK_QUEUE_PRS' not in os.environ):
         args.check_snapshot[:] = prs
     notes = [unknown] if unknown else [PR_UNREAD] if prs is None else []
-    notes += bound
+    rows, workers = alloc.read_parked(), read_workers()   # after the wait: what is written back is as young as can be
+    notes += bind_live_owners(rows, terms, now_ts())
     if not stop and not shared.get('settled'):
         rows, settled = settle_rows(rows, root, hc_state, prs, {str(o['id']): o for o in obligation_rows}, now_ts())
         shared['settled'] = True
