@@ -229,22 +229,32 @@ drops a commit authored by another session, broke the rule.
 
 ## CI runs on the finished build
 
-The goal: Simon is shown a tested thing, and no run is paid for that proves nothing new.
+The goal: Simon is shown a tested thing, no run is paid for that proves nothing new, and no work is redone because main moved.
+
+Simon's words, 2026-12-31: "you're wasting work when you resolve conflicts with [main] for things that I don't want to merge it or
+haven't given you the word to merge yet, because [main] will keep on updating and there will always incessantly be conflicts with [main].
+So fix the config, not to do redundant work and, you know, catch up with [main] on when I tell you to merge them, right? Not before.
+Otherwise, you'll keep doing redemption work." And 2026-12-27: "told you not to keep up to date because that happens at
+merge time".
 
 - **During the build** the PR stays a draft. Push each finished commit for review (`rules/process.md`); start no run just to see what CI says.
-- **The build is finished** when every review and fix round is done, a Deep change's discovery rounds included
-  (`references/testing-strategy.md` § Deep-tier discovery rounds). Then main goes in once, the gate list passes locally in one pass on that
-  head (same file, § Defects first), and its last commit gets one full GitHub run: the repo's own run for a draft, and `gh pr ready <n>` only where a draft has none. For whole test, type and build rows that run is
-  the pass (25 Dec 2026: the same tests ran on both sides). A red run is repaired and run again; so is a fix that a review
-  asks for later, with main in it where the run refuses an older one. **Ready and green from this run is not his word: a product PR waits for his `merge #N`.**
-- **While it waits for him, green,** main isn't joined in and nothing runs to keep it fresh. His words, 2026-12-27: "told you not to keep up
-  to date because that happens at merge time".
-- **After his merge word** main goes in once more, with its run: that is merge prep. The local pass on that head (scoped when only main came
-  in) precedes a merge-queue enqueue, a `gh pr merge` and a deploy.
+- **The build is finished** when every review and fix round is done (`references/testing-strategy.md` § Deep-tier discovery rounds). The gate
+  list then passes locally in one pass on that head, on the base it was built on, and its last commit gets one full GitHub run: the draft's own
+  run, else `gh pr ready <n>`. For whole test, type and build rows that run is the pass. A red run, or a later review fix, runs again. **Ready
+  and green is not his word: a product PR waits for his `merge #N`.**
+- **Before his merge word main stays out,** for a run, a conflict, a migration number or BEHIND alike, and main moving starts no new pictures,
+  test run or review. Only a named stack parent the child needs, and code on main this PR's own work needs, come in. Check assembly with
+  `git merge-tree --write-tree --name-only origin/<default> HEAD`, which writes nothing. A conflicting PR gets its GitHub run after his word:
+  hand it back as "ready, tested here, joins on your word".
+- **Until a repo's run on a draft takes the branch's own base:** where it refuses a branch without main's newest commit, the suites run on
+  the branch as it stands, on a machine with room (`bin/run_there.py`), never on a join, and where a GitHub run is needed and nothing
+  conflicts, `gh pr ready <n>` starts it once the build is finished.
+- **After his merge word** main goes in once, with its migrations renumbered and its run. "Merge it when X" is his word once X is true. The
+  local pass on that head (scoped when only main came in) precedes an enqueue, a merge and a deploy. A merge that stands without his word
+  (the config and repos kept like it, monitoring-only, a bot's PR, a standing order) takes its join as a step of that merge.
 
-A repo with no CI workflow has no CI to start: its recorded local gate list on the final head stands in
-(`references/testing-strategy.md` § Defects first, `note gatelist`).
-TEST: the PR he is shown is green on its last commit, and no join or run lies between that run and his merge word.
+No CI workflow: the recorded local gate list on the final head stands in (`references/testing-strategy.md` § Defects first, `note gatelist`).
+TEST: the PR he is shown is tested on its last commit, and before his word its branch took no join of main but for code its own work needs.
 
 DO distinguish a started run from completed validation: a draft's green PR-metadata job never proves
 its code checks ran. Use `pr-ci-wait.py --sha <head>` and name required validation jobs with
@@ -280,42 +290,20 @@ TEST: each red CI run is followed by one push that fixes every job it failed, ma
 gate-list pass (the fix for a first CI run that failed on a secret-scan false positive on a test
 fixture token and an i18n coverage gate the base had added, both with local commands).
 
-**DO merge the base into an open PR once when its build is finished, after every review and fix round has
-converged** (zero BLOCKING findings and the stage evidence written), and once more after his merge word. Each time renumber its migrations and
-run CI and the stage receipts on that one head. A base that moves mid-review is no reason to merge:
-each merge is a new head, so it resets every stage receipt and the CI run, and the next base move
-makes it stale again. Apply a needed stacked dependency through its named parent head. A conflict in the PR’s own files is no reason either. Outside these two merges, check the assembly with a trial merge that
-writes nothing (`git merge-tree --write-tree --name-only origin/<default> HEAD`); a BEHIND merge state,
-a SessionStart "N behind" note or a migration number below the base's newest is never a reason to
-merge (renumber migrations only in one of the two merges).
-NUMBER: one base merge per PR per merge prep. The finished build has had its own. After one completed remerge pass over a migration
-batch, hand back "merge in order now" with the PR order and the heads checked. Hold further remerge
-passes until Simon merges that batch or explicitly requests another pass. A new main migration alone
-never restarts the batch, even when its ordering manifest conflicts again; report that changed fact
-without claiming the old heads still merge cleanly. Resume for a new regression or needed code change
-with its evidence, then check only the affected PRs.
-TEST: a second main migration after the hand-back produces no automatic remerge dispatch (the fix for
-an hourly migration change invalidating every prepared PR before the previous batch was merged).
-TEST: no PR in a run has a base merge between two review rounds solely because main moved (the fix for a two-PR stack whose base, 13 merges in a day with 6 new migrations, was merged
-in four times mid-review, each time renumbering migrations and rerunning all nine stages and CI on a
-PR whose own diff had not changed).
-
 ### Refresh a PR branch only for a reason
 
 Simon's words, 2026-12-10: "there is a disgusting amount of update merges for no good reason, I think. And I think it's just
 redundant".
 
-**DO merge main into the finished build once (§ CI runs on the finished build), and once more at the final preparation step for
-Simon’s merge order or the named finish-line flow.**
-For stacked work, integrate the named parent head when the child requires it. DIRTY, BEHIND and a failed
+**The default branch goes in as § CI runs on the finished build says; a stack's named parent head when the child requires it.** DIRTY, BEHIND and a failed
 Select work check reporting only “main is not an ancestor” start no refresh, refill or worker nudge.
-Keep “needs main merge at merge time” in status. Inspect unknown failures without merging main;
+Status says “joins on your word”. Inspect unknown failures without merging main;
 repair genuine code, permission or CI defects under the existing workflow. The merge queue builds and tests
 the real merge result itself ([GitHub, Managing a merge queue](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)),
 and git's own workflow guide forbids merging upstream into a topic "habitually"
 ([gitworkflows](https://git-scm.com/docs/gitworkflows)).
-**DO run `python3 ~/.agents/bin/refresh_merges.py check <source>` before every such merge** and skip
-the merge when it prints REFUSE. When a parent moves several times, merge it once, at the point the
+**DO run `python3 ~/.agents/bin/refresh_merges.py check --pr <N> <source>` before every merge into a PR branch** and skip
+the merge when it prints REFUSE (`--needs <path>` for code on main this PR's work needs). When a parent moves several times, merge it once, at the point the
 child needs it, never once per parent push; once a child targets the default branch, it stops taking
 its old parent’s updates unless the child still requires an identified dependency.
 **DON'T fold churn by rebasing or force-pushing a pushed branch** (§ Force-pushing a shared PR branch).
@@ -378,7 +366,7 @@ Applies once a push is authorized (Simon asked, or a `sk:ship-*` flow that pushe
 --sha <pushed sha> --require <job>`**, in the background with its default 50-minute timeout. Expect
 exit 0 and one `PASSED <sha>: N checks (...)` line. Name for `--require` a required job with no
 `needs:` that starts at push time (e.g. `preflight`), so a fast side workflow cannot pass the wait early.
-**DO act on its exit code before anything else:** 3 (`CONFLICTING`) records “needs main merge at merge time”; for a finished build or under final merge prep, merge the base once and verify the new head;
+**DO act on its exit code before anything else:** 3 (`CONFLICTING`) records “joins on your word”; with his merge word, merge the base once and verify the new head;
 4 (no run for the sha in 10 minutes) means read the printed merge state and the workflow triggers;
 1 means read every failed job's log at once (§ above); 5 means wait on the new head.
 **DON'T write an ad-hoc `gh pr checks` or `gh run list` loop, and DON'T `gh run rerun`, `gh run cancel`
@@ -1671,8 +1659,8 @@ Simon's word", so the feature sat off for an hour until he asked twice).
 `bin/obligations.py` (source `after-merge`), with the after-merge Sub-orchestrator as owner, a due time
 4 h after the merge and one proof that closes it** (24 Dec 2026: five orders were called done at the
 merge with a step left). A further step is a part of his sentence that asks for an act ("merge and tell
-X", "merge, 25%"), or a numbered Deploy TLDR step that is not the merge and not ticked, in a PR he
-ordered merged or wrote. Its Smoke lines and watch stay on the merged PR's `product` row.
+X", "merge, 25%"), or a numbered Deploy TLDR step that is not the merge, not ticked and no note on how to
+undo ("To roll back ...", "If ..., revert ..."), in a PR he ordered merged or wrote. Its Smoke lines and watch stay on the merged PR's `product` row.
 **DO close a step with `obligations.py close <id> --evidence <its proof>`;** "merged" closes none, and a
 message in his name still needs its own yes.
 What falls due goes to that role in one message (`agent_roles.py send sub-orchestrator --area
@@ -1823,6 +1811,7 @@ before reporting done.** "Merged" is not "live".
    Record it, or the PR stays open: `python3 ~/.agents/bin/obligations.py product-smoke <PR> --result
    pass|fail --evidence "<what was read on production and what it showed>"`, run in the project's checkout.
    With several Smoke lines name the ones this reading covers (`--line 1 2`): the check closes when every line has a pass.
+   A merge of docs, tests or CI only, with no Smoke line, closes by itself once its deploy succeeded; a `pass` with its green run is kept.
    The row stands on the machine that recorded the merge: a worker elsewhere reports what it read and saw, and its parent records it.
    A row exists for our own merged PRs, whoever pressed merge, and for merges he ordered; another author's own PR is theirs.
    The five-minute check reads each merged PR's deploy run and its Deploy TLDR `Smoke:` lines, and reports a

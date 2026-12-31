@@ -238,7 +238,11 @@ def parse(text):
         elif c == "#" and not inword:
             j = text.find("\n", i)
             i = (n if j == -1 else j) - 1
-        elif c == "<" and nxt == "<" and text[i + 2:i + 3] != "<":
+        elif text.startswith("<<<", i):  # a here-string: its word follows as the target, and the next line is a command
+            buf.append("<<<")
+            inword = True
+            i += 2
+        elif c == "<" and nxt == "<":
             m = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z0-9_]+)\1").match(text, i)
             if m:
                 heredocs.append(m.group(2))
