@@ -1317,8 +1317,9 @@ def test_a_failing_range_reverts_only_the_landing_that_first_fails():
 
 
 def test_an_undo_reads_main_as_it_stands_now_first():
-    """A repair can land while the full run and the search for the culprit go on: then nothing is undone. Red there too: undone as before."""
-    for repaired in (True, False):
+    """A repair can land while the full run and the search for the culprit go on: then nothing is undone. Red there too: undone as before.
+    A run that began with older rules than the live file has leaves both answers to that file; one that can't answer undoes nothing."""
+    for repaired, live in ((True, ""), (False, ""), (True, "today's"), (False, "today's"), (False, "can't answer")):
         with tempfile.TemporaryDirectory() as tmp:
             repo, calls = Repo(tmp), Path(tmp) / "calls"
             shas = _land_three(repo, tmp, calls, ("one", "two"), ("one.txt", "breaks.txt"), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
@@ -1332,8 +1333,21 @@ def test_an_undo_reads_main_as_it_stands_now_first():
             git(repo.config, "commit", "-q", "-m", "fix: the next landing", "-m", FIXTURE_BODY)
             git(repo.config, "push", "-q", "origin", "HEAD:main")
             tip = repo.origin_main()
-            r = repo.run(repo.config, "--post-merge-pending", "--from-marshal", STUB_SUITE_CALLS=str(calls), STUB_SUITE_FAIL_IF_FILE="breaks.txt")
+            command = repo.command(repo.config, "--post-merge-pending", "--from-marshal")
+            if live:  # the run holds the rules it began with, and those judge nothing any more
+                command = [a.replace("spec.loader.exec_module(m)", "spec.loader.exec_module(m);m.judge=None") for a in command]
+                (repo.config / "bin").mkdir(exist_ok=True)
+                (repo.config / "bin" / SCRIPT.name).write_text("raise SystemExit(2)\n" if live == "can't answer" else (
+                    f"import runpy, sys\nsys.path.insert(0, {str(SCRIPT.parent)!r})\nsys.argv[0] = {str(SCRIPT)!r}\n"
+                    f"runpy.run_path({str(SCRIPT)!r}, run_name='__main__')\n"))
+            r = subprocess.run(command, capture_output=True, text=True,
+                               env=repo.env(STUB_SUITE_CALLS=str(calls), STUB_SUITE_FAIL_IF_FILE="breaks.txt"))
             out, rows, files = r.stdout + r.stderr, _rows(repo), git(repo.origin, "ls-tree", "--name-only", "main").split()
+            if live == "can't answer":
+                check(r.returncode == 75 and not rows and repo.origin_main() == tip and [p["sha"] for p in mod.read_pending(str(repo.config))] == shas,
+                      f"undone or dropped without an answer: {r.returncode} {rows} {out!r}")
+                continue
+            check(("the rules changed" in out) == bool(live), f"{live}: {out!r}")
             check(len(rows) == 1 and rows[0]["range"] == shas and mod.read_pending(str(repo.config)) == [], f"{repaired}: {rows} {out!r}")
             if repaired:
                 check(repo.origin_main() == tip and rows[0]["result"] == "repaired" and rows[0]["failing"] == ["stub-criterion"]
