@@ -204,7 +204,7 @@ DO use `connector_registry.py catalog --cwd <workspace>` (or `--json`) for the c
 catalog, including routes serving other projects and common tools. The private generated file is
 `state/connector-catalog/<boundary>.json` under the identity overlay's home, mode 600. It is refreshed
 from the registry on every catalog read, resolver invocation, registry edit and automatic outcome.
-SessionStart, SubagentStart, Codex context and `worker_launch.py` compose the same owner. Work metadata
+A start (SessionStart, SubagentStart, Codex context) and a worker's brief carry one line naming `resolve`, not the list. Work metadata
 also travels over the existing SSH sync after a config landing and before a remote worker starts.
 No personal catalog, key value, secret path, arbitrary auth text or executable recipe is exported.
 DO distinguish locally declared routes from source-host routes: declaration still needs a live tool,

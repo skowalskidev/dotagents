@@ -14,10 +14,6 @@
 #   reporting threshold. No shared receipt here proves their task ended, so retain them and let the
 #   task owner apply its recorded lifecycle checks. Never infer abandonment from CPU or log age.
 #
-# The SessionStart hook
-# `hooks/orphan-worker-sweep.sh` only ever REPORTS candidates (calls this script with --list) and
-# never signals anything — see that file's header for why.
-#
 # Detection — (a) is required for EVERY candidate; (b)/(c) then split by class:
 #   (a) PPID == 1 — its parent died and it reparented to launchd/init. This excludes workers with a
 #       live parent, but does not prove the task ended or that a successor has not adopted it.
@@ -56,7 +52,7 @@
 # Usage:
 #   kill-orphan-workers.sh            # detect + kill (the default; this is the point of the script)
 #   kill-orphan-workers.sh --dry-run  # detect + print the family that would be killed; kill nothing
-#   kill-orphan-workers.sh --list     # detect only, print safe candidate metadata (used by the SessionStart hook)
+#   kill-orphan-workers.sh --list     # detect only, print safe candidate metadata
 #   kill-orphan-workers.sh --help
 # -f (noglob) is deliberate and load-bearing: this script repeatedly word-splits unquoted
 # variables built from `ps`/`pgrep` output (pids, and once a raw command line) for portability
