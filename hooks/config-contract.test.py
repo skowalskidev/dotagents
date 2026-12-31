@@ -3242,7 +3242,7 @@ def check_session_state_parts_pass_their_own_tests() -> None:
     check(shown == ["$HOME/.agents/hooks/link-display.sh"], "MessageDisplay completes forgotten links and does nothing else.")
     for name in ("bin/transcript_index.test.py", "bin/human_record.test.py", "bin/supervisor.test.py",
                  "bin/wait_beacon.test.py", "bin/ask_watch.test.py", "bin/atomic_file.test.py",
-                 "bin/noticed.test.py", "bin/asked_questions.test.py", "bin/overview.test.py", "bin/priorities.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
+                 "bin/noticed.test.py", "bin/asked_questions.test.py", "bin/daily_list.test.py", "bin/overview.test.py", "bin/priorities.test.py", "hooks/session-identity.test.py", "bin/tab_resume.test.py",
                  "bin/scenario_preconditions.test.py", "hooks/link-display.test.py"):
         result = run(["/usr/bin/python3", str(ROOT / name)], timeout=max(300, RUN_TIMEOUT_S))
         check(result.returncode == 0, f"{name} failed:\n" + result.stdout[-1500:] + result.stderr[-800:])
