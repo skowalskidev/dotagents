@@ -30,6 +30,7 @@ from pathlib import Path
 import re
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -481,8 +482,11 @@ def opens(key, agent=()):
 
 def opens_after_a_restart(key):
     """The same in an agent of its own, which holds nothing, as after a restart, and ends with this question."""
-    with tempfile.TemporaryDirectory(prefix="keys-", ignore_cleanup_errors=True) as folder:
+    folder = tempfile.mkdtemp(prefix="keys-")
+    try:
         return opens(key, ("/usr/bin/ssh-agent", "-a", f"{folder}/agent"))
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)  # the agent takes its own socket away in the same moment
 
 
 def verdict(files, ahead=False):
