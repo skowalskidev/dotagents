@@ -2757,6 +2757,12 @@ class SetupBeforeWork(unittest.TestCase):
         self.assertEqual(alloc.missing_rows(full_table()), [])
         self.assertTrue({'1', '4b', '7e', '7f'} <= set(alloc.verify_rows()), 'the page is read')
 
+    def test_only_a_check_that_the_page_calls_optional_may_stay_open(self):
+        """31 Dec 2026: test payments need a person's keys; a machine without them is ready, one without its database is not."""
+        rows = '| Row | Verdict | Evidence |\n|---|---|---|\n| 7e database | NOT DONE | |\n| 7h test payments | NOT DONE | no keys |\n'
+        self.assertEqual([r[:13] for r in alloc.failing_rows(rows)], ['| 7e database'])
+        self.assertEqual(len(alloc.failing_rows(rows.replace('7h test payments | NOT DONE', '7h test payments | FAIL'))), 2)
+
     def test_all_pass_table_has_no_failing_rows(self):
         table = '| Row | Verdict | Evidence |\n|---|---|---|\n| 1 | PASS | a |\n| 2 | PASS | b |\n'
         self.assertEqual(alloc.failing_rows(table), [])

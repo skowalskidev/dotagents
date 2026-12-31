@@ -145,6 +145,25 @@ class Sitting(unittest.TestCase):
             self.assertEqual(on.signin("box", "acme", "Acme/app"), 0)
         self.assertEqual(said.getvalue().count("Already done."), 4)
 
+    def test_test_payments_are_optional_and_no_key_is_read_back(self):
+        """31 Dec 2026: a wish of one line in the human's one sitting, never a second round and never a reason for an open step."""
+        keys, said, ran = [], io.StringIO(), []
+
+        def run(argv, **more):
+            ran.append(argv)
+            return subprocess.CompletedProcess(argv, 0, f"{len(keys)}\n", "")
+        for typed, word in ((0, "Left out."), (2, "Done."), (0, "Done.")):
+            with mock.patch.object(on, "facts_of", return_value=MAC), mock.patch.object(on.machine_allocator, "ssh_argv", return_value=["ssh", "box"]), \
+                    mock.patch.object(on.subprocess, "run", side_effect=lambda argv, **more: (keys.extend("k" * typed) if "--on" in argv else None, run(argv, **more))[1]), \
+                    mock.patch.object(on, "open_page") as page, contextlib.redirect_stdout(said), \
+                    mock.patch.object(on.boundaries, "profiles", return_value={"acme": {"label": "Acme", "class": "work", "emails": ["you@work.example"]}}):
+                self.assertEqual(on.signin("box", "acme", "Acme/app", "~/work/shop/.env"), 0)
+            self.assertTrue(said.getvalue().split("Test payments\n")[-1].count(word), said.getvalue())
+        self.assertFalse(page.called, "both keys are there: nothing is asked again")
+        looks = [a[-1] for a in ran if "grep" in a[-1]]
+        self.assertTrue(looks and all(x.startswith("grep -cE ") and x.endswith('"$HOME"/work/shop/.env') for x in looks), looks)
+        self.assertEqual([a[-7:] for a in ran if "--on" in a][0], ["--on", "box", "~/work/shop/.env", *on.PAY][-7:])
+
     def test_the_whole_sitting_in_a_real_terminal(self):
         """31 Dec 2026: every part passed alone, and the program did not start without --repo."""
         with tempfile.TemporaryDirectory() as tmp:

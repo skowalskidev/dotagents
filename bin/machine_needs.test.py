@@ -25,7 +25,7 @@ FAKES = {
     "dpkg": '[ -e "$T/apt-$2" ]',
     "sudo": '[ -e "$T/password" ] && exit 1\nshift; [ "$1" = true ] && exit 0\nfor p in "$@"; do case "$p" in lib*) touch "$T/apt-$p";; esac; done',
     "npm": '[ "$1" = root ] && { echo "$T/root"; exit; }\necho "$@" >> "$T/npm"\nlast="${@: -1}"\ncase "$last" in playwright@*) mkdir -p "$T/root/playwright"; touch "$T/root/playwright/cli.js";;'
-           ' *codex@*) echo "${last##*@}" > "$T/codex-v";; esac',
+           ' *codex@*) echo "${last##*@}" > "$T/codex-v";; @stripe/cli@*) d="$HOME/.local/share/fnm/aliases/default/bin"; mkdir -p "$d"; echo "#!/bin/bash" > "$d/stripe"; chmod 755 "$d/stripe";; esac',
     "node": 'case "$*" in *--dry-run*) echo "  Install location:    $T/webkit-1"; echo "  Install location:    $T/chromium-1";; *) mkdir -p "$T/webkit-1" "$T/chromium-1";; esac',
     "codex": 'v=$(cat "$T/codex-v"); [ -e "$T/bad" ] && [ "$v" = "2.0.0" ] || echo "codex-cli $v"',
     "pgrep": '[ -e "$T/codex-runs" ] && echo 1; [ -e "$T/own-codex-runs" ] && echo 2',
@@ -60,6 +60,15 @@ def machine(*marks, codex="1.0.0", timer="ActiveState=active\nUnitFileState=enab
 
 
 class Script(unittest.TestCase):
+    def test_a_program_of_npm_is_installed_by_the_pass_itself(self):
+        """31 Dec 2026: no machine but the human's own had Stripe's CLI, so a local stack there heard of no test payment."""
+        with machine(ready=True, codex="2.0.0") as (t, run):
+            self.assertIn("stripe", run(False, "stripe")["programs"][1])
+            self.assertEqual(run(True, "stripe")["programs"][0], "installed")
+            self.assertTrue((t / ".local/bin/stripe").is_symlink())
+            run(True, "stripe")
+            self.assertEqual((t / "npm").read_text().splitlines(), ["install -g --no-fund --no-audit @stripe/cli@latest"])
+
     def test_check_names_what_is_missing_and_changes_nothing(self):
         with machine() as (t, run):
             before = sorted(str(p) for p in t.rglob("*"))

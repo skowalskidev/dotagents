@@ -137,7 +137,9 @@ DO run the setup in this order: a person's part comes once, the owner's (step 1)
 5. **Simon's one sitting, last:** open a tab with `python3 ~/.agents/bin/machine_onboard.py signin <name> --profile <profile> [--repo Org/repo]`
    and bring it to the front when he says he is ready. Each page opens by itself in the browser profile of that side, one-time codes are in
    his clipboard, and each sign-in is read back from the machine. `--repo` makes a GitHub key for that one repository, for a machine that is not
-   his own. The last step is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
+   his own. `--test-payments '~/<checkout>/.env'` adds one optional step: test keys of a Stripe sandbox named after the machine, typed hidden into that machine
+   (`bin/set_secret.py --on`). Never a copy of another machine's keys, never `stripe login` there, whose [session can reach live mode](https://docs.stripe.com/cli/login).
+   The last sign-in is Claude's first start: its style and security pages are his Enter, no documented setting finishes them, and until then
    every Claude job stops there. On a server the `additionalDirectories` approval of § 4 belongs to the same sitting.
 6. `agents-link.sh repair`, `bin/install-third-party-skills.sh --setup-gstack` (§ 5), clone the repos, then § 7 with every job placed `--setup`.
    Every row passes: `machine_allocator.py set-state --name <name> --state ready --pass-table <table.md>`.
@@ -728,6 +730,8 @@ worktree or change the live checkout to make a fixture pass.
    A shared machine has none of the three: it asks the home machine with a `DATA REQUEST:`. The table names each as absent on purpose.
 7g. **The hourly check finished once:** `python3 ~/.agents/bin/config_checks.py status` on the box shows a run, and `far` on the home machine names no such box.
    A server's timer starts it. A Mac's chats do, and once an hour the home machine's own check (`session-reaper.py fleet --no-timer`), so a Mac needs no second start entry.
+7h. **Test payments (optional):** the project's env file there holds test keys of a Stripe sandbox of this machine's own, made in the human's sitting (§ Run order,
+   step 5), and one test payment on the local stack goes through with its event back from `stripe listen`. Without keys the row says `NOT DONE` and blocks nothing.
 8. **One real job of each kind, last:** `hc run --on <name> -- python3 ~/.agents/bin/machine_prove.py <repo dir>` runs a web, a functions and a database
    test, the local stack, a browser walk and its film, an iPhone walk and one question to Claude and to Codex there, and prints the rows of this check and of 7b.
    Then `machine_allocator.py audit --name <name>`, or no job is sent there for what is new.

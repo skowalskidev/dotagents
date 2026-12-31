@@ -3,8 +3,8 @@
 
   machine_onboard.py owner --os macos|linux [--xcode] [--key FILE.pub] [--user agents] [--own]   the whole list for whoever runs the machine
   machine_onboard.py check <machine | user@host> [--xcode]    done, the owner's part, the agents' part; reads only
-  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo]    GitHub, Claude, Codex, Claude's first start: each page opens by itself in the
-                                                                 browser profile of that side, the human only clicks and pastes there
+  machine_onboard.py signin <machine> --profile <name> [--repo Org/repo] [--test-payments '~/<checkout>/.env']    GitHub, Claude, Codex, Claude's first start,
+                    and test keys of its own if the human wants them: each page opens by itself in the browser profile of that side, the human only clicks and pastes there
 
 `owner` before anyone can reach the machine, `check` after it, so nobody is asked for what is done. An agent sends `owner` only with the human's
 word. `signin` needs a terminal: an agent opens the tab, the human acts in it. Guide: references/remote-machine-setup.md § Run order
@@ -271,7 +271,31 @@ def first_start(terminal):
     subprocess.run([*terminal, PATHS + "cd ~/.agents && was=$(git status --porcelain settings.json); claude; [ -n \"$was\" ] || git checkout -q -- settings.json"])
 
 
-def signin(machine, profile, repo=None):
+PAY = ("STRIPE_TEST_PUBLISHABLE_KEY", "pk_test_", "STRIPE_TEST_SECRET_KEY", "sk_test_")
+LEFT_OUT = "left out"
+
+
+def pays(argv, file):
+    """Whether the file there holds both test keys; only their number travels."""
+    look = f"grep -cE '^(export )?({PAY[0]}={PAY[1]}|{PAY[2]}={PAY[3]})' " + (f'"$HOME"/{file[2:]}' if file.startswith("~/") else file)
+    return subprocess.run([*argv, look], capture_output=True, text=True, timeout=60).stdout.strip() == "2"
+
+
+def test_payments(argv, machine, file, email):
+    """An own Stripe sandbox for this machine: its keys open neither live money nor another machine's test data. Steps: https://docs.stripe.com/sandboxes/dashboard/manage"""
+    if pays(argv, file):
+        return ""
+    print(f"Optional: test payments on {machine}. Everything else works without them. Enter alone leaves them out.\n"
+          "Your part on the page that opens, in the account that takes your payments:\n"
+          f"  1. Account picker > Switch to sandbox > Create sandbox. Name: {machine}. Then Create sandbox.\n"
+          "  2. In that sandbox open its API keys page. Copy the publishable key, paste it here, then the same with the secret key. A live key is refused here.\n"
+          "A sandbox is a test account: no real money moves, and its keys open nothing of the live one.")
+    open_page("https://dashboard.stripe.com/", email)
+    subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "set_secret.py"), "--on", machine, file, *PAY])
+    return "" if pays(argv, file) else LEFT_OUT
+
+
+def signin(machine, profile, repo=None, payments=None):
     side = boundaries.profiles().get(profile)
     if side is None:
         raise SystemExit(f"no profile {profile}; there is: {', '.join(boundaries.profiles())}")
@@ -283,11 +307,15 @@ def signin(machine, profile, repo=None):
               else lambda: drive([*terminal, PATHS + "stty cols 900; gh auth login -h github.com -p https -w"], email)),
              ("Claude", "claude", lambda: drive([*terminal, PATHS + "stty cols 900; claude auth login"], email)),
              ("Codex", "codex", lambda: drive([*terminal, PATHS + "stty cols 900; codex login --device-auth"], email)),
-             ("Claude's first start", "first", lambda: first_start(terminal)))
+             ("Claude's first start", "first", lambda: first_start(terminal)),
+             *([("Test payments", None, lambda: test_payments(argv, machine, payments, email))] if payments else []))
     print(f"Signing {machine} in for {side['label']}. Each page opens by itself.")
     left = 0
     for n, (name, fact, do) in enumerate(steps, 1):
         print(f"\n{n} of {len(steps)}. {name}")
+        if fact is None:
+            print("Left out. Run this again if you want them." if do() == LEFT_OUT else "Done.")
+            continue
         if facts_of(machine).get(fact):
             print("Already done.")
             continue
@@ -317,6 +345,8 @@ def main(argv=None):
     for part in (one, two):
         part.add_argument("--xcode", action="store_true")
     three.add_argument("--profile", required=True)
+    three.add_argument("--test-payments", metavar="FILE", type=lambda v: v if re.fullmatch(r"(~|/)[\w./-]+", v) else parser.error("a file there, absolute or from ~/"),
+                       help="the project's env file on that machine, which Git ignores")
     three.add_argument("--repo", type=lambda v: v if re.fullmatch(r"[\w.-]+/[\w.-]+", v) else parser.error("Org/repo"))
     args = parser.parse_args(argv)
     if args.do == "owner":
@@ -328,7 +358,9 @@ def main(argv=None):
     if args.do == "signin":
         if not sys.stdin.isatty():
             parser.error("a person signs in here, in a terminal")
-        return signin(args.machine, args.profile, args.repo)
+        home = str(Path.home()) + "/"  # his shell already wrote ~/ out as this machine's home
+        file = args.test_payments
+        return signin(args.machine, args.profile, args.repo, "~/" + file[len(home):] if file and file.startswith(home) else file)
     try:
         rows = judge(facts_of(args.machine), args.xcode, store() if args.xcode else None)
     except (OSError, ValueError, subprocess.SubprocessError) as why:

@@ -1576,14 +1576,17 @@ def setup_stall(machine, queued, at=None):
             % (name, age, machine.get('setup_reason') or 'no reason recorded', queued, name, name))
 
 
-def failing_rows(table_text):
-    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines."""
-    bad = []
+def failing_rows(table_text, page=None):
+    """Rows of a markdown pass table whose verdict cell is not a pass (FAIL, PARTIAL, ...), as stripped lines. A check that the page itself
+    calls optional may say NOT DONE."""
+    bad, optional = [], {n for n, name in verify_rows(page).items() if 'optional' in name.lower()}
     for line in table_text.splitlines():
         cells = [c.strip() for c in line.strip().strip('|').split('|')]
         if len(cells) < 2 or set(cells[0]) <= set('-: ') or cells[1].lower() == 'verdict':
             continue
         verdict = cells[1].upper()
+        if verdict == 'NOT DONE' and cells[0].split(' ')[0].rstrip('.') in optional:
+            continue
         if not verdict.startswith('PASS') or any(w in verdict for w in FAILING_ROW_WORDS):
             bad.append(line.strip())
     return bad
