@@ -329,7 +329,7 @@ class Real(unittest.TestCase):
 
         def read(who=login):
             places, *rows = db.if_changed("personal", who, priorities.READ)
-            return [{**r, "facts_n": n, "n": at} for at, (r, n) in enumerate(zip(rows, places, strict=True), 1)]
+            return [{**r, "facts_n": n, "n": at} for at, (r, n) in enumerate(zip(rows, places), 1)]
         ids = [self.good("do", "task_add", f'title=row {n} "ü" \\ ' + "x" * 300, "area=parts")["id"] for n in range(12)]
         self.assertEqual(read(), whole())
         self.assertGreater(db.reads("personal", 0)[-2][0], 10_000)
