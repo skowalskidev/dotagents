@@ -317,8 +317,8 @@ after a "resend"; "re-read at 13:00 UTC" kept only in chat).
   looks on every machine that runs work, and "absent on all N machines" is the proof; a machine nobody can read closes nothing.
 - DO put each question to him alone: one numbered step or table row, one choice, its own reply words. It stays a row of source
   `his-question` (`bin/asked_questions.py`), written when your reply is sent and shown in table 1 of the status, until his words answer it, or you close it with `--evidence "withdrawn: <why>"`. A
-  merged or closed PR settles only a question about merging, closing or holding that PR. TEST: the daily list names zero open
-  questions that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
+  merged or closed PR settles only a question about merging, closing or holding that PR, and a merge line only when every PR in it
+  has ended. TEST: the file of the daily list leaves out no open question that the newest list of questions leaves out (the fix for a choice asked on two days, never answered and lost).
 - DO keep an act only he can do on every list: a sign-in, an id or a key asked of him on a `Your part:` line or in a step
   of the closing block, or anywhere as `BLOCKED: needs Simon …` or "only Simon can …", is a `his-question` row until he types its reply words, or
   you close it with `--evidence "done: <proof>"` or `"withdrawn: <why>"`. It reads `not tried yet` and is held back from him until it holds

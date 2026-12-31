@@ -76,6 +76,9 @@ class Reading(unittest.TestCase):
         self.assertEqual([aq.ended(q, {"4100": "MERGED", "4200": "CLOSED"}) for q in (after, merge)], ["", "#4200 closed"])
         self.assertEqual(aq.ended(merge, {"4200": "OPEN"}), "")
         self.assertEqual(aq.ended(merge, {}), "", "a state that cannot be read ends nothing")
+        line = aq.questions([reply(['**#4100 and #4200:** "merge 4100 4200" or "hold".'])])[0][0]
+        self.assertEqual([aq.ended(line, states) for states in ({"4100": "MERGED"}, {"4100": "MERGED", "4200": "OPEN"}, {"4100": "MERGED", "4200": "MERGED"})],
+                         ["", "", "#4100 merged"], "one merge of a longer line leaves the others to his word")
 
 
 class Chats(unittest.TestCase):
