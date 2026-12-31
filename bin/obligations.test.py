@@ -1793,7 +1793,7 @@ with tempfile.TemporaryDirectory() as case:
                 check(row['next'].startswith('Follow #2336'),
                       'queued order remains open and cannot demand queueing again')
             else:
-                check('queue #2336' in row['next'], 'ejection or a changed head restores actionable order')
+                check(row['next'].startswith('carry out #2336: gh pr merge 2336 --auto'), f"ejection or a changed head restores actionable order: {row['next']}")
 
         armed = dict(state='OPEN', headRefOid=sha, mergeQueueEntry=dict(id='native',headCommit=dict(oid=sha)))
         check(ob.queued_merge(dict(merge_order=True),armed), 'legacy empty authority head can observe an existing platform wait')
