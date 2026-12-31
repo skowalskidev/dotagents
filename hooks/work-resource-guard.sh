@@ -134,7 +134,7 @@ LONG = {"--user", "--group", "--unset", "--chdir", "--signal", "--kill-after", "
 OURS = {"local-capacity.py", "native-slot.sh"}  # `<one of them> run … -- <command>`
 TOOL = re.compile(r"(?:@stripe/cli|(?:.*/)?stripe)(?:@[\w.-]+)?")
 ACCOUNT = re.compile(r"--project-name=|--help|(--)?version|-h")
-HEREDOC = re.compile(r"^([^\n]*<<-?[ \t]*(['\"]?)(\w+)\2[^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
+HEREDOC = re.compile(r"^([^\n]*(?<!<)<<(?!<)-?[ \t]*(['\"]?)(\w+)\2[^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
 
 
 def started(words):
@@ -180,7 +180,6 @@ def reads_stdin(words):
 def calls(text, depth=0):
     if depth > 5 or "stripe" not in text:
         return
-    text = text.replace("<<<", "< ")  # the reader takes a one-word here-string for a here-document
     for doc in HEREDOC.finditer(text):
         if any(reads_stdin(started(words)[0]) for cmd in P.parse(doc[1]) for words in commands(cmd)):
             yield from calls(doc[4], depth + 1)
@@ -197,7 +196,7 @@ def calls(text, depth=0):
                     yield words[1:]
                 body = P.shell_body(words)
                 if body is None and reads_stdin(words):
-                    body = "\n".join([said, *(target for _, op, target in cmd.redirs if op == "<")])
+                    body = "\n".join([said, *(target for _, op, target in cmd.redirs if op == "<<<")])
                 if body:
                     yield from calls(body, depth + 1)
                 if os.path.basename(words[0]) in ("echo", "printf"):
