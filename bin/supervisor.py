@@ -813,8 +813,11 @@ def watch_pass(t: float, dry: bool, start=subprocess.Popen) -> str:
         kept.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         kept.touch()
         os.utime(kept, (t, t))
-        start(['nice', '-n', '15', sys.executable, str(HERE / 'config_checks.py'), 'run'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-              stderr=subprocess.DEVNULL, start_new_session=True, env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY}, cwd=str(HOME / ".agents"))
+        import config_home
+        # A Mac that others own has no timer, and its chats start nothing while none runs: the home machine carries its hour.
+        for what in (['config_checks.py', 'run'], *([['session-reaper.py', 'fleet', '--event', 'Hourly', '--no-timer']] if config_home.is_home()[0] else [])):
+            start(['nice', '-n', '15', sys.executable, str(HERE / what[0]), *what[1:]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                  stderr=subprocess.DEVNULL, start_new_session=True, env={k: v for k, v in os.environ.items() if k not in CHAT_IDENTITY}, cwd=str(HOME / ".agents"))
     except Exception as error:  # noqa: BLE001 - a watch that can't start never stops the pass
         return type(error).__name__
     return "started"

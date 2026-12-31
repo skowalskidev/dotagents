@@ -117,6 +117,15 @@ listener_desc() {
   lsof -nP -iTCP:"$1" -sTCP:LISTEN 2>/dev/null | awk 'NR==2 { printf "pid %s (%s)", $2, $1 }'
 }
 
+# A program of another user of this machine: lsof shows a normal user only its own sockets, binding the port tells the truth.
+bound() {
+  /usr/bin/python3 -I -c 'import errno, socket, sys
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try: s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError as e: sys.exit(9 * (e.errno == errno.EADDRINUSE))' "$1" 2>/dev/null
+  [ $? -eq 9 ]
+}
+
 cwd_for_pid() {
   lsof -a -p "$1" -d cwd -Fn 2>/dev/null | awk '/^n/ { print substr($0, 2); exit }'
 }
@@ -519,6 +528,9 @@ report_conflicts() {
       echo "port $p has a LISTENER that no session claimed: $(listener_desc "$p")"
       echo "   cwd: $(cwd_for_pid "$lp")"
       echo "   Report this to the user before doing anything with it; it may be their own server."
+      [ "$rc" -eq 0 ] && rc=4
+    elif bound "$p"; then
+      echo "port $p is taken by a program of another user of this machine. Leave it alone and take another port."
       [ "$rc" -eq 0 ] && rc=4
     fi
   done

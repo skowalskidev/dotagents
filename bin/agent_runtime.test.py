@@ -505,7 +505,8 @@ class RuntimeTests(unittest.TestCase):
                          ('on-request', 'auto_review', 'workspace-write'))
         self.assertIs(data['sandbox_workspace_write']['network_access'], True)
         self.assertEqual(data['projects']['/x']['trust_level'], 'trusted')
-        self.assertEqual(len(added), 6)
+        self.assertEqual(len(added), 7)
+        self.assertIs(data['check_for_update_on_startup'], False)  # its question stood over the input with "Update now" chosen
         self.assertEqual(data['sandbox_workspace_write']['writable_roots'][0], str(self.home / '.agents/.intent-ledger'))
         self.assertEqual(data['model_reasoning_effort'], 'high')
         self.assertEqual(runtime.codex_defaults(path), [])
@@ -1359,6 +1360,14 @@ class RuntimeTests(unittest.TestCase):
         link.symlink_to(own)
         expected = self.stub_binary(self.base / 'path/codex')
         with patch.dict(os.environ, {'PATH': os.pathsep.join([str(link.parent), str(expected.parent)])}):
+            self.assertEqual(runtime.executable(), str(expected.resolve()))
+
+    def test_launcher_skips_a_wrapper_on_path_that_starts_it_again(self):
+        """31 Dec 2026: on the shared Mac mini it picked our own wrapper, came back here and refused its own settings, so no Codex chat started."""
+        wrapper = self.stub_binary(self.base / 'launchers/codex')
+        wrapper.write_text('#!/bin/sh\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n')
+        expected = self.stub_binary(self.base / 'path/codex')
+        with patch.dict(os.environ, {'PATH': os.pathsep.join([str(wrapper.parent), str(expected.parent)])}):
             self.assertEqual(runtime.executable(), str(expected.resolve()))
 
     def test_provider_guard_distinguishes_metadata_from_inference(self):

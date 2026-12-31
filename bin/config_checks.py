@@ -49,7 +49,7 @@ AWAY_S = 86400  # a database that has not answered this long is one finding, wha
 STANDS_S, AGAIN_S, REPAIR_S, REFUSED_D = 3000, 6 * 3600, 120, 3
 NIGHT_LATE_H, FLEET_LATE_H, FLOOR = 36, 26, 0.15
 NODE_LIST = "https://raw.githubusercontent.com/nodejs/Release/main/schedule.json"
-SOON_D, QUARTER_D, SLOW_ROLE = 30, 90, 5
+RENEW_D, WITH_D, QUARTER_D, SLOW_ROLE = 7, 30, 90, 5
 NO_FAULT = {"machines", "refused", "leftovers", "roles", "node", "memories", "quota-readings"}  # work for a person's lead or with rows of its own, nothing in the config to repair
 
 
@@ -204,11 +204,12 @@ def file_rows():
 
 
 def logins(text):
-    """One message for a whole quarter: it comes 30 days before the first end and names all that end within 90."""
+    """One message for one sitting: it comes 7 days before the first end and names all that end within 30. At 30 days it was red on every machine
+    for good, since a Claude login lasts about four weeks (bin/login_ends.py), and a real end was overlooked (31 Dec 2026)."""
     rows, lost = need(data(text, dict), "logins", "lost")
     left = sorted(((iso(r["ends"]) - now()) / 86400, r["ends"][:10], r["what"]) for r in rows if r["ends"])
-    out = [("soon", "renew in one sitting: " + "; ".join(f"{what} ends {day}" for days, day, what in left if days < QUARTER_D))] \
-        if left and left[0][0] < SOON_D else []
+    out = [("soon", "renew in one sitting: " + "; ".join(f"{what} ends {day}" for days, day, what in left if days < WITH_D))] \
+        if left and left[0][0] < RENEW_D else []
     out += [(f"off-{r['what']}", f"{r['what']}: {r['now']}, renew with {r['renew']}") for r in rows if r.get("now")]
     if lost and not out:
         raise Unknown("not read: " + ", ".join(lost))
@@ -468,7 +469,7 @@ def far_reads(argv=None):
         if m.get("local") or ma.is_ruled_out(m) or ma.quiet_active(m.get("_quiet_order")):
             continue
         try:
-            got = subprocess.run([*(argv or ma.ssh_argv)(m), "cd ~/.agents/state/checks 2>/dev/null && stat -c %Y last.json 2>/dev/null && cat last.json || echo none"],
+            got = subprocess.run([*(argv or ma.ssh_argv)(m), "cd ~/.agents/state/checks 2>/dev/null && { stat -c %Y last.json || stat -f %m last.json; } 2>/dev/null && cat last.json || echo none"],
                                  capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
         except (OSError, subprocess.TimeoutExpired):
             continue
@@ -865,13 +866,13 @@ def hand_over(after, at, where=""):
     import config_repair
     seen, kept = f"{where or machine()}: ", f"handed-{where}" if where else "handed"
     was = {name: set(keys) for name, keys in config_repair.read(kept, {}).items()}
-    for name, row in after.items():
-        if name in NO_FAULT or row["state"] not in ("ok", "red"):
-            continue
+    read = {name: row for name, row in after.items() if name not in NO_FAULT and row["state"] in ("ok", "red")}
+    there = config_repair.known_rows([f"{name}-{key}" for name, row in read.items() for key in {*row["found"], *was.get(name, ())}])
+    for name, row in read.items():
         stands = {k: x["text"] for k, x in row["found"].items() if x["since"] <= at - STANDS_S}
         left = {key for key in was.get(name, set()) - set(row["found"])
-                if config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen)}
-        put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text)}
+                if config_repair.gone(f"{name}-{key}", f"config_checks.py read it good on {time.strftime('%d %b %H:%M', time.localtime(at))}", seen, there=there)}
+        put = {k for k, text in stands.items() if config_repair.fault(f"{name}-{k}", seen + text, there=there)}
         was[name] = put | left | (was.get(name, set()) & set(row["found"]))
     config_repair.write(kept, {k: sorted(v) for k, v in was.items()})
 

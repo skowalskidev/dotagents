@@ -165,6 +165,46 @@ class Words(unittest.TestCase):
             self.assertIsNone(db.read_row(room, room / "waiting" / "gone.json"))
             self.assertEqual(db.kept(room, "refused"), [])
 
+    def test_kept_writes_share_a_connection_and_a_bad_or_slow_one_holds_back_no_other(self):
+        """30 Dec 2026: 1,800 kept writes a day went out in a connection each, 8 MB of the month's 5 GB a day."""
+        room, calls = None, []
+
+        def query(bad=(), slow=False):
+            def ask(profile, login, sql):
+                names = [s.split("'")[1] for s in sql]
+                calls.append(names)
+                if slow and len(sql) > 1:
+                    raise db.Slow("no answer in 15 s")
+                for n, name in enumerate(names):
+                    if name in bad:
+                        why = db.Refused("22P02: no")
+                        why.done = n
+                        raise why
+                return [[] for _ in sql]
+            return mock.patch.object(db, "query", side_effect=ask)
+        with self.two_profiles(), mock.patch.object(db, "sql_for", side_effect=lambda verb, what, values, *a: f"select '{values['id']}'"):
+            room = db.waiting_room("personal")
+            fill = lambda: [db.keep(room, {"verb": "add", "what": "evidence", "values": {"id": f"w{n:02d}"}, "login": "ann"}) for n in range(23)]  # noqa: E731
+            db.kept(room)[0].unlink()
+            fill()
+            with query():
+                self.assertEqual((db.send_waiting("personal"), [len(c) for c in calls]), ((23, []), [10, 10, 3]))
+            fill()
+            calls.clear()
+            with query(bad=("w04", "w05")):
+                sent, refused = db.send_waiting("personal")
+            self.assertEqual((sent, [r["values"]["id"] for r in refused], len(db.kept(room))), (21, ["w04", "w05"], 0))
+            self.assertEqual([c[0] for c in calls], ["w00", "w05", "w06", "w16"], "each goes on right behind the refused one")
+            fill()
+            calls.clear()
+            with query(slow=True):
+                self.assertEqual(db.send_waiting("personal")[0], 23)
+            self.assertEqual([len(c) for c in calls], [10] + [1] * 23, "too slow together: each has the whole time")
+            fill()
+            with mock.patch.object(db, "query", side_effect=db.Away("no line")) as asked, self.assertRaises(db.Away):
+                db.send_waiting("personal")
+            self.assertEqual((asked.call_count, len(db.kept(room))), (1, 23), "away: nobody waits twice and nothing is lost")
+
     def test_a_full_disk_at_a_refusal_stops_one_list_only(self):
         def refuse_one(profile, *a):
             if profile == "personal":
@@ -255,6 +295,31 @@ class Real(unittest.TestCase):
         count = "select string_agg(id::text, ' ') from config.task where area = 'pick'"
         self.assertEqual((self.sql(count), self.sql(count, "other")), (mine, theirs))
         self.assertEqual([r["title"] for r in self.good("read", "task_open", "area=pick")["rows"]], ["in theirs"])
+
+    def test_the_one_list_travels_only_when_it_changed_and_is_never_an_old_one(self):
+        """31 Dec 2026: every pass of the watcher fetched all of it, 300 MB a day, and nearly every answer was the one before."""
+        import priorities
+        read = lambda folder="mine": [r["title"] for r in priorities.read(self.tmp / folder) if r["area"] == "travels"]  # noqa: E731
+        sizes = lambda profile="personal": [size for size, _, who in db.reads(profile, 0) if who == "priorities.ranked"]  # noqa: E731
+        one = self.good("do", "task_add", "title=" + "one " * 60, "area=travels")["id"]
+        self.assertEqual((read(), read()), (["one " * 60], ["one " * 60]))
+        whole, same = sizes()
+        self.assertTrue(same < 100 < 500 < whole, sizes())
+        self.sql(f"update config.task set title = 'two' where id = '{one}'")
+        self.assertEqual((read(), len(sizes())), (["two"], 3), "what another machine wrote is there at the next call")
+        copies = list((self.state / "personal" / "answers").iterdir())
+        self.assertEqual(([oct(c.stat().st_mode)[-3:] for c in copies]), ["600"], "all chats share one, and only this user reads it")
+        for broken in ("{", "[]", '{"mark": "x"}'):
+            copies[0].write_text(broken)
+            self.assertEqual(read(), ["two"], broken)
+        self.assertGreater(min(sizes()[3:]), 500, "a broken copy is read anew")
+        os.chdir(self.tmp / "theirs")
+        self.good("do", "task_add", "title=theirs", "area=travels")
+        self.assertEqual((read("theirs"), sorted(read())), (["theirs"], ["theirs", "two"]))
+        self.assertNotIn("theirs", copies[0].read_text(), "each profile's copy lies in its own folder")
+        self.connect(port=1)
+        with self.assertRaises(priorities.db.Away):
+            read()
 
     def test_ten_tasks_typed_in_a_minute_stand_in_order_and_start_once_their_lead_queued_them(self):
         """Simon, 31 Dec 2026: "so that I can just throw tasks at you and you [queue] them in the correct priority order". From his words over the
@@ -564,6 +629,15 @@ class Real(unittest.TestCase):
         rows = db.reads("personal", start)
         self.assertEqual([who for _, _, who in rows], ["config_db.test.ask_as_a_pass_does:queue", "config_db.run"])
         self.assertTrue(rows[1][0] > 0 and all(start <= at <= db.time.time() for _, at, _ in rows), rows)
+
+    def test_several_statements_share_one_connection_and_an_error_says_how_far_it_came(self):
+        start, add = int(db.time.time()), lambda: db.sql_for("do", "task_add", {"id": str(uuid.uuid4()), "title": "b", "area": "batch"})
+        self.assertEqual(db.query("personal", "ann", ["select to_json(1);", "select coalesce(json_agg(x), '[]') from (values (1, e'a\\nb'), (2, 'c')) x;", "select 'null'::json;"]),
+                         [1, [{"column1": 1, "column2": "a\\nb".replace("\\n", chr(10))}, {"column1": 2, "column2": "c"}], None])
+        self.assertEqual(len(db.reads("personal", start)), 1)
+        with self.assertRaises(db.Refused) as why:
+            db.query("personal", "ann", [add(), add(), "select 1/0;", add()])
+        self.assertEqual((why.exception.done, self.sql("select count(*) from config.task where area = 'batch'")), (2, "2"), "what went before it stands, what comes after it did not run")
 
     def test_a_project_over_its_free_plan_loses_nothing(self):
         """Supabase's answer to an egress or size overrun: read-only mode, or the pooler refuses the connection, for days."""

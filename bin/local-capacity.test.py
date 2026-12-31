@@ -271,6 +271,13 @@ class GateTests(unittest.TestCase):
         with mock.patch.object(gate, "pid_start", return_value=None):
             self.assertIsNone(gate.same_start(1, mine), "a process that cannot be read is unknown, not reused")
 
+    def test_a_sandbox_without_ps_is_named_and_not_called_a_dead_owner(self):
+        for refused, says in ((PermissionError(1, "Operation not permitted"), "outside the sandbox"), (None, "not running")):
+            with mock.patch.object(gate, "pid_start", return_value=None), mock.patch.object(gate.subprocess, "run", side_effect=refused), \
+                    self.assertRaisesRegex(gate.GateError, says):
+                gate.acquire(self.root, "mine", os.getpid(), None)
+            self.assertIsNone(gate.read_state(self.root), "a refused start holds a lock")
+
     def test_pid_reuse_is_visible(self):
         gate.acquire(self.root, "mine", os.getpid(), None)
         lease = gate.read_state(self.root)
@@ -3573,6 +3580,54 @@ class StackTests(unittest.TestCase):
             self.assertIn("keep_until", gate.read_stack_leases(self.root)[checkout])
             with self.assertRaises(gate.GateError):
                 gate.stack_start(self.root, "alpha", checkout, 4, False, ["--"])
+
+    def test_a_mac_without_docker_desktop_runs_its_virtual_machine_only_while_a_stack_needs_it(self):
+        fake, up = Path(self.tmp.name) / "bin", Path(self.tmp.name) / "up"
+        fake.mkdir()
+        for name, text in (("colima", f"case $1 in start) touch {up};; stop) rm {up};; esac"),
+                           ("docker", f"[ -e {up} ] || {{ echo 'failed to connect: check if the daemon is running' >&2; exit 1; }}; case $1 in info) echo 29;; events) echo $STARTED;; esac")):
+            (fake / name).write_text(f"#!/bin/sh\n{text}\n")
+            (fake / name).chmod(0o755)
+        with mock.patch.dict(os.environ, {"LOCAL_CAPACITY_OFFLINE": "", "PATH": f"{fake}:{os.environ['PATH']}"}), \
+                mock.patch.object(gate, "HOST_FIXTURE", None), mock.patch.object(gate, "admission_guard"), mock.patch.object(gate, "sample_host", return_value=(90, 0)), \
+                mock.patch.object(gate, "MACHINE_ROOT", True), mock.patch.object(gate, "docker_json_lines", DOCKER_JSON_LINES):
+            self.assertEqual(gate.observe_stacks(), {}, "a stopped engine runs no stack")
+            for workspace in ("/w/one", "/w/two"):
+                gate.stack_acquire(self.root, "alpha" + workspace[3:], workspace)
+            self.assertTrue(up.exists())
+            gate.stack_release(self.root, "/w/one")
+            self.assertTrue(up.exists(), "the other stack is starting in it")
+            gate.stack_release(self.root, "/w/two")
+            self.assertFalse(up.exists(), "nothing keeps running after the last one")
+            sock = Path(self.tmp.name) / ".colima/default/docker.sock"  # as old as the machine's start
+            sock.parent.mkdir(parents=True)
+            sock.touch(), up.touch()  # another job's container outlived the last stack in it: a sweep that finds it long quiet stops it
+            for age, events, stays in ((60, "", True), (3600, "abc", True), (3600, "", False)):
+                os.utime(sock, (time.time() - age,) * 2)
+                with mock.patch.dict(os.environ, {"STARTED": events, "HOME": self.tmp.name}):
+                    gate.stack_sweep(True, leases={})
+                self.assertEqual(up.exists(), stays, (age, events))
+            (fake / "colima").write_text("#!/bin/sh\necho no room >&2; exit 1\n")
+            with self.assertRaisesRegex(gate.GateError, "no room"):
+                gate.stack_acquire(self.root, "alpha", "/w/one")
+            self.assertEqual(gate.read_stack_leases(self.root), {}, "a machine that did not start holds no place")
+
+    def test_on_such_a_mac_a_command_that_needs_docker_starts_it_and_a_look_does_not(self):
+        home, setup = Path(self.tmp.name), (Path(__file__).resolve().parents[1] / "dotfiles/mac-worker-userspace.sh").read_text()
+        client, engine, mine = home / ".local/opt/docker/docker", home / ".agents/bin/local-capacity.py", home / "docker"
+        for file, text in ((client, f'#!/bin/sh\n[ -e {home}/up ] && echo "$DOCKER_HOST $*"\n'),
+                           (engine, "import pathlib, sys; (pathlib.Path.home() / 'up').write_text(sys.argv[1])\n"),
+                           (mine, f'#!/bin/sh\nH="{home}"\n' + setup.split("cat <<'EOF'\n# Docker's own client.")[1].split("\nEOF\n")[0].partition("\n")[2])):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(text)
+            file.chmod(0o755)
+        env = {k: v for k, v in os.environ.items() if k not in ("AGENT_HOME", "DOCKER_HOST")} | {"HOME": "/nonexistent"}  # a test's own HOME
+        for ask, starts in ((["ps", "-q"], False), (["info", "--format", "x"], False), (["info"], True), (["run", "--rm", "x"], True)):
+            (home / "up").unlink(missing_ok=True)
+            done = subprocess.run([str(mine), *ask], env=env, capture_output=True, text=True)
+            self.assertEqual((done.returncode == 0, (home / "up").exists()), (starts, starts), (ask, done.stderr))
+            self.assertEqual(done.stdout, f"unix://{home}/.colima/default/docker.sock {' '.join(ask)}\n" if starts else "")
+        self.assertEqual((home / "up").read_text(), "docker-up")
 
     def test_sweep_without_apply_only_reports_and_compose_stacks_are_never_stopped(self):
         old = time.time() - (gate.STACK_IDLE_MIN + 1) * 60

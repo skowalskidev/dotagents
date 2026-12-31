@@ -25,12 +25,14 @@ FAKES = {
     "dpkg": '[ -e "$T/apt-$2" ]',
     "sudo": '[ -e "$T/password" ] && exit 1\nshift; [ "$1" = true ] && exit 0\nfor p in "$@"; do case "$p" in lib*) touch "$T/apt-$p";; esac; done',
     "npm": '[ "$1" = root ] && { echo "$T/root"; exit; }\necho "$@" >> "$T/npm"\nlast="${@: -1}"\ncase "$last" in playwright@*) mkdir -p "$T/root/playwright"; touch "$T/root/playwright/cli.js";;'
-           ' *codex@*) echo "${last##*@}" > "$T/codex-v";; esac',
+           ' *codex@*) echo "${last##*@}" > "$T/codex-v";; @stripe/cli@*) d="$HOME/.local/share/fnm/aliases/default/bin"; mkdir -p "$d"; echo "#!/bin/bash" > "$d/stripe"; chmod 755 "$d/stripe";; esac',
     "node": 'case "$*" in *--dry-run*) echo "  Install location:    $T/webkit-1"; echo "  Install location:    $T/chromium-1";; *) mkdir -p "$T/webkit-1" "$T/chromium-1";; esac',
     "codex": 'v=$(cat "$T/codex-v"); [ -e "$T/bad" ] && [ "$v" = "2.0.0" ] || echo "codex-cli $v"',
     "pgrep": '[ -e "$T/codex-runs" ] && echo 1; [ -e "$T/own-codex-runs" ] && echo 2',
     "readlink": 'case "$1" in /proc/1/exe) echo "$T/root/@openai/codex/bin/codex";; /proc/2/exe) echo "$T/daemon/codex";; esac',
     "systemctl": '[ "$2" = is-enabled ] && { [ -e "$T/boots" ] && echo enabled; exit; }\ncat "$T/timer" 2>/dev/null',
+    "ps": 'case "${@: -1}" in 1) echo "$T/root/@openai/codex/bin/codex";; 2) echo "$T/daemon/codex";; esac',
+    "uname": 'echo "$SYSTEM"',
     "loginctl": '[ -e "$T/no-linger" ] || echo yes',
 }
 
@@ -50,14 +52,23 @@ def machine(*marks, codex="1.0.0", timer="ActiveState=active\nUnitFileState=enab
         if ready:
             (t / "root/playwright").mkdir(), (t / "root/playwright/cli.js").touch(), (t / "webkit-1").mkdir(), (t / "chromium-1").mkdir()
 
-        def run(fill, *programs, want="2.0.0"):
+        def run(fill, *programs, want="2.0.0", system="Linux"):
             out = subprocess.run(["/bin/bash", "-s", str(int(fill)), want, "img:1", "chromium webkit", "a.timer", *programs], input=needs.SCRIPT, text=True,
-                                 capture_output=True, env={"HOME": td, "T": td, "PATH": f"{t}/bin:/usr/bin:/bin"}).stdout
+                                 capture_output=True, env={"HOME": td, "T": td, "SYSTEM": system, "PATH": f"{t}/bin:/usr/bin:/bin"}).stdout
             return {line.split("|")[0]: tuple(line.split("|")[1:]) for line in out.splitlines()}
         yield t, run
 
 
 class Script(unittest.TestCase):
+    def test_a_program_of_npm_is_installed_by_the_pass_itself(self):
+        """31 Dec 2026: no machine but the human's own had Stripe's CLI, so a local stack there heard of no test payment."""
+        with machine(ready=True, codex="2.0.0") as (t, run):
+            self.assertIn("stripe", run(False, "stripe")["programs"][1])
+            self.assertEqual(run(True, "stripe")["programs"][0], "installed")
+            self.assertTrue((t / ".local/bin/stripe").is_symlink())
+            run(True, "stripe")
+            self.assertEqual((t / "npm").read_text().splitlines(), ["install -g --no-fund --no-audit @stripe/cli@latest"])
+
     def test_check_names_what_is_missing_and_changes_nothing(self):
         with machine() as (t, run):
             before = sorted(str(p) for p in t.rglob("*"))
@@ -109,9 +120,22 @@ class Script(unittest.TestCase):
                 self.assertNotIn("--prefix", (t / "npm").read_text() if (t / "npm").exists() else "")
 
 
+    def test_a_mac_gets_the_same_browsers_and_codex_and_is_asked_for_no_linux_part(self):
+        """31 Dec 2026: the shared Mac mini was left out of the nightly pass, so its programs only got older."""
+        with machine() as (t, run):
+            (t / ".agents/dotfiles/herdr-startup.sh").write_text('mkdir -p "$HOME/Library/LaunchAgents"; touch "$HOME/Library/LaunchAgents/dev.dotagents.herdr-core.plist"\n')
+            self.assertEqual({k: v[0] for k, v in run(False, "bwrap", "codex", system="Darwin").items()},
+                             {"programs": "ok", "browsers": "lacks", "version": "lacks", "start": "lacks"})
+            self.assertEqual({k: v[0] for k, v in run(True, "nothing-of-this-name", system="Darwin").items()},
+                             {"programs": "lacks", "browsers": "installed", "version": "installed", "start": "installed"})
+            self.assertEqual({v[0] for v in run(True, "codex", system="Darwin").values()}, {"ok"})
+            (t / "codex-v").write_text("1.0.0\n"), (t / "codex-runs").touch()
+            self.assertEqual(run(True, system="Darwin")["version"][0], "waits", "a running Codex keeps its program")
+
+
 class Pass(unittest.TestCase):
     MACHINES = [dict(name="one", ssh="u@one", audit={"os": "linux"}), dict(name="here", ssh="u@here", local=True),
-                dict(name="apple", ssh="u@apple", audit={"os": "darwin"}), dict(name="asleep", ssh="u@asleep", audit={"os": "linux"})]
+                dict(name="apple", ssh="u@apple", audit={"os": "macos"}), dict(name="asleep", ssh="u@asleep", audit={"os": "linux"})]
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -136,13 +160,13 @@ class Pass(unittest.TestCase):
             return SimpleNamespace(stdout=text, returncode=0)
         return run
 
-    def test_only_a_linux_machine_that_is_awake_is_asked(self):
+    def test_every_other_machine_that_is_awake_is_asked(self):
         found = needs.ask(run=self.answer("image|ok|\n"))
-        self.assertEqual((list(found), [c[1] for c in self.calls]), (["one"], ["u@one"]))
+        self.assertEqual((list(found), [c[1] for c in self.calls]), (["one", "apple"], ["u@one", "u@apple"]))
         self.assertIn(" 2.0.0 public.ecr.aws/", self.calls[0][2])
 
     def test_a_silent_machine_is_a_failure_not_a_complete_one(self):
-        self.assertEqual(needs.lines(needs.ask(run=self.answer(""))), ["one: answer failed: exit 0"])
+        self.assertEqual(needs.lines(needs.ask(run=self.answer(""))), ["one: answer failed: exit 0", "apple: answer failed: exit 0"])
 
     def test_the_night_leaves_a_row_tells_each_gap_once_and_asks_the_server_again(self):
         import config_home

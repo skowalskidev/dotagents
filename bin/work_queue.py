@@ -3475,7 +3475,7 @@ def cmd_launch(args):
     with launch_lock(args.claim):
         if not hasattr(args, 'terms'):
             args.terms = agent_terminals(timeout=10, every_label=True, unread=None)   # read before the queue lock: hc ls can take seconds
-        if not hasattr(args, 'live') and (getattr(args, 'path', None) or os.environ.get('AGENT_FLEET_CLOCK_EVENT') == '1'):
+        if not hasattr(args, 'live'):   # by hand too: 31 Dec 2026 a config lead launched a PR's claim and stood as that worker's lead
             import agent_roles
             args.live = agent_roles.seats(timeout=5)   # and so are the leads, for who hears from the worker
         with queue_lock():

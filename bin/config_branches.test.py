@@ -141,8 +141,32 @@ def test_existing_stop_hook_keeps_the_owner_alive_silently():
         check(answer=="" and out.getvalue()=="","ownership heartbeat emitted Stop text")
         check(cb.adoptable(config)==[],"the existing Stop program did not keep the live owner")
 
+def test_many_branches_ask_git_once_where_the_records_are():
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as tmp:
+        config = make_repo(tmp)
+        for n in range(6):
+            git(config, "branch", f"config-update/b{n}", git(config, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", f"b{n}"))
+        cb.claim(config, "config-update/b3", "s1", now=1)
+        cb.block(config, "config-update/b4", "s1", "red", by="marshal")
+        asked, real = [], cb.git
+        cb.records_dir.cache_clear()
+        with patch.object(cb, "git", side_effect=lambda root, *args: asked.append(args[0]) or real(root, *args)):
+            cb.heartbeat(config, "s1", now=5)
+            failed = cb.failed_lands(config, "s1")
+        check(asked == ["for-each-ref", "rev-parse", "for-each-ref"], f"git was asked {asked}")
+        check((cb.load(config, "config-update/b3")["heartbeat"], cb.load(config, "config-update/b0")) == (5, {}), "the heartbeat went to the wrong branch")
+        check(failed == [("config-update/b4", "red")], f"failed landings: {failed}")
+        late = Path(tmp) / "late"
+        late.mkdir()
+        check(cb.load(late, "config-update/x") == {}, "a folder without git has no record")
+        git(late, "init", "-q")
+        cb.claim(late, "config-update/x", "s2")
+        check(cb.load(late, "config-update/x").get("session") == "s2", "git's missing answer was kept")
+
+
 def main():
-    tests = [test_existing_stop_hook_keeps_the_owner_alive_silently, test_adoptable_after_idle_window_and_adopt_transfers,
+    tests = [test_many_branches_ask_git_once_where_the_records_are, test_existing_stop_hook_keeps_the_owner_alive_silently, test_adoptable_after_idle_window_and_adopt_transfers,
              test_a_finished_branch_is_flagged_and_landed_at_the_next_turn_boundary]
     for t in tests:
         try:

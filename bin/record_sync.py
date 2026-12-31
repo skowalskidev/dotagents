@@ -6,7 +6,8 @@ A machine keeps two things, and neither is a record:
                            names the work of another profile, never goes and stays.
   a read buffer            the lines read so far, beside this module's notes, so that a read brings what is new and not the whole list each
                            time: the free plan moves 5 GB a month, and one list is up to 0.9 MB. Nothing repairs it or saves it: when it does
-                           not fit it is thrown away and read again.
+                           not fit it is thrown away and read again. Beside it lies a copy of the last whole reading, for the comparison: it counts
+                           only as far as the database's own digest of its lines says the same.
 A project without a database, or a folder that is off, has the same two files as its whole record, as a copy of this repo starts out.
 
 Every program reads through load() (all machines, in the order written) or lines() (this machine alone), and writes through save().
@@ -40,6 +41,7 @@ import gzip
 import functools
 import hashlib
 import io
+import itertools
 import json
 import os
 from pathlib import Path
@@ -335,6 +337,38 @@ def after(profile, login, name, store, n):
         n = rows[-1]["n"]
 
 
+def whole(profile, login, name, store):
+    """Every line of that file in the database, in its order. The copy of the last whole reading is used as far as the database says, by the count
+    and a digest of the lines it holds now, that it holds the same: then only what is behind it comes. Else all of it is read."""
+    place = notes(profile, name).with_suffix(f".whole-{store}")
+    try:
+        have = [dict(n=int(n), id=ident, machine=machine, line=line) for n, ident, machine, line in (x.split("\t", 3) for x in packed(place))]
+    except (OSError, EOFError, ValueError, zlib.error):
+        have = []
+    rows, last = [], have[-1]["n"] if have else FIRST
+    if have:
+        mine = f"r.project = {db.literal(name)} and r.store = {db.literal(store)}"
+        said = db.query(profile, login, f"""select json_build_object('there', (select json_build_array(count(*),
+          md5(coalesce(string_agg(md5(concat_ws(e'\\t', r.n, r.id, r.machine, r.line)), '' order by r.n), ''))) from config.record r where {mine} and r.n <= {last}),
+          'rows', (select coalesce(json_agg(x), '[]') from config.record_after({db.literal(name)}, {db.literal(store)}, {last}, {PAGE}) x));""")
+        each = "".join(hashlib.md5(whole_row(row).encode(), usedforsecurity=False).hexdigest() for row in have)
+        if said["there"] != [len(have), hashlib.md5(each.encode(), usedforsecurity=False).hexdigest()]:
+            have, last = [], FIRST
+        else:
+            rows = said["rows"]
+            last = rows[-1]["n"] if len(rows) == PAGE else None
+    if last is not None:
+        rows += after(profile, login, name, store, last)
+    if rows or not have:
+        with contextlib.suppress(OSError):  # without a copy the next reading is a long one, no wrong one
+            atomic_file.write_bytes(place, gzip.compress("".join(whole_row(row) + "\n" for row in have + rows).encode(), 6), mode=0o600)
+    return have + rows
+
+
+def whole_row(row):
+    return f"{row['n']}\t{row['id']}\t{row['machine']}\t{row['line']}"
+
+
 # ------------------------------------------------------------------ the one way to read and to write
 def save(root, store, lines):
     """Adds lines to this machine's file, each once and exactly as given, and sends them on. The caller holds the lock of that store."""
@@ -428,6 +462,17 @@ def load(root, store, strict=True):
     for line in mine if strict else ():
         json.loads(line)
     return [(machine, row) for machine, line in merged(root, mine, others) if (row := row_of(line))]
+
+
+def holds(root, store, *words):
+    """Whether a line of any machine has all these words. Nothing is parsed, so it costs a tenth of load()."""
+    try:
+        mine, others = _both(root, store)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True  # not known, so the caller reads all of it
+    return any(all(word in line for word in words) for line in itertools.chain(mine, (row[2] for row in others)))
 
 
 def buffered(root, store):
@@ -559,14 +604,15 @@ def old(root):
     return (stuck and stuck + "; ") + f"the lines in the config database {since}: " + (f"the config database gave no answer ({' '.join(why.split())[:160]})" if why else "they are being fetched")
 
 
-def fetch(root, limit_s=None):
+def fetch(root, limit_s=None, got=None):
     """Brings the new lines into the buffer. "" when all are here, "more" when the one call that `limit_s` allows was not enough, else
-    why the database gave no answer; the buffer then stays as it is."""
+    why the database gave no answer; the buffer then stays as it is. `got` is an answer that is here already: (told() before it was asked, the answer)."""
     profile, name = known(str(root))
     notes(profile, name).with_suffix(".asked").touch()
     try:
         login = db.login_for(profile, "hook")
-        while _next(root, profile, login, name, limit_s):
+        while _next(root, profile, login, name, limit_s, got):
+            got = None
             if limit_s:
                 return "more"
         return ""
@@ -587,9 +633,9 @@ def _cache_lock(profile, name):
         atomic_file.write_text(place.with_suffix(".load"), json.dumps(seen), mode=0o600)
 
 
-def _next(root, profile, login, name, limit_s):
-    """One call for both files. True while more waits."""
-    was, here, part = told(profile, name), me(), []
+def _behind(name, was):
+    """The question for what stands behind the last place seen, one for both files."""
+    part = []
     for store in STORES:
         mine, n = f"r.project = {db.literal(name)} and r.store = {db.literal(store)}", int((was.get(store) or {}).get("n", 0))
         part.append(f"""{db.literal(store)}, json_build_object(
@@ -598,8 +644,13 @@ def _next(root, profile, login, name, limit_s):
           'top', (select json_build_object('n', r.n, 'id', r.id) from config.record r where {mine} order by r.n desc limit 1),
           'rows', (select coalesce(json_agg(x), '[]') from (select r.n, r.id, r.machine, r.line from config.record r
                    where {mine} and r.n > {n} order by r.n limit {PAGE}) x))""")
-    got, more = db.query(profile, login, f"select json_build_object({', '.join(part)});", limit_s or db.ANSWER_S), False
-    whole = {}
+    return f"select json_build_object({', '.join(part)});"
+
+
+def _next(root, profile, login, name, limit_s, got=None):
+    """One call for both files, or none for an answer that is here already. True while more waits."""
+    was, got = got or ((seen := told(profile, name)), db.query(profile, login, _behind(name, seen), limit_s or db.ANSWER_S))
+    here, more, all_of = me(), False, {}
     for store in STORES:
         # Never loaded, a folder was switched on elsewhere (its lines stand before all others), or lines went: what is here is no part of what is there.
         if store not in was or "held" not in was[store] or got[store]["low"] != was[store].get("low") or got[store]["last"] != was[store]["id"]:
@@ -607,20 +658,22 @@ def _next(root, profile, login, name, limit_s):
                 with _cache_lock(profile, name) as seen:
                     seen.pop(store, None)
                 return True
-            whole[store] = list(after(profile, login, name, store, FIRST))
+            all_of[store] = whole(profile, login, name, store)
     with _cache_lock(profile, name) as seen:
         for store in STORES:
             path, rows, top = buffer_file(profile, name, store), got[store]["rows"], got[store]["top"] or dict(n=0, id=None)
             if seen.get(store) != was.get(store):
-                more = True  # another call was here meanwhile, and what it wrote may be older than this answer: ask again
+                # Another call was here meanwhile. When it saw as far as this answer all is here; else what it wrote may be older: ask again.
+                now = seen.get(store) or {}
+                more = more or store in all_of or "held" not in now or now.get("low") != got[store]["low"] or now["n"] < top["n"] or now["n"] == top["n"] and now["id"] != top["id"]
                 continue
-            if store in whole:
-                lines_, top = needed(root, store, seen_from_here(whole[store])), whole[store][-1] if whole[store] else dict(n=0, id=None)
+            if store in all_of:
+                lines_, top = needed(root, store, seen_from_here(all_of[store])), all_of[store][-1] if all_of[store] else dict(n=0, id=None)
             else:
                 full = len(rows) == PAGE
                 more, top, lines_ = more or full, rows[-1] if full else top, cached(path) + [("" if r["machine"] == here else r["machine"], r["n"], r["line"]) for r in rows] if rows else None
             count = (was.get(store) or {}).get("held", 0) if lines_ is None else write_cache(path, lines_)
-            seen[store] = dict(n=top["n"], id=top["id"], held=count, low=whole[store][0]["n"] if whole.get(store) else got[store]["low"])
+            seen[store] = dict(n=top["n"], id=top["id"], held=count, low=all_of[store][0]["n"] if all_of.get(store) else got[store]["low"])
         seen.update(ok=time.time(), why="")
     return more
 
@@ -744,17 +797,32 @@ def _run(root, profile, started, marks, archives):
             return out
         one_folder(place, here)
         atomic_file.write_text(place, json.dumps(dict(root=here)), mode=0o600)
+        going, got = {}, None
         for store in STORES:
             try:
                 with lock_of(root, store):
                     let_go(root, store, profile)
                     waits = whole_lines(path_of(root, store))
                 older = [line for pack in packs(root, store) for line in packed(pack)] if archives else []
-                out[store], gone[store], fault = _send(older + waits, store, profile, name, hook)
-                faults += [fault] * bool(fault)
-            except (ValueError, db.Refused) as why:
+                going[store] = goes(older + waits, profile)
+            except ValueError as why:
                 faults.append(str(why))
-        if any(gone.values()) and not trying(root).exists() and not fetch(root):
+        some = {store: lines_ for store, lines_ in going.items() if lines_}
+        if some and all(len(lines_) <= BATCH for lines_ in some.values()) and not trying(root).exists():
+            # The lines and the question that shows them to be there go through one connection: two or three of them were half this program's traffic.
+            place.with_suffix(".asked").touch()
+            was = told(profile, name)
+            with contextlib.suppress(db.Refused):  # a line the database does not take: each file for itself, below; what went is passed over there
+                *new, last = db.query(profile, hook, [_adding(name, store, lines_) for store, lines_ in some.items()] + [_behind(name, was)])
+                out, gone, got = {**dict.fromkeys(going, 0), **dict(zip(some, new))}, {store: set(lines_) for store, lines_ in going.items()}, (was, last)
+        if not got:
+            for store, lines_ in going.items():
+                try:
+                    out[store], gone[store], fault = _send(lines_, store, profile, name, hook)
+                    faults += [fault] * bool(fault)
+                except (ValueError, db.Refused) as why:
+                    faults.append(str(why))
+        if any(gone.values()) and not trying(root).exists() and not fetch(root, None, got):
             for store, sent in gone.items():
                 take_out(root, store, sent)
     if faults:
@@ -762,15 +830,23 @@ def _run(root, profile, started, marks, archives):
     return out
 
 
-def _send(waits, store, profile, name, hook):
-    """(how many were new, the lines the database has now, "" or why some were refused)."""
+def goes(waits, profile):
+    """The lines among these that go to the database, each once."""
     here = staying(waits, profile)
-    going = [line for line in dict.fromkeys(waits) if row_of(line) and line not in here]
+    return [line for line in dict.fromkeys(waits) if row_of(line) and line not in here]
+
+
+def _adding(name, store, some):
+    rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
+    return f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));"
+
+
+def _send(going, store, profile, name, hook):
+    """(how many were new, the lines the database has now, "" or why some were refused)."""
     new, sent, fault = 0, set(), ""
 
     def add(some):
-        rows = json.dumps([dict(id=made(line), line=line) for line in some], ensure_ascii=False)
-        return db.query(profile, hook, f"select to_json(config.record_add({db.literal(name)}, {db.literal(store)}, {db.literal(me())}, {db.literal(rows)}::jsonb));")
+        return db.query(profile, hook, _adding(name, store, some))
     for at in range(0, len(going), BATCH):
         some = going[at:at + BATCH]
         try:
@@ -981,7 +1057,7 @@ def compare(root, profile=None):
             time.sleep(GATHER_S * 3)
         table, each = {}, {}
         for store in STORES:
-            raw[store] += after(profile, login, name, store, raw[store][-1]["n"] if raw[store] else FIRST)
+            raw[store] += after(profile, login, name, store, raw[store][-1]["n"]) if raw[store] else whole(profile, login, name, store)
         fetch(root)
         there = {store: seen_from_here(raw[store]) for store in STORES}
         with tempfile.TemporaryDirectory() as folder:

@@ -8,6 +8,7 @@ Without this engine the restarted session's SessionStart and first prompt say no
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -153,6 +154,7 @@ import importlib.util
 wake_spec = importlib.util.spec_from_file_location('scheduled_wake_test', ENGINE)
 wake_engine = importlib.util.module_from_spec(wake_spec)
 wake_spec.loader.exec_module(wake_engine)
+wake_engine.keep_relaying = lambda alive: None  # a watch of a test hands over no real text
 wake = wake_engine.wake_prompt('fleet')
 check('machine_allocator.py rebalance --event wake' in wake, 'wake omitted automatic fleet load check')
 check(wake_engine.is_wake_prompt(wake, 'fleet'), 'load check changed the infrastructure wake marker')
@@ -255,6 +257,70 @@ def test_bound_sampler_entry_runs_without_owner_tool_events():
               'bound sampler entry reads real local load on three timer ticks and exits when unsubscribed')
 
 
+def test_a_new_mark_hands_over_at_once():
+    # 31 Dec 2026: a worker's kept text waited up to five minutes for the next reading.
+    from unittest import mock
+    lines, runs, answers = [], [], iter(['{"again_s": 20}', '{}', '{"skipped": "another pass"}', '{}', '{}'])
+    mark = lambda at, **more: json.dumps(dict(method='event',params=dict(type='labels',terminal='box/t5',data=dict(labels={'report.lost':'1','report.at':at,**more}))))
+    now = [0.0]
+    reader, writer = os.pipe()
+    def popen(argv, **_):
+        lines.append(argv)
+        return mock.Mock(stdout=open(reader,'rb',buffering=0))
+    def run(argv, **_):
+        runs.append((now[0],argv[-1]))
+        return mock.Mock(stdout=next(answers))
+    steps = iter([json.dumps(dict(terminals=[dict(address='box/t5',labels={'report.lost':'1','report.at':'1'})])), mark('1'), None, mark('2'), None, mark('2',**{'report.lost':'0'}), mark('2')])
+    def alive():
+        try: step = next(steps)
+        except StopIteration: return False
+        now[0] += 10
+        if step: os.write(writer,(step+'\n').encode())
+        return True
+    real = wake_engine.select.select
+    with mock.patch.object(wake_engine.select,'select',side_effect=lambda r,w,x,wait: real(r,w,x,0)):
+        wake_engine.relay_on_mark(alive,popen,run,lambda:now[0])
+    os.close(writer)
+    check([at for at,_ in runs]==[10,30,40,50] and {what for _,what in runs}=={'relay-lost'} and len(lines)==1,
+          f'a mark that stood at the start, its next look, a new mark and a pass that was busy each run once, a known mark none: {runs}')
+
+
+def test_a_watch_goes_on_with_the_code_that_landed():
+    # 31 Dec 2026: the watch ran the code it had started with, so after each landing somebody had to end it by hand.
+    import time
+    import types
+    from unittest import mock
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(wake_engine,'__file__',str(Path(d)/'a.py')):
+        part=Path(d)/'part.py'
+        part.write_text('')
+        with mock.patch.dict(sys.modules,proof_part=types.SimpleNamespace(__file__=str(part))):
+            start=time.time()-100
+            for at, want in ((start-5,False),(start+5,True),(time.time(),False)):
+                os.utime(part,(at,at))
+                check(wake_engine.newer_code(start) is want,f'a part changed {at-start:.0f} s after the start: {want}; one still being written waits')
+            part.unlink()
+            check(wake_engine.newer_code(start) is False,'a file that is away for a moment')
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root=Path(d).resolve()
+        _,directory=machine_allocator.event_session(root,'sid')
+        directory.mkdir(parents=True)
+        (directory/'subscription').write_text(str(root))
+        (directory/'observation.json').write_text(json.dumps(dict(watch='a'*32,epoch=time.time(),interval_s=0.02,grace_s=0.01,parts=['workers'],parent='t1',birth=10)))
+        ticks,done=[],[]
+        def relaying(alive):
+            while alive(): time.sleep(0.01)
+            time.sleep(0.2)
+            done.append('handed over')
+        with mock.patch.object(machine_allocator,'event_leader',return_value=True), mock.patch.object(wake_engine,'observer_parent',return_value='t1'), \
+             mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick',side_effect=lambda *_:ticks.append(1)), \
+             mock.patch.object(wake_engine,'keep_relaying',relaying), mock.patch.object(wake_engine,'newer_code',side_effect=lambda since:len(ticks)>2), \
+             mock.patch.object(os,'execv',side_effect=lambda *a:done.append(a)):
+            wake_engine.fleet_command('fleet-watch',root,'sid')
+        check(done==['handed over',(sys.executable,[sys.executable,*sys.argv])],f'it starts itself again in place, once nothing is in its hand: {done}')
+        check(json.loads((directory/'observation.json').read_text()).get('ended') is None,'the same watch goes on')
+
+
 def test_an_ended_watch_leaves_and_an_outage_is_told_once():
     # 25 Dec 2026: a restart in place ended the watch while its process lived on. It kept the run lock, so no new one could
     # start, and every five-minute reading was empty for over three hours without a word.
@@ -305,6 +371,82 @@ def test_an_ended_watch_leaves_and_an_outage_is_told_once():
             check(len(said.call_args[0][3])==want,f'nothing read at all is one line, a missing part is its own: {said.call_args}')
 
 
+def test_no_part_of_a_look_waits_forever_behind_a_slow_one():
+    # 31 Dec 2026: the parts ran in one fixed order until the look was ended at 50 s, so 136 of 218 looks read no deploys or outcomes.
+    from unittest import mock
+    names=list('abcdef')
+    def looks(slow, count, room=50):
+        ran=[]
+        with tempfile.TemporaryDirectory() as d:
+            for _ in range(count):
+                left,done=room,[]
+                turns=wake_engine.in_turn(Path(d),[(n,None) for n in names])
+                for part,_read in turns:
+                    left-=slow.get(part,1)
+                    if left<0:
+                        break   # the look is ended in this part
+                    done.append(part)
+                turns.close()
+                ran.append(''.join(done))
+        return ran
+    check(looks({},2)==['abcdef']*2,'a look that comes to its end leaves the order as it is')
+    check(looks(dict(c=40,d=30),4)==['abc','defab','c','defab'],f'the part it was in goes first: {looks(dict(c=40,d=30),4)}')
+    hung=looks(dict(b=999),4)
+    check(hung==['a','','cdefa',''],f'one that hangs with the whole look for itself lets the ones behind it go first: {hung}')
+    check(all(set(''.join(looks(slow,6)))==set(names)-set(k for k,v in slow.items() if v>50) for slow in (dict(a=999),dict(f=999),dict(a=999,b=999),dict.fromkeys(names,30),dict.fromkeys(names,49))),
+          'whatever is slow, each part that fits in a look is read within six')
+    with tempfile.TemporaryDirectory() as d:
+        for text in ('','gone 3','b'):
+            (Path(d)/'observation-turn').write_text(text)
+            check([p for p,_ in wake_engine.in_turn(Path(d),[(n,None) for n in names])]==names,f'an unknown mark {text!r} changes nothing')
+        check(not (Path(d)/'observation-turn').exists(),'and is gone after a whole look')
+        (Path(d)/'observation-turn').write_text('d 3')
+        import machine_allocator
+        root,said=Path(d).resolve(),Path(d)/'pass.log'
+        for event, part in ((None,'d'),(['e'],'fleet')):
+            hangs=mock.Mock(communicate=mock.Mock(side_effect=subprocess.TimeoutExpired('x',50)))
+            with mock.patch.object(machine_allocator,'event_session',return_value=(root,root)), mock.patch.object(wake_engine.subprocess,'Popen',return_value=hangs), mock.patch('prompt_hook._kill'), \
+                 mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'PASS_LOG',said), mock.patch.object(wake_engine,'dispatch_subscribed_work'), mock.patch('obligations.queue_context'):
+                wake_engine.fleet_tick(root,'sid',dict(watch='w',parts=['fleet'],epoch=0,interval_s=300),300,event)
+            check(said.read_text().splitlines()[-1].endswith('ended after 50 s in '+part),f'the log names the part a look was ended in: {said.read_text()}')
+
+
+def test_events_close_together_share_one_reading():
+    # 31 Dec 2026: 1,275 event readings in a day for 1,446 events, half of them within 48 s of the last.
+    import time
+    from unittest import mock
+    import machine_allocator
+    with tempfile.TemporaryDirectory() as d, mock.patch.object(machine_allocator,'registry_path',return_value=Path(d).resolve()/'fleet.json'):
+        root=Path(d).resolve()
+        _,directory=machine_allocator.event_session(root,'sid')
+        events=directory/'observation-events'
+        events.mkdir(parents=True)
+        (directory/'subscription').write_text(str(root))
+        (directory/'observation.json').write_text(json.dumps(dict(watch='a'*32,epoch=time.time(),interval_s=60,grace_s=1,parts=['workers'],parent='t1',birth=10)))
+        reads=[]
+        def happens(*keys):
+            for key in keys:
+                (events/(key*64)).touch()
+                with contextlib.suppress(OSError):
+                    fd=os.open(directory/'observation-wake',os.O_WRONLY|os.O_NONBLOCK)
+                    os.write(fd,b'1')
+                    os.close(fd)
+        def tick(_root,_sid,_state,due,event=None):
+            reads.append((time.monotonic(),sorted(key[0] for key in event or ())))
+            if len(reads)==1:
+                happens('b')
+            elif len(reads)==2:
+                happens('c','d')   # while the reading of the first one runs
+            else:
+                (directory/'subscription').unlink()
+        with mock.patch.object(machine_allocator,'event_leader',return_value=True), mock.patch.object(wake_engine,'observer_parent',return_value='t1'), \
+             mock.patch.object(wake_engine,'record_fleet'), mock.patch.object(wake_engine,'fleet_tick',side_effect=tick), \
+             mock.patch.object(wake_engine,'keep_relaying'), mock.patch.object(wake_engine,'newer_code',return_value=False), mock.patch.object(wake_engine,'EVENT_GAP',0.5):
+            wake_engine.fleet_command('fleet-watch',root,'sid')
+        check([keys for _,keys in reads]==[[],['b'],['c','d']],f'the first event is read at once, those behind it together: {reads}')
+        check(reads[2][0]-reads[1][0]>=0.5 and not list(events.iterdir()),'after the gap, and no event stays behind')
+
+
 def test_what_a_failing_pass_says_is_kept_for_the_health_check():
     # 31 Dec 2026: the pass that lists what he types threw its errors away, so a broken one showed nowhere.
     import time
@@ -330,7 +472,7 @@ def test_what_a_failing_pass_says_is_kept_for_the_health_check():
             named=lambda: [f['why'] for f in config_health.outcome_findings() if f['part']==spec['part']]
             check(named()==[],'two failures are none to tell')
             log.write_text(log.read_text()*11)
-            check(len(named())==1 and '22 failures in 1 h' in named()[0],f'a pass that keeps failing is a broken part: {named()}')
+            check(len(named())==1 and '22 failures in 2 h' in named()[0],f'a pass that keeps failing is a broken part: {named()}')
 
 
 def test_a_calm_server_beside_waiting_work_is_told_once():
@@ -599,7 +741,11 @@ def test_shared_clock_routes_eligible_work_to_verified_secondary():
                               'arming refuses an invalid owner pointer without following it')
 
 test_shared_clock_routes_eligible_work_to_verified_secondary()
+test_a_new_mark_hands_over_at_once()
+test_a_watch_goes_on_with_the_code_that_landed()
 test_an_ended_watch_leaves_and_an_outage_is_told_once()
+test_no_part_of_a_look_waits_forever_behind_a_slow_one()
+test_events_close_together_share_one_reading()
 test_what_a_failing_pass_says_is_kept_for_the_health_check()
 test_a_calm_server_beside_waiting_work_is_told_once()
 test_each_repository_is_read_first_in_turn()

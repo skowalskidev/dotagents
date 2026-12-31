@@ -179,6 +179,7 @@ def run_with_settings(binary, args, settings, cwd):
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'wb') as output:
             output.write(encoded)
+        when_the_terminal_answers(args)
         child = subprocess.Popen([binary, '--settings', str(path), *args], cwd=cwd,
                                  env=dict(os.environ))
         previous = {}
@@ -268,6 +269,20 @@ def print_mode(args):
     return False
 
 
+def when_the_terminal_answers(args):
+    """A chat on a screen starts once its Herdr terminal answers at once (tab_resume.wait_for_terminal)."""
+    if not sys.stdin.isatty() or print_mode(args):
+        return
+    try:
+        import tab_resume
+        waited = tab_resume.wait_for_terminal()
+        if waited and waited > 1:
+            import orchestrator_log
+            orchestrator_log.signal('tab-wait', address=os.environ.get('HC_TERMINAL_ID', ''), seconds=waited)
+    except Exception as error:  # noqa: BLE001 - it starts without a status rather than not at all
+        print('agent config: ' + str(error), file=sys.stderr)
+
+
 def launch():
     try:
         cwd = launch_cwd()
@@ -304,6 +319,7 @@ def launch():
         if delegated:
             args = ['--settings', json.dumps({'skillOverrides': WORKER_SKILL_OVERRIDES}), *args]
         os.chdir(cwd)
+        when_the_terminal_answers(args)
         os.execve(binary, [binary, *args], dict(os.environ))
     except (ValueError, OSError, json.JSONDecodeError) as error:
         print('agent config: ' + str(error), file=sys.stderr)

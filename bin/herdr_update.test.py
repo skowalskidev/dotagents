@@ -2,11 +2,13 @@
 """Herdr updater safety, retries, scheduler integration and health, entirely offline."""
 import importlib.util
 import contextlib
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -199,8 +201,28 @@ class Update(unittest.TestCase):
     def test_existing_schedulers_call_one_shared_updater(self):
         here = Path(__file__).resolve().parent
         self.assertIn("herdr_update.scheduled()", (here / "nightly_learning.py").read_text())
-        self.assertIn('if event == "Timer":\n        import herdr_update', (here / "session-reaper.py").read_text())
         self.assertIn("OnCalendar=hourly", (here / "session-reaper.py").read_text())
+
+    def test_a_machine_that_never_checked_is_checked_by_the_pass_the_home_machine_starts(self):
+        spec = importlib.util.spec_from_file_location("session_reaper", Path(__file__).resolve().parent / "session-reaper.py")
+        reaper = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reaper)
+        self.parts[0].update(version="0.1.23", running="0.1.23")
+        for event in ("Hourly", "Nightly", "Wake", "Timer"):
+            with self.subTest(event), tempfile.TemporaryDirectory() as home:
+                record = Path(home) / ".agents/state/herdr-update"
+                now = time.time()
+                with patch.dict(os.environ, AGENT_HERDR_UPDATE_STATE=str(record), AGENT_HERDR_UPDATE="on"), patch.object(Path, "home", return_value=Path(home)), \
+                        patch.object(u, "inventory", return_value=self.parts), patch.object(u, "latest", return_value="0.1.23") as asked, \
+                        patch.object(reaper, "STATE", Path(home) / "reaper"), patch.object(reaper, "docker_firewall", return_value=None), \
+                        patch.object(reaper, "pressure_park", return_value=None), patch.object(reaper, "supervise"), \
+                        patch.object(reaper, "machine_turn", return_value=contextlib.nullcontext(False)), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertTrue(status.herdr_update_status(now)["stale"])
+                    reaper.tick(event)
+                    self.assertFalse(status.herdr_update_status(now + 60)["stale"])
+                    self.assertEqual(status.herdr_update_status(now + 60)["parts"][0]["latest"], "0.1.23")
+                    reaper.tick(event)
+                    asked.assert_called_once()  # a day long the next passes ask nobody
 
 
 if __name__ == "__main__":

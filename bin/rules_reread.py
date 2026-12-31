@@ -85,6 +85,7 @@ SETTINGS = {  # a top-level key of settings.json: Claude Code, Codex. Codex take
     'outputStyle': (RESTART, NOTHING), 'enabledPlugins': (RESTART, NOTHING), 'extraKnownMarketplaces': (RESTART, NOTHING),
     'statusLine': (NOTHING, NOTHING), 'worktree': (NOTHING, NOTHING), 'cleanupPeriodDays': (NOTHING, NOTHING),
     'skipWorkflowUsageWarning': (NOTHING, NOTHING), 'agentPushNotifEnabled': (NOTHING, NOTHING),
+    'tui': (NOTHING, NOTHING), 'feedbackSurveyRate': (NOTHING, NOTHING),  # a running chat keeps the renderer it has
     'skillOverrides': (NOTHING, NOTHING),   # by the general rule of code.claude.com/docs/en/settings; its page names no time for this key
 }
 MCP_KEY = re.compile('mcp', re.I)  # every MCP setting: both hosts connect their servers when they start

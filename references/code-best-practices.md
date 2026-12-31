@@ -542,6 +542,10 @@ existing data owner. Apply § Logging's write-bearing prefetch check before movi
 **DO degrade quietly on every side-work failure:** keep usable state or the existing fallback, log
 through a failure-isolated path, and reuse the existing bounded retry owner when a retry is needed.
 A telemetry exporter failing, for example, never disables Continue or replaces the screen with an error.
+**DO keep "don't ask again" for a lookup only on its owner's own answer that the thing doesn't exist.** A 429, a 5xx, a timeout or an
+unreadable answer says nothing about the thing: it is asked again, after minutes. DNS keeps the two apart the same way
+([RFC 2308](https://www.rfc-editor.org/rfc/rfc2308): a name error is kept for the zone's own time, a server failure for five minutes at most).
+TEST: the lookup answered 429 or with a broken body once finds the thing on its next try.
 **DO keep required work required:** payment validation, access decisions and durable user writes
 retain their correctness, idempotency and error handling under § Payment paths and § Build for
 realistic use. A sync/read needed to decide the user's result is required work; background the rest.

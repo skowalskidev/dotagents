@@ -47,8 +47,8 @@ GOOD = {  # check: (an answer with nothing wrong, one with something wrong, its 
     "outcomes": ({"past": 0, "rows": []}, {"rows": [{"id": "o1", "outcome": "it works", "firstDue": "17 Dec"}]}, ["o1"]),
     "machines": ({"at": NOW, "findings": []}, {"at": NOW - 2 * 86400, "findings": [{"machine": "a", "kind": "disk", "evidence": "full"}]}, ["late", "a:disk"]),
     "landing": ([], [{"branch": "b", "waiting_min": 90.0, "state": "not queued"}], ["b"]),
-    "logins": ({"logins": [{"what": "a", "ends": "2027-01-26T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
-               {"logins": [{"what": "a", "ends": "2027-01-20T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
+    "logins": ({"logins": [{"what": "a", "ends": "2027-01-21T00:00:00Z"}, {"what": "b", "ends": None}], "lost": []},
+               {"logins": [{"what": "a", "ends": "2026-12-31T00:00:00Z"}], "lost": ["tailscale: OSError"]}, ["soon"]),
     "current": ("config abc (0 behind origin/main) · role worker", "config abc (7 behind origin/main) · role worker", ["behind"]),
     "database": ("PASS  psql is installed\nconfig-db: OK", "FAIL  me: it has room: it holds 301 MB\nconfig-db: 1 to fix", ["me:it has room"]),
 }
@@ -98,11 +98,13 @@ class Case(unittest.TestCase):
 
 
 class Readers(Case):
-    def test_one_message_names_every_login_of_the_quarter(self):
-        ends = {"first": "2027-01-20", "second": "2027-02-05", "far": "2027-05-29"}
-        rows = [{"what": w, "ends": f"{d}T00:00:00Z"} for w, d in ends.items()]
-        (_, text), = cc.logins(json.dumps({"logins": rows, "lost": []}))
-        self.assertEqual(text, "renew in one sitting: first ends 2027-01-20; second ends 2027-02-05")
+    def test_a_login_is_named_a_week_before_its_end_with_all_that_end_within_a_month(self):
+        def said(**days):
+            rows = [{"what": w, "ends": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW + d * 86400))} for w, d in days.items()]
+            return [text for _, text in cc.logins(json.dumps({"logins": rows, "lost": []}))]
+        self.assertEqual(said(new=27, other=8), [], "a login one day old asks nobody for anything")
+        self.assertEqual(said(far=41, second=25, first=6), ["renew in one sitting: first ends 2026-12-31; second ends 2027-01-19"])
+        self.assertEqual(said(gone=-1), ["renew in one sitting: gone ends 2026-12-24"])
         with self.assertRaises(cc.Unknown):
             cc.logins(json.dumps({"logins": [], "lost": ["claude: OSError"]}))
 
@@ -191,6 +193,17 @@ class FarMachines(Case):
                 mock.patch.object(ma, "ssh_argv", argv), mock.patch.object(cc, "now", lambda: NOW):
             self.assertEqual(cc.far(), [("late", "late: the last hourly check is 5 h old"), ("never", "never: no hourly check ever finished there")])
 
+    def test_the_far_result_is_read_on_a_mac_and_on_linux(self):
+        """31 Dec 2026: only Linux's `stat -c` was asked, so a Mac that had finished its check read as one that never did."""
+        import machine_allocator as ma
+        for home in ("done", "empty"):
+            (self.tmp / home / ".agents/state/checks").mkdir(parents=True)
+        last = self.tmp / "done/.agents/state/checks/last.json"
+        last.write_text('{"at": 5}')
+        os.utime(last, (NOW - 600, NOW - 600))
+        with mock.patch.object(ma, "read_registry", return_value={"machines": [dict(name="done"), dict(name="empty")]}), mock.patch.object(ma, "is_ruled_out", lambda m: False):
+            self.assertEqual(cc.far_reads(lambda m: ["env", f"HOME={self.tmp / m['name']}", "sh", "-c"]), {"done": (int(NOW - 600), {"at": 5}), "empty": (None, {})})
+
 
     def test_the_home_machine_brings_in_the_faults_of_one_that_has_no_database(self):
         """Until 28 Dec 2026 a refusal on a server stood in a file there that no program read."""
@@ -203,8 +216,8 @@ class FarMachines(Case):
         reads, put, ended = {"one": (NOW - 1800, last), "own": (NOW, {**last, "database": True}), "stale": (NOW, {**last, "at": NOW - 90000}), "never": (None, {})}, [], []
         with mock.patch.object(cc, "far_reads", return_value=reads), mock.patch.object(boundaries, "folder_profile", return_value="mine"), \
                 mock.patch.object(boundaries, "without_other", side_effect=lambda text, _: text.replace("acme", "[other work]")), \
-                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append((key, text)) or "id"), \
-                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append((key, seen))), \
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text, there: put.append((key, text)) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen, there: ended.append((key, seen))), \
                 mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=str(self.tmp)):
             import obligations
             rows = {}
@@ -826,8 +839,8 @@ class HandOver(Case):
         row = lambda text, since: {"text": text, "since": since}  # noqa: E731
         at = 2_000_000_000
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, CONFIG_REPAIR_STATE=tmp), \
-                mock.patch.object(config_repair, "fault", side_effect=lambda key, text: put.append(key) or "id"), \
-                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen: ended.append(key)):
+                mock.patch.object(config_repair, "fault", side_effect=lambda key, text, there: put.append(key) or "id"), \
+                mock.patch.object(config_repair, "gone", side_effect=lambda key, shown, seen, there: ended.append(key)):
             after = {"parts": {"state": "red", "found": {"hook a": row("broken", at - 9000), "hook b": row("just now", at)}},
                      "refused": {"state": "red", "found": {"chat": row("x", 0)}}, "keys": {"state": "unknown", "found": {"k": row("x", 0)}}}
             cc.hand_over(after, at)
