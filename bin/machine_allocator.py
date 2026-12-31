@@ -4448,8 +4448,8 @@ def kick_cleanup(event='Wake'):
                                         'AGENT_HOST_LOAD_FIXTURE')):
         return None
     try:
-        return subprocess.Popen([sys.executable, str(Path(__file__).resolve().with_name('session-reaper.py')), 'fleet',
-                                 '--event', event], start_new_session=True, stdin=subprocess.DEVNULL,
+        return subprocess.Popen(host_platform.apart([sys.executable, str(Path(__file__).resolve().with_name('session-reaper.py')), 'fleet',
+                                                     '--event', event]), start_new_session=True, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
     except OSError:
         return None
@@ -4885,7 +4885,7 @@ def start_event_drainer(root, sid, directory):
     try:
         argv = [sys.executable, str(Path(__file__).resolve()), 'event', '--deliver', '--root', str(root),
                 '--session', sid]
-        subprocess.Popen(argv, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        subprocess.Popen(host_platform.apart(argv), cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,),
                          env=dict(os.environ, AGENT_FLEET_DRAIN_FD=str(fd), AGENT_PROMPT_BACKGROUND='1',
                                   AGENT_FLEET_CLOCK_EVENT='0'))

@@ -78,6 +78,8 @@ signal a retained agent from this report alone. This hook only reports and never
 CACHE="${AGENT_ORPHAN_SWEEP_CACHE:-$HOME/.agents/state/orphan-sweep.json}"
 CACHE_MAX_S=21600
 if [ "${1:-}" = "--refresh" ]; then
+  # Nobody waits for this run: on a Mac it goes on in the utility class (host_platform.apart), so what he does goes first.
+  [ "${2:-}" != low ] && [ -x /usr/sbin/taskpolicy ] && exec /usr/sbin/taskpolicy -c utility /bin/bash "$0" --refresh low
   mkdir -p "$(dirname "$CACHE")" 2>/dev/null
   tmp="$CACHE.$$"
   # A refresh stopped mid-run (its session ended) left its temp file behind, 71 empty ones on 24 Dec 2026. The

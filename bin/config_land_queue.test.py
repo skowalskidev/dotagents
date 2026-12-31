@@ -516,6 +516,38 @@ def test_landings_are_checked_side_by_side(tmp):
     check(done == [["fourth", "quick", "red", "slow"]], f"side by side: the new script took over while a landing ran: {done}")
 
 
+def test_a_landing_that_raises_fails_alone(tmp):
+    config, real = make_repo(tmp), q._land_one
+    with patch.object(q, "start_marshal", return_value=0):
+        for minutes, slug in ((2, "raises"), (1, "fine")):
+            q.enqueue(draft(config, slug, minutes), HASH, "s1")
+
+    def land(repo, entry):
+        if entry["branch"].endswith("raises"):
+            raise OSError("disk full")
+        time.sleep(0.5)  # it is still under way when the other one raises
+        return real(repo, entry)
+    with patch.dict(os.environ, AGENT_MARSHAL_LAND_CMD=fake_lander(tmp)), patch.object(q, "LANDINGS_AT_ONCE", 2), patch.object(q, "_land_one", land):
+        q.marshal(config)
+    rows = {h["branch"].split("/")[1]: h for h in q.history(config)}
+    check(rows.get("fine", {}).get("result") == "landed" and rows.get("raises", {}).get("result") == "blocked"
+          and "disk full" in rows["raises"]["reason"], f"raised: {rows}")
+    check(q.entries(config) == [] and cb.load(config, "config-update/raises").get("status") == "blocked", "raised: its owner is not told")
+
+
+def test_a_landing_that_joined_main_and_was_put_back_lands_the_next_time(tmp):
+    config, once = make_repo(tmp), Path(tmp) / "once.sh"
+    with patch.object(q, "start_marshal", return_value=0):
+        q.enqueue(draft(config, "one", 1), HASH, "s1")
+    git(config, "commit", "-q", "--allow-empty", "-m", "chore: main moved")
+    git(config, "push", "-q", "origin", "main")
+    once.write_text('[ -e "$0.ran" ] && exec "$@"; touch "$0.ran"; git -C "$3" fetch -q origin && '
+                    'git -C "$3" merge -q --no-edit origin/main; exit 75\n')
+    with patch.dict(os.environ, AGENT_MARSHAL_LAND_CMD=f"/bin/sh {once} {fake_lander(tmp)}"):
+        q.marshal(config)
+    check([h["result"] for h in q.history(config)] == ["landed"], f"put back: {q.history(config)}")
+
+
 def test_later_p1_lands_before_earlier_p3(tmp):
     config = make_repo(tmp)
     plain = draft(config, "plain", minutes_ago=30)
@@ -829,7 +861,7 @@ def main():
                  test_branch_landed_by_another_lander_is_recorded_not_blocked, test_enqueue_refuses_bad_input,
                  test_the_hourly_check_can_ask_what_waits, test_the_nightly_check_decides_who_enters_the_queue,
                  test_a_queue_of_three_runs_one_post_merge_after_the_last,
-                 test_landings_are_checked_side_by_side, test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
+                 test_landings_are_checked_side_by_side, test_a_landing_that_raises_fails_alone, test_a_landing_that_joined_main_and_was_put_back_lands_the_next_time, test_later_p1_lands_before_earlier_p3, test_priority_needs_current_correction_evidence, test_the_marshal_reloads_when_a_landing_changes_its_script,
                  test_detached_marshal_uses_the_canonical_node_runtime,
                  test_enqueue_takes_plain_words_and_leaves_the_checks_to_the_landing, test_a_landing_leaves_its_minutes_and_tokens, test_a_guard_that_waits_for_the_human_keeps_its_pass, test_wait_reports_this_attempt_only,
                  test_documented_enqueue_places_global_root_before_command,

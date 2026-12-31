@@ -23,6 +23,8 @@ import tempfile
 import time
 
 PROMPT_BUDGET = 1.5
+# A refresh runs in the utility class (host_platform.apart), where a pass took up to 6 times as long under load: each limit is 4 times what it was.
+SLOWED = 4
 MAX_OUTPUT = 256 * 1024
 SAVE_PATIENCE = 2
 # Claude Code shows a hook's context whole up to 10,000 characters and a 2,000 character preview past it
@@ -172,6 +174,14 @@ def take_ready(producer, payload, room=MAX_OUTPUT):
         return ""
 
 
+def _apart(argv):
+    try:
+        import host_platform
+    except ImportError:  # a partial fixture install
+        return list(argv)
+    return host_platform.apart(argv)
+
+
 def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=None, *, coalesce=True):
     """Return ready context, start at most one refresh for this session/producer.
 
@@ -221,13 +231,13 @@ def deferred_context(producer, payload, worker_argv, budget=30, after_save_argv=
         if devnull > 2:
             os.close(devnull)
         env = dict(os.environ, AGENT_PROMPT_BACKGROUND="1", AGENT_PROMPT_CHAT=str(payload.get('session_id') or ''))
-        deadline = time.monotonic() + min(60, max(.1, budget))
+        deadline = time.monotonic() + SLOWED * min(60, max(.1, budget))
         for dead in directory.glob('offered-*'):  # worker.lock is ours, so its pass has ended
             shutil.rmtree(dead, ignore_errors=True)
         for attempt in range(2):
             (directory / "dirty").unlink(missing_ok=True)
             folder = tempfile.mkdtemp(prefix='offered-', dir=directory)  # its own: a child that outlived the last pass can't write here
-            process = subprocess.Popen(worker_argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            process = subprocess.Popen(_apart(worker_argv), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=subprocess.DEVNULL, text=True, env=dict(env, AGENT_PROMPT_OFFERED=folder),
                                        start_new_session=True, close_fds=True)
             try:
@@ -437,6 +447,16 @@ def hand_over(payload, output, late):
         stage_ready('late', payload, late)
 
 
+def answered(payload, output, late):
+    """The answer goes out. Nobody waits for what follows, so it gives way to what he does."""
+    hand_over(payload, output, late)
+    try:
+        import host_platform
+        host_platform.lower()
+    except (ImportError, OSError, AttributeError):  # the priority is side work
+        pass
+
+
 def dispatch(payload, hand_over=lambda payload, output, late: None):
     """What the answer needs first; then, behind the turn, what only has to be written down. One interpreter replaces sixteen cold starts."""
     started = time.monotonic()
@@ -582,7 +602,7 @@ def refresh(payload):
         pass
     # The background pass also avoids a sixteen-process startup stampede.
     with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-        contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, min(25, h.get('maintenance_timeout', 8))), handlers) if x)
+        contexts.extend(x for x in pool.map(lambda h: _invoke(h, payload, SLOWED * min(25, h.get('maintenance_timeout', 8))), handlers) if x)
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                        'additionalContext': '\n\n'.join(contexts)}}) if contexts else ''
 
@@ -601,7 +621,7 @@ def main(argv):
                 publish_first_worker_prompt(payload)
                 return 0
             if argv[0] == 'dispatch':
-                dispatch(payload, hand_over)
+                dispatch(payload, answered)
             else:
                 print(refresh(payload))
         except Exception:
