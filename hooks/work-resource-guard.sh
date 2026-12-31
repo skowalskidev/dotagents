@@ -113,6 +113,105 @@ is_cmd() {
   printf '%s' "$cmd" | grep -qE "(^|[;&|(]|&&|\|\|)[[:space:]]*(((exec|command|nohup|time|env|sudo)[[:space:]]+)?([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*[[:space:]]+)*)*$1([[:space:]]|$)"
 }
 
+# A shell, a loop or a runner can start stripe where is_cmd doesn't look: "bash -c '…'", "timeout 5 …", "… | sh". This prints one line
+# for each call, with only the words that name its account, read with the guards' one shell reader (secret-echo-guard.py). What it
+# can't read adds nothing, so the rule still stands on the text as typed. A call from inside a file or a program stays unseen.
+stripe_calls() {
+  local code
+  IFS= read -rd '' code <<'PY'
+import importlib.util, os, re, sys
+spec = importlib.util.spec_from_file_location("reader", sys.argv[1])
+P = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(P)
+# What starts another command: its short options that take a word, and how many words of its own come first.
+RUNS = {"sudo": ("ughpCTrtU", 0), "env": ("uCP", 0), "xargs": ("IJLnPsEdaRS", 0), "timeout": ("ks", 1), "gtimeout": ("ks", 1),
+        "nice": ("n", 0), "stdbuf": ("ioe", 0), "time": ("fo", 0), "exec": ("a", 0), "caffeinate": ("tw", 0), "taskpolicy": ("cdglt", 0),
+        "watch": ("n", 0), "parallel": ("jNn", 0), "flock": ("wE", 1), "setsid": ("", 0), "ionice": ("cn", 0), "su": ("", 0),
+        "npx": ("p", 0), "bunx": ("p", 0), "function": ("", 1), "trap": ("", 0), "ssh": ("bcDEeFIiJLlmOopQRSWw", 1)}
+VERBS = {"npm": ("exec", "x"), "pnpm": ("exec", "dlx"), "yarn": ("exec", "dlx"), "bun": ("x",), "hc": ("exec", "run")}
+LONG = {"--user", "--group", "--unset", "--chdir", "--signal", "--kill-after", "--adjustment", "--max-args", "--max-procs", "--package",
+        "--name", "--cwd", "--on", "--label", "--parent", "--timeout", "--env"}
+OURS = {"local-capacity.py", "native-slot.sh"}  # `<one of them> run … -- <command>`
+TOOL = re.compile(r"(?:@stripe/cli|(?:.*/)?stripe)(?:@[\w.-]+)?")
+ACCOUNT = re.compile(r"--project-name=|--help|(--)?version|-h")
+HEREDOC = re.compile(r"^([^\n]*<<-?[ \t]*(['\"]?)(\w+)\2[^\n]*)\n(.*?)^[ \t]*\3[ \t]*$", re.S | re.M)
+
+
+def started(words):
+    """(what runs in the end, whether its arguments come from a pipe): `sudo -u me timeout 10s X a` runs `X a`."""
+    piped = False
+    while words:
+        base, rest = os.path.basename(words[0]), words[1:]
+        dash = words.index("--") if "--" in words else 0
+        if P.ASSIGN_RE.match(words[0]):
+            words = rest
+            continue
+        if "run" in words[:dash] and OURS & {os.path.basename(w) for w in words[:dash]}:
+            words = words[dash + 1:]
+            continue
+        if rest and rest[0] in VERBS.get(base, ()):
+            rest = rest[1:]
+        elif base not in RUNS and base not in P.WRAPPERS or base == "command" and rest[:1] in (["-v"], ["-V"]):
+            break
+        letters, own = RUNS.get(base, ("", 0))
+        takes = re.compile(rf"-[A-Za-z0-9]*[{letters or '-'}]")
+        for step in range(own + 1):
+            rest = rest[1:] if step else rest
+            while rest and rest[0].startswith("-"):
+                rest = rest[2 if rest[0] in LONG or rest[0] != "--" and takes.fullmatch(rest[0]) else 1:]
+        piped = piped or base in ("xargs", "parallel")
+        # A runner that got its command as one text gives it to a shell, and ssh does so with all its words.
+        words = ["sh", "-c", " ".join(rest)] if rest and (base == "ssh" or re.search(r"\s", rest[0])) else rest
+    return words, piped
+
+
+def commands(cmd):
+    words = cmd.texts()
+    if words and os.path.basename(words[0]) == "find":
+        return [words[i + 1:] for i, w in enumerate(words) if w in ("-exec", "-execdir", "-ok", "-okdir")]
+    return [words]
+
+
+def reads_stdin(words):
+    return bool(words) and os.path.basename(words[0]) in P.SHELLS and (
+        "-s" in words or all(w.startswith("-") or w == "/dev/stdin" for w in words[1:]))
+
+
+def calls(text, depth=0):
+    if depth > 5 or "stripe" not in text:
+        return
+    text = text.replace("<<<", "< ")  # the reader takes a one-word here-string for a here-document
+    for doc in HEREDOC.finditer(text):
+        if any(reads_stdin(started(words)[0]) for cmd in P.parse(doc[1]) for words in commands(cmd)):
+            yield from calls(doc[4], depth + 1)
+    todo = [P.parse(text)]
+    while todo:
+        said = ""  # what the steps before it in a pipe print
+        for cmd in todo.pop():
+            todo += cmd.substs
+            for words in commands(cmd):
+                words, piped = started(words)
+                if not words:
+                    continue
+                if TOOL.fullmatch(words[0]) and (piped or words[1:]):  # alone it only prints its help, or is a `case` pattern
+                    yield words[1:]
+                body = P.shell_body(words)
+                if body is None and reads_stdin(words):
+                    body = "\n".join([said, *(target for _, op, target in cmd.redirs if op == "<")])
+                if body:
+                    yield from calls(body, depth + 1)
+                if os.path.basename(words[0]) in ("echo", "printf"):
+                    said = re.sub(r"%[a-z]", " ", " ".join(w for w in words[1:] if not w.startswith("-"))).replace("\\n", "\n")
+            said = said if cmd.op in ("|", "|&") else ""
+
+
+for args in calls(sys.stdin.read()):
+    print("stripe", *(re.sub(r"[\s;&|()#\"'\x00]", "_", a) for a in args if ACCOUNT.match(a)))
+PY
+  printf '%s' "$cmd" | "$PY" -c "$code" "$ROOT/hooks/secret-echo-guard.py" 2>/dev/null
+}
+runs_stripe() { cmd="$pay" is_cmd stripe; }  # typed at the start of a step, or started from inside one
+
 # --- connector registry: data-driven work/personal boundary + read-only/gated lookups ---
 # One loader (bin/connector_registry.py) reads both registry roots named in the identity overlay
 # (connectorRoots), so the guard has no parser of its own and no blind spot for a shared route.
@@ -181,6 +280,9 @@ esac
 # `~/.gitignore_global` ignores `.env.op`, `*serviceAccountKey*.json`, `.firebase/` so `git add .` never
 # stages them), and gitleaks/pre-commit content scanning — not by blocking git commands.
 if [ "$tool" = "Bash" ]; then
+  pay="$cmd"
+  case "$cmd" in *stripe*) pay="$cmd"$'\n\n'"$(stripe_calls)" ;; esac
+
   # A command that ONLY drives git is exempt. The header contract above says git is allowed
   # everywhere and the guard's own contract entry says staging must always work, but the
   # NAME-based rules below matched anywhere in the command text, so a boundary name appearing
@@ -191,7 +293,7 @@ if [ "$tool" = "Bash" ]; then
   # to every rule below, so `git pull && firebase --project <other> deploy` is still denied.
   if is_cmd git && \
      ! { is_cmd firebase || is_cmd gcloud || is_cmd gsutil || is_cmd bq || is_cmd aws \
-         || is_cmd stripe || is_cmd codex || is_cmd gh || is_cmd npx || is_cmd node \
+         || runs_stripe || is_cmd codex || is_cmd gh || is_cmd npx || is_cmd node \
          || is_cmd python3 || is_cmd curl || is_cmd wget || is_cmd op || is_cmd sh || is_cmd bash; }; then
     exit 0
   fi
@@ -281,7 +383,7 @@ if [ "$tool" = "Bash" ]; then
     # Stripe profile rules. Both are gated on is_cmd so the flag merely APPEARING in a commit message,
     # a test script or a quoted argument never trips them — the same false-positive class that retired
     # the old text-matching security guard.
-    if is_cmd stripe; then
+    if runs_stripe; then
       case "$cmd" in
         *--project-name=work*) deny "Blocked by personal-resource policy: a Stripe WORK profile (--project-name=work*) in a personal repo. Use your personal Stripe profile." ;;
       esac
@@ -291,10 +393,10 @@ if [ "$tool" = "Bash" ]; then
     # through to the CLI's [default] profile, which on your machine may be the WORK account holding a
     # LIVE key. So require a profile to be pinned; the work variants are already denied just above.
     # The expected name comes from this project's manifest, so the guard stays data-driven.
-    if is_cmd stripe; then
+    if runs_stripe; then
       # Each call says it for itself: a pin, "-h" or "version" in a step beside it vouches for nothing.
       own="stripe([[:space:]]([^;&|()#\"']|\"[^\"]*\"|'[^']*'|\\$\\([^()]*\\))*)?([[:space:]](--project-name=|--help|(--)?version)| -h)"
-      bare="$(printf '%s' "$cmd" | sed -E -e ':a' -e '/\\$/{' -e '$!{' -e 'N' -e 'ba' -e '}' -e '}' -e "s/$own/shown /g")" || bare="$cmd"
+      bare="$(printf '%s' "$pay" | sed -E -e ':a' -e '/\\$/{' -e '$!{' -e 'N' -e 'ba' -e '}' -e '}' -e "s/$own/shown /g")" || bare="$pay"
       if cmd="$bare" is_cmd stripe; then
         # An explicit key is not a fall-through to [default]: it names the account directly. Allow
         # --api-key / STRIPE_API_KEY= unless the value is a literal live-mode key, which has no

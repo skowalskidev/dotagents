@@ -66,6 +66,7 @@ counted from the first reconcile that listed it. A delegated clause closes only 
                                 "<from>/<to>" --evidence "<what it showed>" [--class hard|srm|soft|shared, on a fail]
                                 one read of the watch a merged PR starts by itself after its deploy (plan_watch)
   obligations.py product-hold <PR>   what holds a revert of this PR, read now; exit 0 only on "no hold"
+  obligations.py told [--days N]   the lines a chat was marked as told against those that stand in it; goal: none lost
   obligations.py hook           UserPromptSubmit (every prompt, worker and hc messages included): a hand-back or
                                 READY becomes an item with its next action, then OVERDUE lines are injected.
                                 Stop writes its records and holds nothing.
@@ -5659,6 +5660,14 @@ def _ledger_text(root, *, strict=False):
         return ""
 
 
+SAID_AT_ONCE = 4000  # characters of one sender in one message; what all of them bring together has to fit bin/prompt_hook.py CONTEXT_ROOM
+
+
+def and_more(count, where, what="rows"):
+    """The one line for what a message only counts: how many, and where the rest stands."""
+    return f"and {count} more {what}, " + (f"in {where}" if where.startswith("/") else f"`{where}` lists them")
+
+
 def context_directory(root, sid):
     import hashlib
     scope = json.dumps([str(Path(root).resolve()), sid])
@@ -5666,7 +5675,16 @@ def context_directory(root, sid):
     return base / hashlib.sha256(scope.encode()).hexdigest()
 
 
-def context_update(root, sid, producer, findings, queue=False):
+def _kept(path):
+    try:
+        return json.loads(path.read_text())
+    except (FileNotFoundError, ValueError):
+        return {}
+
+
+def context_update(root, sid, producer, findings, queue=False, rest=""):
+    """The changed findings as text, each once. `rest`: the command that lists them all, from a sender whose rows may also come as a
+    number; what doesn't fit from any other one comes with the next message."""
     import fcntl
     import hashlib
     import atomic_file
@@ -5676,13 +5694,10 @@ def context_update(root, sid, producer, findings, queue=False):
     current = dict((f, f) if isinstance(f, str) else f for f in findings)
     with path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        try:
-            previous = json.loads(path.read_text())
-        except (FileNotFoundError, ValueError):
-            previous = {}
-        delta = [text for key, text in current.items() if previous.get(key) != text]
+        previous = _kept(path)
         if queue:
             pending = path.with_suffix(".pending")
+            delta = [text for key, text in current.items() if previous.get(key) != text]
             try:
                 delta = list(dict.fromkeys([v for v in json.loads(pending.read_text()) if v in current.values()] + delta))
             except FileNotFoundError:
@@ -5691,9 +5706,121 @@ def context_update(root, sid, producer, findings, queue=False):
                 atomic_file.write_text(pending, json.dumps(delta))
             else:
                 pending.unlink(missing_ok=True)
-        if previous != current:
-            atomic_file.write_text(path, json.dumps(current))
-        return "\n".join(delta)
+            if previous != current:
+                atomic_file.write_text(path, json.dumps(current))
+            return "\n".join(delta)
+        beside = path.with_suffix(".counted")
+        counted = _kept(beside)
+        lines, said, only = _what_fits(previous, counted, current, rest, time.time())
+        writes = {str(file): new for file, old, new in ((path, previous, said), (beside, counted, only)) if new != old}
+        if lines and _in_pass(sid):
+            _offer(path, lines=lines, writes=writes)
+        else:
+            _write(writes)
+        return "\n".join(lines)
+
+
+def _what_fits(previous, counted, current, rest, now):
+    """(lines, what is said by now, what is only counted). The sender puts first what matters most. Without `rest` a row that doesn't fit
+    stays unsaid and comes with the next message. With it, the row is counted and comes when its text changes, not bit by bit with each
+    message: one chat had 1,233 (31 Dec 2026). The number comes once a day."""
+    lines, said, only, room, known = [], {}, {}, SAID_AT_ONCE, counted.get("rows", {})
+    for key, text in current.items():
+        if previous.get(key) == text:
+            said[key] = text
+            continue
+        if known.get(key) != text:
+            room -= len(text) + 1
+            if room >= 0 or not lines:
+                said[key] = text
+                lines.append(text)
+                continue
+        if rest:
+            only[key] = text
+        elif key in previous:
+            said[key] = previous[key]
+    if not only:
+        return lines, said, {}
+    again = now - counted.get("at", 0) >= 86400
+    return lines + [and_more(len(only), rest)] * again, said, dict(at=now if again else counted["at"], rows=only)
+
+
+def _write(files):
+    import atomic_file
+    for path, value in files.items():
+        atomic_file.write_text(path, json.dumps(value)) if value else Path(path).unlink(missing_ok=True)
+
+
+def _in_pass(sid):
+    """Whether this runs in a background pass for this very chat (bin/prompt_hook.py): nobody has read its lines yet, so they are only noted
+    as given out, and mark_told marks them. A chat that such a pass started inherits the variables and hands its lines over itself."""
+    return bool(os.environ.get("AGENT_PROMPT_OFFERED")) and os.environ.get("AGENT_PROMPT_CHAT", "") == str(sid or "")
+
+
+def _offer(path, **what):
+    import atomic_file
+    atomic_file.write_text(Path(os.environ["AGENT_PROMPT_OFFERED"]) / (path.name + ".json"), json.dumps(dict(what, path=str(path))))
+
+
+def offered(folder):
+    """What a background pass gave out: [{path, lines, writes: what stands in which file once they are told}]."""
+    return [json.loads(note.read_text()) for note in sorted(Path(folder).rglob("*.json"))]
+
+
+def mark_told(notes):
+    """The pass saved its text for the next message: from here on its lines count as told. The mark comes after the hand-over, never before,
+    so whatever ends a pass earlier brings a line again and loses none: at-least-once delivery, as a queue's reader confirms a message
+    after working on it (https://www.rabbitmq.com/docs/confirms)."""
+    import atomic_file
+    import prompt_hook
+    for note in notes:
+        path = Path(note["path"])
+        lock = prompt_hook._locked(path.with_suffix(".lock"), patience=prompt_hook.SAVE_PATIENCE)
+        if lock is None:
+            continue  # held for longer than a write takes: its lines come once more
+        try:
+            if "writes" in note:
+                _write(note["writes"])
+                continue
+            with contextlib.suppress(FileNotFoundError):
+                left = [line for line in json.loads(path.read_text()) if line not in note["lines"]]  # one may have come since
+                atomic_file.write_text(path, json.dumps(left)) if left else path.unlink()
+        finally:
+            os.close(lock)
+
+
+def told_lines(days, now=None):
+    """Lines marked as told in the last `days` against what the hooks brought into their chats: (told, in the chat, waiting for its next
+    message, only counted there, {chat: lost lines}). What the host put into a file beside the chat is lost: nobody is asked to read it."""
+    import prompt_hook
+    since, told, here, waits, only, lost = (now or time.time()) - days * 86400, 0, 0, 0, 0, {}
+    base = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    for chat in base.glob("*/*.jsonl"):
+        with contextlib.suppress(OSError, ValueError), chat.open("rb") as stream:
+            if chat.stat().st_mtime < since or not (cwd := re.search(rb'"cwd":"([^"]+)"', stream.read(1 << 20))):
+                continue
+            cwd = cwd[1].decode()
+            marks = context_directory(_root(cwd), chat.stem)
+            lines = [line for mark in marks.glob("*") if not mark.suffix and mark.stat().st_mtime >= since
+                     for line in json.loads(mark.read_text()).values()]
+            only += sum(len(_kept(beside).get("rows", {})) for beside in marks.glob("*.counted"))
+            if not lines:
+                continue
+            came = set()
+            stream.seek(0)
+            for row in stream:
+                if b'"hook_additional_context"' in row:
+                    said = (json.loads(row).get("attachment") or {}).get("content") or ""
+                    came.update("\n".join(map(str, said if isinstance(said, list) else [said])).split("\n"))
+            saved = [prompt_hook._directory(name, dict(cwd=cwd, session_id=chat.stem), create=False) / "context"
+                     for name in ("advisory-bundle", "late")]
+            later = "\n".join(kept.read_text() for kept in [*saved, *marks.glob("*.pending")] if kept.is_file())
+            left = [line for line in lines if not came.issuperset(line.split("\n"))]
+            gone = [line for line in left if json.dumps(line)[1:-1] not in later]
+            told, here, waits = told + len(lines), here + len(lines) - len(left), waits + len(left) - len(gone)
+            if gone:
+                lost[chat.stem[:8]] = len(gone)
+    return told, here, waits, only, lost
 
 
 def queue_context(root, sid, producer, findings):
@@ -5704,12 +5831,17 @@ def queue_context(root, sid, producer, findings):
         pass
 
 
-def quiet_context(root, sid, producer, findings):
+def quiet_context(root, sid, producer, findings, rest=""):
     """Deliver changed findings once per session. Resolved findings can recur."""
     try:
-        return context_update(root, sid, producer, findings)
+        return context_update(root, sid, producer, findings, rest=rest)
     except OSError:
         return ""
+
+
+def said_to(root, sid, producer):
+    """The lines of this sender that the chat was told by now. A sender that keeps a mark of its own sets it from here."""
+    return set(_kept(context_directory(root, sid) / hashlib.sha256(producer.encode()).hexdigest()).values())
 
 
 def pending_context(root, sid):
@@ -5719,8 +5851,12 @@ def pending_context(root, sid):
         try:
             with path.with_suffix(".lock").open("a") as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                lines.extend(json.loads(path.read_text()))
-                path.unlink()
+                waiting = json.loads(path.read_text())
+                if _in_pass(sid):
+                    _offer(path, lines=waiting)
+                else:
+                    path.unlink()
+                lines.extend(waiting)
         except (OSError, ValueError):
             continue
     return "\n".join(lines)
@@ -6253,6 +6389,22 @@ def handed_rows(snapshot):
     return own + [r for r in theirs if r['id'] not in {o['id'] for o in own}]
 
 
+def to_tell(snapshot):
+    """The rows this session is handed, its own first and the newest of them first: those are said, the rest is counted (_what_fits). A row
+    that another terminal has, with a date still to come, is that one's alone."""
+    import agent_roles
+    here = lambda row: agent_roles.terminal_of(row.get("owner"))  # noqa: E731
+
+    def elsewhere(row):
+        date = row.get("quiet_until") or row.get("next_check_at") or row.get("due") or 0
+        return bool(snapshot.terminal and here(row)) and here(row) != snapshot.terminal and date > snapshot.now and not row.get("late")
+
+    def order(row):
+        own = session_item(row, snapshot.sid) or bool(snapshot.terminal) and here(row) == snapshot.terminal
+        return not own, -(row.get("since") or 0)
+    return sorted((r for r in handed_rows(snapshot) if not elsewhere(r)), key=order)
+
+
 def prompt_context(payload):
     """Refresh durable work projections outside the foreground host hook."""
     config_branch_heartbeat(payload)
@@ -6307,8 +6459,9 @@ def prompt_context(payload):
             for row in snapshot.rows:
                 if _named(row, said):
                     worker_eta(snapshot, row, said)
-    findings = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}"
-                 + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in handed_rows(snapshot)]
+    rows = [(r["id"], f"[{r['id']}] {r['item']} | {r['owner']} | {r['status']} | {r['next']}"
+             + (f" | {r['late']}" if r.get('late') else '') + (f" | up: {r['up']}" if r.get('up') else '')) for r in to_tell(snapshot)]
+    findings = []
     inbox_note = ('WORKER INBOX: incomplete native history reads for ' + ', '.join(snapshot.inbox_missed)
                   + '; read their full available history and serve unanswered asks.') if getattr(snapshot, 'inbox_missed', None) else ''
     if stale := record_sync.old(root):
@@ -6335,7 +6488,7 @@ def prompt_context(payload):
     if quiet_wake:
         shown = '\n'.join(filter(None,(landing_result,footer)))
         return json.dumps({'hookSpecificOutput': {'hookEventName': ev, 'additionalContext': shown}}) if shown else ''
-    context = quiet_context(root, sid, "obligations", findings)
+    context = quiet_context(root, sid, "obligations", findings + rows, rest=f"python3 ~/.agents/bin/obligations.py open --all --root {root}")
     heard, waiting = '', pending_context(root, sid)
     if ev == "SessionStart":
         with contextlib.suppress(OSError):
@@ -8460,6 +8613,8 @@ def main(argv):
     cx = sub.add_parser("context")
     for option in ("root", "session", "producer"):
         cx.add_argument("--" + option, required=True)
+    tl = sub.add_parser("told", help="lines a chat was marked as told against those that stand in it; goal: none lost")
+    tl.add_argument("--days", type=float, default=1)
     sub.add_parser("hook")
     sub.add_parser("prompt-context")
     sub.add_parser("chat-comment")
@@ -8547,6 +8702,11 @@ def main(argv):
         except (OSError,KeyError,ValueError,RuntimeError,subprocess.SubprocessError) as exc:
             ap.error(str(exc))
 
+    if a.cmd == "told":
+        told, here, waits, only, lost = told_lines(a.days)
+        print(f"told {told}, in the chat {here}, waiting for its next message {waits}, only counted {only}, lost {sum(lost.values())}"
+              + "".join(f"\n  {chat}: {count}" for chat, count in sorted(lost.items(), key=lambda kv: -kv[1])))
+        return 0
     if a.cmd == "context":
         print(quiet_context(a.root, a.session, a.producer, [v for v in sys.stdin.read().splitlines() if v.strip()]))
         return 0

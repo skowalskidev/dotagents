@@ -373,6 +373,8 @@ def drive(argv, email):
 
     def read(fd):
         data = os.read(fd, 4096)
+        if not data:
+            raise OSError("the sign-in ended")  # after an empty read the pty.spawn of macOS' own Python 3.9 waits for the keyboard for ever
         seen["text"] = (seen["text"] + data.decode("utf-8", "replace"))[-8000:]
         page = PAGES.search(seen["text"])
         if page and not seen["page"]:
