@@ -308,6 +308,7 @@ class LauncherTests(unittest.TestCase):
         (self.base / 'real-rules').mkdir()
         (other / 'rules').symlink_to(self.base / 'real-rules')
         (self.project / 'worker-pages/start').mkdir(parents=True)
+        # novm: asked first whether this Python has it
         with contextlib.chdir(self.project) if hasattr(contextlib, 'chdir') else patch.object(launcher, 'launch_cwd', return_value=self.project):
             _, settings, _ = self.paged_launch(['go'], CLAUDE_CONFIG_DIR=str(other))
         for wanted in (other / 'CLAUDE.md', other / 'rules/**', (self.base / 'real-rules').resolve() / '**', self.project.resolve() / 'CLAUDE.md'):

@@ -63,11 +63,11 @@ Simon's "cancel" means close.
    safety on Deep PRs. Every stage reads the refreshed head.
 7. **Verdict, one per PR,** against the bar below.
 8. **Act. MERGE runs at once with no question to Simon;** his order is already logged.
-   - MERGE: `gh pr merge <N> --match-head-commit <head sha>`, one command per PR with a bare number, alone
+   - MERGE: `gh pr merge <N> --auto --match-head-commit <head sha>` with its last push, one command per PR with a bare number, alone
      in its own Bash call, never chained (`references/git-pr-deploy.md` § Merging to the default branch).
      This skill's invocation is his merge order and waives the evidence-only rows, walked by him or not: record that waiver unasked
-     (`references/testing-strategy.md` § A merge order waives evidence-only rows). In a
-     merge-queue repo the same command enqueues; never `--admin` or `--auto`. Then run its Deploy TLDR and
+     (`references/testing-strategy.md` § A merge order waives evidence-only rows). GitHub
+     queues or merges it when its checks are green; never `--admin`. Then run its Deploy TLDR and
      prove production live (`references/git-pr-deploy.md` § A merge word runs the Deploy TLDR), then
      observe the intended outcome and loop fix PRs until it holds (§ Shipping is not done until the deploy
      is verified), including § Guarded rollout for a user-facing switch or arm. A PR already merged

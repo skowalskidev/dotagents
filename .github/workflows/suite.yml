@@ -91,6 +91,10 @@ jobs:
           s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
           print(m.python_playwright_spec())")
           again uv run --no-project --with "$spec" playwright install chromium
+          for tool in $(python3 -c "
+          import importlib.util as u
+          s = u.spec_from_file_location('suite', 'hooks/config-contract.test.py'); m = u.module_from_spec(s); s.loader.exec_module(m)
+          print(*m.python_floor_tools())"); do again uvx "$tool" --version; done
           wait "$pulled"
       - name: The checks of this part, in a copy beside the live folder as on our own machines
         run: |

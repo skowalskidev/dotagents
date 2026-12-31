@@ -1702,7 +1702,7 @@ class MeasuredCpuPlacement(unittest.TestCase):
                  mock.patch.object(work_queue,'quota_hold',return_value=False), \
                  mock.patch.object(alloc,'reserve',side_effect=AssertionError('observer dispatched')):
                 readings={r['part']:r for r in alloc.observation_readings(Path(d))}
-                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,measured_machines=1,required_machines=2,queue_eligibility_complete=False))
+                self.assertEqual(readings['fleet']['values'],dict(all_machine_signals=False,room_beside_work=[],measured_machines=1,required_machines=2,queue_eligibility_complete=False))
                 with mock.patch.object(alloc,'probe_load',side_effect=lambda _:dict(IDLE_LINUX,load_per_core=1.501,cpu_idle_percent=30)):
                     full={r['part']:r for r in alloc.observation_readings(Path(d))}
                 self.assertTrue(full['fleet']['values']['all_machine_signals'])
@@ -4502,6 +4502,7 @@ class FleetEventHooks(unittest.TestCase):
             self.assertEqual(run.call_count,2)
 
     def test_coalescing_dispatches_latest_event_once_and_records_failures(self):
+        import work_queue
         self.payload.update(tool_input={'command': 'work_queue.py report --status done'})
         with mock.patch.object(alloc, 'start_event_drainer'):
             self.enable()
@@ -4516,7 +4517,7 @@ class FleetEventHooks(unittest.TestCase):
             argv, root, timeout = run.call_args.args
             self.assertEqual(argv[2:], ['reconcile', '--root', str(self.root), '--session', self.sid,
                                         '--event-id', key, '--drain-capacity', '--json'])
-            self.assertLess(timeout, 60)
+            self.assertGreater(timeout, work_queue.GO_ON_S + work_queue.PASS_S + work_queue.START_S, 'the pass ends by its own clock, so no start is killed under way')
         with mock.patch.object(alloc, 'start_event_drainer') as defer:
             alloc.trigger_event(dict(self.payload, tool_use_id='latest-tool-call'))
             defer.assert_not_called()
