@@ -68,6 +68,10 @@ if command -v python3 >/dev/null 2>&1; then
   done
   seed "$LP" gone "$TMP/deleted/y" "$OLD"
   check 'a bound port is held even when its workspace is gone' "$LP" "$(ports)"
+  # lsof shows a normal user nothing of another user's program (seen 2026-12-31 on a Mac that two users share).
+  mkdir -p "$TMP/blind"; printf '#!/bin/sh\nexit 1\n' > "$TMP/blind/lsof"; chmod +x "$TMP/blind/lsof"
+  seed; PATH="$TMP/blind:$PATH" "$PR" check "$LP" >/dev/null 2>&1
+  check "another user's port is taken although lsof does not show it" 4 "$?"
   kill "$SRV" 2>/dev/null; wait "$SRV" 2>/dev/null
 fi
 
