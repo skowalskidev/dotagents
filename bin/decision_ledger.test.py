@@ -1440,6 +1440,53 @@ def test_a_number_he_leaves_out_gets_no_order(dl):
         check(got == want, f"{text!r} orders {got!r}, not {want!r}")
 
 
+def test_a_number_takes_the_merge_of_its_own_clause_only(dl):
+    """31 Dec 2026: "101 is broken, don't merge it, merge 102" ordered both, because every number of the sentence took the one verb.
+    Each sentence goes through the reader of the words and through the whole intake: what it orders, and which number is told instead."""
+    from unittest.mock import patch
+    import monitoring_only
+    link = "https://github.com/o/shop/pull/"
+    cases = (  # words, ordered, told to the lead as unclear
+        # what he says against a number, or does with it, is no order for it
+        ("101 is broken, don't merge it, merge 102", "102", ""), ("don't deploy 101, merge 102", "102", ""), ("don't ship 101, merge 102", "102", ""),
+        ("102 is not ready, merge 101", "101", ""), ("101 is broken, merge 102", "102", ""), ("#101 is broken, don't merge it, merge #102", "102", ""),
+        (f"{link}101 isn't ready, merge {link}102", "102", ""), ("merge 102, 101 is broken", "102", ""), ("101 is broken, 102 merge", "", ""),
+        ("101 is broken, 102 is fine, merge it", "102", ""), ("101 is not ready, 102 and 103 are, merge both", "102 103", ""),
+        ("merge 102 instead of 101", "102", ""), ("merge 102 into 101", "102", ""), ("merge #102, the fix for #101", "102", ""), ("merge 102 after 101", "102", ""),
+        # as before: one verb and its list, the numbers in front of it, one verb behind the other
+        ("merge 101 and 102", "101 102", ""), ("merge #1001 #1003 #1002", "1001 1003 1002", ""), (f"merge if ready {link}101", "101", ""),
+        (f"merge when ready {link}101 {link}102", "101 102", ""), (f"merge [#101]({link}101), [#102]({link}102) and [#103]({link}103)", "101 102 103", ""),
+        ("don't merge 101 yet, merge 102", "102", ""), ("hold 101 and merge 102", "102", ""), ("merge 102, 101 too", "102 101", ""),
+        ("merge both 101 and 102", "101 102", ""), ("101 102 merge both", "101 102", ""), ("101 and 102 are ready, merge both", "101 102", ""),
+        ("#101 #102 merge when ready", "101 102", ""), ("merge #101 merge #102 merge both", "101 102", ""), ("merge both merge #101 and merge #102", "101 102", ""),
+        ("merge 101, then 102, then 103", "101 102 103", ""), ("merge the settings pr 101 and the picker 102", "101 102", ""),
+        ("merge these 2 \u00b7 #101 the consent box \u00b7 #102 the steadier screen and make one of them", "101 102", ""),
+        ("#101 merge, 300 members wait for it", "101", ""), ("merge #101, the 300 limit matters", "101", ""), ("merge #101 and 102 when ready", "101 102", ""),
+        ("merge and deploy 101 and 102", "101 102", ""), ("merge and deploy 102, hold 101", "102", ""), ("merge and deploy 102 hold 101", "102", ""), ("ok merge 102 don't deploy 101", "102", ""), ("merge 101 first and 102 once green", "101 102", ""), ("merge 101 102 and close 103", "101 102", ""),
+        # nobody can tell: no order, and the lead reads it
+        ("merge 101 or 102", "", "101 102"), ("merge 101, no wait, 102", "", "101 102"), ("101 and 102 are green, merge it", "", "101 102"),
+        ("merge 102 and ship 101", "102", "101"), ("merge 102 and deploy 101", "102", "101"), ("merge 102, 101 is ready", "102", "101"),
+        ("102 is fine, 101 is broken, merge it", "", "102"), ("101 is broken, merge the other one", "", "101"), ("101, merge 102", "102", "101"),
+        ("merge #102, it replaces #101", "102", "101"))
+    heads = [dict(number=n, title="t", branch="b", head="h") for n in ("101", "102", "103", "1001", "1002", "1003")]
+    for text, ordered, unclear in cases:
+        got = " ".join(n for n, *_ in dl.explicit_orders(text))
+        check(got == ordered, f"{text!r} orders {got!r}, not {ordered!r}")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(monitoring_only, "origin_slug", return_value="o/shop"), patch.object(dl, "not_his", return_value=""):
+            root = Path(tmp)
+            # the model says that both go: it adds no number to a sentence the reader has judged
+            said = [dict(action="merge", target=n, target_text="", quote=text, condition="now", exclude=[]) for n in ("101", "102")]
+            with patch.object(dl, "_extract", return_value=({"data": {"decisions": said}}, False)):
+                dl.capture_intake(root, dict(session_id="s1", transcript_path="", prompt=text))
+                dl.drain_intakes(root, heads)
+            rows = [d["pr"] for d in dl.replay(root).values() if d["action"] == "merge" and d["status"] == "pending" and d["pr"]]
+            check(rows == ordered.split(), f"{text!r} wrote order rows for {rows}, not {ordered!r}")
+            notes = [r for r in dl.signed_rows(root, ("bare-number",))]
+            check([r["pr"] for r in notes] == unclear.split() and all(r["words"] == text for r in notes), f"{text!r} told {notes}, not {unclear!r}")
+            lines = [r["line"] for r in dl.stop_notes(root, "s1")]
+            check(len(lines) == len(notes) and all("NOT ORDERED" in line and text in line for line in lines), f"{text!r}: the chat hears {lines}")
+
+
 def test_no_receipt_is_left_without_a_reader(dl):
     """30 Dec 2026: of 8 orders typed on a slow machine two waited for the five-minute watch. The reader listed the receipts once, and one
     that met it at work left at once."""
@@ -1477,7 +1524,6 @@ def test_no_receipt_is_left_without_a_reader(dl):
             check(got == want and len(list(folder.glob("*.json"))) == 2 - len(want), f"{case}: {got} were read")
 
 
-@contextlib.contextmanager
 def test_a_bare_number_is_told_to_be_no_order(dl):
     """30 Dec 2026: "no, 102" was no order for 102, and nobody heard it."""
     from unittest.mock import patch
@@ -2728,7 +2774,6 @@ def test_it_with_no_pr_binds_only_to_the_one_merge_just_asked(dl):
     check(logged("merge it", ask, legacy=True)[0]["pr"] == "731", "the later bind lost the merge that was asked")
 
 
-@contextlib.contextmanager
 def test_his_verb_is_never_the_name_of_the_work(dl):
     """25 Dec 2026: "merge and deploy if smaller screens ..." took a bot's later PR, because its title held the word deploy."""
     order, goal = "merge and deploy if smaller screens can access the buttons and monitor it", "prioritise this deploy to completion"
@@ -2780,6 +2825,7 @@ def main() -> int:
     test_an_unpinned_class_lookup_does_no_login_or_journal_read(dl)
     test_an_empty_git_folder_is_no_checkout(dl)
     test_a_number_he_leaves_out_gets_no_order(dl)
+    test_a_number_takes_the_merge_of_its_own_clause_only(dl)
     test_no_receipt_is_left_without_a_reader(dl)
     test_a_bare_number_is_told_to_be_no_order(dl)
     test_a_headless_chat_orders_nothing(dl)
