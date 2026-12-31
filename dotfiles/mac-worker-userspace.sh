@@ -68,8 +68,8 @@ node_pin="$(pin .nvmrc)"; node_pin="${node_pin:-lts-latest}"
 fnm install "$node_pin" >/dev/null && fnm default "$node_pin"
 node_bin="$(dirname "$(fnm exec --using "$node_pin" node -p process.execPath)")"
 for b in node npm npx; do ln -sfn "$node_bin/$b" "$B/$b"; done
-npm install -g --no-fund --no-audit @openai/codex@latest @anthropic-ai/claude-code@latest playwright@latest bun@latest >/dev/null
-for b in codex claude playwright bun bunx; do ln -sfn "$node_bin/$b" "$B/$b"; done
+npm install -g --no-fund --no-audit @openai/codex@latest @anthropic-ai/claude-code@latest playwright@latest bun@latest pnpm@latest >/dev/null
+for b in codex claude playwright bun bunx pnpm; do ln -sfn "$node_bin/$b" "$B/$b"; done
 playwright install chromium webkit >/dev/null
 # A bare `codex` gets this config's hooks, as /usr/local/bin/codex does on a server.
 printf '#!/bin/sh\nexport AGENT_CODEX_BIN="$HOME/.local/bin/codex"\nexec "$HOME/.agents/bin/codex-launch.py" "$@"\n' > "$HOME/.local/launchers/codex"
