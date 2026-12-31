@@ -741,7 +741,7 @@ SETTLE_S = 1.5             # a revived shell reads its rc files before it takes 
 RELAUNCH_WAIT_S = 45       # typing the relaunch to the resumed process being the foreground
 VERIFY_S = int(os.environ.get('SESSION_ROTATE_VERIFY_S') or 300)  # resume plus one reply; a 550 MB transcript took 31 s to resume at load 100
 LOCK_WAIT_S = int(os.environ.get('SESSION_ROTATE_LOCK_WAIT_S') or 120)  # a rotation or migration in progress
-OBSERVER_WAIT_S = 150      # one native start plus a first reading, which is bounded at 50 s
+OBSERVER_WAIT_S = 240      # a watch that lived on ends its reading (50 s), waits for the gap (scheduled_tasks.EVENT_GAP) and reads again (50 s)
 RESTART_HOLD_S = 1800      # the queue hold lapses by itself if the driver dies
 FAMILY = re.compile(r'(opus|sonnet|haiku|fable)')
 

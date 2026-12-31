@@ -57,6 +57,7 @@ SCAN_DAYS = 400            # a pinned one-shot is at most a year out
 WAKE_CRON = '*/30 * * * *'
 FLEET_PERIOD = 300
 FLEET_GRACE = 60
+EVENT_GAP = 120   # s from one event reading to the next: each costs 12 to 34 s of a core, and they ran one after the other (31 Dec 2026)
 
 
 def fleet_state(directory):
@@ -279,6 +280,20 @@ def keep_error(said):
         pass
 
 
+def in_turn(directory, collectors):
+    """The parts of a look in their order. After a look that was ended at its 50 s, the next one begins with the part it was in, or behind
+    that part when it had the whole look. In one fixed order it was always the last ones that nobody read (31 Dec 2026: 136 of 218 looks)."""
+    mark = directory/'observation-turn'   # "part place" while it runs; gone once a look came to its end
+    with contextlib.suppress(OSError,ValueError):
+        part, place = mark.read_text().split()
+        at = [name for name, _ in collectors].index(part)+(place=='0')
+        collectors = collectors[at:]+collectors[:at]
+    for place, (part, read) in enumerate(collectors):
+        atomic_file.write_text(mark,f'{part} {place}',mode=0o600)
+        yield part, read
+    mark.unlink(missing_ok=True)
+
+
 def fleet_tick(root, sid, state, due, event=None):
     import machine_allocator as alloc
     import prompt_hook
@@ -293,7 +308,11 @@ def fleet_tick(root, sid, state, due, event=None):
         except subprocess.TimeoutExpired as exc:
             raw = exc.output or b''
             prompt_hook._kill(proc)
-            said.write(b'\nTimeoutError: the pass was ended after 50 s\n')
+            part = 'fleet'
+            if not event:
+                with contextlib.suppress(OSError,ValueError):
+                    part = (directory/'observation-turn').read_text().split()[0]
+            said.write(f'\nTimeoutError: the pass was ended after 50 s in {part}\n'.encode())
         except OSError:
             pass
         keep_error(said)
@@ -825,7 +844,7 @@ def fleet_command(cmd, root, sid):
             collectors.extend([('hooks',lambda:[hook_reading(time.time())]),('deploys',lambda:[deployed_reading()]),
                                ('config-outcomes',lambda:[outcome_verification.scan_acceptance()]),('health',lambda:health_pass(root,parent)),
                                ('restarts',restarts),('unanswered',missed)])
-        for part, read in collectors:
+        for part, read in in_turn(directory,collectors) if cmd=='fleet-sample' else collectors:
             try:
                 for reading in read():
                     print(json.dumps(reading),flush=True)
@@ -850,15 +869,20 @@ def fleet_command(cmd, root, sid):
             # sampler subprocess before every native read; an unavailable metadata read is
             # unknown for that tick, not a reason to leave a still-live owner blind forever.
             return subscribed() and not newer_code(began)
+        events_read = float('-inf')
         def wait_or_event(delay):
+            nonlocal events_read
             events = directory/'observation-events'
             pending = [p for p in events.glob('*') if re.fullmatch(r'[0-9a-f]{64}',p.name)][:128]
-            if pending:
+            rest = events_read+EVENT_GAP-time.monotonic()
+            if pending and rest<=0:
                 fleet_tick(root,sid,state,None,event=[p.name for p in pending])
+                events_read = time.monotonic()
                 for marker in pending:
                     marker.unlink(missing_ok=True)
                 return
-            if select.select([wake],[],[],delay)[0]:
+            # An event inside the gap keeps its mark and is read when the gap is over.
+            if select.select([wake],[],[],min(delay,rest) if pending else delay)[0]:
                 os.read(wake,4096)
         over = threading.Event()
         relay = threading.Thread(target=keep_relaying,args=(lambda: subscribed() and not over.is_set(),),daemon=True)
