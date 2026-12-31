@@ -581,6 +581,8 @@ def test_a_fault_put_off_says_so_wherever_it_is_listed():
         import outcome_verification
         held = outcome_verification.completion_problem(root, 'talk', 'All done.')
         check('s000000000003 (fault, put off until' in held, f'the hand-back check hides the date: {held}')
+        with patch.object(ob, 'store_state', side_effect=AssertionError('the whole list was read')):
+            outcome_verification.completion_problem(root, 'quiet', 'All done.')  # a chat with no fault of its own
         ob.store_add(root, dict(t='recurrence', id='s000000000003', evidence='my page shows an error', offset=None))
         check('put off' not in ob.store_state(root)[0]['s000000000003']['next'], 'he reported it again, so no date holds it')
 
@@ -4175,6 +4177,10 @@ def promise_records_contract():
           and len(stored(root)) == 1, 'the same promise, or other words for it, writes nothing')
     ob.promise_note(root, 's2', said, at)
     check(len(stored(root)) == 2, 'another chat has its own')
+    with patch.object(ob, 'store_state', side_effect=AssertionError('the whole list was read')):
+        check(ob.promise_note(root, 's3', 'The button is larger now.', at) == '', 'no promise in the reply or in its chat: the list is not read')
+    with patch.object(ob.record_sync, '_both', side_effect=OSError('not read yet')):
+        check(ob.record_sync.holds(root, 'obligations', 's3', 'promise'), 'a list that cannot be searched is read whole')
     ob.store_add(root, dict(t='close', id=rows[0]['id'], ts=at + 70, evidence='412 exports'))
     check(ob.promise_note(root, 's1', said, at + 80) == '', 'a kept promise is not opened again by the same reply')
     root = fresh()
