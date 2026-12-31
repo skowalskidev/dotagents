@@ -3780,12 +3780,12 @@ def after_merge_contract():
         ob.store_add(root,dict(read,result='pass',at=live+481*60))
         check(seen()==dict(watched=1,planned=0,real_use_verified=0),f'one merge was read on production to the end of its watch: {seen()}')
         blind=[dict(r,result='not-enough-data') for r in ob.store_state(root)[0][watched['id']]['delivery']['watched']]
-        real=ob.store_state
+        real=ob.product_state
         def unread(where):
-            items,rest=real(where)
+            items=real(where)
             items[watched['id']]['delivery']['watched']=blind
-            return items,rest
-        with patch.object(ob,'store_state',unread):
+            return items
+        with patch.object(ob,'product_state',unread):
             check(seen()['watched']==0,'a watch that never had enough data counted as watched')
 
 

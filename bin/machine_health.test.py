@@ -106,6 +106,13 @@ class Health(unittest.TestCase):
         row['terminals'][0].pop('status_ms')
         self.assertIsNone(h.evidence_key(row, 'idle-candidates'))
 
+    def test_a_mac_error_count_that_takes_too_long_is_no_finding_and_every_other_gap_is(self):
+        # 31 Dec 2026: both Macs raised this row on every pass, for a count that nothing acts on.
+        row = {'herdr_available': True, 'logs': {'jetsam_reports': 0, 'unknown': ['unified-log-timeout']}, 'auth': {}, 'memory': {}}
+        self.assertEqual(h.findings({'mac': row}), [])
+        row['logs']['unknown'] += ['diagnostic-reports']
+        self.assertEqual([(x['kind'], x['evidence']) for x in h.findings({'mac': row})], [('unknown-logs', 'diagnostic-reports')])
+
     def test_the_error_lines_of_a_mac_are_no_fault_and_those_of_a_server_are(self):
         """27 Dec 2026: the hourly check stood red for the 44,681 error lines a Mac writes by itself."""
         kinds = lambda logs: [f['kind'] for f in h.findings({'box': dict(self.review_row(), logs=logs)}) if f['kind'] in ('journal-errors', 'jetsam')]  # noqa: E731

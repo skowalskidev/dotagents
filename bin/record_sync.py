@@ -454,11 +454,14 @@ def _both(root, store, errors="replace"):
     return mine or [], rows
 
 
-def load(root, store, strict=True):
+def load(root, store, strict=True, having=()):
     """[(machine, row)] of every machine in the order they were written; the machine is "" for a line of this one. A line in this machine's
     file that cannot be read raises ValueError, or is skipped without `strict`; one of the buffer is always skipped. A project without any
-    line raises FileNotFoundError."""
+    line raises FileNotFoundError. `having`: only the lines that hold one of these words; no other line is parsed, and parsing is the cost."""
     mine, others = _both(root, store)
+    if having:
+        mine = [x for x in mine if any(w in x for w in having)]
+        others = [row for row in others if any(w in row[2] for w in having)]
     for line in mine if strict else ():
         json.loads(line)
     return [(machine, row) for machine, line in merged(root, mine, others) if (row := row_of(line))]
